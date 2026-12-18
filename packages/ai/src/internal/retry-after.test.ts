@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   parseGoogleRetryDelaySeconds as googleDelay,
-  parseRetryAfterErrorSeconds as errorSeconds,
+  parseRetryAfterErrorTiming,
   parseRetryAfterHeadersSeconds as headerSeconds,
   parseRetryAfterTextSeconds as textSeconds,
   resolveProviderErrorRetrySeconds as providerSeconds,
   parseRetryAfterHttpDateMs as parseDate,
 } from "./retry-after.js";
+
+const errorSeconds = (error: unknown, nowMs?: number): number | undefined => {
+  const timing = parseRetryAfterErrorTiming(error, nowMs);
+  return timing?.explicitSeconds ?? timing?.resetSeconds;
+};
 
 const EXAMPLE_TIMESTAMP = Date.UTC(1994, 10, 6, 8, 49, 37);
 const quotaHeaders = (dimension: string, remaining: string, reset: string) => ({

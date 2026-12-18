@@ -1,14 +1,9 @@
 import { dynamic } from "@solidjs/web";
-import { createSignal, Errored, lazy, Loading, onSettled, Show } from "solid-js";
-import {
-  cancelStaleChunkRecovery,
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "../../app/stale-chunk-reload.ts";
+import { createSignal, Errored, lazy, Loading, Show } from "solid-js";
 import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
 import type { getPluginWidgetKindContribution } from "../../lib/board/widgets/index.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { LazyViewError } from "../solid/lazy-view-error.tsx";
+import { StaleChunkLazyError } from "../solid/lazy-view-error.tsx";
 import type { BoardWidgetCellProps } from "./board-widget-cell-options.ts";
 
 registerEnglishCatalog(registerBoardDocumentEnglish);
@@ -41,10 +36,12 @@ export function CoreBoardWidget(
       <Errored
         fallback={(error, reset) => (
           <Show when={props.active}>
-            <CoreBoardWidgetLoadError
+            <StaleChunkLazyError
               error={error()}
-              label={props.contribution.label}
               reset={reset}
+              cancelOnDispose
+              resetOnReloadFailure
+              subtitle={props.contribution.label}
             />
           </Show>
         )}
@@ -60,31 +57,5 @@ export function CoreBoardWidget(
         </Loading>
       </Errored>
     </Show>
-  );
-}
-
-function CoreBoardWidgetLoadError(props: { error: unknown; label: string; reset: () => void }) {
-  let connected = true;
-  onSettled(() => () => {
-    connected = false;
-    if (isStaleChunkImportError(props.error)) {
-      cancelStaleChunkRecovery();
-    }
-  });
-  const retry = async () => {
-    const reloading =
-      isStaleChunkImportError(props.error) &&
-      (await retryStaleChunkReloadWhenReachable({ canReload: () => connected }));
-    if (connected && !reloading) {
-      props.reset();
-    }
-  };
-  return (
-    <LazyViewError
-      error={props.error}
-      stale={isStaleChunkImportError(props.error)}
-      subtitle={props.label}
-      onRetry={() => void retry()}
-    />
   );
 }

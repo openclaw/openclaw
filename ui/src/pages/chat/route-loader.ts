@@ -1,8 +1,11 @@
+import {
+  parseControlUiSessionPath as sessionRefFromPath,
+  type ControlUiSessionPathTarget as SessionPathTarget,
+} from "@openclaw/session-url-contract/parse";
 import type { RouteLoaderOptions, RouteLocation, RouteMatch } from "@openclaw/uirouter";
 import { notFound } from "@openclaw/uirouter";
 import { INTERNAL_SESSION_PATH_PARAM } from "../../app-route-paths.ts";
 import { pathForSession } from "../../app-session-path-builder.ts";
-import { sessionRefFromPath, type SessionPathTarget } from "../../app-session-route-paths.ts";
 import type { ApplicationContext as FullApplicationContext } from "../../app/context.ts";
 import { waitForGatewayClient } from "../../app/gateway-readiness.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";

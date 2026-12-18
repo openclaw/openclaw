@@ -1,5 +1,3 @@
-import type { GatewayEvent } from "./types.js";
-
 type Listener<T> = (event: T) => void;
 
 type EventHubOptions = {
@@ -153,12 +151,4 @@ export class EventHub<T> {
       },
     };
   }
-}
-
-export function isGatewayEvent(value: unknown): value is GatewayEvent {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { event?: unknown }).event === "string"
-  );
 }

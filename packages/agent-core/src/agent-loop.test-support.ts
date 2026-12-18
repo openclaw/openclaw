@@ -1,4 +1,5 @@
 import { EventEmitter, once } from "node:events";
+import type { Model } from "@openclaw/ai";
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { createEmptyTransportUsage } from "@openclaw/ai/transports";
 import type {
@@ -13,7 +14,6 @@ import { makeProviderModel } from "../../ai/src/providers/provider-model.test-su
 import { createAssistantOutput } from "../../ai/src/transports/assistant-output.js";
 import { runAgentLoop } from "./agent-loop.js";
 import { Agent, type AgentOptions } from "./agent.js";
-import type { Model } from "./llm.js";
 import type * as AgentTypes from "./types.js";
 
 export const model: Model = makeProviderModel("test-api", "test-provider", "test-model", {

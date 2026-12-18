@@ -4,7 +4,10 @@ import {
   agentTabIconShape,
   type TabIconPreference,
 } from "../../../../packages/gateway-protocol/src/schema/tab-icon.ts";
-import { controlUiFaviconBaseSvg } from "../../app/control-ui-environment-presentation.runtime.ts";
+import {
+  controlUiFaviconBaseSvg,
+  controlUiIconPreviews,
+} from "../../app/control-ui-environment-presentation.runtime.ts";
 import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import { LobsterSvg } from "../../components/lobster-pet-artwork.tsx";
 import type { LobsterPetPalette } from "../../components/lobster-pet-contract.ts";
@@ -19,10 +22,15 @@ import {
 import { SettingsRow, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import { Tooltip } from "../../components/solid/tooltip.tsx";
 import { ThemeBrandIcon } from "../../components/theme-brand-icon.tsx";
-import { controlUiIconPreviewsProjection } from "../../lib/reactive/control-ui-icon-previews.ts";
+import { createDetachedRoot } from "../../lib/reactive/detached-root.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { themeBrandingProjection } from "../../lib/reactive/theme-branding.ts";
 import { APPEARANCE_SETTINGS_TARGET_IDS } from "./route-data.ts";
+
+const controlUiIconPreviewsProjection = createDetachedRoot(
+  () => projectOwner(controlUiIconPreviews, (owner) => owner.read(), Object.is).read,
+);
 
 export type TabIconViewProps = {
   tabIcon: TabIconPreference | undefined;

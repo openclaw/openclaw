@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { blockedIpv6MulticastLiterals } from "./ip-test-fixtures.js";
 import * as ip from "./ip.js";
 
 function ipv6(literal: string) {
@@ -32,7 +31,9 @@ it.each([
       "2001:2::1",
       "100::1",
       "2001:20::1",
-      ...blockedIpv6MulticastLiterals,
+      "ff02::1",
+      "ff05::1:3",
+      "[ff02::1]",
     ],
     [
       "2001:4860:4860::8888",

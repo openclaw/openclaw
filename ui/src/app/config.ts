@@ -14,8 +14,11 @@ import { CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS } from "../../../src/gateway/contro
 import { registerListener } from "../../../src/shared/listeners.js";
 import { uiDevGatewayResourceUrl } from "../dev-gateway.ts";
 import { normalizeAssistantIdentity } from "../lib/assistant-identity.ts";
-import { fetchControlUiResource } from "./browser-http.ts";
-import { resolveControlUiAuthCandidates, type ControlUiAuthSource } from "./control-ui-auth.ts";
+import {
+  fetchWithControlUiAuth,
+  resolveControlUiAuthCandidates,
+  type ControlUiAuthSource,
+} from "./control-ui-auth.ts";
 import { applyControlUiOperatorSeamColor } from "./control-ui-presentation.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
 
@@ -156,32 +159,25 @@ async function loadApplicationConfig(params: {
   url: string;
   authCandidates: readonly string[];
   signal?: AbortSignal;
+  isCurrent: () => boolean;
 }): Promise<{ config: ApplicationConfig; seamColor?: string } | null> {
   if (typeof window === "undefined" || typeof fetch !== "function") {
     return null;
   }
 
   try {
-    let res: Response | null = null;
-    for (const candidate of params.authCandidates.length ? params.authCandidates : [""]) {
-      const headers: Record<string, string> = { Accept: "application/json" };
-      if (candidate) {
-        headers.Authorization = `Bearer ${candidate}`;
-      }
-      res = await fetchControlUiResource(params.url, {
+    const res = await fetchWithControlUiAuth(
+      params.url,
+      {
         method: "GET",
-        headers,
+        headers: { Accept: "application/json" },
         credentials: "same-origin",
-        signal: params.signal,
-      });
-      if (res.ok) {
-        break;
-      }
-      if (res.status !== 401 && res.status !== 403) {
-        return null;
-      }
-    }
-    if (!res?.ok) {
+        signal: params.signal ?? new AbortController().signal,
+      },
+      params.authCandidates,
+      params.isCurrent,
+    );
+    if (!res.ok) {
       return null;
     }
     const parsed = (await res.json()) as ControlUiBootstrapConfig;
@@ -282,6 +278,7 @@ export function createApplicationConfigCapability(params: {
         url,
         authCandidates: candidates,
         signal,
+        isCurrent,
       }).then((loaded) => {
         if (!loaded || !isCurrent()) {
           return null;

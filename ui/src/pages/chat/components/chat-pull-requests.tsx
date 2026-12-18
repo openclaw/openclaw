@@ -1,9 +1,5 @@
-import { Errored, Loading, Repeat, Show, lazy, onSettled, useContext } from "solid-js";
-import {
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "../../../app/stale-chunk-reload.ts";
-import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
+import { Errored, Loading, Repeat, Show, lazy, useContext } from "solid-js";
+import { StaleChunkLazyError } from "../../../components/solid/lazy-view-error.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
@@ -21,29 +17,18 @@ export function ChatPullRequests(props: ChatPullRequestsProps) {
   return (
     <Show when={hasChatPullRequests(props)}>
       <Errored
-        fallback={(error, reset) => {
-          let active = true;
-          onSettled(() => () => {
-            active = false;
-          });
-          const retry = () => {
-            if (!active) {
-              return;
-            }
-            const failure = error();
-            if (!isStaleChunkImportError(failure)) {
-              reset();
-              return;
-            }
-            const sessionKey = props.sessionKey;
-            const sessionId = props.sessionId;
-            const gateway = props.gateway;
-            void retryStaleChunkReloadWhenReachable({
-              canReload: () => {
+        fallback={(error, reset) => (
+          <StaleChunkLazyError
+            error={error()}
+            reset={reset}
+            inline
+            captureCanReload={() => {
+              const sessionKey = props.sessionKey;
+              const sessionId = props.sessionId;
+              const gateway = props.gateway;
+              return () => {
                 const presented = props.presented;
                 return (
-                  active &&
-                  error() === failure &&
                   props.sessionKey === sessionKey &&
                   props.sessionId === sessionId &&
                   props.gateway === gateway &&
@@ -52,18 +37,10 @@ export function ChatPullRequests(props: ChatPullRequestsProps) {
                   parentPresented() &&
                   (typeof presented === "object" ? presented.isPresented() : (presented ?? true))
                 );
-              },
-            });
-          };
-          return (
-            <LazyViewError
-              error={error()}
-              stale={isStaleChunkImportError(error())}
-              onRetry={retry}
-              inline
-            />
-          );
-        }}
+              };
+            }}
+          />
+        )}
       >
         <Loading
           fallback={

@@ -1,5 +1,5 @@
+import type { ImageContent } from "@openclaw/ai";
 import { expect, it } from "vitest";
-import type { ImageContent } from "../../llm.js";
 import type { AgentMessage } from "../../types.js";
 import type { SessionTreeEntry } from "../types.js";
 import { estimateTokens, findCutPoint } from "./compaction.js";

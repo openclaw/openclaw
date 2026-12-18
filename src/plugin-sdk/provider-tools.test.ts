@@ -199,7 +199,7 @@ it("keeps schema helpers outside eager AI transports", () => {
       "packages/ai/src/providers/openai-completions.ts",
       "packages/ai/src/providers/openai-responses.ts",
       "packages/ai/src/transports/openai-completions-transport.ts",
-      "packages/ai/src/transports/openai-responses-transport.ts",
+      "packages/ai/src/transports/openai-responses-client.ts",
     ]),
   ).toEqual([]);
 });

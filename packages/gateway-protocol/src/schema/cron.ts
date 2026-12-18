@@ -495,6 +495,20 @@ const CronJobStatePatchSchema = closedObject(
   ]).properties,
 );
 
+const CronExecutionFields = {
+  schedule: CronScheduleSchema,
+  pacing: Type.Optional(CronPacingSchema),
+  activeHours: Type.Optional(CronActiveHoursSchema),
+  idleOnly: Type.Optional(Type.Boolean()),
+  cyberAccessProgram: Type.Optional(CyberAccessProgramSchema),
+  trigger: Type.Optional(CronTriggerSchema),
+  sessionTarget: CronSessionTargetSchema,
+  wakeMode: CronWakeModeSchema,
+  payload: CronPayloadSchema,
+  delivery: Type.Optional(CronDeliverySchema),
+  failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
+};
+
 export const CronJobSchema = closedObject({
   id: NonEmptyString,
   declarationKey: Type.Optional(CronDeclarationKeySchema),
@@ -529,17 +543,7 @@ export const CronJobSchema = closedObject({
   updatedAtMs: CronDateTimestampMsSchema,
   configRevision: Type.Optional(CronConfigRevisionSchema),
   reauthorizationRequired: Type.Optional(Type.Boolean()),
-  schedule: CronScheduleSchema,
-  pacing: Type.Optional(CronPacingSchema),
-  activeHours: Type.Optional(CronActiveHoursSchema),
-  idleOnly: Type.Optional(Type.Boolean()),
-  cyberAccessProgram: Type.Optional(CyberAccessProgramSchema),
-  trigger: Type.Optional(CronTriggerSchema),
-  sessionTarget: CronSessionTargetSchema,
-  wakeMode: CronWakeModeSchema,
-  payload: CronPayloadSchema,
-  delivery: Type.Optional(CronDeliverySchema),
-  failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
+  ...CronExecutionFields,
   state: CronJobStateSchema,
   nextRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
@@ -617,17 +621,7 @@ export const CronAddParamsSchema = closedObject({
   displayName: Type.Optional(CronDisplayNameSchema),
   owner: Type.Optional(CronOwnerSchema),
   ...CronCommonOptionalFields,
-  schedule: CronScheduleSchema,
-  pacing: Type.Optional(CronPacingSchema),
-  activeHours: Type.Optional(CronActiveHoursSchema),
-  idleOnly: Type.Optional(Type.Boolean()),
-  cyberAccessProgram: Type.Optional(CyberAccessProgramSchema),
-  trigger: Type.Optional(CronTriggerSchema),
-  sessionTarget: CronSessionTargetSchema,
-  wakeMode: CronWakeModeSchema,
-  payload: CronPayloadSchema,
-  delivery: Type.Optional(CronDeliverySchema),
-  failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
+  ...CronExecutionFields,
 });
 
 export const CronDeliveryPreviewSchema = closedObject({

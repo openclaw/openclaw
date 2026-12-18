@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AssistantMessage } from "../types.js";
-import { createZeroUsage } from "../usage.test-support.js";
 import { isContextOverflow, matchesContextOverflowMessage } from "./overflow.js";
+import { createZeroUsage } from "./usage.js";
 
 type ContextUsage = AssistantMessage["usage"]["contextUsage"];
 

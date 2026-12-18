@@ -18,7 +18,6 @@ import {
 } from "../../lib/sessions/catalog-key.ts";
 import { readCatalogRoute } from "../../lib/sessions/catalog-read-method.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
-import { catalogMessageId } from "./catalog-message-id.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { ChatPaneSharing } from "./chat-pane-sharing.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -26,6 +25,11 @@ import { resolveChatAgentId } from "./chat-state-route.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
 registerChatSessionEnglish();
+
+export function catalogMessageId(message: unknown): string | null {
+  const messageId = asOptionalRecord(message)?.messageId;
+  return typeof messageId === "string" && messageId ? messageId : null;
+}
 
 function isOutboundSessionShare(key: CatalogSessionKey): boolean {
   return key.catalogId === "openclaw" && key.hostId.startsWith("gateway:");

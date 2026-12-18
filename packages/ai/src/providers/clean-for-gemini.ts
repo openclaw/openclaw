@@ -8,7 +8,7 @@ import {
   reportToolSchemaTruncation,
   truncateToolSchemaDepth,
 } from "./tool-schema-depth.js";
-import { extendSchemaDefs, type SchemaDefs } from "./tool-schema-refs.js";
+import { copySchemaMeta, extendSchemaDefs, type SchemaDefs } from "./tool-schema-refs.js";
 
 export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "~optional",
@@ -83,20 +83,6 @@ function projectGeminiRecord(
     delete valueSchema.type;
   }
   return Object.keys(valueSchema).length === 0 ? true : visit(valueSchema);
-}
-
-const SCHEMA_META_KEYS = ["description", "title", "default"] as const;
-
-function copySchemaMeta(
-  from: Record<string, unknown>,
-  to: Record<string, unknown>,
-): Record<string, unknown> {
-  for (const key of SCHEMA_META_KEYS) {
-    if (key in from && from[key] !== undefined) {
-      to[key] = from[key];
-    }
-  }
-  return to;
 }
 
 function tryFlattenLiteralAnyOf(variants: unknown[]): { type: string; enum: unknown[] } | null {

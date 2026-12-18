@@ -1,4 +1,5 @@
 import type { GhosttyTerminalController } from "@openclaw/libterminal/browser";
+import { activeElementFor } from "../../lib/tabs.ts";
 import { disposeTerminalController } from "./terminal-controller-lifecycle.ts";
 import {
   forceTerminalRender,
@@ -6,13 +7,6 @@ import {
   type TerminalPanelSessionTab,
 } from "./terminal-panel-session-types.ts";
 import { terminalTheme } from "./terminal-theme.ts";
-
-function activeElementFor(host: HTMLElement): Element | null {
-  const root = host.getRootNode();
-  return root instanceof ShadowRoot
-    ? (root.activeElement ?? document.activeElement)
-    : document.activeElement;
-}
 
 function focusIfConnected(target: Element | null): void {
   if (target instanceof HTMLElement && target.isConnected) {

@@ -558,7 +558,7 @@ const STOP_WORDS_JA_ZH = new Set([
   "告诉",
 ]);
 
-export function isQueryStopWordToken(token: string): boolean {
+function isQueryStopWordToken(token: string): boolean {
   return STOP_WORDS_GENERAL.has(token) || STOP_WORDS_JA_ZH.has(token) || STOP_WORDS_KO.has(token);
 }
 

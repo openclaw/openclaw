@@ -15,12 +15,22 @@ class NotAnOwnerDeviceError extends Error {
   }
 }
 
-export async function thisOwnerDevice(
-  link: OpenClawIdPeopleLink,
-): Promise<OpenClawIdOwnerDevice | undefined> {
+export async function loadThisOwnerDevice<T extends { devicePub: string }>(link: {
+  clawId?: string;
+  ownerDevices?: readonly T[];
+}) {
   const signer = link.clawId ? await loadOwnerDeviceSigner(link.clawId) : undefined;
   const devicePub = signer ? formatEd25519PublicKey(signer.publicKey) : undefined;
-  return link.ownerDevices?.find((device) => device.devicePub === devicePub);
+  const device = link.ownerDevices?.find((entry) => entry.devicePub === devicePub);
+  return { signer, device };
+}
+
+/** The listed owner device this browser signs as, or undefined. */
+export async function thisOwnerDevice<T extends { devicePub: string }>(link: {
+  clawId?: string;
+  ownerDevices?: readonly T[];
+}): Promise<T | undefined> {
+  return (await loadThisOwnerDevice(link)).device;
 }
 
 export function devicesApprovedBy(
@@ -58,9 +68,7 @@ export async function signOwnerDeviceRevocation(
   link: OpenClawIdPeopleLink,
   target: OpenClawIdOwnerDevice,
 ): Promise<SignedStatement<"Revocation">> {
-  const signer = link.clawId ? await loadOwnerDeviceSigner(link.clawId) : undefined;
-  const ownPub = signer ? formatEd25519PublicKey(signer.publicKey) : undefined;
-  const own = link.ownerDevices?.find((device) => device.devicePub === ownPub);
+  const { signer, device: own } = await loadThisOwnerDevice(link);
   if (!signer || !own || !link.clawId || link.seq === undefined) {
     throw new NotAnOwnerDeviceError();
   }

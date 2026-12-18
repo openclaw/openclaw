@@ -3,7 +3,7 @@ import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js
 import { preparedRequestSuffix } from "../provider-options.js";
 import { NATIVE_HISTORICAL_TOOL_CALL, PROVIDER_DEFERRED_TOOL_NAMES } from "../provider-types.js";
 import type { Context, Model } from "../types.js";
-import { createZeroUsage } from "../usage.test-support.js";
+import { createZeroUsage } from "../utils/usage.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import {
   buildOpenAICompletionsRequest,

@@ -1,3 +1,4 @@
+import { iterateSseFrames } from "../transports/transport-stream-shared.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
 
 const OPENAI_CHATGPT_RESPONSES_SSE_FRAME_MAX_BYTES = 16 * 1024 * 1024;
@@ -21,66 +22,30 @@ export async function* parseOpenAIChatGptResponsesSse(
   }
 
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = new Uint8Array(1024);
-  let size = 0;
-  let lineEmpty = true;
-  let skipLf = false;
   let cancelReason: unknown;
 
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      for (let index = 0; index < (value?.length ?? 0) + (done ? 1 : 0); index++) {
-        const byte = value?.[index];
-        if (byte !== undefined) {
-          const crlf = skipLf && byte === 10;
-          skipLf = byte === 13;
-          const lineEnding = byte === 10 || byte === 13;
-          const boundary = !crlf && lineEnding && lineEmpty;
-          lineEmpty = lineEnding;
-          if (crlf && size === 0) {
-            continue;
-          }
-          if (size >= OPENAI_CHATGPT_RESPONSES_SSE_FRAME_MAX_BYTES) {
-            throw new Error(
-              `OpenAI ChatGPT Responses SSE frame exceeded ${OPENAI_CHATGPT_RESPONSES_SSE_FRAME_MAX_BYTES} bytes`,
-            );
-          }
-          if (size === buffer.length) {
-            const grown = new Uint8Array(
-              Math.min(buffer.length * 2, OPENAI_CHATGPT_RESPONSES_SSE_FRAME_MAX_BYTES),
-            );
-            grown.set(buffer);
-            buffer = grown;
-          }
-          buffer[size++] = byte;
-          if (!boundary) {
-            continue;
-          }
-        }
-        const chunk = decoder.decode(buffer.subarray(0, size), { stream: !done });
-        size = 0;
-        const data = chunk
-          .split(/\r\n|\r|\n/)
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5).trim())
-          .join("\n")
-          .trim();
-        if (!data || data === "[DONE]") {
-          continue;
-        }
-        let event: Record<string, unknown>;
-        try {
-          event = JSON.parse(data) as Record<string, unknown>;
-        } catch (cause) {
-          throw streamFragmentError(cause, CodexProtocolError);
-        }
-        yield event;
+    for await (const { frame } of iterateSseFrames(() => reader.read(), {
+      max: OPENAI_CHATGPT_RESPONSES_SSE_FRAME_MAX_BYTES,
+      unit: "bytes",
+      message: `OpenAI ChatGPT Responses SSE frame exceeded ${OPENAI_CHATGPT_RESPONSES_SSE_FRAME_MAX_BYTES} bytes`,
+    })) {
+      const data = frame
+        .split(/\r\n|\r|\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim())
+        .join("\n")
+        .trim();
+      if (!data || data === "[DONE]") {
+        continue;
       }
-      if (done) {
-        break;
+      let event: Record<string, unknown>;
+      try {
+        event = JSON.parse(data) as Record<string, unknown>;
+      } catch (cause) {
+        throw streamFragmentError(cause, CodexProtocolError);
       }
+      yield event;
     }
   } catch (error) {
     cancelReason = error;

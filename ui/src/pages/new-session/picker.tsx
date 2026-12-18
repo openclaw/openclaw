@@ -1,11 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Errored, For, Loading, onSettled } from "solid-js";
-import {
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "../../app/stale-chunk-reload.ts";
 import { Icon } from "../../components/solid/icon.tsx";
-import { LazyViewError } from "../../components/solid/lazy-view-error.tsx";
+import { StaleChunkLazyError } from "../../components/solid/lazy-view-error.tsx";
 import { Popover, type PopoverHandle } from "../../components/solid/popover.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -133,10 +129,12 @@ export function SessionPicker(props: {
           <Errored
             fallback={(error, retry) => (
               <>
-                <PickerLoadError
+                <StaleChunkLazyError
                   error={error()}
-                  retry={retry}
-                  isOpen={() => props.params.place.browser.popoverOpen(props.kind)}
+                  reset={retry}
+                  canReload={() => props.params.place.browser.popoverOpen(props.kind)}
+                  resetOnReloadFailure
+                  inline
                 />
                 {props.fallbackNotice}
               </>
@@ -156,32 +154,6 @@ export function SessionPicker(props: {
         </div>
       </Popover>
     </>
-  );
-}
-
-function PickerLoadError(props: { error: unknown; retry: () => void; isOpen: () => boolean }) {
-  let active = true;
-  onSettled(() => () => {
-    active = false;
-  });
-  const retry = async () => {
-    const stale = isStaleChunkImportError(props.error);
-    const reloading =
-      stale &&
-      (await retryStaleChunkReloadWhenReachable({
-        canReload: () => active && props.isOpen(),
-      }));
-    if (active && props.isOpen() && !reloading) {
-      props.retry();
-    }
-  };
-  return (
-    <LazyViewError
-      error={props.error}
-      stale={isStaleChunkImportError(props.error)}
-      onRetry={() => void retry()}
-      inline
-    />
   );
 }
 

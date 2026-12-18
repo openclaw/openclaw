@@ -1,7 +1,7 @@
+import { parseControlUiSessionPath as sessionRefFromPath } from "@openclaw/session-url-contract/parse";
 import { expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
-import { sessionRefFromPath } from "../../app-session-route-paths.ts";
 import { rosterActivityStore } from "../../lib/agents/roster-activity-store.ts";
 import {
   SESSION_FACE_PREFERENCE_PARAM,

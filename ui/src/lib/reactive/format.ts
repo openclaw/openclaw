@@ -1,52 +1,24 @@
 import * as format from "../format.ts";
 import { getLocale } from "./i18n.ts";
 
-export function formatDateTimeMs(...args: Parameters<typeof format.formatDateTimeMs>) {
-  getLocale();
-  return format.formatDateTimeMs(...args);
+function trackLocale<Args extends unknown[], Result>(
+  fn: (...args: Args) => Result,
+): (...args: Args) => Result {
+  return (...args) => {
+    getLocale();
+    return fn(...args);
+  };
 }
 
-export function formatRelativeTimestamp(
-  ...args: Parameters<typeof format.formatRelativeTimestamp>
-) {
-  getLocale();
-  return format.formatRelativeTimestamp(...args);
-}
-
-export function formatTimeMs(...args: Parameters<typeof format.formatTimeMs>) {
-  getLocale();
-  return format.formatTimeMs(...args);
-}
-
-export function formatNumber(...args: Parameters<typeof format.formatNumber>) {
-  getLocale();
-  return format.formatNumber(...args);
-}
-
-export function formatCost(...args: Parameters<typeof format.formatCost>) {
-  getLocale();
-  return format.formatCost(...args);
-}
-
-export function formatUsd(...args: Parameters<typeof format.formatUsd>) {
-  getLocale();
-  return format.formatUsd(...args);
-}
-
-export function formatDateTimeRangeMs(...args: Parameters<typeof format.formatDateTimeRangeMs>) {
-  getLocale();
-  return format.formatDateTimeRangeMs(...args);
-}
-
-export function formatMs(...args: Parameters<typeof format.formatMs>) {
-  getLocale();
-  return format.formatMs(...args);
-}
+export const formatDateTimeMs = trackLocale(format.formatDateTimeMs);
+export const formatRelativeTimestamp = trackLocale(format.formatRelativeTimestamp);
+export const formatTimeMs = trackLocale(format.formatTimeMs);
+export const formatNumber = trackLocale(format.formatNumber);
+export const formatCost = trackLocale(format.formatCost);
+export const formatUsd = trackLocale(format.formatUsd);
+export const formatDateTimeRangeMs = trackLocale(format.formatDateTimeRangeMs);
+export const formatMs = trackLocale(format.formatMs);
 
 export function createMsFormatter(...args: Parameters<typeof format.createMsFormatter>) {
-  const renderTimestamp = format.createMsFormatter(...args);
-  return (ms?: number | null) => {
-    getLocale();
-    return renderTimestamp(ms);
-  };
+  return trackLocale(format.createMsFormatter(...args));
 }

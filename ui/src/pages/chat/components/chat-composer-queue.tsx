@@ -25,7 +25,6 @@ import {
 } from "../chat-send-presentation.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { handleQueueEditKeydown } from "./chat-composer-keydown.ts";
-import { ChatQueueCopyAction } from "./chat-composer-queue-copy.tsx";
 import { QueueMessageText } from "./chat-composer-queue-text.tsx";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 
@@ -627,7 +626,14 @@ function ChatQueueItem(rowProps: {
       )}
       <span class="chat-queue__actions">
         {item().cancelled ? (
-          <ChatQueueCopyAction onCopy={() => rowProps.controls.onQueueCopy?.(item().id)} />
+          <button
+            type="button"
+            class="chat-queue__action"
+            aria-label={t("common.copy")}
+            onClick={() => rowProps.controls.onQueueCopy?.(item().id)}
+          >
+            <Icon name="copy" />
+          </button>
         ) : null}
         {failed() && !editing() && rowProps.controls.onQueueRetry
           ? renderDeliveryAction("retry")

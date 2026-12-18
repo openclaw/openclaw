@@ -1,7 +1,7 @@
+import { parseControlUiSessionPath as sessionRefFromPath } from "@openclaw/session-url-contract/parse";
 import { EarlyGateway } from "../api/gateway-boot.ts";
 import { GatewayBrowserClient } from "../api/gateway.ts";
 import { routeIdFromPath } from "../app-route-paths.ts";
-import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import { chatHistoryRequestParams } from "../pages/chat/chat-history-request-params.ts";

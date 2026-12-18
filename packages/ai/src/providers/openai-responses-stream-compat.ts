@@ -30,13 +30,6 @@ export function isResponsesTextContentPartType(
   );
 }
 
-export function isResponsesTextDeltaEventType(type: unknown): type is ResponsesTextDeltaEventType {
-  return (
-    type === OPENAI_RESPONSES_OUTPUT_TEXT_DELTA_EVENT_TYPE ||
-    type === AZURE_RESPONSES_TEXT_DELTA_EVENT_TYPE
-  );
-}
-
 export function isAzureResponsesTextDeltaEventType(
   type: unknown,
 ): type is typeof AZURE_RESPONSES_TEXT_DELTA_EVENT_TYPE {

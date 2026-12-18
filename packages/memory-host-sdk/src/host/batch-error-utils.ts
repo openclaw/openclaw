@@ -21,7 +21,7 @@ export function isEmbeddingBatchUnavailableError(error: unknown): boolean {
     return false;
   }
   try {
-    return (error as { code?: unknown }).code === EMBEDDING_BATCH_UNAVAILABLE_CODE;
+    return (error as { code?: unknown }).code === EMBEDDING_BATCH_UNAVAILABLE_CODE; // SAFETY: non-null object checked above
   } catch {
     return false;
   }
@@ -46,4 +46,31 @@ export function formatBatchErrorDetail(detail: string | undefined): string | und
 export function formatUnavailableBatchError(err: unknown): string | undefined {
   const message = formatBatchErrorDetail(formatErrorMessage(err));
   return message ? `error file unavailable: ${message}` : undefined;
+}
+
+/** Read and parse a provider batch error JSONL file into a bounded diagnostic detail. */
+export async function readEmbeddingBatchErrorFile(params: {
+  readContent: () => Promise<string>;
+  malformedMessage?: string;
+}): Promise<string | undefined> {
+  try {
+    const text = await params.readContent();
+    const rawLines = text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (rawLines.length === 0) {
+      return undefined;
+    }
+    const lines = rawLines.map((line) => {
+      try {
+        return JSON.parse(line) as EmbeddingBatchOutputLine; // SAFETY: callers validate parsed batch output fields
+      } catch (err) {
+        throw params.malformedMessage ? new Error(params.malformedMessage) : err;
+      }
+    });
+    return formatBatchErrorDetail(extractBatchErrorMessage(lines));
+  } catch (err) {
+    return formatUnavailableBatchError(err);
+  }
 }

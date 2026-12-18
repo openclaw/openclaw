@@ -1,10 +1,11 @@
 import { setImmediate } from "node:timers/promises";
+import type { AssistantMessage, Context, Message } from "@openclaw/ai";
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.js";
+import { runAgentLoop } from "./agent-loop.js";
 import {
   captureAgent,
   captureAgentLoop,
@@ -29,9 +30,7 @@ import {
   attachInternalToolResultProvenance,
   getInternalToolResultProvenance,
 } from "./internal-hooks.js";
-import type { AssistantMessage, Context, Message } from "./llm.js";
 import type {
-  AgentContext,
   AgentEvent,
   AgentLoopConfig,
   AgentMessage,
@@ -39,18 +38,6 @@ import type {
   AgentToolResult,
   StreamFn,
 } from "./types.js";
-
-function makeResult(): Extract<AgentMessage, { role: "toolResult" }> {
-  return {
-    role: "toolResult",
-    toolCallId: "call-ready",
-    toolName: "read",
-    content: [{ type: "text", text: "ready" }],
-    details: {},
-    isError: false,
-    timestamp: 1,
-  };
-}
 
 function captureTools(
   tools: AgentTool[],
@@ -113,51 +100,19 @@ describe("Agent lifecycle and continuation", () => {
     );
   });
 
-  it("keeps caller messages isolated for continuations", async () => {
-    const context: AgentContext = { systemPrompt: "", messages: [makeResult()] };
-    const originalMessages = context.messages;
-    const originalSnapshot = structuredClone(context.messages);
-    const events: AgentEvent[] = [];
-    const content: AssistantMessage["content"] = [{ type: "text", text: "new reply" }];
-    const messages = await runAgentLoopContinue(
-      context,
-      config,
-      (event) => {
-        events.push(event);
+  it("rejects an assistant-tail continuation through Agent", async () => {
+    const messages = [makeAssistantMessage([{ type: "text", text: "done" }])];
+    const run = new Agent({
+      initialState: { messages },
+      streamFn: () => {
+        throw new Error("must not call provider");
       },
-      undefined,
-      () => reply(makeAssistantMessage(content)),
-    );
-    expect(context.messages).toBe(originalMessages);
-    expect(context.messages).toEqual(originalSnapshot);
-    expect(messages).toEqual([expect.objectContaining({ role: "assistant", content })]);
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: "message_end",
-        message: expect.objectContaining({ role: "assistant", content }),
-      }),
-    );
+    }).continue();
+    await expect(run).rejects.toMatchObject({
+      code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+      role: "assistant",
+    });
   });
-
-  it.each(["runner", "Agent"] as const)(
-    "rejects an assistant-tail continuation through %s",
-    async (entry) => {
-      const messages = [makeAssistantMessage([{ type: "text", text: "done" }])];
-      const run =
-        entry === "runner"
-          ? runAgentLoopContinue({ systemPrompt: "", messages }, config, () => {})
-          : new Agent({
-              initialState: { messages },
-              streamFn: () => {
-                throw new Error("must not call provider");
-              },
-            }).continue();
-      await expect(run).rejects.toMatchObject({
-        code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
-        role: "assistant",
-      });
-    },
-  );
 });
 
 describe("deferred tool hydration", () => {

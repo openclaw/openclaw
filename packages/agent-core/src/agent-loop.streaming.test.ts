@@ -1,3 +1,8 @@
+import {
+  type AssistantMessage,
+  createAssistantMessageEventStream,
+  type Context,
+} from "@openclaw/ai";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runAgentLoop } from "./agent-loop.js";
@@ -12,7 +17,6 @@ import {
   user,
 } from "./agent-loop.test-support.js";
 import { emitToolExecutionEnd } from "./agent-stream-response.js";
-import { type AssistantMessage, createAssistantMessageEventStream, type Context } from "./llm.js";
 import type { AgentEvent, StreamFn } from "./types.js";
 
 describe("agentLoop streaming updates", () => {

@@ -1,3 +1,4 @@
+import { parseControlUiSessionPath as sessionRefFromPath } from "@openclaw/session-url-contract/parse";
 // @vitest-environment node
 import { expect, it } from "vitest";
 import {
@@ -23,7 +24,6 @@ import {
   pluginTabRefFromSearch,
 } from "./app-route-paths.ts";
 import { routeIdFromPath, type RouteId } from "./app-routes.ts";
-import { sessionRefFromPath } from "./app-session-route-paths.ts";
 import { sessionNavigationTarget } from "./lib/sessions/route-navigation.ts";
 import {
   createSettingsSearchTextMatcher,

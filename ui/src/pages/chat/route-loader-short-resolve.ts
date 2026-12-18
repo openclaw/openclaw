@@ -1,3 +1,4 @@
+import type { ControlUiSessionPathTarget as SessionPathTarget } from "@openclaw/session-url-contract/parse";
 import type { RouteLocation } from "@openclaw/uirouter";
 import type {
   ModelsSnapshotEvent,
@@ -5,7 +6,6 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type { SessionPathTarget } from "../../app-session-route-paths.ts";
 import { waitForGatewayClient } from "../../app/gateway-readiness.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";

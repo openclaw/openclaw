@@ -1,4 +1,4 @@
-import type { Model, Usage } from "../../llm.js";
+import type { Model, Usage } from "@openclaw/ai";
 import type { AgentMessage } from "../../types.js";
 import type { SessionTreeEntry } from "../types.js";
 

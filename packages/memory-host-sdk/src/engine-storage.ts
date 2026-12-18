@@ -35,7 +35,6 @@ export {
   isAutomaticMemoryEntryEligible,
   readMemorySearchManagerStatus,
   resolveMemoryIndexIdentityDiagnostic,
-  resolveMemoryIndexIdentityReason,
   resolveMemoryIndexSearchDiagnostic,
   resolveMemorySearchStaleness,
 } from "./host/types.js";

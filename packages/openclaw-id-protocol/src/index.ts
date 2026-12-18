@@ -9,7 +9,21 @@ export * from "./statements/index.js";
 export * from "./tunnel/index.js";
 export * from "./discovery/index.js";
 export * from "./freshness/index.js";
-export * from "./invites.js";
+export {
+  INVITE_SECRET_BYTES,
+  MAX_INVITE_LIFETIME_SECONDS,
+  PENDING_REDEMPTION_TTL_SECONDS,
+  buildInviteLink,
+  computeRedemptionProof,
+  deriveInviteProofKey,
+  generateInviteSecret,
+  inviteSecretHash,
+  parseInviteFragment,
+  verifyInviteRedemption,
+  type AssertedIdentity,
+  type InviteLink,
+  type RedemptionProofParts,
+} from "./invites.js";
 export * from "./node-invites.js";
 export * from "./enrollment/sas.js";
 export * from "./enrollment/owner-cert.js";

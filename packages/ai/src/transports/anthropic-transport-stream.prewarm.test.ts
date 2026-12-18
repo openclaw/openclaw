@@ -1,7 +1,7 @@
 import type { Context, SimpleStreamOptions } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
-import { createZeroUsage } from "../usage.test-support.js";
+import { createZeroUsage } from "../utils/usage.js";
 import type { AnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {

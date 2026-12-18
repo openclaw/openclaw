@@ -3,11 +3,15 @@ import type {
   WebPushDevicePreferences,
   WebPushNotificationPreferences,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
-import { SettingsRow, SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsRow,
+  SettingsSectionHeader,
+  SettingsToggleRow,
+  type SettingIdentifier,
+} from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { resolveTimezoneSuggestions } from "../../lib/timezone-suggestions.ts";
 import { NotificationAgentsRow, type NotificationAgentOptions } from "./notification-agents.tsx";
-import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
 
 const WEB_PUSH_CATEGORIES = [
@@ -29,7 +33,7 @@ function timeToMinutes(value: string, fallback: number): number {
 }
 
 type DetailLevel = WebPushNotificationPreferences["detailLevel"];
-function detailLevel(value: string): DetailLevel {
+export function detailLevel(value: string): DetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
 }
 
@@ -46,14 +50,14 @@ export function sessionScopeOptions(): Array<{ value: SessionScope; label: strin
 
 type InheritChoice = "inherit" | "on" | "off";
 type QuietHoursWindow = WebPushNotificationPreferences["quietHours"];
-function detailLevelOptions(): Array<{ value: DetailLevel; label: string }> {
+export function detailLevelOptions(): Array<{ value: DetailLevel; label: string }> {
   return [
     { value: "private", label: t("configView.notifications.private") },
     { value: "identified", label: t("configView.notifications.namesOnly") },
     { value: "detailed", label: t("configView.notifications.detailed") },
   ];
 }
-function inheritChoiceOptions(
+export function inheritChoiceOptions(
   inheritLabel: string,
 ): Array<{ value: InheritChoice; label: string }> {
   return [
@@ -61,6 +65,64 @@ function inheritChoiceOptions(
     { value: "on", label: t("configForm.enumOn") },
     { value: "off", label: t("configForm.enumOff") },
   ];
+}
+
+export function InheritedSessionScopeRow(props: {
+  setting: SettingIdentifier;
+  disabled?: boolean;
+  value: SessionScope | undefined;
+  onChange: (value: SessionScope | undefined) => void;
+}) {
+  return (
+    <SettingsSelectRow
+      setting={props.setting}
+      disabled={props.disabled}
+      title={t("configView.notifications.sessionScope")}
+      value={props.value ?? "inherit"}
+      options={[
+        { value: "inherit", label: t("configView.notifications.inheritSessionScope") },
+        ...sessionScopeOptions(),
+      ]}
+      onChange={(value) => props.onChange(value === "inherit" ? undefined : sessionScope(value))}
+    />
+  );
+}
+
+export function CategoryOverrideRows<K extends string>(props: {
+  scope: "device" | { chatApp: string };
+  categories: readonly K[];
+  values: Partial<Record<K, boolean>> | undefined;
+  disabled?: boolean;
+  onChange: (categories: Partial<Record<K, boolean>>) => void;
+}) {
+  return (
+    <For each={props.categories}>
+      {(entry) => (
+        <SettingsSelectRow
+          setting={
+            props.scope === "device"
+              ? `notifications.device.categories.${entry}`
+              : `notifications.chatApps.categories.${props.scope.chatApp}.${entry}`
+          }
+          disabled={props.disabled}
+          title={t(`configView.notifications.${entry}`)}
+          value={
+            props.values?.[entry] === undefined ? "inherit" : props.values?.[entry] ? "on" : "off"
+          }
+          options={inheritChoiceOptions(t("configView.notifications.inherit"))}
+          onChange={(value) => {
+            const categories: Partial<Record<K, boolean>> = { ...props.values };
+            if (value === "inherit") {
+              delete categories[entry];
+            } else {
+              categories[entry] = value === "on";
+            }
+            props.onChange(categories);
+          }}
+        />
+      )}
+    </For>
+  );
 }
 
 function QuietHoursWindowRows(props: {
@@ -265,18 +327,11 @@ export function DeviceNotificationPreferences(
             void patch({ detailLevel: value === "inherit" ? undefined : detailLevel(value) })
           }
         />
-        <SettingsSelectRow
+        <InheritedSessionScopeRow
           setting="notifications.device.sessionScope"
           disabled={props.disabled || props.writePending}
-          title={t("configView.notifications.sessionScope")}
-          value={props.preferences.sessionScope ?? "inherit"}
-          options={[
-            { value: "inherit", label: t("configView.notifications.inheritSessionScope") },
-            ...sessionScopeOptions(),
-          ]}
-          onChange={(value) =>
-            void patch({ sessionScope: value === "inherit" ? undefined : sessionScope(value) })
-          }
+          value={props.preferences.sessionScope}
+          onChange={(value) => void patch({ sessionScope: value })}
         />
         <SettingsSelectRow
           setting="notifications.device.quietHours"
@@ -329,32 +384,13 @@ export function DeviceNotificationPreferences(
           agentIds={props.preferences.agentIds}
           onChange={(ids) => props.onSaveAgents(ids)}
         />
-        <For each={WEB_PUSH_CATEGORIES}>
-          {(entry) => (
-            <SettingsSelectRow
-              setting={`notifications.device.categories.${entry}`}
-              disabled={props.disabled || props.writePending}
-              title={t(`configView.notifications.${entry}`)}
-              value={
-                props.preferences.categories?.[entry] === undefined
-                  ? "inherit"
-                  : props.preferences.categories?.[entry]
-                    ? "on"
-                    : "off"
-              }
-              options={inheritChoiceOptions(t("configView.notifications.inherit"))}
-              onChange={(value) => {
-                const categories = { ...props.preferences.categories };
-                if (value === "inherit") {
-                  delete categories[entry];
-                } else {
-                  categories[entry] = value === "on";
-                }
-                void patch({ categories });
-              }}
-            />
-          )}
-        </For>
+        <CategoryOverrideRows
+          scope="device"
+          categories={WEB_PUSH_CATEGORIES}
+          values={props.preferences.categories}
+          disabled={props.disabled || props.writePending}
+          onChange={(categories) => void patch({ categories })}
+        />
       </div>
     </section>
   );

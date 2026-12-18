@@ -10,7 +10,6 @@ import { fingerprint, formatEd25519PublicKey, type IrohEndpointKey } from "../ke
 import { decodeKit, deriveRootSigner, encodeKit } from "../kit.js";
 import { signStatement } from "../statements/envelope.js";
 import { verifyBindingForPin } from "../statements/pin.js";
-import { acceptanceTitle } from "../testing/acceptance.js";
 import {
   buildWorld,
   certBody,
@@ -42,7 +41,7 @@ async function addBob(world: Awaited<ReturnType<typeof buildWorld>>) {
   return result.state;
 }
 
-describe(acceptanceTitle(3), () => {
+describe("spec 11.3: Discovery-forged MembershipChange or InviteCap is refused by the Gateway", () => {
   it("refuses a MembershipChange signed by a key that is not an owner device", async () => {
     const world = await buildWorld();
     const target = {
@@ -110,7 +109,7 @@ describe(acceptanceTitle(3), () => {
   });
 });
 
-describe(acceptanceTitle(4), () => {
+describe("spec 11.4: Discovery withholding a removal does not keep the removed member connected", () => {
   it("a removed member is refused by admission even while Discovery still serves the old snapshot", async () => {
     const world = await buildWorld();
     const withBob = await addBob(world);
@@ -150,7 +149,7 @@ describe(acceptanceTitle(4), () => {
   });
 });
 
-describe(acceptanceTitle(8), () => {
+describe("spec 11.8: kit enrollment notifies every owner device", () => {
   it("kit enrollment adds the new device as approved by the root and notifies owners", async () => {
     const world = await buildWorld();
     const root = await deriveRootSigner(await decodeKit(await encodeKit(WORLD_KIT_SECRET)));
@@ -174,7 +173,7 @@ describe(acceptanceTitle(8), () => {
   });
 });
 
-describe(acceptanceTitle(9), () => {
+describe("spec 11.9: only an owner reset vouched for by K_gw replaces a claw's root, and no pin moves to it", () => {
   it("keeps the pinned root: rotations, other epochs and other roots are refused", async () => {
     const world = await buildWorld();
     const rootA = await worldKey("root-a");
@@ -232,7 +231,7 @@ describe(acceptanceTitle(9), () => {
   });
 });
 
-describe(acceptanceTitle(11), () => {
+describe("spec 11.11: a redemption without owner approval stays pending; an approval via Discovery is refused", () => {
   it("a redemption is only pending, admits nothing, and cannot be approved through Discovery", async () => {
     const { world, state, redemption, identity } = await inviteFixture();
     const pending = await submitRedemption(state, redemption, identity, WORLD_NOW);
@@ -348,7 +347,7 @@ describe(acceptanceTitle(11), () => {
   });
 });
 
-describe(acceptanceTitle(12), () => {
+describe("spec 11.12: removing a member mid-run cancels the run and keeps the transcript up to the cut", () => {
   it("removing a member emits cancel_runs for that account", async () => {
     const world = await buildWorld();
     const withBob = await addBob(world);

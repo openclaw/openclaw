@@ -28,12 +28,16 @@ export type SchemaDefs = {
   definitions: Map<string, unknown>;
 };
 
-export function copySchemaMeta(from: Record<string, unknown>, to: Record<string, unknown>): void {
+export function copySchemaMeta(
+  from: Record<string, unknown>,
+  to: Record<string, unknown>,
+): Record<string, unknown> {
   for (const key of ["title", "description", "default"] as const) {
     if (key in from && from[key] !== undefined) {
       to[key] = from[key];
     }
   }
+  return to;
 }
 
 export function extendSchemaDefs(

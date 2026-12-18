@@ -2,13 +2,12 @@ import type { TSchema } from "typebox";
 import type {
   ModelDataCostRates,
   ModelDataMediaInputConfig,
+  ModelDataOpenRouterRouting,
   ModelDataRawPricingTier,
   ModelDataThinkingFormat,
   ModelDataThinkingLevel,
   ModelDataThinkingLevelMap,
-  ModelRoutingMaxPrice,
-  ModelRoutingPercentiles,
-  ModelRoutingSortConfig,
+  ModelDataVercelGatewayRouting,
 } from "./model-data.js";
 import type { AssistantMessageDiagnostic } from "./utils/diagnostics.js";
 export type { AssistantMessageDiagnostic, DiagnosticErrorInfo } from "./utils/diagnostics.js";
@@ -551,26 +550,9 @@ export interface AnthropicMessagesCompat {
   inputTokensIncludeCacheRead?: boolean;
 }
 
-export interface OpenRouterRouting {
-  allow_fallbacks?: boolean;
-  require_parameters?: boolean;
-  data_collection?: "deny" | "allow";
-  zdr?: boolean;
-  enforce_distillable_text?: boolean;
-  order?: string[];
-  only?: string[];
-  ignore?: string[];
-  quantizations?: string[];
-  sort?: string | ModelRoutingSortConfig;
-  max_price?: ModelRoutingMaxPrice;
-  preferred_min_throughput?: number | ModelRoutingPercentiles;
-  preferred_max_latency?: number | ModelRoutingPercentiles;
-}
+export interface OpenRouterRouting extends ModelDataOpenRouterRouting {}
 
-export interface VercelGatewayRouting {
-  only?: string[];
-  order?: string[];
-}
+export interface VercelGatewayRouting extends ModelDataVercelGatewayRouting {}
 
 export interface Model<TApi extends Api = Api> {
   id: string;

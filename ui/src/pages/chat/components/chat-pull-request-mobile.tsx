@@ -1,4 +1,5 @@
-import { For, Show, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { For, Show, createSignal, type Accessor } from "solid-js";
 import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequestSnapshot,
@@ -340,59 +341,68 @@ export type ChatPullRequestMobileCiProps = ChatPullRequestMobileRecoveryProps & 
   presented: boolean;
 };
 
-export function ChatPullRequestMobileChecks(props: ChatPullRequestMobileCiProps) {
+function MobilePullRequestSection(
+  props: ChatPullRequestMobileCiProps & {
+    children: (pullRequest: Accessor<ControlUiSessionPullRequest>) => JSX.Element;
+  },
+) {
   const [visited] = createSignal<boolean>((previous) => previous || props.presented);
   return (
     <div class="chat-pr-mobile">
       <ChatPullRequestMobileRecovery {...props} />
       <Show when={visited() && props.pullRequest}>
-        {(pullRequest) => (
-          <>
-            <ChatCiDetailsPanel
-              pullRequest={pullRequest()}
-              gateway={props.gateway}
-              sessionKey={props.sessionKey}
-              presented={props.presented}
-              inline
-            />
-            <Show when={pullRequest().checksUrl}>
-              {(url) => (
-                <a
-                  class="chat-pr-mobile__checks-link"
-                  href={url()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Icon name="externalLink" />
-                  <span>{t("chat.pullRequests.openChecks")}</span>
-                </a>
-              )}
-            </Show>
-          </>
-        )}
+        {(pullRequest) => props.children(pullRequest)}
       </Show>
     </div>
   );
 }
 
-export function ChatPullRequestMobileMonitoring(props: ChatPullRequestMobileCiProps) {
-  const [visited] = createSignal<boolean>((previous) => previous || props.presented);
+/** Native CI owners retain requests and mutations across the host's nested pages. */
+export function ChatPullRequestMobileChecks(props: ChatPullRequestMobileCiProps) {
   return (
-    <div class="chat-pr-mobile">
-      <ChatPullRequestMobileRecovery {...props} />
-      <Show when={visited() && props.pullRequest}>
-        {(pullRequest) => (
-          <ChatCiAutomationPanel
+    <MobilePullRequestSection {...props}>
+      {(pullRequest) => (
+        <>
+          <ChatCiDetailsPanel
             pullRequest={pullRequest()}
             gateway={props.gateway}
             sessionKey={props.sessionKey}
-            sessionId={props.sessionId ?? ""}
             presented={props.presented}
             inline
-            menuPresentation
           />
-        )}
-      </Show>
-    </div>
+          <Show when={pullRequest().checksUrl}>
+            {(url) => (
+              <a
+                class="chat-pr-mobile__checks-link"
+                href={url()}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Icon name="externalLink" />
+                <span>{t("chat.pullRequests.openChecks")}</span>
+              </a>
+            )}
+          </Show>
+        </>
+      )}
+    </MobilePullRequestSection>
+  );
+}
+
+export function ChatPullRequestMobileMonitoring(props: ChatPullRequestMobileCiProps) {
+  return (
+    <MobilePullRequestSection {...props}>
+      {(pullRequest) => (
+        <ChatCiAutomationPanel
+          pullRequest={pullRequest()}
+          gateway={props.gateway}
+          sessionKey={props.sessionKey}
+          sessionId={props.sessionId ?? ""}
+          presented={props.presented}
+          inline
+          menuPresentation
+        />
+      )}
+    </MobilePullRequestSection>
   );
 }

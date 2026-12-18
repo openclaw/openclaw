@@ -5,8 +5,8 @@ import type { SessionsCatalogReadResult } from "../../../../packages/gateway-pro
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { buildCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
-import { catalogMessageId } from "./catalog-message-id.ts";
 import { catalogList } from "./chat-pane-catalog.test-support.ts";
+import { catalogMessageId } from "./chat-pane-catalog.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import {
   installTranscriptDomMocks,

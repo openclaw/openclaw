@@ -3,7 +3,6 @@ export {
   assertNoSymlinkParents,
   assertNoSymlinkParentsSync,
   buildChannelMetadata,
-  buildUntrustedChannelMetadata,
   canonicalPathFromExistingAncestor,
   compileSafeRegexDetailed,
   ensurePortAvailable,

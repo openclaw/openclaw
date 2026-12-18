@@ -13,6 +13,7 @@ import {
   MAX_NODES,
   type MembershipTarget,
   type OwnerDeviceNode,
+  type SignedStatement,
   type UnixSeconds,
 } from "../statements/types.js";
 import { parseStatement } from "../statements/validate.js";
@@ -31,13 +32,31 @@ import {
   type OwnerApprover,
 } from "./state.js";
 
-export async function registerNodeInvite(
+export async function registerInviteRecord<T extends "InviteCap" | "NodeInviteCap">(
   state: AuthorityState,
   input: unknown,
   proofKey: Uint8Array,
   context: WriteContext,
+  options: {
+    type: T;
+    validateLifetime: (
+      cap: SignedStatement<T>["body"],
+      now: UnixSeconds,
+    ) => { code: "expired" | "limit_reached"; detail: string } | null;
+    limitDetail: string;
+    insert: (
+      kept: AuthorityState,
+      record: {
+        cap: SignedStatement<T>["body"];
+        proof_key: string;
+        status: "open";
+        pending: null;
+        created_by: OwnerApprover;
+      },
+    ) => AuthorityState;
+  },
 ): Promise<AuthorityResult> {
-  const parsed = parseStatement(input, "NodeInviteCap");
+  const parsed = parseStatement(input, options.type);
   if (!parsed.ok) {
     return refuse(state, parsed.code, parsed.detail);
   }
@@ -58,36 +77,58 @@ export async function registerNodeInvite(
   if ((await inviteSecretHash(proofKey)) !== cap.secret_hash) {
     return refuse(state, "bad_proof", "proof key does not match secret_hash");
   }
-  if (cap.expires_at <= context.now) {
-    return refuse(state, "expired", "invite expired");
+  const lifetime = options.validateLifetime(cap, context.now);
+  if (lifetime) {
+    return refuse(state, lifetime.code, lifetime.detail);
   }
-  if (
-    cap.expires_at <= cap.created_at ||
-    cap.expires_at - cap.created_at > MAX_NODE_INVITE_LIFETIME_SECONDS ||
-    cap.expires_at - context.now > MAX_NODE_INVITE_LIFETIME_SECONDS
-  ) {
-    return refuse(state, "limit_reached", "a node invite lasts at most one hour");
-  }
+  // Spent records go first, so the cap counts only invites that can still matter.
   const kept = withoutSpentInvites(state, context.now).state;
   if (kept.invites[cap.invite_id] || kept.node_invites[cap.invite_id]) {
     return refuse(state, "invite_used", "invite id already registered");
   }
   if (Object.keys(kept.invites).length + Object.keys(kept.node_invites).length >= MAX_INVITES) {
-    return refuse(state, "limit_reached", `a claw keeps at most ${MAX_INVITES} invites`);
+    return refuse(state, "limit_reached", options.limitDetail);
   }
-  return applied({
-    ...kept,
-    node_invites: {
-      ...kept.node_invites,
-      [cap.invite_id]: {
-        cap,
-        proof_key: proofKeyHex(proofKey),
-        status: "open",
-        pending: null,
-        created_by:
-          verified.authority.kind === "root" ? "root" : await fingerprint(parsed.statement.signer),
-      },
+  const createdBy: OwnerApprover =
+    verified.authority.kind === "root" ? "root" : await fingerprint(parsed.statement.signer);
+  return applied(
+    options.insert(kept, {
+      cap,
+      proof_key: proofKeyHex(proofKey),
+      status: "open",
+      pending: null,
+      created_by: createdBy,
+    }),
+  );
+}
+
+/** Register a single-use NodeInviteCap directly; member and node invite IDs share one namespace. */
+export async function registerNodeInvite(
+  state: AuthorityState,
+  input: unknown,
+  proofKey: Uint8Array,
+  context: WriteContext,
+): Promise<AuthorityResult> {
+  return registerInviteRecord(state, input, proofKey, context, {
+    type: "NodeInviteCap",
+    validateLifetime: (cap, now) => {
+      if (cap.expires_at <= now) {
+        return { code: "expired", detail: "invite expired" };
+      }
+      if (
+        cap.expires_at <= cap.created_at ||
+        cap.expires_at - cap.created_at > MAX_NODE_INVITE_LIFETIME_SECONDS ||
+        cap.expires_at - now > MAX_NODE_INVITE_LIFETIME_SECONDS
+      ) {
+        return { code: "limit_reached", detail: "a node invite lasts at most one hour" };
+      }
+      return null;
     },
+    limitDetail: `a claw keeps at most ${MAX_INVITES} invites`,
+    insert: (kept, record) => ({
+      ...kept,
+      node_invites: { ...kept.node_invites, [record.cap.invite_id]: record },
+    }),
   });
 }
 

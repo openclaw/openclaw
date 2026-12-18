@@ -8,13 +8,24 @@ import {
 import {
   buildAgentMainSessionKey,
   DEFAULT_MAIN_KEY,
+  isAcpSessionKey,
+  isDashboardSessionKey,
+  isPinnableSession,
+  isSubagentSessionKey,
   normalizeMainKey,
   parseAgentSessionKeyParts,
   type ParsedAgentSessionKey,
+  type PinnableSessionMetadata,
 } from "@openclaw/session-url-contract";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 
-export { buildAgentMainSessionKey, DEFAULT_MAIN_KEY };
+export {
+  buildAgentMainSessionKey,
+  DEFAULT_MAIN_KEY,
+  isAcpSessionKey,
+  isDashboardSessionKey,
+  isSubagentSessionKey,
+};
 export const DEFAULT_AGENT_ID = "main";
 const DEFAULT_MAIN_SESSION_KEY = buildAgentMainSessionKey({
   agentId: DEFAULT_AGENT_ID,
@@ -67,32 +78,17 @@ export function resolveUiSessionNavigationParentKey(
   return normalizeOptionalString(row?.parentSessionKey) ?? normalizeOptionalString(row?.spawnedBy);
 }
 
-export function isPinnableUiSessionRow(row: {
-  sidebarParentKey?: string;
-  sidebarParentHidden?: boolean;
-  key: string;
-  parentSessionKey?: string | null;
-  spawnedBy?: string | null;
-  sidebarRoot?: boolean;
-}): boolean {
-  if (isSubagentSessionKey(row.key)) {
+export function isPinnableUiSessionRow(
+  row: {
+    key: string;
+    sidebarParentKey?: string;
+    sidebarParentHidden?: boolean;
+  } & PinnableSessionMetadata,
+): boolean {
+  if (!row.sidebarRoot && (row.sidebarParentKey || row.sidebarParentHidden)) {
     return false;
   }
-  if (row.sidebarRoot) {
-    return true;
-  }
-  if (row.sidebarParentKey || row.sidebarParentHidden || normalizeOptionalString(row.spawnedBy)) {
-    return false;
-  }
-  const parentSessionKey = normalizeOptionalString(row.parentSessionKey);
-  if (!parentSessionKey) {
-    return true;
-  }
-  const parsed = parseAgentSessionKey(row.key);
-  if (!parsed?.agentId) {
-    return false;
-  }
-  return parentSessionKey === buildAgentMainSessionKey({ agentId: parsed.agentId });
+  return isPinnableSession(row.key, row, parseAgentSessionKey(row.key));
 }
 
 export function canToggleSessionPin(row: {
@@ -424,24 +420,4 @@ export function isSessionKeyTiedToAgent(
     return normalizeAgentId(parsed.agentId) === normalizedAgentId;
   }
   return normalizedAgentId === normalizeAgentId(defaultAgentId);
-}
-
-function hasSessionKeyPrefix(sessionKey: string | undefined | null, prefix: string): boolean {
-  const raw = normalizeLowercaseStringOrEmpty(sessionKey);
-  return (
-    raw.startsWith(prefix) ||
-    normalizeLowercaseStringOrEmpty(parseAgentSessionKey(raw)?.rest).startsWith(prefix)
-  );
-}
-
-export function isSubagentSessionKey(sessionKey: string | undefined | null): boolean {
-  return hasSessionKeyPrefix(sessionKey, "subagent:");
-}
-
-export function isAcpSessionKey(sessionKey: string | undefined | null): boolean {
-  return hasSessionKeyPrefix(sessionKey, "acp:");
-}
-
-export function isDashboardSessionKey(sessionKey: string | undefined | null): boolean {
-  return hasSessionKeyPrefix(sessionKey, "dashboard:");
 }

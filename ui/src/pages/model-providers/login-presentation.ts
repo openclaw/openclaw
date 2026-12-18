@@ -1,5 +1,9 @@
-import { action, createMemo, createOptimistic } from "solid-js";
+import { createMemo, createOptimistic } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
+import {
+  createPendingAction,
+  createRetirementLifetime,
+} from "../../lib/reactive/pending-action.ts";
 
 export function createLoginSavingPresentation(options: {
   getScope: () => { context: ApplicationContext; connectionEpoch: number; agentId: string | null };
@@ -13,14 +17,13 @@ export function createLoginSavingPresentation(options: {
         agentId: string | null;
       }
     | undefined;
-  let lifetime = Promise.withResolvers<void>();
+  const lifetime = createRetirementLifetime();
   const scope = createMemo(() => {
     options.observe();
     return identity;
   });
   function reset(): void {
-    lifetime.resolve();
-    lifetime = Promise.withResolvers<void>();
+    lifetime.retire();
     identity = undefined;
   }
   const presentation = createMemo(() => {
@@ -29,24 +32,7 @@ export function createLoginSavingPresentation(options: {
     const [chatSaving, setChatSaving] = createOptimistic(false);
     return { wizardSaving, setWizardSaving, chatSaving, setChatSaving };
   });
-  const present = action(function* (
-    showSaving: () => void,
-    operation: Promise<void>,
-    retired: Promise<void>,
-    isCurrent: () => boolean,
-    failed: (error: unknown) => void,
-  ) {
-    try {
-      if (isCurrent()) {
-        showSaving();
-      }
-      yield Promise.race([operation, retired]);
-    } catch (error) {
-      if (isCurrent()) {
-        failed(error);
-      }
-    }
-  });
+  const present = createPendingAction();
 
   return {
     synchronize: (): void => {
@@ -68,8 +54,8 @@ export function createLoginSavingPresentation(options: {
       options.notify();
     },
     reset,
-    dispose: () => lifetime.resolve(),
-    retired: () => lifetime.promise,
+    dispose: lifetime.dispose,
+    retired: lifetime.current,
     wizardSaving: () => presentation().wizardSaving(),
     chatSaving: () => presentation().chatSaving(),
     async run(
@@ -81,13 +67,14 @@ export function createLoginSavingPresentation(options: {
     ): Promise<void> {
       await Promise.resolve();
       const display = presentation();
-      return present(
-        () => (kind === "wizard" ? display.setWizardSaving(true) : display.setChatSaving(true)),
-        operation,
+      return present({
+        pending: operation,
         retired,
         isCurrent,
-        failed,
-      );
+        optimistic: () =>
+          kind === "wizard" ? display.setWizardSaving(true) : display.setChatSaving(true),
+        onError: failed,
+      });
     },
   };
 }

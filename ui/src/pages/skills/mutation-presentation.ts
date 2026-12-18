@@ -1,15 +1,11 @@
-import {
-  action,
-  affects,
-  createMemo,
-  createOptimistic,
-  createOptimisticStore,
-  createSignal,
-  onSettled,
-  refresh,
-} from "solid-js";
+import { createMemo, createOptimistic, createOptimisticStore, createSignal } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import {
+  createPendingAction,
+  createRetirementLifetime,
+  waitForSettled,
+} from "../../lib/reactive/pending-action.ts";
 import type { SkillsState } from "../../lib/skills/index.ts";
 
 type MutationScope = {
@@ -26,7 +22,7 @@ export function createSkillsMutationPresentation(deps: {
   readEpoch: () => number;
   active: () => boolean;
 }) {
-  let lifetime = Promise.withResolvers<void>();
+  const lifetime = createRetirementLifetime();
   const acceptedSkills = createMemo(() => deps.readSkills()?.skills);
   const presentation = createMemo(() => {
     const scope = deps.scope();
@@ -40,34 +36,12 @@ export function createSkillsMutationPresentation(deps: {
     view: ReturnType<typeof presentation>;
     intent: { skillKey: string; operation: SkillsState["skillOperation"] };
   } | null>(null);
-  const presentMutation = action(function* (
-    view: ReturnType<typeof presentation>,
-    pending: Promise<void>,
-    retired: Promise<void>,
-    expected?: { skillKey: string; enabled: boolean },
-  ) {
-    if (isCurrent(view, retired)) {
-      view.setSaving(true);
-      if (expected) {
-        view.setRows((rows) => {
-          const row = rows.find((skill) => skill.skillKey === expected.skillKey);
-          if (row) {
-            row.disabled = !expected.enabled;
-          }
-        });
-      }
-      affects(view.rows);
-    }
-    yield Promise.race([pending, retired]);
-    if (isCurrent(view, retired)) {
-      yield refresh(view.rows);
-    }
-  });
+  const presentMutation = createPendingAction();
 
   function isCurrent(view: MutationScope, retired: Promise<void>) {
     return (
       deps.active() &&
-      retired === lifetime.promise &&
+      retired === lifetime.current() &&
       view.client === deps.state.client &&
       view.epoch === deps.readEpoch() &&
       view.agentId === deps.state.skillsAgentId &&
@@ -83,13 +57,12 @@ export function createSkillsMutationPresentation(deps: {
       return current?.view === presentation() ? current.intent : null;
     },
     retire() {
-      lifetime.resolve();
-      lifetime = Promise.withResolvers<void>();
+      lifetime.retire();
       setToggle(null);
     },
     async run(task: () => Promise<void>, expected?: { skillKey: string; enabled: boolean }) {
       const view = presentation();
-      const retired = lifetime.promise;
+      const retired = lifetime.current();
       let intent: ReturnType<typeof toggle> = null;
       try {
         const previous = deps.state.skillOperation;
@@ -105,13 +78,24 @@ export function createSkillsMutationPresentation(deps: {
           };
           setToggle(intent);
         }
-        await Promise.race([
-          new Promise<void>((resolve) => {
-            onSettled(resolve);
-          }),
+        await waitForSettled(retired);
+        await presentMutation({
+          pending,
           retired,
-        ]);
-        await presentMutation(view, pending, retired, expected);
+          isCurrent: () => isCurrent(view, retired),
+          targets: [view.rows],
+          optimistic: () => {
+            view.setSaving(true);
+            if (expected) {
+              view.setRows((rows) => {
+                const row = rows.find((skill) => skill.skillKey === expected.skillKey);
+                if (row) {
+                  row.disabled = !expected.enabled;
+                }
+              });
+            }
+          },
+        });
         await pending;
       } catch (error) {
         if (isCurrent(view, retired)) {

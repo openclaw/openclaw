@@ -4,10 +4,16 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { Icon } from "./icon.tsx";
 import { Popover, type PopoverHandle } from "./popover.tsx";
 
-export function SettingsSectionHelp(props: { id: string; section: string; children: JSX.Element }) {
+export function SettingsSectionHelp(props: {
+  id: string;
+  section?: string;
+  label?: string;
+  lazy?: boolean | "while-open";
+  children: JSX.Element;
+}) {
   const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
   let popover!: PopoverHandle;
-  const label = () => t("common.helpFor", { section: props.section });
+  const label = () => props.label ?? t("common.helpFor", { section: props.section ?? "" });
   return (
     <span class="settings-section__docs">
       <button
@@ -27,7 +33,7 @@ export function SettingsSectionHelp(props: { id: string; section: string; childr
         {(anchor) => (
           <Popover
             ref={(handle) => (popover = handle)}
-            lazy="while-open"
+            lazy={props.lazy ?? "while-open"}
             id={props.id}
             label={label()}
             class="settings-section__help-popover"

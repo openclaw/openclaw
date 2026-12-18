@@ -1,17 +1,12 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { Errored, Loading, lazy, onSettled } from "solid-js";
-import { LazyViewError } from "../components/solid/lazy-view-error.tsx";
+import { StaleChunkLazyError } from "../components/solid/lazy-view-error.tsx";
 import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
 import { yieldAfterLayout } from "../lib/layout-frame.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import type { OpenClawShellProps } from "./app-host.tsx";
 import { bootComposerElement, finishBootFrame } from "./boot-composer.ts";
-import {
-  cancelStaleChunkRecovery,
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-  scheduleStaleChunkReload,
-} from "./stale-chunk-reload.ts";
+import { isStaleChunkImportError, scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 type ShellLoaderProps = OpenClawShellProps & { fallback: SolidJSX.Element };
 
@@ -49,31 +44,19 @@ function ShellLoadError(props: { error: unknown; reset: () => void }): SolidJSX.
     }
     return () => {
       active = false;
-      if (isStaleChunkImportError(props.error)) {
-        cancelStaleChunkRecovery();
-      }
     };
   });
-  const retry = async () => {
-    const stale = isStaleChunkImportError(props.error);
-    const reloading =
-      stale && (await retryStaleChunkReloadWhenReachable({ canReload: () => active }));
-    if (active && !reloading) {
-      props.reset();
-    }
-  };
   const failure = () => (
-    <LazyViewError
+    <StaleChunkLazyError
       error={props.error}
-      stale={isStaleChunkImportError(props.error)}
+      reset={props.reset}
+      cancelOnDispose
+      resetOnReloadFailure
       subtitle={
         bootComposerElement() && isStaleChunkImportError(props.error)
           ? t("lazyView.bootDraftRecovery")
           : undefined
       }
-      onRetry={() => {
-        void retry();
-      }}
     />
   );
   return (

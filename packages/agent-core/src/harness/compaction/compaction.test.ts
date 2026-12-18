@@ -1,5 +1,5 @@
+import type { Usage } from "@openclaw/ai";
 import { assert, describe, expect, expectTypeOf, it } from "vitest";
-import type { Usage } from "../../llm.js";
 import type { AgentMessage } from "../../types.js";
 import type { SessionTreeEntry } from "../types.js";
 import type { CompactionRetentionConstraints } from "./compaction-cut-point.js";

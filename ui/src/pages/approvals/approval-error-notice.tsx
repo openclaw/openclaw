@@ -1,4 +1,4 @@
-import { Errored } from "solid-js";
+import { Show, createOptimistic } from "solid-js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RetryAction } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -8,30 +8,23 @@ export function ApprovalErrorNotice(props: {
   onRetry?: () => void;
   retryDisabled?: boolean;
 }) {
-  const readError = () => {
-    if (props.error) {
-      throw new Error(props.error);
-    }
-    return null;
-  };
+  const [error, setError] = createOptimistic(() => props.error);
   return (
-    <Errored
-      fallback={(error, reset) => (
+    <Show when={error()}>
+      {(message) => (
         <InlineAlert tone="danger" role="alert">
-          {formatUiError(error())}
+          {formatUiError(message())}
           {props.onRetry ? (
             <RetryAction
               disabled={props.retryDisabled}
               onRetry={() => {
+                setError(null);
                 props.onRetry?.();
-                reset();
               }}
             />
           ) : null}
         </InlineAlert>
       )}
-    >
-      {readError()}
-    </Errored>
+    </Show>
   );
 }

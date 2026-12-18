@@ -44,7 +44,7 @@ import type { McpServerForm } from "./mcp-server-form.ts";
 import { McpServersForm } from "./mcp-servers-form.tsx";
 import { CopyButton } from "./solid/copy-button.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { Popover, type PopoverHandle } from "./solid/popover.tsx";
+import { SettingsSectionHelp } from "./solid/settings-section-help.tsx";
 import {
   DocsLink,
   SettingsEmpty,
@@ -95,44 +95,6 @@ type SavedConfigSnapshot = Parameters<typeof resolveEditableSnapshotConfig>[0];
 function savedServers(snapshot: SavedConfigSnapshot): Readonly<Record<string, unknown>> {
   const mcp = asNullableRecord(resolveEditableSnapshotConfig(snapshot)?.mcp);
   return asNullableRecord(mcp?.servers) ?? {};
-}
-
-function McpServersHelp() {
-  const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
-  let popover!: PopoverHandle;
-  return (
-    <span class="settings-section__docs">
-      <button
-        ref={setTrigger}
-        type="button"
-        class="settings-section__help-button"
-        aria-label={t("mcpPage.serversHelp")}
-        aria-controls="mcp-servers-help"
-        aria-haspopup="dialog"
-        onClick={() => popover.overlay.request(!popover.overlay.open)}
-      >
-        <span aria-hidden="true">
-          <Icon name="circleQuestionMark" />
-        </span>
-      </button>
-      <Show when={trigger()}>
-        {(anchor) => (
-          <Popover
-            ref={(handle) => (popover = handle)}
-            id="mcp-servers-help"
-            label={t("mcpPage.serversHelp")}
-            class="settings-section__help-popover"
-            anchor={anchor()}
-            placement="bottom-end"
-          >
-            <div class="settings-section__help-panel">
-              <p>{t("mcpPage.runtimeHint")}</p>
-            </div>
-          </Popover>
-        )}
-      </Show>
-    </span>
-  );
 }
 
 function RowStatus(props: { server: McpServerSummary; runtime: McpServerRuntime }) {
@@ -590,7 +552,13 @@ export function McpServersCard(props: McpServersCardProps) {
                 <Icon name="plus" />
                 {t("mcpServers.add")}
               </button>
-              <McpServersHelp />
+              <SettingsSectionHelp
+                id="mcp-servers-help"
+                label={t("mcpPage.serversHelp")}
+                lazy={false}
+              >
+                <p>{t("mcpPage.runtimeHint")}</p>
+              </SettingsSectionHelp>
             </>
           }
           notice={

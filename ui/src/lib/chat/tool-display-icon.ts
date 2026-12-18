@@ -1,5 +1,5 @@
 import { TOOL_DISPLAY_BASE } from "../../../../src/agents/tool-display-config.js";
-import { iconData, type IconName } from "../../components/icon-data.ts";
+import { isIconName, type IconName } from "../../components/icon-data.ts";
 
 const tools = new Map<string, { icon: string }>(Object.entries(TOOL_DISPLAY_BASE.tools));
 
@@ -16,10 +16,6 @@ const TOOL_NAME_ALIASES = new Map([
   ["find", "web_search"],
   ["glob", "web_search"],
 ]);
-
-function isIconName(name: string): name is IconName {
-  return Object.hasOwn(iconData, name);
-}
 
 export function resolveToolDisplayIcon(name: string): IconName {
   const key = name.trim().toLowerCase();

@@ -16,8 +16,8 @@ import { claimConversationProviderState, cleanupSessionResources } from "../sess
 import { createNodeLlmRuntime } from "../stream.js";
 import { withProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
 import type { Context, Model, SimpleStreamOptions } from "../types.js";
-import { createZeroUsage } from "../usage.test-support.js";
 import { isTransientNetworkError } from "../utils/retryable-network-errors.js";
+import { createZeroUsage } from "../utils/usage.js";
 import {
   closeOpenAICodexWebSocketSessions,
   extractOpenAICodexAccountId,

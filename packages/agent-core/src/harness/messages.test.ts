@@ -1,6 +1,6 @@
 import type { Message } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
-import { createZeroUsage } from "../../../ai/src/usage.test-support.js";
+import { createZeroUsage } from "../../../ai/src/utils/usage.js";
 import type { AgentMessage } from "../types.js";
 import { convertToLlm, createCustomMessage } from "./messages.js";
 

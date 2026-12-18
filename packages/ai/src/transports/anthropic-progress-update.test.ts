@@ -2,7 +2,7 @@ import type { AssistantMessage, Context } from "@openclaw/llm-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { getAiTransportHost } from "../host.js";
-import { createZeroUsage } from "../usage.test-support.js";
+import { createZeroUsage } from "../utils/usage.js";
 import {
   anthropicContentBlockDelta,
   anthropicContentBlockStart,

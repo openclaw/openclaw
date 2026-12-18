@@ -5,16 +5,16 @@ import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { resolveManagedCompletionsOutput } from "./openai-completions-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
+import {
+  createAzureOpenAIResponsesTransportStreamFn,
+  createOpenAIResponsesTransportStreamFn,
+} from "./openai-responses-client.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import {
   resolveResponsesMaxTokens,
   sanitizeOpenAICodexResponsesParams,
 } from "./openai-responses-params-internal.js";
 import { resolveOpenAIResponsesRequestServiceTier } from "./openai-responses-payload-policy.js";
-import {
-  createAzureOpenAIResponsesTransportStreamFn,
-  createOpenAIResponsesTransportStreamFn,
-} from "./openai-responses-transport.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 
 const SIMPLE_TRANSPORT_API_ALIAS: Record<string, Api> = {

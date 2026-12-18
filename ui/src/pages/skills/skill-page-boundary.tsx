@@ -9,7 +9,13 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { PluginDetailLoadingHero } from "../plugins/detail-loading-hero.tsx";
 
-export function SkillPageBoundary(props: { onBack: () => void; children: JSX.Element }) {
+export function SkillLazyBoundary(props: {
+  dismissLabel: string;
+  onDismiss: () => void;
+  dismissDisabled?: boolean;
+  loadingFallback: JSX.Element;
+  children: JSX.Element;
+}) {
   let active = true;
   onSettled(() => () => {
     active = false;
@@ -19,8 +25,8 @@ export function SkillPageBoundary(props: { onBack: () => void; children: JSX.Ele
       fallback={(error, reset) => (
         <InlineAlert tone="danger" role="alert">
           {formatUiError(error())}{" "}
-          <button class="btn" onClick={() => props.onBack()}>
-            {t("common.back")}
+          <button class="btn" disabled={props.dismissDisabled} onClick={() => props.onDismiss()}>
+            {props.dismissLabel}
           </button>{" "}
           <button
             class="btn"
@@ -35,8 +41,20 @@ export function SkillPageBoundary(props: { onBack: () => void; children: JSX.Ele
         </InlineAlert>
       )}
     >
-      <Loading fallback={<SkillPageLoading />}>{props.children}</Loading>
+      <Loading fallback={props.loadingFallback}>{props.children}</Loading>
     </Errored>
+  );
+}
+
+export function SkillPageBoundary(props: { onBack: () => void; children: JSX.Element }) {
+  return (
+    <SkillLazyBoundary
+      dismissLabel={t("common.back")}
+      onDismiss={() => props.onBack()}
+      loadingFallback={<SkillPageLoading />}
+    >
+      {props.children}
+    </SkillLazyBoundary>
   );
 }
 

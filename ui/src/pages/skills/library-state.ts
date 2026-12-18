@@ -1,14 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  action,
-  affects,
-  createMemo,
-  createOptimistic,
-  createOptimisticStore,
-  createStore,
-  onSettled,
-  refresh,
-} from "solid-js";
+import { createMemo, createOptimistic, createOptimisticStore, createStore } from "solid-js";
 import type {
   SkillLibraryEntry,
   SkillLibraryFile,
@@ -34,6 +25,11 @@ import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
+import {
+  createPendingAction,
+  createRetirementLifetime,
+  waitForSettled,
+} from "../../lib/reactive/pending-action.ts";
 import { assertUploadsEnabled, uploadsEnabled } from "../../lib/uploads.ts";
 
 registerSkillLibraryEnglish();
@@ -156,7 +152,7 @@ export function createSkillLibrary(
     });
   }
   const [local, setLocal] = createStore({ importOpen: false, newFilePath: "", query: "" });
-  let lifetime = Promise.withResolvers<void>();
+  const lifetime = createRetirementLifetime();
   const connectionScope = createMemo(
     () => (gateway.snapshot?.phase === "connected" ? gateway.capture() : null),
     { equals: (a, b) => a?.client === b?.client && a?.epoch === b?.epoch },
@@ -172,40 +168,10 @@ export function createSkillLibrary(
     const [saving, setSaving] = createOptimistic(false);
     return { scope, entries, setEntries, entry, setEntry, saving, setSaving };
   });
-  const presentMutation = action(function* (
-    view: ReturnType<typeof presentation>,
-    pending: Promise<void>,
-    retired: Promise<void>,
-    expected?: LibraryExpectedChange,
-  ) {
-    if (isCurrent(view, retired)) {
-      view.setSaving(true);
-      if (expected) {
-        view.setEntries((rows) => {
-          const entry = rows.find((row) => row.skillId === expected.skillId);
-          if (entry) {
-            Object.assign(entry, expected.values);
-          }
-        });
-        view.setEntry((entry) =>
-          entry?.skillId === expected.skillId ? { ...entry, ...expected.values } : entry,
-        );
-      }
-      affects(view.entries);
-      affects(view.entry);
-    }
-    yield Promise.race([pending, retired]);
-    if (isCurrent(view, retired)) {
-      yield Promise.all([refresh(view.entries), refresh(view.entry)]);
-    }
-  });
-  function isCurrent(view: ReturnType<typeof presentation>, retired: Promise<void>) {
-    return retired === lifetime.promise && view.scope !== null && gateway.isCurrent(view.scope);
-  }
-  function retire() {
-    lifetime.resolve();
-    lifetime = Promise.withResolvers<void>();
-  }
+  const presentMutation = createPendingAction();
+  const isCurrent = (view: ReturnType<typeof presentation>, retired: Promise<void>) =>
+    retired === lifetime.current() && view.scope !== null && gateway.isCurrent(view.scope);
+  const retire = lifetime.retire;
   function clearFeedback() {
     data.error = null;
     data.notice = null;
@@ -302,19 +268,33 @@ export function createSkillLibrary(
       return;
     }
     const view = mutation ? presentation() : null;
-    const retired = lifetime.promise;
+    const retired = lifetime.current();
     data.busy = true;
     clearFeedback();
     const pending = settle(work, connection);
     if (view) {
       try {
-        await Promise.race([
-          new Promise<void>((resolve) => {
-            onSettled(resolve);
-          }),
+        await waitForSettled(retired);
+        await presentMutation({
+          pending,
           retired,
-        ]);
-        await presentMutation(view, pending, retired, expected);
+          isCurrent: () => isCurrent(view, retired),
+          targets: [view.entries, view.entry],
+          optimistic: () => {
+            view.setSaving(true);
+            if (expected) {
+              view.setEntries((rows) => {
+                const entry = rows.find((row) => row.skillId === expected.skillId);
+                if (entry) {
+                  Object.assign(entry, expected.values);
+                }
+              });
+              view.setEntry((entry) =>
+                entry?.skillId === expected.skillId ? { ...entry, ...expected.values } : entry,
+              );
+            }
+          },
+        });
       } catch (error) {
         if (isCurrent(view, retired)) {
           data.error = formatUiError(error);

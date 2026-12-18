@@ -720,20 +720,6 @@ function buildDockerE2eHarnessEntries(): Record<string, string> {
 function buildAgentCoreDistEntries(): Record<string, string> {
   return {
     index: "packages/agent-core/src/index.ts",
-    agent: "packages/agent-core/src/agent.ts",
-    "agent-loop": "packages/agent-core/src/agent-loop.ts",
-    llm: "packages/agent-core/src/llm.ts",
-    "runtime-deps": "packages/agent-core/src/runtime-deps.ts",
-    types: "packages/agent-core/src/types.ts",
-    validation: "packages/agent-core/src/validation.ts",
-    "harness/messages": "packages/agent-core/src/harness/messages.ts",
-    "harness/env/kill-tree": "packages/agent-core/src/harness/env/kill-tree.ts",
-    "harness/compaction": "packages/agent-core/src/harness/compaction/compaction.ts",
-    "harness/branch-summarization":
-      "packages/agent-core/src/harness/compaction/branch-summarization.ts",
-    "harness/prompt-template-arguments":
-      "packages/agent-core/src/harness/prompt-template-arguments.ts",
-    "harness/utils/truncate": "packages/agent-core/src/harness/utils/truncate.ts",
   };
 }
 

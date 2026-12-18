@@ -104,10 +104,7 @@ export function resolveAssistantAttachmentAvailability(
     } else if (
       cached.status === "available" &&
       cached.mediaTicket &&
-      (cached.refreshAfter !== undefined
-        ? cached.refreshAfter <= now
-        : !cached.mediaTicketExpiresAt ||
-          cached.mediaTicketExpiresAt - now <= ASSISTANT_ATTACHMENT_MEDIA_TICKET_REFRESH_SKEW_MS)
+      (resolveMediaTicketRefreshAt(cached.mediaTicketExpiresAt, cached.refreshAfter) ?? 0) <= now
     ) {
       if (resource.pending) {
         return cached;
@@ -444,6 +441,20 @@ function setAssistantAttachmentAvailability(
   scheduleAssistantAttachmentRefresh(resource, availability);
 }
 
+export const resolveMediaTicketRefreshAt = (
+  expiresAt?: number,
+  refreshAfter?: number,
+  expiryOnly = false,
+): number | undefined =>
+  expiresAt === undefined
+    ? undefined
+    : expiryOnly
+      ? expiresAt
+      : Math.min(
+          refreshAfter ?? expiresAt - ASSISTANT_ATTACHMENT_MEDIA_TICKET_REFRESH_SKEW_MS,
+          expiresAt,
+        );
+
 function scheduleAssistantAttachmentRefresh(
   resource: ChatMediaResource<AssistantAttachmentAvailability>,
   availability: AssistantAttachmentAvailability,
@@ -453,11 +464,8 @@ function scheduleAssistantAttachmentRefresh(
     availability.recoverable &&
     !availability.retryAttempted
       ? availability.checkedAt + ASSISTANT_ATTACHMENT_UNAVAILABLE_RETRY_MS
-      : availability.status === "available" &&
-          availability.mediaTicket &&
-          availability.mediaTicketExpiresAt
-        ? (availability.refreshAfter ??
-          availability.mediaTicketExpiresAt - ASSISTANT_ATTACHMENT_MEDIA_TICKET_REFRESH_SKEW_MS)
+      : availability.status === "available" && availability.mediaTicket
+        ? resolveMediaTicketRefreshAt(availability.mediaTicketExpiresAt, availability.refreshAfter)
         : undefined;
   scheduleChatMediaResourceRefresh(resource, refreshAt, () => {
     if (resource.value !== availability) {

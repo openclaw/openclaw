@@ -6,6 +6,7 @@ import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { DiscordIdentityState } from "./discord-identity-state.ts";
+import { IdentityLoadError } from "./identity-load-error.tsx";
 
 const PICKER_WIDTH = "width:340px;max-width:100%;min-width:0";
 
@@ -183,18 +184,7 @@ export function DiscordIdentity() {
           />
         </div>
       </Show>
-      <Show when={view.read().error}>
-        {(error) => (
-          <div class="settings-row identity-error" role="alert" data-settings-info>
-            <span class="settings-row__desc">{error()}</span>
-            <div class="settings-row__control">
-              <button class="btn btn--sm" onClick={() => void state.load()}>
-                {t("common.retry")}
-              </button>
-            </div>
-          </div>
-        )}
-      </Show>
+      <IdentityLoadError error={view.read().error} onRetry={() => void state.load()} />
     </>
   );
 }

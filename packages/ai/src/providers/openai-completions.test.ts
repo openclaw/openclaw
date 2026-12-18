@@ -63,7 +63,7 @@ vi.mock("openai", () => {
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { collectEventTypes } from "../transports/openai-stream-cases.test-support.js";
-import { createZeroUsage } from "../usage.test-support.js";
+import { createZeroUsage } from "../utils/usage.js";
 import {
   streamOpenAICompletions,
   streamSimpleOpenAICompletions,

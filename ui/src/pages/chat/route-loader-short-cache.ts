@@ -1,7 +1,7 @@
 import { controlUiSessionSlug, SESSION_UUID_SUFFIX_RE } from "@openclaw/session-url-contract";
+import type { ControlUiSessionPathTarget as SessionPathTarget } from "@openclaw/session-url-contract/parse";
 import type { RouteLocation } from "@openclaw/uirouter";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type { SessionPathTarget } from "../../app-session-route-paths.ts";
 import {
   consumeSessionNavigationHandoff,
   prepareSessionNavigationHandoff,
