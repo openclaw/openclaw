@@ -95,13 +95,14 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
-  request?: { timeoutMs?: number };
+  request?: { timeoutMs?: number; prompt?: string };
 };
 
 export type ResolveImageModelRequest = (
   entry: MediaUnderstandingModelConfig,
   headerNames: string[],
   useBearer: boolean,
+  useHeader?: boolean,
 ) => Promise<MediaUnderstandingModelConfig["request"]>;
 
 export async function resolveImageRequestEndpoint(
@@ -183,7 +184,7 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   maxChars?: number;
   timeoutMs: number;
   prompt: string;
-  hasConfiguredPrompt: boolean;
+  hasExplicitPrompt: boolean;
 } {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
@@ -206,11 +207,14 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
     maxBytes,
     maxChars,
     timeoutMs,
+    // An explicit request supplies the complete prompt. Output trimming
+    // still applies even when we omit the generated length hint.
     prompt:
-      maxChars && capability !== "audio"
+      params.request?.prompt ??
+      (maxChars && capability !== "audio"
         ? `${basePrompt} Respond in at most ${maxChars} characters.`
-        : basePrompt,
-    hasConfiguredPrompt: Boolean(configuredPrompt),
+        : basePrompt),
+    hasExplicitPrompt: params.request?.prompt !== undefined || Boolean(configuredPrompt),
   };
 }
 

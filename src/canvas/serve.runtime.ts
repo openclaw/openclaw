@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
@@ -66,7 +67,10 @@ export async function handleCanvasDocumentHttpRequest(
       lowerPath.endsWith(".html") || lowerPath.endsWith(".htm")
         ? "text/html"
         : ((await detectMime({ filePath: opened.realPath })) ?? "application/octet-stream");
-    const body = mime === "text/html" ? opened.buffer.toString("utf8") : opened.buffer;
+    const body =
+      mime === "text/html" && !isUtf8(opened.buffer)
+        ? opened.buffer.toString("utf8")
+        : opened.buffer;
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", mime === "text/html" ? "text/html; charset=utf-8" : mime);
     res.setHeader("Content-Length", String(Buffer.byteLength(body)));

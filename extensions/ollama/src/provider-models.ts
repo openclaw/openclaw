@@ -120,7 +120,7 @@ export const mergeOllamaModelShowInfo = (
     info.capabilities === undefined &&
     model.capabilities !== undefined &&
     isOllamaRemoteModel(model) &&
-    !isOllamaEmbeddingOnlyModel(model);
+    !isOllamaNonChatModel(model);
   const parameterCount =
     info.parameterCount ??
     model.parameterCount ??
@@ -198,13 +198,28 @@ function buildOllamaModelShowCacheKey(
   return `${resolveOllamaApiBase(apiBase)}|${model.name}|${version}|${authScope}`;
 }
 
-export function hasOllamaModelShowInfo(info: OllamaModelShowInfo): boolean {
+function hasOllamaModelShowInfo(info: OllamaModelShowInfo): boolean {
   return (
     info.parameterCount !== undefined ||
     info.contextWindow !== undefined ||
     (info.capabilities?.length ?? 0) > 0 ||
     info.thinkingLevelMap !== undefined
   );
+}
+
+function supportsOllamaCompletion(
+  model: OllamaModelShowInfo | OllamaModelWithContext,
+  requireCompletion = false,
+): boolean {
+  // Remote lists can omit completion. An explicit show response is authoritative.
+  if (!requireCompletion && "capabilitiesFromList" in model && model.capabilitiesFromList) {
+    return !isOllamaNonChatModel(model);
+  }
+  return model.capabilities?.includes("completion") ?? !requireCompletion;
+}
+
+export function hasOllamaChatModelShowInfo(info: OllamaModelShowInfo): boolean {
+  return hasOllamaModelShowInfo(info) && supportsOllamaCompletion(info);
 }
 
 function parseOllamaParameterSize(value: unknown): number | undefined {
@@ -405,13 +420,7 @@ export async function enrichOllamaCompletionModels(
       opts,
     );
     for (const model of batch) {
-      const canComplete = model.capabilities?.includes("completion");
-      if (
-        isOllamaEmbeddingOnlyModel(model) ||
-        (!canComplete &&
-          (opts?.requireCompletionCapability ||
-            (model.capabilities && !model.capabilitiesFromList)))
-      ) {
+      if (!supportsOllamaCompletion(model, opts?.requireCompletionCapability)) {
         continue;
       }
       completionModels.push(model);
@@ -427,9 +436,13 @@ export function isOllamaCloudModel(modelName: string | undefined): boolean {
   return isCloudModelRef(modelName);
 }
 
-export function isOllamaEmbeddingOnlyModel(model: OllamaTagModel): boolean {
-  return (
-    model.capabilities?.includes("embedding") === true && !model.capabilities.includes("completion")
+// Remote tags can advertise only tools or vision. Reject a known non-chat
+// task without treating those partial lists as a denial of completion.
+const NON_CHAT_TASKS = new Set(["embedding", "decision", "image", "speech", "reranking"]);
+
+export function isOllamaNonChatModel({ capabilities }: OllamaTagModel): boolean {
+  return Boolean(
+    capabilities?.some((task) => NON_CHAT_TASKS.has(task)) && !capabilities.includes("completion"),
   );
 }
 
@@ -643,6 +656,7 @@ export async function buildOllamaProvider(
     quiet?: boolean;
     discoveryMode?: "strict";
     onListedModels?: (names: string[]) => void;
+    selectModel?: (models: readonly OllamaTagModel[]) => OllamaTagModel | undefined;
   },
 ): Promise<ModelProviderConfig> {
   const apiBase = resolveOllamaApiBase(configuredBaseUrl);
@@ -654,7 +668,9 @@ export async function buildOllamaProvider(
   if (reachable) {
     opts?.onListedModels?.(models.map((model) => model.name));
   }
-  const discovered = await enrichOllamaCompletionModels(apiBase, models, auth);
+  const match = opts?.selectModel?.(models);
+  const candidates = opts?.selectModel ? (match ? [match] : []) : models;
+  const discovered = await enrichOllamaCompletionModels(apiBase, candidates, auth);
   return {
     baseUrl: apiBase,
     api: "ollama",

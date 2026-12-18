@@ -275,6 +275,7 @@ async function prepareSessionStatusDetails(
         outputTokens: entry?.outputTokens,
         cacheRead: entry?.cacheRead,
         cacheWrite: entry?.cacheWrite,
+        cacheUnmeasuredInput: entry?.cacheUnmeasuredInput,
         totalTokens: total ?? null,
         totalTokensFresh,
         remainingTokens: remaining,

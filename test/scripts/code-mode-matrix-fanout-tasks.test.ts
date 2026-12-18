@@ -209,7 +209,6 @@ it("scores child submissions and rejects incorrect, missing, excessive, and prem
   ];
   for (const [check, patch] of invalid) {
     const checks = await evaluate(patch);
-    expect(Object.values(checks).every(Boolean), check).toBe(false);
     expect(checks[check], check).toBe(false);
   }
   await fs.writeFile(

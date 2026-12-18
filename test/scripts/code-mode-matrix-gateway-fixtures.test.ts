@@ -41,8 +41,8 @@ type Invocation<T> = {
   results: { details: T; content: { type: string; text: string }[] }[];
 };
 
-function prepare(task: GatewayMatrixTask, repetition = 2) {
-  const fixture = createGatewayMatrixFixture(task, repetition);
+function prepare(task: GatewayMatrixTask) {
+  const fixture = createGatewayMatrixFixture(task, 2);
   const root = tempDirs.make("openclaw-code-mode-matrix-");
   const pluginDir = path.join(root, "plugin");
   fs.mkdirSync(pluginDir);

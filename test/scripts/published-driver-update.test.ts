@@ -120,6 +120,7 @@ it("resolves the exact candidate through the extended-stable selector without a 
         status: "resolved",
         selector: "extended-stable",
         version,
+        nodeEngine: null,
         packageSpec: "openclaw@2026.10.33",
       });
       const manifest = await (await fetch(registryUrl + "/openclaw/2026.10.33")).json();

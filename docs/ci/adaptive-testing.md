@@ -42,12 +42,12 @@ can be rebased onto repository-relative identities. Global setup dependencies
 apply to every file. A cache shared across incompatible runtime or pool
 identities is treated as missing.
 
-Dependencies under `.artifacts/vitest-workers/` describe generated modules,
-not their complete source inputs. Any file that reaches one of these modules
-keeps its execution outcome but exports `null` dependencies. Historical graphs
-with these paths are also treated as unknown by selection and dependency-based
-model features. This keeps affected files in the shadow candidate set until a
-compiler-owned source projection is available.
+The reporter maps verified `.artifacts/vitest-workers/` outputs to all compiler
+repository inputs, including absent optional inputs. This build graph cannot
+qualify test omission or prove runtime access coverage. Unmatched paths stay
+unknown. `dependencyReason` identifies missing, invalid, compiled, ambiguous and
+oversized graphs; `dependencyCoverage` counts them. Older captures remain
+`unattributed`. Reasons yield to graph and outcome evidence at the limit.
 
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.
@@ -104,16 +104,16 @@ and context. Changes to configuration or include files during execution cannot
 rewrite that frozen identity. A missing or invalid terminal receipt leaves the
 incomplete snapshot available if the artifact upload runs.
 
-If expanded dependency paths exceed the export limit, the capture first uses a
-version-2 observation payload: one shared `dependencyPaths` table with integer
-references in each file's `dependencies` array. Readers resolve those references
-before graph selection or model scoring; missing edges remain `null`. Small
-exports and frozen pre-execution snapshots keep version 1. Both versions remain
-readable, including retained historical artifacts. The outer export stays version 1.
-If the compact payload still exceeds the limit, the capture retains
-terminal outcomes and the frozen snapshot with all dependencies set to `null`,
-and emits a warning. Missing graph data still requires conservative selection.
-If that smaller export also exceeds the limit, the incomplete snapshot remains.
+Large graphs use version-2 payloads with shared paths and integer references.
+Repeated lists use `dependencySets`: shared prefix/suffix lengths and remaining
+indexes. Files use `dependencySet`, leaving `dependencies: null` for older readers.
+Projection and decoding cap expansion at 8,388,608 edges. Native graphs reserve
+budget first; whole projected graphs follow in inventory order while they fit.
+Remaining projections stay unknown. Historical formats remain readable; small
+exports, frozen snapshots and envelopes keep version 1. Oversized compact
+payloads retry native graphs before dropping dependencies. Outcomes and frozen
+snapshots remain. Byte-limit reductions warn. Missing graphs require conservative
+selection; oversized outcome-only exports leave the incomplete snapshot.
 
 Before launching each observed Vitest child, the shard wrapper also writes
 `launch.json`. It records the actual checkout commit/tree and whether tracked or
@@ -175,11 +175,11 @@ The producer must have completed and published before the current run began.
 Restore has a shared ten-second deadline and does not retry requests. Missing
 history or unavailable APIs produce an empty bundle and preserve full execution.
 
-Within each eligible run, restore prefers larger archives, breaking ties by
-publication time and artifact ID. Compressed size is a coverage heuristic, not a
-guarantee of file count, complete results or compatible inputs. Invalid sizes and
-archives above the download limit are ineligible. Larger transfers can consume
-more of the same restore deadline; this preference does not change test execution.
+Within an eligible run, restore prefers larger archives, breaking ties by
+publication time and artifact ID. Compressed size estimates coverage; it does not
+guarantee file count, complete results or compatible inputs. Invalid or oversized
+archives are ineligible. Larger transfers consume more of the restore deadline.
+This preference leaves test execution unchanged.
 
 The bundle is shared through a same-run artifact. Test jobs download it without
 additional token permissions. Each bundle binds the current workflow run,
@@ -192,7 +192,9 @@ Identical top-level subtrees need no download. Only changed prior subtrees are
 expanded recursively, at most two requests at a time, avoiding the full-repository
 tree truncation limit. Every
 response must be complete, and the tree responses share a 32 MiB budget;
-comparisons with 600 or more changed paths remain ineligible. This uses the same
+comparisons with 600 or more changed paths remain ineligible. Confirmed oversized
+comparisons skip sibling archives, preserving the allowance for older runs.
+Other failures retain sibling attempts. This uses the
 ten-second restore deadline and includes removed paths, rename endpoints, and file-mode changes.
 The native inventory callback consumes this
 bound comparison; it does not substitute the launch record's comparison base.

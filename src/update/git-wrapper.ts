@@ -38,36 +38,24 @@ export async function retireStandaloneGitWrapper(params: {
     pathApi.join(checkoutRoot, "dist", "entry.js"),
     pathApi.join(resolveGitReleasePrefix(), GIT_RELEASE_LAUNCHER),
   ];
-  const seen = new Set<string>();
+  const wrapperPaths = new Set(
+    searchDirs.filter(Boolean).map((directory) => path.resolve(directory, wrapperName)),
+  );
 
-  for (const directory of searchDirs) {
-    if (!directory) {
-      continue;
-    }
-    const wrapperPath = path.resolve(directory, wrapperName);
-    if (seen.has(wrapperPath)) {
-      continue;
-    }
-    seen.add(wrapperPath);
-
+  for (const wrapperPath of wrapperPaths) {
     let stat;
-    try {
-      stat = await fs.lstat(wrapperPath, { bigint: true }).catch(ignoreMissingPath);
-    } catch (error) {
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    if (
-      !stat ||
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.size > 4096n ||
-      (platform !== "win32" && (stat.mode & 0o111n) === 0n)
-    ) {
-      continue;
-    }
-
     let contents: string;
     try {
+      stat = await fs.lstat(wrapperPath, { bigint: true }).catch(ignoreMissingPath);
+      if (
+        !stat ||
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.size > 4096n ||
+        (platform !== "win32" && (stat.mode & 0o111n) === 0n)
+      ) {
+        continue;
+      }
       contents = await fs.readFile(wrapperPath, "utf8");
     } catch (error) {
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };

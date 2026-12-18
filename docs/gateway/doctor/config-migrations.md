@@ -20,8 +20,10 @@ Doctor publishes shared-state schema during an update.
   commands or Gateway startup.
 - **Gateway startup** applies deterministic config and stored automation
   migrations, including after direct package installs and container replacement.
-  Startup does not rewrite legacy config keys: invalid legacy config stays
-  unchanged and startup prints the `openclaw doctor --fix` hint. An interactive
+  Startup does not rewrite legacy config keys, with one exception: on a writable,
+  unmanaged node config without `gateway.mode: "local"`, `openclaw node run` and
+  the macOS node worker save the repair with a backup when it yields valid config.
+  Other invalid legacy config stays unchanged and startup prints the `openclaw doctor --fix` hint. An interactive
   terminal can offer to run Doctor and retry once; headless services stop. A valid
   config mounted as a single file stays unchanged with a warning. If a migration
   fails, startup names it and `openclaw doctor --fix`, and retries on the next start.
@@ -65,13 +67,12 @@ wins unless the note says otherwise.
 | `tools.toolSearch.codeTimeoutMs`                                                                               | removed                                                          | Tool Search activation preserved                                                                      |
 | `tools.codeMode.runtime: "quickjs-wasi"` (global and per-agent)                                                | `tools.codeMode.executor: "quickjs"`                             | Configs with no runtime use the `node` default; see [Code Mode executors](/tools/code-mode/executors) |
 | `tools.codeMode.languages`, `agents.entries.*.tools.codeMode.languages`                                        | removed                                                          | Code Mode runs JavaScript; activation and limits preserved                                            |
-| `talk.voiceId`, `talk.voiceAliases`, `talk.modelId`, `talk.outputFormat`, `talk.apiKey`                        | `talk.provider` + `talk.providers.<provider>`                    | Realtime voice config lives under `talk.realtime.*`                                                   |
+| `talk.voiceId`, `talk.voiceAliases`, `talk.modelId`, `talk.outputFormat`, `talk.apiKey` | missing `talk.providers.<provider>` fields | Filled by the ElevenLabs plugin; see [Talk speech fields](#talk-speech-fields) |
 | `messages.tts`                                                                                                 | top-level `tts`                                                  | Old `prefsPath` kept in shared machine state; the preferences file stays intact                       |
 | `messages.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)                                           | `tts.providers.<provider>`                                       |                                                                                                       |
 | `messages.tts.provider: "edge"` / `messages.tts.providers.edge`                                                | `tts.provider: "microsoft"` / `tts.providers.microsoft`          |                                                                                                       |
+| `tts.enabled` (root, agents, supported channels and accounts, Discord `voice.tts`, Voice Call defaults) | `auto` at the same scope | `true` → `"always"`, `false` → `"off"`; an existing `auto` wins. Omit both to inherit a parent mode |
 | TTS speaker fields `voice` / `voiceName` / `voiceId`                                                           | `speakerVoice` / `speakerVoiceId`                                |                                                                                                       |
-| `channels.<id>.tts.<provider>`, `channels.<id>.accounts.<accountId>.tts.<provider>`                            | `...tts.providers.<provider>`                                    | All channels except Discord                                                                           |
-| `channels.<id>.voice.tts.<provider>`, `channels.<id>.accounts.<accountId>.voice.tts.<provider>`                | `...voice.tts.providers.<provider>`                              | All channels except Discord                                                                           |
 | `plugins.entries.voice-call.config.tts.<provider>`                                                             | `plugins.entries.voice-call.config.tts.providers.<provider>`     |                                                                                                       |
 | `plugins.entries.voice-call.config.tts.provider: "edge"` / `...tts.providers.edge`                             | `provider: "microsoft"` / `...tts.providers.microsoft`           |                                                                                                       |
 | `plugins.entries.voice-call.config.provider: "log"`                                                            | `"mock"`                                                         | Voice Call plugin migration                                                                           |
@@ -83,12 +84,14 @@ wins unless the note says otherwise.
 | `tools.exec.security` + `tools.exec.ask`                                                                       | `tools.exec.mode`                                                |                                                                                                       |
 | `tools.exec.timeoutSec`                                                                                        | `tools.exec.timeoutSeconds`                                      |                                                                                                       |
 | `session.idleMinutes`                                                                                          | `session.reset.idleMinutes`                                      |                                                                                                       |
+| `threadBindings.spawnSubagentSessions`, `threadBindings.spawnAcpSessions` | `threadBindings.spawnSessions` | An explicit `spawnSessions` wins at each session, channel, or account scope; otherwise any `false` wins |
 | `session.maintenance.pruneDays`, `session.resetByType.dm`                                                      | `session.maintenance.pruneAfter`, `session.resetByType.direct`   |                                                                                                       |
-| `session.maintenance.rotateBytes`                                                                              | removed                                                          |                                                                                                       |
+| `session.maintenance.rotateBytes` | removed | No replacement; other [session maintenance settings](/gateway/config-agents/sessions#session) stay |
 | `messages.responsePrefix` with explicit channel blocks                                                         | channel/account `responsePrefix`                                 | Global fallback kept for implicit and custom channels                                                 |
 | `channels.whatsapp.messagePrefix`, `messages.messagePrefix`                                                    | `channels.whatsapp.responsePrefix`                               |                                                                                                       |
 | `channels.whatsapp.ackReaction`                                                                                | `messages.ackReaction` and `ackReactionScope`                    | Where translatable                                                                                    |
 | `web.enabled`                                                                                                  | `channels.whatsapp.enabled`                                      |                                                                                                       |
+| Discord, Google Chat, Slack `dm.policy`, `dm.allowFrom` | `dmPolicy`, `allowFrom` at the same scope | Review conflicts manually |
 | `channels.slack.identity`                                                                                      | `channels.slack.postAs`                                          |                                                                                                       |
 | channel/account `heartbeat` or `heartbeatVisibility` blocks                                                    | ordinary automation delivery                                     | [Heartbeat cutover](#heartbeat-to-ordinary-automations)                                               |
 | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path                      | shared SQLite state                                              |                                                                                                       |
@@ -96,18 +99,22 @@ wins unless the note says otherwise.
 | `models.providers.*.contextTokens`, `contextWindow` (provider level)                                           | per-model entries                                                | Existing per-model values win; unrepresentable agent caps are reported                                |
 | `plugins.entries.github-copilot.config.discovery.enabled`                                                      | removed                                                          | Copilot refreshes its catalog automatically                                                           |
 | `mcp.servers.*.type`, `nodeHost.mcp.servers.*.type`                                                            | `transport`                                                      | `http` → `streamable-http`, `sse` → `sse`; `type: "stdio"` removed                                    |
-| `mcp.servers.*.disabled`                                                                                       | `mcp.servers.*.enabled` (inverted)                               |                                                                                                       |
+| `disabled` in `mcp.servers.*` and `nodeHost.mcp.servers.*` | `enabled` (inverted) | An existing `enabled` boolean wins |
 | MCP `connectTimeout` / `connect_timeout` / `timeout`                                                           | `connectionTimeoutMs` / `requestTimeoutMs`                       |                                                                                                       |
-| MCP snake-case server fields                                                                                   | camelCase fields                                                 |                                                                                                       |
+| MCP `workingDirectory` | `cwd` | Both MCP server maps |
+| MCP `supports_parallel_tool_calls`, `ssl_verify`, `client_cert`, `client_key` | `supportsParallelToolCalls`, `sslVerify`, `clientCert`, `clientKey` | Both MCP server maps |
+| MCP `codex.default_tools_approval_mode` | `codex.defaultToolsApprovalMode` | Both MCP server maps |
 | `tools.media.image/audio/video.models`                                                                         | `tools.media.models` with `capabilities`                         | An audio-only model gains `capabilities: ["audio"]`                                                   |
 | `tools.media.asyncCompletion`                                                                                  | removed                                                          |                                                                                                       |
 | media model `deepgram` options                                                                                 | `providerOptions.deepgram`                                       |                                                                                                       |
 | `tools.message.allowCrossContextSend` (root and per-agent)                                                     | `tools.message.crossContext`                                     | Effective permissions preserved, including a per-agent `false`                                        |
 | `tools.web.x_search.apiKey`                                                                                    | `plugins.entries.xai.config.webSearch.apiKey`                    |                                                                                                       |
+| `tools.web.x_search` `enabled`, `model`, `inlineCitations`, `maxTurns`, `timeoutSeconds`, `cacheTtlMinutes` | `plugins.entries.xai.config.xSearch` | Existing plugin settings win |
 | `agents.defaults.pdfMaxBytesMb`                                                                                | `agents.defaults.pdfMaxMb`                                       |                                                                                                       |
 | generation model defaults                                                                                      | `agents.defaults.mediaModels.{image,video,music}`                |                                                                                                       |
 | top-level `defaultModel`                                                                                       | `agents.defaults.model`                                          |                                                                                                       |
 | `agents.list`                                                                                                  | keyed `agents.entries`                                           | [Agent roster migration](#agent-roster-migration)                                                     |
+| `bindings[].match.peer.kind: "dm"` | `"direct"` | Route and ACP bindings; only the exact lowercase value changes |
 | `agents.entries.<id>.workspace: null`                                                                          | removed                                                          | Normal workspace resolution applies                                                                   |
 | `agents.defaults.models` as an allowlist                                                                       | `agents.defaults.modelPolicy.allow`                              | [Copied model allowlists](#copied-model-allowlists)                                                   |
 | `agents.defaults.compaction.memoryFlush.model`                                                                 | removed                                                          | [Details](#memory-flush-model-selection)                                                              |
@@ -145,7 +152,20 @@ When Doctor removes retired tuning knobs, it prints one notice, for example:
 
 The Voice Call plugin supplies its own migrations. Current-format settings win over
 legacy values, and Doctor reports retained destinations. Plugin bundle files keep
-their external MCP `type` format; an unknown bundle HTTP transport is rejected.
+their external MCP `type` format; an unknown bundle HTTP transport is rejected. In
+both MCP server maps, existing correctly typed options win over old spellings.
+
+Flat TTS provider settings move into `tts.providers` at the top level and in Voice
+Call defaults. Channel and account overrides use the channel's supported schema;
+Feishu accepts `tts.providers.<provider>`. Discord `voice.tts.<provider>` blocks are
+[retired inputs](#retired-inputs).
+
+### Talk speech fields
+
+Doctor trims Talk provider IDs. The ElevenLabs plugin fills missing speech fields
+for `talk.provider`, the sole provider, or `elevenlabs` when none exists. With
+several providers and no selection, Doctor leaves the old fields; set
+`talk.provider` to a key in `talk.providers`, then run `openclaw doctor --fix`.
 
 Explicit QuickJS selection works even when generic plugins are disabled or
 allowlisted. An explicit deny or disabled entry for `code-mode-quickjs` still blocks
@@ -444,9 +464,10 @@ credentials, `gateway run --ambient-channels` still controls whether Teams runs.
 
 ### Talk realtime inheritance
 
-Doctor copies inherited Voice Call realtime provider settings into `talk.realtime`.
-Explicit Talk settings win and SecretRefs stay references. After the repair,
-realtime Talk reads only `talk.realtime`.
+Doctor fills missing `talk.realtime` settings from Voice Call, including in valid
+configs and during published updates that run Doctor without `--fix`. Explicit Talk
+settings win and SecretRefs stay references. Repeating the repair only fills missing
+destinations. After the repair, realtime Talk reads only `talk.realtime`.
 
 ### ACP session metadata
 
@@ -612,6 +633,10 @@ skip these files with a warning and keep working.
 If an OAuth key is unavailable, sign in again with
 `openclaw models auth login --provider openai`. If a sidecar is missing, fix
 `OPENCLAW_OAUTH_DIR` or restore the file, then rerun `openclaw doctor --fix`.
+
+`openclaw doctor --fix` removes `plugins.load.paths` entries that alias an
+available bundled plugin and keeps independent `--link` paths. Other
+[Matrix DM policies](/channels/matrix#access-and-policy) stay nested.
 
 Telegram SQLite update-offset versions 1 and 2 stay supported; Doctor moves them to
 version 3 after a verified backup.

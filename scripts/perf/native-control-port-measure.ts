@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -10,7 +9,7 @@ import {
   closeDefaultRetainedNativeWorkerSource,
   createRetainedNativeWorker,
 } from "../../src/infra/worker-native-lifecycle.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 assert(mode === "timing" || mode === "allocation");
@@ -118,9 +117,6 @@ async function batch() {
   complete = undefined;
   fail = undefined;
 }
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
 const inspector = new Session();
 const pauses: number[] = [];
 const observer = new PerformanceObserver((entries) => {
@@ -181,7 +177,7 @@ try {
           };
         })
         .filter((entry) => entry.messages > 0),
-      sampledAllocatedBytes: profile ? allocated(profile.profile.head) : undefined,
+      sampledAllocatedBytes: profile ? sumSampledHeapBytes(profile.profile.head) : undefined,
       gc: {
         count: pauses.length,
         totalMs: pauses.reduce((sum, value) => sum + value, 0),

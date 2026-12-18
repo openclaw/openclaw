@@ -14,6 +14,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
 } from "../../state/openclaw-state-db-cache.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   authProfileSourceExists,
   captureAuthProfileFileIdentityAsync,
@@ -468,16 +469,14 @@ it.each(["publish", "retire"] as const)(
   "settles cold file admission against an overtaking owner %s",
   async (action) => {
     const { databasePath } = fixture();
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const enteredGate = createEnteredGate();
     const original = fs.promises.stat;
     vi.spyOn(fs.promises, "stat").mockImplementationOnce(async (...args) => {
       const result = await original(...args).then(
         (value) => ({ ok: true, value }) as const,
         (error: unknown) => ({ ok: false, error }) as const,
       );
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       if (!result.ok) {
         throw result.error;
       }
@@ -488,7 +487,7 @@ it.each(["publish", "retire"] as const)(
     const settled = Promise.allSettled([admitting]);
     let published;
     try {
-      await entered.promise;
+      await enteredGate.entered;
       if (action === "publish") {
         fs.writeFileSync(databasePath, "created synthetic database");
         published = readDatabasePathIdentitySync(databasePath);
@@ -497,7 +496,7 @@ it.each(["publish", "retire"] as const)(
         await closeOpenClawStateDatabaseAsync();
       }
     } finally {
-      release.resolve();
+      enteredGate.release();
     }
     expect(await settled).toEqual([
       action === "publish"
