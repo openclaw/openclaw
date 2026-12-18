@@ -145,7 +145,9 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 Choose **+ → Record audio**. Select **Stop recording** to attach the clip to your draft. Play it back, remove it, or select **Send**. **Cancel** discards the recording. Recordings in one message share a 16 MiB limit. Recording stops sooner if you reach the attachment limit.
 
-Use the Gateway’s built-in runtime with a model whose Responses endpoint accepts audio input. Remote workers, CLI backends and plugin runtimes cannot forward recordings. The model receives the WAV file and any text you type, not a transcript. If you select a voice note transcriber, the chat can show a caption with the clip. You can send a recording without a transcriber. When OpenClaw resends conversation history, it includes the newest recordings that fit in 16 MiB, starting with the current message. It marks older clips that do not fit as omitted rather than sending their captions.
+Use the Gateway’s built-in runtime with a model whose Responses endpoint accepts audio input. Remote workers, CLI backends and plugin runtimes other than local Codex cannot forward recordings. The model receives the WAV file and any text you type, not a transcript. If you select a voice note transcriber, the chat can show a caption with the clip. You can send a recording without a transcriber. With the built-in runtime, when OpenClaw resends conversation history, it includes the newest recordings that fit in 16 MiB, starting with the current message. It marks older clips that do not fit as omitted rather than sending their captions.
+
+With local Codex, the owner can send one WAV recording up to 3 MiB per message using a ChatGPT account and a model that advertises audio input. Use **Record audio** in a regular chat. Attaching an ordinary audio file does not opt in. OpenClaw sends only the current recording to Codex. Codex can retain the audio in its thread history, including after you resume the thread. If the recording cannot be sent, send text instead.
 
 To send editable text instead, use the microphone for dictation.
 

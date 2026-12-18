@@ -136,13 +136,15 @@ export async function prepareChatSendAttachments(params: {
               provider: resolvedSessionModel.provider,
               modelId: resolvedSessionModel.model,
             });
-            if (
-              model?.api !== "openai-responses" ||
-              (!model.input?.includes("audio") &&
-                !snapshot?.acceptedDiscoveryOrigins?.some(
-                  ({ provider }) => provider === model.provider,
-                ))
-            ) {
+            const acceptsRecording =
+              model?.nativeRuntime === "codex"
+                ? model.input?.includes("audio")
+                : model?.api === "openai-responses" &&
+                  (model.input?.includes("audio") ||
+                    snapshot?.acceptedDiscoveryOrigins?.some(
+                      ({ provider }) => provider === model.provider,
+                    ));
+            if (!acceptsRecording) {
               throw new Error(unsupported);
             }
             for (const index of recordings) {

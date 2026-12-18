@@ -219,6 +219,7 @@ export function createCodexAppServerAgentHarness(
     },
     delegatedExecutionPluginIds: ["voice-call"],
     contextEngineHostCapabilities: CODEX_APP_SERVER_CONTEXT_ENGINE_HOST_CAPABILITIES,
+    supportsRecordedAudio: true,
     conversationToolPolicySupport: "exact",
     nativeModelPolicySupport: "exact",
     promptProjection: "external",

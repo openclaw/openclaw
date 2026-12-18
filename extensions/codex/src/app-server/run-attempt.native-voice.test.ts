@@ -1,0 +1,148 @@
+import path from "node:path";
+import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
+import { loadUserTurnTranscriptRecorderFactoryForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { expect, it } from "vitest";
+import { CodexAppServerRpcError } from "./client.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
+import {
+  createCodexRuntimePlanFixture,
+  createTestParams,
+  threadStartResult,
+  createStartedThreadHarness,
+  createResumeHarness,
+  runCodexAppServerAttempt,
+  setupRunAttemptTestHooks,
+  tempDir,
+} from "./run-attempt-test-harness.js";
+import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
+import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
+import { createCodexTestOAuthProfile } from "./test-support.js";
+setupRunAttemptTestHooks();
+it(
+  "submits retained voice only on the admitted subscription turn",
+  { timeout: 120000 },
+  async () => {
+    const bytes = Buffer.from(
+      "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+      "hex",
+    );
+    const saved = await saveMediaBuffer(bytes, "audio/wav", "inbound", undefined, "clip.wav");
+    const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+    const model = "audio-model";
+    const p = createTestParams();
+    const respond = async (method: string) => {
+      if (method === "turn/start" && p.runId === "run-reject") {
+        throw new CodexAppServerRpcError({ code: -32602, message: "private-detail" }, method);
+      }
+      if (method === "thread/start" || method === "thread/resume") {
+        return {
+          ...threadStartResult("thread-1", { cwd: p.workspaceDir }),
+          model,
+          modelProvider: "openai",
+        };
+      }
+      if (method === "account/read") {
+        return { account: { type: "chatgpt", planType: "plus" }, requiresOpenaiAuth: true };
+      }
+      if (method === "model/list") {
+        return { data: [createModelFixture(model, ["text", "audio"])], nextCursor: null };
+      }
+      return undefined;
+    };
+    await attachSqliteSessionTarget(p, path.join(tempDir, "sessions.json"), "session-1");
+    p.timeoutMs = 90000;
+    p.agentId = "main";
+    p.senderIsOwner = true;
+    p.messageChannel = "webchat";
+    p.trigger = "user";
+    p.provider = "openai";
+    p.modelId = model;
+    const api = "openai-chatgpt-responses";
+    p.model = { ...p.model, id: model, provider: p.provider, api };
+    p.authProfileStore.profiles["openai:fixture"] = {
+      type: "token",
+      provider: "openai",
+      token: createCodexTestOAuthProfile("fixture-account").access,
+    };
+    p.runtimePlan = createCodexRuntimePlanFixture();
+    p.runtimePlan.auth = {
+      providerForAuth: "openai",
+      authProfileProviderForAuth: "openai",
+      forwardedAuthProfileId: "openai:fixture",
+      modelRoute: {
+        provider: "openai",
+        modelId: model,
+        api,
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        authRequirement: "subscription",
+        requestTransportOverrides: "none",
+      },
+    };
+    for (const step of ["voice", "text", "reject"]) {
+      const first = step === "voice";
+      p.runId = "run-" + step;
+      p.prompt = step === "text" ? "Continue" : "Listen";
+
+      const recorder = createRecorder({
+        input: {
+          text: p.prompt,
+          provenance: { kind: "external_user" },
+          idempotencyKey: p.runId + ":user",
+          media:
+            step !== "text"
+              ? [
+                  {
+                    kind: "audio",
+                    nativeAudio: true,
+                    url: "media://inbound/" + saved.id,
+                    contentType: "audio/wav",
+                    sizeBytes: bytes.length,
+                  },
+                ]
+              : [],
+        },
+        target: {
+          agentId: "main",
+          sessionId: p.sessionId,
+          sessionKey: p.sessionKey!,
+          storePath: p.sessionTarget!.storePath!,
+          sessionEntry: undefined,
+        },
+      });
+      await recorder.persistApproved();
+      p.userTurnTranscriptRecorder = recorder;
+      p.suppressNextUserMessagePersistence = true;
+      const h = first
+        ? createStartedThreadHarness(respond, { persistedThreads: [] })
+        : createResumeHarness("thread-1", respond, {
+            ...threadStartResult("thread-1", { cwd: p.workspaceDir }),
+            model,
+            modelProvider: "openai",
+          });
+      const run = runCodexAppServerAttempt(p);
+      if (step === "reject") {
+        await expect(run).rejects.toMatchObject({
+          userMessage: "Codex cannot send this recording. Send text instead.",
+        });
+        expect(h.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+        h.close();
+        continue;
+      }
+      await run.waitForTurnAccepted();
+      await h.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      expect((await run).terminal).toEqual({ kind: "ok" });
+      expect(h.requests.map((r) => r.method)).toContain(first ? "thread/start" : "thread/resume");
+      const binding = await readCodexAppServerBinding(p.sessionFile);
+      expect(binding?.threadId).toBe("thread-1");
+      h.close();
+      const turns = h.requests.filter((r) => r.method === "turn/start");
+      expect(turns).toHaveLength(1);
+      expect(turns[0]?.params).toMatchObject({ threadId: "thread-1" });
+      expect(JSON.stringify(turns).includes(bytes.toString("base64"))).toBe(first);
+      if (!first) {
+        expect(JSON.stringify(h.requests).includes("data:audio")).toBe(false);
+        expect(h.requests.map((r) => r.method)).not.toContain("thread/start");
+      }
+    }
+  },
+);

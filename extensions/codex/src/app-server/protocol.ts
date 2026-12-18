@@ -94,6 +94,10 @@ export type CodexUserInput =
       url: string;
     }
   | {
+      type: "audio";
+      url: string;
+    }
+  | {
       type: "localImage";
       path: string;
     }

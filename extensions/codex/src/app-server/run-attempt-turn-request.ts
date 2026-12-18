@@ -22,7 +22,7 @@ import {
   utf8JsonByteLength,
 } from "./attempt-diagnostics.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
-import { codexPreparedInferenceApi } from "./auth-types.js";
+import { codexPreparedInferenceAuthKind, codexPreparedInferenceApi } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   requireCodexSupervisionModelSelection,
@@ -37,11 +37,18 @@ import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { getCodexInferenceThread } from "./inference-routing.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
 import { listAllCodexAppServerModels } from "./models.js";
+import {
+  nativeVoiceInput,
+  supportsNativeVoice,
+  voiceUnavailable,
+  withNativeVoice,
+} from "./native-voice.js";
 import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
 import { readCodexRateLimitsRevision } from "./rate-limit-cache.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   emitCodexAppServerEvent,
   withCodexAppServerFastModeServiceTier,
@@ -156,6 +163,7 @@ export async function prepareCodexAttemptTurnRequest(
   };
   let cyberAccessProgram: ReturnType<typeof resolveCompatibleCyberAccessProgram>;
   let cyberAccessProgramFallback: EmbeddedRunAttemptResult["cyberAccessProgramFallback"];
+  let voiceSubmitted = false;
   const startCodexTurn = async (): Promise<CodexStartedTurn> => {
     const activeTurnRoute = await ensureCurrentThreadRoute();
     assertCodexSessionRuntimeOwnership(
@@ -479,8 +487,16 @@ export async function prepareCodexAttemptTurnRequest(
           builtPrompt.slice(promptInputRange.end);
         await recorder.captureModelPromptProjection(text, assertTurnCurrent);
       }
+      const voice = await nativeVoiceInput(runtimeParams, {
+        provider: selectedProvider,
+        model: selectedModel,
+        auth: codexPreparedInferenceAuthKind(connection.startupPreparedAuth),
+        local: !usesSupervisionConnection && connection.ownsLocalExecution(turnAppServer),
+        supportsAudio: () => supportsNativeVoice(turnClient, selectedModel, assertTurnCurrent),
+      });
+      voiceSubmitted = voice !== undefined;
       const startedTurn = assertCodexTurnStartResponse(
-        await turnClient.request("turn/start", turnStartParams, {
+        await turnClient.request("turn/start", withNativeVoice(turnStartParams, voice), {
           timeoutMs: params.timeoutMs,
           signal: runAbortController.signal,
           withCurrent: (write) =>
@@ -566,6 +582,14 @@ export async function prepareCodexAttemptTurnRequest(
           "Could not continue this chat. Review its latest status before trying again.",
         );
       }
+      if (
+        voiceSubmitted &&
+        error instanceof CodexAppServerRpcError &&
+        error.method === "turn/start" &&
+        error.code === -32602
+      ) {
+        throw voiceUnavailable();
+      }
       throw error;
     } finally {
       continuation?.dispose();
@@ -620,6 +644,9 @@ export async function prepareCodexAttemptTurnRequest(
   return {
     codexModelCallDiagnostics,
     startCodexTurn,
+    get voiceSubmitted() {
+      return voiceSubmitted;
+    },
     buildLlmOutputEvent,
     get cyberAccessProgram() {
       return cyberAccessProgram;

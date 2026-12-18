@@ -279,7 +279,12 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
-  if (!selection.builtIn && promptInputMedia(params).audio) {
+  if (
+    !selection.builtIn &&
+    promptInputMedia(params).audio &&
+    (!harness.supportsRecordedAudio ||
+      !promptInputMedia({ userTurnTranscriptRecorder: params.userTurnTranscriptRecorder }).audio)
+  ) {
     const message =
       "This runtime cannot send recordings. Choose a model with native audio input in the built-in runtime and try again.";
     throw new AgentHarnessPreflightError(message, { userMessage: message });

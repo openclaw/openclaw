@@ -72,6 +72,7 @@ import {
   type CodexAppServerCloseResult,
   type CodexAppServerTransport,
 } from "./transport.js";
+import { redactVoiceEcho } from "./voice-privacy.js";
 
 const CODEX_APP_SERVER_STDERR_TAIL_MAX = 2_000;
 const CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES = 3;
@@ -366,6 +367,10 @@ export class CodexAppServerClient {
       } catch (error) {
         if (
           !isCodexAppServerOverloadError(error) ||
+          (method === "turn/start" &&
+            isJsonObject(params) &&
+            Array.isArray(params.input) &&
+            params.input.some((part) => isJsonObject(part) && part.type === "audio")) ||
           retry >= CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES
         ) {
           throw error;
@@ -564,6 +569,7 @@ export class CodexAppServerClient {
     if (this.closed || !parsed || typeof parsed !== "object") {
       return;
     }
+    redactVoiceEcho(parsed);
     const message = parsed as RpcMessage;
     if (isRpcResponse(message)) {
       this.nativeExecutionObserved =

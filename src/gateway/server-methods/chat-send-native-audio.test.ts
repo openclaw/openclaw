@@ -312,3 +312,35 @@ it.each([[17], [9, 8]])(
     });
   },
 );
+
+it.each(["codex", "other"])(
+  "checks the recording route for %s before dispatch",
+  async (nativeRuntime) => {
+    await withOpenClawTestState({ label: "native-runtime-clip" }, async (state) => {
+      const params = attachmentParams("recording", "clip.wav", wav, { message: "Listen" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg: attachmentConfig(state) },
+        abortCleanup: () => {},
+        context: {
+          logGateway: createSubsystemLogger("test/native-audio"),
+          loadGatewayModelCatalog: async () => [
+            {
+              id: "fixture",
+              provider: "fixture",
+              name: "fixture",
+              nativeRuntime,
+              input: ["text", "audio"],
+            },
+          ],
+        },
+      });
+      expect(result.ok).toBe(nativeRuntime === "codex");
+      if (result.ok) {
+        expect(result.value.offloadedRefs[0]?.nativeAudio).toBe(true);
+      }
+    });
+  },
+);
