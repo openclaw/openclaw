@@ -69,6 +69,11 @@ function formatSessionCompanionQuestion(params: {
   ].join("\n");
 }
 
+// Loaded on first use so Gateway startup does not pull in the agent runner. One shared
+// load also covers an ask stopped before its load settled.
+let sideForkLoad: Promise<typeof import("../agents/session-side-fork.js")> | undefined;
+const loadSideFork = () => (sideForkLoad ??= import("../agents/session-side-fork.js"));
+
 export function createSessionCompanionAskRuntime(params: {
   getConfig: () => OpenClawConfig;
   threads: Map<string, SessionCompanionThread>;
@@ -145,8 +150,7 @@ export function createSessionCompanionAskRuntime(params: {
       run.cancellation ??= "timeout";
       controller.abort();
     }, SESSION_COMPANION_MAX_MS);
-    // Loaded on first use so Gateway startup does not pull in the agent runner.
-    const sideForkModule = import("../agents/session-side-fork.js");
+    const sideForkModule = loadSideFork();
     let sideFork: Awaited<typeof sideForkModule> | undefined;
     try {
       const entry = await racePromiseWithAbortSignal(request.readEntry(), signal);
