@@ -396,11 +396,12 @@ async function drainStoredChatOutbox(
         continue;
       }
       if (!pendingOptions?.pendingSettings && lane.freshAdmissions.size === 0) {
+        // Recovery may bind the physical session; retain only wakes for that accepted version.
         lane.rerun =
           lane.rerun &&
           waitingForHistory &&
           getChatHistoryLoadState(host).phase === "idle" &&
-          sameQueuedDeliveryVersion(current, storedItem) &&
+          sameQueuedDeliveryVersion(current, acceptedItem) &&
           !chatOutboxOwner(host).deferSubmissionWake(scope, current, () => {
             void scheduleStoredChatOutboxDrain(host, scope, dependencies);
           });

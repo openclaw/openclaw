@@ -126,7 +126,10 @@ it("keeps a recovered physical-session binding through a retired-history wake", 
     await vi.waitFor(() => expect(foregroundRequested).toBe(true));
     resuming = drain(host);
     await vi.waitFor(() => expect(delivery).toHaveBeenCalledOnce());
-    expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({ sessionId, sendRunId: runId });
+    expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
+      sessionId,
+      sendRunId: runId,
+    });
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     retireChatHistoryRead(host);
     wakes.push(
