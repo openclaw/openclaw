@@ -25,13 +25,11 @@ export type HeartbeatConfig = LegacyHeartbeatConfig;
 
 export function resolveLegacyHeartbeatFileAgentIds(cfg: OpenClawConfig): string[] {
   const enrolled = new Set(resolveLegacyHeartbeatAgents(cfg).map((agent) => agent.agentId));
-  // Explicit settings still own files when another agent's enrollment excludes them.
   return listAgentIds(cfg).filter(
     (agentId) => enrolled.has(agentId) || resolveLegacyHeartbeatConfig(cfg, agentId) !== undefined,
   );
 }
 
-/** Resolves heartbeat alert delivery, applying account > channel > defaults precedence. */
 export function resolveLegacyHeartbeatAlertsEnabled(params: {
   cfg: OpenClawConfig;
   channel: string;
@@ -39,22 +37,18 @@ export function resolveLegacyHeartbeatAlertsEnabled(params: {
 }): boolean {
   const { cfg, channel, accountId } = params;
 
-  // Webchat has no channel/account config branch, so only shared channel defaults apply.
   if (channel === "webchat") {
     const channelDefaults = cfg.channels?.defaults?.heartbeatVisibility;
     return channelDefaults?.showAlerts ?? true;
   }
 
-  // Layer 1: Global channel defaults
   const channelDefaults = cfg.channels?.defaults?.heartbeatVisibility;
 
-  // Layer 2: Per-channel config (at channel root level)
   const channelCfg = asOptionalRecord(cfg.channels?.[channel]);
   const perChannel = LegacyHeartbeatVisibilitySchema.parse(
     selectLegacyHeartbeatVisibility(channel, channelCfg)?.value,
   );
 
-  // Layer 3: Per-account config (most specific)
   const accounts = asOptionalRecord(channelCfg?.accounts);
   const accountCfg = accountId
     ? asOptionalRecord(resolveChannelAccountEntry(accounts, accountId, channel, (id) => id))
@@ -83,7 +77,6 @@ export function resolveLegacyHeartbeatConfig(
   return defaults || overrides ? { ...defaults, ...overrides } : undefined;
 }
 
-/** Resolve the cadence owned by the effective heartbeat configuration. */
 export function resolveLegacyHeartbeatIntervalMs(
   cfg: OpenClawConfig,
   overrideEvery?: string,
@@ -131,7 +124,6 @@ export function resolveLegacyHeartbeatAgents(cfg: OpenClawConfig): HeartbeatAgen
   return withAgentRosterFactsBatch(cfg, () => resolveLegacyHeartbeatAgentsInBatch(cfg));
 }
 
-/** Retire only the standalone acknowledgment; preserve every other prompt byte. */
 export function migrateHeartbeatPrompt(prompt: string): string {
   return prompt.replace(/(?<![\p{L}\p{N}_])HEARTBEAT_OK(?![\p{L}\p{N}_])/gu, "NO_REPLY");
 }
@@ -245,7 +237,6 @@ export function validateLegacyHeartbeatConfig(cfg: OpenClawConfig): void {
   }
 }
 
-/** Validation-only candidate; durable retirement must finish before this config is written. */
 export function projectRetiredHeartbeatConfig(cfg: OpenClawConfigWithLegacyRoster): OpenClawConfig {
   const next = inheritLegacyDefaultAgentId(cfg, structuredClone(cfg));
   migrateHeartbeatVisibility(next, []);
@@ -282,7 +273,6 @@ export function projectRetiredHeartbeatConfig(cfg: OpenClawConfigWithLegacyRoste
   return next;
 }
 
-/** Invalid legacy input stays with Doctor's normal config-refusal reporting. */
 export function tryProjectRetiredHeartbeatConfig(
   cfg: OpenClawConfigWithLegacyRoster,
 ): OpenClawConfig | undefined {

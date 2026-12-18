@@ -32,7 +32,6 @@ function clearPending(releaseAttachments: boolean): void {
   pending = null;
 }
 
-/** Transfer the created session's rejected turn and optional consent-gated retry to its pane. */
 export function prepareInitialTurnHandoff(
   sessionKey: string,
   item: ChatQueueItem,

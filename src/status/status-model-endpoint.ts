@@ -1,7 +1,6 @@
 import { captureSecretRedactionRegistrySnapshot } from "../logging/secret-redaction-registry.js";
 import { containsSecretSentinel } from "../secrets/sentinel.js";
 
-// Only fixed protocol paths are safe to disclose: custom paths can contain bearer credentials.
 const DISPLAYABLE_ENDPOINT_PATHS = new Set([
   "/",
   "/v1",
@@ -15,7 +14,6 @@ const DISPLAYABLE_ENDPOINT_PATHS = new Set([
   "/v1/chat/completions",
 ]);
 
-/** Bounded endpoint display for status; never retains URL credentials or custom paths. */
 export function formatModelEndpointUrl(rawUrl: string): string | undefined {
   if (rawUrl.length > 8192) {
     return undefined;
@@ -25,8 +23,6 @@ export function formatModelEndpointUrl(rawUrl: string): string | undefined {
     if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
       return undefined;
     }
-    // Hostnames are case-normalized by URL parsing. Suppress the whole endpoint
-    // when its origin contains a credential; redacting it would invent a destination.
     const hostname = url.hostname.toLowerCase();
     if (
       containsSecretSentinel(hostname) ||
@@ -48,4 +44,12 @@ export function formatModelEndpointUrl(rawUrl: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+export function formatStatusEndpoint(
+  rawUrl: string | undefined,
+  cacheKey: string | undefined,
+): string | undefined {
+  const url = rawUrl ? formatModelEndpointUrl(rawUrl) : undefined;
+  return cacheKey ? `${url ?? "unknown"} · cache key: ${cacheKey}` : url;
 }

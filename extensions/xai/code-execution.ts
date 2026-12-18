@@ -1,5 +1,9 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { jsonResult, readStringParam } from "openclaw/plugin-sdk/provider-web-search";
+import {
+  jsonResult,
+  readStringParam,
+  requireResponsesSearchTextAndCitations,
+} from "openclaw/plugin-sdk/provider-web-search";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   buildMissingCodeExecutionApiKeyPayload,
@@ -13,7 +17,6 @@ import {
 import {
   requestXaiResponsesTool,
   resolveXaiToolDefaultReasoningEffort,
-  requireXaiResponseTextAndCitations,
   XAI_RESPONSES_ENDPOINT,
 } from "./src/responses-tool-shared.js";
 import { resolveXaiToolApiKeyWithAuth, type XaiToolAuthContext } from "./src/tool-auth-shared.js";
@@ -59,26 +62,21 @@ export function createCodeExecutionTool(options?: {
         defaultModel: XAI_DEFAULT_MODEL_ID,
       });
       const maxTurns = resolvePositiveIntegerToolConfig(codeExecutionConfig, "maxTurns");
-      const timeoutSeconds =
-        typeof codeExecutionConfig?.timeoutSeconds === "number" &&
-        Number.isFinite(codeExecutionConfig.timeoutSeconds)
-          ? codeExecutionConfig.timeoutSeconds
-          : 30;
       const startedAt = Date.now();
       const result = await requestXaiResponsesTool(
         {
           apiKey,
           model,
-          timeoutSeconds,
+          timeoutSeconds: codeExecutionConfig?.timeoutSeconds,
           maxTurns,
           endpoint: XAI_RESPONSES_ENDPOINT,
           inputText: task,
           tools: [{ type: "code_interpreter" }],
           reasoningEffort: resolveXaiToolDefaultReasoningEffort(model, "low"),
-          errorLabel: "xAI code execution failed",
+          label: "xAI code execution",
         },
         (data) => {
-          const { content, citations } = requireXaiResponseTextAndCitations(
+          const { content, citations } = requireResponsesSearchTextAndCitations(
             data,
             "xAI code execution failed",
           );

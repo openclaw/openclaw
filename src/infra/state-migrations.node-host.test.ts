@@ -1,4 +1,3 @@
-// Covers fail-closed Doctor import of the retired node-host JSON config.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";

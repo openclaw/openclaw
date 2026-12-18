@@ -1,7 +1,5 @@
 import path from "node:path";
 
-// Resolve against published pages, not URLs with a hosting base prefix. Markdown
-// objects are always written at pageMarkdownRoute, even for base-path builds.
 /** @public Consumed by openclaw/docs build.mjs through the docs-sync support contract. */
 export function resolveRedirects({
   redirects,
@@ -58,8 +56,6 @@ export function resolveRedirects({
       }
       const localRoute = localized(explicit.route, locale);
       const page = pageByRoute.get(localRoute) ?? pageByRoute.get(explicit.route);
-      // The writer skips existing source HTML. Emitted aliases follow their
-      // configured rule once, then actual terminal pages win over further rules.
       if (page && visited.size > 0) {
         return {
           destination: publicPath(page.route) + query + fragment,
@@ -84,8 +80,6 @@ export function resolveRedirects({
       if (dest.fragment !== undefined) {
         fragment = dest.fragment;
       }
-      // Exact page routes can contain dots (e.g. AGENTS.default). Other file
-      // destinations retain HTML behavior without inventing Markdown objects.
       const next = splitLocale(dest.pathname);
       const nextLocale = next.locale ?? locale;
       if (
@@ -106,7 +100,6 @@ export function resolveRedirects({
     const variants = explicit.locale === undefined ? [...localeCodes] : [explicit.locale];
     for (const locale of variants) {
       const alias = explicit.locale === undefined ? localized(explicit.route, locale) : source;
-      // Explicit locale rules own their route over automatically localized rules.
       if (alias !== source && rules.has(alias)) {
         continue;
       }
@@ -186,8 +179,6 @@ function validatePath(value) {
 }
 
 function hasUnsafeRedirectCharacters(value) {
-  // Reject raw C0/space and HTML/path metacharacters before URL normalization
-  // or generated HTML can change their meaning.
   return [...value].some(
     (character) => character.charCodeAt(0) <= 0x20 || "<>\\*".includes(character),
   );

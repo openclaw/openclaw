@@ -39,7 +39,7 @@ describe("attached message context", () => {
       const details = container.querySelector("details")!;
       expect(details.open).toBe(false);
       expect(details.querySelector("summary")?.textContent).toContain("Context attached");
-      expect(details.textContent).toContain(snapshot.title);
+      expect(details.querySelector("dl")?.textContent).toContain(snapshot.title);
       expect(details.querySelector("pre")?.textContent).toBe(JSON.stringify(snapshot, null, 2));
       expect(container.querySelector("img")).toBeNull();
     },
@@ -47,7 +47,6 @@ describe("attached message context", () => {
 
   it("restores a captured outbox snapshot and retains a damaged row for explicit recovery", () => {
     const input = { id: "queued", text, createdAt: 123, workContext: snapshot };
-    // Exercise the outbox JSON storage format, not an in-memory object clone.
     const storedJson = JSON.stringify(input);
     expect(normalizeStoredQueueItem(JSON.parse(storedJson))).toMatchObject(input);
     expect(normalizeStoredQueueItem({ ...input, workContext: { page: 42 } })).toMatchObject({

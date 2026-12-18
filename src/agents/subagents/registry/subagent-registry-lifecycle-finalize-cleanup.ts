@@ -2,7 +2,11 @@ import { isGatewayRestartDraining } from "../../../process/gateway-work-admissio
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import type { SubagentAnnounceFlowOutcome } from "../announce/subagent-announce.js";
+import {
+  planAnnounceCleanup,
+  resolveAnnounceCleanupOutcome,
+  type SubagentAnnounceFlowOutcome,
+} from "../announce/subagent-announce-obligation.js";
 import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import {
   ensureCompletionState,
@@ -35,7 +39,6 @@ import {
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
-/** A drain refusal retries only while the same unfinished owner still holds the row. */
 function retainsSubagentRetryAfterDrain(
   context: SubagentLifecycleAnnounceCleanupContext,
   runId: string,
@@ -139,7 +142,13 @@ export const finalizeSubagentCleanup = async (
       completionReason,
       finalizeDelivery,
     });
-  if (entry.expectsCompletionMessage === false || skipRequesterDelivery) {
+  const action = planAnnounceCleanup({
+    expectsCompletionMessage: entry.expectsCompletionMessage,
+    skipRequesterDelivery,
+    outcome: announceOutcome,
+    delivered: entry.delivery?.status === "delivered",
+  });
+  if (action === "not_required") {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       clearSubagentPendingDelivery(draft);
       if (skipRequesterDelivery) {
@@ -155,11 +164,14 @@ export const finalizeSubagentCleanup = async (
     await finishCleanup(skipRequesterDelivery, undefined, finalizeDelivery);
     return;
   }
-  if (announceOutcome === "delivered" || announceOutcome === "requester_waiting") {
+  if (action === "delivered" || action === "requester_waiting") {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
       const shouldCreditDelivery =
-        announceOutcome === "delivered" || delivery.status === "delivered";
+        resolveAnnounceCleanupOutcome(action, {
+          delivered: delivery.status === "delivered",
+          handedOff: false,
+        }) === "delivered";
       if (shouldCreditDelivery) {
         const deliveredAt = delivery.deliveredAt ?? delivery.announcedAt ?? Date.now();
         delivery.status = "delivered";
@@ -171,8 +183,6 @@ export const finalizeSubagentCleanup = async (
         clearSubagentPendingDelivery(draft);
         delivery.lastDropReason = undefined;
       } else {
-        // A handoff stays pending for requester-settle.
-        // Nothing wakes a cron run requester: it reads this row itself.
         delivery.status = isCronRunSessionKey(draft.requesterSessionKey)
           ? "not_required"
           : "pending";
@@ -190,8 +200,7 @@ export const finalizeSubagentCleanup = async (
       completion.fallbackResultText = undefined;
       completion.fallbackCapturedAt = undefined;
     };
-    if (announceOutcome === "delivered") {
-      // The send receipt is already durable; finish its bookkeeping in one write.
+    if (action === "delivered") {
       await finishCleanup(
         false,
         entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
@@ -204,9 +213,7 @@ export const finalizeSubagentCleanup = async (
     return;
   }
 
-  if (announceOutcome === "session_queued") {
-    // The correlated queue owns transport now. Settlement, not admission,
-    // decides delivered versus blocked and re-enters cleanup afterward.
+  if (action === "session_queued") {
     await commit(
       (draft) => {
         draft.cleanupHandled = false;
@@ -216,29 +223,22 @@ export const finalizeSubagentCleanup = async (
     return;
   }
 
-  if (entry.delivery?.status === "delivered") {
-    await finalizeSubagentCleanup(
-      context,
-      entry,
-      cleanup,
-      "delivered",
-      cleanupGeneration,
-      stateContext,
-      options,
-    );
-    return;
-  }
-  // Expiry settles delivery regardless of descendants; failed preparation must not block it.
   const expired = Date.now() >= resolveAnnounceDeliveryDeadline(entry, Date.now());
-  // Settled descendant delivery cannot hold this completion for unfinished cleanup.
   const activeDescendantRuns = expired
     ? 0
     : await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
         excludeSettledDelivery: true,
       });
   assertCurrent();
-  if (activeDescendantRuns <= 0) {
-    // A result that missed its turn settles into requester history; nothing retries it.
+  const remainingAction = planAnnounceCleanup({
+    expectsCompletionMessage: entry.expectsCompletionMessage,
+    skipRequesterDelivery,
+    outcome: announceOutcome,
+    delivered: false,
+    expired,
+    activeDescendants: activeDescendantRuns,
+  });
+  if (remainingAction === "history") {
     await finalizeResumedAnnounceGiveUp(context, {
       entry,
       cleanup,
@@ -256,7 +256,6 @@ export const finalizeSubagentCleanup = async (
     },
     () => params.resumedRuns.delete(runtimeKey),
   );
-  // Descendants may settle while this attempt still owns the deferred-state write.
   if (
     (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
       excludeSettledDelivery: true,
@@ -275,7 +274,6 @@ export const finalizeSubagentCleanup = async (
   }
 };
 
-/** The child's status entry in requester history is the delivery; cleanup then finishes. */
 export const finalizeResumedAnnounceGiveUp = async (
   context: SubagentLifecycleAnnounceCleanupContext,
   giveUpParams: {
@@ -354,8 +352,6 @@ async function finishSubagentCleanup(
   const cleanupOwnerCurrent = () =>
     (cleanupGeneration === undefined || context.isCleanupGeneration(entry, cleanupGeneration)) &&
     context.isCleanupOwnerCurrent(entry);
-  // Hook loading is best-effort; durable delivery and cleanup must already
-  // be terminal before plugin code can fail or stall.
   await context.completeCleanupBookkeeping({
     runId: entry.runId,
     entry,

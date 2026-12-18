@@ -7,7 +7,6 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
-/** Owns received work and connection cleanup until this Gateway generation settles. */
 export class GatewayConnectionWork extends AsyncWorkScope {
   private readonly spawnBroker = getSpawnBroker();
   private readonly installationContext = { installation: getGatewayServiceInstallation() };
@@ -16,7 +15,6 @@ export class GatewayConnectionWork extends AsyncWorkScope {
   private failure: { error: unknown } | undefined;
 
   override track<T>(run: () => T | Promise<T>): Promise<T> {
-    // Socket callbacks retain host facts and workers, never startup or requester authority.
     return runWithSpawnBroker(this.spawnBroker, () =>
       super.track(() =>
         this.runWithReadOnlyWorkers(() =>
@@ -27,8 +25,6 @@ export class GatewayConnectionWork extends AsyncWorkScope {
   }
 
   trackCleanup(run: () => Promise<void>): Promise<void> {
-    // Settled request errors are outcomes, not failed teardown. Only cleanup
-    // failure prevents the generation from declaring its dependencies releasable.
     return this.track(async () => {
       try {
         await run();
@@ -51,8 +47,6 @@ export class GatewayConnectionWork extends AsyncWorkScope {
 
   override async drain(): Promise<void> {
     this.beginClose();
-    // Connection-dependent owners finish their node cleanup before this boundary.
-    // Disconnect then settles ordinary invokes; their finalizers still belong to us.
     for (const close of this.connections) {
       this.connections.delete(close);
       try {

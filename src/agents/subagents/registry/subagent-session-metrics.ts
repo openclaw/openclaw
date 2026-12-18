@@ -1,6 +1,7 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & {
   execution: Pick<SubagentRunRecord["execution"], "startedAt">;
@@ -13,7 +14,6 @@ type SubagentSessionStatusRecord = Pick<SubagentRunRecord, "endedReason" | "paus
   execution: Pick<SubagentRunRecord["execution"], "status" | "endedAt" | "outcome">;
 };
 
-/** Returns a recorded execution start, never the earlier admission time. */
 export function getSubagentSessionStartedAt(
   entry: SubagentSessionStartRecord | null | undefined,
 ): number | undefined {
@@ -32,7 +32,6 @@ export function getSubagentSessionRuntimeMs(
 
   const startedAt = asFiniteNumber(entry.execution.startedAt);
   if (startedAt === undefined) {
-    // Archived/recovered rows may only have an accumulated duration.
     return accumulatedRuntimeMs > 0 ? accumulatedRuntimeMs : undefined;
   }
 
@@ -52,29 +51,24 @@ export function resolveSubagentSessionStatus(
     }
     return entry.execution.status === "queued" ? "queued" : "running";
   }
-  if (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
-    return "killed";
-  }
-  const status = entry.execution.outcome?.status;
-  if (status === "error") {
-    return "failed";
-  }
-  if (status === "timeout") {
-    return "timeout";
-  }
-  return "done";
+  const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
+  return ended === "killed" || ended === "interrupted" || ended === "timeout"
+    ? ended
+    : ended === "error"
+      ? "failed"
+      : "done";
 }
 
-/** A yielded run waiting for a continuation: a message or its children's results. */
 export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusRecord): boolean {
-  if (entry.pauseReason !== "sessions_yield") {
+  if (!isSubagentPausedByYield(entry)) {
     return false;
   }
   const status = resolveSubagentSessionStatus(entry);
-  return status !== "killed" && status !== "failed" && status !== "timeout";
+  return (
+    status !== "killed" && status !== "failed" && status !== "timeout" && status !== "interrupted"
+  );
 }
 
-/** Formats the authoritative run status while preserving unfinished descendants. */
 export function resolveSubagentDisplayStatus(
   entry: SubagentSessionStatusRecord,
   pendingDescendants = 0,
@@ -86,7 +80,6 @@ export function resolveSubagentDisplayStatus(
     return pending > 0 ? waiting : "waiting for external continuation";
   }
   if (pending > 0) {
-    // Pending descendants keep the row active without hiding a terminal failure.
     return status === "running" || status === "done"
       ? `active (${waiting})`
       : `${status} (${waiting})`;

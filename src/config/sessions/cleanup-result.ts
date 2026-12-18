@@ -93,8 +93,6 @@ export function serializeSessionCleanupResult(params: {
     }).path,
   }));
   const [summary] = summaries;
-  // A partial failure exists only after another store completed, so it always
-  // uses the aggregate shape and never fabricates a scalar store summary.
   if (summary && summaries.length === 1 && !params.failure) {
     return summary;
   }

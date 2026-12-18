@@ -15,12 +15,11 @@ const model = (id: string): Model<"anthropic-messages"> => ({
   maxTokens: 128_000,
 });
 
-// Claude 5 models think by default; the 32k compatibility clamp starves thinking plus output.
 it.each([
   ["claude-fable-5-2", 128_000],
   ["claude-zzz-9-9", 128_000],
   ["claude-opus-5-5", 128_000],
   ["claude-sonnet-4-6", 32_000],
 ])("uses the catalog output cap for %s", (id, expected) => {
-  expect(resolveAnthropicTransportOptions(model(id), {}, "sk-test").maxTokens).toBe(expected);
+  expect(resolveAnthropicTransportOptions(model(id), {}).maxTokens).toBe(expected);
 });

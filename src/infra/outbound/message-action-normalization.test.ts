@@ -18,7 +18,7 @@ describe("normalizeMessageActionInput", () => {
   type Input = Parameters<typeof normalizeMessageActionInput>[0];
   const makeInput = (
     action: Input["action"],
-    args: Input["args"] = {},
+    args: Input["args"],
     extra: Partial<Input> = {},
   ): Input => ({ action, args, ...extra });
   const context = (currentChannelId: string, currentChannelProvider: string) => ({
@@ -31,6 +31,31 @@ describe("normalizeMessageActionInput", () => {
     currentMessagingTarget: "channel:thread",
     currentMessageId: "thread",
   };
+
+  it("normalizes destination spellings with the same precedence as parameter readers", () => {
+    const normalize = (args: Record<string, unknown>) =>
+      normalizeMessageActionInput({
+        action: "send",
+        args: { channel: "workspace", ...args },
+        ...context("C1", "workspace"),
+      });
+    expect(normalize({ channel_id: "C2", thread_id: "T2" })).toMatchObject({
+      target: "C2",
+      to: "C2",
+      threadId: "T2",
+    });
+    const canonical = normalize({
+      target: "C1",
+      channelId: "C2",
+      channel_id: "C3",
+      threadId: null,
+      thread_id: "T3",
+    });
+    expect(canonical).toMatchObject({ target: "C1", to: "C1", threadId: null });
+    expect(canonical).not.toHaveProperty("channelId");
+    expect(canonical).not.toHaveProperty("channel_id");
+    expect(canonical).not.toHaveProperty("thread_id");
+  });
 
   it.each(["read", "react", "edit", "delete"] as const)(
     "keeps the native message conversation for an implicit %s",

@@ -1,4 +1,4 @@
-import type { Client, Prompt, Resource, Tool } from "@modelcontextprotocol/client";
+import type { Client, McpSubscription, Prompt, Resource, Tool } from "@modelcontextprotocol/client";
 import {
   asPositiveFiniteNumber,
   clampPositiveTimerTimeoutMs,
@@ -14,16 +14,11 @@ const MCP_CATALOG_MAX_BYTES = 10 * 1024 * 1024;
 type McpPaginationPage<T> = {
   items: readonly T[];
   nextCursor?: string;
-  /** Original SDK page used for the aggregate serialized-byte budget. */
   serializedValue?: unknown;
 };
 
 type McpPaginationRequest = {
   cursor: string | undefined;
-  /**
-   * Full per-request safety budget. The collector signal owns the absolute list deadline,
-   * so nested transport timers cannot replace its canonical timeout error.
-   */
   requestTimeoutMs: number;
   signal: AbortSignal;
 };
@@ -40,7 +35,6 @@ function abortError(signal: AbortSignal, label: string): Error {
   return signal.reason instanceof Error ? signal.reason : new Error(`${label} aborted`);
 }
 
-/** Collects one complete MCP list under a single bounded lifecycle. */
 async function collectMcpPaginatedItems<T>(
   params: CollectMcpPaginatedItemsParams<T>,
 ): Promise<T[]> {
@@ -116,6 +110,23 @@ async function collectMcpPaginatedItems<T>(
   }
 }
 
+const adoptedSubscriptions = new WeakSet<McpSubscription>();
+
+export async function listenForMcpCatalogChanges(
+  client: Client,
+  timeout: number,
+): Promise<McpSubscription | undefined> {
+  const opened = client.autoOpenedSubscription;
+  if (opened && !adoptedSubscriptions.has(opened)) {
+    adoptedSubscriptions.add(opened);
+    return opened;
+  }
+  if (!client.getServerCapabilities()?.tools?.listChanged) {
+    return undefined;
+  }
+  return client.listen({ toolsListChanged: true }, { timeout }).catch(() => undefined);
+}
+
 export async function listAllMcpTools(
   client: Client,
   timeoutMs: number,
@@ -184,8 +195,6 @@ export function listMcpServerItems(
   });
 }
 
-// Tool materialization awaits catalog listing. Bound it for servers without an
-// explicit request timeout, with room for a cold remote (OAuth, HTTP) listing.
 const BUNDLE_MCP_CATALOG_LIST_TIMEOUT_MS = 10_000;
 
 export function getCatalogListTimeoutMs(rawServer: unknown, requestTimeoutMs: number): number {

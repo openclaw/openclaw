@@ -31,9 +31,7 @@ function ensureDependencyIgnores(root) {
     "node_modules",
     "**/node_modules/",
     "pnpm-lock.yaml",
-    // Match source checkouts while the updater holds its runtime artifact owner.
     ".artifacts/",
-    // Runtime promotion stages destination siblings before its final clean check.
     "*.openclaw-update-*.tmp/",
     PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
   ];
@@ -47,15 +45,12 @@ function ensureDependencyIgnores(root) {
 
 function prepare(root) {
   ensureDependencyIgnores(root);
-  // Preserve source-checkout identity through preflight clones and global links;
-  // packaged postinstall cleanup would otherwise delete the fixture's build stamps.
   for (const directory of ["src", "extensions"]) {
     fs.mkdirSync(path.join(root, directory), { recursive: true });
     fs.writeFileSync(path.join(root, directory, ".gitkeep"), "");
   }
   const packageJsonPath = path.join(root, "package.json");
   const packageJson = readJson(packageJsonPath);
-  // npm still resolves omitted dev dependencies; this fixture runs the packed runtime.
   delete packageJson.devDependencies;
   packageJson.scripts = {
     ...packageJson.scripts,

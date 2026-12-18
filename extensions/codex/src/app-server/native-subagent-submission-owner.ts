@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -65,7 +66,6 @@ type SubmissionDependencies = NativeSubmissionCallDependencies & {
   onSettled: (state: ParentState) => void;
 };
 
-/** Captures successful native submissions before their turn notifications arrive. */
 export class CodexNativeSubagentSubmissionOwner {
   private readonly calls = new Map<ParentState, Map<string, SubmissionCall>>();
   private readonly pending = new Map<ParentState, Map<string, SubmissionCustody>>();
@@ -133,7 +133,6 @@ export class CodexNativeSubagentSubmissionOwner {
     ) {
       throw new Error("Codex native submission receipt does not match its admitted call");
     }
-    // Before turn binding, only this registration may later accept the receipt.
     call.owner ??= owner;
     call.submissionId = receipt.submissionId;
     this.modelInputs.acceptNativeSubmission(state, call);
@@ -152,9 +151,7 @@ export class CodexNativeSubagentSubmissionOwner {
     let output: unknown;
     try {
       output = JSON.parse(readString(item, "output") ?? "");
-    } catch {
-      /* Failed native calls have no submission receipt. */
-    }
+    } catch {}
     const submissionId = isJsonObject(output)
       ? readString(output, "submission_id")?.trim()
       : undefined;
@@ -248,8 +245,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (state.owners.size === 0) {
       for (const custody of this.pending.get(state)?.values() ?? []) {
         if (custody.phase === "captured") {
-          // Accepted input is not an executing task. After its writes settle,
-          // observation uses the existing warm-thread lifetime without pinning it.
           custody.phase = "detached";
           custody.owner = undefined;
           custody.release();
@@ -308,7 +303,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (entries.has(key)) {
       return;
     }
-    // Late anchor resolution preserves the accepted write without repinning a detached parent.
     const foreground = state.owners.size > 0;
     const custody: SubmissionCustody = {
       completionCustody: completionCustody?.retain(),
@@ -375,8 +369,15 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     custody.phase = "promoting";
     clearTimeout(custody.timer);
-    // The monitor owns execution; retain receipt and completion custody until acknowledgment.
     custody.release();
+  }
+
+  dropInterrupted(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
+    for (const custody of this.pending.get(state)?.values() ?? []) {
+      if (isDeepStrictEqual(custody.receipt, receipt)) {
+        this.finishCustody(state, custody);
+      }
+    }
   }
 
   settleChild(state: ParentState, child: ChildState): void {
@@ -393,7 +394,7 @@ export class CodexNativeSubagentSubmissionOwner {
         await custody.recorded.catch(() => {});
         try {
           if (
-            (child.nativeCompletionDelivered ||
+            (child.completionDelivery?.isConsumed() ||
               (child.subscriptionClosed && !child.pendingCompletion)) &&
             state.submissionStore
           ) {
@@ -437,7 +438,6 @@ export class CodexNativeSubagentSubmissionOwner {
         ) {
           throw new Error("Cancelled native follow-up receipt was not acknowledged.");
         }
-        // The receipt is committed; a later assignment failure must not consume it again.
         this.finishCustody(state, custody);
         assertAdmission();
       }

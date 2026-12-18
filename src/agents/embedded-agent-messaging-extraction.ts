@@ -17,6 +17,16 @@ import {
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
 } from "../interactive/payload.js";
+import {
+  deliveredMessageTextKey,
+  getProgressPost,
+  progressPostKey,
+  progressSendMark,
+} from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  readDeliveredMessageText,
+  readEmbeddedMessageDeliveryFact,
+} from "./embedded-agent-message-delivery.js";
 import { isMessagingToolTargetEvidenceAction } from "./embedded-agent-messaging.js";
 import type {
   MessagingToolSend,
@@ -38,13 +48,6 @@ export function extractMessagingToolSourceReplyPayload(
   return readSourceReplyPayload(readRecord(details.sourceReply) ?? details, details);
 }
 
-/**
- * Reads the final reply a `canDeliverSourceReply` tool authored in `details.sourceReply`.
- * Unlike internal-ui mirrors, nothing has been sent yet: the host delivers the payload
- * to the current source and records it in the transcript after delivery. A reply needs
- * text or media; `final: false` is not a deliverable reply, so the model continues as
- * usual. Callers must already have verified the tool's capability and invocation scope.
- */
 export function extractToolAuthoredSourceReplyPayload(
   result: unknown,
 ): MessagingToolSourceReplyPayload | undefined {
@@ -57,17 +60,11 @@ export function extractToolAuthoredSourceReplyPayload(
   if (!payload) {
     return undefined;
   }
-  // Same admission as source-reply delivery: blank text and blank media entries are
-  // dropped there, and attachments ride along but do not qualify a reply on their own.
   const hasDeliverableContent =
     Boolean(payload.text?.trim()) || resolveSourceReplyMediaUrls(payload).length > 0;
   return hasDeliverableContent ? payload : undefined;
 }
 
-/**
- * The media a source reply delivers: `mediaUrls` when present, else `mediaUrl`,
- * without blank entries. Delivery and tool-authored admission share it.
- */
 export function resolveSourceReplyMediaUrls(
   payload: Pick<MessagingToolSourceReplyPayload, "mediaUrl" | "mediaUrls">,
 ): string[] {
@@ -81,7 +78,6 @@ export function resolveSourceReplyMediaUrls(
 
 function readSourceReplyPayload(
   sourceReply: Record<string, unknown>,
-  // Only already-sent message mirrors support top-level legacy delivery fields.
   legacyDetails?: Record<string, unknown>,
 ): MessagingToolSourceReplyPayload | undefined {
   const payload: MessagingToolSourceReplyPayload = {};
@@ -168,7 +164,6 @@ export function extractMessagingToolSend(
     hasRepliedRef?: { value: boolean };
   },
 ): MessagingToolSend | undefined {
-  // Provider docking: new provider tools must implement plugin.actions.extractToolSend.
   const action = normalizeOptionalString(args.action) ?? "";
   const accountId = normalizeOptionalString(args.accountId);
   if (toolName === "conversations_send" || toolName === "conversations_turn") {
@@ -230,8 +225,6 @@ export function extractMessagingToolSend(
     threadId =
       normalizeOptionalString(pluginExtracted?.threadId) ?? normalizeOptionalString(args.threadId);
     const replyToId = normalizeOptionalString(args.replyTo);
-    // Normal sends use prepared core delivery, where provider transport owns
-    // reply/thread precedence. Other send-like actions use plugin dispatch.
     outboundReplyToId = action === "send" ? replyToId : undefined;
     threadSuppressed =
       pluginExtracted?.threadSuppressed === true ||
@@ -329,10 +322,10 @@ export function extractMessagingToolSend(
     accountId: resolvedAccountId,
     to,
     ...threadEvidence,
+    ...progressSendMark(toolName, args),
   };
 }
 
-/** Reconciles pending send evidence with the provider's successful action result. */
 export function extractMessagingToolSendResult(
   pending: MessagingToolSend,
   result: unknown,
@@ -341,7 +334,16 @@ export function extractMessagingToolSendResult(
     pending.tool === "message"
       ? normalizeOptionalString(readToolResultDetails(result)?.accountId)
       : undefined;
-  const confirmed = routedAccountId ? { ...pending, accountId: routedAccountId } : pending;
+  const text = readDeliveredMessageText(result);
+  const post = getProgressPost(
+    readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery),
+  );
+  const confirmed = {
+    ...pending,
+    ...(post ? { [progressPostKey]: post } : {}),
+    ...(routedAccountId ? { accountId: routedAccountId } : {}),
+    ...(text !== undefined ? { [deliveredMessageTextKey]: text } : {}),
+  };
   const providerId = normalizeChannelId(confirmed.provider);
   const extracted = providerId
     ? getChannelPlugin(providerId)?.actions?.extractToolSendResult?.({
@@ -363,8 +365,6 @@ export function extractMessagingToolSendResult(
     extractedThreadId != null ||
     extracted.threadImplicit === true ||
     extracted.threadSuppressed === true;
-  // Thread route fields are one state. Mixing provider and pending values can
-  // create contradictory implicit and suppressed evidence.
   const threadEvidence = providerReportedThread ? extracted : confirmed;
   return {
     ...confirmed,

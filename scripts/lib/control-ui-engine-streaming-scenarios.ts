@@ -192,7 +192,6 @@ function streamScenario(options: {
     id: options.id,
     route: controlUiSessionPath(sessionKey),
     explicitOnly: options.id !== "streaming-645-deltas",
-    // Narrow layouts present only the active pane, so simultaneous input needs desktop.
     viewports: streams.length === 2 ? ["desktop"] : undefined,
     expected: `${streams.length} pane(s) retain native input, the complete ${reply.deltas.length}-delta reply, and tail follow over ${messages} messages at ${reply.deltasPerSecond} Hz.`,
     initScript: `${engineProbeInitScript(true)};(${installStreamingWorkCounters.toString()})();`,
@@ -324,8 +323,6 @@ function streamScenario(options: {
           if (await toolSummary.count()) {
             await toolSummary.first().click();
           }
-          // Disclosure clicks can scroll before their deferred layout commit. Admit
-          // a visible off-tail state before the native action resets follow intent.
           await page.locator(`${activePane} .chat-thread`).evaluate((thread) => {
             thread.scrollBy({ top: -thread.clientHeight, behavior: "instant" });
           });
@@ -445,8 +442,6 @@ function streamScenario(options: {
         }
       }
       if (reply.mixed) {
-        // Verify offscreen media after timing: following the long reply leaves its earlier
-        // attachment above the viewport. Native scroll brings the owning row into view.
         await page.locator(`${activePane} .chat-bubble.streaming`).evaluate((bubble) => {
           const thread = bubble.closest<HTMLElement>(".chat-thread")!;
           thread.scrollTop +=
@@ -454,7 +449,6 @@ function streamScenario(options: {
             thread.getBoundingClientRect().top -
             thread.clientHeight / 2;
         });
-        // ActivityGroupBody mounts its messages only after Raw details opens.
         const activity = page
           .locator(`${activePane} .chat-activity-group__summary[aria-expanded='false']`)
           .last();
@@ -557,7 +551,6 @@ async function scrollToTop(page: Page) {
     const frameTimes: number[] = [];
     let blankFrames = 0;
     let mountedRows = 0;
-    // Cover the complete history in two seconds at a nominal 60 Hz.
     for (let step = 1; step <= 120; step++) {
       thread.scrollTop = (initialHeight - thread.clientHeight) * (1 - step / 120);
       await new Promise<void>((resolve) => {

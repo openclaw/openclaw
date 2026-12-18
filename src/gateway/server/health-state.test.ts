@@ -1,8 +1,8 @@
-// Health-state tests cover probe coalescing, sensitive snapshots, and broadcast version behavior.
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -10,9 +10,6 @@ import {
 import type { HealthSummary } from "../health/types.js";
 import type { GatewayEventLoopHealth } from "./event-loop-health.js";
 
-/**
- * Health-state cache tests covering coalescing, sensitive probes, and broadcasts.
- */
 const {
   collectGatewayHealthSnapshotMock,
   getRuntimeConfigMock,
@@ -57,8 +54,6 @@ function healthSnapshotCallArg(index = 0) {
     | undefined;
 }
 
-// Vitest manual mocks cannot resolve concurrent imports from one module. Enter
-// each collector separately while keeping its result pending to test overlap.
 function createPendingHealthSnapshot() {
   const started = createDeferred();
   const result = createDeferred<HealthSummary>();
@@ -275,6 +270,7 @@ describe("refreshGatewayHealthSnapshot", () => {
               lastEventAt: time,
               lastMessageAt: time,
               lastRunActivityAt: time,
+              lastDirectDispatchAt: time,
             },
           },
         },
@@ -313,7 +309,6 @@ describe("refreshGatewayHealthSnapshot", () => {
     expect(broadcast).toHaveBeenCalledExactlyOnceWith(first);
     expect(healthState.getHealthVersion()).toBe(version + 1);
 
-    // An explicit check still returns fresh diagnostic readings, without an unchanged event.
     const probe = snapshot(3);
     collectGatewayHealthSnapshotMock.mockResolvedValueOnce(probe);
     await expect(healthState.refreshGatewayHealthSnapshot({ probe: true })).resolves.toBe(probe);
@@ -536,14 +531,12 @@ describe("refreshGatewayHealthSnapshot", () => {
         cpuCoreRatio: 0.1,
       };
       let current: GatewayEventLoopHealth | undefined = initial;
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const broadcast = vi.fn();
       healthState.setBroadcastHealthUpdate(broadcast);
       collectGatewayHealthSnapshotMock.mockImplementationOnce(
         async (params: { eventLoop?: HealthSummary["eventLoop"] }) => {
-          started.resolve();
-          await release.promise;
+          await gate.hold();
           return {
             ...createHealthSummary(),
             ...(params.eventLoop ? { eventLoop: params.eventLoop } : {}),
@@ -555,11 +548,11 @@ describe("refreshGatewayHealthSnapshot", () => {
         includeSensitive,
         getEventLoopHealth: () => current,
       });
-      await started.promise;
+      await gate.entered;
       current = reset
         ? undefined
         : { ...initial, delayP99Ms: 20, delayMaxMs: 25, cpuCoreRatio: 1.2 };
-      release.resolve();
+      gate.release();
       const result = await pending;
       expect(result.eventLoop).toBe(current);
       if (includeSensitive) {

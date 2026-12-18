@@ -112,7 +112,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   beforeAll(async () => {
     receipts = await openFixtureReceiptChannel();
     cacheRoot = cacheLifetime.createTempDir("oc-report-cache-");
-    // Compilation is setup, outside each report invocation's settlement deadline.
     workers = createVitestWorkerRun(
       testRunnerFixtureEnv(),
       undefined,
@@ -235,6 +234,8 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     "ignored-unhandled",
     "automatic",
     "config-load-once",
+    "async-plugin",
+    "batch-async-plugin",
     "nested-shared-leaf",
     "batch-real-home",
     "chunks",
@@ -326,6 +327,17 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
           project(root, "alpha", "vitest.unit-fast-isolated.config.ts", "forks"),
           project(root, "beta", "vitest.agents-embedded-agent.config.ts", "forks"),
         ]);
+      }
+      if (mode.endsWith("async-plugin")) {
+        expect(lines(root, "reports/async-plugin-loads.txt")).toEqual([
+          "alpha",
+          "alpha",
+          "beta",
+          "beta",
+        ]);
+        expect(serialized(aggregateOf(result).modules)).toEqual(
+          serialized(captures.flatMap((capture) => capture.modules)),
+        );
       }
       if (mode === "nested-shared-leaf") {
         const projects = captures.flatMap((capture) => capture.projects);
@@ -599,7 +611,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
         expect(events.map((event) => event.name)).toEqual(["alpha/one"]);
         const capture = json(`${first.json}.capture.json`);
         expect(text(capture.root, "ready")).toBe(String(events[0].pid));
-        // The joined group may leave an unreaped Linux zombie, but no live worker.
         expect(isPidDefinitelyDead(events[0].pid)).toBe(true);
       } else if (mode === "batch-fail-fast") {
         const report = json(first.json);
@@ -717,8 +728,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     "classifies native report admission: %s",
     ([, nativeArgs, kind], { expect }) => {
       const execution = parseVitestExecutionArgs(["run", ...nativeArgs], parseCLI);
-      // Native -- preserves the following literal; the project wrapper's
-      // consumption of its leading separator is covered by the executable case.
       expect(execution !== null).toBe(kind === "tests" || nativeArgs[0] === "--");
       if (execution) {
         expect(execution.filter).toEqual([]);
@@ -726,8 +735,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
-  // Keep real child/report proof for each distinct outcome and entry-point rule;
-  // aliases and boolean precedence share the admission contract above.
   reportTest.for([
     ...nativeControlCases
       .filter((entry) => entry[3])

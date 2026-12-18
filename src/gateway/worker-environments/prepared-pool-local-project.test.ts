@@ -72,7 +72,6 @@ it("refills the pinned preparation after its managed seed checkout is removed an
   expect(archived).toMatchObject({ removed: true });
   await expect(fs.access(seed.path)).rejects.toMatchObject({ code: "ENOENT" });
   assert(archived.snapshotRef, "Managed archive did not retain its snapshot");
-  // The archive snapshot retains the seed commit even under immediate Git pruning.
   await requireGit(repo, ["-c", "gc.autoDetach=false", "gc", "--prune=now"]);
   await requireGit(repo, ["merge-base", "--is-ancestor", pinned, archived.snapshotRef]);
 

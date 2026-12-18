@@ -54,7 +54,7 @@ function nextFrame(ws: WebSocket) {
   });
 }
 
-function mintUnused(overrides: Partial<Parameters<typeof mintDesktopObserverToken>[0]> = {}) {
+function mintUnused(overrides: Partial<Parameters<typeof mintDesktopObserverToken>[0]>) {
   return mintDesktopObserverToken({
     sourceKey: "worker:unused",
     ownerEpoch: 1,
@@ -73,7 +73,6 @@ async function createProxyHarness(
     registry?: DesktopSessionRegistry;
   } = {},
 ) {
-  // macOS sockaddr_un cannot hold the test runner's nested temporary path.
   const root = await fs.mkdtemp(path.join(await fs.realpath("/tmp"), "oc-desktop-observe-"));
   const localSocketPath = path.join(root, "desktop.sock");
   let desktopPeer: net.Socket | undefined;
@@ -407,10 +406,8 @@ describe.runIf(process.platform !== "win32")("worker desktop observer proxy", ()
     });
 
     vi.advanceTimersByTime(60_000);
-    // Wall-clock expiry still lies ahead; only the timer could have retired this token.
     expect(minted.expiresAtMs).toBeGreaterThan(Date.now());
     expect(vi.getTimerCount()).toBe(0);
-    // Only token expiry uses virtual time; socket rejection and teardown use real timers.
     vi.useRealTimers();
     await expectUnauthorizedToken(harness.observerUrl, minted.token);
   });

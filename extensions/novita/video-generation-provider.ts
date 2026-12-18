@@ -72,6 +72,7 @@ const WAN_CAPABILITIES: VideoGenerationProviderCapabilities = {
     ...WAN_COMMON,
     enabled: true,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     supportsSize: false,
     supportsAspectRatio: false,
   },
@@ -92,7 +93,12 @@ const HAILUO_COMMON: VideoGenerationModeCapabilities = {
 };
 const HAILUO_CAPABILITIES: VideoGenerationProviderCapabilities = {
   generate: HAILUO_COMMON,
-  imageToVideo: { ...HAILUO_COMMON, enabled: true, maxInputImages: 1 },
+  imageToVideo: {
+    ...HAILUO_COMMON,
+    enabled: true,
+    maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
+  },
   videoToVideo: { enabled: false },
 };
 const MODEL_CATALOG: Readonly<Record<string, VideoGenerationCatalogModelEntry>> = {
@@ -118,9 +124,6 @@ const MODEL_CATALOG: Readonly<Record<string, VideoGenerationCatalogModelEntry>> 
 
 function resolveModel(req: VideoGenerationRequest): string {
   const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
-  if (!Object.hasOwn(MODEL_CATALOG, model)) {
-    throw new Error(`Novita video generation does not support model ${model}.`);
-  }
   if ((req.inputVideos?.length ?? 0) > 0) {
     throw new Error("Novita video generation does not support video reference inputs.");
   }
@@ -128,13 +131,16 @@ function resolveModel(req: VideoGenerationRequest): string {
   if (images.length > 1) {
     throw new Error("Novita video generation supports at most one input image.");
   }
-  if (images.length === 0 && model.endsWith("-i2v")) {
+  // Only catalog routes declare sibling endpoints. An unlisted ID can use the
+  // same suffix without sharing that convention.
+  const listed = Object.hasOwn(MODEL_CATALOG, model);
+  if (listed && images.length === 0 && model.endsWith("-i2v")) {
     throw new Error(`Novita ${model} requires one input image.`);
   }
   if (images[0]?.role && images[0].role !== "first_frame") {
     throw new Error("Novita image-to-video supports only an ordinary or first_frame image.");
   }
-  return images.length > 0 ? model.replace(/-t2v$/, "-i2v") : model;
+  return listed && images.length > 0 ? model.replace(/-t2v$/, "-i2v") : model;
 }
 
 function resolveResolution(req: VideoGenerationRequest, wan: boolean): string {
@@ -161,9 +167,9 @@ function buildBody(req: VideoGenerationRequest, model: string): Record<string, u
   );
   const options = req.providerOptions ?? {};
   const mode = image ? "imageToVideo" : "generate";
-  const schema = MODEL_CATALOG[model]?.capabilities?.[mode]?.providerOptions ?? {};
-  for (const [key, value] of Object.entries(options)) {
-    if (typeof value !== schema[key]) {
+  const schema = MODEL_CATALOG[model]?.capabilities?.[mode]?.providerOptions;
+  for (const [key, value] of Object.entries(schema ? options : {})) {
+    if (typeof value !== schema?.[key]) {
       throw new Error(`Novita ${model} does not support provider option ${key} with this value.`);
     }
   }
@@ -176,7 +182,7 @@ function buildBody(req: VideoGenerationRequest, model: string): Record<string, u
   const duration = req.durationSeconds ?? (wan ? 5 : 6);
   const resolution = resolveResolution(req, wan);
   if (!wan) {
-    if (duration === 10 && resolution === "1080P") {
+    if (model.startsWith("minimax-hailuo") && duration === 10 && resolution === "1080P") {
       throw new Error("Novita Hailuo 1080P requires a 6-second duration; use 768P for 10 seconds.");
     }
     return { prompt: req.prompt, duration, resolution, ...options, ...(image ? { image } : {}) };
@@ -251,7 +257,12 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
     catalogByModel: MODEL_CATALOG,
     capabilities: {
       generate: { maxVideos: 1 },
-      imageToVideo: { enabled: true, maxVideos: 1, maxInputImages: 1 },
+      imageToVideo: {
+        enabled: true,
+        maxVideos: 1,
+        maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
+      },
       videoToVideo: { enabled: false },
     },
     resolveModelCapabilities: ({ model }) => MODEL_CATALOG[model]?.capabilities,

@@ -65,8 +65,6 @@ export function updateNodePresenceActivity(
   }
   const observedAtMs = params.observedAtMs ?? Date.now();
   const lastActiveAtMs = Math.max(0, observedAtMs - params.idleSeconds * 1000);
-  // App fallback replaces system history; otherwise a disabled system sample
-  // could keep this Mac selected after the reporter switches to app-only input.
   if (node.presenceActivitySource !== source) {
     node.lastActiveAtMs = lastActiveAtMs;
   } else if (params.saturated !== true || node.lastActiveAtMs === undefined) {

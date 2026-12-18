@@ -300,7 +300,8 @@ The browser uses its session token or paired-device credential; passwords remain
 in memory only. This also works on loopback HTTP, which permits public readers. Chat links remain
 reloadable during Gateway updates; the temporary recovery marker is removed when
 the app starts. In-app session-key, preferred-face, and composer-focus hints also
-survive reload. The pathname still determines the conversation and its access
+survive reload. Links to individual messages keep their target when opened in another
+tab or reloaded. The pathname still determines the conversation and its access
 checks; a hint cannot select another conversation or grant access.
 With Tailscale Serve identity authentication enabled, the same-origin handoff
 verifies the viewer through Tailscale and checks access to the requested conversation.
@@ -357,6 +358,46 @@ Cards preserve included text without secret masking and never fetch Git or GitHu
 data; missing facts are omitted. Unavailable sessions use the generic OpenClaw card.
 Preview images may remain cached by a recipient for five minutes after revocation.
 
+An enabled [published-session card plugin](/plugins/sdk-overview/events-and-hooks#published-session-cards) can provide a video and matching poster. HTTPS public links advertise an X Player Card and Open Graph video when the plugin has a clip ready. The public reader and the embedded player start the clip muted when the browser allows it. Visitors who prefer reduced motion or use data saving can press Play. Image-only clients can use the poster. Unpublishing the session closes the player and its media URLs.
+
+### Public session card appearance
+
+Public session previews show the agent’s name as text on a dark background.
+They never use the agent’s private avatar. To customize the background for one
+agent, set `agents.entries.<agentId>.publicCard`:
+
+- `backgroundColor` replaces the dark gradient with a solid `#RRGGBB` color.
+  The text switches between black and white for contrast.
+- `artwork` places a public PNG in the lower right and fits the text beside it.
+
+Both settings are optional. For example, to change only the color:
+
+```json5
+{
+  agents: {
+    entries: {
+      research: {
+        identity: { name: "Scout" },
+        publicCard: { backgroundColor: "#173452" },
+      },
+    },
+  },
+}
+```
+
+Only use artwork you want to make public. Supply a base64 PNG data URI up to
+256 KiB and 2048 pixels per side, not a path or URL. The illustration fits
+without cropping. If it cannot be displayed, the text uses the full width.
+To create the `artwork` value:
+
+```sh
+node -e 'console.log("data:image/png;base64," + require("node:fs").readFileSync("card.png", "base64"))'
+```
+
+These settings do not publish a session or change private links, generic
+preview links, or the work receipt shown for recorded code changes. Social
+platforms can cache an earlier image after you change the card.
+
 Public reads wait for current sharing facts when a session changes during the
 request. If the page changes while it is being prepared, the reader can return a
 temporary-unavailable response; retrying reads the current publication.
@@ -364,7 +405,9 @@ temporary-unavailable response; retrying reads the current publication.
 ### Revocation and older links
 
 **Disable public access** stops anonymous reads through the normal thread URL.
-Re-enabling publication makes that same URL readable again. Resetting, replacing,
+Re-enabling publication makes that same URL readable again. Manual context clears
+(`/new`, `/reset`, and `sessions.reset`) end publication until you enable public
+access again. Automatic daily and idle rollovers retain publication. Replacing,
 forking, or deleting a session does not transfer its publication to a new
 instance. Disabling access cannot recall copies already downloaded by readers.
 
@@ -484,11 +527,11 @@ Insert `/focus` immediately after the configured Control UI base path. Removing
 it returns the corresponding normal route when one exists:
 
 ```text
-/dashboard/roboclaw/the-daily-claw-6d7c9ccb
-/focus/dashboard/roboclaw/the-daily-claw-6d7c9ccb
+/dashboard/demo/daily-summary-4d5e6f70
+/focus/dashboard/demo/daily-summary-4d5e6f70
 
-/openclaw/dashboard/roboclaw/the-daily-claw-6d7c9ccb
-/openclaw/focus/dashboard/roboclaw/the-daily-claw-6d7c9ccb
+/openclaw/dashboard/demo/daily-summary-4d5e6f70
+/openclaw/focus/dashboard/demo/daily-summary-4d5e6f70
 ```
 
 Dashboard focus routes use the complete standard `/dashboard` format above:
@@ -576,54 +619,55 @@ With `gateway.controlUi.basePath: "/openclaw"`, use
 This table lists every Control UI application route. A dash means the route has
 no route-specific URL parameters.
 
-| Page                | Primary path                                   | Aliases                   | Parameters or dynamic forms                                                                      |
-| ------------------- | ---------------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------ |
-| Chat                | `/chat`                                        | -                         | Key-backed session forms above; `?draft=<text>`                                                  |
-| Dashboard           | `/dashboard`                                   | -                         | Key-backed session forms above; `?draft=<text>`                                                  |
-| Beam transcript     | `/beam/<title>-<beam-id>`                      | `/beam/<beam-id>`         | Optional title slug and 12-32 lowercase hexadecimal id characters                                |
-| Dashboards          | `/dashboards`                                  | -                         | -                                                                                                |
-| Ask OpenClaw        | `/custodian`                                   | -                         | `?intent=new-agent`, `?onboarding=1`                                                             |
-| New session         | `/new`                                         | -                         | `?agent=<agentId>`, `?catalog=<catalogId>`                                                       |
-| Activity            | `/activity`                                    | -                         | `?view=run&run=<run-id>`, `?view=run&execution=<execution-id>`                                   |
-| Person activity     | `/activity/<name>-<profile-id>`                | -                         | Optional name slug and 8-32 lowercase hexadecimal id characters                                  |
-| Apps                | `/apps`                                        | -                         | -                                                                                                |
-| Portals             | `/portals`                                     | -                         | -                                                                                                |
-| Agents              | `/settings/agents`                             | -                         | `/settings/agents/<agentId>[/<panel>]`                                                           |
-| Templates           | `/templates`                                   | -                         | `/templates/packages/<encoded-package>`; available by default; advanced config opt-out supported |
-| Channels            | `/settings/channels`                           | `/channels`               | Shared settings parameters below                                                                 |
-| Connection          | `/settings/connection`                         | -                         | Shared settings parameters below                                                                 |
-| Legacy General      | `/settings/general`                            | `/config`                 | Redirects to Appearance → Language                                                               |
-| Profile             | `/settings/profile`                            | `/profile`                | Shared settings parameters below                                                                 |
-| Communications      | `/settings/communications`                     | `/communications`         | Shared settings parameters below                                                                 |
-| Appearance          | `/settings/appearance`                         | `/appearance`             | Shared settings parameters below                                                                 |
-| Notifications       | `/settings/notifications`                      | -                         | Shared settings parameters below                                                                 |
-| Security            | `/settings/security`                           | -                         | Shared settings parameters below                                                                 |
-| Secrets             | `/settings/secrets`                            | -                         | Shared settings parameters below                                                                 |
-| Advanced            | `/settings/advanced`                           | -                         | Shared settings parameters below                                                                 |
-| Approvals           | `/settings/approvals`                          | -                         | Shared settings parameters below                                                                 |
-| Automation settings | `/settings/automation`                         | `/automation`             | Shared settings parameters below                                                                 |
-| MCP                 | `/settings/mcp`                                | `/mcp`                    | Shared settings parameters below                                                                 |
-| Memory              | `/settings/memory`                             | -                         | `/settings/memory/memories\|dreams\|settings`                                                    |
-| Infrastructure      | `/settings/infrastructure`                     | `/infrastructure`         | Shared settings parameters below                                                                 |
-| Labs                | `/settings/labs`                               | -                         | Shared settings parameters below                                                                 |
-| About               | `/settings/about`                              | -                         | Shared settings parameters below                                                                 |
-| AI and agents       | `/settings/ai-agents`                          | `/ai-agents`              | Shared settings parameters below                                                                 |
-| Models              | `/settings/model-setup`                        | `/model-setup`            | `?firstRun=1`                                                                                    |
-| Model providers     | `/settings/model-providers`                    | `/model-providers`        | Shared settings parameters below                                                                 |
-| Import memory       | `/memory-import`                               | `/settings/memory-import` | -                                                                                                |
-| Workboard           | `/workboard`                                   | -                         | `/workboard/<boardId>`                                                                           |
-| Worktrees           | `/worktrees`                                   | `/settings/worktrees`     | -                                                                                                |
-| Sessions            | `/sessions`                                    | `/settings/sessions`      | `?session=<sessionKey>`, `?status=archived\|all`                                                 |
-| Usage               | `/usage`                                       | -                         | -                                                                                                |
-| Debug               | `/debug`                                       | -                         | -                                                                                                |
-| Logs                | `/logs`                                        | -                         | -                                                                                                |
-| Skill Workshop      | `/skills/workshop`                             | -                         | -                                                                                                |
-| Skills              | `/skills`                                      | -                         | -                                                                                                |
-| Plugins             | `/plugins`                                     | -                         | -                                                                                                |
-| Plugin settings     | `/settings/plugins`                            | -                         | `?tab=advanced`, `/settings/plugins/<pluginId>`                                                  |
-| Automations         | `/automations`                                 | `/cron`                   | `?job=<jobId>`, `?job=<jobId>&run=<runId>`                                                       |
-| Devices             | `/settings/devices`                            | `/nodes`                  | Shared settings parameters below                                                                 |
-| Plugin tab host     | `/<slug>` when advertised; `/plugin` otherwise | -                         | Generic host: `?plugin=<pluginId>&id=<tabId>`; tab parameters: `?p.<key>=<value>`                |
+| Page                | Primary path                                   | Aliases                   | Parameters or dynamic forms                                                                         |
+| ------------------- | ---------------------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------- |
+| Chat                | `/chat`                                        | -                         | Key-backed session forms above; `?draft=<text>`                                                     |
+| Dashboard           | `/dashboard`                                   | -                         | Key-backed session forms above; `?draft=<text>`                                                     |
+| Beam transcript     | `/beam/<title>-<beam-id>`                      | `/beam/<beam-id>`         | Optional title slug and 12-32 lowercase hexadecimal id characters                                   |
+| Dashboards          | `/dashboards`                                  | -                         | -                                                                                                   |
+| Ask OpenClaw        | `/custodian`                                   | -                         | `?intent=new-agent`, `?onboarding=1`                                                                |
+| New session         | `/new`                                         | -                         | `?agent=<agentId>`, `?catalog=<catalogId>`                                                          |
+| Activity            | `/activity`                                    | -                         | `?view=run&run=<run-id>`, `?view=run&execution=<execution-id>`                                      |
+| Person activity     | `/activity/<name>-<profile-id>`                | -                         | Optional name slug and 8-32 lowercase hexadecimal id characters                                     |
+| Apps                | `/apps`                                        | -                         | -                                                                                                   |
+| Portals             | `/portals`                                     | -                         | -                                                                                                   |
+| Agents              | `/settings/agents`                             | -                         | `/settings/agents/<agentId>[/<panel>]`                                                              |
+| Templates           | `/templates`                                   | -                         | `/templates/packages/<encoded-package>`; available by default; advanced config opt-out supported    |
+| Channels            | `/settings/channels`                           | `/channels`               | Shared settings parameters below                                                                    |
+| Connection          | `/settings/connection`                         | -                         | Shared settings parameters below                                                                    |
+| Legacy General      | `/settings/general`                            | `/config`                 | Redirects to Appearance → Language                                                                  |
+| Profile             | `/settings/profile`                            | `/profile`                | Shared settings parameters below                                                                    |
+| Communications      | `/settings/communications`                     | `/communications`         | Shared settings parameters below                                                                    |
+| Appearance          | `/settings/appearance`                         | `/appearance`             | Shared settings parameters below                                                                    |
+| Notifications       | `/settings/notifications`                      | -                         | Shared settings parameters below                                                                    |
+| Security            | `/settings/security`                           | -                         | Shared settings parameters below                                                                    |
+| Secrets             | `/settings/secrets`                            | -                         | Shared settings parameters below                                                                    |
+| Advanced            | `/settings/advanced`                           | -                         | Shared settings parameters below                                                                    |
+| Approvals           | `/settings/approvals`                          | -                         | Shared settings parameters below                                                                    |
+| Automation settings | `/settings/automation`                         | `/automation`             | Shared settings parameters below                                                                    |
+| MCP                 | `/settings/mcp`                                | `/mcp`                    | Shared settings parameters below                                                                    |
+| Memory              | `/settings/memory`                             | -                         | `/settings/memory/memories\|settings`                                                               |
+| Infrastructure      | `/settings/infrastructure`                     | `/infrastructure`         | Shared settings parameters below                                                                    |
+| Labs                | `/settings/labs`                               | -                         | Shared settings parameters below                                                                    |
+| About               | `/settings/about`                              | -                         | Shared settings parameters below                                                                    |
+| AI and agents       | `/settings/ai-agents`                          | `/ai-agents`              | Shared settings parameters below                                                                    |
+| Model setup         | `/settings/model-setup`                        | `/model-setup`            | Redirects to Model providers                                                                        |
+| Model providers     | `/settings/model-providers`                    | `/model-providers`        | `?firstRun=1`; shared settings parameters below                                                     |
+| Import memory       | `/memory-import`                               | `/settings/memory-import` | -                                                                                                   |
+| Workboard           | `/workboard`                                   | -                         | `/workboard/<boardId>`                                                                              |
+| Worktrees           | `/worktrees`                                   | `/settings/worktrees`     | -                                                                                                   |
+| Sessions            | `/sessions`                                    | `/settings/sessions`      | `?session=<sessionKey>`, `?status=archived\|all`                                                    |
+| Usage               | `/usage`                                       | -                         | -                                                                                                   |
+| Debug               | `/debug`                                       | -                         | -                                                                                                   |
+| Logs                | `/logs`                                        | -                         | -                                                                                                   |
+| Skill Workshop      | `/skills/workshop`                             | -                         | -                                                                                                   |
+| Skills              | `/skills`                                      | -                         | -                                                                                                   |
+| Plugins             | `/plugins`                                     | -                         | -                                                                                                   |
+| Plugin settings     | `/settings/plugins`                            | -                         | `?tab=advanced`, `/settings/plugins/<pluginId>`                                                     |
+| Automations         | `/automations`                                 | `/cron`                   | `?job=<jobId>`, `?job=<jobId>&run=<runId>`                                                          |
+| Devices             | `/settings/devices`                            | `/nodes`                  | Shared settings parameters below                                                                    |
+| Remote access       | `/access`                                      | -                         | `?member=<accountId>`, `?member=<accountId>&device=<peerKey>`, `?request=<member\|node>:<inviteId>` |
+| Plugin tab host     | `/<slug>` when advertised; `/plugin` otherwise | -                         | Generic host: `?plugin=<pluginId>&id=<tabId>`; tab parameters: `?p.<key>=<value>`                   |
 
 Once plugin tabs are known, a generic `/plugin?plugin=<pluginId>&id=<tabId>` link
 for a tab with an available slug is replaced once in browser history with
@@ -642,11 +686,39 @@ Settings routes that use schema-backed deep links accept `?section=<section>`,
 `?advanced=1`, and `#<setting-id>`. These values select content within the page;
 they do not change the route identity.
 
+A setting ID is the setting's config path, such as
+`/settings/infrastructure#gateway.publicOrigin`. The link opens the section and
+advanced group that hold the setting, centers the row, moves keyboard focus to
+it, and briefly highlights it in your accent color. The highlight clears on its
+own, or sooner if you click, tap, or press a key. With reduced motion, the page
+jumps to the setting and the highlight stays still until it clears. Opening the
+link does not change any setting or saved preference. If the config does not
+define the setting's parent yet, the link lands on the nearest enclosing setting.
+
+Quote an MCP server name that contains a literal dot with the bracket syntax used for config paths.
+For example, `/settings/mcp#mcp.servers.docs.command` opens the Command row for
+the server named `docs`. The Command row for a server named `docs.command` is at
+`/settings/mcp#mcp.servers["docs.command"].command`.
+
+`/settings/cloud-workers#cloudWorkersPage.profile.ttl` opens **Max lifetime** in
+the current profile draft. If you can edit profiles and have no draft open, the
+link opens an unsaved **Add profile** form.
+
+Models and Agents rows take the same form:
+`/settings/model-providers#agents.defaults.model.fallbacks` opens the default
+fallback model, and `/settings/agents/<agent-id>#agent.model.fallbacks` opens one
+agent's fallbacks.
+
+Settings that plugins draw use the IDs their manifests declare.
+`/settings/channels?channel=<channel-id>` opens that channel's detail, so
+`/settings/channels?channel=whatsapp#plugin.whatsapp.linkedPhone` opens WhatsApp and
+marks the linked phone.
+
 Links to Settings sections that moved to another page replace the old URL with
 the current destination while keeping the setting anchor. Back returns to the
 page before the link, and Forward returns to the current destination.
 
-Model setup links with `?firstRun=1` or `?firstRun=explicit` retain the first-run onboarding flow. Without either marker, `/settings/model-setup` and `/model-setup` redirect to `/settings/model-providers?connect=1`, which opens the connection dialog on Models. The Models page otherwise stays in place while connecting a provider or reviewing Gateway discovery.
+First-run setup opens `/settings/model-providers?firstRun=1`: the Models page with detected ready-to-use models and activation recovery above **Connect a provider**, and **Find local models** for local model servers. Model setup links with `?firstRun=1` or `?firstRun=explicit` redirect there and keep the marker. Without either marker, `/settings/model-setup` and `/model-setup` redirect to `/settings/model-providers?connect=1`, which opens the connection dialog on Models. The Models page otherwise stays in place while connecting a provider or reviewing Gateway discovery.
 
 After provider sign-in, Models refreshes credentials and the shared model catalog
 without reloading its existing rows, usage, or cost requests. If credentials were
@@ -657,7 +729,7 @@ The retired General route and its `/config` alias are replaced once with
 `#settings-general-model` target instead lands on the Models behavior section.
 
 Memory tabs use the paths in the table instead of `?tab=`. Older Memory links
-with `?tab=memories|dreams|settings`, `?tab=dreaming`, `?tab=search`, or
+with `?tab=memories|settings`, `?tab=search`, or
 `?section=memory` are replaced once with the corresponding path while keeping
 any setting anchor and other query parameters. Memory settings search adds
 `?advanced=1` when a matching field is advanced, opening the advanced group without changing

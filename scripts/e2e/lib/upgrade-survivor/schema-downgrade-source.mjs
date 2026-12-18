@@ -1,4 +1,3 @@
-// The previous reader is the real fork point, not a relabeled candidate package.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -31,11 +30,17 @@ function prepareSchemaDowngrade(repo, sourceTarball, directory, base) {
     return;
   }
   assert(/^[a-f0-9]{40}$/u.test(base), "downgrade requires an immutable fork-point SHA");
-  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
-  const head = git("rev-parse", "HEAD");
+  // A receipt covers the whole fork range. Use the same Git output budget as
+  // changed-lanes because the path list can exceed Node's 1 MiB default.
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const head = git("rev-parse", "HEAD").trim();
   const previous = JSON.parse(git("show", `${base}:package.json`));
   const candidate = JSON.parse(git("show", `${head}:package.json`));
-  const changedPaths = git("diff", "--name-only", base, head).split("\n").filter(Boolean);
+  // Keep both sides of moves so a renamed migration cannot escape selection.
+  const changedPaths = git("diff", "--no-renames", "--name-only", "-z", base, head)
+    .split("\0")
+    .filter(Boolean);
   const selected = needsSchemaDowngrade(previous, candidate, changedPaths);
   const receipt = { selected, previousSource: base, candidateSource: head, changedPaths };
   if (!selected) {
@@ -48,12 +53,7 @@ function prepareSchemaDowngrade(repo, sourceTarball, directory, base) {
     }),
   );
   assert.equal(packedBuild.commit, head, "candidate tarball is not the tested merge source");
-  receipt.candidateBuild = {
-    ...packedBuild,
-    readerFloorSupported: /export function readStateSchemaMinReader\(/u.test(
-      git("show", `${head}:src/state/openclaw-state-db-schema-version.ts`),
-    ),
-  };
+  receipt.candidateBuild = packedBuild;
   const baselineSchema = path.join(directory, "previous-agent-schema.sql");
   fs.writeFileSync(
     baselineSchema,

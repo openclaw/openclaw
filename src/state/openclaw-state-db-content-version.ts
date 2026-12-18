@@ -7,7 +7,6 @@ import { existingPathOrUndefined } from "./openclaw-state-db.paths.js";
 
 const versions = new WeakMap<object, { fingerprint: string; version: string }>();
 
-/** Returned metadata also invalidates rows when a write races cached hash selection. */
 export function readAdmittedStateContentVersion(
   pathname: string,
   env: NodeJS.ProcessEnv,

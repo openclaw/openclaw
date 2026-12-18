@@ -36,7 +36,6 @@ export type TemplateAddStageHook = (stage: TemplateAddDiagnosticStage) => void;
 type SourceTrust = { trustWarning?: string; riskAcknowledgementRequired: boolean };
 type Source = Awaited<ReturnType<typeof readVerifiedArtifactSource>>;
 
-/** Local paths are interpreted on the Gateway host, after operator-admin admission. */
 export async function withResolvedTemplateAddSource<T>(
   params: Omit<Parameters<typeof withResolvedClawHubSource<T>>[0], "coordinate" | "run"> & {
     coordinate: TemplateAddSource;

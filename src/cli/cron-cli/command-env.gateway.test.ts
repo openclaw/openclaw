@@ -1,4 +1,3 @@
-// Real CLI, Gateway handlers, and persisted cron edits; only RPC transport is replaced.
 import { Command } from "commander";
 import { expect, it, vi } from "vitest";
 import { loadCronStore } from "../../cron/store.js";
@@ -55,7 +54,6 @@ it("warns only about dropped command environment keys after a successful edit", 
         if (method === "cron.update" && rejectUpdate) {
           throw new Error("fixture update rejected");
         }
-        // Match the JSON RPC wire, which omits undefined fields in requests and responses.
         // oxlint-disable-next-line unicorn/prefer-structured-clone
         const wireParams = JSON.parse(JSON.stringify(params));
         const response = await callCron(context, method, wireParams);

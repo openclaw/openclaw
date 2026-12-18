@@ -19,7 +19,7 @@ let config: OpenClawConfig = { agents: { ownership: "explicit", entries: { main:
 // mock-isolation: The isolated fixture owns routing; no operator configuration is read.
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => config }));
 
-function registeredHarness(key = sessionKey) {
+function registeredHarness(key: string) {
   const h = createAgentEventTestHarness();
   h.nodeHasSessionSubscribers.mockReturnValue(false);
   h.register("worker-lifecycle", key, "worker-lifecycle");
@@ -33,7 +33,7 @@ function registeredHarness(key = sessionKey) {
   });
 }
 
-function event(phase: "start" | "end", seq = 1): AgentEventRuntimePayload {
+function event(phase: "start" | "end", seq: number): AgentEventRuntimePayload {
   return {
     runId: "worker-lifecycle",
     agentId: "main",

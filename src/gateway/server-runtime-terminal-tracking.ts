@@ -3,11 +3,11 @@ import {
   isRpcSourceRegistered,
   retireRpcSource,
   setRpcSourceProjectSessionActive,
+  setRpcSourceTerminalProjection,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import { markChatAbortTerminalPersistenceError } from "./chat-abort-lifecycle-internal.js";
 
-/** Retain terminal write custody independently of the source registry's lifetime. */
 export function createGatewayTerminalTracking(params: {
   getScopedRpcSource: (runId: string) => RpcSourceRef | undefined;
 }) {
@@ -29,9 +29,8 @@ export function createGatewayTerminalTracking(params: {
     persisted: boolean,
     error?: unknown,
   ) => {
-    entry.adapter.projectSessionTerminalPending = false;
     entry.adapter.projectSessionTerminalPersistence = undefined;
-    entry.adapter.projectSessionTerminalPersisted = persisted;
+    setRpcSourceTerminalProjection(entry, false, persisted);
     markChatAbortTerminalPersistenceError(entry, error);
     if (isRpcSourceRegistered(entry) && entry.input.retirementRequested) {
       retireRpcSource(runId, entry);
@@ -51,7 +50,6 @@ export function createGatewayTerminalTracking(params: {
     clientRunId: string;
     persistence: Promise<void>;
   }) => {
-    // Ingress and the lazy chat consumer adopt the same prepared write once.
     if (trackedTerminalWrites.has(run.persistence)) {
       return true;
     }
@@ -62,7 +60,7 @@ export function createGatewayTerminalTracking(params: {
         continue;
       }
       tracked = true;
-      entry.adapter.projectSessionTerminalPersisted = false;
+      setRpcSourceTerminalProjection(entry, entry.adapter.projectSessionTerminalPending, false);
       markChatAbortTerminalPersistenceError(entry, undefined);
       entry.adapter.projectSessionTerminalPersistence = run.persistence;
       trackSessionControllerSourceWork(entry.input, run.persistence);
@@ -70,7 +68,6 @@ export function createGatewayTerminalTracking(params: {
         if (entry.adapter.projectSessionTerminalPersistence !== run.persistence) {
           return;
         }
-        // Captured drain targets still need final facts after registry retirement.
         settleTrackedTerminalEntry(candidateRunId, entry, persisted, error);
       };
       void run.persistence.then(

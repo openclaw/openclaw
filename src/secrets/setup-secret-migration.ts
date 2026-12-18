@@ -6,7 +6,6 @@ export type SetupSecretMigrationInspection = {
   status: "ready" | "missing" | "missing-bindings" | "conflicting-value" | "unavailable";
 };
 
-/** The host compares legacy values; plugin repair receives no secret material. */
 export async function inspectSetupSecretMigration(params: {
   names: readonly string[];
   env: NodeJS.ProcessEnv;

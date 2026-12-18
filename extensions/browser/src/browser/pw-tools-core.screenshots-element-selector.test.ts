@@ -18,7 +18,7 @@ const { takeScreenshotViaPlaywright: capture, screenshotWithLabelsViaPlaywright:
   await import("./pw-tools-core.interactions.content.js");
 const downloads = await import("./pw-tools-core.downloads.js");
 
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 
 it("screenshots a ref locator", async () => {
   const refScreenshot = vi.fn(async () => Buffer.from("R"));
@@ -53,6 +53,7 @@ it.each([
     setPwToolsCoreCurrentPage({
       context: () => ({ newCDPSession: async () => session }),
       bringToFront: async () => void order.push("bringToFront"),
+      evaluate: async () => null,
       screenshot: async () => {
         order.push("screenshot");
         return Buffer.from("P");
@@ -130,6 +131,7 @@ it.each(["Emulation.setTouchEmulationEnabled", "Playwright.screenshot"])(
     const session = { send } as unknown as CDPSession;
     const page = {
       viewportSize: () => ({ width: 390, height: 664 }),
+      evaluate: async () => null,
       setViewportSize: vi.fn(async () => {}),
       screenshot: vi.fn(async () => {
         await waitAt("Playwright.screenshot");

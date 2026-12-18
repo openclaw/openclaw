@@ -89,7 +89,7 @@ it.each<{
           if (program === "standard" || allowed.includes(program)) {
             expect(check).not.toThrow();
           } else {
-            expect(check).toThrow("operator role cannot use this Access level");
+            expect(check).toThrow("Your role doesn’t allow Daybreak");
           }
         }
       }
@@ -130,7 +130,7 @@ it.each<{
           try {
             expect(() =>
               assertOperatorAccessProgramAllowed(next.authority, "daybreak_blue"),
-            ).toThrow("operator role cannot use this Access level");
+            ).toThrow("Your role doesn’t allow Daybreak");
           } finally {
             next.release();
           }
@@ -167,7 +167,7 @@ it("does not acquire admin execution authority from a privileged internal adapte
     using childHold = { [Symbol.dispose]: child.release };
     void childHold;
     expect(() => assertOperatorAccessProgramAllowed(child.authority, "daybreak_blue")).toThrow(
-      "operator role cannot use this Access level",
+      "Your role doesn’t allow Daybreak",
     );
     const presentation = expectDefined(
       prepareOperatorModelPresentation({ cfg, policyConfig: cfg, client: adapter }),
@@ -214,7 +214,7 @@ it.each<{ grants: Grants | undefined }>([{ grants: undefined }, { grants: ["dayb
       const next = expectDefined(await fixture.restore(), "next scheduled request");
       try {
         expect(() => assertOperatorAccessProgramAllowed(next.authority, "daybreak_blue")).toThrow(
-          "operator role cannot use this Access level",
+          "Your role doesn’t allow Daybreak",
         );
       } finally {
         next.release();

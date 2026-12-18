@@ -145,6 +145,37 @@ describe("embedded session history anchors", () => {
     },
   );
 
+  it("recalls a stored call without its result, with tools, or as conversation only", async () => {
+    const call = { type: "toolCall", id: "lookup", name: "read", arguments: { path: "sample" } };
+    const text = { type: "text", text: "I checked the sample." };
+    await append("mixed", { role: "assistant", content: [call, text] });
+    await append("result", {
+      role: "toolResult",
+      toolCallId: "lookup",
+      content: "sample contents",
+    });
+    const query = { sessionKey: scope.sessionKey, messageId: "mixed", limit: 10 };
+    const raw = await gatewayHistory(query);
+    for (const params of [
+      {},
+      { includeTools: false },
+      { includeTools: true },
+      { conversationOnly: true },
+      { conversationOnly: true, includeTools: true },
+    ]) {
+      const result = await history({ ...query, ...params });
+      expect(
+        result.messages.find((row) => readChatHistoryMessageId(row) === "mixed"),
+      ).toMatchObject({
+        content: params.conversationOnly ? [text] : [call, text],
+      });
+      expect(messageIds(result).includes("result")).toBe(
+        params.includeTools === true && !params.conversationOnly,
+      );
+    }
+    expect((await gatewayHistory(query)).messages).toEqual(raw.messages);
+  });
+
   it("returns no history for a missing anchor", async () => {
     expect(await history({ ...selector, messageId: "missing", limit: 1 })).toMatchObject({
       messages: [],

@@ -1,9 +1,10 @@
 import OpenAI, { AzureOpenAI } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { getEnvApiKey } from "../env-api-keys.js";
-import { getAiTransportHost } from "../host.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { buildGuardedModelFetch } from "../transports/host-policy.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
+import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
 import {
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
@@ -71,14 +72,15 @@ export const streamAzureOpenAIResponses: StreamFunction<
         Object.assign(headers, options.headers);
       }
       const { baseUrl, apiVersion } = resolveAzureConfig(requestModel, options);
-      // Both OpenAI clients support custom fetch, so sentinels stay opaque until guarded egress.
       const clientOptions = {
         apiKey,
         dangerouslyAllowBrowser: true,
         defaultHeaders: headers,
         baseURL: baseUrl,
         fetch: withOpenAIErrorResponseHook(
-          getAiTransportHost().buildModelFetch({ ...requestModel, baseUrl }) ?? globalThis.fetch,
+          buildGuardedModelFetch({ ...requestModel, baseUrl }, undefined, {
+            formatJsonSseData: formatResponsesJsonSseData,
+          }),
           options?.onResponse,
           requestModel,
         ),
@@ -146,8 +148,6 @@ function normalizeAzureBaseUrl(baseUrl: string): string {
 
   const normalizedPath = url.pathname.replace(/\/+$/, "");
 
-  // Ensure Azure hosts have /openai/v1 as base path so the AzureOpenAI SDK
-  // can append /deployments/<model>/... and ?api-version=v1 correctly.
   if (
     isTraditionalAzureOpenAIHost(url.hostname) &&
     (normalizedPath === "" || normalizedPath === "/" || normalizedPath === "/openai")

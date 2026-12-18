@@ -36,7 +36,6 @@ it("preserves stored Azure class profiles and their existing warm-image identity
     "small",
   ]);
   expect(args).not.toContain("--type");
-  // Pre-change identity: upgrading must not invalidate existing generic-class images.
   expect(resolveCrabboxWarmImageProfileKey(profile)).toBe(
     "9614b34a617963158c2e0f0c5a218a860347347dad00caf82448b77a67b72d1a",
   );
@@ -84,7 +83,6 @@ it("keys snapshots by resolved disk inputs while ignoring allocation policy", ()
     },
   });
   const key = resolveCrabboxWarmImageProfileKey(profile, "project-a");
-  // Retired plaintext setup images must never be adopted as protected-egress images.
   expect(key).not.toBe("94d5e2bed9c520eb30e92546173acae225ba557b9af4795ec1f95afa0d3fe178");
   const keyFor = (overrides: Partial<typeof profile>) =>
     resolveCrabboxWarmImageProfileKey({ ...profile, ...overrides }, "project-a");
@@ -121,7 +119,6 @@ it("keys snapshots by resolved disk inputs while ignoring allocation policy", ()
 
 it("pins the Linux warm-image profile key without setup secrets", () => {
   const profile = parseCrabboxProfile({ ...PROFILE, class: "tiny" });
-  // Changing this value invalidates every user's warm images on update; change deliberately and explain why in the PR.
   expect(resolveCrabboxWarmImageProfileKey(profile)).toBe(
     "6b01b9af04cfd3441ea20fde45d9951b39cf4c2da9a5df3c62dd8a1929725254",
   );

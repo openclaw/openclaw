@@ -12,7 +12,6 @@ export function createProcessFixtures(cleanupError: string, cleanupTimeoutMs?: n
         child.kill("SIGKILL");
       }
     }
-    // Close, not exit, joins both output streams before fixture directories disappear.
     const results = await Promise.allSettled(children.values());
     const errors = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
@@ -26,7 +25,6 @@ export function createProcessFixtures(cleanupError: string, cleanupTimeoutMs?: n
   afterEach(cleanup, cleanupTimeoutMs);
   return {
     make: (prefix: string) => directories.make(prefix),
-    cleanup,
     ownChild(child: ChildProcess) {
       const closed = once(child, "close");
       children.set(child, closed);

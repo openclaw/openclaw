@@ -9,7 +9,6 @@ import {
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import type { ApplicationContext } from "../../app/context.ts";
 
-/** The page's own label: its native page registration, else the Gateway-advertised tab. */
 export function pluginPageLabel(
   context: Pick<ApplicationContext, "basePath" | "gateway" | "plugins">,
   location: { search: string; pathname: string } | undefined,
@@ -24,7 +23,7 @@ export function pluginPageLabel(
   );
 }
 
-function pluginPageParams(search: string): Readonly<Record<string, string>> {
+export function pluginPageParams(search: string): Readonly<Record<string, string>> {
   return Object.fromEntries(
     [...new URLSearchParams(search)]
       .filter(([key]) => key.startsWith("p."))
@@ -32,7 +31,6 @@ function pluginPageParams(search: string): Readonly<Record<string, string>> {
   );
 }
 
-// The synthetic search parameter carries dynamic paths through the exact-path router.
 export const page = definePage({
   ...routePageSpec("plugin"),
   loaderDeps: (context: ApplicationContext, location) =>
@@ -46,9 +44,6 @@ export const page = definePage({
   }),
   component: () =>
     import("./plugin-page.tsx").then((module) => ({
-      // Keep the mounted page while another plugin page location loads: a page-param change
-      // reaches the plugin view as an update instead of a remount. A different tab or plugin
-      // still replaces its contribution through PluginPage's own keys.
       renderOwnerKey: () => "plugin-page",
       renderSolid: (
         props: SolidRouteProps<PluginTab & { params: Readonly<Record<string, string>> }>,

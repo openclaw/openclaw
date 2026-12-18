@@ -70,7 +70,6 @@ export function createShouldEmitVerboseProgress(params: {
       } else if ("facts" in change && change.facts?.kind === "removed") {
         explicitLevel = undefined;
       }
-      // Unknown publications retain this dispatch's last acknowledged preference.
     });
   }
   const resolveLevel = () =>
@@ -87,7 +86,6 @@ export function createShouldEmitVerboseProgress(params: {
   return {
     release,
     noteRunVerbosity: (settings: ReplyRunVerbosity) => {
-      // A reused queued dispatcher must clear the previous turn's explicit choice.
       runVerbosity = settings;
     },
     shouldEmit: () => resolveLevel() !== "off",
@@ -97,12 +95,6 @@ export function createShouldEmitVerboseProgress(params: {
   };
 }
 
-/**
- * Resolves the configured visible-replies mode plus the guarded harness
- * default. One owner for dispatch and synthetic-turn binding facts: both must
- * derive the same session-stable delivery mode or CLI session bindings
- * ping-pong across turn kinds (#121485).
- */
 export async function resolveVisibleRepliesPolicy(params: {
   cfg: OpenClawConfig;
   chatType?: string;

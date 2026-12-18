@@ -88,7 +88,6 @@ const compactMetadata = (m: Envelope): CompactMetadata => {
   };
 };
 
-/** Bound complete JSON, not serialized fragments. Every cut has a continuation or omission marker. */
 function boundRecord(result: RecordOutput, input: RecordInput, compact = false): RecordOutput {
   const size = () => Buffer.byteLength(JSON.stringify(result), "utf8");
   if (size() <= RECORD_RESPONSE_BYTES) {
@@ -100,7 +99,6 @@ function boundRecord(result: RecordOutput, input: RecordInput, compact = false):
       (result.omitted ??= []).push(key);
     }
   };
-  // These are supplemental navigation/provenance previews, not the record's paged evidence.
   for (const key of ["relatedStatements", "sourceFiles", "identityEvidence", "links"] as const) {
     if (size() <= RECORD_RESPONSE_BYTES) {
       break;
@@ -127,20 +125,15 @@ function boundRecord(result: RecordOutput, input: RecordInput, compact = false):
       result.issues.pop();
     }
   }
-  // Full metadata repeats every evidence descriptor; paged evidence remains available.
   const metadata = result.record?.metadata;
   if (metadata?.evidence !== undefined && size() > RECORD_RESPONSE_BYTES) {
     delete metadata.evidence;
     (result.omitted ??= []).push("metadata.evidence");
   }
-  // The body pages and domain fields do not, so the body shrinks first. Compact fields
-  // too large to fit beside any body text are omitted; edits then preserve them by
-  // leaving fields out.
   const r = result.record,
     key = result.view === "raw" ? "raw" : "body";
   const original = r && typeof r[key] === "string" ? r[key] : undefined;
   const originalNext = result.content.nextOffset;
-  // Each attempt starts from the whole window; false when not one character fits.
   const fit = () => {
     if (original === undefined) {
       return size() <= RECORD_RESPONSE_BYTES;
@@ -188,7 +181,6 @@ function boundRecord(result: RecordOutput, input: RecordInput, compact = false):
   return result;
 }
 
-/** Presentation projections are shared by agents and UI; authority stays in the service. */
 export async function inspectRecord(vault: SampleVault, input: RecordInput): Promise<RecordOutput> {
   if (input.metadataView !== undefined && input.includeMetadata !== undefined) {
     throw new Error("Use metadataView or legacy includeMetadata, not both.");
@@ -229,7 +221,6 @@ export async function inspectRecord(vault: SampleVault, input: RecordInput): Pro
   }
   const chunk = value.slice(offset, end);
   const refs = detail.references.map(withoutConfidenceEvidence);
-  // Authored references to merged pages are shown as the pages they resolve to.
   const current = (id?: string) => id && (detail.redirects?.find((x) => x.from === id)?.to ?? id);
   const owner = refs.find((ref) => ref.id === current(metadata.owner)),
     source = refs.find((ref) => ref.id === current(metadata.source_page));
@@ -358,7 +349,6 @@ export async function inspectOntology(
     result.chain = o?.chain ?? [];
   } else if (view === "sources") {
     if (input.sourcePath !== undefined) {
-      // Only already-authorized, enumerated sources may be read; no path access from inputs.
       const source = data.sources.find((s) => s.path === input.sourcePath);
       if (!source) {
         throw new Error(

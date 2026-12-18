@@ -1,9 +1,19 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  buildUsageModelCohortReport,
+  prepareUsageModelCohorts,
+  selectUsageModelCohorts,
+} from "../../../../src/shared/usage-model-cohorts.js";
+import {
+  buildUsageOverview,
+  compactUsageOverviewSession,
+} from "../../../../src/shared/usage-overview.js";
 import * as downloads from "../../lib/download.ts";
+import * as toasts from "../../lib/toast.ts";
 import { selectUsageExport } from "./export-menu.test-support.ts";
-import type { UsageJsonExport } from "./types.ts";
+import type { UsageJsonExport, UsageSessionEntry, UsageTotals } from "./types.ts";
 import {
   cacheSnapshot,
   cleanupUsagePageTest,
@@ -11,17 +21,19 @@ import {
   loadUsagePage,
   showRecentSessions,
   queryUsagePage,
+  selectUsageSession,
   settleUsagePage,
   usageCalls,
 } from "./usage-page.test-support.ts";
 import { openUsageFilter, texts } from "./view-render.test-support.ts";
-import { buildAggregatesFromSessions } from "./view.test-support.ts";
+import { buildAggregatesFromSessions, usageMessages, usageTotals } from "./view.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
+const changedExportMessage =
+  "Export: OpenClaw couldn’t confirm that the export matches the Usage report. Select Refresh, then export again.";
 const sortedKeys = (labels: string[]) =>
   labels.map((label) => `agent:main:${label}`).toSorted((a, b) => a.localeCompare(b));
 
-// The export owner tests the format matrix; exercise each menu action across distinct UI scopes.
 it.each<
   [string, string[], string, string[], number, "sessions-csv" | "json" | "daily-csv", boolean?]
 >([
@@ -51,13 +63,7 @@ it.each<
     const snapshot = cacheSnapshot("fresh");
     const sessions = ["first", "second", "third"].map((label, index) => {
       const totalTokens = [100, 300, 200][index]!;
-      const totals = {
-        ...snapshot.result.totals,
-        input: totalTokens,
-        totalTokens,
-        totalCost: totalTokens / 100,
-        inputCost: totalTokens / 100,
-      };
+      const totals = usageTotals(totalTokens, totalTokens / 100);
       return {
         key: `agent:main:${label}`,
         label: menuProvider
@@ -100,7 +106,6 @@ it.each<
     const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
     const { page } = await loadUsagePage(request);
     await showRecentSessions(page);
-    // Match the fixture range so each export interaction renders only its populated day.
     page.read().callbacks.filters.onDatesChange({
       startDate: snapshot.result.startDate,
       endDate: snapshot.result.endDate,
@@ -141,15 +146,10 @@ it.each<
         .toBe(`${query} provider:openai `);
       expect.soft(texts(page.element, ".usage-metric-badge strong")).toEqual(["100", "$1.00", "1"]);
     }
-    // Selection narrows accounting and exports, not the roster available for comparison.
-    expect(
+    expect(new Set(texts(page.element, ".session-bar-title"))).toEqual(
       new Set(
-        [...page.querySelectorAll(".session-bar-row")].map((row) => row.getAttribute("title")),
-      ),
-    ).toEqual(
-      new Set(
-        sortedKeys(
-          menuProvider ? expected : query ? ["first", "third"] : ["first", "second", "third"],
+        (menuProvider ? expected : query ? ["first", "third"] : ["first", "second", "third"]).map(
+          (id) => sessions.find((session) => session.key === `agent:main:${id}`)?.label,
         ),
       ),
     );
@@ -209,3 +209,215 @@ it.each<
     }
   },
 );
+
+async function loadSessionExport(
+  totals: UsageTotals,
+  readSession: (overview: boolean, date: string) => UsageSessionEntry,
+) {
+  const { result } = cacheSnapshot("fresh");
+  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+  const { page } = await loadUsagePage(async (method: string, params?: { projection?: string }) => {
+    if (method !== "sessions.usage") {
+      return { providers: [], points: [], logs: [] };
+    }
+    const sessions = [readSession(params?.projection === "overview", result.startDate)];
+    return { ...result, sessions, totals, aggregates: buildAggregatesFromSessions(sessions) };
+  });
+  const exportJson = () => selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+  return {
+    page,
+    download,
+    expectChanged: async (previousDownloads: number) => {
+      await exportJson();
+      await settleUsagePage(page);
+      await vi.waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(
+          expect.objectContaining({ message: changedExportMessage }),
+        ),
+      );
+      expect(download).toHaveBeenCalledTimes(previousDownloads);
+    },
+    downloadJson: async () => {
+      await exportJson();
+      await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+      return JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
+    },
+  };
+}
+
+it("projects selected days only in Sessions CSV and preserves detailed exports", async () => {
+  const dailyBreakdown = [
+    { ...usageTotals(100, 1), cacheUnmeasuredInput: 40, date: "2026-08-06", tokens: 100, cost: 1 },
+    { ...usageTotals(300, 3), cacheUnmeasuredInput: 80, date: "2026-08-07", tokens: 300, cost: 3 },
+  ];
+  const dates = dailyBreakdown.map((day) => day.date);
+  const totals = { ...usageTotals(400, 4), cacheUnmeasuredInput: 120 };
+  const { page, download, downloadJson } = await loadSessionExport(totals, () => ({
+    key: "agent:main:planning",
+    usage: { ...totals, activityDates: dates, dailyBreakdown },
+  }));
+  page.read().callbacks.filters.onSelectDay(dates[0]!, false, dates);
+  await settleUsagePage(page);
+  expect(page.read().data.sessions[0]?.usage).toMatchObject({
+    ...usageTotals(100, 1),
+    cacheUnmeasuredInput: 40,
+  });
+  const json = await downloadJson();
+  expect(json.sessions[0]?.usage).toMatchObject({ ...totals, dailyBreakdown });
+  const menu = page.querySelector(".usage-export-menu")!;
+  await selectUsageExport(menu, "daily-csv");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+  expect(download.mock.calls[1]![1].split("\n").slice(1)).toEqual([
+    "2026-08-06,100,0,0,0,100,1,0,0,0,1,40",
+    "2026-08-07,300,0,0,0,300,3,0,0,0,3,80",
+  ]);
+  await selectUsageExport(menu, "sessions-csv");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(3));
+  expect(download.mock.calls[2]![1]).toMatch(/,100,0,0,0,100,1,40$/);
+});
+
+it.each([false, true])(
+  "requires a refresh before exporting a replaced physical session (selected: %s)",
+  async (selected) => {
+    const key = "agent:main:reused";
+    let sessionId = "first-instance";
+    const totals = usageTotals(100, 1);
+    const { page, expectChanged, downloadJson } = await loadSessionExport(totals, () => ({
+      key,
+      agentId: "main",
+      sessionId,
+      label: "Notebook",
+      usage: totals,
+      contextWeight: contextWeight(sessionId),
+    }));
+    await showRecentSessions(page);
+    if (selected) {
+      selectUsageSession(page);
+      await settleUsagePage(page);
+    }
+    expect(page.read().data.sessions[0]?.sessionId).toBe("first-instance");
+    sessionId = "replacement-instance";
+    await expectChanged(0);
+
+    await page.refresh();
+    await settleUsagePage(page);
+    expect(page.read().data.sessions[0]?.sessionId).toBe(sessionId);
+    const payload = await downloadJson();
+    expect(payload.sessions).toMatchObject([
+      { key, sessionId, contextWeight: contextWeight(sessionId) },
+    ]);
+  },
+);
+
+it.each([false, true])("exports unchanged cohorts (tied agents: %s)", async (tiedAgents) => {
+  const { result } = cacheSnapshot("fresh");
+  const rows = [
+    ...(tiedAgents ? [{ agentId: "B", model: "gamma", cost: 0.06 }] : []),
+    { agentId: "A", model: "alpha", cost: 0.02 },
+    { agentId: "A", model: "beta", cost: 0.01 },
+    { agentId: "A", model: "alpha", cost: 0.03 },
+  ].map(({ agentId, model, cost }, i) => ({
+    key: `agent:${agentId}:session-${i}`,
+    sessionId: `instance-${i}`,
+    agentId,
+    model,
+    usage: usageTotals(1, cost),
+  }));
+  const dayBucket = { mode: "utc-offset", utcOffsetMinutes: 0 } as const;
+  const cohorts = prepareUsageModelCohorts(rows, dayBucket);
+  const selection = selectUsageModelCohorts(cohorts, {})!;
+  const overview = buildUsageModelCohortReport(
+    selection,
+    {},
+    dayBucket,
+    rows.map((row) => compactUsageOverviewSession(row, new Set())),
+  );
+  const details = buildUsageOverview({ rows, options: {}, dayBucket, compact: false });
+  expect(selection.cohorts).toHaveLength(tiedAgents ? 3 : 2);
+  expect(overview.aggregates.byAgent.map((row) => row.agentId)).toEqual(
+    tiedAgents ? ["A", "B"] : ["A"],
+  );
+  expect(details.aggregates.byAgent.map((row) => row.agentId)).toEqual(
+    tiedAgents ? ["B", "A"] : ["A"],
+  );
+
+  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const { page } = await loadUsagePage(async (method: string, params?: { projection?: string }) =>
+    method === "sessions.usage"
+      ? { ...result, ...(params?.projection === "overview" ? overview : details) }
+      : { providers: [] },
+  );
+  expect(page.read().filters.selectedSessions).toHaveLength(0);
+  expect(page.read().data.totals?.totalCost).toBe(overview.totals.totalCost);
+  await selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+  const payload = JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
+  expect(payload.aggregates.byAgent).toEqual(details.aggregates.byAgent);
+  expect(payload.sessions).toHaveLength(rows.length);
+  expect(new Set(payload.sessions.map((row) => row.sessionId))).toEqual(
+    new Set(rows.map((row) => row.sessionId)),
+  );
+  expect(payload.totals).toMatchObject({
+    totalTokens: rows.length,
+    totalCost: tiedAgents ? 0.12 : 0.06,
+  });
+});
+
+it("exports the detailed latency percentile after refreshing the overview", async () => {
+  const totals = usageTotals(101, 12.625);
+  let count = 101;
+  const { page, expectChanged, downloadJson } = await loadSessionExport(
+    totals,
+    (overview, date) => {
+      const latency = {
+        count,
+        minMs: 100,
+        maxMs: 10_000,
+        avgMs: 20_000 / 101,
+        p95Ms: overview ? 10_000 : 100,
+      };
+      return {
+        key: "agent:main:notebook",
+        sessionId: "notebook",
+        usage: { ...totals, latency, dailyLatency: [{ date, ...latency }] },
+      };
+    },
+  );
+  await page.refresh();
+  await settleUsagePage(page);
+  expect(page.read().data.aggregates?.latency?.p95Ms).toBe(10_000);
+  const payload = await downloadJson();
+  expect(payload.aggregates.latency?.p95Ms).toBe(100);
+  expect(payload.sessions[0]?.usage?.latency?.p95Ms).toBe(100);
+
+  count++;
+  await expectChanged(1);
+});
+
+it("requires a refresh when an unbilled message changes the displayed usage", async () => {
+  const totals = usageTotals(7, 0.75);
+  let userMessages = 0;
+  const { page, expectChanged, downloadJson } = await loadSessionExport(totals, () => ({
+    key: "agent:main:notebook",
+    sessionId: "notebook",
+    usage: {
+      ...totals,
+      messageCounts: { ...usageMessages(), total: 1 + userMessages, user: userMessages },
+    },
+  }));
+  expect(page.read().data.aggregates?.messages.total).toBe(1);
+  userMessages++;
+  await expectChanged(0);
+
+  await page.refresh();
+  await settleUsagePage(page);
+  expect(page.read().data.aggregates?.messages.total).toBe(2);
+  const payload = await downloadJson();
+  expect(payload.totals).toMatchObject({ totalTokens: 7, totalCost: 0.75 });
+  expect(payload.sessions[0]).toMatchObject({
+    sessionId: "notebook",
+    usage: { messageCounts: { user: 1 } },
+  });
+  expect(payload.aggregates.messages.total).toBe(2);
+});

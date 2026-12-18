@@ -14,13 +14,26 @@ import type { GatewayServiceCommandConfig, GatewayServiceInstallArgs } from "./s
 import { resolveGatewayService } from "./service.js";
 import { mockSystemAccountHome } from "./service.test-helpers.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
-const leaves = vi.hoisted(() => ({ install: vi.fn(), read: vi.fn(), config: vi.fn() }));
+const leaves = vi.hoisted(() => ({
+  install: vi.fn(),
+  read: vi.fn(),
+  readWindows: vi.fn(),
+  config: vi.fn(),
+}));
 vi.mock("./launchd.js", async (original) => ({
   ...(await original<typeof import("./launchd.js")>()),
   installLaunchAgent: leaves.install,
   readLaunchAgentProgramArguments: leaves.read,
 }));
 vi.mock("./future-config-guard.js", () => ({ assertFutureConfigActionAllowed: leaves.config }));
+vi.mock("./schtasks-install.js", async (original) => ({
+  ...(await original<typeof import("./schtasks-install.js")>()),
+  installScheduledTask: leaves.install,
+}));
+vi.mock("./schtasks-layout.js", async (original) => ({
+  ...(await original<typeof import("./schtasks-layout.js")>()),
+  readScheduledTaskCommand: leaves.readWindows,
+}));
 afterEach(() => vi.restoreAllMocks());
 const defaultIdentity = {
   OPENCLAW_HOME: undefined,
@@ -29,24 +42,38 @@ const defaultIdentity = {
   OPENCLAW_SYSTEMD_UNIT: undefined,
   OPENCLAW_WINDOWS_TASK_NAME: undefined,
 };
-it.each(
-  (["gateway", "node"] as const).flatMap((kind) =>
+it.each([
+  ...(["gateway", "node"] as const).flatMap((kind) =>
     (["success", "config-revoked", "definition-raced"] as const).map((scenario) => ({
       kind,
       scenario,
+      platform: "darwin" as const,
     })),
   ),
-)("guards the admitted $kind native rebind: $scenario", async ({ kind, scenario }) => {
+  { kind: "gateway" as const, scenario: "success" as const, platform: "win32" as const },
+])("guards $platform $kind rebind: $scenario", async ({ kind, scenario, platform }) => {
   await withOpenClawTestState({ layout: kind === "node" ? "split" : "home" }, async (state) => {
     await seedCompletedRuntimePinMigration(state.env);
-    mockProcessPlatform("darwin");
+    mockProcessPlatform(platform);
     Object.assign(state.envVars, defaultIdentity);
     state.applyEnv();
     mockSystemAccountHome();
     const env = { ...state.env, ...defaultIdentity };
     let current = true;
     let command: GatewayServiceCommandConfig = { programArguments: ["/node", "/A/openclaw.mjs"] };
+    const effective = () =>
+      platform === "win32"
+        ? {
+            ...command,
+            workingDirectory: state.home,
+            managedDefinition: command,
+            managedOverrides: {},
+          }
+        : command;
     leaves.read.mockImplementation(async () => command);
+    leaves.readWindows.mockImplementation(async (_env, options) =>
+      options?.requireLoaded ? effective() : command,
+    );
     leaves.config.mockImplementation(async () => {
       current = scenario !== "config-revoked";
     });
@@ -55,7 +82,7 @@ it.each(
       expect(args.preserveAutoStart).toBe(true);
       command = { programArguments: args.programArguments };
     });
-    const before = await fingerprint(command);
+    const before = await fingerprint(effective());
     await withRebind(before, async () => {
       const service = kind === "node" ? resolveNodeService() : resolveGatewayService();
       const work = service.install({
@@ -77,7 +104,7 @@ it.each(
         await work;
         expect(receipt()).toEqual({
           before,
-          after: await fingerprint(command),
+          after: await fingerprint(effective()),
           mutated: true,
           runtimePinBefore: expect.stringMatching(/^[a-f0-9]{64}$/),
           runtimePinAfter: expect.stringMatching(/^[a-f0-9]{64}$/),

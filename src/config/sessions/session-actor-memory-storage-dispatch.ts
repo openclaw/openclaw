@@ -6,7 +6,6 @@ import {
   readSessionActorProgressCard,
   executeSessionActorProgressCardCommand,
 } from "../../session-cards/session-actor-progress-card-memory.js";
-import { SessionGoalOperationError } from "./goals-operations.types.js";
 import {
   readSessionActorMemoryCollaboration,
   mutateSessionActorMemoryCollaboration,
@@ -122,25 +121,6 @@ export function readSessionActorMemoryStorage(
       return createSessionActorMemoryPending(window ?? context.state, context).receipts(
         query.input,
       );
-    }
-    case "session.goal.receipt": {
-      if (query.input.sessionKey !== context.state.hot.target.sessionKey) {
-        throw new Error("Goal receipt does not target this session actor");
-      }
-      const window = resolveSessionActorMemoryWindow(context.state, query.input.expectedSessionId);
-      const receipt =
-        window &&
-        createSessionActorMemoryGoals({ ...context, state: window }).readReceipt(
-          query.input.expectedSessionId,
-          query.input.operation,
-        );
-      if (receipt && query.input.expectedSessionId !== context.state.hot.entry?.sessionId) {
-        throw new SessionGoalOperationError(
-          "session-rebound",
-          "Session changed after the Goal operation",
-        );
-      }
-      return receipt;
     }
     default:
       return readSessionActorMemoryHistoryQuery(context.state, query, context);

@@ -9,7 +9,7 @@ import { listAgentIds } from "../../agent-scope-config.js";
 import { resolveSessionAgentId } from "../../agent-scope.js";
 import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
-import { resolveSpawnAdmission, resolveSpawnMode } from "../../spawn-plan.js";
+import { createSpawnAdmission, resolveSpawnMode } from "../../spawn-plan.js";
 import { validateName } from "../../worktrees/name.js";
 import { prepareSubagentSessionListReadCache } from "../registry/subagent-registry-state.js";
 import { listSwarmRunsForGroup } from "../registry/subagent-registry.js";
@@ -79,10 +79,6 @@ export async function resolveSubagentSpawnRequest(
   }
   const taskName = taskNameResult.taskName;
 
-  // Reject malformed agentId before normalizeAgentId can mangle it.
-  // Without this gate, error-message strings like "Agent not found: xyz" pass
-  // through normalizeAgentId and become "agent-not-found--xyz", which later
-  // creates ghost workspace directories and triggers cascading cron loops (#31311).
   if (requestedAgentId && !isValidAgentId(requestedAgentId)) {
     return rejectSubagentSpawnRequest(
       "error",
@@ -148,8 +144,6 @@ export async function resolveSubagentSpawnRequest(
   });
   const requesterInternalKey = ownership.controllerSessionKey;
 
-  // Capture the requester window before launch; a reset must not move child
-  // progress receipts or private results to a replacement session at the same key.
   const captureRequester = async () => {
     try {
       const requesterAgentId = resolveSessionAgentId({
@@ -171,7 +165,6 @@ export async function resolveSubagentSpawnRequest(
           requesterInternalKey === ownership.completionRequesterSessionKey ? "full" : "list",
       });
       const completionEntry = target.store[target.canonicalKey];
-      // Proxied completion never supplies the controller's isolation or preferences.
       const requesterTarget =
         requesterInternalKey === ownership.completionRequesterSessionKey
           ? target
@@ -190,7 +183,6 @@ export async function resolveSubagentSpawnRequest(
         );
       }
       const requesterEntry = requesterTarget.store[requesterTarget.canonicalKey];
-      // Children of a blind requester stay blind, so they cannot fork its transcript either.
       if (contextMode === "fork" && requesterEntry?.blindPrompt) {
         return rejectSubagentSpawnRequest("error", BLIND_FORK_ERROR);
       }
@@ -271,7 +263,6 @@ export async function resolveSubagentSpawnRequest(
   if (participationError) {
     return rejectSubagentSpawnRequest("forbidden", participationError);
   }
-  // Participant runtime selection must finish before either admission owner reserves work.
   const participationChildPlan =
     gateway.operatorAuthority?.participationCeiling && earlyRequester
       ? await resolveSubagentChildPlan({
@@ -322,7 +313,6 @@ export async function resolveSubagentSpawnRequest(
     );
   }
   const swarmLaunchReplayKey = normalizeOptionalString(params.swarmLaunchReplayKey);
-  // Registry and Gateway identities are global, while host replay keys are requester-scoped.
   const childIdem = swarmLaunchReplayKey
     ? `swarm_${crypto
         .createHash("sha256")
@@ -357,13 +347,10 @@ export async function resolveSubagentSpawnRequest(
       reservationPending = true;
     } finally {
       if (!reservationPending) {
-        // Rejected reservations can still reconcile existing lane state.
         ctx.onSpawnEffectsStart?.();
       }
     }
   }
-  // Reserve before independent depth and requester reads can finish out of order.
-  // Hand this exact hold to the spawn owner; failed reads must unblock the lane.
   const reservation = reservationPending ? holdQueuedSwarmRun(childIdem) : undefined;
   let prepared = false;
   try {
@@ -380,32 +367,29 @@ export async function resolveSubagentSpawnRequest(
             )
           : undefined,
       });
-      const resolveAdmission = (pendingChildren = 0) => {
-        const collectorRuns = params.collect
-          ? swarmGroupId
-            ? listSwarmRunsForGroup(swarmGroupId, requesterInternalKey, requesterAgentId)
-            : []
-          : undefined;
-        return resolveSpawnAdmission({
-          cfg,
-          callerDepth,
-          inheritedToolPolicySource: ctx.inheritedToolPolicySource,
-          collector: collectorRuns
-            ? {
-                liveChildren: collectorRuns.filter((entry) => !entry.collectorCompletion).length,
-                totalChildren: collectorRuns.length,
+      const resolveAdmission = createSpawnAdmission({
+        cfg,
+        callerDepth,
+        inheritedToolPolicySource: ctx.inheritedToolPolicySource,
+        requesterSessionKey: requesterInternalKey,
+        requesterAgentId,
+        targetAgentId,
+        requestedAgentId: effectiveRequestedAgentId,
+        configuredAgentIds,
+        readCollector: params.collect
+          ? () => {
+              const runs = swarmGroupId
+                ? listSwarmRunsForGroup(swarmGroupId, requesterInternalKey, requesterAgentId)
+                : [];
+              return {
+                liveChildren: runs.filter((entry) => !entry.collectorCompletion).length,
+                totalChildren: runs.length,
                 maxChildrenPerGroup: swarmConfig.maxChildrenPerGroup,
                 maxTotalPerGroup: swarmConfig.maxTotalPerGroup,
-              }
-            : undefined,
-          requesterSessionKey: requesterInternalKey,
-          requesterAgentId,
-          targetAgentId,
-          requestedAgentId: effectiveRequestedAgentId,
-          configuredAgentIds,
-          additionalActiveChildren: pendingChildren,
-        });
-      };
+              };
+            }
+          : undefined,
+      });
       const admissionReservation = params.collect
         ? undefined
         : reserveChildAdmissionSlot({
@@ -449,7 +433,6 @@ export async function resolveSubagentSpawnRequest(
           requesterEntry: requester.requesterEntry,
           requesterTarget: requester.requesterTarget,
           participationChildPlan,
-          // Descendants of a blind requester stay blind; their prompts would otherwise name the route.
           blind: params.blind === true || requester.requesterEntry?.blindPrompt === true,
           requesterAgentId,
           targetAgentId,
@@ -469,8 +452,6 @@ export async function resolveSubagentSpawnRequest(
         },
       };
     })().finally(() => {
-      // Preparation may reject after reserving. Report those effects, but successful
-      // requester capture must precede callbacks that can rotate its incarnation.
       if (reservationPending) {
         ctx.onSpawnEffectsStart?.();
       }

@@ -20,7 +20,6 @@ export function encodeWorkboardSqliteFailure(
   if (existing) {
     return existing;
   }
-  // V8 preserves standard Error kinds, but omits AggregateError details and SQLite fields.
   const encoded: WorkboardSqliteFailure = {
     error: failure,
     name: failure.name,

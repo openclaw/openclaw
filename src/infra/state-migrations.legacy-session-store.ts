@@ -1,4 +1,3 @@
-// Doctor-only reader and writer for retired sessions.json stores.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -299,7 +298,6 @@ function hasExternalTarget(context?: DeliveryContext): boolean {
   return Boolean(context?.channel && !isInternalRouteContext(context) && context.to);
 }
 
-/** Canonicalizes file-era delivery fields before doctor imports a row into SQLite. */
 export function normalizeLegacySessionEntryDelivery(entry: SessionEntry): SessionEntry;
 export function normalizeLegacySessionEntryDelivery(
   entry: Record<string, unknown>,

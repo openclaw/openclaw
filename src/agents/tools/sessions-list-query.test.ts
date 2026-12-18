@@ -1,4 +1,3 @@
-// Register closed mocks before runtime imports; keep the shared row fixtures real.
 import "./sessions-list.mocks.test-support.js";
 import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -400,8 +399,9 @@ describe("sessions-list inventory queries", () => {
   });
 
   it("does not advertise or silently ignore live-activity filtering in embedded mode", async () => {
-    const tool = createSessionsListTool({ config: VALID_CONFIG, supportsActiveOnly: false });
+    const tool = createSessionsListTool({ config: VALID_CONFIG, gatewayBacked: false });
     expect(tool.parameters).not.toHaveProperty("properties.activeOnly");
+    expect(tool.parameters).not.toHaveProperty("properties.pinned");
     await expect(tool.execute("embedded-activity", { activeOnly: true })).rejects.toThrow(
       "activeOnly requires a Gateway-backed inventory",
     );

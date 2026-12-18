@@ -1,4 +1,3 @@
-// Browser control must keep serving when the host-local extension relay secret is unusable.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

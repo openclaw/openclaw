@@ -107,8 +107,6 @@ export function collectDiscordVoiceParticipants(params: {
     addAdditionalUserId(userId);
   }
   let totalCount = 0;
-  // GatewayVoiceStateCache owns one state per user, so this pass can count
-  // without retaining an application-unbounded duplicate set.
   for (const state of params.states) {
     const userId = state.user_id?.trim();
     if (!userId || userId === params.botUserId) {
@@ -119,7 +117,6 @@ export function collectDiscordVoiceParticipants(params: {
     retainParticipant(participants, { userId, state });
   }
   for (const additionalUserId of additionalUserIds) {
-    // A speaking event proves presence even if the initial Gateway roster raced startup.
     totalCount += 1;
     retainParticipant(participants, { userId: additionalUserId });
   }
@@ -148,8 +145,6 @@ export function countDiscordVoiceHumanParticipants(params: {
     if (!userId || userId === params.botUserId || knownUserIds.has(userId)) {
       continue;
     }
-    // A speaking event proves presence. Missing member metadata is treated as
-    // human so an uncertain group room cannot accidentally become always-on.
     knownUserIds.add(userId);
     count += 1;
   }
@@ -207,7 +202,6 @@ export async function resolveDiscordVoiceParticipantLines(params: {
 export async function resolveDiscordVoiceIngressContextWithParticipants(
   params: Parameters<typeof resolveDiscordVoiceIngressContext>[0] & { botUserId?: string },
 ): Promise<DiscordVoiceIngressContext | null> {
-  // Finish descriptive lookups before checking the speaker's current roles.
   const states = listDiscordVoiceParticipantStates({
     client: params.client,
     guildId: params.entry.guildId,

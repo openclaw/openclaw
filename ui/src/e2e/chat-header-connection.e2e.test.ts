@@ -1,7 +1,9 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { installPaneChromeProbe } from "../../../scripts/lib/control-ui-pane-chrome-probe.ts";
 import { warmReloadProbe } from "../../../scripts/lib/control-ui-warm-reload-probe.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiTeamScaleFixture } from "../test-helpers/control-ui-team-scale-fixture.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -9,6 +11,75 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Chat header connection feedback" });
 
 suite.define(() => {
+  it("loads Versions on demand and keeps loading, retry, and empty states visible", () =>
+    suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const fixture = createControlUiTeamScaleFixture({
+        baseUrl: suite.server.baseUrl,
+        transcriptMessages: 4,
+      });
+      await page.route("**/__openclaw__/**", async (route) => {
+        const asset = fixture.assets.get(new URL(route.request().url()).pathname);
+        if (asset) {
+          await route.fulfill({ status: 200, ...asset });
+        } else {
+          await route.fallback();
+        }
+      });
+      const gateway = await installMockGateway(page, {
+        ...fixture.scenario,
+        heldMethods: ["sessions.branches.list"],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.selectedSessionKey));
+      await page.getByText("Project checkpoint 4", { exact: true }).first().waitFor();
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
+      const pane = page.locator(".chat-pane-cache__pane--visible").first();
+      await pane.locator(".chat-header-session-menu__trigger").click();
+      const versions = pane.locator('[data-value="submenu:versions"]');
+      await versions.waitFor();
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
+      const capture = async (state: string, region: typeof versions) => {
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const frame = await takeControlUiScreenshotFrame(page, region, [region], {
+            elements: [region],
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, `versions-${state}.png`), frame.png);
+          await writeFile(
+            path.join(suite.artifactDir, `versions-${state}-bounds.json`),
+            JSON.stringify(frame.elements.map(({ bounds }) => bounds)),
+          );
+        }
+      };
+      await capture("entry", versions.locator("xpath=ancestor::*[@role='menu'][1]"));
+      await versions.click();
+      await gateway.waitForRequest("sessions.branches.list");
+      const panelId = await versions.getAttribute("aria-controls");
+      expect(panelId).toBeTruthy();
+      const panel = page.locator(`[id=${JSON.stringify(panelId)}]`);
+      const status = panel.locator('[data-value="versions-status"]');
+      await expect.poll(() => status.textContent()).toContain("Loading");
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(1);
+      await capture("loading", panel);
+      await gateway.rejectDeferred("sessions.branches.list", {
+        code: "UNAVAILABLE",
+        message: "Versions unavailable. Retry.",
+      });
+      const error = panel.locator('[data-value="versions-error"]');
+      await expect.poll(() => error.textContent()).toContain("Versions unavailable. Retry.");
+      await capture("error", panel);
+      await gateway.deferNext("sessions.branches.list");
+      await panel.locator('[data-value="versions-retry"]').click();
+      await expect
+        .poll(async () => (await gateway.getRequests("sessions.branches.list")).length)
+        .toBe(2);
+      await gateway.resolveDeferred("sessions.branches.list", { branches: [] });
+      await expect.poll(() => status.textContent()).toContain("No earlier versions yet.");
+      expect(await versions.getAttribute("aria-expanded")).toBe("true");
+      expect(await panel.isVisible()).toBe(true);
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(2);
+      await capture("empty", panel);
+    }));
+
   it.each(["chat", "dashboard"] as const)(
     "keeps cached %s header geometry through a slow or failed connection",
     async (face) => {
@@ -64,10 +135,9 @@ suite.define(() => {
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, face));
         await gateway.waitForRequest("connect");
         await gateway.resolveDeferred("connect");
-        await gateway.waitForRequest("sessions.branches.list");
-        await gateway.resolveDeferred("sessions.branches.list");
         const conversation = page.getByText("Project checkpoint 4", { exact: true }).first();
         await conversation.waitFor();
+        expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
         await expect
           .poll(() =>
             page.evaluate(async () => {
@@ -111,7 +181,6 @@ suite.define(() => {
                 return { x, y, width, height };
               }),
             );
-        // Earlier user rows can leave the virtualizer; keep measuring the cached tail.
         const footer = page
           .locator(".chat-pane-cache__pane--visible .chat-group.user .chat-group-footer__meta")
           .last();
@@ -140,10 +209,18 @@ suite.define(() => {
           }
         };
 
-        await page.clock.install();
+        const bootTime = Date.now();
+        await page.clock.install({ time: bootTime - 60_000 });
+        await page.clock.pauseAt(bootTime);
         await page.reload({ waitUntil: "domcontentloaded" });
-        await gateway.waitForRequest("connect");
-        await conversation.waitFor();
+        await expect
+          .poll(async () => {
+            await page.clock.runFor(16);
+            return (
+              (await gateway.getRequests("connect")).length > 0 && (await conversation.isVisible())
+            );
+          })
+          .toBe(true);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         expect.soft(await boundary.textContent()).toBe(finalBoundary);
         await capture("boot");
@@ -155,8 +232,6 @@ suite.define(() => {
         await page.clock.fastForward(2_000);
         await status.waitFor({ state: "visible" });
         expect.soft(await geometry()).toEqual(before);
-        // The indicator floats at the pane's top center, above the transcript, and
-        // the pane notice lane starts below it.
         expect(
           await status.evaluate((element) => {
             const indicator = element.getBoundingClientRect();
@@ -197,13 +272,22 @@ suite.define(() => {
           / · Saved conversation$/,
         );
         await capture("slow");
+        await page.clock.resume();
         await gateway.resolveDeferred("connect");
         await status.waitFor({ state: "hidden" });
         await header.locator(".chat-header-session-menu__trigger").waitFor();
         expect.soft(await boundary.textContent()).toBe(finalBoundary);
-        await gateway.waitForRequest("sessions.branches.list");
+        expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
+        // Menu visibility can precede the title's Solid commit. Measure the
+        // header only after its owning pane has committed.
+        await header.evaluate(async (element) => {
+          const pane = element.closest("openclaw-chat-pane");
+          if (!pane) {
+            throw new Error("Header lost its owning pane");
+          }
+          await Reflect.get(pane, "updateComplete");
+        });
         expect.soft(await geometry()).toEqual(before);
-        await gateway.resolveDeferred("sessions.branches.list");
         expect.soft(await footerGeometry()).toEqual(settledFooter);
         expect.soft(await geometry()).toEqual(before);
         await capture("connected");

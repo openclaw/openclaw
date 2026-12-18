@@ -279,7 +279,6 @@ suite.define(() => {
             return json(pullRequest(repository));
           }
           if (url.pathname.endsWith("/check-runs")) {
-            // CI details read the admitted commit without fetching the mutable PR again.
             if (repository === replacement && holdChecks) {
               holdChecks = false;
               checksEntered.resolve();
@@ -305,7 +304,6 @@ suite.define(() => {
         const subscriptions =
           await import("../../../src/gateway/control-ui-session-pr-subscriptions.js");
         const createSubscriptions = subscriptions.createControlUiSessionPullRequestSubscriptions;
-        // Only PR refresh pacing uses controlled time; Gateway I/O and browser clocks stay real.
         const subscriptionFactory = vi
           .spyOn(subscriptions, "createControlUiSessionPullRequestSubscriptions")
           .mockImplementation((deps) =>
@@ -323,7 +321,6 @@ suite.define(() => {
         } finally {
           subscriptionFactory.mockRestore();
         }
-        // Chromium does not consistently apply extraHTTPHeaders to WebSocket upgrades.
         proxy = await createGatewayProxy(state.workspaceDir, {
           "/retiring": {
             ...gatewayProxyRoute(port, retiringEmail),
@@ -384,7 +381,7 @@ suite.define(() => {
           async ({ page }) => {
             await page.addInitScript(() =>
               localStorage.setItem(
-                "openclaw:control-ui:community-invite:v2",
+                "openclaw:control-ui:community-invite:v3",
                 JSON.stringify({ dismissedAtMs: 1770000000000 }),
               ),
             );
@@ -440,7 +437,6 @@ suite.define(() => {
               .locator("openclaw-gateway-url-confirmation")
               .getByRole("button", { name: `Switch to ${browserGatewayUrl.host}`, exact: true })
               .click();
-            // Finish this browser's initial subscription load before timing the rendered PR state.
             expect(await waitFor(initialDelivery)).toEqual(expectedDelivery(original));
             const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
             await openDetailsPullRequests(pane);
@@ -476,7 +472,6 @@ suite.define(() => {
             await subscribe();
             await expect.poll(() => retiredDeliveries.length).toBe(1);
 
-            // Change provider facts so settlement is observable even on the unfixed server.
             original.number = 102;
             holdOriginal = true;
             await subscribe([sessionKey], true);
@@ -496,9 +491,7 @@ suite.define(() => {
             expect(await refreshFromBrowser(page)).toEqual(["operator.read"]);
             releaseProvider.resolve();
             const settled = await waitFor(changedDelivery);
-            // PR delivery does not reconcile the pane after the fixture's direct database write.
             await refreshRoster();
-            // A new session incarnation resets the pane-local Details presentation.
             await openDetailsPullRequests(pane);
             await expect
               .poll(() => prLink(replacement).getAttribute("href"))
@@ -515,16 +508,13 @@ suite.define(() => {
             await chip.locator('.chat-pr-menu [data-value="checks"]').waitFor();
             await page.keyboard.press("Escape");
             await chip.locator(".chat-pr-menu").waitFor({ state: "hidden" });
-            // A new PR keeps the details request cold while the real summary is already known.
             replacement.number = 203;
             replacement.checkName = "replacement-workspace current-reader check";
             await refreshClock.advanceBy(10_000);
             expect(await refreshFromBrowser(page)).toEqual(["operator.read"]);
-            // The subscription acknowledgement precedes the owner's paced refresh.
             expect(await waitFor(replacementSummaryDelivery)).toEqual(
               expectedDelivery(replacement),
             );
-            // A later roster read must not dismiss Details for the already adopted incarnation.
             await refreshRoster();
             await expect
               .poll(() => prLink(replacement).getAttribute("href"))
@@ -564,7 +554,6 @@ suite.define(() => {
               );
             await waitFor(checksEntered);
             holdSnapshot = true;
-            // Change a list-visible metadata field so the shared detail cache admits new facts.
             replacement.title = "Updated replacement workspace review";
             replacement.additions = 5;
             await refreshClock.advanceBy(10_000);
@@ -586,7 +575,6 @@ suite.define(() => {
             await pendingChecks;
             await openDesktopPullRequestPage(chip, "checks");
             await pane.getByText(replacement.checkName, { exact: true }).waitFor();
-            // The response drains earlier frames on this socket after the shared refresh settled.
             await subscribe([]);
             expect(current).toEqual(expectedDelivery(replacement));
             expect(isGatewayProtocolResponseError(rejectedChecks)).toBe(true);

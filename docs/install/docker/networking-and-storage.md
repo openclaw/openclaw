@@ -128,6 +128,11 @@ and any custom database paths to local storage before restarting. Keep one
 Gateway replica per state volume and follow the
 [stop-first upgrade sequence](/install/docker#upgrading-container-images).
 
+On volumes that require rollback journaling, including gVisor `9p` volumes,
+Gateway startup prepares each agent database for writing before admitting its
+runtime readers. This lets an existing WAL database switch to rollback journaling
+without those readers blocking the journal-mode change.
+
 That mounted config directory holds:
 
 - `openclaw.json` for behavior config

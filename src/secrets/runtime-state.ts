@@ -1,4 +1,3 @@
-/** Holds active secrets runtime snapshots and their refresh lifecycle. */
 import { isDeepStrictEqual } from "node:util";
 import { copyCanonicalAuthProfileCredentialObservations } from "../agents/auth-profiles/credential-observation.js";
 import {
@@ -50,7 +49,8 @@ import {
 } from "./runtime-degraded-state.js";
 import {
   hasSameSecretProviderDefinition,
-  isSecretsRuntimeDisplayChange,
+  canReusePreparedCredentials,
+  projectCredentialNeutralChange,
 } from "./runtime-source-contract.js";
 import {
   cloneSecretsRuntimeSnapshot,
@@ -63,14 +63,13 @@ import {
 
 export type { PreparedSecretsRuntimeSnapshot } from "./runtime-state-clone.js";
 
-/** Context needed to refresh active secrets runtime snapshots without losing plugin origin data. */
 export type SecretsRuntimeRefreshContext = {
   env: Record<string, string | undefined>;
   explicitAgentDirs: string[] | null;
   includeConfigRefs?: boolean;
   includeAuthStoreRefs: boolean;
   loadAuthStore?: (agentDir?: string) => AuthProfileStore | Promise<AuthProfileStore>;
-  loadablePluginOrigins: ReadonlyMap<string, PluginOrigin>;
+  loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 };
 
@@ -84,8 +83,6 @@ let providerAuthActivation: ProviderAuthRuntimeSnapshotActivation | null = null;
 let activeSnapshot: PreparedSecretsRuntimeSnapshot | null = null;
 let activeSnapshotRevision = 0;
 let activeSnapshotLineageStartRevision = 0;
-// Capture auth truth at candidate publication; descendant credential refreshes keep this base so
-// rollback can distinguish pre-activation auth writes from candidate-owned resolved values.
 let activeSnapshotLineageAuthStores: PreparedSecretsRuntimeSnapshot["authStores"] = [];
 let activeSnapshotLineageAuthMutations: ReturnType<typeof captureAuthStoreMutationLineage> = {};
 let activeRefreshContext: SecretsRuntimeRefreshContext | null = null;
@@ -106,9 +103,6 @@ type StoreMutationLineage = {
   token: RuntimeAuthProfileStoreMutationToken;
 };
 
-/**
- * Clones refresh context while preserving callback identity and isolating mutable maps/config.
- */
 function cloneSecretsRuntimeRefreshContext(
   context: SecretsRuntimeRefreshContext,
 ): SecretsRuntimeRefreshContext {
@@ -117,7 +111,7 @@ function cloneSecretsRuntimeRefreshContext(
     explicitAgentDirs: context.explicitAgentDirs ? [...context.explicitAgentDirs] : null,
     includeConfigRefs: context.includeConfigRefs ?? true,
     includeAuthStoreRefs: context.includeAuthStoreRefs,
-    loadablePluginOrigins: new Map(context.loadablePluginOrigins),
+    loadablePluginOrigins: context.loadablePluginOrigins && new Map(context.loadablePluginOrigins),
     ...(context.manifestRegistry ? { manifestRegistry: context.manifestRegistry } : {}),
     ...(context.loadAuthStore ? { loadAuthStore: context.loadAuthStore } : {}),
   };
@@ -146,15 +140,12 @@ function mergeLiveAuthStoreBookkeeping(
       }
       bookkeeping = live.store;
     } else if (entry.owner.kind === "resolved" && live.owner.kind === "resolved") {
-      // Effective state cannot separate old inherited values from local overrides or clears.
-      // Recompose only at this owner-transition boundary; cold snapshots remain IO-free.
       try {
         bookkeeping = loadRuntimeAuthProfileOwnerSnapshot(
           { databasePath: entry.databasePath, ...entry.owner },
           { candidates: entry.legacyCandidates },
         );
       } catch (error) {
-        // Preparation deliberately publishes an empty owner when migration isolation degrades it.
         if (
           !(error instanceof AuthProfileMigrationRequiredError) ||
           Object.keys(entry.store.profiles).length > 0 ||
@@ -244,7 +235,6 @@ function snapshotMutationOwner(
 function readSharedProfileSetMutationToken(
   owner: RuntimeAuthProfileStoreMutationOwner,
 ): RuntimeAuthProfileStoreMutationToken {
-  // Cold SDK snapshots have no selected shared store; observing lineage must not open one.
   return owner.kind === "resolved"
     ? getRuntimeAuthProfileStoreProfileSetMutationToken(undefined, owner.sharedDatabasePath)
     : { revision: 0, known: false };
@@ -458,8 +448,6 @@ function rebuildSelectedRuntimeProfileMetadata(
   const localProfileIds = profileIdsFor("runtimeLocalProfileIds");
   store.runtimeLocalProfileIds = localProfileIds.length > 0 ? localProfileIds : undefined;
   const externalProfileIds = profileIdsFor("runtimeExternalProfileIds");
-  // Authority is store-wide three-way state; profile selection must not import it
-  // from an unrelated credential source.
   const externalAuthoritative = store.runtimeExternalProfileIdsAuthoritative === true;
   store.runtimeExternalProfileIds =
     externalProfileIds.length > 0 || externalAuthoritative ? externalProfileIds : undefined;
@@ -655,8 +643,6 @@ function mergeRollbackAuthStoreCredentials(
         isDeepStrictEqual(candidateRef, currentRef) &&
         !isDeepStrictEqual(baselineRef, candidateRef)
       ) {
-        // Candidate activation owns the ref transition. Descendant resolution may refresh the
-        // literal, but without a persisted write rollback still restores the previous owner/ref.
         selectedSource = baselineStore;
       }
       if (
@@ -698,8 +684,6 @@ function mergeRollbackAuthStoreCredentials(
       }
     }
     if (invalidateStore || (!baselineStore && Object.keys(profiles).length === 0)) {
-      // Do not publish a partial clone after ownership eviction, or retain a
-      // candidate-only empty store. The next auth load reads durable truth.
       delete next[agentDir];
       continue;
     }
@@ -710,9 +694,6 @@ function mergeRollbackAuthStoreCredentials(
   return next;
 }
 
-/**
- * Associates a prepared snapshot with the refresh context needed after activation.
- */
 export function setPreparedSecretsRuntimeSnapshotRefreshContext(
   snapshot: PreparedSecretsRuntimeSnapshot,
   context: SecretsRuntimeRefreshContext,
@@ -720,9 +701,6 @@ export function setPreparedSecretsRuntimeSnapshotRefreshContext(
   preparedSnapshotRefreshContext.set(snapshot, cloneSecretsRuntimeRefreshContext(context));
 }
 
-/**
- * Returns the refresh context stored for a prepared snapshot, if any.
- */
 export function getPreparedSecretsRuntimeSnapshotRefreshContext(
   snapshot: PreparedSecretsRuntimeSnapshot,
 ): SecretsRuntimeRefreshContext | null {
@@ -730,14 +708,10 @@ export function getPreparedSecretsRuntimeSnapshotRefreshContext(
   return context ? cloneSecretsRuntimeRefreshContext(context) : null;
 }
 
-/**
- * Returns the active refresh context without exposing mutable runtime state.
- */
 export function getActiveSecretsRuntimeRefreshContext(): SecretsRuntimeRefreshContext | null {
   return activeRefreshContext ? cloneSecretsRuntimeRefreshContext(activeRefreshContext) : null;
 }
 
-/** Retain live auth state when a one-shot config write intentionally skips auth-store refs. */
 export function graftActiveSecretsRuntimeAuthState(snapshot: PreparedSecretsRuntimeSnapshot): void {
   if (!activeRefreshContext) {
     return;
@@ -748,18 +722,12 @@ export function graftActiveSecretsRuntimeAuthState(snapshot: PreparedSecretsRunt
   preparedSnapshotRefreshContext.set(snapshot, activeRefreshContext);
 }
 
-/**
- * Returns the env used by the active runtime snapshot, falling back to process env.
- */
 export function getActiveSecretsRuntimeEnvState(): NodeJS.ProcessEnv {
   return {
     ...(activeRefreshContext?.env ?? process.env),
   } as NodeJS.ProcessEnv;
 }
 
-/**
- * Atomically activates a prepared secrets snapshot across config, auth-store, and web-tool state.
- */
 export function activateSecretsRuntimeSnapshotState(params: {
   snapshot: PreparedSecretsRuntimeSnapshot;
   refreshContext: SecretsRuntimeRefreshContext | null;
@@ -767,7 +735,6 @@ export function activateSecretsRuntimeSnapshotState(params: {
   runtimeSourceConfig?: OpenClawConfig;
   mergeLiveAuthBookkeeping?: boolean;
   preserveActivationLineage?: boolean;
-  /** Provider-only refreshes retain admission when resolved config is unchanged. */
   preserveRuntimeConfigPublication?: boolean;
 }): void {
   if (!hasCurrentAuthStoreCredentialsRevision(params.snapshot)) {
@@ -783,7 +750,6 @@ export function activateSecretsRuntimeSnapshotState(params: {
     );
   }
   const next = cloneSecretsRuntimeSnapshot(params.snapshot, authStores);
-  // This owner replaces config revisions; immutable copies reuse snapshot-comparison facts.
   freezeJsonSnapshot(next.sourceConfig);
   freezeJsonSnapshot(next.config);
   if (params.mergeLiveAuthBookkeeping !== false) {
@@ -834,14 +800,12 @@ export function activateSecretsRuntimeSnapshotState(params: {
   setRuntimeConfigSnapshotRefreshHandler(params.refreshHandler);
 }
 
-/** Whether a prepared snapshot still owns the credential state it cloned. */
 export function hasCurrentAuthStoreCredentialsRevision(
   snapshot: PreparedSecretsRuntimeSnapshot,
 ): boolean {
   return snapshot.authStoreCredentialsRevision === getRuntimeAuthProfileStoreCredentialsRevision();
 }
 
-/** Activates only while the caller still owns the snapshot revision it prepared against. */
 export function activateSecretsRuntimeSnapshotStateIfCurrent(
   params: Parameters<typeof activateSecretsRuntimeSnapshotState>[0] & {
     expectedRevision: number;
@@ -857,7 +821,6 @@ export function activateSecretsRuntimeSnapshotStateIfCurrent(
   return true;
 }
 
-/** Computes the owned predecessor while retaining changes after candidate preparation. */
 export function prepareSecretsRuntimeSnapshotRestoreState(
   params: Parameters<typeof activateSecretsRuntimeSnapshotState>[0] & {
     expectedRevision: number;
@@ -868,7 +831,6 @@ export function prepareSecretsRuntimeSnapshotRestoreState(
     return null;
   }
   const currentEntries = listOwnedRuntimeAuthProfileStoreSnapshots();
-  // A later owner is outside this activation's rollback authority, even when its bytes match.
   const independentEntries = currentEntries.filter((entry) => {
     const captured = activeSnapshotLineageAuthMutations[entry.agentDir];
     return (
@@ -953,9 +915,6 @@ export function prepareSecretsRuntimeSnapshotRestoreState(
   };
 }
 
-/**
- * Returns a cloned active secrets runtime snapshot for callers that need mutable data.
- */
 export function getActiveSecretsRuntimeSnapshotState(): PreparedSecretsRuntimeSnapshot | null {
   if (!activeSnapshot) {
     return null;
@@ -972,7 +931,6 @@ export function getActiveSecretsRuntimeSnapshotState(): PreparedSecretsRuntimeSn
   return snapshot;
 }
 
-/** Observation can evict live stores before their retained activation roster is refreshed. */
 export function hasActiveSecretsRuntimeAuthStorePath(databasePath: string): boolean {
   return (
     activeSnapshot?.authStores.some(
@@ -983,16 +941,21 @@ export function hasActiveSecretsRuntimeAuthStorePath(databasePath: string): bool
   );
 }
 
-/** Reuse resolved owners when only Control UI presentation changed. */
-export function prepareSecretsRuntimeDisplaySnapshot(
+export function prepareCredentialNeutralSnapshot(
   params: Omit<
-    Parameters<typeof isSecretsRuntimeDisplayChange>[0],
+    Parameters<typeof canReusePreparedCredentials>[0],
     "sourceConfig" | "refreshContext"
   >,
 ): PreparedSecretsRuntimeSnapshot | null {
   if (
     !activeSnapshot ||
     !activeRefreshContext ||
+    activeSnapshot.degradedOwners?.length ||
+    (!isDeepStrictEqual(activeSnapshot.sourceConfig.agents, params.config.agents) &&
+      (params.config.plugins?.load?.paths?.length ||
+        Array.from(activeRefreshContext.loadablePluginOrigins?.values() ?? []).some(
+          (origin) => origin !== "bundled",
+        ))) ||
     activeSnapshot.authStoreCredentialsRevision !==
       getRuntimeAuthProfileStoreCredentialsRevision() ||
     activeSnapshot.authStoreSnapshotsRevision !== getRuntimeAuthProfileStoreSnapshotsRevision()
@@ -1000,7 +963,7 @@ export function prepareSecretsRuntimeDisplaySnapshot(
     return null;
   }
   if (
-    !isSecretsRuntimeDisplayChange({
+    !canReusePreparedCredentials({
       ...params,
       sourceConfig: activeSnapshot.sourceConfig,
       refreshContext: activeRefreshContext,
@@ -1010,35 +973,26 @@ export function prepareSecretsRuntimeDisplaySnapshot(
   }
   const snapshot = getActiveSecretsRuntimeSnapshotState()!;
   snapshot.sourceConfig = cloneConfigWithResolutionFacts(params.config);
-  if (params.config.ui === undefined) {
-    delete snapshot.config.ui;
-  } else {
-    snapshot.config.ui = snapshot.sourceConfig.ui;
-  }
-  if (params.config.meta === undefined) {
-    delete snapshot.config.meta;
-  } else {
-    snapshot.config.meta = snapshot.sourceConfig.meta;
-  }
+  projectCredentialNeutralChange(
+    snapshot.config,
+    activeSnapshot.sourceConfig,
+    snapshot.sourceConfig,
+  );
   return snapshot;
 }
 
-/** Stable token for compare-and-activate ownership across cloned snapshot reads. */
 export function getActiveSecretsRuntimeSnapshotRevisionState(): number {
   return activeSnapshotRevision;
 }
 
-/** Stable activation owner across provider-only refreshes. */
 export function getActiveSecretsRuntimeSnapshotLineageRevisionState(): number {
   return activeSnapshotLineageStartRevision;
 }
 
-/** Whether the active snapshot is the activation or a scoped descendant of one revision. */
 export function hasActiveSecretsRuntimeSnapshotLineage(revision: number): boolean {
   return activeSnapshot !== null && activeSnapshotLineageStartRevision === revision;
 }
 
-/** Advance canonical source ownership without replacing resolved runtime or auth bytes. */
 export function setSecretsRuntimeSourceSnapshotIfCurrent(params: {
   expectedSecretsRevision: number;
   expectedRuntimeConfigRevision: number;
@@ -1077,7 +1031,6 @@ function advanceSecretsRuntimeSourceSnapshot(sourceConfig: OpenClawConfig): void
   }
 }
 
-/** Reverts source ownership while retaining scoped descendants of the committed source write. */
 export function restoreSecretsRuntimeSourceSnapshotIfLineageCurrent(params: {
   expectedLineageRevision: number;
   runtimeSourceConfig: OpenClawConfig;
@@ -1107,9 +1060,6 @@ export function restoreSecretsRuntimeSourceSnapshotIfLineageCurrent(params: {
   return true;
 }
 
-// Hot-path readers only need the config pair for availability decisions.
-// Return the active references and keep full snapshot clone isolation on
-// getActiveSecretsRuntimeSnapshot() for callers that need mutable data.
 export function getActiveSecretsRuntimeConfigSnapshot():
   | (Pick<PreparedSecretsRuntimeSnapshot, "config" | "sourceConfig"> & {
       configRefsPrepared: boolean;
@@ -1121,14 +1071,10 @@ export function getActiveSecretsRuntimeConfigSnapshot():
   return {
     config: activeSnapshot.config,
     sourceConfig: activeSnapshot.sourceConfig,
-    // Auth-only snapshots carry config bytes, but never classified their SecretRef owners.
     configRefsPrepared: activeRefreshContext?.includeConfigRefs === true,
   };
 }
 
-/**
- * Returns current auth stores, preferring live auth-store snapshots over activation-time clones.
- */
 function getLiveSecretsRuntimeAuthStores(): PreparedSecretsRuntimeSnapshot["authStores"] {
   if (!activeSnapshot) {
     return [];
@@ -1172,9 +1118,6 @@ export async function activateProviderAuthRuntimeSnapshot(
     : params.activateSnapshotIfCurrent();
 }
 
-/**
- * Clears active secrets runtime state and all linked config/auth/web-tool snapshots.
- */
 export function clearSecretsRuntimeSnapshotState(): void {
   activeSnapshotRevision += 1;
   activeSnapshotLineageStartRevision = 0;
@@ -1191,4 +1134,3 @@ export function clearSecretsRuntimeSnapshotState(): void {
   clearAuthProfileMigrationDiagnostics();
   providerAuthActivation = null;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

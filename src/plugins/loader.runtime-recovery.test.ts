@@ -15,6 +15,7 @@ import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-stor
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import {
   getCurrentPluginMetadataSnapshot,
   setGatewayPluginMetadataSnapshot,
@@ -80,6 +81,48 @@ describe("runtime recovery", () => {
     registries.push(registry);
     return registry;
   }
+
+  it("prepares inbound bundled plugin fingerprints off the main thread", async () => {
+    expect(isMainThread).toBe(true);
+    const bundled = makePluginLoaderTempDir();
+    const plugin = writePlugin({
+      id: "bundled-inbound",
+      dir: path.join(bundled, "bundled-inbound"),
+      filename: "index.cjs",
+      registration: "",
+    });
+    fs.writeFileSync(path.join(plugin.dir, "resource.txt"), "bundled resource");
+    const input = {
+      config: {
+        plugins: {
+          allow: [plugin.id],
+          entries: { [plugin.id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      },
+    };
+    await withEnvAsync(
+      { OPENCLAW_BUNDLED_PLUGINS_DIR: bundled, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined },
+      async () => {
+        await using cache = createPluginCache();
+        await withPluginCache(cache, async () => {
+          const metadata = loadPluginMetadataSnapshot(input);
+          using observer = observeMainThreadFs();
+          const registry = await createPreparedInboundRegistryLoader()(input, metadata);
+          expect(registry.plugins.find(({ id }) => id === plugin.id)).toMatchObject({
+            origin: "bundled",
+            status: "loaded",
+          });
+          expect(
+            observer
+              .stacks()
+              .filter(({ stack }) => stack.includes("plugin-runtime-artifact-fingerprint"))
+              .map(({ api, calls }) => ({ api, calls })),
+          ).toEqual([]);
+        });
+      },
+    );
+  });
 
   function resolveProbe(registry: PluginRegistry) {
     const tool = registry.tools
@@ -216,7 +259,7 @@ describe("runtime recovery", () => {
 
                 const loadInbound = createPreparedInboundRegistryLoader();
                 for (let pass = 0; pass < 2; pass++) {
-                  const inbound = withPluginRuntimeRegistryScope(restored, () =>
+                  const inbound = await withPluginRuntimeRegistryScope(restored, () =>
                     loadInbound({ ...context, allowGatewaySubagentBinding: true }, metadata),
                   );
                   expect(inbound).toBe(restored);
@@ -485,7 +528,6 @@ describe("module recovery", () => {
       expectIdentity(restoredModule.nativeDependencyPath(), dependencyIdentity);
       expect(() => oldModule.next()).toThrow();
 
-      // Recovery remains recoverable itself after another failed update.
       const again = await capture(restored, captures);
       await restored.dispose();
       const final = newInstance();
@@ -656,7 +698,6 @@ describe("main-thread inspection authority", () => {
   const providers = (registry: PluginRegistry) =>
     registry.providers.map(({ provider }) => `${provider.id}:${provider.label}`).toSorted();
 
-  /** Writes a global native ESM plugin and runs cold main-thread inspections against it. */
   async function withInstalledEsmPlugin(
     files: Record<string, string>,
     run: (fixture: {
@@ -891,8 +932,6 @@ export function register(api) {
     );
   }, 120_000);
 
-  // Editable global installs (local or archive sources) and reinstalled npm packages must
-  // expose edited sources, including imported helpers, to the next cold inspection.
   it.each([
     {
       name: "an editable archive install",

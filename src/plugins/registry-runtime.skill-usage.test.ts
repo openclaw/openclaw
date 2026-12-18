@@ -45,7 +45,6 @@ it("records skill use for the executing plugin tool call and reads it back by pa
         "absolute SKILL.md path",
       );
       expect(skills.recordUsed(use)).toBe(true);
-      // A continuation keeps the async scope, but must release settled call facts.
       late = AsyncLocalStorage.snapshot();
       return { content: [{ type: "text", text: "Deploy" }], details: {} };
     },

@@ -15,14 +15,6 @@ const KNOWN_INTERNAL_HOOK_EVENT_FAMILIES = [
   "message",
 ] as const satisfies readonly InternalHookEventType[];
 
-/**
- * Event keys emitted by core trigger sites (see docs/automation/hooks.md
- * events table — keep both in sync when adding a trigger). Hooks can also
- * subscribe to a bare family key to receive every action of that family.
- * Plugins can emit additional keys via the deprecated plugin-sdk/hook-runtime
- * barrel, so anything outside this set is flagged as a likely typo
- * (advisory), not rejected.
- */
 const KNOWN_INTERNAL_HOOK_EVENT_KEYS = [
   "agent:bootstrap",
   "command:new",
@@ -50,12 +42,10 @@ export function isKnownInternalHookEventKey(key: string): boolean {
 
 export interface InternalHookEvent {
   type: InternalHookEventType;
-  /** The specific action within the type (e.g., 'new', 'reset', 'stop') */
   action: string;
   sessionKey: string;
   context: Record<string, unknown>;
   timestamp: Date;
-  /** Messages to send back to the user (hooks can push to this array) */
   messages: string[];
 }
 
@@ -89,24 +79,16 @@ export type GatewayStartupHookEvent = InternalHookEvent & {
 };
 
 export type MessageReceivedHookContext = {
-  /** Sender identifier (e.g., phone number, user ID) */
   from: string;
   content: string;
-  /** Unix timestamp when the message was received */
   timestamp?: number;
   channelId: string;
-  /** Provider account ID for multi-account setups */
   accountId?: string;
   conversationId?: string;
-  /** Message ID from the provider */
   messageId?: string;
-  /** Staged, locally usable attachments in stable source order. */
   media?: MessageHookMediaFact[];
-  /** Original attachment facts when local staging has not completed yet. */
   originalMedia?: MessageHookMediaFact[];
-  /** True when originalMedia is present but media is withheld pending staging. */
   mediaStagingPending?: boolean;
-  /** Additional provider-specific metadata */
   metadata?: Record<string, unknown>;
 };
 
@@ -131,12 +113,9 @@ type MessageEnrichedBodyHookContext = Pick<
   | "originalMedia"
   | "mediaStagingPending"
 > & {
-  /** Sender identifier (e.g., phone number, user ID) */
   from?: string;
   to?: string;
-  /** Original raw message body (e.g., "🎤 [Audio]") */
   body?: string;
-  /** Enriched body shown to the agent, including transcript */
   bodyForAgent?: string;
   senderId?: string;
   senderName?: string;

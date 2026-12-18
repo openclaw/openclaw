@@ -23,16 +23,9 @@ vi.mock("../dispatch.js", () => ({
 const { dispatchReplyWithBufferedBlockDispatcherCore, dispatchReplyWithDispatcherCore } =
   await import("./provider-dispatcher.js");
 
-const dispatchResult = {
-  queuedFinal: false,
-  counts: { tool: 0, block: 0, final: 0 },
-};
-
 describe("provider dispatcher wrappers", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    hoisted.bufferedDispatchMock.mockResolvedValue(dispatchResult);
-    hoisted.plainDispatchMock.mockResolvedValue(dispatchResult);
   });
 
   it("forwards allowed tools and the owning dispatcher through the buffered wrapper", async () => {

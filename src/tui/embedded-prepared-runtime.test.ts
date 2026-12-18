@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   cleanupPreparedModelRuntimeHarness,
@@ -38,11 +37,9 @@ describe("EmbeddedPreparedModelRuntimeHost", () => {
       process.on("unhandledRejection", onUnhandled);
       try {
         host.publish({});
-        // Cross Node's rejection checkpoint without attaching a readiness consumer.
         await setImmediate();
         expect(unhandled).toEqual([]);
       } finally {
-        // Observation must not turn failed readiness into successful admission.
         try {
           await expect(host.waitUntilReady()).rejects.toBe(failure);
         } finally {

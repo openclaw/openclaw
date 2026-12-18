@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.entry.js";
 import type { CloudWorkerProfileConfig } from "../../config/types.cloud-workers.js";
@@ -17,6 +18,7 @@ import {
   type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import { createDesktopSessionRegistry } from "../desktop/session-registry.js";
 import { createGatewayWorkerPlacementChangePublisher } from "../server-worker-placement-change-events.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
@@ -75,9 +77,11 @@ describe("worker placement idle suspension", () => {
       (sessionId: string) => options.isPlacementOperationInFlight?.(sessionId) ?? false,
     );
     vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    const desktop = createDesktopSessionRegistry();
     const idleSweep = createWorkerPlacementIdleSweep({
       placements,
       environments: harness.environments,
+      hasDesktopSession: desktop.hasSession,
       dispatch: { reclaim: options.reclaim ?? harness.service.reclaim },
       reportChanges: options.reportChanges ?? ((operation) => operation()),
       getConfig: () => ({ cloudWorkers: { profiles: { [REQUEST.profileId]: profile } } }),
@@ -92,7 +96,7 @@ describe("worker placement idle suspension", () => {
       expect(info).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalled();
     };
-    return { harness, idleSweep, profile, info, warn, expectNotSuspended };
+    return { harness, idleSweep, desktop, profile, info, warn, expectNotSuspended };
   }
 
   it("reports enabled suspension at the activation deadline through real reclaim", async () => {
@@ -208,6 +212,34 @@ describe("worker placement idle suspension", () => {
     expect(writerSettled).toBe(true);
   });
 
+  it("keeps the worker during desktop use and reconnect until the desktop session ends", async () => {
+    const { harness, idleSweep, desktop } = await createIdleFixture();
+    const active = await harness.service.dispatch(REQUEST);
+    const sourceKey = active.environmentId;
+    const ownerEpoch = active.activeOwnerEpoch;
+    await desktop.activate({ sourceKey, ownerEpoch });
+    try {
+      const observer = desktop.attachObserver(sourceKey, {
+        ownerEpoch,
+        control: false,
+        close() {},
+      });
+      expect(observer).toBeDefined();
+      nowMs += 60_000;
+      await idleSweep.sweep();
+      expect(placements.get(REQUEST.sessionId)?.state).toBe("active");
+      observer?.release();
+      await idleSweep.sweep();
+      expect(placements.get(REQUEST.sessionId)?.state).toBe("active");
+      await desktop.stop(sourceKey, ownerEpoch);
+      nowMs += 60_000;
+      await idleSweep.sweep();
+      expect(placements.get(REQUEST.sessionId)?.state).toBe("reclaimed");
+    } finally {
+      await desktop.stopAll();
+    }
+  });
+
   it("starts the idle clock at the latest authoritative turn-claim release", async () => {
     const { harness, idleSweep } = await createIdleFixture();
     const active = await harness.service.dispatch(REQUEST);
@@ -237,11 +269,9 @@ describe("worker placement idle suspension", () => {
           coordinated.isPlacementOperationInFlight(sessionId),
       });
       const active = await harness.service.dispatch(REQUEST);
-      const operationStarted = createDeferredCore();
-      const releaseOperation = createDeferredCore();
+      const operationGate = createEnteredGate();
       const blockedOperation = async () => {
-        operationStarted.resolve();
-        await releaseOperation.promise;
+        await operationGate.hold();
         return active;
       };
       const coordinated = coordinateWorkerPlacementDispatch(
@@ -267,7 +297,7 @@ describe("worker placement idle suspension", () => {
             });
 
       try {
-        await operationStarted.promise;
+        await operationGate.entered;
         nowMs += 60_000;
         expect(coordinated.isPlacementOperationInFlight(active.sessionId)).toBe(true);
 
@@ -278,7 +308,7 @@ describe("worker placement idle suspension", () => {
         expect(info).not.toHaveBeenCalled();
         expect(warn).not.toHaveBeenCalled();
       } finally {
-        releaseOperation.resolve();
+        operationGate.release();
         await inFlight;
       }
       expect(coordinated.isPlacementOperationInFlight(active.sessionId)).toBe(false);
@@ -403,12 +433,10 @@ describe("worker placement idle suspension", () => {
   it.each(["activity", "disabled policy", "longer timeout"])(
     "rechecks %s after delayed automatic reclaim preparation",
     async (change) => {
-      const reclaimStarted = createDeferredCore();
-      const releaseReclaim = createDeferredCore();
+      const reclaimGate = createEnteredGate();
       const { harness, idleSweep, profile, expectNotSuspended } = await createIdleFixture({
         reclaim: async (request, authorize, beforeDrain) => {
-          reclaimStarted.resolve();
-          await releaseReclaim.promise;
+          await reclaimGate.hold();
           return harness.service.reclaim(request, authorize, beforeDrain);
         },
         getSessionWorkAdmissionCheck: async () => () => false,
@@ -417,7 +445,7 @@ describe("worker placement idle suspension", () => {
       nowMs += 60_000;
       const sweeping = idleSweep.sweep();
       try {
-        await reclaimStarted.promise;
+        await reclaimGate.entered;
 
         if (change === "activity") {
           const claim = await placements.claimTurn(
@@ -432,7 +460,7 @@ describe("worker placement idle suspension", () => {
         } else {
           profile.suspendAfter = change === "disabled policy" ? undefined : "2m";
         }
-        releaseReclaim.resolve();
+        reclaimGate.release();
         await sweeping;
 
         expect(placements.get(REQUEST.sessionId)).toMatchObject({
@@ -448,7 +476,7 @@ describe("worker placement idle suspension", () => {
         expect(placements.get(REQUEST.sessionId)?.state).toBe("reclaimed");
         expect(harness.environments.destroy).toHaveBeenCalledOnce();
       } finally {
-        releaseReclaim.resolve();
+        reclaimGate.release();
         await Promise.allSettled([sweeping]);
       }
     },

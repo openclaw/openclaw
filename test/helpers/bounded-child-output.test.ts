@@ -1,4 +1,3 @@
-// Bounded child output tests cover tail-only test child output buffering.
 import { describe, expect, it } from "vitest";
 import { createBoundedChildOutput } from "./bounded-child-output.js";
 

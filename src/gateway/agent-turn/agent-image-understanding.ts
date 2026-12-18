@@ -3,8 +3,18 @@ import type { MsgContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MediaExecutionContext } from "../../media-understanding/provider-execution.js";
 import type { MediaFact } from "../../media/media-facts.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 
-/** Text-only agent turns share chat's image preparation while retaining their primary model. */
+const GENERATED_IMAGE_UNINSPECTED_NOTE =
+  "[Generated image not inspected: no vision model produced a description. Do not claim to have inspected its content; refer to it only by what was requested.]";
+
+function isGeneratedImageCompletion(provenance: InputProvenance | undefined): boolean {
+  return (
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool?.trim().toLowerCase() === "image_generate"
+  );
+}
+
 export async function prepareAgentImageUnderstanding(params: {
   message: string;
   media: MediaFact[];
@@ -17,8 +27,9 @@ export async function prepareAgentImageUnderstanding(params: {
   chatType?: string;
   activeModel: ActiveMediaModel;
   execution?: MediaExecutionContext;
+  inputProvenance?: InputProvenance;
 }): Promise<{ message: string; media: MediaFact[] }> {
-  const { message, media, sessionKey, channel, chatType, ...runtime } = params;
+  const { message, media, sessionKey, channel, chatType, inputProvenance, ...runtime } = params;
   const ctx: MsgContext = {
     Body: message,
     media,
@@ -35,13 +46,18 @@ export async function prepareAgentImageUnderstanding(params: {
       (output) => output.kind === "image.description" && output.text.trim(),
     )
   ) {
+    if (isGeneratedImageCompletion(inputProvenance)) {
+      return {
+        message: `${message}\n\n${GENERATED_IMAGE_UNINSPECTED_NOTE}`,
+        media: media.map((fact) => Object.assign({}, fact, { hydrationSuppressed: true })),
+      };
+    }
     throw new Error(
       "Image attachments could not be analyzed. Configure agents.defaults.imageModel or tools.media.models with an available vision model, then retry.",
     );
   }
   return {
     message: ctx.agentText ?? message,
-    // The pixels remain in the transcript; this text-only turn consumes the description.
     media: media.map((fact) => Object.assign({}, fact, { hydrationSuppressed: true })),
   };
 }

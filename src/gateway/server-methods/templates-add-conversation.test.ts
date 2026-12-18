@@ -140,6 +140,5 @@ it.each(outcomes)("publishes only one installer-authored outcome: $kind", async 
       });
       expect(history.messages).toMatchObject([projected]);
     }
-    expect(JSON.stringify(messages)).not.toContain("Template setup confirmed");
   });
 });

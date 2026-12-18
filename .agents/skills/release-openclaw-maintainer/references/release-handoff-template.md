@@ -72,11 +72,11 @@ operator steering. Do not preserve superseded scope.
 - immutable successful children: `<run ids / artifacts or none>`
 - registry/provenance readback: `<artifact or command result>`
 
-## Hotfix tracking
+## Backport tracking
 
 When backports are in scope, include the ledger release ID, assessed head SHA,
-and a link to scan/selection evidence. Note unresolved or deferred fixes and any
-updates still to sync. If using local evidence because access is unavailable,
+and a link to scan/selection evidence. Note not-selected fixes with their reasons
+and any updates still to sync. If using local evidence because access is unavailable,
 link it and state why; an unavailable ledger is not a publication blocker.
 
 ## Publication surfaces
@@ -130,14 +130,15 @@ reference for commands rather than redispatching the release parent.
   its evidence. An untouched test or passing replay alone does not prove a
   flake or a fix. A flake gets at most two recorded reruns on the same Release
   SHA and a fix-in-parallel issue or PR on `main`; never re-cut for it. A deliberate
-  [Q-owned grant](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers)
+  [Q-owned grant](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers)
   requires a new pinned Q request/admission and successful FRV validation, with C
   unchanged and eligible raw receipts reevaluated under Q’s grants
 - regular changelog-only failure before tagging: change the selected release entry and only
   its permitted record/index paths, freeze a new Release SHA, and reuse green
   Code SHA evidence after `split-changelog-release-v1` delta proof
-- source fix after a pushed beta tag: use the next beta number; never move the
-  old tag or rerun fresh candidate acceptance against it
+- source fix after tagging: use a new version unless the release owner authorizes
+  a tag change under the [release policy](../../../../contributing/reference/RELEASING.md#version-naming);
+  never rerun fresh candidate acceptance against the superseded tag target
 - extended-stable branch change: apply approved backports and release metadata
   directly to the canonical branch, not through a release-branch PR. New fixes
   follow [backports and new fixes](../SKILL.md#backports-and-new-fixes), with

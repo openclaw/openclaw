@@ -5,7 +5,7 @@ import {
   errorShape,
   validateUpdateRunParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareCommandOwnerAuthority } from "../../auto-reply/command-auth.js";
+import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
@@ -28,8 +28,6 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 
 function normalizeReason(value: unknown): string | undefined {
-  // Restart reasons are operator-visible log context, not payload storage.
-  // Trim and cap them before passing through to the coordinator.
   return typeof value === "string" && value.trim()
     ? truncateUtf16Safe(value.trim(), 200)
     : undefined;
@@ -121,7 +119,6 @@ export const restartHandlers: GatewayRequestHandlers = {
       });
       return;
     }
-    // Retain chat ownership independently of the completed tool turn, like /restart.
     const restartParams = {
       requester: params.requester,
       sessionKey: params.sessionKey,
@@ -193,8 +190,6 @@ export const restartHandlers: GatewayRequestHandlers = {
     });
     respond(true, result);
   },
-  // Deprecated compatibility preview for shipped read-only clients. This is
-  // restart-specific information, not the atomic fence owned by suspend.prepare.
   "gateway.restart.preflight": async ({ respond }) => {
     respond(true, createSafeGatewayRestartPreflight());
   },

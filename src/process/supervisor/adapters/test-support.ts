@@ -5,7 +5,6 @@ type WaitResult = {
   signal: number | NodeJS.Signals | null;
 };
 
-/** Assert fallback SIGKILL resolves only after the grace timer expires. */
 export async function expectWaitStaysPendingUntilSigkillFallback(
   waitPromise: Promise<WaitResult>,
   triggerKill: () => void,

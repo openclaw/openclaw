@@ -2,6 +2,7 @@ import { resolveAllowlistMatchSimple } from "openclaw/plugin-sdk/allow-from";
 import { resolveInboundSupplementalSenderAllowed } from "openclaw/plugin-sdk/channel-inbound";
 import { filterSupplementalContextItems } from "openclaw/plugin-sdk/context-visibility-runtime";
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
+import { resolveGraphOrigin } from "../attachments/shared.js";
 import { formatUnknownError } from "../errors.js";
 import {
   buildThreadContext,
@@ -25,9 +26,12 @@ import {
   shouldInjectParentContext,
 } from "../thread-parent-context.js";
 
+const PENDING_HISTORY_PROMPT_LIMIT = 20;
+
 export async function resolveMSTeamsThreadContext(params: {
   route: ResolvedAgentRoute;
   threadRootId?: string;
+  localHistory?: readonly { messageId?: string }[];
   resolveTeamAadGroupId: (deadline: MSTeamsRequestDeadline) => Promise<string | undefined>;
   context: MSTeamsTurnContext;
   tokenProvider: MSTeamsMessageHandlerDeps["tokenProvider"];
@@ -44,8 +48,6 @@ export async function resolveMSTeamsThreadContext(params: {
   const core = getMSTeamsRuntime();
   const activity = params.context.activity;
   const { route } = params;
-  // Start the enrichment budget after media resolution so slow attachment
-  // transfers do not starve quote and thread lookups.
   const deadline = createMSTeamsInboundEnrichmentDeadline();
   const teamAadGroupId = await params.resolveTeamAadGroupId(deadline);
   let quoteBodyFull: string | undefined;
@@ -54,11 +56,14 @@ export async function resolveMSTeamsThreadContext(params: {
   const quoteMessageId = params.quoteInfo?.id;
   if (quoteMessageId && params.isDirectMessage && params.conversationId.startsWith("19:")) {
     try {
-      const graphToken = await withMSTeamsRequestDeadline({
-        deadline,
-        label: "MS Teams quote token",
-        work: () => params.tokenProvider.getAccessToken("https://graph.microsoft.com"),
-      });
+      const graphToken = {
+        accessToken: await withMSTeamsRequestDeadline({
+          deadline,
+          label: "MS Teams quote token",
+          work: () => params.tokenProvider.getAccessToken("https://graph.microsoft.com"),
+        }),
+        origin: resolveGraphOrigin(params.tokenProvider),
+      };
       quoteBodyFull = await withMSTeamsRequestDeadline({
         deadline,
         label: "MS Teams quote lookup",
@@ -73,16 +78,17 @@ export async function resolveMSTeamsThreadContext(params: {
   }
 
   let threadContext: ReturnType<typeof buildThreadContext> = [];
-  // Use the same root as session routing; Teams can omit replyToId on replies.
   const threadParentId = params.threadRootId;
   if (threadParentId && threadParentId !== activity.id && params.isChannel && teamAadGroupId) {
     try {
-      const graphToken = await withMSTeamsRequestDeadline({
-        deadline,
-        label: "MS Teams thread token",
-        work: () => params.tokenProvider.getAccessToken("https://graph.microsoft.com"),
-      });
-      // Keep successful parent context when the replies endpoint fails, and vice versa.
+      const graphToken = {
+        accessToken: await withMSTeamsRequestDeadline({
+          deadline,
+          label: "MS Teams thread token",
+          work: () => params.tokenProvider.getAccessToken("https://graph.microsoft.com"),
+        }),
+        origin: resolveGraphOrigin(params.tokenProvider),
+      };
       const [parentResult, repliesResult] = await withMSTeamsRequestDeadline({
         deadline,
         label: "MS Teams thread history",
@@ -130,8 +136,11 @@ export async function resolveMSTeamsThreadContext(params: {
             }).allowed,
         });
       const parentContextEvent = formatParentContextEvent(parentMsg);
+      const visibleHistory = params.localHistory?.slice(-PENDING_HISTORY_PROMPT_LIMIT);
       const { items: threadMessages } = filterSupplementalContextItems({
-        items: parentMsg ? [parentMsg, ...replies] : replies,
+        items: (parentMsg ? [parentMsg, ...replies] : replies).filter(
+          (message) => !message.id || !visibleHistory?.some((row) => row.messageId === message.id),
+        ),
         mode: params.contextVisibilityMode,
         kind: "thread",
         isSenderAllowed: isThreadSenderAllowed,

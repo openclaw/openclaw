@@ -26,9 +26,12 @@ still cancels shared startup.
 
 OpenClaw-owned dynamic tool calls are bounded independently from
 `appServer.requestTimeoutMs`. Ordinary Codex `item/tool/call` requests use the
-first available timeout in this order:
+first available timeout in this order (a tool whose schema allows no extra
+properties and does not declare the timeout argument does not receive it):
 
-- A positive per-call `timeoutMs` argument.
+- A positive per-call `timeoutMs` argument. For `browser`, that value is the
+  browser's own navigation or action wait, so the watchdog adds 30000 ms for the
+  browser to return its result.
 - A positive integer per-call `timeoutSeconds` argument, plus 30000 ms for setup
   and completion.
 - For `image_generate`, `agents.defaults.mediaModels.image.timeoutMs`.
@@ -56,7 +59,10 @@ Foreground `node_exec` uses the exec tool's resolved command and node transport
 budget instead of the ordinary 90 second default or 600 second cap. An omitted
 `timeoutSeconds` inherits the exec tool's runtime, per-agent, or global default
 (1800 seconds when unconfigured). A positive override controls the command
-budget. Per-call `timeoutSeconds: 0` disables the command timer while preserving
+budget. Before node selection, the watchdog reserves time for a possible
+[Mac companion approval](/platforms/mac/xpc). Only nodes that report app
+execution use that extra time for the invocation.
+Per-call `timeoutSeconds: 0` disables the command timer while preserving
 the node transport's bounded wait based on the exec default. The dynamic-tool
 watchdog adds 30000 ms for setup and completion; the app-server watchdog receives
 that same resolved budget and adds another 30000 ms for response delivery.
@@ -69,8 +75,9 @@ arguments do not become a whole-call cap. The original parent deadline keeps
 running, including when a pending tool request is replayed; a tool call cannot
 restart it. An unlimited parent adds no execution or response watchdog, while
 Stop and authority revocation still cancel the operation. Canonical helper
-settings and the existing 600-second `openclaw agent exec` default per pass are
-unchanged. Reviews in `/btw` remain within that side question's ten-minute deadline.
+settings are unchanged; a pass without a helper timeout uses `openclaw agent exec`'s
+default deadline (`agents.defaults.timeoutSeconds`). Reviews in `/btw` remain within
+that side question's ten-minute deadline.
 
 On timeout, OpenClaw aborts the tool signal where supported and returns a failed
 dynamic-tool response to Codex so the turn can continue instead of leaving the
@@ -105,6 +112,12 @@ exact thread and turn identity, or an authoritative failure or cancellation.
 Silence, completed tool output, and a completed-looking assistant message do
 not prove that the turn has finished. Partial output remains available on
 failure, but OpenClaw does not upgrade a timeout or lost client into success.
+
+When Stop cannot confirm interruption, the debug log records whether the last
+interrupt request was not sent, rejected, acknowledged, or unconfirmed. It
+distinguishes a failed request from a missing terminal notification and a closed
+client. An acknowledgment alone does not prove that the turn finished. Check
+the original work before repeating a tool with side effects.
 
 The existing `agents.defaults.timeoutSeconds` setting supplies one elapsed
 execution budget per attempt, defaulting to 48 hours. Progress does not reset

@@ -1,12 +1,7 @@
 import type { RequestListener } from "node:http";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
-/**
- * Shared Browser control-server test harness with mocked Chrome, CDP,
- * Playwright, Chrome MCP, config, and media dependencies.
- */
 import { afterEach, beforeEach, vi } from "vitest";
 import { deriveDefaultBrowserCdpPortRange } from "../config/port-defaults.js";
-// Keep static: compiled-worker preparation belongs at collection, not in a hook or test deadline.
 import * as browserServer from "../server.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
 import { installChromeUserDataDirHooks } from "./chrome-user-data-dir.test-harness.js";
@@ -72,12 +67,10 @@ vi.mock("./http-listen.js", async (importOriginal) => {
   };
 });
 
-/** Returns mutable Browser control-server harness state. */
 export function getBrowserControlServerTestState(): HarnessState {
   return state;
 }
 
-/** Returns the loopback base URL for the current test server. */
 export function getBrowserControlServerBaseUrl(): string {
   return `http://127.0.0.1:${state.testPort}`;
 }
@@ -90,32 +83,26 @@ function restoreGatewayPortEnv(prevGatewayPort: string | undefined): void {
   process.env.OPENCLAW_GATEWAY_PORT = prevGatewayPort;
 }
 
-/** Sets the mocked browser.evaluateEnabled config flag. */
 export function setBrowserControlServerEvaluateEnabled(enabled: boolean): void {
   state.cfgEvaluateEnabled = enabled;
 }
 
-/** Sets mocked Chrome launch arguments. */
 export function setBrowserControlServerExtraArgs(extraArgs: string[]): void {
   state.cfgExtraArgs = extraArgs;
 }
 
-/** Sets the mocked Browser SSRF policy. */
 export function setBrowserControlServerSsrFPolicy(policy: SsrFPolicy | undefined): void {
   state.cfgSsrfPolicy = policy;
 }
 
-/** Sets whether mocked Chrome/CDP probes should report reachable. */
 export function setBrowserControlServerReachable(reachable: boolean): void {
   state.reachable = reachable;
 }
 
-/** Sets the URL returned by mocked /json/list tab responses. */
 export function setBrowserControlServerTabUrl(url: string): void {
   state.tabUrl = url;
 }
 
-/** Sets mocked Browser profiles and default profile for config reload tests. */
 export function setBrowserControlServerProfiles(
   profiles: HarnessState["cfgProfiles"],
   defaultProfile = Object.keys(profiles)[0] ?? "openclaw",
@@ -128,10 +115,13 @@ const cdpMocks = vi.hoisted(() => ({
   createTargetViaCdp: vi.fn<() => Promise<{ targetId: string }>>(async () => {
     throw new Error("cdp disabled");
   }),
+  getCurrentHistoryUrlViaCdp: vi.fn(async () => state.tabUrl),
   getDocumentIdentitiesViaCdp: vi.fn(async () => ({
+    url: state.tabUrl,
     mainFrame: "cdp:test-document",
     frameTree: "cdp:test-tree",
   })),
+  countAriaSnapshotNodes: vi.fn(async () => 1),
   snapshotAria: vi.fn(async () => ({
     nodes: [{ ref: "1", role: "link", name: "x", depth: 0 }],
   })),
@@ -142,16 +132,19 @@ const cdpMocks = vi.hoisted(() => ({
   })),
 }));
 
-/** Returns mocked CDP functions used by Browser control-server tests. */
 export function getCdpMocks(): {
   createTargetViaCdp: MockFn;
+  getCurrentHistoryUrlViaCdp: MockFn;
   getDocumentIdentitiesViaCdp: MockFn;
+  countAriaSnapshotNodes: MockFn;
   snapshotAria: MockFn;
   snapshotRoleViaCdp: MockFn;
 } {
   return cdpMocks as unknown as {
     createTargetViaCdp: MockFn;
+    getCurrentHistoryUrlViaCdp: MockFn;
     getDocumentIdentitiesViaCdp: MockFn;
+    countAriaSnapshotNodes: MockFn;
     snapshotAria: MockFn;
     snapshotRoleViaCdp: MockFn;
   };
@@ -243,7 +236,9 @@ const pwMocks = vi.hoisted(() => {
     getObservedBrowserStateViaPlaywright: vi.fn(async () => ({
       dialogs: { pending: [], recent: [] },
     })),
+    getCurrentHistoryUrlViaPlaywright: vi.fn(async () => state.tabUrl),
     getDocumentIdentitiesViaPlaywright: vi.fn(async () => ({
+      url: state.tabUrl,
       mainFrame: "pw:test-document",
       frameTree: "pw:test-tree",
     })),
@@ -412,7 +407,6 @@ pwMocks.executeActViaPlaywright.mockImplementation(
   },
 );
 
-/** Returns mocked Playwright-backed Browser tool functions. */
 export function getPwMocks(): Record<string, MockFn> {
   return pwMocks as unknown as Record<string, MockFn>;
 }
@@ -443,6 +437,7 @@ const chromeMcpMocks = vi.hoisted(() => ({
   pressChromeMcpKey: vi.fn(async () => {}),
   resizeChromeMcpPage: vi.fn(async () => {}),
   takeChromeMcpScreenshot: vi.fn(async () => Buffer.from("png")),
+  probeChromeMcpSnapshot: vi.fn(async () => undefined),
   takeChromeMcpSnapshot: vi.fn(async () => ({
     id: "root",
     role: "document",
@@ -569,10 +564,14 @@ vi.mock("./chrome.js", () => ({
   }),
 }));
 
+// mock-isolation: The control server uses synthetic page sockets for its CDP operations.
 vi.mock("./cdp.js", () => ({
+  readCdpTargetCrashState: async () => false,
   createTargetViaCdp: cdpMocks.createTargetViaCdp,
+  getCurrentHistoryUrlViaCdp: cdpMocks.getCurrentHistoryUrlViaCdp,
   getDocumentIdentitiesViaCdp: cdpMocks.getDocumentIdentitiesViaCdp,
   normalizeCdpWsUrl: vi.fn((wsUrl: string) => wsUrl),
+  countAriaSnapshotNodes: cdpMocks.countAriaSnapshotNodes,
   snapshotAria: cdpMocks.snapshotAria,
   snapshotRoleViaCdp: cdpMocks.snapshotRoleViaCdp,
   getHeadersWithAuth: vi.fn(() => ({})),
@@ -605,7 +604,6 @@ vi.mock("./screenshot.js", () => ({
   })),
 }));
 
-/** Starts the Browser control server from the mocked config module. */
 export async function startBrowserControlServerFromConfig() {
   return await browserServer.startBrowserControlServerFromConfig();
 }
@@ -614,7 +612,6 @@ async function stopBrowserControlServer(): Promise<void> {
   await browserServer.stopBrowserControlServer();
 }
 
-/** Creates a minimal Response-like object for mocked fetch handlers. */
 export function makeResponse(
   body: unknown,
   init?: { ok?: boolean; status?: number; text?: string },
@@ -633,7 +630,6 @@ function mockClearAll(obj: Record<string, { mockClear: () => unknown }>) {
   }
 }
 
-/** Resets harness state, env, and mocks before one Browser control-server test. */
 export async function resetBrowserControlServerTestContext(): Promise<void> {
   state.reachable = false;
   state.cfgAttachOnly = false;
@@ -658,8 +654,6 @@ export async function resetBrowserControlServerTestContext(): Promise<void> {
   state.cfgProfiles = defaultProfilesForState(state.testPort);
   state.prevGatewayPort = process.env.OPENCLAW_GATEWAY_PORT;
   process.env.OPENCLAW_GATEWAY_PORT = String(state.testPort - 2);
-  // Avoid flaky auth coupling: some suites temporarily set gateway env auth
-  // which would make the browser control server require auth.
   state.prevGatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN;
   state.prevGatewayPassword = process.env.OPENCLAW_GATEWAY_PASSWORD;
   delete process.env.OPENCLAW_GATEWAY_TOKEN;
@@ -682,7 +676,6 @@ function restoreGatewayAuthEnv(
   }
 }
 
-/** Restores globals/env and stops the Browser control server after one test. */
 export async function cleanupBrowserControlServerTestContext(): Promise<void> {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -696,7 +689,6 @@ export async function cleanupBrowserControlServerTestContext(): Promise<void> {
   }
 }
 
-/** Installs beforeEach/afterEach hooks for Browser control-server tests. */
 export function installBrowserControlServerHooks() {
   const hookTimeoutMs = process.platform === "win32" ? 300_000 : 240_000;
   beforeEach(async () => {
@@ -706,7 +698,6 @@ export function installBrowserControlServerHooks() {
     });
 
     await resetBrowserControlServerTestContext();
-    // Minimal CDP JSON endpoints used by the server.
     let putNewCalls = 0;
     vi.stubGlobal(
       "fetch",

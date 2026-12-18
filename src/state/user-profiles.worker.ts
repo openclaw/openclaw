@@ -6,6 +6,7 @@ import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
 } from "../infra/sqlite-worker-operation-admission.js";
+import type { PluginStateWorkerRequests } from "../plugin-state/plugin-state-worker-contract.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabaseOptions,
@@ -27,7 +28,14 @@ import {
   selectStoredGitHubIdentities,
   selectUserProfileRoleAuthority,
 } from "./user-profile-github-identity.js";
+import { runUserProfileWriteTransaction } from "./user-profile-mutation.js";
 import {
+  openClawIdProfileProvider,
+  type OpenClawIdProfileRoleAssignment,
+} from "./user-profile-openclaw-id.types.js";
+import {
+  deleteOpenClawIdInvitePlaceholders,
+  ensureOpenClawIdInvitePlaceholder,
   ensureOpenClawIdUserProfile,
   linkOpenClawIdUserProfile,
   unlinkOpenClawIdUserProfile,
@@ -42,7 +50,9 @@ import {
   syncGitHubIdentity,
 } from "./user-profile-writes.worker.js";
 import {
+  insertUserProfile,
   inspectProfileAvatarInDatabase,
+  requireResolvedUserProfileMetadataById,
   selectResolvedUserProfileById,
   toUserProfile,
   userProfilesDb,
@@ -52,6 +62,7 @@ import {
   ensureGatewayOwnerProfile,
   ensureProfileForEmail,
   ensureProfileForTailscaleIdentity,
+  normalizeInitialDisplayName,
 } from "./user-profiles.js";
 import type { ProfileDisplayRow, UserProfileAvatarMime } from "./user-profiles.types.js";
 import type {
@@ -106,6 +117,39 @@ const userProfileWriteOperations = {
     (input: { profileId: string; role: string | null }, owned) =>
       setUserProfileRole(input.profileId, input.role, owned),
   ),
+  "userProfiles.setOpenClawIdRolesAndReplaceCoreState": createUserProfileWriteOperation(
+    "userProfiles.setOpenClawIdRolesAndReplaceCoreState",
+    (
+      input: {
+        replacement: PluginStateWorkerRequests["pluginState.replace"]["input"];
+        roles: readonly OpenClawIdProfileRoleAssignment[];
+      },
+      owned,
+    ) =>
+      runUserProfileWriteTransaction(({ db }) => {
+        for (const assignment of input.roles) {
+          const identity = executeSqliteQuerySync(
+            db,
+            userProfilesDb(db)
+              .selectFrom("user_profile_identities")
+              .select("profile_id")
+              .where("provider", "=", openClawIdProfileProvider)
+              .where("subject", "=", assignment.accountId),
+          ).rows[0];
+          const profile = identity
+            ? requireResolvedUserProfileMetadataById(db, identity.profile_id)
+            : undefined;
+          if (!profile || profile.id !== assignment.profileId) {
+            throw new Error("Member profile changed; retry the role assignment.");
+          }
+          if (!assignment.onlyIfUnassigned || !profile.role) {
+            setUserProfileRole(profile.id, assignment.role, owned);
+          }
+        }
+      }, owned),
+    undefined,
+    (input) => input.replacement,
+  ),
   "userProfiles.linkEmail": createUserProfileWriteOperation(
     "userProfiles.linkEmail",
     (input: { email: string; targetProfileId: string }, owned, display) => ({
@@ -151,6 +195,16 @@ const userProfileWriteOperations = {
     (input: Parameters<typeof ensureOpenClawIdUserProfile>[0], owned) =>
       ensureOpenClawIdUserProfile(input, owned),
   ),
+  "userProfiles.ensureOpenClawIdInvitePlaceholder": createUserProfileWriteOperation(
+    "userProfiles.ensureOpenClawIdInvitePlaceholder",
+    (input: Parameters<typeof ensureOpenClawIdInvitePlaceholder>[0], owned) =>
+      ensureOpenClawIdInvitePlaceholder(input, owned),
+  ),
+  "userProfiles.deleteOpenClawIdInvitePlaceholders": createUserProfileWriteOperation(
+    "userProfiles.deleteOpenClawIdInvitePlaceholders",
+    (input: Parameters<typeof deleteOpenClawIdInvitePlaceholders>[0], owned) =>
+      deleteOpenClawIdInvitePlaceholders(input, owned),
+  ),
   "userProfiles.linkOpenClawId": createUserProfileWriteOperation(
     "userProfiles.linkOpenClawId",
     (input: Parameters<typeof linkOpenClawIdUserProfile>[0], owned) =>
@@ -165,6 +219,25 @@ const userProfileWriteOperations = {
   "userProfiles.syncGitHub": createUserProfileWriteOperation(
     "userProfiles.syncGitHub",
     (input: Parameters<typeof syncGitHubIdentity>[0], owned) => syncGitHubIdentity(input, owned),
+  ),
+  "userProfiles.create": createUserProfileWriteOperation(
+    "userProfiles.create",
+    ({ displayName }: { displayName: string }, owned) =>
+      runUserProfileWriteTransaction(
+        ({ db }) => {
+          const { id } = insertUserProfile(
+            db,
+            normalizeInitialDisplayName(displayName),
+            Date.now(),
+            owned.mutation,
+          );
+          owned.mutation?.authority(id);
+          owned.mutation?.publish(id);
+          return id;
+        },
+        owned,
+        { operationLabel: "user-profiles.create" },
+      ),
   ),
   "userProfiles.ensureOwner": createUserProfileWriteOperation(
     "userProfiles.ensureOwner",

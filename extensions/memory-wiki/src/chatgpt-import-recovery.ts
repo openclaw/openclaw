@@ -99,8 +99,6 @@ export async function moveTargetToRecovery(params: {
     try {
       await params.vaultRoot.move(params.ref.entry.path, recoveryVaultRelativePath, {
         assertBeforeMutation: () => {
-          // Root.move accepts directories; rollback owns the narrower page-file contract.
-          // Root.move rechecks its retained source identity after this admission callback.
           let source;
           try {
             source = statRegularFileSync(sourcePath);

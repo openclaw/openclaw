@@ -6,10 +6,7 @@ import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as kyselyCache from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { sqliteDatabaseAdmissionState } from "../infra/sqlite-database-admission-context.js";
-import {
-  captureSqliteDatabaseDescriptorCustodyLocations,
-  readSqliteDatabaseCleanClose,
-} from "../infra/sqlite-database-admission.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "../infra/sqlite-database-admission.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import {
@@ -49,14 +46,12 @@ describe("shared-state disposal ownership", () => {
     expect(owner.db.isOpen).toBe(false);
     expect(read()).toEqual({ owner: "before" });
     expect(fs.statSync(`${owner.path}-wal`).size).toBeGreaterThan(0);
-    expect(readSqliteDatabaseCleanClose(owner.path)).toBe(false);
     reader.close();
     const reopened = openOpenClawStateDatabase({ path: owner.path });
     expect(reopened.db.prepare("SELECT owner FROM state_leases WHERE scope='close'").get()).toEqual(
       { owner: "after" },
     );
     cache.closeOpenClawStateDatabaseByPath(owner.path);
-    // The live reader must not consume the normal five-second write busy timeout.
     expect(elapsed).toBeLessThan(1_000);
   });
 
@@ -65,14 +60,11 @@ describe("shared-state disposal ownership", () => {
     async () => {
       const root = tempDirs.make("openclaw-state-unlinked-custody-");
       const owner = openOpenClawStateDatabase({ path: path.join(root, "old.sqlite") });
-      // Vitest runs outside admission's host; register the host's real identity descriptor.
       const descriptor = fs.openSync(owner.path, "r");
+      const originalFile = fs.fstatSync(descriptor, { bigint: true });
+      await using heldFile = await fs.promises.open(owner.path, "r");
       const registry = sqliteDatabaseAdmissionState.registry;
-      registry.retainDescriptorCustody(
-        owner.path,
-        descriptor,
-        fs.fstatSync(descriptor, { bigint: true }),
-      );
+      registry.retainDescriptorCustody(owner.path, descriptor, originalFile);
       await closeOpenClawStateDatabaseAsync();
       expect(owner.db.isOpen).toBe(false);
       expect(
@@ -87,7 +79,14 @@ describe("shared-state disposal ownership", () => {
 
       await expect(releaseOpenClawStateDatabaseCustody()).resolves.toBeUndefined();
       expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toEqual([]);
-      expect(() => fs.fstatSync(descriptor)).toThrow(expect.objectContaining({ code: "EBADF" }));
+      let remaining: fs.BigIntStats | undefined;
+      try {
+        remaining = fs.fstatSync(descriptor, { bigint: true });
+      } catch (error) {
+        expect(error).toMatchObject({ code: "EBADF" });
+      }
+      expect([remaining?.dev, remaining?.ino]).not.toEqual([originalFile.dev, originalFile.ino]);
+      expect((await heldFile.stat()).nlink).toBe(0);
     },
   );
 

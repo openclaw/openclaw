@@ -6,7 +6,6 @@ export function createTestLifetime(
   cleanup: () => Promise<void>,
 ) {
   const canceled = createDeferred<never>();
-  // Cancellation can precede the next wait while an update is being admitted.
   void canceled.promise.catch(() => {});
   let cleanupTask: Promise<void> | undefined;
   const close = () =>
@@ -15,8 +14,6 @@ export function createTestLifetime(
       .finally(() => signal.removeEventListener("abort", onAbort)));
   const onAbort = () => {
     canceled.reject(signal.reason);
-    // Vitest rejects its wrapper on timeout without unwinding the test body.
-    // Start release/join now; onTestFinished still observes any cleanup failure.
     void close().catch(() => {});
   };
   onTestFinished(close);

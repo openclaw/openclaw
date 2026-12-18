@@ -9,7 +9,6 @@ const REVIEWED_SAFE_TABLES = {
 } as const;
 
 const EMBEDDED_CREDENTIAL_TABLES = {
-  // payload_json stores the pairing setup payload, including its live bootstrapToken.
   device_pairing_join_codes: "payload_json contains a pairing bootstrapToken",
 } as const;
 

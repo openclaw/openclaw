@@ -12,10 +12,6 @@ import {
 import type { PluginInstanceConsumer } from "./plugin-instance.types.js";
 import type { PluginRegistry } from "./registry-types.js";
 
-/**
- * Host teardown may cross exact plugin owners after ordinary admission closes.
- * Once teardown returns, late calls fall through to ordinary instance admission.
- */
 export async function runPluginCleanupScope<T>(values: readonly object[], run: () => Promise<T>) {
   const instances = new Set(
     values.map(getPluginValueInstance).filter((instance) => instance !== undefined),
@@ -45,7 +41,6 @@ export async function runPluginCleanupScope<T>(values: readonly object[], run: (
   }
 }
 
-/** Finite execution custody for one host-selected registry and its exact instances. */
 export class PluginInvocationScope {
   private readonly bindings: Map<PluginInstanceHandle, PluginInvocationBinding>;
   private readonly consumers?: Map<PluginInstanceHandle, PluginInstanceConsumer>;
@@ -55,7 +50,6 @@ export class PluginInvocationScope {
   };
   private readonly parent?: PluginInvocationContext;
   private readonly registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
-  /** A released scope stops routing; late calls take ordinary counted instance admission. */
   private released = false;
 
   constructor(
@@ -127,7 +121,6 @@ export class PluginInvocationScope {
     return this.pendingReplacementInstances.length > 0;
   }
 
-  /** Nested capability scopes record use without inheriting callable admission. */
   retainInvocation(instance: PluginInstanceHandle): void {
     if (!this.released) {
       if (!this.consumers?.has(instance)) {
@@ -159,8 +152,6 @@ export class PluginInvocationScope {
       return run();
     }
     if (this.consumers?.size && pluginInvocationContext.getStore() !== this) {
-      // A child owns its streams; inherited caller tokens must not capture them.
-      // Consumer reentry within this scope keeps the token it just installed.
       return pluginInstanceInvocation.exit(() =>
         runWithAsyncStore(pluginInvocationContext, this, run),
       );
@@ -176,20 +167,15 @@ export class PluginInvocationScope {
     return instance ? (this.lookup(instance)?.wrap(value) ?? value) : value;
   }
 
-  /** Transfer custody before revoking callbacks captured by ordinary engine operations. */
   beginCleanup(): { scope: PluginInvocationScope; release: () => Promise<void> } {
     if (this.released) {
-      // Consumers already settled; teardown takes ordinary instance admission.
       return { scope: new PluginInvocationScope(this.registry, []), release: async () => {} };
     }
-    // Retained scopes install teardown bindings below, not temporary ordinary views.
     const cleanup = new PluginInvocationScope(
       this.registry,
       [...this.bindings.keys()].filter((instance) => !this.consumers?.has(instance)),
     );
     const finished = createDeferredCore();
-    // Retirement may already await these exact consumers. Revoke their callbacks
-    // now, but keep their physical completion until the cleanup owner drains.
     const closed = Promise.all(
       [...(this.consumers ?? [])].map(([instance, consumer]) =>
         consumer.close(() => {
@@ -197,8 +183,6 @@ export class PluginInvocationScope {
           if (!teardown) {
             throw new Error("Plugin consumer cleanup has no invocation");
           }
-          // Transfer only the teardown token, never the closed operation scope or caller authority.
-          // Teardown authority ends with the cleanup owner; later calls take ordinary admission.
           const run = <T>(operation: () => T): T =>
             cleanup.released
               ? instance.run(operation)
@@ -231,7 +215,6 @@ export class PluginInvocationScope {
       return;
     }
     this.released = true;
-    // Async continuations may keep this scope ambient; it no longer holds instance views.
     this.bindings.clear();
     for (const consumer of this.consumers?.values() ?? []) {
       consumer.release();
@@ -239,7 +222,6 @@ export class PluginInvocationScope {
   }
 }
 
-/** Enumerate exact instances already represented by this finite registry view. */
 export function collectRegistryInvocationInstances(
   registry: PluginRegistry,
   overlapOnly = false,
@@ -251,7 +233,6 @@ export function collectRegistryInvocationInstances(
     }
   };
   for (const record of registry.plugins) {
-    // Rollback preserves failed records for diagnostics, not executable custody.
     if (record.status === "loaded") {
       add(getPluginInstance(record));
     }

@@ -24,7 +24,6 @@ type WorkboardSqliteStores = WorkboardPersistence & {
 export function createWorkboardSqliteStores(options: {
   dbPath?: string;
   workerModuleUrl: URL;
-  /** Schema discovery must not allocate a durable store before a tool executes. */
   lazy?: boolean;
 }): WorkboardSqliteStores {
   const databasePath = path.resolve(
@@ -71,7 +70,6 @@ export function createWorkboardSqliteStores(options: {
         databasePath,
       ),
     );
-    // A rejected comparison has accepted no mutation; a retry still needs authority.
     if (authority && result !== false && result !== "conflict" && result !== "owner_busy") {
       authority.assertCurrent = undefined;
     }
@@ -116,6 +114,7 @@ export function createWorkboardSqliteStores(options: {
       lookup: bindOperation("cards.lookup"),
       delete: bindOperation("cards.delete", true),
       entries: bindOperation("cards.entries"),
+      findCardIdsByPrefix: bindOperation("cards.findCardIdsByPrefix"),
       listCardStatuses: bindOperation("cards.listCardStatuses"),
       listBoardAggregates: bindOperation("cards.listBoardAggregates"),
       listStatsAggregates: bindOperation("cards.listStatsAggregates"),

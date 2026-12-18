@@ -53,7 +53,6 @@ function authOwner(
 
 async function seedAuthRows(state: OpenClawTestState, local: unknown = localStore) {
   const shared = openOpenClawStateDatabase({ env: state.env });
-  // Model a preexisting installation without warming the process's shared-owner cache.
   const insert = shared.db.prepare(
     "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
   );
@@ -85,7 +84,6 @@ it("captures cold shared and local credentials from the explicit root through wo
             vi.spyOn(machineState, "readConfigMachineState").mockImplementation(parentRead),
           ],
           async () => {
-            // These spies belong to the parent; the real worker isolates read the seeded rows.
             await expect(capturePluginModelCatalogAuth(agentDir, state.env)).resolves.toEqual([
               authOwner(
                 sharedPath,

@@ -11,6 +11,7 @@ import {
   normalizeUsage,
   type ContextUsage,
   type UsageLike,
+  unmeasuredCacheInput,
 } from "../agents/usage.js";
 
 export type SessionTranscriptUsageSnapshot = {
@@ -20,6 +21,7 @@ export type SessionTranscriptUsageSnapshot = {
   outputTokens?: number;
   cacheRead?: number;
   cacheWrite?: number;
+  cacheUnmeasuredInput?: number;
   contextUsage?: ContextUsage;
   usageReport?: UsageLike["usageReport"];
   totalTokens?: number;
@@ -45,11 +47,10 @@ function extractTranscriptUsageSnapshot(
     : undefined;
   const usage = normalizeUsage(usageRaw);
   const normalizedUsage = usage ?? {};
+  const gap = unmeasuredCacheInput(normalizedUsage);
   const api =
     source === "artifact" && typeof record.api === "string" ? record.api.trim() : record.api;
   const legacyCliUsage = api === "cli" && usageRaw && usageRaw.contextUsage === undefined;
-  // Canonical context measurements include zero independently of response billing.
-  // Legacy artifacts still need their existing completeness evidence.
   const totalTokens = legacyCliUsage
     ? undefined
     : deriveSessionTotalTokens({ lastCallUsage: usage });
@@ -88,6 +89,7 @@ function extractTranscriptUsageSnapshot(
     ...(typeof normalizedUsage.cacheWrite === "number"
       ? { cacheWrite: normalizedUsage.cacheWrite }
       : {}),
+    ...(gap ? { cacheUnmeasuredInput: gap } : {}),
     ...(legacyCliUsage
       ? { contextUsage: { state: "unavailable" } as const }
       : normalizedUsage.contextUsage
@@ -136,6 +138,7 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
     "outputTokens",
     "cacheRead",
     "cacheWrite",
+    "cacheUnmeasuredInput",
     "costUsd",
   ] as const;
   const totals: Pick<SessionTranscriptUsageSnapshot, (typeof summedFields)[number]> = {};
@@ -181,8 +184,6 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
       delete aggregate.contextUsage;
     }
     if (snapshot.contextUsage?.state === "unavailable") {
-      // Match JSONL aggregation: the marker clears older context until a later
-      // per-call snapshot replaces it during this forward scan.
       delete aggregate.totalTokens;
       delete aggregate.totalTokensFresh;
     } else if (typeof snapshot.totalTokens === "number") {

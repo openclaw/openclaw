@@ -21,6 +21,7 @@ import {
 import type { SubagentRunReadIndex } from "./subagent-registry-queries.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { shouldKeepSubagentRunChildLink } from "./subagent-run-liveness.js";
 import { buildSubagentRunView } from "./subagent-run-view.js";
 import {
@@ -39,7 +40,6 @@ export type SubagentListReadContext = {
   execution: ReadonlyMap<string, SubagentExecutionObservation>;
 };
 
-/** Capture live classification before the prepared registry view crosses a Promise boundary. */
 export function captureSubagentListReadContext(
   runs: SubagentRunRecord[],
   readIndex: SubagentRunReadIndex<SubagentRunReadRecord>,
@@ -65,10 +65,7 @@ export function captureSubagentListReadContext(
   const execution = new Map(
     [...view.active, ...view.recent].map((entry) => [
       entry.runId,
-      observeSubagentExecution(
-        entry,
-        entry.pauseReason === "sessions_yield" ? fullRuns.values() : [],
-      ),
+      observeSubagentExecution(entry, isSubagentPausedByYield(entry) ? fullRuns.values() : []),
     ]),
   );
   return {
@@ -87,7 +84,6 @@ export async function readSubagentListSessionEntries(
 ): Promise<Map<string, SessionEntry>> {
   const runs = [...context.view.active, ...context.view.recent];
   const privateReads: Array<Promise<void>> = [];
-  // Raw session keys can repeat across agents; keep each run's metadata separate.
   const entries = new Map<string, SessionEntry>();
   const batches = new Map<
     string,
@@ -148,7 +144,7 @@ function buildChildSessionIndex(
   for (const [childSessionKey, entry] of readIndex.latestRunsByChildSessionKey) {
     const controllerSessionKey =
       entry.controllerSessionKey?.trim() || entry.requesterSessionKey?.trim();
-    if (!controllerSessionKey) {
+    if (!controllerSessionKey || controllerSessionKey === childSessionKey) {
       continue;
     }
     if (
@@ -157,8 +153,6 @@ function buildChildSessionIndex(
         now,
       })
     ) {
-      // Completed child links age out unless active descendants still depend on
-      // the controller relationship.
       continue;
     }
     const children = childSessionsByController.get(controllerSessionKey) ?? [];

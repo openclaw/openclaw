@@ -13,8 +13,6 @@ export async function dispatchCommandClientPresentation(
   switch (action.kind) {
     case "device-pairing": {
       const gateway = context.gateway.snapshot;
-      // Pairing-scoped callers stay remote so the plugin can preserve its limited handoff;
-      // opening the administrator modal would replace that narrower authorization contract.
       if (gateway.phase !== "connected" || !readGatewayOperatorAccess(gateway).canAdmin) {
         return false;
       }

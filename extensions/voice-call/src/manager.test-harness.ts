@@ -1,4 +1,3 @@
-// Voice Call plugin module implements manager harness behavior.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -89,8 +88,6 @@ export class FakeProvider implements VoiceCallProvider {
 
 export function createTestStorePath(): string {
   const storePath = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-voice-call-test-"));
-  // Registered before managers: LIFO cleanup joins their work before retiring
-  // this store's workers, without closing another live fixture's database.
   onTestFinished(async () => {
     await closeOpenClawStateDatabaseByPathAsync(path.join(storePath, "state", "openclaw.sqlite"));
     fs.rmSync(storePath, { recursive: true, force: true });
@@ -120,8 +117,6 @@ export async function finalizeTestManagerCalls(manager: CallManager): Promise<vo
   const errors: unknown[] = [];
   for (const call of manager.getActiveCalls()) {
     try {
-      // Synthetic carrier completion retires fixture timers/waiters even when
-      // its fake hangup deliberately fails. Provider work must be joined first.
       await manager.processEvent({
         id: randomUUID(),
         type: "call.ended",
@@ -140,8 +135,6 @@ export async function finalizeTestManagerCalls(manager: CallManager): Promise<vo
 }
 
 export function registerTestManagerCleanup(manager: CallManager): CallManager {
-  // Register before initialize can fail. Store/runtime owners must outlive this
-  // LIFO finish hook; this fixture does not reset shared stores or runtimes.
   onTestFinished(async () => {
     try {
       await finalizeTestManagerCalls(manager);

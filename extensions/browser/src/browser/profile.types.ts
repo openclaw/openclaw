@@ -4,7 +4,6 @@ export type ManagedBrowserHeadlessSource = "request" | "env" | "profile" | "conf
 
 export type ResolvedBrowserProfile = {
   name: string;
-  /** Omitted only by legacy callers; defaults to Chromium. */
   engine?: NonNullable<BrowserProfileConfig["engine"]>;
   cdpPort: number;
   cdpUrl: string;

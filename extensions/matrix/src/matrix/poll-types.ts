@@ -1,4 +1,3 @@
-// Matrix polls follow MSC3381.
 import {
   M_POLL_KIND_DISCLOSED,
   type PollKind as MatrixPollKind,
@@ -130,15 +129,13 @@ export function parsePollStart(content: PollStartContent): ParsedPollStart | nul
     return null;
   }
 
-  // Sender-controlled event content can violate declared Matrix types; discard
-  // malformed answers here so context building never drops the whole message.
   const rawAnswers: unknown = poll.answers;
   const answers = (Array.isArray(rawAnswers) ? rawAnswers : [])
     .map((answer) => ({
       id: isRecord(answer) && typeof answer.id === "string" ? answer.id : "",
       text: getTextContent(answer),
     }))
-    .filter((answer) => answer.id.trim().length > 0 && answer.text.length > 0);
+    .filter((answer) => answer.id.length > 0 && answer.text.length > 0);
   if (answers.length === 0) {
     return null;
   }
@@ -181,17 +178,18 @@ export function resolvePollReferenceEventId(content: unknown): string | null {
   return eventId.length > 0 ? eventId : null;
 }
 
-function parsePollResponseAnswerIds(content: unknown): string[] | null {
-  if (!content || typeof content !== "object") {
-    return null;
+function parsePollResponseAnswerIds(
+  content: Record<string, unknown> | undefined,
+  answerIds: ReadonlySet<string>,
+): string[] {
+  const response = content?.[M_POLL_RESPONSE] ?? content?.[ORG_POLL_RESPONSE];
+  if (!isRecord(response) || !Array.isArray(response.answers)) {
+    return [];
   }
-  const response =
-    (content as Record<string, PollResponseSubtype | undefined>)[M_POLL_RESPONSE] ??
-    (content as Record<string, PollResponseSubtype | undefined>)[ORG_POLL_RESPONSE];
-  if (!response || !Array.isArray(response.answers)) {
-    return null;
-  }
-  return response.answers.filter((answer): answer is string => typeof answer === "string");
+  const answers: unknown[] = response.answers;
+  return answers.every((id): id is string => typeof id === "string" && answerIds.has(id))
+    ? answers
+    : [];
 }
 
 export function buildPollResultsSummary(params: {
@@ -254,10 +252,8 @@ export function buildPollResultsSummary(params: {
     if (eventTs > pollClosedAt) {
       continue;
     }
-    const rawAnswers = parsePollResponseAnswerIds(event.content) ?? [];
-    // Answer IDs reference the exact strings in the poll start event.
-    const validAnswers = rawAnswers.filter((answerId) => answerIds.has(answerId));
-    latestVoteBySender.set(senderId, [...new Set(validAnswers.slice(0, parsed.maxSelections))]);
+    const answers = parsePollResponseAnswerIds(event.content, answerIds);
+    latestVoteBySender.set(senderId, [...new Set(answers.slice(0, parsed.maxSelections))]);
   }
 
   const voteCounts = new Map<string, number>(

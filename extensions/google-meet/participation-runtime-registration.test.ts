@@ -69,7 +69,6 @@ it("persists unsupported results and replays them without restoring ended sessio
         await expectEnded(harness, "request-after-leave");
         expect(harness.runCommandWithTimeout).not.toHaveBeenCalled();
 
-        // Reopen SQLite and the runtime: replay must survive both owners.
         await closeOpenClawStateDatabaseAsync();
         resetPluginStateStoreForTests();
         const restarted = setupWithSqlite(state.env);

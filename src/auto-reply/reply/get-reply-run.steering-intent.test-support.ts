@@ -57,7 +57,6 @@ async function prepareIngress(body: string, authorized = true): Promise<Prepared
     sessionId: sessionEntry.sessionId,
     isNewSession: false,
   });
-  // Only catalog I/O is mocked; ingress, authorization, and the run producer stay real.
   const selected = createModelSelectionStateFixture({
     agentCfg: params.agentCfg,
     provider: params.provider,
@@ -74,6 +73,7 @@ async function prepareIngress(body: string, authorized = true): Promise<Prepared
       sessionEntry,
       sessionStore: { "session-key": sessionEntry },
       sessionKey: "session-key",
+      runtimePolicySessionKey: "session-key",
       sessionScope: "per-sender",
       isGroup: false,
       triggerBodyNormalized: ctx.commandText,
@@ -198,7 +198,7 @@ export function registerSteeringIntentProducerCases(params: {
             expect(queueMessage).not.toHaveBeenCalled();
             expect(followup).not.toHaveBeenCalled();
           } finally {
-            clearFollowupQueue(produced.queueKey);
+            clearFollowupQueue(produced.queueKey, "reset");
           }
           return undefined;
         });

@@ -37,7 +37,6 @@ vi.mock("../agents/openclaw-tools.js", () => {
 
 const { handleToolsInvokeHttpRequest } = await import("./tools-invoke-http.js");
 
-// The owner's HTTP request is admitted against a real Gateway context.
 const context = createGatewayRequestContext(makeContextParams());
 let url: string;
 const server = createTestGatewayHttpServer((req, res) =>
@@ -87,7 +86,6 @@ it.each([
   },
 ] as const)("HTTP tool denylist: $name", async ({ config, checks }) => {
   cfg = config;
-  // The owner's request is admitted against its real owner profile.
   await withOpenClawTestState({ label: "tools-invoke-cron-denylist" }, async () => {
     for (const [tool, status] of checks) {
       const scopes = tool === "cron" ? "operator.admin" : "operator.write";

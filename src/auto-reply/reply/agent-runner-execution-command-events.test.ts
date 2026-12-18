@@ -148,10 +148,17 @@ it("projects transient model waits and clears them across later model calls", as
   ]);
 });
 
-it("shows one neutral model-wait notice for repeated Codex retries", async () => {
+it("shows one fixed headline per retry kind and never the raw retry message", async () => {
   const onItemEvent = vi.fn();
   const codexRetry = { phase: "retrying", reason: "codex_retry" };
   mockEvents(
+    {
+      stream: "run_status",
+      data: { phase: "retrying", reason: "timeout", message: "Retrying in 3s (1/3)." },
+    },
+    { stream: "run_status", data: { phase: "retrying", reason: "timeout" } },
+    { stream: "run_status", data: { phase: "starting_model" } },
+    { stream: "run_status", data: { phase: "retrying", reason: "overloaded" } },
     { stream: "run_status", data: { phase: "retrying", reason: "rate_limit" } },
     {
       stream: "run_status",
@@ -161,12 +168,17 @@ it("shows one neutral model-wait notice for repeated Codex retries", async () =>
       stream: "run_status",
       data: { ...codexRetry, message: "Rate limited. The provider is retrying." },
     },
+    { stream: "run_status", data: { phase: "starting_model" } },
   );
 
   await execute({ onItemEvent });
 
   expect(onItemEvent.mock.calls.map(([payload]) => payload)).toEqual([
+    modelWait("update", "Connection dropped, retrying…"),
+    modelWait("end"),
+    modelWait("update", "Model busy, retrying…"),
     modelWait("update", "Still working. Retrying…"),
+    modelWait("end"),
   ]);
 });
 

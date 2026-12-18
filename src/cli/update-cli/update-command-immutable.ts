@@ -6,8 +6,7 @@ import {
   prepareImmutableUpdate,
 } from "../../infra/update-immutable-install.js";
 import { defaultRuntime } from "../../runtime.js";
-import { hasReleaseUpdateOwner } from "../../update/installation-identity.js";
-import { resolvePrefix } from "../../update/store.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import { parseUpdateTimeoutMs, resolveUpdateRoot, type UpdateCommandOptions } from "./shared.js";
@@ -86,7 +85,6 @@ export async function refuseImmutableUpdateActivation(
   }
 }
 
-/** Dispatch before the mutable updater admits state, retains runtime, or inspects services. */
 export async function tryRunImmutableUpdateCommand(opts: UpdateCommandOptions): Promise<boolean> {
   const root = opts.sourceUpdate?.root ?? (await resolveUpdateRoot());
   const installation = await inspectImmutableInstall(root).catch((error: unknown) =>

@@ -116,7 +116,7 @@ function setSchemaVersions(sqlitePath: string, user: number, metadata: number) {
   db.exec(`PRAGMA user_version = ${user};`);
   sessionSqlFixture(
     db,
-  )`UPDATE schema_meta SET schema_version = ${metadata} WHERE meta_key = 'primary'`.run();
+  )`UPDATE schema_meta SET schema_version = ${metadata}, min_reader = NULL WHERE meta_key = 'primary'`.run();
 }
 
 function failureMarkdown(report: Awaited<ReturnType<typeof runDoctorSessionSqlite>>) {
@@ -140,8 +140,6 @@ it.each(["NONE", "INCREMENTAL"] as const)(
       for (let index = 0; index < 1000; index++) {
         insert.run(index, "x".repeat(1000));
       }
-      // Keep partially filled pages as well as completely freed pages: only full
-      // compaction should repack the former when pointer maps already exist.
       database.exec(`COMMIT; UPDATE cleanup_payload SET body = 'keep';
           INSERT INTO cleanup_discard VALUES (zeroblob(1048576));
           DELETE FROM cleanup_discard; PRAGMA wal_checkpoint(TRUNCATE);`);
@@ -273,14 +271,12 @@ it("fences quarantine clearing and later recovery targets after an awaited repai
   );
   const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
   const migrate = agentMaintenance.migrateOpenClawAgentDatabaseForMaintenance;
-  // The competitor must not inherit the maintenance authority being revoked.
   const claimCompetingLease = AsyncResource.bind(claimOpenClawAgentDatabaseLease);
   let competingLeaseId: string | undefined;
   const repair = vi
     .spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance")
     .mockImplementationOnce(async (options, maintenance) => {
       await migrate(options, maintenance);
-      // Lose the real owner at the caller's new await boundary, after native repair succeeds.
       const removed = openOpenClawStateDatabase({ env: store.env })
         .db.prepare("DELETE FROM state_leases WHERE scope = ? AND lease_key = ?")
         .run(AGENT_DATABASE_MAINTENANCE_LEASE.scope, AGENT_DATABASE_MAINTENANCE_LEASE.key);
@@ -505,7 +501,6 @@ it.each(["dry-run", "sqlite-only", "directory"] as const)(
 it("migrates a dormant historical agent database before all-agent import compaction", async () => {
   const agentIds = ["dormant", "current"];
   const { env } = emptyStores(agentIds);
-  // This migration fixture has known-empty deletion history, not orphaned retained SQLite.
   openOpenClawStateDatabase({ env });
   expect(readAgentDatabaseDeletionSnapshot(env)?.retainedDeletions).toEqual({ status: "empty" });
   const dormantPath = createHistoricalV1({ agentId: "dormant", env });
@@ -576,8 +571,6 @@ it("keeps mismatched older agent schema versions blocking during all-agent impor
     "SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'": [{ schema_version: 2 }],
   });
 });
-// Use the shipped July schema so Doctor owns the upgrade. Empty session tables
-// preserve the dormant-agent case: import has no rows to open before compaction.
 function createHistoricalV1(params: { agentId: string; env: NodeJS.ProcessEnv }): string {
   const sqlitePath = resolveAgentPath(params);
   fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });

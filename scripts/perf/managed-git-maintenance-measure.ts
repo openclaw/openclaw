@@ -1,9 +1,3 @@
-// Run only on an authorized benchmark host; prepare and measure in separate scopes.
-// Repeated owner proof (Linux or macOS, 48 MiB synthetic payload):
-//   node --import ./scripts/tsx.mjs scripts/perf/managed-git-maintenance-measure.ts --mode prepare --packs 1536 --promisor-packs 1257 --blobs-per-pack 1 --state-dir <new-directory>
-//   node --import ./scripts/tsx.mjs scripts/perf/managed-git-maintenance-measure.ts --mode measure --passes 3 --state-dir <prepared-directory>
-// Each pass starts a fresh maintenance owner, retains its production budgets, and
-// reports elapsed time and monotonic pack counts. The final check reads every blob.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
@@ -14,6 +8,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -242,7 +237,7 @@ if (values.mode === "prepare-tail") {
   await prepareBacklog();
 } else if (values.mode === "prepare" || values.mode === "prepare-midx") {
   await checkDirty();
-  await fs.mkdir(root); // Refuse existing directories rather than overwrite another fixture.
+  await fs.mkdir(root);
   for (const directory of [repo, process.env.HOME!, process.env.TMPDIR!]) {
     await fs.mkdir(directory, { recursive: true });
   }
@@ -267,7 +262,6 @@ if (values.mode === "prepare-tail") {
     await checkDirty();
     const commands: Buffer[] = [];
     for (let blob = 0; blob < blobsPerPack; blob++) {
-      // Deterministic incompressible data gives paired fixtures identical bytes.
       const nonce = Buffer.alloc(16);
       nonce.writeUInt32LE(revisionBytes ? 0 : index, 0);
       nonce.writeUInt32LE(values["delta-revisions"] ? 0 : blob, 4);
@@ -332,8 +326,6 @@ if (values.mode === "prepare-tail") {
   assert.equal(await packs(), packCount);
   if (promisorPackCount > 0) {
     const directory = path.join(repo, ".git", "objects", "pack");
-    // Promisor history must include its ancestors, or index-pack promotes ordinary
-    // ancestors into additional packs and measures a different write workload.
     const names = values["delta-revisions"]
       ? deltaPacks
       : (await fs.readdir(directory)).filter((name) => name.endsWith(".pack")).toSorted();
@@ -538,13 +530,11 @@ if (values.mode === "prepare-tail") {
     assert(peakProcessRssKiB > 0, "time did not report peak RSS");
     const savedIndexPath = path.join(root, "saved-multi-pack-index");
     const lookups: Array<{ midx: boolean; elapsedMs: number; objects: number }> = [];
-    // Mix packs deterministically rather than giving ordinary indexes pack-local reads.
     const lookupObjects = fixture.objects
       .map((oid) => ({ oid, order: createHash("sha256").update(oid).digest("hex") }))
       .toSorted((a, b) => a.order.localeCompare(b.order))
       .map(({ oid }) => oid);
     const input = `${lookupObjects.join("\n")}\n`;
-    // Both modes are warmed before the fixed ABBA order; every response is checked.
     const lookup = async (midx: boolean) => {
       const start = performance.now();
       const output = await git(
@@ -615,12 +605,7 @@ if (values.mode === "prepare-tail") {
     }
     const inspector = values.allocations ? new Session() : undefined;
     if (inspector) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 32768);
     }
     const started = performance.now();
     const cpuStarted = process.cpuUsage();
@@ -920,7 +905,6 @@ async function measureRegistrations(
   const requests: Array<Promise<{ branch: string; destination: string; elapsedMs: number }>> = [];
   let maintenance: Promise<{ error?: unknown }> = Promise.resolve({});
   try {
-    // Only the benchmark executable delays Git; the production owner and its queue are unchanged.
     await fs.writeFile(
       path.join(shim, "git"),
       `#!/bin/sh\ncase " $* " in\n*" verify-pack "*)\n  if mkdir ${quote(verifying)} 2>/dev/null; then sleep ${registrationDelayMs / 1000}; fi\n  ;;\nesac\nexec ${quote(realGit)} "$@"\n`,

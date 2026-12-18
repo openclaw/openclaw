@@ -14,7 +14,6 @@ export type SubmissionPresentation = {
   presentSubmit?: (operation: () => Promise<void>) => Promise<void>;
 };
 
-/** Owner admission and completion stay outside Solid's presentation transaction. */
 export function createPresentationAction<Owner>(
   readOwner: Accessor<Owner>,
   readLifetime: (owner: Owner) => Promise<void>,
@@ -56,7 +55,6 @@ export function createPresentationAction<Owner>(
   const submit = <Pending extends Promise<void> | undefined>(operation: () => Pending): Pending => {
     const view = presentation();
     const pending = operation();
-    // Owner publications must commit before the saving presentation joins this tick.
     void Promise.resolve()
       .then(() => present(view, pending))
       .catch((error: unknown) => {
@@ -64,7 +62,6 @@ export function createPresentationAction<Owner>(
           onError(view.owner, error);
         }
       });
-    // Return the consumed operation itself; an async wrapper would create an unhandled rejection for UI callers.
     return pending;
   };
   return { saving: () => presentation().saving(), submit };

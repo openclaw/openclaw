@@ -2,7 +2,6 @@ import type { SessionMember } from "./session-membership-facts.types.js";
 
 type Level = NonNullable<SessionMember["access"]>;
 
-/** SQL CHECK constrains stored levels; JSON aggregates retain the same optional column. */
 export function readSessionMemberAccess(value: unknown): Level | undefined {
   if (value == null) {
     return undefined;

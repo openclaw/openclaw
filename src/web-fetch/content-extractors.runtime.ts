@@ -1,4 +1,3 @@
-/** Runtime bridge for plugin-provided readable-content extractors used by web fetch. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type {
@@ -7,7 +6,6 @@ import type {
 } from "../plugins/web-content-extractor-types.js";
 import { resolvePluginWebContentExtractors } from "../plugins/web-content-extractors.runtime.js";
 
-/** Runs configured content extractors until one returns readable text. */
 export async function extractReadableContent(params: {
   html: string;
   url: string;
@@ -31,6 +29,7 @@ export async function extractReadableContent(params: {
             html: params.html,
             url: params.url,
             extractMode: params.extractMode,
+            signal: params.signal,
           }),
         params.signal,
         (signal) => signal.reason,
@@ -38,8 +37,6 @@ export async function extractReadableContent(params: {
       params.signal?.throwIfAborted();
     } catch {
       params.signal?.throwIfAborted();
-      // Extraction is best-effort across plugins; one broken extractor should
-      // not prevent later extractors from handling the page.
       continue;
     }
     if (result?.text) {

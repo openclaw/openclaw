@@ -24,14 +24,14 @@ if [[ -n "$GIT_DIR" ]] && \
     [[ -d "$GIT_DIR/sequencer" ]] || \
     [[ -d "$GIT_DIR/rebase-merge" ]] || \
     [[ -d "$GIT_DIR/rebase-apply" ]]; }; then
-  # Operation state owns staging; REBASE_HEAD alone does not establish an active rebase.
+
   exit 0
 fi
 
-# Security: avoid option-injection from malicious file names (e.g. "--all", "--force").
-# Robustness: NUL-delimited file list handles spaces/newlines safely.
-# Compatibility: use read loops instead of `mapfile` so this runs on macOS Bash 3.x;
-# expand possibly-empty arrays only behind length guards (empty "${arr[@]}" trips set -u).
+
+
+
+
 files=()
 while IFS= read -r -d '' file; do
   files+=("$file")
@@ -43,7 +43,7 @@ fi
 
 unignored_files=()
 for file in "${files[@]}"; do
-  # check-ignore rejects global literal magic; ./ keeps leading-colon names literal too.
+
   if ! git --no-literal-pathspecs check-ignore --no-index -q -- "./$file"; then
     unignored_files+=("$file")
   fi
@@ -62,11 +62,11 @@ if [ "${#format_files[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# Partial staging: a file whose working-tree bytes differ from its staged bytes carries
-# unstaged work that must never reach the index. Only fully staged files may be formatted
-# in place and restaged; partially staged files get index-only formatting below.
-# --literal-pathspecs: enumerated names re-enter Git as pathspecs; without it, bracket or
-# ":(...)" magic in a filename could select the wrong paths regardless of caller env.
+
+
+
+
+
 partial_files=()
 while IFS= read -r -d '' file; do
   partial_files+=("$file")
@@ -109,9 +109,9 @@ index_updates="$tmp_dir/index-updates"
 formatted="$tmp_dir/formatted"
 : > "$index_updates"
 
-# Format each partially staged blob exactly as staged: stdin mode applies the same repo
-# config and ignorePatterns as the batch run, keyed by --stdin-filepath. The working
-# file keeps its bytes; the unstaged remainder stays an ordinary unstaged diff.
+
+
+
 while IFS= read -r -d '' entry; do
   meta="${entry%%$'\t'*}"
   file="${entry#*$'\t'}"
@@ -119,17 +119,17 @@ while IFS= read -r -d '' entry; do
   rest="${meta#* }"
   oid="${rest%% *}"
   stage="${rest#* }"
-  # Only regular staged blobs are formattable; symlinks and conflict stages keep their entries.
+
   if [[ "$stage" != "0" ]] || { [[ "$mode" != "100644" ]] && [[ "$mode" != "100755" ]]; }; then
     continue
   fi
   git cat-file blob "$oid" | "$RUN_NODE_TOOL" oxfmt --stdin-filepath="$file" > "$formatted"
-  # A formatter that exits 0 with empty output for nonempty input must not empty the file.
+
   if [[ ! -s "$formatted" ]] && [ "$(git cat-file -s "$oid")" -gt 0 ]; then
     echo "Formatter returned no output for partially staged file: $file" >&2
     exit 1
   fi
-  # Staged blobs are already index-form (filters/eol applied on add); hash verbatim.
+
   new_oid="$(git hash-object -w -t blob --no-filters -- "$formatted")"
   if [[ "$new_oid" != "$oid" ]]; then
     printf '%s %s\t%s\0' "$mode" "$new_oid" "$file" >> "$index_updates"
