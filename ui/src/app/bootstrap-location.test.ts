@@ -1,6 +1,7 @@
 import { createRouter } from "@openclaw/uirouter";
 import { describe, expect, it, vi } from "vitest";
 import type { RouteId } from "../app-route-paths.ts";
+import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
@@ -119,6 +120,26 @@ describe("isResolvedDefaultLanding", () => {
 });
 
 describe("resolveInitialApplicationLocation", () => {
+  it.each(["agent:main:matrix:direct:@alice:example.org:thread:$Ab", "agent:main:main:thread:$Ab"])(
+    "preserves a Matrix DM thread in the bootstrap request and route: %s",
+    async (sessionKey) => {
+      const request = vi.fn(async () => ({ ok: true, key: sessionKey, agentId: "main" }));
+      const client = createTestGatewayClient(request);
+      const location = await resolveLocation({
+        sessionKey,
+        gateway: gateway({ client }),
+        agentsList: () => makeBootRoster(),
+      });
+
+      expect(request).toHaveBeenCalledWith(
+        "sessions.resolve",
+        { key: sessionKey, agentId: "main", allowMissing: true },
+        expect.anything(),
+      );
+      expect(sessionRefFromPath(location.pathname, "")).toMatchObject({ sessionKey });
+    },
+  );
+
   it.each(["", "/ui", "/portable/control"])(
     "restores the saved session from the index document at %s",
     async (basePath) => {
@@ -133,6 +154,25 @@ describe("resolveInitialApplicationLocation", () => {
       ).resolves.toEqual(makeLocation(`${basePath}/chat/research`, "?draft=hello", "#anchor"));
     },
   );
+
+  it("preserves a Matrix DM bootstrap target after a transport failure", async () => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const request = vi.fn(async () => {
+      throw new Error("Gateway unavailable");
+    });
+    const location = await resolveLocation({
+      sessionKey,
+      gateway: gateway({ client: createTestGatewayClient(request) }),
+      agentsList: () => makeBootRoster(),
+    });
+
+    expect(request).toHaveBeenCalledWith(
+      "sessions.resolve",
+      { key: sessionKey, agentId: "main", allowMissing: true },
+      expect.anything(),
+    );
+    expect(sessionRefFromPath(location.pathname, "")).toMatchObject({ sessionKey });
+  });
 
   it("resolves a malformed persisted session without aborting bootstrap", async () => {
     const location = makeLocation("/", "?draft=hello");
