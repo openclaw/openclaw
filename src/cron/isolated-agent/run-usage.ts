@@ -49,11 +49,13 @@ export function applyCronRunUsage(
   prepared: PreparedCronRunContext,
   runs: readonly CronCompletedPromptRun[],
 ): CronRunTelemetry["usage"] {
-  const lastRun = runs.at(-1);
+  // A yielded turn has several prompt runs; a resumed run may launch at standard speed and
+  // report nothing, so keep the latest refusal any run of this turn confirmed.
+  const declinedRun = runs.findLast((run) => run.runResult.meta?.agentMeta?.fastModeDeclined);
   const fastModeDeclined = recordFastModeDeclined({
-    agentMeta: lastRun?.runResult.meta?.agentMeta,
-    provider: lastRun?.runResult.meta?.agentMeta?.provider ?? lastRun?.fallbackProvider,
-    model: lastRun?.runResult.meta?.agentMeta?.model ?? lastRun?.fallbackModel,
+    agentMeta: declinedRun?.runResult.meta?.agentMeta,
+    provider: declinedRun?.runResult.meta?.agentMeta?.provider ?? declinedRun?.fallbackProvider,
+    model: declinedRun?.runResult.meta?.agentMeta?.model ?? declinedRun?.fallbackModel,
     session: prepared.runSessionKey,
   });
   if (fastModeDeclined) {
