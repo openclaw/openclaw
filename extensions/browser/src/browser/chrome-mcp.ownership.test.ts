@@ -357,12 +357,15 @@ describe("Chrome MCP durable tab ownership", () => {
             const setMatch = /defineProperty\(globalThis, "([^"]+)", \{ value: "([^"]+)"/.exec(
               expr,
             );
-            if (setMatch) {
-              pageGlobals.get(targetId)![setMatch[1]] = setMatch[2];
+            const setKey = setMatch?.[1];
+            const setValue = setMatch?.[2];
+            if (setKey && setValue !== undefined) {
+              pageGlobals.get(targetId)![setKey] = setValue;
             }
             const delMatch = /delete globalThis\["([^"]+)"\]/.exec(expr);
-            if (delMatch) {
-              delete pageGlobals.get(targetId)![delMatch[1]];
+            const delKey = delMatch?.[1];
+            if (delKey) {
+              delete pageGlobals.get(targetId)![delKey];
             }
             return { result: { value: true } };
           }

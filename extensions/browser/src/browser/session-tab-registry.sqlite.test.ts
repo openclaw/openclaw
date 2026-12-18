@@ -705,6 +705,7 @@ describe("durable session tab registry", () => {
         color: "#00AA00",
         driver: "existing-session",
         attachOnly: true,
+        headless: false,
       },
       running: null,
       lastTargetId: null,

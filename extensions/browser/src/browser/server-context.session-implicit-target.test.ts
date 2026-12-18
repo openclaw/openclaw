@@ -819,7 +819,7 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     };
     const harness = createSelectionHarness([otherTab]);
     harness.tabs[0] = { ...otherTab, label: "OPENED_1" };
-    assignTabAliases(harness.runtime, harness.tabs);
+    assignTabAliases(harness.runtime, harness.tabs, false);
     harness.runtime.lastTargetIdBySession = new Map([[SESSION_A, "OTHER_PAGE"]]);
 
     let rollbackError: unknown;
@@ -828,12 +828,13 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
         {
           sessionKey: SESSION_B,
           trackImplicitOpenedTab: async (opened, closeOpened) => {
-            const idx = harness.tabs.findIndex((t) => t.targetId === opened.targetId);
+            const openedTargetId = String(opened.targetId);
+            const idx = harness.tabs.findIndex((t) => t.targetId === openedTargetId);
             if (idx >= 0) {
               harness.tabs.splice(idx, 1);
             }
             try {
-              await closeOpened(opened.targetId);
+              await closeOpened(openedTargetId);
             } catch (err) {
               rollbackError = err;
             }
@@ -865,6 +866,7 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       color: "#00AA00",
       driver: "openclaw" as const,
       attachOnly: true,
+      headless: false,
     };
     const runtime: ProfileRuntimeState = { profile, running: null, lastTargetId: null };
     const tabOps = createProfileTabOps({
@@ -993,12 +995,12 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
 
       let attempts = 0;
       const trackImplicitOpenedTab = async (
-        tab: BrowserTab,
+        tab: Record<string, unknown>,
         rollback: (targetId: string) => Promise<void>,
       ) => {
         attempts += 1;
         if (attempts === 1) {
-          await rollback(tab.targetId).catch(() => {});
+          await rollback(String(tab.targetId)).catch(() => {});
           throw new Error("sqlite registration failed");
         }
       };
