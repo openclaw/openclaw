@@ -252,7 +252,9 @@ export async function measureSdkPhase(args, options = {}) {
       {},
       { includeMemoryDetails: true, requireFullHierarchy: true },
     );
-    if (!cgroupsBefore?.length) throw new Error("Missing SDK cgroup baseline");
+    if (!cgroupsBefore?.length) {
+      throw new Error("Missing SDK cgroup baseline");
+    }
     remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
@@ -282,7 +284,9 @@ export async function measureSdkPhase(args, options = {}) {
               {},
               { includeMemoryDetails: true, requireFullHierarchy: true },
             );
-            if (!cgroupsAfter?.length) throw new Error("Missing SDK cgroup completion");
+            if (!cgroupsAfter?.length) {
+              throw new Error("Missing SDK cgroup completion");
+            }
           } catch (error) {
             monitorError = error;
           }
@@ -392,7 +396,7 @@ export async function measureSdkPhase(args, options = {}) {
   fs.writeFileSync(metricsPath, `${JSON.stringify(metrics)}\n`, { flag: "wx", mode: 0o600 });
   await new Promise((resolve, reject) => {
     process.stdout.write(`CI_SDK_PHASE ${JSON.stringify(metrics)}\n`, (error) =>
-      error ? reject(error) : resolve(),
+      error ? reject(new Error("Could not write SDK phase metrics", { cause: error })) : resolve(),
     );
   });
   if (!captureComplete) {
