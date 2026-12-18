@@ -43,7 +43,7 @@ const RECOMMENDED_NODE_MAJOR = 26;
 const SUPPORTED_NODE_RANGE = SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ");
 const COMPILE_CACHE_DISABLED_RESPAWNED_ENV = "OPENCLAW_COMPILE_CACHE_DISABLED_RESPAWNED";
 
-const ensureSupportedRuntimeVersion = async (gatewayCacheDirectory) => {
+const ensureSupportedRuntimeVersion = async (foregroundGateway, compileCacheDirectory) => {
   if (process.versions.bun) {
     // Bun >=1.4 (Rust rewrite) ships node:sqlite; feature-probe instead of
     // rejecting Bun outright so capable Bun builds can run OpenClaw.
@@ -69,10 +69,10 @@ const ensureSupportedRuntimeVersion = async (gatewayCacheDirectory) => {
     return false;
   }
   const env =
-    process.env.NODE_COMPILE_CACHE && gatewayCacheDirectory
+    process.env.NODE_COMPILE_CACHE && foregroundGateway
       ? resolveOpenClawCompileCacheRespawnEnv({
-          directory: gatewayCacheDirectory,
-          foregroundGateway: true,
+          directory: compileCacheDirectory,
+          foregroundGateway,
           replacingRuntime: true,
         })
       : undefined;
@@ -666,7 +666,8 @@ async function runLauncher() {
       : undefined;
 
   const waitingForNodeUpdateRespawn = await ensureSupportedRuntimeVersion(
-    foregroundGateway ? compileCacheDirectory : undefined,
+    foregroundGateway,
+    compileCacheDirectory,
   );
   if (waitingForNodeUpdateRespawn) {
     return;

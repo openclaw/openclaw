@@ -49,10 +49,17 @@ export function resolveOpenClawCompileCacheRespawnEnv({
     (typeof process.send === "function" && process.connected === true) ||
     env.NODE_DISABLE_COMPILE_CACHE !== undefined ||
     (env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED === "1" && !foregroundGateway) ||
-    !directory ||
     (!replacingRuntime && !module.getCompileCacheDir?.())
   ) {
     return undefined;
+  }
+  if (!directory) {
+    if (!replacingRuntime || !foregroundGateway) {
+      return undefined;
+    }
+    const uncached = { ...env, NODE_DISABLE_COMPILE_CACHE: "1" };
+    delete uncached.NODE_COMPILE_CACHE;
+    return uncached;
   }
   if (foregroundGateway && isMainThread) {
     return {
