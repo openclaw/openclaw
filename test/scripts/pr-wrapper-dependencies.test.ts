@@ -933,6 +933,12 @@ closeSync(fd);
         const result = fixture.run(run === 0 ? { OPENCLAW_PR_TOOLING_ROOT: fixture.tooling } : {});
         expect(result.status, result.stdout + result.stderr).toBe(2);
         expect(result.stderr).toContain("running wrapper code materialized from");
+        const installMessages = result.stderr
+          .split("\n")
+          .filter((line) => line.startsWith("Installing frozen scripts/pr dependencies for "));
+        expect(installMessages).toHaveLength(run === 0 ? 1 : 0);
+        if (run === 0) expect(installMessages[0]).toContain("key scope: full-tree,");
+        expect(result.stdout).not.toContain("key scope:");
       }
       expect(jsonLines(calls)).toHaveLength(1);
       const cache = join(fixture.env.HOME!, ".cache/openclaw/pr-dependencies/v3");

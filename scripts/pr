@@ -1189,19 +1189,22 @@ const { projectDependencyInputs } = await import((await import("node:url")).path
 
 function dependencyKey(rows, tree, audit) {
   let identity = tree;
+  let reason = audit ? "runtime-mismatch" : "audit-missing";
   if (audit && audit.runtime.platform === process.platform && audit.runtime.arch === process.arch &&
       audit.runtime.modules === process.versions.modules) {
     const { inputs, presence, hasDist } = projectDependencyInputs(rows, audit);
     // Changed executable inputs may read new source paths. Keep the original
     // full-tree contract until their read set (including dependency hooks) is audited.
     const digest = createHash("sha256").update(inputs.join("\0")).digest("hex");
-    if (digest === audit.auditSha256 && !hasDist) {
+    reason = digest !== audit.auditSha256 ? "audit-inputs-changed" : hasDist ? "tracked-dist" : null;
+    if (reason === null) {
       identity = [inputs, presence];
     }
   }
-  return createHash("sha256").update(JSON.stringify([
+  const key = createHash("sha256").update(JSON.stringify([
     identity, process.platform, process.arch, process.versions.modules,
   ])).digest("hex");
+  return { key, scope: reason === null ? "audited-inputs" : "full-tree", reason };
 }
 
 function materializeDependencies(owner, canonicalPath, destination, revision) {
@@ -1279,7 +1282,8 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const auditPath = join(dirname(owner), "dependency-inputs.json");
   // Older retained wrappers without a read-set audit keep full-tree isolation.
   const audit = existsSync(auditPath) ? JSON.parse(readFileSync(auditPath, "utf8")) : null;
-  const key = dependencyKey(sourceRows, tree, audit);
+  const identity = dependencyKey(sourceRows, tree, audit);
+  const { key } = identity;
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
   const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
@@ -1314,7 +1318,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
         }
       };
       verifyInventory(stage);
-      console.error(`Installing frozen scripts/pr dependencies for ${revision}.`);
+      console.error(`Installing frozen scripts/pr dependencies for ${revision} (key scope: ${identity.scope}${identity.reason ? `, ${identity.reason}` : ""}).`);
       const bin = join(stage, ".pr-bin");
       mkdirSync(bin, { mode: 0o700 });
       const { env: installEnv } = bindGitInvocation(bin, gitBinary);
