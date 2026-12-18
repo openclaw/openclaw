@@ -24,6 +24,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { retainCommandProcessCleanup } from "../process/exec-spawn.js";
+import { runExec } from "../process/exec.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -47,7 +48,10 @@ function createNativeSpeechFixture(
     disposals: number;
     requests: SpeechTelephonySynthesisRequest[];
   }> = [];
-  const callbacks: { onResolveConfig?: () => void; trackTail?: boolean | "process" | "abort" } = {};
+  const callbacks: {
+    onResolveConfig?: () => void;
+    trackTail?: boolean | "process" | "abort" | "helper";
+  } = {};
   const tails: Promise<void>[] = [];
   const state = {
     connections,
@@ -61,6 +65,8 @@ function createNativeSpeechFixture(
     dir,
     tailStarted: createDeferredCore(),
     tailResume: createDeferredCore(),
+    cleanupOutput: "",
+    runExec,
     retainCommandProcessCleanup,
     trackAsyncWork,
     tails,
@@ -111,7 +117,12 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       connection.requests.push(request); read();
       const trackTail = () => {
         const run = async () => {
-          state.tailStarted.resolve(); await state.tailResume.promise; read();
+          state.tailStarted.resolve(); await state.tailResume.promise;
+          if (state.callbacks.trackTail === "helper") {
+            const result = await state.runExec(process.execPath, ["-e", "process.stdout.write('cleanup complete')"], { timeoutMs: 5000, logOutput: false });
+            state.cleanupOutput = result.stdout;
+          }
+          read();
         };
         const tail = state.callbacks.trackTail === "process" ? run() : state.trackAsyncWork(run);
         state.tails.push(tail);
@@ -121,7 +132,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       if (state.callbacks.trackTail === "abort") request.signal.addEventListener("abort", trackTail, { once: true });
       state.synthesizeStarted.resolve();
       await state.synthesizeResume.promise; read();
-      if (state.callbacks.trackTail === true) trackTail();
+      if (state.callbacks.trackTail === true || state.callbacks.trackTail === "helper") trackTail();
       if (${reject}) throw new Error("native speech failure");
       return { audioBuffer: state.pcm, outputFormat: "pcm", get sampleRate() { read(); return 8000; } };
     },
@@ -405,15 +416,17 @@ describe.each([
       });
     },
   );
-  it.each(surface === "buffered speech" ? ["async", "process", "abort"] : ["async"])(
+  it.each(surface === "buffered speech" ? ["async", "process", "abort", "helper"] : ["async"])(
     "joins %s cleanup before closing SQLite",
     async (owner) => {
       const fixture = createFixture();
       const controller = new AbortController();
       const reason = new Error("speech stopped with cleanup pending");
-      fixture.state.callbacks.trackTail = owner === "process" || owner === "abort" ? owner : true;
+      const cancelled = owner === "process" || owner === "abort";
+      fixture.state.callbacks.trackTail =
+        owner === "process" || owner === "abort" || owner === "helper" ? owner : true;
       fixture.state.prepareResume.resolve();
-      if (owner === "async") {
+      if (!cancelled) {
         fixture.state.synthesizeResume.resolve();
       }
       await withFixtures([fixture], async () => {
@@ -425,7 +438,7 @@ describe.each([
           return result;
         });
         try {
-          if (owner !== "async") {
+          if (cancelled) {
             await waitForHook(fixture.state.synthesizeStarted.promise, pending);
             controller.abort(reason);
             fixture.state.synthesizeResume.resolve();
@@ -436,11 +449,14 @@ describe.each([
           expect(fixture.state.connections.every((entry) => entry.database.isOpen)).toBe(true);
           fixture.state.tailResume.resolve();
           const result = await pending;
-          if (owner !== "async") {
+          if (cancelled) {
             expect(result.error).toBe(reason);
           } else {
             expect(result.error).toBeUndefined();
             expect(result.value?.success).toBe(true);
+          }
+          if (owner === "helper") {
+            expect(fixture.state.cleanupOutput).toBe("cleanup complete");
           }
           expectDisposed([fixture]);
           for (const entry of fixture.state.connections) {
