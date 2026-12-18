@@ -472,6 +472,7 @@ export function isPersistentSystemAgentOperation(operation: SystemAgentOperation
     operation.kind === "config-unset" ||
     operation.kind === "config-set-ref" ||
     operation.kind === "setup" ||
+    operation.kind === "onboard-recommendations-acknowledge" ||
     operation.kind === "plugin-install" ||
     operation.kind === "plugin-activate-artifact" ||
     operation.kind === "template-install" ||
@@ -555,6 +556,13 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
       ]
         .filter(Boolean)
         .join(", ");
+    case "onboard-recommendations-acknowledge":
+      return [
+        `record the onboarding recommendations answer${operation.agentId ? ` for agent ${operation.agentId}` : ""}`,
+        operation.retry?.length
+          ? `keep pending for retry: ${operation.retry.join(", ")}`
+          : "mark the offer answered",
+      ].join("; ");
     case "gateway-start":
       return "start the Gateway";
     case "gateway-stop":

@@ -4,6 +4,7 @@ import type {
   WizardAnswer,
 } from "../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   cleanupSystemAgentSession,
@@ -436,7 +437,7 @@ export class SystemAgentChatEngine {
     }
     const recommendationsCommand = parseSystemAgentOnboardRecommendationsCommand(text);
     if (recommendationsCommand) {
-      return await this.runOperation(recommendationsCommand, true);
+      return await this.runOnboardRecommendationsCommand(recommendationsCommand);
     }
     const typed = parseSystemAgentOperation(text);
     if (!options?.askWorker && isSystemAgentNavigationOperation(typed)) {
@@ -744,6 +745,30 @@ export class SystemAgentChatEngine {
       this.inference.session.proposalRef.current = undefined;
       this.inference.session.proposalRef.operation = undefined;
     }
+  }
+
+  /** Binds delegated recommendation commands to the requesting agent; writes still go through proposal approval. */
+  private async runOnboardRecommendationsCommand(
+    operation: SystemAgentOperation,
+  ): Promise<SystemAgentChatReply> {
+    const requesterAgentId = this.options.requesterAgentId?.trim();
+    if (
+      !requesterAgentId ||
+      (operation.kind !== "onboard-recommendations" &&
+        operation.kind !== "onboard-recommendations-acknowledge")
+    ) {
+      return await this.runOperation(operation, true);
+    }
+    if (
+      operation.agentId &&
+      normalizeAgentId(operation.agentId) !== normalizeAgentId(requesterAgentId)
+    ) {
+      return {
+        text: `Not run: delegated requests can only use agent ${requesterAgentId}'s onboarding recommendations.`,
+        action: "none",
+      };
+    }
+    return await this.runOperation({ ...operation, agentId: requesterAgentId }, true);
   }
 
   private recordCreateAgentRequester(operation: SystemAgentOperation): SystemAgentOperation {

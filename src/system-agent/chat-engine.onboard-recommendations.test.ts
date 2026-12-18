@@ -79,25 +79,56 @@ describe("delegated onboarding recommendations", () => {
     });
   });
 
-  it("reads the stored offer and records the acknowledgement without the helper model", async () => {
-    await withDelegatedEngine(async ({ engine, store, prepareInference }) => {
+  it("reads the stored offer without approval or the helper model", async () => {
+    await withDelegatedEngine(async ({ engine, prepareInference }) => {
       const listed = await engine.handle("onboard recommendations --json");
       expect(JSON.parse(listed.text)).toEqual([
         { id: "diffs", source: "official-plugin", tier: "recommended" },
         { id: "brave", source: "official-plugin", tier: "optional" },
       ]);
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      expect(prepareInference).not.toHaveBeenCalled();
+    });
+  });
 
-      const acknowledged = await engine.handle("openclaw onboard recommendations acknowledge");
-      expect(acknowledged.text).toBe("Onboarding recommendations acknowledged.");
+  it("stages the acknowledgement for approval and writes only after approval", async () => {
+    await withDelegatedEngine(async ({ engine, store, prepareInference }) => {
+      const before = await store.read();
+      await engine.handle("openclaw onboard recommendations acknowledge");
+      const proposal = engine.getPendingOperatorProposal();
+      expect(proposal?.operation).toEqual({
+        kind: "onboard-recommendations-acknowledge",
+        agentId: "main",
+      });
+      expect(await store.read()).toEqual(before);
+
+      const applied = await engine.resolveOperatorApproval("allow-once", proposal?.hash ?? "");
+      expect(applied?.text).toContain("Onboarding recommendations acknowledged.");
       expect((await store.read())?.acceptedAt).toEqual(expect.any(Number));
       expect(prepareInference).not.toHaveBeenCalled();
     });
   });
 
-  it("keeps failed installs pending with --retry", async () => {
+  it("leaves the offer unchanged when the acknowledgement is denied", async () => {
     await withDelegatedEngine(async ({ engine, store }) => {
-      const reply = await engine.handle('onboard recommendations acknowledge --retry "diffs"');
-      expect(reply.text).toBe("Onboarding recommendations updated; 1 left pending for retry.");
+      const before = await store.read();
+      await engine.handle("onboard recommendations acknowledge");
+      const proposal = engine.getPendingOperatorProposal();
+      const denied = await engine.resolveOperatorApproval("deny", proposal?.hash ?? "");
+      expect(denied?.text).toBe("Denied. No change.");
+      expect(await store.read()).toEqual(before);
+    });
+  });
+
+  it("keeps failed installs pending with an approved --retry", async () => {
+    await withDelegatedEngine(async ({ engine, store }) => {
+      await engine.handle('onboard recommendations acknowledge --retry "diffs"');
+      const proposal = engine.getPendingOperatorProposal();
+      expect(proposal?.operation).toMatchObject({ retry: ["diffs"], agentId: "main" });
+      const reply = await engine.resolveOperatorApproval("allow-once", proposal?.hash ?? "");
+      expect(reply?.text).toContain(
+        "Onboarding recommendations updated; 1 left pending for retry.",
+      );
       const record = await store.read();
       expect(record?.acceptedAt).toBeNull();
       expect(record?.matches.map((entry) => entry.candidate.id)).toEqual(["diffs"]);
@@ -107,13 +138,16 @@ describe("delegated onboarding recommendations", () => {
   it("reports a refused acknowledgement instead of success", async () => {
     await withDelegatedEngine(async ({ engine, store, prepareInference }) => {
       const before = await store.read();
-      const unknown = await engine.handle("onboard recommendations acknowledge --retry slack");
-      expect(unknown.text).toContain("Unknown pending recommendation id: slack");
-      expect(unknown.text).toContain("did not go through");
-      expect(unknown.text).not.toContain("acknowledged.");
+      await engine.handle("onboard recommendations acknowledge --retry slack");
+      const proposal = engine.getPendingOperatorProposal();
+      const unknown = await engine.resolveOperatorApproval("allow-once", proposal?.hash ?? "");
+      expect(unknown?.text).toContain("Unknown pending recommendation id: slack");
+      expect(unknown?.text).toContain("did not go through");
+      expect(unknown?.text).not.toContain("acknowledged.");
 
       const otherAgent = await engine.handle("onboard recommendations acknowledge --agent writer");
       expect(otherAgent.text).toContain("Not run");
+      expect(engine.getPendingOperatorProposal()).toBeNull();
       expect(await store.read()).toEqual(before);
       expect(prepareInference).not.toHaveBeenCalled();
     });

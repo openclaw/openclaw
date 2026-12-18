@@ -659,11 +659,26 @@ export async function executeSystemAgentOperation(
         );
         return { applied: false };
       }
-      await commands.acknowledgeOnboardRecommendationsCommand(
-        { ...(operation.retry ? { retry: operation.retry } : {}), ...(agent ? { agent } : {}) },
-        runtime,
-      );
-      return { applied: false };
+      return await apply("onboard.recommendations.acknowledge", async (ctx) => {
+        await ctx.commit(() =>
+          commands.acknowledgeOnboardRecommendationsCommand(
+            {
+              ...(operation.retry ? { retry: operation.retry } : {}),
+              ...(agent ? { agent } : {}),
+            },
+            ctx.runtime,
+          ),
+        );
+        return {
+          summary: operation.retry
+            ? `Recorded onboarding recommendations; kept ${operation.retry.length} pending for retry`
+            : "Acknowledged onboarding recommendations",
+          details: {
+            ...(agent ? { agentId: agent } : {}),
+            ...(operation.retry ? { retry: operation.retry } : {}),
+          },
+        };
+      });
     }
     case "set-default-model":
       return await executeSetDefaultModel(operation, runtime, opts);
