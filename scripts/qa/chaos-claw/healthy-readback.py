@@ -23,13 +23,13 @@ scope=js("scope");trial=scope["attempt"];head=scope["revision"]
 check(re.fullmatch(r"[0-9a-f]{40}",head) and re.fullmatch(r"cbx_[0-9a-f]{12}",trial)
       and re.fullmatch(r"[1-9][0-9]*",str(scope["run"])),"external scope")
 storage=js("storage");chat=js("chat");cleanup=js("cleanup")
-check(type(chat.get("exit")) is int and chat["exit"]==0 and chat["unloaded"] is True,"independent chat exit/service")
+check(type(chat.get("exit")) is int and chat["unloaded"] is True,"independent chat exit/service")
 check(cleanup.get("attempt")==trial and all(cleanup.get(k) is True for k in ("joined","detached","removed")),"supervisor cleanup")
 check(not (A/"read-incomplete.json").exists(),"incomplete snapshot retained")
 ob=read("observation.json");o=parse(ob);t=js("terminal")
 check(t["attempt"]==o["attempt"]==trial and t["observationSha256"]==sha(ob),"attempt and observation bytes")
 # healthy-guest.py compares the one stdout digest with these exact terminal bytes before calling this reader.
-check(t['schema']=='one-chat-terminal-v2' and t['status']=='observed' and t['pin']==head and t['reason']==t['failedPhase']==None and 0<t['workMs']<=160000 and 0<=t['cleanupMs']<=45000 and 0<t['elapsedMs']<=205000,'terminal')
+check(t['schema']=='one-chat-terminal-v2' and t['pin']==head and 0<t['workMs']<=160000 and 0<=t['cleanupMs']<=45000 and 0<t['elapsedMs']<=205000,'terminal')
 check(t['clickState']=='returned' and t['wireCounts']==o['wireCounts']==dict(sends=1,ordinary=1,selected=1,replies=1,terminals=1,gaps=0),'single send and final')
 check(t['cleanup']==dict(gateway='confirmed-stopped',browser='closed',mock='closed'),'close')
 check(o['domJoin']==('entry-id-and-content' if o['domEntry'] else 'session-and-unique-content'),'DOM claim')
@@ -42,12 +42,6 @@ check(o['key']=='agent:qa:dashboard:'+nonce and re.fullmatch('[a-f0-9-]{36}',non
 answer=('CC-CHAT-'+nonce).encode()
 check(o['renderDigest']==sha(answer) and o['inputDigest']==sha(b'For this marker reply exactly: '+answer),'marker pair')
 check(o['send']==dict(rpc=o['rpc'],run=o['run'],key=o['key'],session=o['session'],inputDigest=o['inputDigest']),'observed send')
-p=o['provider']
-check(p.get('scope')=='debug-ledger-window-only' and p['before']==0 and
-      p['after']==p['cursor']==p['entries']==p['authoredTurns']==p['markerOccurrences']==1 and p['kind']=='agent-initial' and
-      p['model']=='gpt-5.6-luna' and p['session']==o['session'] and p['outcome']=='success' and
-      p['toolDeclarations']==0 and p['promptDigest']==o['send']['inputDigest'] and
-      re.fullmatch(r'[0-9a-f]{64}',p['transportPromptDigest']), 'observed ledger turn, not total provider calls')
 png=read('answer.png'); pic=o['screenshot']
 check(len(png)>=33 and png[:8]==b'\x89PNG\r\n\x1a\n' and png[8:16]==b'\x00\x00\x00\x0dIHDR','PNG header')
 w,h=struct.unpack('>II',png[16:24]);check(w>0 and h>0 and
@@ -76,5 +70,20 @@ check(bool(path) and path[-1]['event']==r['leaf'] and path[0]['parent'] is None,
 check(len({item['event'] for item in path})==len(path) and all(item['parent']==prev['event'] and item['seq']>prev['seq'] for prev,item in zip(path,path[1:])),'ordered active ancestry')
 check(all(any(node['event']==item['event'] and node['seq']==item['seq'] for node in path) for item in (u,v)),'active input and reply')
 check(z['lastRun']==o['run'] and z['activeRun'] is None and z['entryEnded']==z['ended']!=None and z['status']==z['windowStatus']==z['nodeStatus']=='done' and z['controlMatched'] is True,'durable terminal')
+# No positive result on a provider-only failure, even when an independent read is possible.
+if (chat['exit']==2 and t['status']=='incomplete' and t['failedPhase']=='provider-and-wire-close-cut' and
+    t['reason'] in ('provider-input-block','provider-input-witness','provider-input-value','provider-input-runtime','provider-input-digest')):
+ raise SystemExit("Unconfirmed: durable input, answer and terminal agree; provider input not verified.")
+check(chat['exit']==0 and t['status']=='observed' and t['reason']==t['failedPhase']==None,'healthy exit and verdict')
+p=o['provider']
+check(p.get('scope')=='debug-ledger-window-only' and p['before']==0 and
+      p['after']==p['cursor']==p['entries']==p['authoredTurns']==p['markerOccurrences']==1 and p['kind']=='agent-initial' and
+      p['model']=='gpt-5.6-luna' and p['session']==o['session'] and p['outcome']=='success' and
+      p['toolDeclarations']==0 and p['promptDigest']==o['send']['inputDigest'] and
+      p['inputEvent']==u['event'] and p['inputSeq']==u['seq'] and
+      ((p['inputParts']==1 and p['runtimeWitness'] is None) or
+       (p['inputParts']==2 and p['runtimeWitness'] in path)) and
+      p['transportPromptDigest']==p['expectedTransportDigest'] and
+      isinstance(p['transportPromptDigest'],str) and re.fullmatch(r'[0-9a-f]{64}',p['transportPromptDigest']), 'observed ledger turn, not total provider calls')
 print("Healthy single-chat receipts agree:",scope['run'],head,trial,sha(ob),pic['sha256'])
 print("One observed mock ledger entry; final DOM match only. No history reconciliation, host disposal or fault-recovery claim.")

@@ -10,10 +10,24 @@ import {
   extractUserTurnTexts,
   extractLastUserText,
   normalizeResponsesInput,
-  splitMockConversationContext,
 } from "../../../extensions/qa-lab/src/providers/mock-openai/mock-openai-input.ts";
 import { startQaProviderServer } from "../../../extensions/qa-lab/src/providers/server-runtime.ts";
+import { prepareSystemPrompt } from "../../../packages/ai/src/utils/system-prompt-cache-boundary.ts";
+import { stableStringify } from "../../../packages/normalization-core/src/stable-stringify.ts";
+import { resolveUserTimezone } from "../../../src/agents/date-time.ts";
+import { normalizeCurrentPromptTextForLlmBoundary } from "../../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.ts";
+import { parseSystemPromptRouteKey } from "../../../src/agents/embedded-agent-runner/session-prompt-state.ts";
+import { readTranscriptEventAtSeqInTransaction } from "../../../src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts";
 import { buildControlUiSessionEntryUrl } from "../../../src/gateway/control-ui-session-entry-path.ts";
+import {
+  isUserMessage,
+  readModelPromptProjection,
+} from "../../../src/sessions/user-turn-transcript.message.ts";
+import {
+  isOpenClawAgentDatabasePathCurrent,
+  readOpenClawAgentDatabaseIdentity,
+} from "../../../src/state/openclaw-agent-db-identity.ts";
+import { withFreshOpenClawAgentDatabaseReadOnly } from "../../../src/state/openclaw-agent-db-readonly-open.ts";
 import { resolveOpenClawAgentSqlitePath } from "../../../src/state/openclaw-agent-db.paths.ts";
 import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
@@ -746,11 +760,9 @@ async function once() {
       "provider-session-or-tool-surface",
     );
     const input = normalizeResponsesInput(req.body.input);
-    const authored = extractUserTurnTexts(input);
+    const authored = input.filter((item) => extractUserTurnTexts([item]).length === 1);
     need(
-      authored.length === 1 &&
-        extractLastUserText(input) === req.prompt &&
-        authored[0] === req.prompt,
+      authored.length === 1 && extractLastUserText(input) === req.prompt,
       "ambiguous-provider-user-turn",
     );
     const markerOccurrences = extractAllUserTexts(input).reduce(
@@ -758,16 +770,121 @@ async function once() {
       0,
     );
     need(markerOccurrences === 1 && req.imageInputCount === 0, "ambiguous-provider-marker");
-    const projected = splitMockConversationContext(authored[0]).current;
-    const current =
-      projected === authored[0]
-        ? projected
-        : projected.replace(/^\[user(?: sender=\{[^\n]*\})?\]\n/u, "");
-    const observedPromptDigest = hash(current);
-    need(
-      current === prompt && observedPromptDigest === sendCut.inputDigest,
-      "provider-input-mismatch",
-    );
+    // The mock joins and trims text for req.prompt. Verify the original Responses parts, in order.
+    const content = authored[0].content;
+    const wireParts =
+      Array.isArray(req.body.input) &&
+      authored[0].type === "message" &&
+      Array.isArray(content) &&
+      content.length >= 1 &&
+      content.length <= 2 &&
+      content.every((b) => obj(b) && b.type === "input_text" && typeof b.text === "string")
+        ? content.map((b) => b.text as string)
+        : null;
+    const firstUser = input.find((item) => item.type === "message" && item.role === "user");
+    const user = snap.control.inputs[0],
+      activePath = snap.lineage;
+    const node = activePath.find((n) => n.event === user.event && n.seq === user.seq);
+    type Anchor = (typeof activePath)[number];
+    type Expected = { parts: string[]; runtime: Anchor | null };
+    let expected: Expected | null = null;
+    try {
+      const read = withFreshOpenClawAgentDatabaseReadOnly(
+        (handle): Expected | null => {
+          const file = readOpenClawAgentDatabaseIdentity(handle);
+          if (file.identity !== mainFile || file.canonicalPath !== db) return null;
+          const at = (n: Anchor) => {
+            const row = readTranscriptEventAtSeqInTransaction(handle, session, n.seq);
+            const e = row?.event;
+            return row?.seq === n.seq &&
+              obj(e) &&
+              e.id === n.event &&
+              hash(stableStringify(e)) === n.eventDigest
+              ? e
+              : null;
+          };
+          const e = node && at(node);
+          if (!e || e.type !== "message" || !isUserMessage(e.message)) return null;
+          const m = e.message;
+          const body =
+            typeof m.content === "string"
+              ? m.content
+              : Array.isArray(m.content) && m.content.length === 1 && m.content[0]?.type === "text"
+                ? m.content[0].text
+                : null;
+          const frozen = readModelPromptProjection(m);
+          if (
+            m.idempotencyKey !== run + ":user" ||
+            body !== prompt ||
+            !Number.isSafeInteger(m.timestamp) ||
+            m.timestamp <= 0 ||
+            (frozen !== undefined && frozen !== body)
+          )
+            return null;
+          const parts = [
+            normalizeCurrentPromptTextForLlmBoundary({
+              prompt: body,
+              currentUserTimestamp: m.timestamp,
+              currentUserTranscriptMessage: m,
+              timezone: resolveUserTimezone(),
+            }),
+          ];
+          let runtime: Anchor | null = null;
+          if (authored[0] === firstUser) {
+            // Responses relocates only into the first user message. Use the persisted series,
+            // not a "Runtime:" prefix match or values copied out of the provider request.
+            let checkpoint: Anchor | null = null;
+            for (const n of activePath) {
+              const event = at(n);
+              if (!event) return null;
+              if (event.type !== "custom" || event.customType !== "openclaw.system-prompt")
+                continue;
+              const data = event.data;
+              if (!obj(data)) return null;
+              if (!checkpoint && data.restart === true && data.prefix === undefined) continue;
+              const route = parseSystemPromptRouteKey(data.routeKey);
+              if (
+                checkpoint ||
+                route?.provider !== "mock-openai" ||
+                route.model !== req.model ||
+                route.api !== "openai-responses" ||
+                typeof data.prefix !== "string" ||
+                data.hash !== hash(data.prefix)
+              )
+                return null;
+              checkpoint = n;
+              const tail = prepareSystemPrompt(data.prefix).relocation?.relocatable;
+              if (tail !== undefined) {
+                parts.push(tail);
+                runtime = n;
+              }
+            }
+            if (!checkpoint) return null;
+          }
+          return isOpenClawAgentDatabasePathCurrent(handle) ? { parts, runtime } : null;
+        },
+        { agentId: "qa", path: db },
+        { snapshot: true },
+      );
+      expected = read.found ? read.value : null;
+    } catch {
+      // Unavailable or malformed metadata is not evidence of a match.
+    }
+    const inputIssue =
+      !wireParts || wireParts.join("\n") !== req.prompt
+        ? "provider-input-block"
+        : !expected
+          ? "provider-input-witness"
+          : wireParts.length !== expected.parts.length
+            ? "provider-input-block"
+            : wireParts[0] !== expected.parts[0]
+              ? "provider-input-value"
+              : wireParts[1] !== expected.parts[1]
+                ? "provider-input-runtime"
+                : null;
+    // The full projected authored block and any separate relocation have already matched.
+    const observedPromptDigest =
+      inputIssue === null && wireParts ? hash(wireParts[0].slice(-prompt.length)) : null;
     const cursorEnd = await mockRead("/debug/request-cursor");
     need(obj(cursorEnd) && cursorEnd.cursor === req.cursor, "provider-ledger-drift");
     const provider = {
@@ -784,7 +901,12 @@ async function once() {
       markerOccurrences,
       toolDeclarations: 0,
       promptDigest: observedPromptDigest,
-      transportPromptDigest: hash(req.prompt),
+      transportPromptDigest: wireParts ? hash(wireParts.join("\n")) : null,
+      expectedTransportDigest: expected ? hash(expected.parts.join("\n")) : null,
+      inputParts: wireParts?.length ?? null,
+      runtimeWitness: expected?.runtime ?? null,
+      inputEvent: user.event,
+      inputSeq: user.seq,
     };
     need(
       !overflow &&
@@ -850,6 +972,10 @@ async function once() {
       btrfsMagic: "9123683e",
       read: snap,
     });
+    need(
+      inputIssue === null && observedPromptDigest === sendCut.inputDigest,
+      inputIssue ?? "provider-input-digest",
+    );
     left();
   } catch (error) {
     problem = phase;
