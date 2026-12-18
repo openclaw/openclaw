@@ -1020,14 +1020,17 @@ describe("native app i18n inventory", () => {
     });
     expect(await syncNativeLocale("sv", entries, options)).toMatchObject({ changed: false });
     const rollback = { ...options, outputVersion: 2 as const };
-    const groupedBytes = await readFile(artifactPath, "utf8");
-    const added = testEntry("native.android.new", "android", "New");
-    for (const changedInventory of [entries.slice(1), [...entries, added]]) {
-      await expect(syncNativeLocale("sv", changedInventory, rollback)).rejects.toThrow(
-        "cannot restore sv to v2 without changing stored translations",
-      );
-      expect(await readFile(artifactPath, "utf8")).toBe(groupedBytes);
+    async function expectRollbackToRejectInventoryChanges() {
+      const originalBytes = await readFile(artifactPath, "utf8");
+      const added = testEntry("native.android.new", "android", "New");
+      for (const changedInventory of [entries.slice(1), [...entries, added]]) {
+        await expect(syncNativeLocale("sv", changedInventory, rollback)).rejects.toThrow(
+          "cannot restore sv to v2 without changing stored translations",
+        );
+        expect(await readFile(artifactPath, "utf8")).toBe(originalBytes);
+      }
     }
+    await expectRollbackToRejectInventoryChanges();
     await syncNativeLocale("sv", entries, {
       ...options,
       refreshIds: [open.id],
@@ -1052,6 +1055,7 @@ describe("native app i18n inventory", () => {
       translations: edited,
     });
     expect(await syncNativeLocale("sv", entries, rollback)).toMatchObject({ changed: false });
+    await expectRollbackToRejectInventoryChanges();
   });
 
   it("rejects invalid native placeholders inside the translation batch", async () => {

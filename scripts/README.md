@@ -152,10 +152,10 @@ generator input moves.
 ## Roll back native app locale files
 
 1. Confirm `pnpm native:i18n:check` passes on a synced `main`. In a source PR,
-   change the default `outputVersion` in `syncNativeLocale` from 3 to 2 and update
-   the default-version expectation in `test/scripts/native-app-i18n.test.ts`. Keep both readers.
+   change `outputVersion: 3` to `outputVersion: 2` in the per-locale call from
+   `main()` in `scripts/native-app-i18n.ts`. Keep both readers and the restore check in place.
 2. Let **Native App Locale Refresh** run incrementally on its pinned source revision.
-   Before writing v2, each locale verifies that it can carry every stored ID unchanged.
+   For both flat and grouped inputs, the writer requires every ID to carry forward unchanged.
    A retired ID, a missing translation or a requested retranslation stops that locale
    and blocks publication. Resolve the difference under v3 before retrying the rollback.
 3. Compare the checksum below on the workflow's source revision and its generated

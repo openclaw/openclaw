@@ -1380,8 +1380,7 @@ export async function syncNativeLocale(
     }));
   if (
     version === 2 &&
-    previous?.version === 3 &&
-    (previous.locale !== locale ||
+    (previous?.locale !== locale ||
       !previousTranslations ||
       pending.length > 0 ||
       Object.keys(previousTranslations).length !== reusableById.size)
@@ -1530,6 +1529,7 @@ async function main() {
   });
   if (parsed.locale) {
     await syncNativeLocale(parsed.locale, entries, {
+      outputVersion: 3,
       force: parsed.force,
       refreshIds: parsed.refreshIds,
     });
