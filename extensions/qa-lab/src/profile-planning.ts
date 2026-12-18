@@ -1,5 +1,4 @@
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { QaCliBackendAuthMode } from "./gateway-child.js";
 import {
   defaultQaModelForMode,
   normalizeQaProviderMode,
@@ -14,19 +13,6 @@ import {
   type QaScorecardTaxonomyReport,
   type QaScorecardChannelDriver,
 } from "./scorecard-taxonomy.js";
-
-type QaRunProfileMembership = {
-  categories: QaScorecardCategoryCoverageReport[];
-  excludedScenarioIds: string[];
-  profile: QaScorecardTaxonomyReport["profiles"][number];
-  profileScenarios: QaSeedScenarioWithSource[];
-  selectedScenarios: QaSeedScenarioWithSource[];
-};
-
-type QaRunProfileExecutionSelection = {
-  excludedScenarios: Array<{ scenario: QaSeedScenarioWithSource; reasons: string[] }>;
-  selectedScenarios: QaSeedScenarioWithSource[];
-};
 
 function categoryMatchesRunProfile(
   category: QaScorecardCategoryCoverageReport,
@@ -55,7 +41,7 @@ export function resolveQaRunProfileMembership(
     scenarios?: QaSeedScenarioWithSource[];
     scorecardReport?: QaScorecardTaxonomyReport;
   },
-): QaRunProfileMembership {
+) {
   const scenarios = source?.scenarios ?? readQaScenarioPack().scenarios;
   const scorecardReport = source?.scorecardReport ?? readQaScorecardTaxonomyReport(scenarios);
   const profileId = opts.profile.trim();
@@ -79,27 +65,26 @@ export function resolveQaRunProfileMembership(
   const scenarioBySourcePath = new Map(
     scenarios.map((scenario) => [scenario.sourcePath, scenario] as const),
   );
-  const categoryScenarioRefs = new Set(categories.flatMap((category) => category.scenarioRefs));
+  // Category inventory includes advisory references. A filtered run needs a primary
+  // owner of the same ID in both the requested scope and the profile.
+  const profileIds = new Set(profile.coverageIds);
+  const scopedIds =
+    opts.surface?.trim() || opts.category?.trim()
+      ? new Set(
+          categories.flatMap((category) => category.coverageIds).filter((id) => profileIds.has(id)),
+        )
+      : undefined;
   const profileScenarios = profile.scenarioRefs
-    .filter((scenarioRef) => categoryScenarioRefs.has(scenarioRef))
     .map((scenarioRef) => scenarioBySourcePath.get(scenarioRef))
-    .filter((scenario): scenario is QaSeedScenarioWithSource => scenario !== undefined);
+    .filter((scenario): scenario is QaSeedScenarioWithSource => scenario !== undefined)
+    .filter((scenario) => !scopedIds || scenario.coverage?.primary.some((id) => scopedIds.has(id)));
   const requestedScenarioIds = uniqueStrings(
     (opts.scenarioIds ?? []).map((scenarioId) => scenarioId.trim()).filter(Boolean),
   );
-  if (requestedScenarioIds.length === 0) {
-    return {
-      categories,
-      excludedScenarioIds: [],
-      profile,
-      profileScenarios,
-      selectedScenarios: profileScenarios,
-    };
-  }
   const requestedScenarioIdSet = new Set(requestedScenarioIds);
-  const selectedScenarios = profileScenarios.filter((scenario) =>
-    requestedScenarioIdSet.has(scenario.id),
-  );
+  const selectedScenarios = requestedScenarioIds.length
+    ? profileScenarios.filter((scenario) => requestedScenarioIdSet.has(scenario.id))
+    : profileScenarios;
   const selectedScenarioIdSet = new Set(selectedScenarios.map((scenario) => scenario.id));
   return {
     categories,
@@ -119,19 +104,17 @@ export function resolveQaRunProfileExecutionSelection(params: {
   channelDriver: QaScorecardChannelDriver;
   channel?: string | null;
   defaultChannel?: string;
-  claudeCliAuthMode?: QaCliBackendAuthMode;
   executionKind?: QaSeedScenarioWithSource["execution"]["kind"];
   supportsChannel?: (channel: string) => boolean;
   resolveModuleFlowSupport?: (channel?: string) => boolean;
-}): QaRunProfileExecutionSelection {
+}) {
   const selectedScenarios: QaSeedScenarioWithSource[] = [];
-  const excludedScenarios: QaRunProfileExecutionSelection["excludedScenarios"] = [];
+  const excludedScenarios: Array<{ scenario: QaSeedScenarioWithSource; reasons: string[] }> = [];
   for (const scenario of params.scenarios) {
     const reasons: string[] = [];
     if (params.executionKind && scenario.execution.kind !== params.executionKind) {
       reasons.push(`execution.kind=${params.executionKind}`);
     }
-    // qa-channel is the built-in harness channel, so another driver cannot implement it.
     if (
       scenario.execution.channels?.length === 1 &&
       scenario.execution.channels[0] === "qa-channel" &&
@@ -153,7 +136,6 @@ export function resolveQaRunProfileExecutionSelection(params: {
         primaryModel: params.primaryModel,
         channelDriver: params.channelDriver,
         channel: effectiveChannel,
-        claudeCliAuthMode: params.claudeCliAuthMode,
         supportsModuleFlows: params.resolveModuleFlowSupport?.(effectiveChannel),
       }),
     );

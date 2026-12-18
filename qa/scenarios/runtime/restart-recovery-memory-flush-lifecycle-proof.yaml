@@ -22,12 +22,11 @@ scenario:
             enabled: true
             forceFlushTranscriptBytes: 1
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/reference/session-management-compaction.md
   codeRefs:
     - src/auto-reply/reply/agent-runner-memory.ts
     - src/gateway/server-chat.ts
-    - src/auto-reply/reply/restart-recovery-claim.ts
   execution:
     kind: flow
     runtime: openclaw

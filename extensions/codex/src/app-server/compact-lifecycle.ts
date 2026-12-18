@@ -68,8 +68,6 @@ export function watchCodexNativeCompactionCompletion(params: {
       return;
     }
     retirementStarted = true;
-    // Timers started under the short-lived binding lease inherit its async
-    // owner. Remote retirement must not reuse that already-released token.
     void runOutsideBindingLease(() => params.retireUnconfirmed())
       .then(() => fail(reason))
       .catch((error: unknown) => {
@@ -78,8 +76,6 @@ export function watchCodexNativeCompactionCompletion(params: {
           turnId: compactionTurnId,
           reason: coerceErrorMessage(error),
         });
-        // Keep the lifecycle fence held when neither terminal state nor thread
-        // retirement can be proven. Releasing would permit same-thread overlap.
       });
   };
   const requestInterrupt = () => {
@@ -98,8 +94,6 @@ export function watchCodexNativeCompactionCompletion(params: {
       )
       .catch((error: unknown) => {
         if (isCodexNoActiveTurnInterruptError(error)) {
-          // Native records terminal state before sending its notification; only
-          // the terminal status or retirement can settle this compaction.
           return;
         }
         embeddedAgentLog.warn("codex app-server compaction interrupt request failed", {
@@ -137,8 +131,6 @@ export function watchCodexNativeCompactionCompletion(params: {
       () => {
         abortRequested = true;
         beginInterruptGrace();
-        // Keep the shared client lease and per-thread fence through terminal state or
-        // forced process retirement; releasing earlier could overlap the same transcript.
         embeddedAgentLog.warn("codex app-server compaction exceeded its completion budget", {
           threadId: params.threadId,
           timeoutMs: params.timeoutMs,
@@ -150,10 +142,7 @@ export function watchCodexNativeCompactionCompletion(params: {
     completionTimeout.unref?.();
   };
   removeNotificationHandler = params.client.addNotificationHandler((notification) => {
-    if (!requestStarted) {
-      return;
-    }
-    if (!isJsonObject(notification.params)) {
+    if (!requestStarted || !isJsonObject(notification.params)) {
       return;
     }
     if (readCodexNotificationThreadId(notification.params) !== params.threadId) {
@@ -206,22 +195,15 @@ export function watchCodexNativeCompactionCompletion(params: {
     const status = typeof turn?.status === "string" ? turn.status : undefined;
     if (admissionFailure) {
       fail(admissionFailure);
-      return;
-    }
-    if (status !== "completed") {
+    } else if (status !== "completed") {
       fail(`codex app-server compaction turn ended with status ${status ?? "unknown"}`);
-      return;
+    } else if (!compactionItemId) {
+      fail("codex app-server compaction turn completed without a compaction item");
+    } else if (!compactionItemCompleted) {
+      fail("codex app-server compaction turn completed before its compaction item");
+    } else {
+      complete();
     }
-    const incompleteReason = !compactionItemId
-      ? "codex app-server compaction turn completed without a compaction item"
-      : !compactionItemCompleted
-        ? "codex app-server compaction turn completed before its compaction item"
-        : undefined;
-    if (incompleteReason) {
-      fail(incompleteReason);
-      return;
-    }
-    complete();
   });
   removeCloseHandler = params.client.addCloseHandler(() => {
     retireUnconfirmed("codex app-server closed before native compaction completed");

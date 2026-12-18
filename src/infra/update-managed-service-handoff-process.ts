@@ -1,11 +1,11 @@
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import {
-  collectProcessAncestorPids,
   getFileLockProcessStartTime,
   isPidDefinitelyDead,
-  readDarwinProcessIdentity,
+  MAX_ANCESTOR_WALK_DEPTH,
 } from "../shared/pid-alive.js";
 import type { HandoffProcessIdentity } from "./update-managed-service-handoff-schema.js";
 import { readWindowsProcessArgsSync } from "./windows-port-pids.js";
@@ -21,10 +21,10 @@ function windowsArgvIdentity(argv: readonly string[]): string | null {
   return WINDOWS_ARGV_IDENTITY_PREFIX + sha256Hex(JSON.stringify(normalized));
 }
 
-/** Process facts shared by lease admission, live ownership, and cleanup. */
 export function createManagedHandoffProcessIdentityReader(options: {
   env: NodeJS.ProcessEnv;
   onWarning?: (pid: number, message: string) => void;
+  readBirth?: (pid: number, env: NodeJS.ProcessEnv) => number | "dead" | null;
 }) {
   const warnedIdentityPids = new Set<number>();
   let selfIdentity: HandoffProcessIdentity | undefined;
@@ -40,24 +40,34 @@ export function createManagedHandoffProcessIdentityReader(options: {
         pid,
         `Native Windows creation-time queries returned no identity for PID ${pid}; ${continuation}.`,
       );
-    } catch {
-      // Diagnostic persistence cannot interrupt an attributed update process.
-    }
+    } catch {}
   }
-  // Lease reclamation needs ESRCH evidence; other probe errors cannot prove absence.
   const isPidAlive = (pid: number) => !isPidDefinitelyDead(pid);
 
-  function readProcessStartIdentity(pid: number): string | null {
-    const start = getFileLockProcessStartTime(pid, {
+  function observeBirth(pid: number) {
+    return (options.readBirth ?? getFileLockProcessStartTime)(pid, {
       ...options.env,
       LC_ALL: "C",
       TZ: "UTC",
     });
+  }
+
+  function resolveStartIdentity(
+    pid: number,
+    start: ReturnType<typeof observeBirth>,
+  ): string | null {
+    if (start === "dead") {
+      return null;
+    }
     return start === null
       ? pid === process.pid
         ? (parentStartIdentity ?? null)
         : null
       : String(start);
+  }
+
+  function readProcessStartIdentity(pid: number): string | null {
+    return resolveStartIdentity(pid, observeBirth(pid));
   }
 
   function validateDarwinAncestorProcesses(
@@ -68,30 +78,31 @@ export function createManagedHandoffProcessIdentityReader(options: {
     ) => boolean,
   ): boolean {
     const immediateParent = process.ppid;
-    // These facts belong to this synchronous validation only, never to the reader's lifetime.
-    const observed = new Map<number, ReturnType<typeof readDarwinProcessIdentity>>();
-    const read = (pid: number) => {
-      if (!observed.has(pid)) {
-        observed.set(pid, readDarwinProcessIdentity(pid, options.env));
-      }
-      return observed.get(pid) ?? null;
-    };
-    const ancestors = collectProcessAncestorPids(
-      immediateParent,
-      (pid) => read(pid)?.parentPid ?? null,
-      requiredHelperPid,
-    );
+    let ancestry: ReturnType<typeof readProcessAncestry>;
+    try {
+      ancestry = readProcessAncestry(process.pid, {
+        maxDepth: MAX_ANCESTOR_WALK_DEPTH + 2,
+        throughPid: requiredHelperPid,
+      });
+    } catch {
+      return false;
+    }
     if (
-      !ancestors.has(requiredHelperPid) ||
-      !read(requiredHelperPid) ||
+      !ancestry?.complete ||
+      (ancestry.stoppedBy !== "through-pid" &&
+        !ancestry.chain.some(({ pid }) => pid === requiredHelperPid)) ||
       process.ppid !== immediateParent
     ) {
       return false;
     }
-    return validate(ancestors, (value) => {
+    const observed = new Map(ancestry.chain.map((identity) => [identity.pid, identity]));
+    return validate(new Set(observed.keys()), (value) => {
       const facts = observed.get(value.pid);
       return (
-        isPidAlive(value.pid) && facts != null && String(facts.startedAt) === value.startIdentity
+        isPidAlive(value.pid) &&
+        facts != null &&
+        !facts.exited &&
+        String(Math.floor(facts.startTimeMicros / 1_000_000)) === value.startIdentity
       );
     });
   }
@@ -102,13 +113,9 @@ export function createManagedHandoffProcessIdentityReader(options: {
       return argv ? windowsArgvIdentity(argv) : null;
     }
     if (selfLauncherIdentity === undefined) {
-      // Node retains startup argv even after the CLI removes root profile options.
       const report = process.report.getReport();
       const argv = isRecord(report) && isRecord(report.header) ? report.header.commandLine : null;
-      selfLauncherIdentity =
-        Array.isArray(argv) && argv.every((arg: unknown): arg is string => typeof arg === "string")
-          ? windowsArgvIdentity(argv)
-          : null;
+      selfLauncherIdentity = isStringArray(argv) ? windowsArgvIdentity(argv) : null;
     }
     return selfLauncherIdentity;
   }
@@ -119,22 +126,22 @@ export function createManagedHandoffProcessIdentityReader(options: {
     if (!isPidAlive(value.pid)) {
       return "dead";
     }
-    if (process.platform === "win32" && WINDOWS_ARGV_IDENTITY_PATTERN.test(value.startIdentity)) {
-      const argvIdentity = readWindowsArgvIdentity(value.pid);
-      return argvIdentity === null
-        ? ownedCustody
-          ? "live"
-          : "unknown"
-        : argvIdentity === value.startIdentity
-          ? "live"
-          : "mismatch";
+    const argvIdentity =
+      process.platform === "win32" && WINDOWS_ARGV_IDENTITY_PATTERN.test(value.startIdentity);
+    const birth = argvIdentity ? null : observeBirth(value.pid);
+    if (birth === "dead") {
+      return "dead";
     }
-    const start = readProcessStartIdentity(value.pid);
-    return start === null ? "unknown" : start === value.startIdentity ? "live" : "mismatch";
+    const start = argvIdentity
+      ? readWindowsArgvIdentity(value.pid)
+      : resolveStartIdentity(value.pid, birth);
+    if (start === null) {
+      return argvIdentity && ownedCustody ? "live" : "unknown";
+    }
+    return start === value.startIdentity ? "live" : "mismatch";
   }
   function processState(value: HandoffProcessIdentity): "live" | "dead" | "unknown" {
     const state = inspectProcessIdentity(value);
-    // Launcher disagreement revokes attribution; it cannot prove process death.
     if (state === "mismatch") {
       return process.platform === "win32" && WINDOWS_ARGV_IDENTITY_PATTERN.test(value.startIdentity)
         ? "unknown"
@@ -162,8 +169,6 @@ export function createManagedHandoffProcessIdentityReader(options: {
     ) {
       return false;
     }
-    // The caller verified the live parent and its current receiver admission.
-    // A process cannot outlive its own start identity; foreign probes stay fresh.
     parentStartIdentity = value.startIdentity;
     selfIdentity ??= { ...value };
     warn(value.pid, "continuing with the creation identity established by the live parent");
@@ -171,15 +176,6 @@ export function createManagedHandoffProcessIdentityReader(options: {
   }
   function processIdentity(pid = process.pid, argv?: readonly string[]): HandoffProcessIdentity {
     if (pid === process.pid && selfIdentity) {
-      // This executing process is live; only observed identity disagreement can revoke its pin.
-      const observed =
-        process.platform === "win32" &&
-        WINDOWS_ARGV_IDENTITY_PATTERN.test(selfIdentity.startIdentity)
-          ? readWindowsArgvIdentity(pid)
-          : readProcessStartIdentity(pid);
-      if (observed !== null && observed !== selfIdentity.startIdentity) {
-        throw new Error("managed handoff process identity changed");
-      }
       return { ...selfIdentity };
     }
     const startIdentity = readProcessStartIdentity(pid);

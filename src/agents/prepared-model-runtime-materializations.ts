@@ -1,6 +1,6 @@
 import {
   getPreparedRuntimeAuthMaterializations,
-  registerRuntimeAuthMaterializationMutationListener,
+  runtimeAuthMaterializationChanges,
 } from "./auth-profiles/runtime-materializations.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
 import {
@@ -22,11 +22,11 @@ export function configuredOwnersAreRequestVisible(
   return true;
 }
 
-export function registerPreparedRuntimeAuthMaterializationPublisher(
+export function bindPreparedRuntimeAuthMaterializationPublisher(
   owners: ReadonlyMap<string, PreparedModelRuntimeOwner>,
   notify: (event: { phase: "invalidated" | "published"; modelFactsChanged: false }) => void,
-): () => void {
-  return registerRuntimeAuthMaterializationMutationListener((event) => {
+): void {
+  runtimeAuthMaterializationChanges.onChange = (event) => {
     const agentDir = normalizeOptionalDir(event.agentDir);
     const affectedOwners = [...owners.values()].flatMap((owner) => {
       const affected =
@@ -41,21 +41,16 @@ export function registerPreparedRuntimeAuthMaterializationPublisher(
       return;
     }
     for (const { owner, snapshot } of affectedOwners) {
-      // A successful route only changes this bounded secret-free fact set. Rebuilding the model
-      // catalog here would pull plugin lifecycle work into the turn-completion boundary.
       bindPreparedModelRuntimeAuth(snapshot, {
         materializations: Object.freeze([
           ...getPreparedRuntimeAuthMaterializations(owner.input.agentDir),
         ]),
       });
     }
-    // Chat metadata treats published as "every configured owner is capturable".
-    // A bind on one agent must not announce while a sibling is stale or a replacement
-    // still holds needsRefresh; that refresh fail-closes the Control UI picker.
     if (!configuredOwnersAreRequestVisible(owners)) {
       return;
     }
     notify({ phase: "invalidated", modelFactsChanged: false });
     notify({ phase: "published", modelFactsChanged: false });
-  });
+  };
 }

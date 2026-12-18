@@ -1,4 +1,3 @@
-// Facade loader helpers resolve plugin public API modules from source, dist, or installed roots.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveBundledPluginsDir } from "../plugins/bundled-dir.js";
@@ -23,7 +22,6 @@ import {
   type FacadeModuleLocationLike,
 } from "./facade-resolution-shared.js";
 
-/** Error thrown when a bundled plugin public surface artifact cannot be resolved. */
 export class MissingPublicSurfaceError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
@@ -67,16 +65,6 @@ export function resolveBundledPublicSurfaceLocation(
   return location;
 }
 
-function getModuleLoader(modulePath: string) {
-  return getCachedPluginModuleLoader({
-    modulePath,
-    importerUrl: import.meta.url,
-    preferBuiltDist: true,
-    loaderFilename: import.meta.url,
-  });
-}
-
-/** Create a lazy object view over a library or the current managed facade. */
 export function createLazyFacadeObjectValue<T extends object>(load: () => T): T {
   let resolvedValue: T | undefined;
   let managedPluginId: string | undefined;
@@ -93,17 +81,13 @@ export function createLazyFacadeObjectValue<T extends object>(load: () => T): T 
     }
     const value = resolvedValue ?? load();
     managedPluginId ??= getPluginValueInstance(value)?.pluginId;
-    // Unmanaged inspection libraries are process-stable; managed capabilities
-    // resolve their current owner without retaining retired exports.
     if (!managedPluginId) {
       resolvedValue = value;
     }
     return value;
   };
   const target = {};
-  // Proxy invariants inspect the target, even though the loaded object owns all values.
-  // Mirror descriptors and integrity at reflection boundaries, never on ordinary reads.
-  const syncProperty = (property: PropertyKey) => {
+  const mirrorPropertyDescriptor = (property: PropertyKey) => {
     const descriptor = Reflect.getOwnPropertyDescriptor(resolve(), property);
     if (descriptor) {
       if (managedPluginId) {
@@ -137,7 +121,6 @@ export function createLazyFacadeObjectValue<T extends object>(load: () => T): T 
   return new Proxy(target, {
     defineProperty(_target, property, descriptor) {
       const original = resolve();
-      // Managed facades span generations, so their own properties must stay replaceable.
       if (
         managedPluginId &&
         (descriptor.configurable === false ||
@@ -147,7 +130,7 @@ export function createLazyFacadeObjectValue<T extends object>(load: () => T): T 
       }
       const defined = Reflect.defineProperty(original, property, descriptor);
       if (defined) {
-        syncProperty(property);
+        mirrorPropertyDescriptor(property);
       }
       return defined;
     },
@@ -160,7 +143,7 @@ export function createLazyFacadeObjectValue<T extends object>(load: () => T): T 
       return Reflect.get(resolve(), property, receiver);
     },
     getOwnPropertyDescriptor(_target, property) {
-      return syncProperty(property);
+      return mirrorPropertyDescriptor(property);
     },
     getPrototypeOf() {
       return Reflect.getPrototypeOf(resolve());
@@ -185,8 +168,6 @@ export function createLazyFacadeObjectValue<T extends object>(load: () => T): T 
     },
     preventExtensions() {
       const original = resolve();
-      // A live capability must remain replaceable; locking its inner proxy would
-      // invalidate that proxy's delegated descriptors before reload can fence it.
       if (managedPluginId || !Reflect.preventExtensions(original)) {
         return false;
       }
@@ -204,7 +185,6 @@ export function createLazyFacadeObjectValue<T extends object>(load: () => T): T 
   }) as T;
 }
 
-/** Resolved public-surface module path plus the filesystem root it must stay within. */
 export type FacadeModuleLocation = FacadeModuleLocationLike;
 
 function trackFacadeModule(modulePath: string, pluginId: string | (() => string)): void {
@@ -227,9 +207,6 @@ function isPathAtOrInside(target: string, root: string): boolean {
   return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep);
 }
 
-// Registry-resolved locations can point at installed plugin roots, which must
-// reject hardlinked artifacts (see hardlink-policy.ts); core-shipped roots keep
-// hardlinks allowed for bundled dist/Nix layouts.
 function resolveFacadeBoundaryOpenParams(boundaryRoot: string): {
   boundaryLabel: string;
   rejectHardlinks: boolean;
@@ -251,7 +228,6 @@ function resolveFacadeBoundaryOpenParams(boundaryRoot: string): {
   };
 }
 
-/** Load and cache a facade module after verifying it is inside its declared boundary root. */
 export function loadFacadeModuleAtLocationSync<T extends object>(params: {
   location: FacadeModuleLocation;
   trackedPluginId?: string | (() => string);
@@ -266,7 +242,15 @@ export function loadFacadeModuleAtLocationSync<T extends object>(params: {
     ...(params.boundary ?? resolveFacadeBoundaryOpenParams(location.boundaryRoot)),
     surfaceLabel: params.surfaceLabel ?? `bundled plugin public surface ${location.modulePath}`,
     pluginId: params.pluginId ?? location.pluginId,
-    loadModule: params.loadModule ?? ((modulePath) => getModuleLoader(modulePath)(modulePath)),
+    loadModule:
+      params.loadModule ??
+      ((modulePath) =>
+        getCachedPluginModuleLoader({
+          modulePath,
+          importerUrl: import.meta.url,
+          preferBuiltDist: true,
+          loaderFilename: import.meta.url,
+        })(modulePath)),
   });
   if (params.trackedPluginId !== undefined) {
     trackFacadeModule(location.modulePath, params.trackedPluginId);
@@ -274,7 +258,6 @@ export function loadFacadeModuleAtLocationSync<T extends object>(params: {
   return loaded as T;
 }
 
-/** Resolve and synchronously load a bundled plugin public surface by plugin dir and artifact name. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic facade loaders use caller-supplied module surface types.
 export function loadBundledPluginPublicSurfaceModuleSyncCore<T extends object>(
   params: BundledPluginPublicSurfaceParams & { trackedPluginId?: string | (() => string) },
@@ -291,12 +274,10 @@ export function loadBundledPluginPublicSurfaceModuleSyncCore<T extends object>(
   });
 }
 
-/** List plugin ids whose public facades have been loaded in this process. */
 export function listImportedBundledPluginFacadeIds(): string[] {
   return [...loadedFacadePluginIds].toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Reset facade module caches. */
 export function resetFacadeLoaderStateForTest(): void {
   resetPluginCache();
   loadedFacadePluginIds.clear();

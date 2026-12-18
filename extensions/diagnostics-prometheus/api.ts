@@ -1,4 +1,3 @@
-// Diagnostics Prometheus API module exposes the plugin public contract.
 export type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
@@ -11,4 +10,13 @@ export {
   type OpenClawPluginService,
   type OpenClawPluginServiceContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-export { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
+export { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
+
+type PluginMetricsListener = Parameters<
+  NonNullable<
+    NonNullable<
+      import("openclaw/plugin-sdk/plugin-entry").OpenClawPluginServiceContext["internalDiagnostics"]
+    >["onPluginMetrics"]
+  >
+>[0];
+export type PluginMetricFamily = Parameters<PluginMetricsListener["record"]>[0];

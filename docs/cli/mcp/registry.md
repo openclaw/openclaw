@@ -22,14 +22,14 @@ Those saved definitions are for runtimes that OpenClaw launches or configures la
 
 <AccordionGroup>
   <Accordion title="Important behavior">
-    - these commands only read or write OpenClaw config
+    - these commands manage OpenClaw config and OAuth credential state
     - `status`, `list`, `show`, `doctor` without `--probe`, `set`, `configure`, `tools`, `logout`, `reload`, and `unset` do not connect to the target MCP server
     - `login` performs the MCP OAuth network flow for the configured HTTP server and saves the resulting local credentials
     - `status --verbose` prints resolved transport, auth, timeout, filter, and parallel-tool-call hints without connecting
     - `doctor` checks saved definitions for local setup problems such as missing stdio commands, invalid working directories, missing TLS files, disabled servers, literal sensitive header/env values, and incomplete OAuth authorization
     - `doctor --probe` adds the same live connection proof as `probe` after static checks pass
     - `probe` connects to the selected server or all configured servers, lists tools, and reports capabilities/diagnostics
-    - `add` builds a definition from flags and probes before saving unless `--no-probe` is set or OAuth authorization is needed first
+    - `add` builds a definition from flags and checks before saving unless `--no-probe` is set or OAuth authorization is needed first
     - runtime adapters decide which transport shapes they actually support at execution time
     - `enabled: false` keeps a server saved but excludes it from embedded runtime discovery
     - `requestTimeoutMs` and `connectionTimeoutMs` set per-server request and connection timeouts in milliseconds
@@ -54,6 +54,17 @@ Those saved definitions are for runtimes that OpenClaw launches or configures la
 
 Runtime adapters may normalize this shared registry into the shape their downstream client expects. For example, embedded OpenClaw consumes OpenClaw `transport` values directly, while Claude Code and Gemini receive CLI-native `type` values such as `http`, `sse`, or `stdio`.
 
+Saved-server mutations (`add`, `set`, `configure`, `tools`, `unset`) work while the
+local Gateway runs. The CLI sends the change to that Gateway, which owns config
+writes and clears stale OAuth credentials when a server is replaced or removed.
+With the Gateway stopped, these commands acquire exclusive local state ownership.
+`login` and `logout` also use the running Gateway for shared operator credentials.
+
+`probe`, `doctor --probe`, and the probe that `add` runs by default (or `configure --probe`)
+stay offline-only: they launch the server and can refresh credentials. With the Gateway
+running, `add` refuses until you pass `--no-probe`; stop the Gateway to probe. `list`,
+`show`, `status`, and `doctor` without `--probe` remain available while the Gateway runs.
+
 ### Saved MCP server definitions
 
 Commands:
@@ -74,19 +85,26 @@ Commands:
 
 Notes:
 
+- Human-readable reports escape control characters in displayed fields. Saved definitions and JSON values retain their existing contents and credential-redaction behavior.
 - `list` sorts server names.
-- `show` without a name prints the full configured MCP server object.
+- `list --json` and `show` redact sensitive headers, environment values, and recognized credential-bearing stdio arguments with `__OPENCLAW_REDACTED__`. `show` without a name prints every saved server with the same redaction. These are inspection views, not credential exports; saved configuration is unchanged. Passing a redacted server back to `set` preserves its existing credentials.
 - `status` classifies configured transports without connecting. `--verbose` includes resolved launch, timeout, OAuth, filter, and parallel-call details, including when stored OAuth tokens require additional authorization. Credential-bearing stdio arguments are redacted in text and JSON output.
 - `doctor` performs static checks without connecting. Add `--probe` when the command should also verify that enabled servers connect.
-- `probe` connects to enabled saved servers and reports tool counts, resources/prompts support, list-change support, and diagnostics. If none are enabled, plain output explains that no servers can be probed and shows add/enable commands; `--json` keeps its empty result envelope. A named disabled server is rejected with an enable hint.
-- `add` accepts stdio flags such as `--command`, `--arg`, `--env`, and `--cwd`, or HTTP flags such as `--url`, `--transport`, `--header`, `--auth oauth`, TLS, timeout, and tool-selection flags. Use `--approval auto|prompt|approve` to set the Codex tool approval mode.
+- `probe` connects to enabled saved servers and reports tool counts, resources/prompts support, list-change support, and diagnostics. If none are enabled, plain output explains that no servers can be checked and shows add/enable commands; `--json` keeps its empty result envelope. A named disabled server is rejected with an enable hint.
+- `add` accepts stdio flags such as `--command`, `--arg`, `--env`, and `--cwd`, or HTTP flags such as `--url`, `--transport`, `--header`, `--auth oauth`, TLS, timeout, and tool-selection flags. Use `--approval auto|prompt|approve` to set the Codex tool approval mode. Keys `__proto__`, `constructor`, and `prototype` are rejected in `--env` and `--header`.
+- Quoted `--command` and `--cwd` values preserve leading and trailing whitespace in executable and directory names. Whitespace-only values are treated as absent.
+- Quoted `--client-cert` and `--client-key` values preserve leading and trailing whitespace in certificate and key paths. Whitespace-only values are treated as absent.
 - `set` expects one JSON object value on the command line.
 - `configure` updates enablement, tool filters, timeouts, OAuth, TLS, Codex approval mode, and parallel-tool-call hints without replacing the whole server definition. Add `--probe` to verify the updated server before saving.
-- `tools` updates per-server tool filters. Include/exclude entries are MCP tool names and simple `*` globs.
+- Use `add --disabled` to save a server in the disabled state without checking its connection. Use `configure --enable` to turn it back on.
+- Use `--parallel` with `add` or `configure` to mark a server as safe for concurrent tool calls. Use `configure --no-parallel` to remove that mark.
+- For HTTP servers, `add` and `configure` accept `--ssl-verify true|false` to control HTTPS certificate verification, and `--oauth-redirect-url <url>` and `--oauth-client-metadata-url <url>` to set the OAuth redirect URL and client metadata URL.
+- To remove saved settings, use `configure --clear-timeouts` for request and connection timeouts, `--clear-auth` for auth and OAuth settings, or `--clear-tls` for the certificate verification setting, client certificate, and client key.
+- `tools` updates per-server tool filters. Include/exclude entries accept raw MCP tool names, unambiguous unsuffixed tool names copied from `probe` (such as `docs__search`), and simple `*` globs. Globs match raw MCP tool names only; exact raw names take precedence over probe aliases. Use raw names for tools whose probe names collide or receive a collision suffix such as `-2`; such a probe name selects nothing in `include` and hides every tool that could carry it in `exclude`. An exact `include` entry the server does not offer logs a warning with up to three similar hidden tools; suggestions are skipped above 1,024 hidden tools or for entries longer than a 128-character tool name with its `<server>__` prefix, and tool names over 128 characters are never suggested.
 - `login` runs the OAuth flow for HTTP servers configured with `auth: "oauth"`. For a loopback redirect, OpenClaw listens for the browser callback and completes login automatically. The printed `--code` command remains the fallback for remote, headless, or unreachable callbacks.
 - `logout` clears stored OAuth credentials for the named server without removing the saved server definition.
 - `reload` disposes cached in-process MCP runtimes for the current CLI process only. Gateway or agent processes in another process still need their own reload or restart path.
-- Use `transport: "streamable-http"` for Streamable HTTP MCP servers. `openclaw mcp set` also normalizes CLI-native `type: "http"` to the same canonical config shape for compatibility.
+- Use `transport: "streamable-http"` for Streamable HTTP MCP servers. `openclaw mcp set` also normalizes CLI-native `type: "http"` to the same current config format for compatibility.
 - `unset` fails if the named server does not exist.
 
 Examples:
@@ -98,15 +116,38 @@ openclaw mcp status --verbose
 openclaw mcp doctor --probe
 openclaw mcp probe context7 --json
 openclaw mcp add memory --command npx --arg -y --arg @modelcontextprotocol/server-memory
+openclaw mcp add staged-docs --url https://mcp.example.com/mcp --disabled
 openclaw mcp set context7 '{"command":"uvx","args":["context7-mcp"]}'
 openclaw mcp tools context7 --include 'resolve-library-id,get-library-docs'
 openclaw mcp set docs '{"url":"https://mcp.example.com","transport":"streamable-http"}'
 openclaw mcp configure docs --timeout 20 --connect-timeout 5 --include 'search,read_*'
 openclaw mcp configure docs --auth oauth --oauth-scope 'docs.read'
+openclaw mcp configure docs --ssl-verify true --parallel
+openclaw mcp configure docs --clear-tls --no-parallel
 openclaw mcp login docs
 openclaw mcp logout docs
 openclaw mcp unset context7
 ```
+
+#### `add` and `configure` options
+
+| Command     | Option                              | Effect                                                                                             |
+| ----------- | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `add`       | `--disabled`                        | Save with `enabled: false` without probing the server.                                             |
+| Both        | `--parallel`                        | Mark the server as safe for concurrent tool calls.                                                 |
+| Both (HTTP) | `--ssl-verify <boolean>`            | Set HTTPS certificate verification to `true` or `false`. Keep verification enabled for normal use. |
+| Both (HTTP) | `--oauth-redirect-url <url>`        | Set the OAuth callback URL.                                                                        |
+| Both (HTTP) | `--oauth-client-metadata-url <url>` | Set the URL of the OAuth client ID metadata document.                                              |
+| `configure` | `--enable`                          | Re-enable the server by removing its `enabled` override.                                           |
+| `configure` | `--no-parallel`                     | Remove the concurrent tool-call marker rather than setting it to `false`.                          |
+| `configure` | `--clear-auth`                      | Remove the saved HTTP auth mode and OAuth settings.                                                |
+| `configure` | `--clear-timeouts`                  | Remove both request and connection timeout overrides.                                              |
+| `configure` | `--clear-tls`                       | Remove HTTPS verification and mTLS client certificate and key overrides.                           |
+
+When you supply a replacement in the same `configure` command as `--clear-auth`,
+`--clear-timeouts`, or `--clear-tls`, OpenClaw clears that group first, then
+applies the new values. For example, `--clear-timeouts --timeout 20` sets a
+20-second request timeout and leaves the connection timeout at its default.
 
 ### Codex tool approvals
 
@@ -249,3 +290,37 @@ These examples save server definitions only. Run `openclaw mcp doctor --probe` a
 
   </Tab>
 </Tabs>
+
+### OpenCode Browse with Chrome
+
+[OpenCode Browse](https://github.com/anomalyco/browse) connects an MCP client to
+Chrome through the Browse extension. It is a third-party MCP server, not an
+OpenClaw `browser` profile. OpenClaw's browser profile settings do not apply to
+Browse tools.
+
+1. Follow Browse's [installation and pairing instructions](https://github.com/anomalyco/browse#install)
+   on the Gateway host. Set up Browse as the OS user that runs the Gateway so
+   its MCP process can access the relay. Pair the extension in a dedicated Chrome
+   profile on that machine. If you run `browse install`, use `--agent none` to
+   skip edits to other MCP clients' configuration.
+2. With the Gateway stopped, register the server and check what it exposes:
+
+   ```bash
+   openclaw mcp add browse --command browse --arg mcp
+   openclaw mcp probe browse
+   ```
+
+   If `browse` isn't on the Gateway process's `PATH`, use its full path for
+   `--command`. To add the server while the Gateway is running, pass `--no-probe`
+   and verify it in an agent turn instead.
+
+3. Start a fresh embedded OpenClaw chat with the `coding` or `messaging` tool
+   profile. Ask the agent to use the **Browse MCP status tool**, then to open and
+   read a test page that contains no private data. A successful probe lists MCP
+   tools; it does not prove Chrome is paired or that the chat can use them.
+
+Pair only a profile whose data the agent may access. Browse drives that Chrome
+profile, not the isolated `openclaw` profile, and can act with its site logins.
+Use OpenClaw's [MCP tool access controls](/tools/mcp#add-a-server-from-the-composer)
+to limit which chats can call Browse. To disconnect Chrome, revoke the pairing in
+Browse; to remove the definition from OpenClaw, run `openclaw mcp unset browse`.

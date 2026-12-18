@@ -1,4 +1,3 @@
-// Mcp Code Mode Gateway Seed script supports OpenClaw repository automation.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,20 +14,6 @@ async function main() {
     process.env.OPENAI_API_KEY?.trim() ||
     process.env.OPENCLAW_MCP_CODE_MODE_OPENAI_API_KEY?.trim() ||
     "sk-docker-smoke-test";
-  const legacyMemoryConfig = process.env.OPENCLAW_FROZEN_TARGET_MCP_MEMORY_CONFIG_MODE === "agent";
-  const agentDefaults = {
-    heartbeat: {
-      every: "0m",
-    },
-    ...(legacyMemoryConfig
-      ? {
-          memorySearch: {
-            enabled: false,
-            sync: { onSearch: false, onSessionStart: false, watch: false },
-          },
-        }
-      : {}),
-  };
 
   const cfg = applyDockerOpenAiProviderConfig(
     {
@@ -44,12 +29,7 @@ async function main() {
           },
         },
       },
-      agents: {
-        defaults: {
-          ...agentDefaults,
-        },
-      },
-      ...(legacyMemoryConfig ? {} : { memory: { search: { enabled: false } } }),
+      memory: { search: { enabled: false } },
       plugins: {
         slots: {
           memory: "none",

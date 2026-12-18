@@ -1,5 +1,4 @@
 import type { DispatchFromConfigResult } from "../auto-reply/reply/dispatch-from-config.js";
-// Channel inbound contracts define plugin ingress payloads and reply dispatch metadata.
 import {
   buildChannelInboundEventContext,
   finalizeChannelInboundContext,
@@ -15,7 +14,6 @@ import {
   type FinalizeChannelInboundContextResult,
 } from "../channels/inbound-event/context.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
-import "../channels/turn/dispatch-result.js";
 import { runPreparedChannelTurn } from "../channels/turn/execution.js";
 import {
   dispatchAssembledChannelTurn,
@@ -35,6 +33,21 @@ import type {
   PreparedChannelTurn,
   RunChannelTurnParams,
 } from "../channels/turn/types.js";
+import {
+  publicChannelTurn,
+  publicChannelTurnParams,
+  type PublicChannelTurnParams,
+  type PublicReplyParams,
+} from "./reply-options.js";
+export {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  projectChannelCommandText,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+  type CommandSourceRange,
+} from "../auto-reply/command-source.js";
 export {
   hasFinalChannelTurnDispatch as hasFinalInboundReplyDispatch,
   hasVisibleChannelTurnDispatch as hasVisibleInboundReplyDispatch,
@@ -119,7 +132,10 @@ export {
 } from "../channels/location.js";
 export type { LogFn } from "../channels/logging.js";
 export { logInboundDrop } from "../channels/logging.js";
-export { resolveInboundSessionEnvelopeContext } from "../channels/session-envelope.js";
+export {
+  resolveInboundSessionEnvelopeContext,
+  resolveInboundSessionEnvelopeContextAsync,
+} from "../channels/session-envelope.js";
 export {
   classifyChannelInboundEvent,
   resolveUnmentionedGroupInboundPolicy,
@@ -127,6 +143,7 @@ export {
 export type { ClassifyChannelInboundEventParams } from "../channels/inbound-event/classification.js";
 export {
   createChannelInboundEnvelopeBuilder,
+  createChannelInboundEnvelopeBuilderAsync,
   resolveChannelInboundRouteEnvelope,
   type ChannelInboundEnvelopeInput,
 } from "../channels/inbound-event/envelope.js";
@@ -136,9 +153,13 @@ export {
   runChannelFeedbackReflection,
   type ChannelFeedbackReflectionResult,
 } from "../channels/feedback-reflection.js";
+/**
+ * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
+ * Third-party plugins should move to that host builder.
+ */
+export { buildChannelInboundEventContext };
 export {
-  buildChannelInboundEventContext,
-  // @deprecated Prefer `buildChannelInboundEventContext`.
+  // @deprecated Pass normalized facts to `runtime.channel.inbound.buildContext`.
   finalizeChannelInboundContext,
   filterChannelInboundQuoteContext,
   filterChannelInboundSupplementalContext,
@@ -178,14 +199,12 @@ export type BuiltChannelTurnContext = BuiltChannelInboundEventContext & {
 /**
  * Builds inbound-event context for callers still passing `inboundTurnKind`.
  *
- * @deprecated Use `buildChannelInboundEventContext`.
+ * @deprecated Use `runtime.channel.inbound.buildContext` with `message.inboundEventKind`.
  */
 export function buildChannelTurnContext(
   params: BuildChannelTurnContextParams,
 ): BuiltChannelTurnContext {
   const inboundEventKind = params.message.inboundEventKind ?? params.message.inboundTurnKind;
-  // Normalize the legacy turn-kind field before delegating so downstream context builders
-  // only need to preserve the current inbound-event contract.
   const ctx = buildChannelInboundEventContext({
     ...params,
     message: {
@@ -205,20 +224,20 @@ export function buildChannelTurnContext(
  * @deprecated Use `filterChannelInboundSupplementalContext`.
  */
 export const filterChannelTurnSupplementalContext = filterChannelInboundSupplementalContext;
-// Public inbound vocabulary binds to internal channel-turn vocabulary here and only here.
-// Keep internal defining modules free of SDK compatibility names.
 export type ChannelInboundEventRunnerParams<
   TRaw,
   TDispatchResult = DispatchFromConfigResult,
-> = RunChannelTurnParams<TRaw, TDispatchResult>;
+> = PublicChannelTurnParams<TRaw, TDispatchResult, ChannelCoreManagedTurnDeliveryAdapter>;
 export type PreparedInboundReply<TDispatchResult> = PreparedChannelTurn<TDispatchResult>;
-export type AssembledInboundReply = AssembledChannelTurn;
+export type AssembledInboundReply = PublicReplyParams<AssembledChannelTurn>;
 export type ChannelInboundTurnPlan<
   TOwnership extends "core" | "provider_message_sending" = "core",
-> = ChannelTurnPlan<
-  TOwnership extends "provider_message_sending"
-    ? ChannelProviderOwnedMessageSendingDeliveryAdapter
-    : ChannelCoreManagedTurnDeliveryAdapter
+> = PublicReplyParams<
+  ChannelTurnPlan<
+    TOwnership extends "provider_message_sending"
+      ? ChannelProviderOwnedMessageSendingDeliveryAdapter
+      : ChannelCoreManagedTurnDeliveryAdapter
+  >
 >;
 export type InboundReplyDispatchResult<TDispatchResult> = ChannelTurnResult<TDispatchResult>;
 export type {
@@ -238,7 +257,7 @@ export async function runPreparedInboundReply<TDispatchResult>(
 }
 
 export function runChannelInboundEvent<TRaw, TDispatchResult = DispatchFromConfigResult>(
-  params: RunChannelTurnParams<
+  params: PublicChannelTurnParams<
     TRaw,
     TDispatchResult,
     ChannelProviderOwnedMessageSendingDeliveryAdapter
@@ -248,18 +267,21 @@ export function runChannelInboundEvent<TRaw, TDispatchResult = DispatchFromConfi
   params: ChannelInboundEventRunnerParams<TRaw, TDispatchResult>,
 ): Promise<ChannelTurnResult<TDispatchResult>>;
 export async function runChannelInboundEvent<TRaw, TDispatchResult = DispatchFromConfigResult>(
-  params: RunChannelTurnParams<TRaw, TDispatchResult, ChannelTurnDeliveryAdapter>,
+  params: PublicChannelTurnParams<TRaw, TDispatchResult, ChannelTurnDeliveryAdapter>,
 ) {
   const run = runChannelTurn as (
     value: RunChannelTurnParams<TRaw, TDispatchResult, ChannelTurnDeliveryAdapter>,
   ) => Promise<ChannelTurnResult<TDispatchResult>>;
-  return await run(params);
+  return await run(publicChannelTurnParams(params));
 }
 
 export async function dispatchChannelInboundReply(params: AssembledInboundReply) {
-  return await dispatchAssembledChannelTurn(params);
+  return await dispatchAssembledChannelTurn(publicChannelTurn(params));
 }
 
+export function dispatchChannelInboundTurn(
+  params: PublicReplyParams<ChannelTurnPlan<ChannelTurnDeliveryAdapter>>,
+): Promise<ChannelTurnResult>;
 export function dispatchChannelInboundTurn(
   params: ChannelInboundTurnPlan<"provider_message_sending">,
 ): Promise<ChannelTurnResult>;
@@ -267,12 +289,12 @@ export function dispatchChannelInboundTurn(
   params: ChannelInboundTurnPlan,
 ): Promise<ChannelTurnResult>;
 export async function dispatchChannelInboundTurn(
-  params: ChannelTurnPlan<ChannelTurnDeliveryAdapter>,
+  params: PublicReplyParams<ChannelTurnPlan<ChannelTurnDeliveryAdapter>>,
 ) {
   const dispatch = dispatchRoutedChannelTurn as (
     value: ChannelTurnPlan<ChannelTurnDeliveryAdapter>,
   ) => Promise<ChannelTurnResult>;
-  return await dispatch(params);
+  return await dispatch(publicChannelTurn(params));
 }
 
 export {

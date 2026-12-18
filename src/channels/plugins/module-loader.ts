@@ -26,18 +26,6 @@ function loadModule(modulePath: string): unknown {
   })(modulePath);
 }
 
-function resolveSourceModuleCandidates(rootDir: string, specifier: string): string[] {
-  const normalizedSpecifier = specifier.replace(/\\/g, "/");
-  const resolvedPath = path.resolve(rootDir, normalizedSpecifier);
-  if (path.extname(resolvedPath)) {
-    return [];
-  }
-  return PLUGIN_SOURCE_MODULE_EXTENSIONS.map((extension) => `${resolvedPath}${extension}`);
-}
-
-/**
- * Resolves a plugin-relative module specifier to an existing candidate path.
- */
 export function resolveExistingPluginModulePath(rootDir: string, specifier: string): string {
   const artifacts = getPluginCacheRoot(rootDir).artifacts;
   const key = `channel-specifier:${specifier}`;
@@ -53,28 +41,23 @@ export function resolveExistingPluginModulePath(rootDir: string, specifier: stri
 function resolvePluginModulePath(rootDir: string, specifier: string): string {
   const resolvedPath = path.resolve(rootDir, specifier.replace(/\\/g, "/"));
   try {
-    // Match Node package semantics for explicit files, extensionless JavaScript,
-    // package mains, and directory indexes before applying source-only fallbacks.
     return nodeRequire.resolve(resolvedPath);
   } catch (error) {
     if (!hasErrnoCode(error, "MODULE_NOT_FOUND")) {
       throw error;
     }
   }
-  for (const candidate of resolveSourceModuleCandidates(rootDir, specifier)) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
+  if (!path.extname(resolvedPath)) {
+    for (const extension of PLUGIN_SOURCE_MODULE_EXTENSIONS) {
+      const candidate = `${resolvedPath}${extension}`;
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
     }
   }
   return resolvedPath;
 }
 
-/**
- * Loads a channel plugin module after enforcing plugin-root file boundaries.
- *
- * `rootDir` is always the plugin's own directory, so the containment failure is
- * reported against that one root; no caller boundary override exists.
- */
 export function loadChannelPluginModule(params: { modulePath: string; rootDir: string }): unknown {
   const source = getPluginCacheSource(params.modulePath);
   const key = `channel-plugin-module:${path.resolve(params.rootDir)}`;
@@ -100,8 +83,6 @@ export function loadChannelPluginModule(params: { modulePath: string; rootDir: s
     );
   }
   const safePath = opened.path;
-  // The boundary check opens the file to verify the path; close before loading
-  // through require/jiti so module evaluation owns its own descriptor lifecycle.
   fs.closeSync(opened.fd);
   const value = loadModule(safePath);
   source.variants.set(key, { exports: { value } });

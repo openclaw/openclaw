@@ -1,6 +1,5 @@
-/** Pure order-and-size layout for the session dashboard board. */
+import { BOARD_GRID_COLUMNS } from "./grid-constants.ts";
 
-export const BOARD_GRID_COLUMNS = 12;
 export const BOARD_GRID_ROW_HEIGHT = 56;
 export const BOARD_GRID_GAP = 12;
 export const BOARD_DOCUMENT_AUTO_MAX_ROWS = 240;
@@ -52,41 +51,30 @@ function canonicalItems(
     .map(withOrder);
 }
 
-function fits(occupied: readonly boolean[][], x: number, y: number, w: number, h: number): boolean {
+function fits(occupied: readonly number[], x: number, y: number, w: number, h: number): boolean {
+  const columns = ((1 << w) - 1) << x;
   for (let row = y; row < y + h; row += 1) {
-    for (let column = x; column < x + w; column += 1) {
-      if (occupied[row]?.[column]) {
-        return false;
-      }
+    if ((occupied[row] ?? 0) & columns) {
+      return false;
     }
   }
   return true;
 }
 
-function occupy(occupied: boolean[][], rect: BoardGridRect): void {
-  for (let row = rect.y; row < rect.y + rect.h; row += 1) {
-    const cells = occupied[row] ?? Array.from({ length: BOARD_GRID_COLUMNS }, () => false);
-    occupied[row] = cells;
-    for (let column = rect.x; column < rect.x + rect.w; column += 1) {
-      cells[column] = true;
-    }
-  }
-}
-
-function firstFit(occupied: readonly boolean[][], item: BoardGridItem): BoardGridRect {
+function placeFirstFit(occupied: number[], item: BoardGridItem): BoardGridRect {
   for (let y = 0; ; y += 1) {
     for (let x = 0; x <= BOARD_GRID_COLUMNS - item.w; x += 1) {
       if (fits(occupied, x, y, item.w, item.h)) {
+        const columns = ((1 << item.w) - 1) << x;
+        for (let row = y; row < y + item.h; row += 1) {
+          occupied[row] = (occupied[row] ?? 0) | columns;
+        }
         return { name: item.name, x, y, w: item.w, h: item.h };
       }
     }
   }
 }
 
-/**
- * Places canonical-order items at the first available row-major cell. Earlier
- * items therefore keep priority while every later item is gravity-tight.
- */
 export function layout(
   items: readonly BoardGridItem[],
   maxItemHeight = BOARD_GRID_MAX_HEIGHT,
@@ -95,14 +83,16 @@ export function layout(
 }
 
 function layoutCanonicalItems(items: readonly BoardGridItem[]): BoardGridRect[] {
-  const occupied: boolean[][] = [];
-  const rects: BoardGridRect[] = [];
-  for (const item of items) {
-    const placed = firstFit(occupied, item);
-    occupy(occupied, placed);
-    rects.push(placed);
+  if (items.every((item) => item.w === BOARD_GRID_COLUMNS)) {
+    let y = 0;
+    return items.map((item) => {
+      const rect = { name: item.name, x: 0, y, w: item.w, h: item.h };
+      y += item.h;
+      return rect;
+    });
   }
-  return rects;
+  const occupied: number[] = [];
+  return items.map((item) => placeFirstFit(occupied, item));
 }
 
 function contains(rect: BoardGridRect, cell: BoardGridCell): boolean {
@@ -111,17 +101,13 @@ function contains(rect: BoardGridRect, cell: BoardGridCell): boolean {
   );
 }
 
-/**
- * Reorders against a named current rectangle or the fallback grid cell.
- * Resolve targets before removing the moving item so responsive card stacking
- * and successive previews keep the same logical target through pointerup.
- */
 export function previewDrag(
   items: readonly BoardGridItem[],
   name: string,
   target: BoardGridCell & { name: string | undefined },
+  maxItemHeight = BOARD_GRID_MAX_HEIGHT,
 ): BoardGridItem[] {
-  const canonical = canonicalItems(items);
+  const canonical = canonicalItems(items, maxItemHeight);
   const movingIndex = canonical.findIndex((item) => item.name === name);
   if (movingIndex < 0) {
     return canonical;
@@ -138,10 +124,7 @@ export function previewDrag(
     return canonical;
   }
 
-  const [moving] = canonical.splice(movingIndex, 1);
-  if (!moving) {
-    return canonical;
-  }
+  const moving = canonical.splice(movingIndex, 1);
   const occupiedTarget = currentRects.find((rect) => rect.name !== name && contains(rect, cell));
   const nextRect =
     occupiedTarget ??
@@ -154,18 +137,18 @@ export function previewDrag(
   const insertionIndex = nextRect
     ? canonical.findIndex((item) => item.name === nextRect.name)
     : canonical.length;
-  canonical.splice(Math.max(0, insertionIndex), 0, moving);
+  canonical.splice(Math.max(0, insertionIndex), 0, ...moving);
   return canonical.map(withOrder);
 }
 
-/** Returns a new canonical item list with one clamped size change. */
 export function resize(
   items: readonly BoardGridItem[],
   name: string,
   w: number,
   h: number,
+  maxItemHeight = BOARD_GRID_MAX_HEIGHT,
 ): BoardGridItem[] {
-  return canonicalItems(items).map((item) =>
+  return canonicalItems(items, maxItemHeight).map((item) =>
     item.name === name
       ? {
           name: item.name,
@@ -177,7 +160,6 @@ export function resize(
   );
 }
 
-/** Arrow-key fallback: left/up move earlier; right/down move later. */
 export function nudge(
   items: readonly BoardGridItem[],
   name: string,
@@ -191,35 +173,20 @@ export function nudge(
   const delta = direction === "left" || direction === "up" ? -1 : 1;
   const target = Math.min(canonical.length - 1, Math.max(0, index + delta));
   if (target !== index) {
-    const [moving] = canonical.splice(index, 1);
-    if (moving) {
-      canonical.splice(target, 0, moving);
-    }
+    canonical.splice(target, 0, ...canonical.splice(index, 1));
   }
   return canonical.map(withOrder);
 }
 
-/** CSS grid lines are one-based; engine cells are zero-based. */
-export function toCssPlacement(rect: BoardGridRect): string {
-  return `grid-column: ${rect.x + 1} / span ${rect.w}; grid-row: ${rect.y + 1} / span ${rect.h};`;
-}
-
-// Keep this numeric inset aligned with the app-level --widget-frame-inset token.
 const BOARD_WIDGET_FRAME_INSET = 12;
-// board.css keeps a 1px border even when frameless. Reserve both edges so
-// viewport-sized content does not lose 2px on every resize report.
 const BOARD_WIDGET_BORDER_PX = 1;
 const BOARD_WIDGET_AUTO_MIN_ROWS = 2;
 const BOARD_WIDGET_AUTO_MAX_ROWS = 20;
-// Mirrors the 38px header grid row in board.css: coarse-pointer layouts keep
-// the bar in flow, so auto height must reserve it or content clips by one bar.
 const BOARD_WIDGET_TOUCH_BAR_PX = 38;
 
 export const FINE_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
 
 export function boardChromeRowPx(): number {
-  // jsdom lacks matchMedia; missing capability data defaults to the overlay
-  // (fine-pointer) layout where the bar reserves no row space.
   return typeof window.matchMedia === "function" && !window.matchMedia(FINE_POINTER_QUERY).matches
     ? BOARD_WIDGET_TOUCH_BAR_PX
     : 0;
@@ -230,9 +197,6 @@ function autoBoardWidgetHeightPx(
   contentHeightPx: number | undefined,
   chromeRowPx: number,
 ): number | undefined {
-  // Absent heightMode means auto BY DESIGN, including widgets pinned before
-  // the contract existed: retroactive content-fitting is the product goal, and
-  // one menu click re-pins. Only an explicit "fixed" preserves stored height.
   if (
     widget.contentKind !== "html" ||
     widget.heightMode === "fixed" ||
@@ -248,10 +212,6 @@ function autoBoardWidgetHeightPx(
     chromeRowPx +
     ((widget.presentation ?? "card") === "card" ? BOARD_WIDGET_FRAME_INSET * 2 : 0)
   );
-}
-
-function boardRowSpanPx(rows: number): number {
-  return rows * BOARD_GRID_ROW_HEIGHT + (rows - 1) * BOARD_GRID_GAP;
 }
 
 export function effectiveBoardWidgetRows(
@@ -271,12 +231,6 @@ export function effectiveBoardWidgetRows(
   return Math.min(maxAutoRows, minimumRows);
 }
 
-/**
- * Exact card height for auto-sized HTML widgets. The grid cell stays quantized
- * to rows (`effectiveBoardWidgetRows`), but the card hugs its content so the
- * ceil-to-row slack lands outside the card as background spacing instead of
- * dead space inside it. Undefined means "fill the cell" (fixed/non-HTML).
- */
 export function exactBoardWidgetHeightPx(
   widget: BoardWidgetSizingInput,
   contentHeightPx: number | undefined,
@@ -287,15 +241,10 @@ export function exactBoardWidgetHeightPx(
   if (requiredHeight === undefined) {
     return undefined;
   }
-  // Never exceed the quantized cell. The normal editable board retains its row
-  // cap; shell-free documents can raise it so the document owns vertical scroll.
-  return Math.min(
-    requiredHeight,
-    boardRowSpanPx(effectiveBoardWidgetRows(widget, contentHeightPx, chromeRowPx, maxAutoRows)),
-  );
+  const rows = effectiveBoardWidgetRows(widget, contentHeightPx, chromeRowPx, maxAutoRows);
+  return Math.min(requiredHeight, rows * BOARD_GRID_ROW_HEIGHT + (rows - 1) * BOARD_GRID_GAP);
 }
 
-/** Structural sizing inputs so pure grid math stays free of view-type imports. */
 type BoardWidgetSizingInput = {
   contentKind: string;
   heightMode?: "auto" | "fixed";
@@ -305,7 +254,7 @@ type BoardWidgetSizingInput = {
 
 export function boardWidgetGridItems(
   widgets: readonly (BoardWidgetSizingInput & { name: string; sizeW: number; position: number })[],
-  contentHeights: ReadonlyMap<string, number>,
+  contentHeights: Pick<ReadonlyMap<string, number>, "get">,
   fitAutoContent = false,
   pageWidgetName = "",
 ): BoardGridItem[] {

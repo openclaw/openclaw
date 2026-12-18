@@ -7,11 +7,14 @@ import type { NodeSession } from "../node-registry.js";
 import { isNodeWakeLifecycleCurrent, type NodeWakeLifecycle } from "../node-wake-state.js";
 import type { RespondFn } from "./shared-types.js";
 
-export function respondPairingChanged(respond: RespondFn) {
+export function respondPairingChanged(
+  respond: RespondFn,
+  operation: "invocation" | "pending work" = "invocation",
+) {
   respond(
     false,
     undefined,
-    errorShape(ErrorCodes.UNAVAILABLE, "node pairing changed while invocation was active", {
+    errorShape(ErrorCodes.UNAVAILABLE, `node pairing changed while ${operation} was active`, {
       retryable: true,
       details: { code: "PAIRING_CHANGED" },
     }),
@@ -29,8 +32,6 @@ export async function isNodePairingWorkCurrent(params: {
   if (!(await isNodePairingGenerationCurrent(params.generation))) {
     return false;
   }
-  // Pairing mutation owners invalidate the lifecycle after persistence. Check
-  // it again because the keyed generation lookup may yield before side effects.
   return isNodeWakeLifecycleCurrent(params.nodeId, params.lifecycle, params.generation.key);
 }
 

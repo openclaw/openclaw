@@ -2,9 +2,10 @@ import { z } from "zod";
 import { GitHubIdentityError, prepareGitHubReadIdentity } from "../agents/github-tool-identity.js";
 import { BoardValidationError } from "../boards/board-layout.js";
 import { resolveGitHubActionsRequest } from "../boards/github-actions-capability.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { createStaleWhileRevalidateCache } from "../infra/stale-while-revalidate-cache.js";
+import { logWarn } from "../logger.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
-import { getOrCreatePromise } from "../shared/lazy-promise.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { BoardCapabilityAuthority } from "./board-host-tools.js";
 import { BoardGatewayUnavailableError } from "./board-view-ticket.js";
 import { requestCurrentGitHubOAuthRefresh } from "./github-oauth-lifecycle.js";
@@ -14,7 +15,6 @@ import type { GatewayRequestContext, RespondFn } from "./server-methods/types.js
 const CACHE_TTL_MS = 30_000;
 const CACHE_LIMIT = 32;
 const MAX_CONCURRENT_READS = 32;
-// Thirty workflow runs include large repository objects before projection.
 const ACTIONS_MAX_RESPONSE_BYTES = 1024 * 1024;
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const shortText = z.string().max(256);
@@ -44,8 +44,7 @@ const runsSchema = z.object({
 type ActionsResult = z.infer<typeof runsSchema>;
 type ActionsCache = {
   active: number;
-  values: Map<string, { value: ActionsResult; expiresAt: number }>;
-  pending: Map<string, Promise<ActionsResult>>;
+  results: ReturnType<typeof createStaleWhileRevalidateCache<ActionsResult>>;
 };
 const gatewayCaches = new WeakMap<GatewayRequestContext, ActionsCache>();
 
@@ -72,13 +71,11 @@ function actionsFailure(error: unknown): Error {
       );
     }
   }
-  // Never expose upstream bodies, transport errors, or credential subprocess diagnostics.
   return new Error(
     "GitHub Actions request failed or exceeded its response limit; retry with a smaller perPage or check GitHub availability.",
   );
 }
 
-/** Pinning and reads share the same source-config scrub, refresh, and current credential check. */
 export async function prepareBoardGitHubIdentity(
   context: GatewayRequestContext,
   authority: Pick<BoardCapabilityAuthority, "boardSession" | "assertActive"> &
@@ -90,6 +87,7 @@ export async function prepareBoardGitHubIdentity(
       config,
       sourceConfig: getActiveSecretsRuntimeConfigSnapshot()?.sourceConfig ?? config,
       agentId: authority.boardSession.agentId,
+      issuer: "github.com",
       getCurrentConfig: () => context.getRuntimeConfig(),
       assertActive: authority.assertActive,
       startActive: authority.useCurrent,
@@ -117,8 +115,12 @@ export async function readBoardGitHubActions(
   const cache = await authority.useCurrent(() => {
     const admitted: ActionsCache = gatewayCaches.get(context) ?? {
       active: 0,
-      values: new Map(),
-      pending: new Map(),
+      results: createStaleWhileRevalidateCache<ActionsResult>({
+        maxEntries: CACHE_LIMIT,
+        maxPending: MAX_CONCURRENT_READS,
+        ttlMs: CACHE_TTL_MS,
+        onBackgroundError: (error) => logWarn(`board: ${actionsFailure(error).message}`),
+      }),
     };
     gatewayCaches.set(context, admitted);
     if (admitted.active >= MAX_CONCURRENT_READS) {
@@ -129,34 +131,25 @@ export async function readBoardGitHubActions(
   });
   try {
     const identity = await prepareBoardGitHubIdentity(context, authority);
-    const key = JSON.stringify([authority.boardSession, identity.cacheScope, request.url]);
+    const key = JSON.stringify([identity.cacheScope, request.url]);
     const result = await identity.start(() => {
-      const cached = cache.values.get(key);
-      if (cached && cached.expiresAt > Date.now()) {
-        return structuredClone(cached.value);
-      }
-      cache.values.delete(key);
-      // Creation is synchronous, so the checked caller admits the fetch. Shared transport
-      // must not inherit that widget's lifetime; every caller gates delivery below.
-      return getOrCreatePromise(
-        cache.pending,
-        key,
-        async () => {
-          const response = await gitHubPublicApi.fetchGitHubApi(
+      return cache.results.read(key, () =>
+        context.trackExecution(async () => {
+          const { value: raw } = await gitHubPublicApi.fetchGitHubJsonPage(
             request.url,
             fetch,
             identity.token,
-            async () => {
-              // A redirect is a new target, not authority to read another repository or operation.
-              throw new BoardValidationError(
-                "invalid_operation",
-                "GitHub Actions redirected the request; verify the repository/workflow, update the widget grant if needed, and retry.",
-              );
+            {
+              beforeRedirect: async () => {
+                throw new BoardValidationError(
+                  "invalid_operation",
+                  "GitHub Actions redirected the request; verify the repository/workflow, update the widget grant if needed, and retry.",
+                );
+              },
+              signal: getAsyncWorkSignal(),
+              apiBaseUrl: gitHubPublicApi.GITHUB_API_ORIGIN,
+              maxBytes: ACTIONS_MAX_RESPONSE_BYTES,
             },
-          );
-          const raw = await gitHubPublicApi.readGitHubJsonResponse(
-            response,
-            ACTIONS_MAX_RESPONSE_BYTES,
           );
           const parsed = runsSchema.safeParse(raw);
           if (
@@ -179,16 +172,22 @@ export async function readBoardGitHubActions(
               throw new Error("Invalid Actions run URL");
             }
           }
-          // Internal, credential-scoped cache population is not delivery. No widget owns
-          // this transport result; every caller must validate its own authority below.
-          cache.values.set(key, { value: parsed.data, expiresAt: Date.now() + CACHE_TTL_MS });
-          pruneMapToMaxSize(cache.values, CACHE_LIMIT);
           return parsed.data;
-        },
-        { evictOnSettled: true },
+        }),
       );
     });
-    await identity.start(() => publish(true, structuredClone(result)));
+    await identity.start(() => {
+      const fields = authority.query && new Set<string>(authority.query.fields);
+      const value = fields
+        ? {
+            ...(fields.has("total_count") ? { total_count: result.value.total_count } : {}),
+            workflow_runs: result.value.workflow_runs.map((run) =>
+              Object.fromEntries(Object.entries(run).filter(([field]) => fields.has(field))),
+            ),
+          }
+        : result.value;
+      publish(true, structuredClone({ ...value, ...(result.stale ? { stale: true } : {}) }));
+    });
   } catch (error) {
     throw actionsFailure(error);
   } finally {

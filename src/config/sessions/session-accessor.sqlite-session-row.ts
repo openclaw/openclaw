@@ -1,4 +1,6 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import type { SessionUsageSourceFacts } from "../../state/openclaw-agent-session-usage-schema.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryChannel,
@@ -6,36 +8,31 @@ import {
 import { normalizeSessionRowChatType, normalizeText } from "./session-accessor.sqlite-normalize.js";
 import { bindSessionEntryProvenance } from "./session-accessor.sqlite-provenance.js";
 import { normalizeStatus } from "./session-accessor.sqlite-status.js";
-import {
-  projectCanonicalSessionEntryShape,
-  stripRuntimeOnlySessionSkillsFields,
-} from "./store-entry-shape.js";
+import type { SessionEntryNumericSnapshot } from "./session-entry-numeric-snapshot.js";
+import { deriveSessionPredicateColumns } from "./session-predicate-columns.js";
+import { resolveSessionWindowCreatedAt } from "./session-window-created-at.js";
 import type { SessionEntry } from "./types.js";
 
-export function normalizeSessionEntryTimestamp(entry: SessionEntry): SessionEntry {
-  const hasLegacyDeliveryFields = [
-    "route",
-    "deliveryContext",
-    "origin",
-    "channel",
-    "lastChannel",
-    "lastTo",
-    "lastAccountId",
-    "lastThreadId",
-  ].some((key) => key in entry);
-  const delivery =
-    entry.delivery ?? (hasLegacyDeliveryFields ? undefined : { kind: "none" as const });
-  if (typeof entry.updatedAt === "number" && Number.isFinite(entry.updatedAt)) {
-    if (entry.delivery === delivery) {
-      return entry;
-    }
-    return delivery ? { ...entry, delivery } : entry;
-  }
-  const updatedAt =
-    typeof entry.sessionStartedAt === "number" && Number.isFinite(entry.sessionStartedAt)
-      ? entry.sessionStartedAt
-      : Date.now();
-  return delivery ? { ...entry, delivery, updatedAt } : { ...entry, updatedAt };
+export function bindSessionEntryNumericChanges(changes: SessionEntryNumericSnapshot) {
+  return {
+    node: {
+      ...(changes.createdAt !== undefined ? { created_at: changes.createdAt } : {}),
+      ...(changes.pinnedAt !== undefined ? { pinned_at: changes.pinnedAt } : {}),
+      ...(changes.archivedAt !== undefined ? { archived_at: changes.archivedAt } : {}),
+      ...(changes.lastReadAt !== undefined ? { last_read_at: changes.lastReadAt } : {}),
+      ...(changes.lastInteractionAt !== undefined
+        ? { last_interaction_at: changes.lastInteractionAt }
+        : {}),
+      ...(changes.lastActivityAt !== undefined ? { last_activity_at: changes.lastActivityAt } : {}),
+    },
+    window:
+      changes.startedAt !== undefined || changes.endedAt !== undefined
+        ? {
+            ...(changes.startedAt !== undefined ? { started_at: changes.startedAt } : {}),
+            ...(changes.endedAt !== undefined ? { ended_at: changes.endedAt } : {}),
+          }
+        : undefined,
+  };
 }
 
 export function bindSessionRoot(params: {
@@ -50,7 +47,7 @@ export function bindSessionRoot(params: {
     session_id: params.entry.sessionId,
     session_key: params.sessionKey,
     reason: null,
-    created_at: resolveSqliteSessionCreatedAt(params.entry, updatedAt),
+    created_at: resolveSessionWindowCreatedAt(params.entry, updatedAt),
     updated_at: updatedAt,
     ...bindSessionEntryProvenance(params.entry),
     ...bindSessionWindowEntryProjection(params),
@@ -80,18 +77,18 @@ export function bindSessionWindowEntryProjection(params: {
   };
 }
 
-/** Project the canonical entry blob into the logical-node query columns. */
 export function bindSessionNode(params: {
   entry: SessionEntry;
+  entryJson: string;
   sessionKey: string;
   updatedAt: number;
 }) {
-  const canonicalEntry = projectCanonicalSessionEntryShape({ ...params.entry });
   const actor = params.entry.createdActor;
   return {
     session_key: params.sessionKey,
     current_session_id: params.entry.sessionId,
-    entry_json: JSON.stringify(stripRuntimeOnlySessionSkillsFields(canonicalEntry)),
+    entry_json: params.entryJson,
+    ...deriveSessionPredicateColumns(params.entryJson),
     entry_valid: 1,
     updated_at: params.updatedAt,
     status: normalizeStatus(params.entry.status),
@@ -109,12 +106,26 @@ export function bindSessionNode(params: {
     label: normalizeText(params.entry.label),
     display_name: normalizeText(params.entry.displayName),
     category: normalizeText(params.entry.category),
-    icon: normalizeText(canonicalEntry.icon),
+    icon: normalizeText(params.entry.icon),
     pinned_at: finiteSqliteNumber(params.entry.pinnedAt),
     archived_at: finiteSqliteNumber(params.entry.archivedAt),
     last_read_at: finiteSqliteNumber(params.entry.lastReadAt),
     last_interaction_at: finiteSqliteNumber(params.entry.lastInteractionAt),
     last_activity_at: finiteSqliteNumber(params.entry.lastActivityAt),
+  };
+}
+
+export function bindSessionUsageSourceFacts(
+  sessionKey: string,
+  entry: Pick<SessionEntry, "createdActor" | "visibility" | "usageFamilyKey">,
+): SessionUsageSourceFacts {
+  const agentId = parseAgentSessionKey(sessionKey)?.agentId;
+  return {
+    agent_id: agentId ? normalizeAgentId(agentId) : null,
+    created_actor_type: normalizeSqliteCreatedActorType(entry.createdActor?.type),
+    created_actor_id: normalizeText(entry.createdActor?.id),
+    private: entry.visibility === "draft" ? 1 : 0,
+    family_key: normalizeText(entry.usageFamilyKey) ?? sessionKey,
   };
 }
 
@@ -148,15 +159,6 @@ function resolveSqliteSessionScope(
     return chatType;
   }
   return "conversation";
-}
-
-function resolveSqliteSessionCreatedAt(entry: SessionEntry, updatedAt: number): number {
-  for (const candidate of [entry.sessionStartedAt, entry.startedAt, entry.updatedAt, updatedAt]) {
-    if (typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0) {
-      return candidate;
-    }
-  }
-  return updatedAt;
 }
 
 function finiteSqliteNumber(value: unknown): number | null {

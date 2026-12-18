@@ -1,6 +1,3 @@
-/**
- * Test SDK subpath for provider auth, catalog, discovery, runtime, and media contracts.
- */
 export {
   describeGithubCopilotProviderAuthContract,
   describeOpenAICodexProviderAuthContract,
@@ -38,8 +35,6 @@ export {
   expectDashscopeVideoTaskPoll,
   expectSuccessfulDashscopeVideoResult,
   mockSuccessfulDashscopeVideoTask,
-  resetDashscopeVideoProviderMocks,
-  type DashscopeVideoProviderMocks,
 } from "./test-helpers/dashscope-video-provider.js";
 export {
   expectExplicitMusicGenerationCapabilities,
@@ -62,7 +57,6 @@ export {
   describeGoogleProviderRuntimeContract,
   describeOpenAIProviderRuntimeContract,
   describeOpenRouterProviderRuntimeContract,
-  describeVeniceProviderRuntimeContract,
   describeZAIProviderRuntimeContract,
   type ProviderRuntimeContractPluginLoader,
 } from "./test-helpers/provider-runtime-contract.js";

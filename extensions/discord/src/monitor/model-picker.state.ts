@@ -23,6 +23,7 @@ const PICKER_ACTIONS = [
   "open",
   "provider",
   "model",
+  "pick",
   "runtime",
   "submit",
   "quick",
@@ -53,14 +54,12 @@ export type DiscordModelPickerState = {
   modelIndex?: number;
   modelToken?: string;
   recentSlot?: number;
-  /** Letter-range bucket id; omitted when all items fit in one bucket. */
   providerBucket?: string;
   modelBucket?: string;
 };
 
 const DISCORD_MODEL_PICKER_BUCKET_THRESHOLD = DISCORD_COMPONENT_MAX_SELECT_OPTIONS;
 
-/** Target items per alpha bucket. Discord caps selects at 25 options. */
 const DISCORD_MODEL_PICKER_BUCKET_TARGET_SIZE = 20;
 const DISCORD_MODEL_PICKER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{8}$/u;
 
@@ -76,18 +75,15 @@ export function createDiscordModelPickerRuntimeToken(runtime: string): string {
 }
 
 export type DiscordModelPickerBucket = {
-  /** Stable lowercase id, e.g. "a-g". Used in customId encoding. */
   id: string;
-  /** Human label with count, e.g. "A–G (12)". */
   label: string;
-  /** Inclusive start index into the sorted item list. */
   start: number;
-  /** Exclusive end index into the sorted item list. */
   end: number;
 };
 
 export type DiscordModelPickerProviderItem = {
   id: string;
+  name?: string;
   count: number;
 };
 
@@ -101,24 +97,17 @@ export type DiscordModelPickerPage<T> = {
   hasNext: boolean;
 };
 
-export type DiscordModelPickerModelPage = DiscordModelPickerPage<string> & {
-  provider: string;
+type DiscordModelPickerBucketPage<T> = DiscordModelPickerPage<T> & {
+  bucket: DiscordModelPickerBucket | null;
+  buckets: DiscordModelPickerBucket[];
 };
 
 const loadModelsProviderRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/models-provider-runtime"),
 );
 
-function isValidCommandContext(value: string): value is DiscordModelPickerCommandContext {
-  return (COMMAND_CONTEXTS as readonly string[]).includes(value);
-}
-
-function isValidPickerAction(value: string): value is DiscordModelPickerAction {
-  return (PICKER_ACTIONS as readonly string[]).includes(value);
-}
-
-function isValidPickerView(value: string): value is DiscordModelPickerView {
-  return (PICKER_VIEWS as readonly string[]).includes(value);
+function isPickerValue<T extends string>(value: string, values: readonly T[]): value is T {
+  return values.some((candidate) => candidate === value);
 }
 
 export function normalizeModelPickerPage(value: number | undefined): number {
@@ -126,58 +115,23 @@ export function normalizeModelPickerPage(value: number | undefined): number {
 }
 
 function parseRawPage(value: unknown): number {
-  if (typeof value === "number") {
-    return normalizeModelPickerPage(value);
-  }
-  if (typeof value === "string") {
-    const parsed = parseStrictInteger(value);
-    if (parsed !== undefined) {
-      return normalizeModelPickerPage(parsed);
-    }
-  }
-  return 1;
+  return normalizeModelPickerPage(
+    typeof value === "number"
+      ? value
+      : typeof value === "string"
+        ? parseStrictInteger(value)
+        : undefined,
+  );
 }
 
 function coerceString(value: unknown): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
 
-function clampPageSize(rawPageSize: number | undefined): number {
-  if (!Number.isFinite(rawPageSize)) {
-    return DISCORD_COMPONENT_MAX_SELECT_OPTIONS;
-  }
-  return Math.min(
-    DISCORD_COMPONENT_MAX_SELECT_OPTIONS,
-    Math.max(1, Math.floor(rawPageSize ?? DISCORD_COMPONENT_MAX_SELECT_OPTIONS)),
-  );
-}
-
 function normalizeOptionalModelPickerIndex(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.max(1, Math.floor(value))
     : undefined;
-}
-
-function paginateItems<T>(params: {
-  items: T[];
-  page: number;
-  pageSize: number;
-}): DiscordModelPickerPage<T> {
-  const totalItems = params.items.length;
-  const totalPages = Math.max(1, Math.ceil(totalItems / params.pageSize));
-  const page = Math.max(1, Math.min(params.page, totalPages));
-  const startIndex = (page - 1) * params.pageSize;
-  const endIndexExclusive = Math.min(totalItems, startIndex + params.pageSize);
-
-  return {
-    items: params.items.slice(startIndex, endIndexExclusive),
-    page,
-    pageSize: params.pageSize,
-    totalPages,
-    totalItems,
-    hasPrev: page > 1,
-    hasNext: page < totalPages,
-  };
 }
 
 export async function loadDiscordModelPickerData(
@@ -218,49 +172,29 @@ export function buildDiscordModelPickerCustomId(
     `u=${encodeCustomIdComponent(userId)}`,
     `g=${String(page)}`,
   ];
-  if (normalizedProvider) {
-    parts.push(`p=${encodeCustomIdComponent(normalizedProvider)}`);
-  }
-  const runtime = params.runtime?.trim();
-  if (runtime) {
-    parts.push(`r=${encodeCustomIdComponent(runtime)}`);
-  }
+  const append = (key: string, value: string | number | undefined) => {
+    if (value) {
+      parts.push(`${key}=${typeof value === "string" ? encodeCustomIdComponent(value) : value}`);
+    }
+  };
+  append("p", normalizedProvider);
+  append("r", params.runtime?.trim());
   const runtimeToken = params.runtimeToken?.trim();
   if (runtimeToken && !DISCORD_MODEL_PICKER_TOKEN_PATTERN.test(runtimeToken)) {
     throw new Error("Discord model picker runtime token is invalid");
   }
-  if (runtimeToken) {
-    parts.push(`rt=${runtimeToken}`);
-  }
-  const runtimeIndex = normalizeOptionalModelPickerIndex(params.runtimeIndex);
-  if (runtimeIndex) {
-    parts.push(`ri=${String(runtimeIndex)}`);
-  }
-  if (providerPage) {
-    parts.push(`pp=${String(providerPage)}`);
-  }
+  append("rt", runtimeToken);
+  append("ri", normalizeOptionalModelPickerIndex(params.runtimeIndex));
+  append("pp", providerPage);
   if (modelToken) {
     parts.push(`m=${modelToken}`);
   } else {
-    // Legacy positional state is accepted until the next render. New model
-    // components use the stable token so catalog reordering cannot retarget them.
-    if (modelIndex) {
-      parts.push(`mi=${String(modelIndex)}`);
-    }
-    if (recentSlot) {
-      parts.push(`rs=${String(recentSlot)}`);
-    }
+    append("mi", modelIndex);
+    append("rs", recentSlot);
   }
-  const providerBucket = params.providerBucket?.trim().toLowerCase();
-  if (providerBucket) {
-    parts.push(`pb=${encodeCustomIdComponent(providerBucket)}`);
-  }
-  const modelBucket = params.modelBucket?.trim().toLowerCase();
-  if (modelBucket) {
-    parts.push(`mb=${encodeCustomIdComponent(modelBucket)}`);
-  }
+  append("pb", params.providerBucket?.trim().toLowerCase());
+  append("mb", params.modelBucket?.trim().toLowerCase());
 
-  // Page one is already the parser default. A model token also identifies its provider.
   if (parts.join(";").length > DISCORD_CUSTOM_ID_MAX_CHARS) {
     for (let index = parts.length - 1; index >= 0; index -= 1) {
       if (parts[index] === "g=1" || parts[index] === "pp=1") {
@@ -313,7 +247,11 @@ export function parseDiscordModelPickerData(data: ComponentData): DiscordModelPi
   const providerBucketRaw = decodeCustomIdComponent(coerceString(data.pb)).trim().toLowerCase();
   const modelBucketRaw = decodeCustomIdComponent(coerceString(data.mb)).trim().toLowerCase();
 
-  if (!isValidCommandContext(command) || !isValidPickerAction(action) || !isValidPickerView(view)) {
+  if (
+    !isPickerValue(command, COMMAND_CONTEXTS) ||
+    !isPickerValue(action, PICKER_ACTIONS) ||
+    !isPickerValue(view, PICKER_VIEWS)
+  ) {
     return null;
   }
 
@@ -344,7 +282,6 @@ export function parseDiscordModelPickerData(data: ComponentData): DiscordModelPi
   };
 }
 
-// Keep equal initial letters together; use numeric chunks when every initial matches.
 function computeAlphaBuckets(sortedItems: string[]): DiscordModelPickerBucket[] {
   if (sortedItems.length === 0) {
     return [];
@@ -360,22 +297,18 @@ function computeAlphaBuckets(sortedItems: string[]): DiscordModelPickerBucket[] 
     ];
   }
 
-  // Bucket ids enter URI-encoded Discord custom ids, so the prefix must never
-  // be a lone UTF-16 surrogate when an identifier starts with an astral character.
   const firstLetter = (value: string): string => (Array.from(value)[0] ?? "").toLowerCase();
   const firstItem = expectDefined(sortedItems.at(0), "non-empty sorted model picker items");
   const allSamePrefix = sortedItems.every((item) => firstLetter(item) === firstLetter(firstItem));
-  if (allSamePrefix) {
-    return chunkBucketsByCount(sortedItems);
-  }
-
   const buckets: DiscordModelPickerBucket[] = [];
-  // Extending letter boundaries only grows buckets, preserving the 25-option ceiling.
-  const target = computeBucketTargetSize(sortedItems.length);
+  const target = Math.max(
+    DISCORD_MODEL_PICKER_BUCKET_TARGET_SIZE,
+    Math.ceil(sortedItems.length / DISCORD_COMPONENT_MAX_SELECT_OPTIONS),
+  );
   let start = 0;
   while (start < sortedItems.length) {
     let end = Math.min(sortedItems.length, start + target);
-    if (end < sortedItems.length) {
+    if (!allSamePrefix && end < sortedItems.length) {
       const last = firstLetter(expectDefined(sortedItems[end - 1], "bucket end predecessor"));
       while (
         end < sortedItems.length &&
@@ -386,79 +319,33 @@ function computeAlphaBuckets(sortedItems: string[]): DiscordModelPickerBucket[] 
     }
     const startLetter = firstLetter(expectDefined(sortedItems[start], "bucket start index"));
     const endLetter = firstLetter(expectDefined(sortedItems[end - 1], "bucket end predecessor"));
-    const id = startLetter === endLetter ? startLetter : `${startLetter}-${endLetter}`;
-    const label =
-      startLetter === endLetter
-        ? `${startLetter.toUpperCase()} (${end - start})`
-        : `${startLetter.toUpperCase()}–${endLetter.toUpperCase()} (${end - start})`;
+    const id = allSamePrefix
+      ? `${start + 1}-${end}`
+      : startLetter === endLetter
+        ? startLetter
+        : `${startLetter}-${endLetter}`;
+    const range = allSamePrefix
+      ? `${start + 1}–${end}`
+      : startLetter === endLetter
+        ? startLetter.toUpperCase()
+        : `${startLetter.toUpperCase()}–${endLetter.toUpperCase()}`;
+    const label = `${range} (${end - start})`;
     buckets.push({ id, label, start, end });
     start = end;
   }
   return buckets;
 }
 
-function computeBucketTargetSize(totalItems: number): number {
-  return Math.max(
-    DISCORD_MODEL_PICKER_BUCKET_TARGET_SIZE,
-    Math.ceil(totalItems / DISCORD_COMPONENT_MAX_SELECT_OPTIONS),
-  );
-}
-
-function chunkBucketsByCount(sortedItems: string[]): DiscordModelPickerBucket[] {
-  const buckets: DiscordModelPickerBucket[] = [];
-  const target = computeBucketTargetSize(sortedItems.length);
-  for (let start = 0; start < sortedItems.length; start += target) {
-    const end = Math.min(sortedItems.length, start + target);
-    buckets.push({
-      id: `${start + 1}-${end}`,
-      label: `${start + 1}–${end} (${end - start})`,
-      start,
-      end,
-    });
-  }
-  return buckets;
-}
-
-function resolveBucket(
-  buckets: DiscordModelPickerBucket[],
-  id: string | undefined,
-): DiscordModelPickerBucket | null {
-  return buckets.find((bucket) => bucket.id === id) ?? buckets[0] ?? null;
-}
-
-// Derive navigation from catalog state to conserve Discord's custom-id budget.
-export function findProviderBucketId(
-  data: ModelsProviderData,
-  provider: string,
-): string | undefined {
-  return findProviderBucketLocation(data, provider)?.bucket;
-}
-
 export function findProviderBucketLocation(
   data: ModelsProviderData,
   provider: string,
 ): { bucket?: string; page: number } | undefined {
-  return findModelPickerBucketLocation(
-    [...data.providers].toSorted(),
-    normalizeProviderId(provider),
-  );
-}
-
-export function findModelBucketId(
-  data: ModelsProviderData,
-  provider: string,
-  model: string,
-): string | undefined {
-  const modelSet = data.byProvider.get(normalizeProviderId(provider));
-  return modelSet
-    ? findModelPickerBucketLocation([...modelSet].toSorted(compareBucketItems), model)?.bucket
-    : undefined;
+  return findModelPickerBucketLocation(data.providers.toSorted(), normalizeProviderId(provider));
 }
 
 function findModelPickerBucketLocation(
   sortedItems: string[],
   item: string,
-  pageSize = DISCORD_COMPONENT_MAX_SELECT_OPTIONS,
 ): { bucket?: string; page: number } | undefined {
   const index = sortedItems.indexOf(item);
   const bucket =
@@ -468,7 +355,7 @@ function findModelPickerBucketLocation(
   return bucket
     ? {
         ...(bucket.id === "all" ? {} : { bucket: bucket.id }),
-        page: Math.floor((index - bucket.start) / pageSize) + 1,
+        page: Math.floor((index - bucket.start) / DISCORD_COMPONENT_MAX_SELECT_OPTIONS) + 1,
       }
     : undefined;
 }
@@ -477,18 +364,24 @@ function paginateDiscordModelPickerBucket<T>(params: {
   items: T[];
   itemLabels: string[];
   page?: number;
-  pageSize?: number;
   bucket?: string;
-}): DiscordModelPickerPage<T> & {
-  bucket: DiscordModelPickerBucket | null;
-  buckets: DiscordModelPickerBucket[];
-} {
+}): DiscordModelPickerBucketPage<T> {
   const buckets = computeAlphaBuckets(params.itemLabels);
-  const bucket = resolveBucket(buckets, params.bucket);
+  const bucket = buckets.find((entry) => entry.id === params.bucket) ?? buckets[0] ?? null;
   const items = bucket ? params.items.slice(bucket.start, bucket.end) : params.items;
-  const pageSize = clampPageSize(params.pageSize);
+  const pageSize = DISCORD_COMPONENT_MAX_SELECT_OPTIONS;
+  const totalItems = items.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const page = Math.min(normalizeModelPickerPage(params.page), totalPages);
+  const start = (page - 1) * pageSize;
   return {
-    ...paginateItems({ items, page: normalizeModelPickerPage(params.page), pageSize }),
+    items: items.slice(start, start + pageSize),
+    page,
+    pageSize,
+    totalPages,
+    totalItems,
+    hasPrev: page > 1,
+    hasNext: page < totalPages,
     bucket,
     buckets,
   };
@@ -497,18 +390,15 @@ function paginateDiscordModelPickerBucket<T>(params: {
 export function getDiscordModelPickerProviderPage(params: {
   data: ModelsProviderData;
   page?: number;
-  pageSize?: number;
   bucket?: string;
-}): DiscordModelPickerPage<DiscordModelPickerProviderItem> & {
-  bucket: DiscordModelPickerBucket | null;
-  buckets: DiscordModelPickerBucket[];
-} {
-  const providers = [...params.data.providers].toSorted();
+}): DiscordModelPickerBucketPage<DiscordModelPickerProviderItem> {
+  const providers = params.data.providers.toSorted();
   return paginateDiscordModelPickerBucket({
     ...params,
     itemLabels: providers,
     items: providers.map((provider) => ({
       id: provider,
+      name: params.data.providerNames?.get(provider),
       count: params.data.byProvider.get(provider)?.size ?? 0,
     })),
   });
@@ -518,14 +408,8 @@ export function getDiscordModelPickerModelPage(params: {
   data: ModelsProviderData;
   provider: string;
   page?: number;
-  pageSize?: number;
   bucket?: string;
-}):
-  | (DiscordModelPickerModelPage & {
-      bucket: DiscordModelPickerBucket | null;
-      buckets: DiscordModelPickerBucket[];
-    })
-  | null {
+}): (DiscordModelPickerBucketPage<string> & { provider: string }) | null {
   const provider = normalizeProviderId(params.provider);
   const modelSet = params.data.byProvider.get(provider);
   if (!modelSet) {
@@ -543,7 +427,6 @@ export function resolveDiscordModelPickerPageForModel(params: {
   data: ModelsProviderData;
   provider: string;
   model: string;
-  pageSize?: number;
 }): { page: number; bucket?: string } {
   const provider = normalizeProviderId(params.provider);
   const modelSet = params.data.byProvider.get(provider);
@@ -551,6 +434,16 @@ export function resolveDiscordModelPickerPageForModel(params: {
     return { page: 1 };
   }
   const sorted = [...modelSet].toSorted(compareBucketItems);
-  const pageSize = clampPageSize(params.pageSize);
-  return findModelPickerBucketLocation(sorted, params.model, pageSize) ?? { page: 1 };
+  return findModelPickerBucketLocation(sorted, params.model) ?? { page: 1 };
+}
+
+export function getDiscordModelPickerRecentModelRefs(
+  data: ModelsProviderData,
+  quickModels: string[],
+): string[] {
+  if (!data.resolvedDefault) {
+    return quickModels;
+  }
+  const defaultModelRef = `${data.resolvedDefault.provider}/${data.resolvedDefault.model}`;
+  return [defaultModelRef, ...quickModels.filter((modelRef) => modelRef !== defaultModelRef)];
 }

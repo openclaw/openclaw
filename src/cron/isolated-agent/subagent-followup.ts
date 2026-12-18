@@ -1,38 +1,18 @@
-/** Reads or waits for descendant subagent summaries after isolated cron orchestration. */
 import { readLatestAssistantReply, waitForAgentRunsToDrain } from "../../agents/run-wait.js";
-import { resolveSubagentCompletionResultText } from "../../agents/subagents/completion/subagent-completion-result.js";
-import {
-  hasDescendantRunAwaitingSettle,
-  listDescendantRunsForRequester,
-} from "../../agents/subagents/registry/subagent-registry-read.js";
+import { readSubagentRunFinalAnswer } from "../../agents/subagents/announce/subagent-announce-output.js";
+import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { isRetainedUnendedSubagentRun } from "../../agents/subagents/registry/subagent-run-liveness.js";
 import { bindAgentToolGatewayRequest } from "../../agents/tools/in-process-gateway.js";
-import { selectDeliverableSessionsReply } from "../../agents/tools/sessions-send-tokens.js";
-import { stripHeartbeatToken } from "../../auto-reply/heartbeat.js";
-import {
-  HEARTBEAT_TOKEN,
-  isSilentReplyPayloadText,
-  SILENT_REPLY_TOKEN,
-} from "../../auto-reply/tokens.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import { isLikelyInterimCronMessage } from "./subagent-followup-hints.js";
+import { hasUnsettledCronDescendants } from "./delivery-subagent-registry.runtime.js";
+import { listDescendantRunsForRequester } from "./run-subagent-registry.runtime.js";
 
-function resolveCronSubagentTimings() {
-  const fastTestMode = isFastTestRuntimeEnv();
-  return {
-    waitMinMs: fastTestMode ? 10 : 30_000,
-    finalReplyGraceMs: fastTestMode ? 50 : 5_000,
-    gracePollMs: fastTestMode ? 8 : 200,
-  };
-}
-
-/** Reads completed descendant subagent replies when the orchestrator only emitted interim text. */
 export async function readDescendantSubagentFallbackReply(params: {
   sessionKey: string;
   runStartedAt: number;
 }): Promise<string | undefined> {
-  const descendants = listDescendantRunsForRequester(params.sessionKey).filter(
+  const descendants = (await listDescendantRunsForRequester(params.sessionKey)).filter(
     (entry) =>
       typeof entry.execution.endedAt === "number" &&
       entry.execution.endedAt >= params.runStartedAt &&
@@ -42,76 +22,107 @@ export async function readDescendantSubagentFallbackReply(params: {
     return undefined;
   }
 
-  const callGateway = bindAgentToolGatewayRequest({ hostedOnly: true });
   const replies: string[] = [];
-  // Limit fallback synthesis to the latest few children so a noisy run does not
-  // flood the cron announce with stale descendant output.
   const latestRuns = descendants
     .toSorted((a, b) => (a.execution.endedAt ?? 0) - (b.execution.endedAt ?? 0))
     .slice(-4);
   for (const entry of latestRuns) {
-    const completionReply = resolveSubagentCompletionResultText(entry);
-    // Producer-owned terminal evidence and private resume transcripts must
-    // never be replaced by an older visible child-session reply.
-    const canReadTranscript =
-      entry.completion?.terminalReply === undefined &&
-      entry.execution.transcriptTarget === undefined;
-    const reply = canReadTranscript
-      ? selectDeliverableSessionsReply(
-          await readLatestAssistantReply({ sessionKey: entry.childSessionKey, callGateway }),
-          completionReply,
-        )
-      : completionReply;
-    if (!reply || reply.toUpperCase() === SILENT_REPLY_TOKEN.toUpperCase()) {
+    const terminalReply = entry.completion?.terminalReply;
+    if (terminalReply?.disposition !== "visible" || !terminalReply.text) {
       continue;
     }
-    replies.push(reply);
+    const answer =
+      terminalReply.text.endsWith("…") && entry.execution.outcome?.status === "ok"
+        ? await readSubagentRunFinalAnswer(entry).catch(() => undefined)
+        : undefined;
+    replies.push(answer?.trim() || terminalReply.text);
   }
-  if (replies.length === 0) {
-    return undefined;
-  }
-  if (replies.length === 1) {
-    return replies[0];
-  }
-  return replies.join("\n\n");
+  return replies.length ? replies.join("\n\n") : undefined;
 }
 
-/**
- * Waits for descendant subagents to complete using a push-based approach:
- * running descendants use `agent.wait`; registry settlement spans yielded
- * tasks, successor admission, and completion delivery between executions.
- * Only after settlement does the synthesis grace period begin.
- */
+export async function waitForDescendantSubagentResult(params: {
+  sessionKey: string;
+  runStartedAt: number;
+  timeoutMs: number;
+  abortSignal?: AbortSignal;
+}): Promise<{ reply?: string; disposition?: "visible" | "silent" | "empty" } | undefined> {
+  await waitForDescendantSubagentSummary({
+    ...params,
+    observedActiveDescendants: true,
+    awaitParentSynthesis: false,
+  });
+  if (params.abortSignal?.aborted || (await hasUnsettledCronDescendants(params.sessionKey))) {
+    return undefined;
+  }
+  const reply = await readDescendantSubagentFallbackReply(params);
+  if (reply) {
+    return { reply, disposition: "visible" };
+  }
+  const ended = (await listDescendantRunsForRequester(params.sessionKey)).filter(
+    (entry) =>
+      typeof entry.execution.endedAt === "number" && entry.execution.endedAt >= params.runStartedAt,
+  );
+  const silent =
+    ended.length > 0 &&
+    ended.every(
+      (entry) =>
+        entry.execution.outcome?.status === "ok" &&
+        entry.completion?.terminalReply?.disposition === "silent",
+    );
+  return { disposition: silent ? "silent" : "empty" };
+}
+
 export async function waitForDescendantSubagentSummary(params: {
   sessionKey: string;
   initialReply?: string;
   timeoutMs: number;
   observedActiveDescendants?: boolean;
+  awaitParentSynthesis?: boolean;
   abortSignal?: AbortSignal;
 }): Promise<string | undefined> {
-  const timings = resolveCronSubagentTimings();
+  const fastTestMode = isFastTestRuntimeEnv();
+  const timings = {
+    waitMinMs: fastTestMode ? 10 : 30_000,
+    finalReplyGraceMs: fastTestMode ? 50 : 5_000,
+    gracePollMs: fastTestMode ? 8 : 200,
+  };
   const requestGateway = bindAgentToolGatewayRequest({ hostedOnly: true });
-  const initialReply = params.initialReply?.trim();
-  const deadline = Date.now() + Math.max(timings.waitMinMs, Math.floor(params.timeoutMs));
+  const initialReply = params.initialReply;
+  const deadline = performance.now() + Math.max(timings.waitMinMs, Math.floor(params.timeoutMs));
 
   const callGateway: typeof requestGateway = (request) =>
     requestGateway({
       ...request,
       signal: params.abortSignal,
-      timeoutMs: Math.min(request.timeoutMs ?? Infinity, Math.max(1, deadline - Date.now())),
+      timeoutMs: Math.min(request.timeoutMs ?? Infinity, Math.max(1, deadline - performance.now())),
     });
 
-  const getActiveRuns = () =>
-    params.abortSignal?.aborted
+  const getActiveRuns = async () => {
+    if (params.abortSignal?.aborted) {
+      return [];
+    }
+    const runs = await listDescendantRunsForRequester(params.sessionKey);
+    return params.abortSignal?.aborted
       ? []
-      : listDescendantRunsForRequester(params.sessionKey).filter((entry) =>
-          isRetainedUnendedSubagentRun(entry),
-        );
-  const initialActiveRuns = getActiveRuns();
-  const sawPendingDescendants =
-    params.observedActiveDescendants === true ||
-    initialActiveRuns.length > 0 ||
-    hasDescendantRunAwaitingSettle(params.sessionKey);
+      : runs.filter((entry) => isRetainedUnendedSubagentRun(entry));
+  };
+  let initialActiveRuns: SubagentRunRecord[];
+  let sawPendingDescendants: boolean;
+  try {
+    initialActiveRuns = await getActiveRuns();
+    if (params.abortSignal?.aborted) {
+      return undefined;
+    }
+    sawPendingDescendants =
+      params.observedActiveDescendants === true ||
+      initialActiveRuns.length > 0 ||
+      (await hasUnsettledCronDescendants(params.sessionKey));
+  } catch (error) {
+    if (params.abortSignal?.aborted) {
+      return undefined;
+    }
+    throw error;
+  }
 
   if (params.abortSignal?.aborted) {
     return undefined;
@@ -121,80 +132,59 @@ export async function waitForDescendantSubagentSummary(params: {
   }
 
   try {
-    // Delivery text has already lost MEDIA directives. Compare history against
-    // its own text so the unchanged parent cannot masquerade as new synthesis.
-    const initialParentReply = (
-      await readLatestAssistantReply({ sessionKey: params.sessionKey, callGateway })
-    )?.trim();
+    const initialParentReply = await readLatestAssistantReply({
+      sessionKey: params.sessionKey,
+      callGateway,
+    });
     let pendingRunIds = initialActiveRuns.map((entry) => entry.runId);
-    while (Date.now() < deadline && !params.abortSignal?.aborted) {
+    while (performance.now() < deadline && !params.abortSignal?.aborted) {
       await waitForAgentRunsToDrain({
-        deadlineAtMs: deadline,
+        timeoutMs: Math.max(0, deadline - performance.now()),
         callGateway,
         initialPendingRunIds: pendingRunIds,
-        getPendingRunIds: () => getActiveRuns().map((entry) => entry.runId),
+        getPendingRunIds: async () => (await getActiveRuns()).map((entry) => entry.runId),
       });
-      if (!hasDescendantRunAwaitingSettle(params.sessionKey)) {
+      if (!(await hasUnsettledCronDescendants(params.sessionKey))) {
         break;
       }
-      // A yielded task still owns completion while no execution can be waited
-      // on. Observe the registry's handoff without waking a competing parent.
       await sleepWithAbort(
-        Math.min(timings.gracePollMs, Math.max(0, deadline - Date.now())),
+        Math.min(timings.gracePollMs, Math.max(0, deadline - performance.now())),
         params.abortSignal,
       );
-      pendingRunIds = getActiveRuns().map((entry) => entry.runId);
+      pendingRunIds = (await getActiveRuns()).map((entry) => entry.runId);
     }
-    if (params.abortSignal?.aborted || hasDescendantRunAwaitingSettle(params.sessionKey)) {
+    if (
+      params.abortSignal?.aborted ||
+      (await hasUnsettledCronDescendants(params.sessionKey)) ||
+      params.awaitParentSynthesis === false
+    ) {
       return undefined;
     }
 
-    // --- Grace period: wait for the cron agent's synthesis ---
-    // After the subagent announces fire and the cron agent processes them, it
-    // produces a new assistant message.  Poll briefly (bounded by
-    // finalReplyGraceMs) to capture that synthesis.
-    const gracePeriodDeadline = Math.min(Date.now() + timings.finalReplyGraceMs, deadline);
+    const gracePeriodDeadline = Math.min(performance.now() + timings.finalReplyGraceMs, deadline);
 
     const resolveUsableLatestReply = async () => {
-      const latest = (
-        await readLatestAssistantReply({ sessionKey: params.sessionKey, callGateway })
-      )?.trim();
-      if (
-        latest &&
-        latest.toUpperCase() !== SILENT_REPLY_TOKEN.toUpperCase() &&
-        // Parent heartbeat acknowledgments remain in chat.history after the
-        // child settles and must not masquerade as descendant output.
-        !stripHeartbeatToken(latest, { mode: "heartbeat", maxAckChars: 0 }).shouldSkip &&
-        !isSilentReplyPayloadText(latest, HEARTBEAT_TOKEN) &&
-        (latest !== initialParentReply || !isLikelyInterimCronMessage(latest))
-      ) {
-        // Ignore the original interim acknowledgement; only a new synthesis or a
-        // non-interim reply should replace descendant fallback text.
+      const latest = await readLatestAssistantReply({ sessionKey: params.sessionKey, callGateway });
+      if (latest?.trim() && latest !== initialParentReply) {
         return latest;
       }
       return undefined;
     };
 
-    while (Date.now() < gracePeriodDeadline) {
+    while (performance.now() < gracePeriodDeadline) {
       const latest = await resolveUsableLatestReply();
       if (latest) {
         return latest;
       }
       await sleepWithAbort(
-        Math.min(timings.gracePollMs, gracePeriodDeadline - Date.now()),
+        Math.min(timings.gracePollMs, gracePeriodDeadline - performance.now()),
         params.abortSignal,
       );
     }
 
-    // Final read after grace period expires.
-    const latest = await resolveUsableLatestReply();
-    if (latest) {
-      return latest;
-    }
-
-    return undefined;
+    return await resolveUsableLatestReply();
   } catch (error) {
-    if (params.abortSignal?.aborted || Date.now() >= deadline) {
+    if (params.abortSignal?.aborted || performance.now() >= deadline) {
       return undefined;
     }
     throw error;

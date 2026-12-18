@@ -8,6 +8,8 @@ type BundledChannelIdMetadata = {
   label?: string;
 };
 
+export const BUNDLED_CANONICAL_ACCOUNT_KEY_CHANNELS: readonly string[] = ["telegram"];
+
 export const GENERATED_BUNDLED_CHANNEL_IDS: readonly BundledChannelIdMetadata[] = [
   {
     channelId: "a2a",
@@ -132,6 +134,11 @@ export const GENERATED_BUNDLED_CHANNEL_IDS: readonly BundledChannelIdMetadata[] 
   {
     channelId: "whatsapp",
     label: "WhatsApp",
+  },
+  {
+    channelId: "x",
+    order: 85,
+    label: "X (Twitter)",
   },
   {
     channelId: "zalo",

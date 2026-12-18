@@ -1,4 +1,3 @@
-// Qa Lab tests cover coverage report plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import YAML from "yaml";
@@ -226,6 +225,31 @@ describe("qa coverage report", () => {
     ).toContain("session-memory.memory-recall");
   });
 
+  it("attributes product boundaries without treating mock discovery as hosted execution", () => {
+    const scenarios = readQaScenarioPack().scenarios;
+    const owners = (id: string) =>
+      scenarios.filter((s) => s.coverage?.primary?.includes(id)).map((s) => s.id);
+    expect(owners("agent-runtime.tool-search-discovery")).toContain("tool-search-gateway-e2e");
+    expect(owners("agent-runtime.hosted-tool-use")).not.toContain("tool-search-gateway-e2e");
+    expect(owners("agent-runtime.cross-agent-denial")).toEqual(
+      expect.arrayContaining([
+        "a2a-disabled-cross-agent-send",
+        "a2a-allowlist-denied-cross-agent-send",
+      ]),
+    );
+    expect(owners("agent-runtime.cross-agent-dispatch")).not.toContain(
+      "a2a-disabled-cross-agent-send",
+    );
+    const custody = scenarios.find((s) => s.id === "mattermost-message-action-delivery-custody");
+    expect(custody?.coverage?.primary).toEqual([
+      "community-channels.mattermost-delivery-custody",
+      "channels.message-actions",
+    ]);
+    expect(custody?.coverage?.secondary ?? []).toEqual([]);
+    expect(owners("session-memory.wake-session-isolation")).toContain("heartbeat-session-routing");
+    expect(owners("agent-runtime.node-local-inference")).toContain("ollama-paired-node-inference");
+  });
+
   it("inventories runnable multi-actor turn ordering as primary runtime evidence", () => {
     const coverageId = "agent-runtime.session-turn-ordering";
     const sourcePath = "qa/scenarios/channels/channel-multi-actor-ordering.yaml";
@@ -303,27 +327,6 @@ describe("qa coverage report", () => {
         code: "coverage-id-missing-primary-inventory",
         ref: coverageId,
       }),
-    );
-  });
-
-  it("rejects duplicate ownership across YAML and non-YAML catalogs", () => {
-    const scenario = scenarioWithCoverage({
-      primary: [TEST_EXECUTABLE_COVERAGE_ID],
-      executionKind: "script",
-      executionPath: "scripts/test-scenario.ts",
-    });
-
-    expect(() =>
-      buildQaCoverageInventory([scenario], {
-        nonYamlScenarios: [
-          {
-            id: scenario.id,
-            sourcePath: "extensions/qa-lab/src/live-transports/discord/discord-live.runtime.ts",
-          },
-        ],
-      }),
-    ).toThrow(
-      "duplicate qa scenario id(s): test-scenario (qa/scenarios/test/test-scenario.yaml, extensions/qa-lab/src/live-transports/discord/discord-live.runtime.ts)",
     );
   });
 
@@ -538,6 +541,32 @@ describe("qa coverage report", () => {
     expect(report).not.toContain("--provider-mode live-frontier");
   });
 
+  it("groups matching model pins while keeping partial requirements separate", () => {
+    const scenarios = [
+      { requiredProvider: "test-provider" },
+      { requiredModel: "test-model" },
+      {},
+      { requiredProvider: "test-provider", requiredModel: "test-model" },
+      { requiredProvider: "test-provider", requiredModel: "test-model" },
+    ].map((config, index) => {
+      const scenario = scenarioWithCoverage({ primary: [TEST_EXECUTABLE_COVERAGE_ID] });
+      scenario.id = `model-lane-${index}`;
+      scenario.execution.config = config;
+      return scenario;
+    });
+    const report = renderQaScenarioMatchesMarkdownReport({
+      query: "model-lane",
+      matches: findQaScenarioMatches(scenarios, "model-lane"),
+    });
+
+    for (const scenario of scenarios.slice(0, 3)) {
+      expect(report).toContain(`\`pnpm openclaw qa suite --scenario ${scenario.id}\``);
+    }
+    expect(report).toContain(
+      "`pnpm openclaw qa suite --model 'test-provider/test-model' --scenario model-lane-3 --scenario model-lane-4`",
+    );
+  });
+
   it("splits flow commands across channel lanes", () => {
     const scenarios = readQaScenarioPack().scenarios;
     const matches = [
@@ -567,37 +596,13 @@ describe("qa coverage report", () => {
     });
     const report = renderQaScenarioMatchesMarkdownReport({
       query: "mixed",
-      matches: [
-        {
-          ...flowScenario,
-          id: "flow-proof",
-          theme: "test",
-          surfaces: [flowScenario.surface],
-          risk: "unassigned",
-          coverageIds: [
-            ...(flowScenario.coverage?.primary ?? []),
-            ...(flowScenario.coverage?.secondary ?? []),
-          ],
-          docsRefs: [],
-          codeRefs: [],
-          executionKind: flowScenario.execution.kind,
-        },
-        {
-          ...playwrightScenario,
-          id: "playwright-proof",
-          theme: "test",
-          surfaces: [playwrightScenario.surface],
-          risk: "unassigned",
-          coverageIds: [
-            ...(playwrightScenario.coverage?.primary ?? []),
-            ...(playwrightScenario.coverage?.secondary ?? []),
-          ],
-          docsRefs: [],
-          codeRefs: [],
-          executionKind: playwrightScenario.execution.kind,
-          executionPath: playwrightExecutionPath,
-        },
-      ],
+      matches: findQaScenarioMatches(
+        [
+          { ...flowScenario, id: "flow-proof" },
+          { ...playwrightScenario, id: "playwright-proof" },
+        ],
+        "proof",
+      ),
     });
 
     expect(report).toContain("- Suite commands:");

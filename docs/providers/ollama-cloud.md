@@ -36,7 +36,26 @@ Non-interactive onboarding accepts the key directly:
 openclaw onboard --auth-choice ollama-cloud --ollama-cloud-api-key "<key>"
 ```
 
-Onboarding sets the default model to `ollama-cloud/minimax-m2.7`.
+Onboarding sets the default model to the first model in OpenClaw's
+recommended Ollama Cloud list that your key can use. If that lookup can't run
+(offline, or `models.catalogRefresh.enabled: false`), it uses
+`ollama-cloud/minimax-m3`. When `models.providers.ollama-cloud.baseUrl` points
+to a server outside `ollama.com`, onboarding doesn't contact `ollama.com`: it
+uses the first model configured for `ollama-cloud`, or the earlier default
+`ollama-cloud/minimax-m2.7` if none is.
+
+Any model Ollama Cloud serves works as soon as it's selected, including on the
+first run before OpenClaw has listed the account's models.
+
+Ollama retired `minimax-m2.7`, `mistral-large-3:675b`, and
+`nemotron-3-nano:30b` on 2026-11-09. On `https://ollama.com`, a config that
+still names one fails with a message saying so. OpenClaw doesn't change the
+saved config; switch with `openclaw models set`. A custom `baseUrl` that still
+serves one keeps working.
+
+The setup flow rejects `ollama-local`, including when it comes from
+`OLLAMA_API_KEY` or a saved profile. That placeholder only enables local Ollama;
+it is not a hosted API key.
 
 ## Defaults
 
@@ -44,7 +63,8 @@ Onboarding sets the default model to `ollama-cloud/minimax-m2.7`.
 - Base URL: `https://ollama.com`
 - Env var: `OLLAMA_API_KEY`
 - API style: Ollama native `/api/chat`
-- Onboarding default model: `ollama-cloud/minimax-m2.7`
+- Onboarding default model: the first recommended model your key can use,
+  otherwise `ollama-cloud/minimax-m3`
 
 ## When to choose Ollama Cloud
 
@@ -70,14 +90,13 @@ openclaw models list --provider ollama-cloud
 openclaw models set ollama-cloud/kimi-k2.6
 ```
 
-Hosted ids in the live catalog include `deepseek-v4-flash`, `glm-5.2`,
+Hosted ids in the live catalog include `deepseek-v4-pro`, `glm-5.2`,
 `gpt-oss:20b`, `kimi-k3`, and `minimax-m3`. Failed discovery keeps the last
 successful inventory for the same credentials. Without a prior inventory,
 OpenClaw offers bundled suggestions and records the discovery failure. A
 successful empty response clears discovered models; later failures preserve
-that empty result. Retired `kimi-k2.5` remains marked
-deprecated for existing exact references, but is no longer a current hosted
-model.
+that empty result. Retired models are removed from bundled suggestions;
+existing configurations are not rewritten automatically.
 
 Model ids are cloud catalog ids, not local pull names. If a model name works in
 a local Ollama host but is absent from the hosted catalog, use the `ollama`

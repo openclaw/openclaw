@@ -1,15 +1,20 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import type { OpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   registerOpenClawStateDatabaseAsyncResource,
   registerOpenClawStateDatabaseLifecycleListener,
 } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import type { PairedDeviceTokenIdentity } from "./device-pairing-core.types.js";
+import { isPairedDeviceTokenIdentityCurrent } from "./device-pairing-identity.js";
 import type {
   DevicePairingBinding,
   DevicePairingBindingFact,
   DevicePairingCommitReceipt,
+  DevicePairingNodeSnapshot,
 } from "./device-pairing-read.types.js";
+import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
 type Publication = {
   identity: string;
@@ -20,6 +25,8 @@ type Publication = {
   mutation?: object;
   complete: boolean;
   rows: Map<string, DevicePairingBinding | null>;
+  devices: Record<string, PairedDevice | null>;
+  nodes?: DevicePairingNodeSnapshot;
   pending: Set<() => void>;
 };
 
@@ -55,6 +62,16 @@ const publications = resolveGlobalSingleton(
   },
 );
 
+export function invalidateDevicePairingNodeSnapshot(path: string): void {
+  const publication = publications.get(path);
+  if (publication) {
+    publication.epoch++;
+    publication.nodes = undefined;
+    publication.devices = Object.create(null);
+    publication.complete = false;
+  }
+}
+
 export function captureDevicePairingPublication(admission: OpenClawStateDatabaseReadAdmission) {
   const path = admission.databasePath;
   const { identity } = admission;
@@ -75,6 +92,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       blocked: false,
       complete: false,
       rows: new Map(),
+      devices: Object.create(null),
       pending: new Set(),
     };
   }
@@ -86,16 +104,51 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   const install = (rows: readonly DevicePairingBindingFact[]) => {
     for (const row of rows) {
       captured.rows.set(row.deviceId, row.binding ? { ...row.binding } : null);
+      captured.devices[row.deviceId] = structuredClone(row.device);
     }
   };
   return {
+    readDevice(deviceId: string) {
+      for (const service of captured.pending) {
+        service();
+      }
+      if (publications.get(path) !== captured || captured.blocked) {
+        return undefined;
+      }
+      const device = captured.devices[deviceId];
+      return device === undefined && !captured.complete
+        ? undefined
+        : structuredClone(device ?? null);
+    },
     isCurrent: () =>
       publications.get(path) === captured && captured.epoch === epoch && !captured.mutation,
     completeRevision: () =>
       !captured.blocked && captured.complete ? captured.revision : undefined,
+    readNodes() {
+      for (const service of captured.pending) {
+        service();
+      }
+      if (publications.get(path) !== captured || captured.blocked || !captured.complete) {
+        return undefined;
+      }
+      if (!captured.nodes) {
+        const bindings = new Map<string, DevicePairingBinding>();
+        for (const [deviceId, binding] of captured.rows) {
+          if (binding) {
+            bindings.set(deviceId, Object.freeze({ ...binding }));
+          }
+        }
+        const paired = Object.values(captured.devices)
+          .filter((device) => device !== null)
+          .toSorted((a, b) => b.approvedAtMs - a.approvedAtMs);
+        captured.nodes = Object.freeze({ paired: freezeTrustedJsonSnapshot(paired), bindings });
+      }
+      return captured.nodes;
+    },
     fail() {
       if (publications.get(path) === captured && captured.epoch === epoch) {
         captured.blocked = true;
+        captured.nodes = undefined;
       }
     },
     publish(
@@ -115,10 +168,12 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       }
       if (captured.revision !== revision) {
         captured.epoch++;
-      }
-      if (complete || captured.revision !== revision) {
-        captured.rows.clear();
+        captured.nodes = undefined;
         captured.complete = false;
+      }
+      if (complete) {
+        captured.rows.clear();
+        captured.devices = Object.create(null);
       }
       captured.revision = revision;
       install(rows);
@@ -128,7 +183,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
     },
     beginMutation() {
       captured.epoch++;
-      captured.blocked = true;
       const mutation = {};
       captured.mutation = mutation;
       return {
@@ -136,21 +190,22 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
           if (publications.get(path) !== captured || captured.mutation !== mutation) {
             return;
           }
-          if (receipt.beforeRevision !== captured.revision) {
-            captured.complete = false;
-            captured.rows.clear();
+          captured.complete &&= receipt.beforeRevision === captured.revision;
+          if (receipt.revision !== captured.revision) {
+            captured.nodes = undefined;
           }
           install(receipt.changed);
           captured.revision = receipt.revision;
           captured.blocked = false;
           captured.mutation = undefined;
-          // A reader admitted during this transaction cannot republish its older snapshot.
           captured.epoch++;
         },
         finish(settled: boolean) {
           if (settled && captured.mutation === mutation) {
             captured.mutation = undefined;
             captured.epoch++;
+          } else if (!settled && captured.mutation === mutation) {
+            captured.blocked = true;
           }
         },
       };
@@ -162,11 +217,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   };
 }
 
-/** Unknown facts suppress use without declaring an otherwise live node revoked. */
-export function getPublishedPairedDeviceBinding(
-  deviceId: string,
-  baseDir?: string,
-): DevicePairingBinding | null {
+function currentDevicePublication(deviceId: string, baseDir?: string): Publication {
   const path = resolveOpenClawStateSqlitePath(
     baseDir ? { ...process.env, OPENCLAW_STATE_DIR: baseDir } : process.env,
   );
@@ -181,6 +232,51 @@ export function getPublishedPairedDeviceBinding(
   ) {
     throw new Error("Device pairing authority requires a current worker publication");
   }
+  return publication;
+}
+
+export function getPublishedPairedDeviceBinding(
+  deviceId: string,
+  baseDir?: string,
+): DevicePairingBinding | null {
+  const publication = currentDevicePublication(deviceId, baseDir);
   const binding = publication.rows.get(deviceId);
   return binding ? { ...binding } : null;
+}
+
+function resolvePublishedPairedDeviceTokenExact(
+  identity: PairedDeviceTokenIdentity,
+  role: string,
+  scopes: readonly string[],
+): DeviceAuthToken | null {
+  const device = currentDevicePublication(identity.deviceId).devices[identity.deviceId];
+  const token = device?.tokens?.[role];
+  const granted = token?.scopes;
+  return device &&
+    token &&
+    granted &&
+    granted.length === scopes.length &&
+    granted.every((scope) => scopes.includes(scope)) &&
+    isPairedDeviceTokenIdentityCurrent(device, role, identity, scopes)
+    ? token
+    : null;
+}
+
+export function isPublishedPairedDeviceTokenExact(
+  identity: PairedDeviceTokenIdentity,
+  role: string,
+  scopes: readonly string[],
+): boolean {
+  return resolvePublishedPairedDeviceTokenExact(identity, role, scopes) !== null;
+}
+
+export function getPublishedPairedDeviceTokenGrant(
+  identity: PairedDeviceTokenIdentity,
+  role: string,
+  scopes: readonly string[],
+): Pick<DeviceAuthToken, "person" | "issuer"> | null {
+  const token = resolvePublishedPairedDeviceTokenExact(identity, role, scopes);
+  return token
+    ? { person: structuredClone(token.person), issuer: structuredClone(token.issuer) }
+    : null;
 }

@@ -1,9 +1,9 @@
-/** Sanitized support reports for migration failure recovery. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { prepareGithubIssue } from "../infra/github-issue.js";
+import { resolveOsHomeDir } from "../infra/home-dir.js";
 import type { DoctorSessionSqliteIssue } from "../infra/session-sqlite-migration-issues.js";
 import {
   canonicalMigrationFilePath,
@@ -11,6 +11,7 @@ import {
   filterRestoreManifestTargets,
   writeSessionSqliteMigrationManifest,
   type SessionSqliteMigrationGithubIssue,
+  type SessionSqliteMigrationManifest,
   type SessionSqliteMigrationTargetInput,
   type SessionSqliteMigrationTargetManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
@@ -38,29 +39,20 @@ export function writeSessionSqliteMigrationFailureReports(
       ? filterRestoreManifestTargets(manifest, params.trustedTargets)
       : manifest.targets
     : [];
-  const payload = {
-    failedAt: manifest?.failedAt,
-    generatedAt: new Date().toISOString(),
-    manifestPath: sanitizeFailureReportText(shortenFailureReportPath(manifestPath)),
-    reason: params.reason,
-    recoveryCommand: "openclaw doctor --session-sqlite recover --github-issue",
-    restoreStatus: manifest?.restore?.status ?? "not_attempted",
-    runId: manifest?.runId ?? path.basename(manifestPath, ".json"),
-    targets: targets.map((target) => {
-      const { issues, recoveryIssues } = collectFailureReportIssues(target, params.recoveryTargets);
-      return {
-        agentId: sanitizeFailureReportText(target.agentId),
-        completedMoves: target.completedMoves.length,
-        issues,
-        recoveryIssues,
-        plannedMoves: target.plannedMoves.length,
-        sqlitePath: sanitizeFailureReportText(shortenFailureReportPath(target.sqlitePath)),
-        storePath: sanitizeFailureReportText(shortenFailureReportPath(target.storePath)),
-        validationBeforeArchive: target.validationBeforeArchive,
-      };
-    }),
-    version: VERSION,
-  };
+  const home = resolveOsHomeDir();
+  const payload = createFailureReportPayload(
+    manifestPath,
+    manifest,
+    params.reason,
+    targets.map((target) =>
+      createFailureReportTarget(
+        target,
+        collectFailureReportIssues(target, home, params.recoveryTargets),
+        home,
+      ),
+    ),
+    home,
+  );
   fs.writeFileSync(jsonPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
   fs.writeFileSync(markdownPath, renderFailureMarkdown(payload), { mode: 0o600 });
   if (manifest) {
@@ -75,6 +67,7 @@ export function writeSessionSqliteMigrationFailureReports(
 
 function collectFailureReportIssues(
   target: SessionSqliteMigrationTargetManifest,
+  home: string | undefined,
   recoveryTargets: readonly DoctorSessionSqliteTargetReport[] = [],
 ): { issues: DoctorSessionSqliteIssue[]; recoveryIssues?: DoctorSessionSqliteIssue[] } {
   const recoveryTarget = recoveryTargets.find(
@@ -89,9 +82,10 @@ function collectFailureReportIssues(
   for (const issue of [...target.issues, ...(recoveryTarget?.issues ?? [])]) {
     issues.set(JSON.stringify([issue.code, issue.message, issue.sessionKey]), issue);
   }
+  const replacements = failureReportPathReplacements(target, home);
   const sanitize = (issue: DoctorSessionSqliteIssue): DoctorSessionSqliteIssue => ({
     code: issue.code,
-    message: sanitizeFailureIssueMessage(issue, target),
+    message: sanitizeFailureIssueMessage(issue, replacements, home),
     sessionKey: issue.sessionKey ? redactSessionKey(issue.sessionKey) : undefined,
   });
   return {
@@ -121,30 +115,30 @@ export function createSessionSqliteMigrationFailureIssue(
   if (bodyPath && !persistedBody) {
     return undefined;
   }
+  const home = resolveOsHomeDir();
   const reportBody =
     persistedBody ??
-    renderFailureMarkdown({
-      failedAt: manifest.failedAt,
-      generatedAt: new Date().toISOString(),
-      manifestPath: sanitizeFailureReportText(shortenFailureReportPath(manifestPath)),
-      reason: "session SQLite migration failed",
-      recoveryCommand: "openclaw doctor --session-sqlite recover --github-issue",
-      restoreStatus: manifest.restore?.status ?? "not_attempted",
-      runId: manifest.runId,
-      targets: targets.map((target) => ({
-        agentId: sanitizeFailureReportText(target.agentId),
-        completedMoves: target.completedMoves.length,
-        issues: target.issues.map((issue) => ({
-          code: issue.code,
-          message: sanitizeFailureIssueMessage(issue, target),
-        })),
-        plannedMoves: target.plannedMoves.length,
-        sqlitePath: sanitizeFailureReportText(shortenFailureReportPath(target.sqlitePath)),
-        storePath: sanitizeFailureReportText(shortenFailureReportPath(target.storePath)),
-        validationBeforeArchive: target.validationBeforeArchive,
-      })),
-      version: VERSION,
-    });
+    renderFailureMarkdown(
+      createFailureReportPayload(
+        manifestPath,
+        manifest,
+        "session SQLite migration failed",
+        targets.map((target) => {
+          const replacements = failureReportPathReplacements(target, home);
+          return createFailureReportTarget(
+            target,
+            {
+              issues: target.issues.map((issue) => ({
+                code: issue.code,
+                message: sanitizeFailureIssueMessage(issue, replacements, home),
+              })),
+            },
+            home,
+          );
+        }),
+        home,
+      ),
+    );
   const body = [
     "OpenClaw doctor generated this sanitized report from a local session SQLite migration recovery.",
     "",
@@ -163,7 +157,6 @@ export type SessionSqliteMigrationGithubIssueClaim = {
   status: "claimed" | "existing";
 };
 
-/** Claims one exact support payload before any request or browser handoff can publish it. */
 export function claimSessionSqliteMigrationGithubIssue(
   manifestPath: string,
   issue: { marker: string; title: string },
@@ -177,8 +170,6 @@ export function claimSessionSqliteMigrationGithubIssue(
   if (manifest.failureReports.githubIssue) {
     return { issue: manifest.failureReports.githubIssue, status: "existing" };
   }
-  // Consent releases maintenance ownership. Recheck the saved report under the claim lock
-  // so a peer recovery cannot leave a durable receipt for a different approved payload.
   const currentIssue = createSessionSqliteMigrationFailureIssue(manifestPath);
   if (!currentIssue || prepareGithubIssue(currentIssue).marker !== issue.marker) {
     return undefined;
@@ -194,7 +185,6 @@ export function claimSessionSqliteMigrationGithubIssue(
   return { issue: claimed, status: "claimed" };
 }
 
-/** Releases a claim only after the caller proves no public request or browser handoff occurred. */
 export function clearSessionSqliteMigrationGithubIssueClaim(
   manifestPath: string,
   marker: string,
@@ -236,26 +226,46 @@ function resolveFailureReportPaths(manifestPath: string): {
   };
 }
 
-function renderFailureMarkdown(payload: {
-  failedAt?: string;
-  generatedAt: string;
-  manifestPath: string;
-  reason: string;
-  recoveryCommand: string;
-  restoreStatus: string;
-  runId: string;
-  targets: Array<{
-    agentId: string;
-    completedMoves: number;
+function createFailureReportTarget(
+  target: SessionSqliteMigrationTargetManifest,
+  evidence: {
     issues: DoctorSessionSqliteIssue[];
     recoveryIssues?: DoctorSessionSqliteIssue[];
-    plannedMoves: number;
-    sqlitePath: string;
-    storePath: string;
-    validationBeforeArchive: string;
-  }>;
-  version: string;
-}): string {
+  },
+  home: string | undefined,
+) {
+  return {
+    agentId: sanitizeFailureReportText(target.agentId),
+    completedMoves: target.completedMoves.length,
+    ...evidence,
+    plannedMoves: target.plannedMoves.length,
+    sqlitePath: sanitizeFailureReportText(shortenFailureReportPath(target.sqlitePath, home)),
+    storePath: sanitizeFailureReportText(shortenFailureReportPath(target.storePath, home)),
+    validationBeforeArchive: target.validationBeforeArchive,
+  };
+}
+
+function createFailureReportPayload(
+  manifestPath: string,
+  manifest: SessionSqliteMigrationManifest | undefined,
+  reason: string,
+  targets: ReturnType<typeof createFailureReportTarget>[],
+  home: string | undefined,
+) {
+  return {
+    failedAt: manifest?.failedAt,
+    generatedAt: new Date().toISOString(),
+    manifestPath: sanitizeFailureReportText(shortenFailureReportPath(manifestPath, home)),
+    reason,
+    recoveryCommand: "openclaw doctor --session-sqlite recover --github-issue",
+    restoreStatus: manifest?.restore?.status ?? "not_attempted",
+    runId: manifest?.runId ?? path.basename(manifestPath, ".json"),
+    targets,
+    version: VERSION,
+  };
+}
+
+function renderFailureMarkdown(payload: ReturnType<typeof createFailureReportPayload>): string {
   const lines = [
     "# Session SQLite Migration Failure",
     "",
@@ -309,31 +319,45 @@ function sanitizeFailureReportText(value: string): string {
   return truncateUtf16Safe(sanitized, 500);
 }
 
-function shortenFailureReportPath(filePath: string): string {
-  const home = process.env.HOME;
+function shortenFailureReportPath(filePath: string, home: string | undefined): string {
   if (home && filePath.startsWith(`${home}${path.sep}`)) {
     return `~${path.sep}${path.relative(home, filePath)}`;
   }
   return filePath;
 }
 
-function sanitizeFailureIssueMessage(
-  issue: DoctorSessionSqliteIssue,
+function failureReportPathReplacements(
   target: SessionSqliteMigrationTargetManifest,
-): string {
-  let message = issue.message;
+  home: string | undefined,
+): ReadonlyArray<readonly [string, string]> {
+  const replacements = new Map<string, string>();
   for (const filePath of [
     target.storePath,
     target.sqlitePath,
     ...target.plannedMoves.flatMap((move) => [move.sourcePath, move.archivePath]),
     ...target.completedMoves.flatMap((move) => [move.sourcePath, move.archivePath]),
   ]) {
-    message = message.split(filePath).join(shortenFailureReportPath(filePath));
+    const shortened = shortenFailureReportPath(filePath, home);
+    if (shortened !== filePath && (!home || shortened !== `~${filePath.slice(home.length)}`)) {
+      replacements.set(filePath, shortened);
+    }
+  }
+  return [...replacements];
+}
+
+function sanitizeFailureIssueMessage(
+  issue: DoctorSessionSqliteIssue,
+  replacements: ReadonlyArray<readonly [string, string]>,
+  home: string | undefined,
+): string {
+  let message = issue.message;
+  for (const [filePath, shortened] of replacements) {
+    message = message.split(filePath).join(shortened);
   }
   if (issue.sessionKey) {
     message = message.split(issue.sessionKey).join(redactSessionKey(issue.sessionKey));
   }
-  message = redactAbsoluteHomePaths(message);
+  message = redactAbsoluteHomePaths(message, home);
   return sanitizeFailureReportText(message);
 }
 
@@ -345,10 +369,13 @@ function redactSessionKey(sessionKey: string): string {
   return `[redacted-session-key:${randomUUID().slice(0, 8)}]`;
 }
 
-function redactAbsoluteHomePaths(value: string): string {
-  const home = process.env.HOME;
+function redactAbsoluteHomePaths(value: string, home: string | undefined): string {
   if (!home) {
     return value;
   }
-  return value.split(home).join("~");
+  let redacted = value;
+  for (const prefix of new Set([home, home.replaceAll("\\", "/"), home.replaceAll("/", "\\")])) {
+    redacted = redacted.split(prefix).join("~");
+  }
+  return redacted;
 }

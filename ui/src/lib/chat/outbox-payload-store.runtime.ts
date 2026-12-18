@@ -1,6 +1,14 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { generateUUID } from "../uuid.ts";
+import {
+  attachmentBlob,
+  attachmentSize,
+  usesTemporaryWebKitStorage,
+  isStoredAttachmentData,
+  type StoredAttachment,
+} from "./attachment-storage.ts";
 import type { ChatQueueItem, DurableComposerDraftAttachment } from "./chat-types.ts";
 import {
   openControlUiDatabase,
@@ -11,8 +19,6 @@ import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
 const STORE_NAME = "outboxPayloads";
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
-// Never evict a queued input to admit another one. The origin-wide bound also
-// bounds orphaned payloads after a tab closes without retiring its metadata.
 const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 const MAX_RETAINED_PAYLOADS = 1000;
 export type OutboxPayloadFailure = "capacity" | "unavailable" | "missing";
@@ -30,7 +36,7 @@ type StoredPayload = {
   key: string;
   owner: PayloadOwner;
   bytes: number;
-  attachments: DurableComposerDraftAttachment[];
+  attachments: StoredAttachment[];
 };
 
 function storageFailure(error: unknown): { status: "failed"; reason: OutboxPayloadFailure } {
@@ -45,18 +51,26 @@ function storageFailure(error: unknown): { status: "failed"; reason: OutboxPaylo
 
 export async function writeOutboxPayload(
   owner: PayloadOwner,
-  attachments: DurableComposerDraftAttachment[],
+  attachments: StoredAttachment[],
 ): Promise<PayloadResult<PayloadReference>> {
-  const bytes = attachments.reduce((total, attachment) => total + attachment.blob.size, 0);
+  const bytes = attachments.reduce((total, attachment) => total + attachmentSize(attachment), 0);
   if (bytes > MAX_PAYLOAD_BYTES) {
     return { status: "failed", reason: "capacity" };
   }
   try {
+    const stored =
+      usesTemporaryWebKitStorage() && attachments.some(({ blob }) => blob instanceof Blob)
+        ? await Promise.all(
+            attachments.map(async ({ blob, ...metadata }) => ({
+              ...metadata,
+              blob: blob instanceof Blob ? await blob.arrayBuffer() : blob,
+            })),
+          )
+        : attachments;
     const database = await openControlUiDatabase();
     const transaction = database.transaction(STORE_NAME, "readwrite", { durability: "strict" });
     const completed = transactionComplete(transaction);
     const store = transaction.objectStore(STORE_NAME);
-    // IDB serializes this capacity check with every writer, including other tabs.
     const records: unknown[] = await requestResult(store.getAll()).catch(async (error: unknown) => {
       await completed;
       throw error;
@@ -82,7 +96,7 @@ export async function writeOutboxPayload(
       owner.queueId,
       generateUUID(),
     ]);
-    store.add({ key, owner, bytes, attachments } satisfies StoredPayload);
+    store.add({ key, owner, bytes, attachments: stored } satisfies StoredPayload);
     await completed;
     return {
       status: "ready",
@@ -129,17 +143,20 @@ export async function readOutboxPayload(
     for (const entry of value.attachments) {
       if (
         !isRecord(entry) ||
-        !(entry.blob instanceof Blob) ||
+        !isStoredAttachmentData(entry.blob) ||
         typeof entry.mimeType !== "string" ||
         (entry.origin !== undefined && entry.origin !== "paste" && entry.origin !== "file") ||
-        (entry.fileName !== undefined && typeof entry.fileName !== "string") ||
-        (entry.sizeBytes !== undefined && entry.sizeBytes !== entry.blob.size)
+        (entry.fileName !== undefined && typeof entry.fileName !== "string")
       ) {
+        return { status: "failed", reason: "missing" };
+      }
+      const blob = attachmentBlob(entry.blob, entry.mimeType);
+      if (entry.sizeBytes !== undefined && entry.sizeBytes !== blob.size) {
         return { status: "failed", reason: "missing" };
       }
       const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
       attachments.push({
-        blob: entry.blob,
+        blob,
         mimeType: entry.mimeType,
         ...(entry.origin ? { origin: entry.origin } : {}),
         ...(selectionAnnotation ? { selectionAnnotation } : {}),
@@ -160,9 +177,6 @@ export async function readOutboxPayload(
 
 export async function removeOutboxPayloads(references: readonly PayloadReference[]): Promise<void> {
   try {
-    // Duplicated storage carries the source marker until adoption finishes. Only
-    // the current document identity can authorize deletion. Lockless documents
-    // rotate that identity before touching copied metadata.
     const tabId = await outboxPayloadTab();
     const owned = references.filter((reference) => reference.tabId === tabId);
     if (!owned.length) {
@@ -175,10 +189,7 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
       store.delete(reference.key);
     }
     await transactionComplete(transaction);
-  } catch {
-    // Metadata retirement is authoritative. A failed cleanup consumes the bounded
-    // origin budget; it must not resurrect the row or turn an ACK into a retry.
-  }
+  } catch {}
 }
 
 const TAB_STORAGE_KEY = "openclaw.control.outboxTab.v1";
@@ -191,9 +202,6 @@ export function outboxPayloadTab(): Promise<string> {
     }
     const locks = globalThis.navigator?.locks;
     if (!locks) {
-      // Plain HTTP has IndexedDB and sessionStorage but no Web Locks. A fresh
-      // document identity makes reloads and duplicated tabs adopt copied bytes
-      // without ever gaining deletion authority over the source payload.
       const id = generateUUID();
       storage.setItem(TAB_STORAGE_KEY, id);
       return id;
@@ -203,8 +211,6 @@ export function outboxPayloadTab(): Promise<string> {
         void locks
           .request(`openclaw-outbox:${id}`, { ifAvailable: true }, (lock) => {
             resolve(Boolean(lock));
-            // A document holds its tab identity until the browser destroys it. A
-            // duplicated sessionStorage must claim a new identity before using bytes.
             return lock ? new Promise<void>(() => {}) : undefined;
           })
           .catch(reject);
@@ -222,28 +228,26 @@ export function outboxPayloadTab(): Promise<string> {
   }));
 }
 
-// A connected client must finish recovery resolution; an offline client may
-// retain the exact owner it previously authenticated, but never infer a new one.
-const knownOwners = new WeakMap<object, string>();
 type RecoveryHost = {
-  client?: { recoveryScope?: string; recoveryScopeReady?: boolean } | null;
+  client?: OfflineStorageClient | null;
   connected?: boolean;
+  settings?: { gatewayUrl?: string | null };
 };
-export function observeOutboxRecoveryOwner(host: RecoveryHost): string | undefined {
-  const client = host.client;
-  if (!client || (host.connected && !client.recoveryScopeReady)) {
-    return undefined;
-  }
-  if (client.recoveryScopeReady && client.recoveryScope) {
-    knownOwners.set(client, client.recoveryScope);
-  }
-  const remembered = knownOwners.get(client);
-  return remembered === client.recoveryScope ? remembered : undefined;
+export function outboxStorageScope(host: RecoveryHost): string | undefined {
+  const owner = readOfflineStorageScope(host);
+  return owner
+    ? JSON.stringify([host.settings?.gatewayUrl?.trim() || "default", owner])
+    : undefined;
+}
+
+export function outboxPayloadCanRecover(host: RecoveryHost, item: ChatQueueItem): boolean {
+  return (
+    (!item.storageScope || item.storageScope === outboxStorageScope(host)) &&
+    (!item.attachmentPayload ||
+      item.attachmentPayload.recoveryScope === readOfflineStorageScope(host))
+  );
 }
 
 export function outboxPayloadMatchesOwner(host: RecoveryHost, item: ChatQueueItem): boolean {
-  return (
-    !item.attachmentPayload ||
-    item.attachmentPayload.recoveryScope === observeOutboxRecoveryOwner(host)
-  );
+  return Boolean(item.storageScope && outboxPayloadCanRecover(host, item));
 }

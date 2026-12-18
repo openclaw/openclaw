@@ -12,17 +12,21 @@ title: "Goal"
 <a id="goal" />
 
 A **goal** is one durable objective attached to the current OpenClaw session.
-It gives the agent and the operator a shared target for long-running work,
-without turning that target into a background task, reminder, cron job, or
-standing order.
+It gives the agent and the operator a shared target for long-running work.
+In built-in chat runs and supported local or cloud-worker Codex sessions, OpenClaw continues
+pursuing an active goal after a normal turn finishes, even when the model ends with a final reply instead of calling
+another tool. A goal is not a reminder, cron job, or standing order.
+
+A scheduled automation in the same conversation can work on an active goal, but
+finishing the automation does not start a Goal turn. One-shot jobs can
+[rearm themselves](/automation/cron-jobs/payloads); to continue in chat, send a
+message or resume the Goal. Background command completions from an automation
+do not start a Goal turn either, except stored completions replayed after a
+Gateway restart, which can.
 
 Goals are session state: they move with the session key, survive process
 restarts, and appear in `/goal`, the model-facing goal tools, and the TUI
 footer.
-
-Detached command completions return to the originating user-facing thread, so
-the next turn continues to see the same goal even when command execution used
-a separate sandbox policy session.
 
 ## Quick start
 
@@ -36,13 +40,9 @@ a separate sandbox policy session.
 /goal clear
 ```
 
-`start` is optional: `/goal get CI green for PR 87469` also creates a goal,
-OpenClaw treats any text after `/goal` that is not a known action word as a
-new objective.
-
-Explicit actions such as `start` and `edit` preserve line breaks, indentation,
-and repeated spaces inside the objective. Leading and trailing whitespace is
-trimmed.
+`start` is optional: any text after `/goal` that is not an action word creates a
+goal. `start` and `edit` keep line breaks and spacing inside the objective; leading
+and trailing whitespace is trimmed.
 
 ## What goals are for
 
@@ -71,8 +71,10 @@ Status: active
 Objective: get CI green for PR 87469 and push the fix
 Tokens used: 12k
 Token budget: 12k/50k
+Settled automatic turns: 3
 
 Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
+If progress stops, check queued inputs and worker results. When the session is idle, use /goal resume.
 ```
 
 | Command                                             | Effect                                                                   |
@@ -83,209 +85,207 @@ Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
 | `/goal <objective>`                                 | Also creates a new goal (any text that is not a recognized action word). |
 | `/goal edit <objective>`                            | Reword the current objective; status and token accounting stay put.      |
 | `/goal pause [note]`                                | Pause an active goal.                                                    |
-| `/goal resume [note]`                               | Resume a paused, blocked, usage-limited, or budget-limited goal.         |
+| `/goal resume [note]`                               | Resume a paused, blocked, limited, completed, or stalled active goal.    |
 | `/goal complete [note]`                             | Mark the goal achieved.                                                  |
 | `/goal done [note]`                                 | Alias for `complete`.                                                    |
 | `/goal block [note]`                                | Mark the goal blocked.                                                   |
 | `/goal blocked [note]`                              | Alias for `block`.                                                       |
 | `/goal clear`                                       | Remove the goal from the session.                                        |
 
-Only one goal can exist on a session at a time. Starting a second goal fails
-with `Goal error: goal already exists` until the current one is cleared.
+`Settled automatic turns` increases when an automatic turn settles; an
+unchanged count can mean a worker is running or a turn is queued.
 
-`/goal start` does not take a token-budget flag. Only the model-facing `create_goal` tool can set a budget.
+A session has at most one goal. Starting a new goal after the current one is
+complete replaces it with a fresh goal and token accounting; history stays
+intact. For an unfinished goal, submitting a new objective through
+`/goal <objective>` or the Goal composer asks whether to replace the objective.
+Confirming keeps the goal's status, identity, token accounting, and budget (an
+exhausted budget is not reset); the next automatic turn reads the new objective.
+If the goal changes before you confirm, confirm again. Completed goals cannot be
+edited.
+
+In text CLI/TUI commands, starting a second goal while one is unfinished fails
+with `Goal error: goal already exists`. Resume, edit, or clear it first.
 
 ## Statuses
 
-- `active`: the session is pursuing the goal.
-- `paused`: the operator paused the goal, or its run ended with an error or
-  timeout. `/goal resume` makes it active again. A failed run preserves the
-  objective and records the error as a status note; sending an ordinary message
-  does not automatically resume the goal. Errors that recover through a retry
-  do not pause it.
+- `active`: the session is pursuing the goal. A turn that fails, times out, or
+  is stopped does not queue the next automatic turn, but the goal stays active
+  and continues after your next message. When the session is idle, **Resume**
+  (or `/goal resume`) starts the next turn right away.
+- `paused`: you paused the goal with `/goal pause` or the pause button.
+  `/goal resume` makes it active again. Sending an ordinary message does not
+  automatically resume a paused goal.
 - `blocked`: the agent or operator reported a real blocker. `/goal resume`
   makes it active again when new information or state is available.
 - `budget_limited`: the configured token budget was reached. `/goal resume`
   restarts pursuit from the same objective with a fresh budget window.
-- `usage_limited`: reserved for a future usage-limit stop state. `/goal
-resume` restarts pursuit the same way.
-- `complete`: the goal was achieved. Complete goals are terminal. Use `/goal
-clear` before starting another goal. Repeating completion preserves the original
-  completion time, including when you add a status note.
+- `usage_limited`: settled token usage is unavailable for the Goal, for example
+  after a CLI turn that reports no usage or a provider failure before usage arrives.
+  Check the provider or CLI result before explicitly resuming it.
+- `complete`: the goal was achieved. `/goal resume` or **Resume** pursues the
+  same objective again, keeping its identity and token accounting (with a fresh
+  window if the budget was reached).
+
+An inactive status only stops automatic pursuit. The agent can still do work you
+request within its tool permissions without changing the goal.
 
 `/new` and `/reset` clear the current session goal, since they intentionally
 start fresh session context.
 
 ## Token budgets
 
-Goals can have an optional positive token budget, set through the
-`create_goal` tool's `token_budget` parameter. The budget is measured from the
-session's fresh token count at goal-creation time. If the session only has a
-stale or unknown token snapshot when the goal starts, OpenClaw waits for the
-next fresh snapshot and uses that as the baseline, so tokens spent before the
-goal existed are not charged to it.
+Goals can have an optional positive token budget, set only through the
+`create_goal` tool's `token_budget` parameter (`/goal start` has no budget
+flag). The model omits it unless you ask for a budget; transports that require
+every argument can pass `null`. Goals count settled model tokens for turns that
+start with the Goal active, including CLI backend usage, but not the turn that
+called `create_goal`. If a turn's usage is unavailable, a budgeted goal stops
+with `usage_limited` instead of assuming zero.
 
-The model should omit `token_budget` unless you explicitly request a budget.
-Transports that require every tool argument can pass `null` for no budget.
-
-When usage reaches the budget, the goal moves to `budget_limited`. This does
-not delete the goal or erase the objective. It tells the operator and the
-agent that the goal is no longer actively being pursued until it is resumed or
-cleared. Resuming starts a new budget window at the current fresh token
-count.
-
-Token budgets are a session-goal guardrail, not a billing cap. Provider
-quota, cost reporting, and context-window behavior still use the normal
-OpenClaw usage and model controls.
+When usage reaches the budget, the goal moves to `budget_limited`; the objective
+is kept. Resuming starts a new budget window. Budgets are a goal guardrail, not a
+billing cap.
 
 ## Model tools
 
 OpenClaw exposes three goal tools to agent harnesses:
 
-| Tool          | Purpose                                                                                                                  |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `get_goal`    | Read the current session goal: status, objective, token usage, and token budget.                                         |
-| `create_goal` | Create a goal only when the user or system instructions explicitly request one. Fails if the session already has a goal. |
-| `update_goal` | Mark the goal `complete` or `blocked`.                                                                                   |
+| Tool          | Purpose                                                                                                      |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| `get_goal`    | Read the current session goal: status, objective, token usage, and token budget.                             |
+| `create_goal` | Create a goal only when explicitly requested. Replaces a completed goal; fails if an unfinished goal exists. |
+| `update_goal` | Mark the goal `complete` or `blocked`, or explicitly `resume` or `clear` it.                                 |
 
-The model cannot silently pause, resume, clear, or replace a goal. Those stay
-operator/session controls through `/goal` and reset commands, so the agent
-can report achievement or a genuine blocker without quietly moving the
-target.
+You can ask the agent in chat to resume or clear the goal. It passes the
+`get_goal` ID as `goal_id` with `status: "resume"` or `status: "clear"`, so it
+cannot change a replacement goal by mistake. Clear does not mark the goal
+achieved or delete the conversation. An ordinary reply or approval of another
+task does not authorize restarting or discarding a goal; if unclear, the agent
+asks first.
 
-`update_goal` should mark a goal `complete` only when the objective is
-verified against the full objective with no required work remaining. It should
-mark a goal `blocked` only after the same blocking condition recurs for at least
-three consecutive goal turns, not for ordinary difficulty or missing polish.
-Resuming a blocked goal starts a fresh count of three consecutive turns. Earlier
-blocked turns do not count toward it.
-A nearly exhausted budget does not justify marking unfinished work complete.
-Updating goal status does not send a chat reply. The agent must still provide
-the user's requested final response.
+The agent marks a goal `complete` only when the full objective is verified, never
+because the budget is nearly spent. A turn cannot complete or block a goal that
+was edited or replaced while it ran.
+
+The agent marks the goal `blocked` immediately when a confirmed authorization
+limit prevents a required action and no meaningful authorized work remains. For
+other blockers, the same condition must recur on three consecutive goal turns
+with no progress possible; resuming resets the count. After updating the goal,
+the agent gives its final response and, if blocked, says what would unblock it.
 
 ## Goal context on every turn
 
 Every user/chat turn with an active goal includes this user-role context line:
 
 ```text
-Active goal: <objective> — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.
+Active goal: <objective> — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.
 ```
 
 OpenClaw keeps the line compact by truncating long objectives. Paused,
-blocked, budget-limited, usage-limited, and complete goals are not injected,
-so an operator stop remains in effect until the goal is resumed.
+blocked, budget-limited, usage-limited, and complete goals are not injected.
+
+## Automatic continuation
+
+After a turn finishes normally with the goal still active, OpenClaw queues a
+hidden nudge: **Advance the active goal; keep it active until fully achieved.**
+This repeats after every settled continuation. No nudge follows an error,
+timeout, provider refusal, Stop, or an automatic turn that called no tools.
+
+Nudges run through the normal follow-up queue after the previous turn's delivery
+settles, with normal permissions, and do not appear as human messages. Queued
+user input and child or tool continuations go first. When a turn waits for
+children or a detached Codex result, the goal continues from the turn that
+receives the result and ends normally. A stale nudge never pursues a goal that
+was cleared, replaced, completed, blocked, paused, or limited.
+
+**Stop** cancels current work and pending follow-ups but does not change the
+goal; the next turn that ends normally continues it. Only `/goal pause` and the
+pause button pause a goal, and only an explicit request resumes it.
+
+Each settled automatic turn increments `continuationTurns`, including the one
+that completes the goal.
+
+Automatic nudges apply to built-in chat and auto-reply runs, including
+cloud-worker turns, and supported local and cloud-worker Codex sessions. Other
+external runtimes, heartbeat turns, and scheduled work do not start automatic
+Goal turns. A saved goal does not start a process or schedule after shutdown.
 
 ## Control UI
 
-Select **Goal** from the command picker with Enter, Tab, or a click, then type
-the objective and choose **Start goal**. Typing `/goal start` followed by a
-space, or submitting `/goal start` without an objective, also opens Goal mode.
-Sending bare `/goal`, even after dismissing
-the picker, opens the composer instead of adding a command to the conversation.
-An empty objective cannot be submitted.
+Select **Goal** from the command picker, type the objective, and choose
+**Start goal**. Typing `/goal start` and a space (or `set`/`create`), sending bare `/goal`,
+or typing anything after `/goal` that cannot be a subcommand (`/goal l` is
+enough) also opens Goal mode, with the command prefix removed. Deleting the whole
+objective returns to command mode. In Goal mode the text is literal: `clear` or
+`/stop` do not become commands. Enter submits; empty objectives are never sent.
+Escape or Cancel keeps the text as a normal chat draft.
 
-The composer shows a Goal label and an objective prompt so you can see what
-Send will do. The objective is literal text: words such as `clear` and text
-such as `/stop` do not become commands in Goal mode. Escape or Cancel leaves
-the objective as a normal chat draft. Complete pasted commands such as
-`/goal start Fix the tests` and explicit management commands such as
-`/goal status` retain their text-command behavior.
+Starting a Goal saves it and sends the objective as a normal chat turn. A failed
+send leaves the draft intact; if the goal saved but the turn did not, use Resume
+or send again. Goal start works in direct chat sessions, including visible
+spawned work sessions, but not hidden subagents.
 
-Starting a Goal saves the Goal, its user turn, and the run admission together
-before acknowledging Send. A failed admission leaves the draft intact and
-does not create a Goal. A failed older chat send stays separate from a newly opened
-Goal draft instead of filling its empty objective. Start and Resume require the built-in OpenClaw runtime
-and an idle local session with recoverable history. They are unavailable for
-native Codex and other external runtimes, and are not queued or steered into
-another run. The UI reports unsupported or busy sessions rather than creating
-an inactive Goal.
+Codex worker Goals use the same Goal ID, history, budget, and continuation
+queue. Codex's own autonomous Goal engine stays disabled; `get_goal`,
+`create_goal`, and `update_goal` remain available when native shell tools are
+enabled, under normal tool policy.
 
-The web Control UI shows the goal as a compact pill above the chat composer:
-a status icon, the status label (for example `Pursuing goal`), the truncated
-objective, and a live elapsed timer.
-
-Active goals use a green target icon. Paused goals use a neutral pause icon,
-the normal card surface, and a frozen elapsed timer. Blocked or limited goals
-use an amber warning icon and tinted card;
-completed goals use a green check. Status labels identify each state without
-relying on color. Hover or focus a paused or blocked goal's status label to read
-its status note, including the reason for an error pause. The expanded details
-also show the full note.
+The Control UI shows the goal as a pill above the composer: a status icon,
+status label (for example `Pursuing goal`), truncated objective, and elapsed
+timer (`45s`, `4m`, `2h 5m`, `1d 0h 0m`, `1wk 5d 17h 15m`). Active goals show a
+green target, paused goals a neutral pause icon with a frozen timer, blocked or
+limited goals an amber warning, and completed goals a green check. Hover a
+paused or blocked status label to read its note.
 
 The pill carries inline controls:
 
 - **Pencil** opens an Edit Goal composer with the current objective. Saving
   changes only the objective. Cancelling restores the previous chat draft.
-- **Pause / resume** updates the current Goal. Resume also starts a continuation
-  through normal chat admission. Its internal input stays in model history
-  without appearing as a human chat message. The assistant reply remains visible.
+- **Pause / resume** updates the Goal, including resuming an achieved one.
+  Resume also starts a turn. For a blocked goal, **Resume** shows the last note
+  and offers **Keep blocked** or **Retry goal**.
 - **Trash** clears the current Goal.
 - **Chevron** expands the pill to show the full objective, the latest status
   note, token usage, and elapsed time.
 
-On narrow mobile screens, expand the pill to reveal compact labeled controls
-above the full objective. Collapsing it hides these controls again; token usage
-and elapsed time remain below the objective and status note.
-
-Edit, Pause, and Clear do not send slash commands or add chat turns. Controls
-target the displayed Goal ID, so a stale button cannot change a replacement
-Goal. If a request is interrupted or its acknowledgment does not arrive within
-30 seconds, the UI reports an unconfirmed outcome. Use **Check outcome** in the
-recovery notice, even if the goal changed or was cleared. This retries the saved action
-unchanged to reconcile it with the Gateway receipt. The original request stays
-in this browser tab across reconnects and reloads; it is never retried
-automatically. The UI does not send goal controls if the connection has no
-account-scoped recovery identity or the recovery request cannot be saved; it
-immediately shows an error explaining why the action was not sent.
-Incognito requests stay in memory only. A successful replay
-refreshes the current state instead of restoring an old Goal snapshot or
-starting another continuation. Dismissing an error or cancelling an editor
-does not cancel a mutation already sent to the Gateway. After 24 hours, the saved
-request expires and its literal payload is removed; **Review current goal** refreshes
-state before another decision. Forgetting this browser or switching authenticated
-accounts removes that Gateway's previous account recovery payloads.
-
-The action buttons are unavailable without a connection. The expand chevron
-keeps working. Concurrent Goal actions are rejected while an operation is
-pending. These controls require
-a Gateway advertising the structured Goal capability. Text `/goal` commands
-remain available for CLI and other command-capable surfaces.
+Resume is disabled while the session is busy; Pause, Edit, and Clear stay
+available. Edit, Pause, and Clear add no chat turns. Controls target the
+displayed Goal ID, so a stale button cannot change a replacement goal. If Resume
+is not acknowledged within 30 seconds, the UI retries once; goal changes are
+idempotent, so repeating an unconfirmed action is safe. The buttons are
+unavailable without a connection, while history loads, or on a Gateway without
+the structured Goal capability; text `/goal` commands still work.
 
 ### Gateway requests and retries
 
-Goal start uses `chat.send` with the ordinary `message` as the objective and
-`intent: { kind: "session-goal-start", version: 1, issuedAtMs }`. It keeps the
-normal `idempotencyKey`, attachment, and reply fields. Per-request runtime or
-delivery-route overrides are rejected. Goal work uses the session settings and
-local delivery so recovery keeps the same contract. Objectives
-must contain non-whitespace text and are limited to 16,000 characters.
+Goal start uses `chat.send` with the objective as `message` and
+`intent: { kind: "session-goal-start", version: 1, issuedAtMs }`, plus the normal
+`idempotencyKey`, attachment, and reply fields. Runtime or delivery-route
+overrides are rejected. A retry with the same `idempotencyKey` returns the
+original Goal and run; reusing a key for a different objective is rejected.
+Objectives must contain non-whitespace text, up to 16,000 characters.
 
-`sessions.goal.update` accepts `edit` with `objective`, or `pause`, `resume`,
+`sessions.goal.update` accepts `replace` with `objective`, the session ID,
+`expectedGoalUpdatedAt`, and `expectedRunId` for a confirmed executing-goal
+replacement; `edit` with `objective`; or `pause`, `resume`,
 `block`, and `complete` with an optional `note` of at most 2,000 characters.
 `sessions.goal.clear` removes the Goal. Both methods require `sessionKey`,
 `goalId`, `operationId`, and `issuedAtMs`. `agentId` and `sessionId` can pin the
 target. They require normal session participation and `operator.write` scope.
 
-Keep the original operation ID, timestamp, target, and payload for retries.
-Receipts remain valid for 24 hours from `issuedAtMs`. Timestamps more than
-five minutes ahead of the Gateway clock are rejected. Reusing an ID with a
-different request is rejected. Expired requests cannot recreate a cleared
-Goal. The per-session limit is 4,096 unexpired receipts. Hitting it rejects
-new operations until receipts expire rather than evicting valid retry state.
+Operations apply only while `goalId` still names the session's Goal, and one
+whose target state already holds succeeds without change, so retries are safe.
+Repeating Clear succeeds; other actions on a cleared or replaced Goal are
+rejected. Resume starts a run only when the session is idle.
 
-Results include `operationId`, `action`, `sessionId`, `goalId`, and `status`
-(`started`, `updated`, or `cleared`), plus the resulting `goal` when present
-and `runId` for start/resume. A replay adds `replayed: true`: this is the
-original operation result, not the current Goal state. Refresh the session
-after replay. Receipts prevent duplicate Goal mutations and input turns.
-They do not promise exactly-once external tool or provider effects.
+Results include `operationId`, `action`, `sessionId`, `goalId`, `status`
+(`started`, `updated`, or `cleared`), the current `goal` when present, and
+`runId` when Resume started a run.
 
 ## TUI
 
-The TUI footer keeps the active session's goal visible next to the agent,
-session, and model fields, before token/mode indicators.
-
-Footer examples:
+The TUI footer shows the session's goal next to the agent, session, and model:
 
 - `Pursuing goal (12k/50k)` for an active goal with a token budget.
 - `Goal paused (/goal resume)` for a paused goal.
@@ -294,30 +294,24 @@ Footer examples:
 - `Goal unmet (50k/50k)` for a budget-limited goal.
 - `Goal achieved (42k)` for a completed goal.
 
-The footer is intentionally compact. Use `/goal` for the full objective,
-note, token budget, and available commands.
+Use `/goal` for the full objective, note, and budget.
 
 ## Channel behavior
 
-`/goal` works in command-capable OpenClaw sessions, including the TUI and
-chat surfaces that permit text commands. Goal state attaches to the
-session key, not the transport, so two surfaces sharing a session key see the
-same goal.
-
-Goal state is not a delivery directive: it does not force replies through a
-channel, change queue behavior, approve tools, or schedule work.
+`/goal` works in the TUI and chat surfaces that permit text commands. Goal state
+attaches to the session key, so surfaces sharing a session see the same goal. It
+does not route replies, approve tools, or create a cron schedule.
 
 ## Troubleshooting
 
-| Message                                | Meaning                                                                                                                                      |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Goal error: goal already exists`      | The session already has a goal. Use `/goal` to inspect it, `/goal complete` if done, or `/goal clear` before starting a different objective. |
-| `Goal error: goal not found`           | The session has no goal yet. Start one with `/goal start <objective>`.                                                                       |
-| `Goal error: goal is already complete` | The goal is terminal. Clear it before starting or resuming another objective.                                                                |
+| Message                                | Meaning                                                                                                                                             |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Goal error: goal already exists`      | The session has an unfinished goal. Inspect it with `/goal`, complete it if achieved, or explicitly clear it before starting a different objective. |
+| `Goal error: goal not found`           | The session has no goal yet. Start one with `/goal start <objective>`.                                                                              |
+| `Goal error: goal is already complete` | The goal must be explicitly resumed before editing, pausing, or blocking it. Start a new goal to pursue a different objective.                      |
 
-If token usage shows `0` or looks stale, the active session may not have a
-fresh token snapshot yet. Usage refreshes as OpenClaw records session usage
-and transcript-derived totals.
+If token usage shows `0` or looks stale, the session has no fresh usage snapshot
+yet; it refreshes as usage is recorded.
 
 ## Related
 

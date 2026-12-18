@@ -1,10 +1,18 @@
+import {
+  cronCreateRequiresStreamExecAuthority,
+  cronUpdateNeedsCurrentJobForStreamAuthority,
+  cronUpdateRequiresStreamExecAuthority,
+} from "../../cron/stream-exec-authority.js";
+import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
 import { isRecord } from "../../utils.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
+import { toolPolicyNames } from "../tool-operation-identity.js";
 import { createToolPolicyMatcher } from "../tool-policy-match.js";
 import {
   buildPluginToolGroups,
   expandPolicyWithPluginGroups,
   expandToolGroups,
+  normalizeToolList,
   normalizeToolPolicyName,
 } from "../tool-policy.js";
 import type { CronCreatorToolAllowlistEntry, CronToolsAllowCaptureRef } from "./cron-tool.types.js";
@@ -12,13 +20,7 @@ import type { CronCreatorToolAllowlistEntry, CronToolsAllowCaptureRef } from "./
 type NormalizedCronCreatorTool = Exclude<CronCreatorToolAllowlistEntry, string>;
 
 type CronCreatorCapCaptureOptions = {
-  /** Backend-projected native capabilities; must be exact vocabulary names. */
   canonicalToolNames?: readonly string[];
-  /**
-   * Restrict-only pin for a native `exec` entry. Set only by a caller that knows
-   * the native shell ran on the Gateway host (the loopback grant path excludes
-   * node placement); a harness that may run its shell remotely leaves it unset.
-   */
   nativeExecTarget?: { host: "gateway" };
 };
 
@@ -27,12 +29,7 @@ type CronJobUpdatePatchPlan =
   | { kind: "needs-current-job" }
   | { kind: "needs-creator-authority" };
 
-/**
- * Closed core-owned vocabulary a CLI backend may project its native tools into.
- * Anything else is a backend contract bug and fails closed at capture time so a
- * raw harness tool name can never become a persisted cron capability.
- */
-export const NATIVE_CRON_CREATOR_CAPABILITIES: ReadonlySet<string> = new Set([
+const NATIVE_CRON_CREATOR_CAPABILITIES: ReadonlySet<string> = new Set([
   "read",
   "write",
   "edit",
@@ -41,13 +38,11 @@ export const NATIVE_CRON_CREATOR_CAPABILITIES: ReadonlySet<string> = new Set([
   "process",
   "web_search",
   "web_fetch",
+  "ask_user",
 ]);
 
-/** Fails closed on any backend-projected name outside the exact canonical vocabulary. */
 export function assertNativeCronCreatorCapabilities(names: readonly string[]): void {
   for (const name of names) {
-    // Exact match, no trimming, case folding, or alias folding: a raw harness
-    // name such as "Bash" must be projected by its backend, never accepted here.
     if (!NATIVE_CRON_CREATOR_CAPABILITIES.has(name)) {
       throw new Error(
         `cron creator authority rejected non-canonical native capability ${JSON.stringify(name)}`,
@@ -60,7 +55,6 @@ export const CRON_CREATOR_AUTHORITY_RECOVERY_MESSAGE =
   "Retry from a fresh authenticated direct-local operator turn, or create/edit via the CLI or Gateway with an explicit finite toolsAllow list containing only currently visible tools; no automation changes were saved.";
 export const INCOMPLETE_CRON_CREATOR_AUTHORITY_MESSAGE = `Configured MCP authority is unavailable because this turn did not capture the complete model-callable tool surface. ${CRON_CREATOR_AUTHORITY_RECOVERY_MESSAGE}`;
 
-/** No capture marker means this runtime has no deferred configured-MCP surface. */
 export function isCronCreatorToolCaptureComplete(
   captureRef: CronToolsAllowCaptureRef | undefined,
 ): boolean {
@@ -81,52 +75,47 @@ export function assertInheritedCronToolCaptureReady(
 export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: string }>(
   target: CronCreatorToolAllowlistEntry[],
   tools: readonly T[],
-  toolMeta?: (tool: T) => { pluginId?: string } | undefined,
+  toolMeta?: (tool: T) => { pluginId?: string; ownerUnverified?: boolean } | undefined,
   options: CronCreatorCapCaptureOptions = {},
 ): void {
   target.length = 0;
-  // Host-created alias projections (for example a Codex gateway shell alias) are
-  // recorded under their canonical core tool name so scheduled runtimes rebuild
-  // the same capability. The alias name is kept for explicit-cap matching only.
   const captured = new Map<string, NormalizedCronCreatorTool>();
   for (const tool of tools) {
     const projection = readCronScheduledToolProjection(tool);
-    const name = normalizeToolPolicyName(projection ? projection.targetTool : tool.name);
-    if (!name) {
-      continue;
-    }
-    const aliasName = projection ? normalizeToolPolicyName(tool.name) : undefined;
-    const existing = captured.get(name);
-    if (existing !== undefined) {
-      // Merge duplicate grants of one canonical tool: alias names stay matchable,
-      // and the restrict-only target survives only when every grantor pins it.
-      if (aliasName && !existing.aliasName) {
-        existing.aliasName = aliasName;
+    for (const policyName of projection ? [projection.targetTool] : toolPolicyNames(tool)) {
+      const name = normalizeToolPolicyName(policyName);
+      if (!name) {
+        continue;
       }
-      if (existing.execTarget && !projection?.execTarget) {
-        delete existing.execTarget;
-      } else if (
-        existing.execTarget?.ask === "always" &&
-        projection?.execTarget?.ask !== "always"
-      ) {
-        delete existing.execTarget.ask;
+      const aliasName = projection ? normalizeToolPolicyName(tool.name) : undefined;
+      const existing = captured.get(name);
+      if (existing !== undefined) {
+        if (aliasName && !existing.aliasName) {
+          existing.aliasName = aliasName;
+        }
+        if (existing.execTarget && !projection?.execTarget) {
+          delete existing.execTarget;
+        } else if (
+          existing.execTarget?.ask === "always" &&
+          projection?.execTarget?.ask !== "always"
+        ) {
+          delete existing.execTarget.ask;
+        }
+        continue;
       }
-      continue;
+      const meta = toolMeta?.(tool);
+      const pluginId =
+        typeof meta?.pluginId === "string" ? normalizeToolPolicyName(meta.pluginId) : undefined;
+      captured.set(name, {
+        name,
+        ...(pluginId ? { pluginId } : {}),
+        ...(meta?.ownerUnverified ? { ownerUnverified: true } : {}),
+        ...(aliasName && aliasName !== name ? { aliasName } : {}),
+        ...(name === "exec" ? { execOrigin: "openclaw" as const } : {}),
+        ...(projection?.execTarget ? { execTarget: { ...projection.execTarget } } : {}),
+      });
     }
-    const meta = toolMeta?.(tool);
-    const pluginId =
-      typeof meta?.pluginId === "string" ? normalizeToolPolicyName(meta.pluginId) : undefined;
-    captured.set(name, {
-      name,
-      ...(pluginId ? { pluginId } : {}),
-      ...(aliasName && aliasName !== name ? { aliasName } : {}),
-      ...(projection?.execTarget ? { execTarget: { ...projection.execTarget } } : {}),
-    });
   }
-  // Native harness tools do not have OpenClaw tool objects, so their trusted
-  // runtime owner contributes canonical capability names at this same final seam.
-  // The native shell is a different surface from a Gateway exec alias, so an
-  // existing alias entry (and any target pin it carries) stays authoritative.
   assertNativeCronCreatorCapabilities(options.canonicalToolNames ?? []);
   for (const name of options.canonicalToolNames ?? []) {
     if (captured.has(name)) {
@@ -134,20 +123,23 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
     }
     captured.set(
       name,
-      name === "exec" && options.nativeExecTarget
-        ? { name, execTarget: { ...options.nativeExecTarget } }
+      name === "exec"
+        ? {
+            name,
+            execOrigin: "native" as const,
+            ...(options.nativeExecTarget ? { execTarget: { ...options.nativeExecTarget } } : {}),
+          }
         : { name },
     );
   }
   target.push(...captured.values());
 }
 
-/** Records the creator cap only after every runtime policy and schema quarantine has run. */
 export function captureFinalEffectiveCronCreatorToolAllowlist<T extends { name: string }>(
   target: CronCreatorToolAllowlistEntry[],
   captureRef: CronToolsAllowCaptureRef,
   tools: readonly T[],
-  toolMeta?: (tool: T) => { pluginId?: string } | undefined,
+  toolMeta?: (tool: T) => { pluginId?: string; ownerUnverified?: boolean } | undefined,
   options: CronCreatorCapCaptureOptions = {},
 ): void {
   replaceWithEffectiveCronCreatorToolAllowlist(target, tools, toolMeta, options);
@@ -170,6 +162,8 @@ function normalizeCronCreatorToolsAllow(
       typeof tool.pluginId === "string" ? normalizeToolPolicyName(tool.pluginId) : undefined;
     const aliasName =
       typeof tool.aliasName === "string" ? normalizeToolPolicyName(tool.aliasName) : undefined;
+    const execOrigin: NormalizedCronCreatorTool["execOrigin"] =
+      tool.execOrigin === "openclaw" || tool.execOrigin === "native" ? tool.execOrigin : undefined;
     const execTarget: NormalizedCronCreatorTool["execTarget"] =
       tool.execTarget?.host === "gateway"
         ? {
@@ -180,14 +174,15 @@ function normalizeCronCreatorToolsAllow(
     normalized.push({
       name,
       ...(pluginId ? { pluginId } : {}),
+      ...(tool.ownerUnverified ? { ownerUnverified: true } : {}),
       ...(aliasName && aliasName !== name ? { aliasName } : {}),
+      ...(execOrigin ? { execOrigin } : {}),
       ...(execTarget ? { execTarget } : {}),
     });
   }
   return normalized;
 }
 
-/** Restrict-only exec target present only when the creator's exec grant is host-pinned. */
 export function resolveCronCreatorExecToolTarget(
   entries: readonly CronCreatorToolAllowlistEntry[] | undefined,
 ): { host: "gateway"; ask?: "always" } | undefined {
@@ -195,6 +190,25 @@ export function resolveCronCreatorExecToolTarget(
     (tool) => tool.name === "exec",
   );
   return execEntry?.execTarget ? { ...execEntry.execTarget } : undefined;
+}
+
+export function hasCronCreatorGatewayExecTool(
+  entries: readonly CronCreatorToolAllowlistEntry[] | undefined,
+): boolean {
+  return normalizeCronCreatorToolsAllow(entries ?? []).some(
+    (tool) =>
+      tool.name === "exec" &&
+      (tool.execOrigin === "openclaw" ||
+        (tool.execOrigin === "native" && tool.execTarget?.host === "gateway")),
+  );
+}
+
+export function hasCronCreatorSandboxExecTool(
+  entries: readonly CronCreatorToolAllowlistEntry[] | undefined,
+): boolean {
+  return normalizeCronCreatorToolsAllow(entries ?? []).some(
+    (tool) => tool.name === "exec" && tool.execOrigin === "openclaw" && !tool.execTarget,
+  );
 }
 
 function hasCronTriggerScript(value: unknown): boolean {
@@ -243,13 +257,34 @@ function explicitFiniteToolsNeedResolution(
   ).some((name) => !creatorNames.has(name));
 }
 
-/** Whether an add needs the creator's complete authority rather than an explicit empty cap. */
+export function applyCronToolDefaults(
+  value: unknown,
+  defaultTools: readonly string[] | undefined,
+  mode: unknown,
+): void {
+  if (mode !== undefined && mode !== "exact") {
+    throw new Error('toolsAllowMode must be "exact" or omitted');
+  }
+  const payload = isRecord(value) && isRecord(value.payload) ? value.payload : undefined;
+  const toolsAllow = payload?.toolsAllow;
+  if (
+    payload &&
+    Array.isArray(toolsAllow) &&
+    toolsAllow.every((entry) => typeof entry === "string")
+  ) {
+    payload.toolsAllow = resolveCronToolDefaults({ toolsAllow, defaultTools, mode });
+  }
+}
+
 export function cronCreateRequiresCreatorAuthority(
   value: unknown,
   creatorToolAllowlist?: readonly CronCreatorToolAllowlistEntry[],
 ): boolean {
   if (!isRecord(value)) {
     return false;
+  }
+  if (cronCreateRequiresStreamExecAuthority(value)) {
+    return true;
   }
   const payload = isRecord(value.payload) ? value.payload : undefined;
   const explicitToolsAllow = classifyExplicitToolsAllow(payload);
@@ -272,6 +307,7 @@ function capCronJobToolsAllow(params: {
   trigger?: unknown;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[];
   defaultToolsAllow?: unknown;
+  creatorHoldsRuntimeAuthority?: boolean;
 }): void {
   const writesToolsAllow = Object.hasOwn(params.payload, "toolsAllow");
   if (
@@ -284,43 +320,49 @@ function capCronJobToolsAllow(params: {
   }
 
   const creatorToolsAllow = normalizeCronCreatorToolsAllow(params.creatorToolAllowlist);
-  const creatorToolNames = creatorToolsAllow.map((tool) => tool.name);
   const requestedRaw = writesToolsAllow ? params.payload.toolsAllow : params.defaultToolsAllow;
-  if (!Array.isArray(requestedRaw)) {
-    params.payload.toolsAllow = creatorToolNames;
-    params.payload.toolsAllowIsDefault = true;
-    return;
-  }
-
-  const requestedToolsAllow = expandToolGroups(
-    requestedRaw.filter((entry): entry is string => typeof entry === "string"),
-  );
+  const requestedToolsAllow = Array.isArray(requestedRaw)
+    ? normalizeToolList(requestedRaw.filter((entry): entry is string => typeof entry === "string"))
+    : ["*"];
   if (requestedToolsAllow.includes("*")) {
-    params.payload.toolsAllow = creatorToolNames;
-    params.payload.toolsAllowIsDefault = true;
+    if (
+      params.payload.kind === "agentTurn" &&
+      !hasCronTriggerScript(params.trigger) &&
+      !params.creatorHoldsRuntimeAuthority
+    ) {
+      params.payload.toolsAllow = ["*"];
+      delete params.payload.toolsAllowIsDefault;
+    } else {
+      params.payload.toolsAllow = creatorToolsAllow.map((tool) => tool.name);
+      params.payload.toolsAllowIsDefault = true;
+    }
     return;
   }
-  if (requestedToolsAllow.length === 0 || creatorToolsAllow.length === 0) {
-    params.payload.toolsAllow = [];
-    delete params.payload.toolsAllowIsDefault;
-    return;
-  }
-
   const pluginGroups = buildPluginToolGroups({
     tools: creatorToolsAllow,
-    toolMeta: (tool) => (tool.pluginId ? { pluginId: tool.pluginId } : undefined),
+    toolMeta: (tool) =>
+      tool.pluginId
+        ? { pluginId: tool.pluginId, ownerUnverified: tool.ownerUnverified }
+        : undefined,
   });
-  const requestedPolicy = expandPolicyWithPluginGroups(
-    { allow: requestedToolsAllow },
-    pluginGroups,
+  const selected = new Set(
+    requestedToolsAllow.flatMap((entry) => {
+      const matches = createToolPolicyMatcher(
+        expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
+      );
+      const tools = creatorToolsAllow.filter(
+        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
+      );
+      if (tools.length === 0) {
+        throw new Error(
+          `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
+        );
+      }
+      return tools;
+    }),
   );
-  const matches = createToolPolicyMatcher(requestedPolicy);
-  // A creator tool matches under its canonical name or the runtime alias the
-  // creating surface presented; the persisted cap always holds canonical names.
   params.payload.toolsAllow = creatorToolsAllow
-    .filter(
-      (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
-    )
+    .filter((tool) => selected.has(tool))
     .map((tool) => tool.name);
   delete params.payload.toolsAllowIsDefault;
 }
@@ -328,6 +370,7 @@ function capCronJobToolsAllow(params: {
 export function capCronJobToolsAllowOnCreate(
   value: unknown,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
+  creatorHoldsRuntimeAuthority?: boolean,
 ): void {
   if (!isRecord(value) || !isRecord(value.payload) || !creatorToolAllowlist) {
     return;
@@ -336,6 +379,7 @@ export function capCronJobToolsAllowOnCreate(
     payload: value.payload,
     trigger: value.trigger,
     creatorToolAllowlist,
+    creatorHoldsRuntimeAuthority,
   });
 }
 
@@ -343,20 +387,31 @@ function readCronPayloadKind(value: unknown): string | undefined {
   return isRecord(value) && typeof value.kind === "string" ? value.kind : undefined;
 }
 
-/** Purely derives the agent-tool patch; current job state is requested only when required. */
 export function planCronJobUpdatePatch(params: {
   patch: Record<string, unknown>;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   currentJob?: Record<string, unknown>;
   creatorAuthorityComplete?: boolean;
+  creatorHoldsRuntimeAuthority?: boolean;
 }): CronJobUpdatePatchPlan {
-  const patch = structuredClone(params.patch);
-  const payload = isRecord(patch.payload) ? patch.payload : undefined;
+  const patch = { ...params.patch };
+  const payload = isRecord(patch.payload) ? { ...patch.payload } : undefined;
+  if (payload) {
+    patch.payload = payload;
+  }
+  if (cronUpdateNeedsCurrentJobForStreamAuthority(patch) && !params.currentJob) {
+    return { kind: "needs-current-job" };
+  }
+  if (
+    params.creatorAuthorityComplete === false &&
+    params.currentJob &&
+    cronUpdateRequiresStreamExecAuthority(patch, params.currentJob)
+  ) {
+    return { kind: "needs-creator-authority" };
+  }
   const explicitPayloadKind = readCronPayloadKind(payload);
   const explicitToolsAllow = classifyExplicitToolsAllow(payload);
   if (payload === undefined && !Object.hasOwn(patch, "trigger")) {
-    // Schedule, delivery, naming, and enabled-state edits do not reauthorize
-    // legacy jobs. Only tool-runtime changes may synthesize durable authority.
     return { kind: "ready", patch };
   }
   if (
@@ -412,7 +467,9 @@ export function planCronJobUpdatePatch(params: {
     explicitToolsAllow === "absent" &&
     (startsToolPayload || startsToolTrigger) &&
     (existingPayloadRecord?.toolsAllowIsDefault === true ||
-      !Array.isArray(existingPayloadRecord?.toolsAllow));
+      !Array.isArray(existingPayloadRecord?.toolsAllow) ||
+      (existingPayloadRecord.toolsAllow.includes("*") &&
+        (payloadKind === "script" || startsToolTrigger)));
   const needsResolvedAuthority =
     explicitToolsAllow === "resolved" ||
     reusesDefaultAuthority ||
@@ -449,6 +506,7 @@ export function planCronJobUpdatePatch(params: {
       existingPayloadRecord && existingPayloadRecord.toolsAllowIsDefault !== true
         ? existingPayloadRecord.toolsAllow
         : undefined,
+    creatorHoldsRuntimeAuthority: params.creatorHoldsRuntimeAuthority,
   });
   return { kind: "ready", patch };
 }

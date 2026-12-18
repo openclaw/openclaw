@@ -34,8 +34,15 @@ struct DashboardBackgroundSessionCompletion {
 }
 
 struct DashboardNotificationsSnapshot: Encodable, Equatable {
-    let permission: String
-    let test: TestNotificationOutcome?
+    var permission: String
+    var test: TestNotificationOutcome?
+
+    mutating func finishTest(_ outcome: TestNotificationOutcome) {
+        self.test = outcome
+        if outcome == .error(.permissionDenied) {
+            self.permission = "denied"
+        }
+    }
 }
 
 extension DashboardWindowController {
@@ -56,8 +63,6 @@ extension DashboardWindowController {
             "granted"
         case .denied:
             "denied"
-        case .notDetermined:
-            "notDetermined"
         default:
             // .ephemeral is unavailable by name on macOS and cannot occur here;
             // map it and future cases to notDetermined so the UI offers the
@@ -70,7 +75,7 @@ extension DashboardWindowController {
         guard message.name == Self.notificationsMessageHandlerName,
               message.webView === self.webView,
               message.frameInfo.isMainFrame,
-              Self.isTrustedLinkSource(message.frameInfo.request.url, dashboardURL: self.currentURL)
+              ControlUIDocumentHost.isTrustedLinkSource(message.frameInfo.request.url, dashboardURL: self.currentURL)
         else {
             return
         }
@@ -86,10 +91,11 @@ extension DashboardWindowController {
             }
         case .sendTest:
             Task {
-                guard self.notificationTestOutcome != .pending else { return }
-                self.notificationTestOutcome = .pending
+                guard self.notificationStatus.test != .pending else { return }
+                self.notificationStatus.test = .pending
                 await self.publishNotificationsStatus()
-                self.notificationTestOutcome = await TestNotificationAction.send()
+                let outcome = await TestNotificationAction.send()
+                self.notificationStatus.finishTest(outcome)
                 await self.publishNotificationsStatus()
             }
         case .backgroundSessionCompleted:
@@ -113,31 +119,20 @@ extension DashboardWindowController {
         }
     }
 
-    static func notificationsSnapshot(
-        permission: String,
-        testOutcome: TestNotificationOutcome?) -> DashboardNotificationsSnapshot
-    {
-        DashboardNotificationsSnapshot(permission: permission, test: testOutcome)
-    }
-
     private func refreshNotificationsPermission() async {
         guard PermissionManager.notificationCenterAvailable else { return }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
-        self.notificationPermission = Self.notificationsPermissionLabel(for: settings.authorizationStatus)
+        self.notificationStatus.permission = Self.notificationsPermissionLabel(for: settings.authorizationStatus)
         await self.publishNotificationsStatus()
     }
 
     private func publishNotificationsStatus() async {
         // Honest absence beats a fabricated status when the process is unbundled.
         guard PermissionManager.notificationCenterAvailable else { return }
-        let snapshot = Self.notificationsSnapshot(
-            permission: self.notificationPermission,
-            testOutcome: self.notificationTestOutcome)
-        guard let data = try? JSONEncoder().encode(snapshot),
-              let json = String(data: data, encoding: .utf8)
-        else { return }
+        guard let data = try? JSONEncoder().encode(self.notificationStatus) else { return }
+        let json = String(bytes: data, encoding: .utf8)!
         // Keep a global snapshot so late subscribers can read status without a bridge round-trip.
-        _ = try? await self.webView.evaluateJavaScript(Self.scopedDashboardScript(
+        _ = try? await self.webView.evaluateJavaScript(ControlUIDocumentHost.scopedDashboardScript(
             """
             window.__OPENCLAW_NATIVE_NOTIFICATIONS__ = \(json);
             window.dispatchEvent(new CustomEvent('openclaw:native-notifications-status', \

@@ -5,7 +5,6 @@ import { normalizePluginsConfig, type NormalizedPluginsConfig } from "../plugins
 import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 
-/** Prepares provider aliases once for one captured catalog metadata generation. */
 export function createPreparedModelCatalogProviderNormalizer(
   metadataSnapshot: Pick<PluginMetadataSnapshot, "index" | "plugins">,
   config: OpenClawConfig,
@@ -30,7 +29,6 @@ export function createPreparedModelCatalogProviderNormalizer(
       const canonicalProvider = normalizeProviderId(target);
       for (const alias of providerAliases) {
         const key = normalizeProviderId(alias);
-        // Duplicate owned aliases retain the first target in manifest order.
         if (!aliases.has(key)) {
           aliases.set(key, canonicalProvider);
         }

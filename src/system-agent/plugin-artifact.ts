@@ -6,7 +6,7 @@ import { containsConfigIncludeDirective } from "../config/io.read-helpers.js";
 import { GUARDED_CONFIG_INCLUDE_WRITE_ERROR } from "../config/mutation-conflict.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { PluginAcceptedDeclaredSurface } from "../config/types.plugins.js";
-import { extractArchive, resolvePackedRootDir } from "../infra/archive.js";
+import { DEFAULT_MAX_ENTRIES, extractArchive, resolvePackedRootDir } from "../infra/archive.js";
 import { root, type Root } from "../infra/fs-safe.js";
 import { withInstallWorkspace } from "../infra/install-source-utils.js";
 import { loadPluginManifest, resolvePackageExtensionEntries } from "../plugins/manifest.js";
@@ -69,12 +69,12 @@ function artifactArchiveName(sha256: string): string {
 }
 
 async function withArtifactImports<T>(
-  run: (files: Root, assertOwned: () => void) => Promise<T>,
+  run: (files: Root, assertCurrent: () => void, prepareEffect: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
-  const { withPluginLifecycleLease } = await import("../plugins/plugin-lifecycle-lease.js");
-  return await withPluginLifecycleLease({}, async (lease) => {
+  const { withPluginLifecycleLeaseAsync } = await import("../plugins/plugin-lifecycle-lease.js");
+  return await withPluginLifecycleLeaseAsync({}, async (lease) => {
     const stateDir = resolveStateDir();
-    lease.assertOwned();
+    await lease.assertOwned();
     await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
     const files = await root(stateDir, {
       hardlinks: "reject",
@@ -82,30 +82,30 @@ async function withArtifactImports<T>(
       mode: 0o600,
       maxBytes: MAX_ARTIFACT_BYTES,
     });
-    lease.assertOwned();
+    await lease.assertOwned();
     await files.mkdir(PENDING_ARTIFACT_DIR);
-    return await run(files, () => lease.assertOwned());
+    return await run(files, lease.assertCurrent, async () => {
+      await lease.assertOwned();
+    });
   });
 }
 
 async function prunePendingArtifacts(
   files: Root,
   archiveName: string,
-  assertOwned: () => void,
+  prepareEffect: () => Promise<void>,
 ): Promise<void> {
   const pending = (await files.list(PENDING_ARTIFACT_DIR, { withFileTypes: true }))
     .filter((entry) => entry.isFile && /^[a-f0-9]{64}\.tgz$/u.test(entry.name))
     .toSorted((left, right) => right.mtimeMs - left.mtimeMs || left.name.localeCompare(right.name));
   const expiresBefore = Date.now() - ARTIFACT_REVIEW_TTL_MS;
   let remaining = MAX_PENDING_ARTIFACTS - 1;
-  // Proposal owners can disappear across processes. Reserve one slot for this
-  // review and reclaim only pending imports, never an approved install source.
   for (const entry of pending) {
     if (entry.name === archiveName) {
       continue;
     }
     if (entry.mtimeMs <= expiresBefore || entry.size > MAX_ARTIFACT_BYTES || remaining === 0) {
-      assertOwned();
+      await prepareEffect();
       await files.remove(`${PENDING_ARTIFACT_DIR}/${entry.name}`);
     } else {
       remaining -= 1;
@@ -180,7 +180,7 @@ async function inspectArtifact(rootDir: string): Promise<ArtifactReview> {
   }
   const { resolvePluginArtifactDeclaredSurface } =
     await import("../plugins/capability-artifact.js");
-  const { computeDeclaredSurfaceHash } = await import("../plugins/capability-summary.js");
+  const { computeDeclaredSurfaceHash } = await import("../plugins/declared-surface-hash.js");
   const declared = resolvePluginArtifactDeclaredSurface(rootDir);
   const review: ArtifactReview = {
     pluginId: manifest.id,
@@ -214,7 +214,7 @@ async function withVerifiedArtifact<T>(
       timeoutMs: 30_000,
       limits: {
         maxArchiveBytes: MAX_ARTIFACT_BYTES,
-        maxEntries: 512,
+        maxEntries: DEFAULT_MAX_ENTRIES,
         maxExtractedBytes: 64 * 1024 * 1024,
         maxEntryBytes: MAX_ARTIFACT_BYTES,
       },
@@ -226,7 +226,6 @@ async function withVerifiedArtifact<T>(
   });
 }
 
-/** Completes and inspects the import before the host records any executable proposal. */
 export async function prepareSystemAgentPluginArtifact(
   operation: ArtifactOperation,
 ): Promise<ArtifactReview & { sha256: string; retainedPath: string }> {
@@ -238,12 +237,11 @@ export async function prepareSystemAgentPluginArtifact(
       "This plugin backs OpenClaw's active inference route. Stop OpenClaw and install the artifact from a trusted shell.",
     );
   }
-  return await withArtifactImports(async (files, assertOwned) => {
+  return await withArtifactImports(async (files, _assertCurrent, prepareEffect) => {
     const archiveName = artifactArchiveName(operation.sha256);
     const importPath = `${PENDING_ARTIFACT_DIR}/${archiveName}`;
-    await prunePendingArtifacts(files, archiveName, assertOwned);
-    assertOwned();
-    // A fresh proposal for the same digest renews its review lifetime.
+    await prunePendingArtifacts(files, archiveName, prepareEffect);
+    await prepareEffect();
     await files.write(importPath, bytes);
     return {
       ...review,
@@ -267,7 +265,7 @@ export async function executePluginArtifactActivation(
     runtime,
     opts,
     run: async (ctx) =>
-      await withArtifactImports(async (files, assertOwned) => {
+      await withArtifactImports(async (files, assertOwned, prepareEffect) => {
         const archiveName = artifactArchiveName(operation.sha256);
         const pendingPath = `${PENDING_ARTIFACT_DIR}/${archiveName}`;
         if (
@@ -278,8 +276,6 @@ export async function executePluginArtifactActivation(
             "Plugin artifact review expired or is no longer retained. Propose the exact artifact again before applying it.",
           );
         }
-        // Hold the lifecycle lease through installation so another proposal cannot
-        // evict this review. Never fall back to the original or an approved import.
         const bytes = await files.readBytes(pendingPath);
         verifyArtifactDigest(bytes, operation.sha256);
         return await withVerifiedArtifact(bytes, async ({ archivePath, review }) => {
@@ -298,6 +294,7 @@ export async function executePluginArtifactActivation(
                 "Artifact activation stopped: this plugin now backs the active inference route. Stop OpenClaw and install it from a trusted shell.",
               );
             }
+            await prepareEffect();
             assertPersistentApply();
           };
           await assertArtifactConfigPublicationSupported();
@@ -312,11 +309,11 @@ export async function executePluginArtifactActivation(
             verifyArtifactDigest(await files.readBytes(importPath), operation.sha256);
           }
           await ctx.commit(async () => {
-            assertOwned();
+            await prepareEffect();
             if (!retained) {
               await files.create(importPath, bytes);
             }
-            assertOwned();
+            await prepareEffect();
             await files.remove(pendingPath);
             try {
               const installed = await installManagedPluginSource({
@@ -338,8 +335,6 @@ export async function executePluginArtifactActivation(
                 throw new Error(installed.error);
               }
             } catch (error) {
-              // The installer can throw after committing. Keep its approved source
-              // and preserve the original error, including inference-loss identity.
               runtime.error(
                 "Inspect the plugin's current status, then propose the exact artifact again before retrying.",
               );

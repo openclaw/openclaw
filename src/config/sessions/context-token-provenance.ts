@@ -1,3 +1,4 @@
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { SessionContextBudgetStatus, SessionEntry } from "./types.js";
 
@@ -18,10 +19,6 @@ type SessionContextSelection = {
   agentHarnessId: string | null | undefined;
 };
 
-function resolvePositiveContextTokens(value: number | null | undefined): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
-}
-
 function isExactProducerSelection(params: SessionContextSelection): boolean {
   const entryProvider = normalizeLowercaseStringOrEmpty(params.entry?.modelProvider);
   const entryModel = normalizeLowercaseStringOrEmpty(params.entry?.model);
@@ -39,27 +36,22 @@ function isExactProducerSelection(params: SessionContextSelection): boolean {
   );
 }
 
-/** Returns a persisted effective resolution only for its exact producing selection. */
 function resolveMatchingPersistedResolution(params: SessionContextSelection): number | undefined {
   if (params.entry?.contextTokensSource !== "resolved-v1") {
     return undefined;
   }
   return isExactProducerSelection(params)
-    ? resolvePositiveContextTokens(params.entry?.contextTokens)
+    ? asPositiveFiniteNumber(params.entry?.contextTokens)
     : undefined;
 }
 
-/** Returns persisted telemetry only when it belongs to the current producing selection. */
 export function resolveTrustedSessionContextTokens(
   params: SessionContextSelection,
 ): number | undefined {
-  const contextTokens = resolvePositiveContextTokens(params.entry?.contextTokens);
+  const contextTokens = asPositiveFiniteNumber(params.entry?.contextTokens);
   if (contextTokens === undefined) {
     return undefined;
   }
-  // Locked sessions own their native window, including rows created before
-  // context-window provenance was persisted. A known selection mismatch is a
-  // different owner, while missing identity remains a supported legacy state.
   if (params.entry?.modelSelectionLocked === true) {
     const entryProvider = normalizeLowercaseStringOrEmpty(params.entry?.modelProvider);
     const entryModel = normalizeLowercaseStringOrEmpty(params.entry?.model);
@@ -79,24 +71,19 @@ export function resolveTrustedSessionContextTokens(
   return isExactProducerSelection(params) ? contextTokens : undefined;
 }
 
-/** Projects the context window owned by the current session selection. */
 export function resolveProjectedSessionContextTokens(
   params: SessionContextSelection & {
     resolvedContextTokens: number | null | undefined;
     authoredContextTokens?: number | null | undefined;
   },
 ): number | undefined {
-  const resolvedContextTokens = resolvePositiveContextTokens(params.resolvedContextTokens);
-  const authoredContextTokens = resolvePositiveContextTokens(params.authoredContextTokens);
+  const resolvedContextTokens = asPositiveFiniteNumber(params.resolvedContextTokens);
+  const authoredContextTokens = asPositiveFiniteNumber(params.authoredContextTokens);
   const trustedContextTokens = resolveTrustedSessionContextTokens(params);
   const persistedResolution =
     resolvedContextTokens === undefined && authoredContextTokens === undefined
       ? resolveMatchingPersistedResolution(params)
       : undefined;
-  // An authored effective cap owns the current selection. Otherwise current
-  // model capacity only constrains telemetry from that exact producer tuple.
-  // When synchronous model resolution is unavailable, preserve the last
-  // matching effective resolution instead of publishing an unknown window.
   const currentContextTokens =
     authoredContextTokens !== undefined
       ? resolvedContextTokens === undefined
@@ -110,7 +97,6 @@ export function resolveProjectedSessionContextTokens(
     : currentContextTokens;
 }
 
-/** Only publish a last-run prompt budget for the current session selection and cap. */
 export function resolveProjectedSessionContextBudgetStatus(params: {
   entry:
     | Pick<SessionEntry, "sessionId" | "contextBudgetStatus" | "liveModelSwitchPending">
@@ -126,7 +112,7 @@ export function resolveProjectedSessionContextBudgetStatus(params: {
     !status ||
     !provider ||
     !model ||
-    resolvePositiveContextTokens(params.contextTokens) === undefined ||
+    asPositiveFiniteNumber(params.contextTokens) === undefined ||
     params.entry?.liveModelSwitchPending ||
     normalizeLowercaseStringOrEmpty(status.provider) !== provider ||
     normalizeLowercaseStringOrEmpty(status.model) !== model ||

@@ -1,5 +1,5 @@
-// Model/auth provider selection step shared by the classic wizard and bootstrap onboarding.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { PreparedAuthChoiceResult } from "../commands/auth-choice.apply.types.js";
 import {
   applyOnboardingPrimaryModel,
@@ -9,12 +9,13 @@ import {
   resolveOnboardingSetupTarget,
 } from "../commands/onboard-agent-target.js";
 import type { AuthChoice, OnboardOptions } from "../commands/onboard-types.js";
+import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { t } from "./i18n/index.js";
 import { WizardCancelledError, type WizardPrompter } from "./prompts.js";
+import { readSetupConfigAuthority } from "./setup.shared.js";
 
 export type SetupModelAuthCandidate = {
   config: OpenClawConfig;
@@ -22,20 +23,55 @@ export type SetupModelAuthCandidate = {
   persistAuthProfiles: PreparedAuthChoiceResult["persistAuthProfiles"];
 };
 
-const loadAuthChoiceModule = createLazyRuntimeModule(
-  () => import("../commands/auth-choice.apply.js"),
-);
-const loadModelCheckModule = createLazyRuntimeModule(
-  () => import("../commands/auth-choice.model-check.js"),
-);
-
-const loadModelPickerModule = createLazyRuntimeModule(() => import("../flows/model-picker.js"));
+async function resolveExpiredSignInProviderIds(params: {
+  config: OpenClawConfig;
+  agentId?: string;
+  agentDir?: string;
+  workspaceDir?: string;
+}): Promise<ReadonlySet<string>> {
+  const [
+    { resolveDefaultModelAuthStatus },
+    { ensureAuthProfileStoreWithoutExternalProfilesAsync },
+    { prepareOAuthRefreshConfigured },
+    { buildAuthHealthSummary },
+  ] = await Promise.all([
+    import("../commands/auth-choice.model-check.js"),
+    import("../agents/auth-profiles/store-runtime.js"),
+    import("../agents/auth-profiles/oauth-provider-operations.js"),
+    import("../agents/auth-health.js"),
+  ]);
+  const modelAuth = await resolveDefaultModelAuthStatus(params.config, {
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+  });
+  if (modelAuth.status !== "missing") {
+    return new Set();
+  }
+  const provider = normalizeProviderId(modelAuth.provider);
+  const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, {
+    allowKeychainPrompt: false,
+  });
+  const health = buildAuthHealthSummary({
+    store,
+    cfg: params.config,
+    providers: [provider],
+    oauthRefreshConfigured: await prepareOAuthRefreshConfigured(
+      Object.entries(store.profiles).filter(
+        ([, credential]) => normalizeProviderId(credential.provider) === provider,
+      ),
+      params.config,
+      params.workspaceDir,
+    ),
+  });
+  return new Set(
+    health.providers.filter((entry) => entry.status === "expired").map((entry) => entry.provider),
+  );
+}
 
 async function resolveAuthChoiceModelSelectionPolicy(params: {
   authChoice: string;
   config: OpenClawConfig;
   workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
   resolvePreferredProviderForAuthChoice: (typeof import("../plugins/provider-auth-choice-preference.js"))["resolvePreferredProviderForAuthChoice"];
 }): Promise<{
   preferredProvider?: string;
@@ -46,7 +82,6 @@ async function resolveAuthChoiceModelSelectionPolicy(params: {
     choice: params.authChoice,
     config: params.config,
     workspaceDir: params.workspaceDir,
-    env: params.env,
   });
 
   const [{ resolveManifestProviderAuthChoice }, { resolvePluginSetupProviderCore }] =
@@ -57,7 +92,6 @@ async function resolveAuthChoiceModelSelectionPolicy(params: {
   const manifestChoice = resolveManifestProviderAuthChoice(params.authChoice, {
     config: params.config,
     workspaceDir: params.workspaceDir,
-    env: params.env,
     includeUntrustedWorkspacePlugins: false,
   });
   if (manifestChoice) {
@@ -65,7 +99,6 @@ async function resolveAuthChoiceModelSelectionPolicy(params: {
       provider: manifestChoice.providerId,
       config: params.config,
       workspaceDir: params.workspaceDir,
-      env: params.env,
       pluginIds: [manifestChoice.pluginId],
     });
     const setupMethod = setupProvider?.auth.find(
@@ -85,7 +118,6 @@ async function resolveAuthChoiceModelSelectionPolicy(params: {
   const providers = resolvePluginProviders({
     config: params.config,
     workspaceDir: params.workspaceDir,
-    env: params.env,
     mode: "setup",
   });
   const resolvedChoice = resolveProviderPluginChoice({
@@ -99,9 +131,7 @@ async function resolveAuthChoiceModelSelectionPolicy(params: {
       if (!preferredId) {
         return undefined;
       }
-      return providers.find(
-        (provider) => typeof provider.id === "string" && provider.id.trim() === preferredId,
-      );
+      return providers.find((provider) => provider.id.trim() === preferredId);
     })();
   const setupPolicy =
     resolvedChoice?.wizard?.modelSelection ?? matchedProvider?.wizard?.setup?.modelSelection;
@@ -113,11 +143,6 @@ async function resolveAuthChoiceModelSelectionPolicy(params: {
   };
 }
 
-/**
- * Run the provider auth-choice + default-model selection loop. When
- * `opts.authChoice` is set the prompt is skipped and the flag drives the flow
- * (public onboarding automation contract).
- */
 export async function runSetupModelAuthStep(params: {
   config: OpenClawConfig;
   stagedCandidate?: SetupModelAuthCandidate;
@@ -128,9 +153,15 @@ export async function runSetupModelAuthStep(params: {
   stateDir?: string;
   pendingAgent?: { name: string; workspaceDir: string };
   preserveExistingModelSelection?: boolean;
+  assertCurrent?: () => void;
 }): Promise<SetupModelAuthCandidate> {
   const { opts, prompter, runtime } = params;
   const env = params.stateDir ? { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } : undefined;
+  const assertCurrent =
+    params.assertCurrent ??
+    (opts.authChoice === "skip" || opts.authChoice === "custom-api-key"
+      ? undefined
+      : (await readSetupConfigAuthority(env)).assertCurrent);
   let nextConfig = params.stagedCandidate?.config ?? params.config;
   let replacementBaseConfig = params.config;
   let authProfiles: PreparedAuthChoiceResult["authProfiles"] =
@@ -146,7 +177,8 @@ export async function runSetupModelAuthStep(params: {
     | (typeof import("../commands/auth-choice-prompt.js"))["isKeepCurrentAuthChoice"]
     | undefined;
   let detectedProviderIds: ReadonlySet<string> | undefined;
-  // Auth/model proposals copy config; they do not change the admitted setup owner.
+  let expiredSignInProviderIds: ReadonlySet<string> | undefined;
+  let utilityStage: Omit<SetupModelAuthCandidate, "config"> | undefined;
   const target = resolveOnboardingSetupTarget(params.config, params.pendingAgent);
   if (authChoiceFromPrompt) {
     const [
@@ -158,11 +190,19 @@ export async function runSetupModelAuthStep(params: {
     ]);
     promptAuthChoiceGrouped = promptAuthChoice;
     isKeepCurrentAuthChoice = isKeepCurrentChoice;
-    detectedProviderIds = await detectAvailableSetupProviderIds({
-      config: nextConfig,
-      workspaceDir: target.workspaceDir,
-      env,
-    });
+    [detectedProviderIds, expiredSignInProviderIds] = await Promise.all([
+      detectAvailableSetupProviderIds({
+        config: nextConfig,
+        workspaceDir: target.workspaceDir,
+        env,
+      }),
+      resolveExpiredSignInProviderIds({
+        config: nextConfig,
+        agentId: target.agentId,
+        agentDir: params.agentDir ?? target.agentDir,
+        workspaceDir: target.workspaceDir,
+      }),
+    ]);
   }
   while (true) {
     if (authChoiceFromPrompt) {
@@ -173,6 +213,7 @@ export async function runSetupModelAuthStep(params: {
         workspaceDir: target.workspaceDir,
         allowKeepCurrentProvider: true,
         detectedProviderIds,
+        expiredSignInProviderIds,
       });
     }
     if (authChoice === undefined) {
@@ -182,7 +223,6 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
 
-    // A new auth choice replaces the rejected candidate instead of layering onto it.
     nextConfig = replacementBaseConfig;
     authProfiles = [];
     persistAuthProfiles = async () => {};
@@ -221,15 +261,13 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
     if (authChoice === "skip") {
-      // Explicit skip should stay cold: do not bootstrap auth/profile machinery
-      // or run model/auth checks when the caller already chose to skip setup.
       if (authChoiceFromPrompt) {
-        const { promptDefaultModel } = await loadModelPickerModule();
+        const { promptDefaultModel } = await import("../flows/model-picker.js");
         const modelSelection = await promptDefaultModel({
           config: nextConfig,
           prompter,
           allowKeep: true,
-          ignoreAllowlist: true,
+          allowSkipUnconfigured: true,
           includeProviderPluginSetups: false,
           loadCatalog: false,
           agentId: target.agentId,
@@ -244,7 +282,8 @@ export async function runSetupModelAuthStep(params: {
           nextConfig = applyOnboardingPrimaryModel(nextConfig, target, modelSelection.model);
         }
 
-        const { warnIfModelConfigLooksOff } = await loadModelCheckModule();
+        const { warnIfModelConfigLooksOff } =
+          await import("../commands/auth-choice.model-check.js");
         await warnIfModelConfigLooksOff(nextConfig, prompter, {
           agentId: target.agentId,
           agentDir: target.agentDir,
@@ -259,15 +298,16 @@ export async function runSetupModelAuthStep(params: {
       { resolvePreferredProviderForAuthChoice },
       { promptDefaultModel },
     ] = await Promise.all([
-      loadAuthChoiceModule(),
-      loadModelCheckModule(),
+      import("../commands/auth-choice.apply.js"),
+      import("../commands/auth-choice.model-check.js"),
       import("../plugins/provider-auth-choice-preference.js"),
-      loadModelPickerModule(),
+      import("../flows/model-picker.js"),
     ]);
     prompter.disableBackNavigation?.();
     const agentScopedModels = nextConfig.agents?.ownership === "explicit";
     let authResult: PreparedAuthChoiceResult;
     try {
+      assertCurrent?.();
       authResult = await prepareAuthChoice({
         authChoice,
         config: agentScopedModels ? prepareAgentModelDefaults(nextConfig, target) : nextConfig,
@@ -279,16 +319,18 @@ export async function runSetupModelAuthStep(params: {
         setDefaultModel: true,
         preserveExistingDefaultModel: true,
         env,
+        assertCurrent,
         opts: {
           ...opts,
           token: opts.authChoice === "apiKey" && opts.token ? opts.token : undefined,
         },
       });
     } catch (error) {
-      // Provider setup failures (missing CLI login, unreachable endpoint, ...)
-      // must not kill the whole wizard: earlier answers only persist later, so
-      // re-prompt instead. Explicit --auth-choice callers still fail loudly.
-      if (error instanceof WizardCancelledError || !authChoiceFromPrompt) {
+      if (
+        error instanceof WizardCancelledError ||
+        error instanceof ConfigMutationConflictError ||
+        !authChoiceFromPrompt
+      ) {
         throw error;
       }
       await prompter.note(
@@ -314,6 +356,12 @@ export async function runSetupModelAuthStep(params: {
     }
     if (authResult.utilityModelOverride) {
       nextConfig = applyOnboardingUtilityModel(nextConfig, target, authResult.utilityModelOverride);
+      if (authChoiceFromPrompt && !resolveAgentEffectiveModelPrimary(nextConfig, target.agentId)) {
+        await prompter.note(t("wizard.setup.utilityOnlyNote"), t("wizard.setup.utilityOnlyTitle"));
+        utilityStage = { authProfiles, persistAuthProfiles };
+        replacementBaseConfig = nextConfig;
+        continue;
+      }
       break;
     }
 
@@ -331,9 +379,9 @@ export async function runSetupModelAuthStep(params: {
     if (shouldPromptModelSelection) {
       const modelSelection = await promptDefaultModel({
         config: nextConfig,
+        configBeforeSetup: replacementBaseConfig,
         prompter,
         allowKeep: authChoiceModelSelectionPolicy.allowKeepCurrent,
-        ignoreAllowlist: true,
         includeProviderPluginSetups: true,
         preferredProvider: authChoiceModelSelectionPolicy.preferredProvider,
         browseCatalogOnDemand: true,
@@ -357,5 +405,17 @@ export async function runSetupModelAuthStep(params: {
     });
     break;
   }
-  return { config: nextConfig, authProfiles, persistAuthProfiles };
+  if (!utilityStage) {
+    return { config: nextConfig, authProfiles, persistAuthProfiles };
+  }
+  const staged = utilityStage;
+  const agentPersist = persistAuthProfiles;
+  return {
+    config: nextConfig,
+    authProfiles: [...staged.authProfiles, ...authProfiles],
+    persistAuthProfiles: async (profiles) => {
+      await staged.persistAuthProfiles();
+      await agentPersist(profiles);
+    },
+  };
 }

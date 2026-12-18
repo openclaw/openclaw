@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
 describe("worker workspace operation coordinator", () => {
@@ -23,5 +24,45 @@ describe("worker workspace operation coordinator", () => {
     release.resolve();
     await Promise.all([reconciliation, teardown]);
     expect(log).toEqual(["reconcile:start", "reconcile:done", "teardown"]);
+  });
+  it("cancels a queued operation without overtaking the preceding writer", async () => {
+    const coordinator = createWorkerWorkspaceOperationCoordinator();
+    const gate = createEnteredGate();
+    const first = coordinator.run("worker", gate.wait);
+    await gate.entered;
+    const controller = new AbortController();
+    const cancelledTask = vi.fn(async () => {});
+    const cancelled = coordinator.run("worker", cancelledTask, controller.signal);
+    const reason = new Error("queued worker owner closed");
+    controller.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    const followingTask = vi.fn(async () => {});
+    const following = coordinator.run("worker", followingTask);
+    await Promise.resolve();
+    expect(followingTask).not.toHaveBeenCalled();
+    gate.release();
+    await Promise.all([first, following]);
+    expect(cancelledTask).not.toHaveBeenCalled();
+    expect(followingTask).toHaveBeenCalledOnce();
+  });
+
+  it("joins an entered mutation after cancellation before admitting another writer", async () => {
+    const coordinator = createWorkerWorkspaceOperationCoordinator();
+    const gate = createEnteredGate();
+    const controller = new AbortController();
+    let settled = false;
+    const first = coordinator.run("worker", gate.wait, controller.signal).finally(() => {
+      settled = true;
+    });
+    await gate.entered;
+    controller.abort();
+    const nextTask = vi.fn(async () => {});
+    const next = coordinator.run("worker", nextTask);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(nextTask).not.toHaveBeenCalled();
+    gate.release();
+    await Promise.all([first, next]);
+    expect(nextTask).toHaveBeenCalledOnce();
   });
 });

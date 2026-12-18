@@ -16,7 +16,7 @@ For the usual OpenClaw iMessage deployment, run the Gateway and `imsg` on the sa
 BlueBubbles support was removed. Migrate `channels.bluebubbles` configs to `channels.imessage`. OpenClaw supports iMessage through `imsg` only. Start with [BlueBubbles removal and the imsg iMessage path](/announcements/bluebubbles-imessage) for the short announcement, or [Coming from BlueBubbles](/channels/imessage-from-bluebubbles) for the full migration table.
 </Warning>
 
-Status: native external CLI integration. The Gateway spawns `imsg rpc` and speaks JSON-RPC over stdio — no separate daemon or port. Private API mode is strongly encouraged for a complete iMessage channel. Replies, tapbacks, effects, polls, attachment replies, and group actions require `imsg launch` and a successful private API probe.
+Status: native external CLI integration. The Gateway spawns `imsg rpc` and speaks JSON-RPC over stdio — no separate daemon or port. Private API mode is strongly encouraged for a complete iMessage channel. Replies, tapbacks, effects, polls, attachment replies, and group actions require `imsg launch` and a successful private API check.
 
 For the common local setup, OpenClaw setup can offer a user-confirmed Homebrew install or update for `imsg` on the signed-in Messages Mac. Manual setup and SSH-wrapper topologies remain operator-managed: install or update `imsg` in the same user context that will run the Gateway or wrapper.
 
@@ -27,7 +27,7 @@ For the common local setup, OpenClaw setup can offer a user-confirmed Homebrew i
   <Card title="Private API" icon="wand-sparkles" href="/channels/imessage/private-api">
     Disable SIP, inject the helper, and unlock the native actions.
   </Card>
-  <Card title="Troubleshooting" icon="wrench" href="/channels/imessage/troubleshooting">
+  <Card title="Troubleshooting" icon="wrench" href="/channels/troubleshooting#imessage">
     Fixes for silent inbound, ignored chats, and failed attachments.
   </Card>
 </CardGroup>
@@ -39,9 +39,9 @@ For the common local setup, OpenClaw setup can offer a user-confirmed Homebrew i
 - [iMessage access control and routing](/channels/imessage/access-control) — DM and group policy, mention gating, per-group prompts, ACP bindings, and config writes.
 - [iMessage deployment patterns](/channels/imessage/deployment) — dedicated bot macOS user, remote Mac over Tailscale, multi-account, and DM history.
 - [iMessage media and attachments](/channels/imessage/media) — attachment ingestion and staging, outbound chunking, and delivery target formats.
-- [iMessage private API actions](/channels/imessage/rich-messages) — tapbacks, threaded replies, effects, native polls, approval controls, and question reactions.
+- [iMessage private API actions](/channels/imessage/rich-messages) — tapbacks, threaded replies, effects, native polls, approval controls, and agent questions.
 - [iMessage message behavior](/channels/imessage/messaging) — split-send DM coalescing and automatic inbound recovery after a restart.
-- [iMessage troubleshooting](/channels/imessage/troubleshooting) — symptom-first fixes and the configuration reference links.
+- [iMessage troubleshooting](/channels/troubleshooting#imessage) — symptom-first fixes for send, receive, permissions, and remote attachments.
 
 ## Where each section moved
 
@@ -64,8 +64,8 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="inbound-recovery-after-a-bridge-or-gateway-restart" />[Inbound recovery after a bridge or gateway restart](/channels/imessage/messaging#inbound-recovery-after-a-bridge-or-gateway-restart)
 - <a id="operator-visible-signal" />[Operator-visible signal](/channels/imessage/messaging#operator-visible-signal)
 - <a id="migration" />[Migration](/channels/imessage/messaging#migration)
-- <a id="troubleshooting" />[Troubleshooting](/channels/imessage/troubleshooting#troubleshooting)
-- <a id="configuration-reference-pointers" />[Configuration reference pointers](/channels/imessage/troubleshooting#configuration-reference-pointers)
+- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting#imessage)
+- <a id="configuration-reference-pointers" />[Configuration reference pointers](/gateway/config-channels#imessage)
 - <a id="requirements-and-permissions-macos" />[Requirements and permissions (macOS)](/channels/imessage/setup#requirements-and-permissions-macos)
 - <a id="media-chunking-and-delivery-targets" />[Media, chunking, and delivery targets](/channels/imessage/media#media-chunking-and-delivery-targets)
 - <a id="coalescing-split-send-dms-command-+-url-in-one-composition" />[Coalescing split-send DMs (command + URL in one composition)](/channels/imessage/messaging#coalescing-split-send-dms-command-+-url-in-one-composition)
@@ -78,7 +78,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="ssh-wrapper-sends-fail-with-appleevents-1743" />[SSH wrapper sends fail with AppleEvents -1743](/channels/imessage/setup#ssh-wrapper-sends-fail-with-appleevents-1743)
 - <a id="dm-policy" />[DM policy](/channels/imessage/access-control#dm-policy)
 - <a id="group-policy-%2B-mentions" />[Group policy + mentions](/channels/imessage/access-control#group-policy-%2B-mentions)
-- <a id="sessions-and-deterministic-replies" />[Sessions and deterministic replies](/channels/imessage/access-control#sessions-and-deterministic-replies)
+- <a id="sessions-and-deterministic-replies" />[Sessions and reply routing](/channels/imessage/access-control#sessions-and-deterministic-replies)
 - <a id="dedicated-bot-macos-user-separate-imessage-identity" />[Dedicated bot macOS user (separate iMessage identity)](/channels/imessage/deployment#dedicated-bot-macos-user-separate-imessage-identity)
 - <a id="remote-mac-over-tailscale-example" />[Remote Mac over Tailscale (example)](/channels/imessage/deployment#remote-mac-over-tailscale-example)
 - <a id="multi-account-pattern" />[Multi-account pattern](/channels/imessage/deployment#multi-account-pattern)
@@ -92,14 +92,14 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="read-receipts-and-typing" />[Read receipts and typing](/channels/imessage/rich-messages#read-receipts-and-typing)
 - <a id="inbound-tapbacks" />[Inbound tapbacks](/channels/imessage/rich-messages#inbound-tapbacks)
 - <a id="approval-polls-and-reactions" />[Approval polls and reactions](/channels/imessage/rich-messages#approval-polls-and-reactions)
-- <a id="question-reactions-1-2-3-4" />[Question reactions (1️⃣ / 2️⃣ / 3️⃣ / 4️⃣)](/channels/imessage/rich-messages#question-reactions-1-2-3-4)
-- <a id="imsg-not-found-or-rpc-unsupported" />[imsg not found or RPC unsupported](/channels/imessage/troubleshooting#imsg-not-found-or-rpc-unsupported)
-- <a id="messages-send-but-inbound-imessages-do-not-arrive" />[Messages send but inbound iMessages do not arrive](/channels/imessage/troubleshooting#messages-send-but-inbound-imessages-do-not-arrive)
-- <a id="gateway-is-not-running-on-macos" />[Gateway is not running on macOS](/channels/imessage/troubleshooting#gateway-is-not-running-on-macos)
-- <a id="dms-are-ignored" />[DMs are ignored](/channels/imessage/troubleshooting#dms-are-ignored)
-- <a id="group-messages-are-ignored" />[Group messages are ignored](/channels/imessage/troubleshooting#group-messages-are-ignored)
-- <a id="remote-attachments-fail" />[Remote attachments fail](/channels/imessage/troubleshooting#remote-attachments-fail)
-- <a id="macos-permission-prompts-were-missed" />[macOS permission prompts were missed](/channels/imessage/troubleshooting#macos-permission-prompts-were-missed)
+- <a id="question-reactions-1-2-3-4" />[Agent questions](/channels/imessage/rich-messages#question-reactions-1-2-3-4)
+- <a id="imsg-not-found-or-rpc-unsupported" />[imsg not found or RPC unsupported](/channels/troubleshooting#imsg-not-found-or-rpc-unsupported)
+- <a id="messages-send-but-inbound-imessages-do-not-arrive" />[Messages send but inbound iMessages do not arrive](/channels/troubleshooting#messages-send-but-inbound-imessages-do-not-arrive)
+- <a id="gateway-is-not-running-on-macos" />[Gateway is not running on macOS](/channels/troubleshooting#gateway-is-not-running-on-macos)
+- <a id="dms-are-ignored" />[DMs are ignored](/channels/troubleshooting#common-failures)
+- <a id="group-messages-are-ignored" />[Group messages are ignored](/channels/troubleshooting#group-messages-are-ignored)
+- <a id="remote-attachments-fail" />[Remote attachments fail](/channels/troubleshooting#remote-attachments-fail)
+- <a id="macos-permission-prompts-were-missed" />[macOS permission prompts were missed](/channels/troubleshooting#macos-permission-prompts-were-missed)
 
 ## Related
 

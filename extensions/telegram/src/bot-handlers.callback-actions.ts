@@ -1,15 +1,15 @@
 import type { Message, User } from "grammy/types";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { buildTelegramThreadParams, type TelegramThreadSpec } from "./bot/helpers.js";
+import type { TelegramCallbackButton } from "./button-types.js";
+import { mergeTelegramPartialDeliveryError } from "./chunk-delivery.js";
 import type { TelegramQuestionCallback } from "./question-callback-data.js";
+import { splitTelegramPlainTextDeliveryChunks } from "./rich-plain-fallback.js";
+import { isTelegramMessageTooLongError } from "./send-error-predicates.js";
 import { buildInlineKeyboard } from "./send.js";
-
-export type TelegramCallbackButton = {
-  text: string;
-  callback_data: string;
-  style?: "danger" | "success" | "primary";
-};
+import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./text-chunk-limit.js";
 
 type TelegramCallbackReplyParams = Omit<
   NonNullable<Parameters<RegisterTelegramHandlerParams["bot"]["api"]["sendMessage"]>[2]>,
@@ -22,6 +22,16 @@ type TelegramCallbackEditParams = Parameters<
 export type TelegramCallbackMessageActions = ReturnType<
   typeof createTelegramCallbackMessageActions
 >;
+
+function requireCallbackText(text: string | undefined): string {
+  if (!text?.trim()) {
+    throw new PlatformMessageNotDispatchedError("Telegram callback reply has no visible text", {
+      cause: undefined,
+      retryable: false,
+    });
+  }
+  return text;
+}
 
 export function createTelegramCallbackMessageActions(params: {
   bot: RegisterTelegramHandlerParams["bot"];
@@ -37,20 +47,25 @@ export function createTelegramCallbackMessageActions(params: {
     callbackBusinessParams ? { ...callbackBusinessParams, ...value } : value;
 
   const editCallbackMessage = async (text: string, editParams?: TelegramCallbackEditParams) => {
-    return await bot.api.editMessageText(
-      callbackMessage.chat.id,
-      callbackMessage.message_id,
-      text,
-      editParams ? withCallbackBusinessParams(editParams) : callbackBusinessParams,
-    );
-  };
-
-  const clearCallbackButtons = async () => {
-    return await bot.api.editMessageReplyMarkup(
-      callbackMessage.chat.id,
-      callbackMessage.message_id,
-      withCallbackBusinessParams({ reply_markup: { inline_keyboard: [] } }),
-    );
+    const plainText = !editParams?.parse_mode && !editParams?.entities;
+    if (plainText) {
+      requireCallbackText(text);
+    }
+    try {
+      return await bot.api.editMessageText(
+        callbackMessage.chat.id,
+        callbackMessage.message_id,
+        text,
+        editParams ? withCallbackBusinessParams(editParams) : callbackBusinessParams,
+      );
+    } catch (error) {
+      // Let Telegram apply its own size and whitespace rules before replacing
+      // an editable card and losing its message identity.
+      if (plainText && isTelegramMessageTooLongError(error)) {
+        return await replaceCallbackMessage(text, editParams);
+      }
+      throw error;
+    }
   };
 
   const editCallbackButtons = async (buttons: TelegramCallbackButton[][]) => {
@@ -77,7 +92,45 @@ export function createTelegramCallbackMessageActions(params: {
       callbackBusinessParams || threadParams || replyParams
         ? { ...replyParams, ...callbackBusinessParams, ...threadParams }
         : replyParams;
-    return await bot.api.sendMessage(callbackMessage.chat.id, text, mergedParams);
+    const plainText = !replyParams?.parse_mode && !replyParams?.entities;
+    const chunks = plainText
+      ? splitTelegramPlainTextDeliveryChunks(text, TELEGRAM_TEXT_CHUNK_LIMIT)
+      : [text];
+    const lastChunk = plainText ? requireCallbackText(chunks.at(-1)) : text;
+    const messageIds: string[] = [];
+    try {
+      for (const chunk of chunks.slice(0, -1)) {
+        const sent = await bot.api.sendMessage(callbackMessage.chat.id, chunk, {
+          ...mergedParams,
+          reply_markup: undefined,
+        });
+        messageIds.push(String(sent.message_id));
+      }
+      return await bot.api.sendMessage(callbackMessage.chat.id, lastChunk, mergedParams);
+    } catch (error) {
+      if (messageIds.length === 0) {
+        throw error;
+      }
+      // Replaying the callback would duplicate these confirmed sends. Preserve
+      // their identities so ingress records a partial failure instead.
+      throw mergeTelegramPartialDeliveryError(error, {
+        messageIds,
+        visibleReplySent: true,
+      });
+    }
+  };
+
+  const replaceCallbackMessage = async (
+    text: string,
+    replyParams?: TelegramCallbackReplyParams,
+  ) => {
+    const message = await replyToCallbackChat(text, replyParams);
+    try {
+      await deleteCallbackMessage();
+    } catch {
+      await editCallbackButtons([]).catch(() => {});
+    }
+    return message;
   };
 
   const editCallbackMessageWithButtons = async (
@@ -92,10 +145,7 @@ export function createTelegramCallbackMessageActions(params: {
     } catch (editErr) {
       const errStr = String(editErr);
       if (errStr.includes("no text in the message")) {
-        try {
-          await deleteCallbackMessage();
-        } catch {}
-        await replyToCallbackChat(text, keyboard ? { reply_markup: keyboard, ...extra } : extra);
+        await replaceCallbackMessage(text, editParams);
       } else if (!errStr.includes("message is not modified")) {
         throw editErr;
       }
@@ -104,7 +154,7 @@ export function createTelegramCallbackMessageActions(params: {
 
   return {
     editCallbackMessage,
-    clearCallbackButtons,
+    clearCallbackButtons: () => editCallbackButtons([]),
     editCallbackButtons,
     editCallbackMessageWithButtons,
     deleteCallbackMessage,
@@ -134,8 +184,6 @@ export async function sendTelegramQuestionFeedback(params: {
       ? {
           ...(groupCustomInput
             ? {
-                // Selective Force Reply targets mentioned users or the sender of the
-                // replied-to message. The question is bot-authored, so mention the tapper.
                 entities: [
                   {
                     type: "text_mention" as const,
@@ -151,7 +199,6 @@ export async function sendTelegramQuestionFeedback(params: {
       : undefined,
   );
   if (params.mode === "custom-input") {
-    // Keep the existing answer route until Telegram accepts its replacement.
     await params.actions.clearCallbackButtons().catch(() => {});
   }
 }
@@ -159,26 +206,33 @@ export async function sendTelegramQuestionFeedback(params: {
 export async function handleTelegramQuestionCallback(params: {
   callback: TelegramQuestionCallback;
   cfg: ResolveQuestionParams["cfg"];
+  accountId: string;
   senderId: string;
   feedback: (text: string, mode: QuestionFeedbackMode) => Promise<unknown>;
-  resolveQuestion?: typeof questionGatewayRuntime.resolveOption;
 }): Promise<void> {
   try {
-    const result = await (params.resolveQuestion ?? questionGatewayRuntime.resolveOption)({
+    const result = await questionGatewayRuntime.resolveOption({
       cfg: params.cfg,
       questionId: params.callback.questionId,
       ...(params.callback.intent === "custom-input"
         ? { customInput: true }
         : { optionIndex: params.callback.optionIndex }),
-      senderId: params.senderId,
+      version: 2,
+      caller: { channelId: "telegram", accountId: params.accountId, senderId: params.senderId },
       clientDisplayName: "Telegram question",
     });
+    if (result.status === "denied") {
+      await params
+        .feedback("Only the person who started this turn can answer this question.", "retry")
+        .catch(() => {});
+      return;
+    }
     if (params.callback.intent === "custom-input") {
-      if (result.status === "already-terminal") {
-        await params.feedback("This question was already answered.", "terminal");
-        return;
-      }
-      await params.feedback("Reply with your own answer.", "custom-input");
+      const terminal = result.status === "already-terminal";
+      await params.feedback(
+        terminal ? "This question was already answered." : "Reply with your own answer.",
+        terminal ? "terminal" : "custom-input",
+      );
       return;
     }
     await params

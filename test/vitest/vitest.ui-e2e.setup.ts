@@ -1,4 +1,3 @@
-// Per-file setup leases the shard-scoped production bundle through the test helper.
 import { inject } from "vitest";
 import {
   setSharedControlUiE2eServerBaseUrl,
@@ -14,5 +13,9 @@ declare module "vitest" {
 
 const serverBaseUrl = inject("controlUiE2eServerBaseUrl");
 if (serverBaseUrl) {
-  setSharedControlUiE2eServerBaseUrl(serverBaseUrl, inject("controlUiE2eServerBuildInfo"));
+  setSharedControlUiE2eServerBaseUrl(
+    serverBaseUrl,
+    inject("controlUiE2eServerBuildInfo"),
+    inject("controlUiE2eNativePluginBuilds"),
+  );
 }

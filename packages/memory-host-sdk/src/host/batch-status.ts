@@ -1,15 +1,12 @@
-// Batch status helpers shared by remote embedding providers.
 import type { EmbeddingBatchStatus } from "./batch-provider-common.js";
 
 const TERMINAL_FAILURE_STATES = new Set(["failed", "expired", "cancelled", "canceled"]);
 
-/** File ids returned once a batch has completed. */
 export type BatchCompletionResult = {
   outputFileId: string;
   errorFileId?: string;
 };
 
-/** Convert a completed provider status payload into output/error file ids. */
 export function resolveBatchCompletionFromStatus(params: {
   provider: string;
   batchId: string;
@@ -24,7 +21,6 @@ export function resolveBatchCompletionFromStatus(params: {
   };
 }
 
-/** Fail a completed partial/all-error batch before requiring its success file. */
 export async function throwIfBatchCompletionError(params: {
   provider: string;
   status: EmbeddingBatchStatus;
@@ -39,7 +35,6 @@ export async function throwIfBatchCompletionError(params: {
   );
 }
 
-/** Throw when a provider reports a terminal failure, including error-file detail if available. */
 export async function throwIfBatchTerminalFailure(params: {
   provider: string;
   status: EmbeddingBatchStatus;
@@ -56,37 +51,6 @@ export async function throwIfBatchTerminalFailure(params: {
   throw new Error(`${params.provider} batch ${params.status.id ?? "<unknown>"} ${state}${suffix}`);
 }
 
-/** Resolve the completed batch files, optionally waiting according to caller policy. */
-export async function resolveCompletedBatchResult(params: {
-  provider: string;
-  status: EmbeddingBatchStatus;
-  wait: boolean;
-  waitForBatch: () => Promise<BatchCompletionResult>;
-}): Promise<BatchCompletionResult> {
-  const batchId = params.status.id ?? "<unknown>";
-  if (!params.wait && params.status.status !== "completed") {
-    throw new Error(
-      `${params.provider} batch ${batchId} submitted; enable remote.batch.wait to await completion`,
-    );
-  }
-  const completed =
-    params.status.status === "completed"
-      ? resolveBatchCompletionFromStatus({
-          provider: params.provider,
-          batchId,
-          status: params.status,
-        })
-      : await params.waitForBatch();
-  if (!completed.outputFileId) {
-    throw new Error(`${params.provider} batch ${batchId} completed without output file`);
-  }
-  return completed;
-}
-
-/**
- * Share compatible status transitions while callers retain the canonical
- * deadline and transport owners; only a supplied backoff policy retries reads.
- */
 export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus>(params: {
   provider: string;
   batchId: string;
@@ -145,7 +109,6 @@ export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus
       } catch {
         throw new Error(`${label} timed out after ${params.timeoutMs}ms`, { cause: error });
       }
-      current = undefined;
       continue;
     }
     const state = status.status ?? "unknown";
@@ -169,8 +132,6 @@ export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus
     if (!params.wait) {
       throw new Error(`${label} still ${state}; wait disabled`);
     }
-    // Fixed polling resolves remaining time before logging; backoff logs its
-    // requested delay and lets the shared wait clamp it afterward.
     const waitMs = backoff
       ? nextDelayMs()
       : Math.min(params.pollIntervalMs, params.resolveTimeoutMs());

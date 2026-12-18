@@ -1,357 +1,142 @@
-import { spawnSync } from "node:child_process";
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi } from "vitest";
-import { collectTrackedBundledPluginSourceCandidates } from "../../scripts/lib/bundled-plugin-source-utils.mts";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   createChangedNodeTestShards,
+  createNodeWorkerE2eTestShards,
   hasControlUiPerformanceAffectingChange,
+  resolveChangedNodeTestTargets,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
-import { createChangedExtensionConfigShardsForPaths } from "../../scripts/lib/ci-extension-test-shards.mts";
 import {
   createNodeTestShardBundles,
-  createUiTestShardGroups,
-  resolveCanonicalNodeTestConfig,
-  type CompactNodeTestShard,
+  resolveUiE2ePrTestSelection,
 } from "../../scripts/lib/ci-node-test-plan.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import {
   isReleaseOnlyRuntimeTestFile,
   listPrExemptRuntimeTestFiles,
-  PR_PROTECTED_RUNTIME_TEST_FILES,
-} from "../../scripts/lib/ci-proof-test-inventory.mts";
-import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
-import {
-  createExtensionTestShards,
-  DEFAULT_EXTENSION_TEST_SHARD_COUNT,
-} from "../../scripts/lib/extension-test-plan.mts";
-import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
-import { intersectIncludePatterns } from "../vitest/vitest.include-patterns.js";
-import { isUiTestTarget } from "../vitest/vitest.ui-paths.mjs";
+} from "../../scripts/lib/ci-test-tier-policy.mts";
+import { resolveAffectedTestsFromImportGraph } from "../../scripts/test-projects.test-support.mts";
+import { fallbackGroups, selectedFiles } from "./ci-changed-node-test-plan.test-support.js";
 
-type PlannedTestOwner = {
-  configs: readonly string[];
-  includePatterns?: readonly string[];
-};
+afterEach(() => vi.unstubAllEnvs());
 
-// Real-checkout compositions share the planner's process-scoped import-graph cache.
-// Small synthetic graphs and canonical process selection remain in the unit file.
-function fallbackGroups(shards: NonNullable<ReturnType<typeof createChangedNodeTestShards>>) {
-  return shards.flatMap((shard) => shard.groups ?? [{ ...shard, shard_name: shard.shardName }]);
-}
-
-function selectedFiles(shards: ReturnType<typeof createChangedNodeTestShards>) {
-  return (shards ?? []).flatMap((shard) =>
-    (shard.targets ?? []).concat(
-      shard.includePatterns ?? [],
-      shard.groups?.flatMap((group) => group.includePatterns ?? []) ?? [],
-    ),
+it("selects the forced-cron process owner through its runtime-worker descriptor", () => {
+  expect(resolveChangedNodeTestTargets(["src/cron/service/run-queue.ts"])).toContain(
+    "src/cli/gateway-cli/run-loop.forced-cron.process.test.ts",
   );
-}
-
-it("retains every PR-exempt file in hourly and release plans with its canonical owner", () => {
-  const prExemptFiles = listPrExemptRuntimeTestFiles();
-  expect(prExemptFiles.length).toBeGreaterThan(0);
-  const common = {
-    runnerBackend: "github",
-    includeReleaseOnlyPluginShards: false,
-    includeReleaseOnlyRuntimeTests: false,
-  };
-  const pr = expectDefined(
-    createChangedNodeTestShards(["src/infra/retry.test.ts"], {
-      ...common,
-      includePrExemptRuntimeTests: false,
-      includeReleaseOnlyToolingShards: false,
-    }),
-    "unrelated PR owner plan",
-  );
-  // Plugin Prerelease owns the same full extension inventory on its hourly
-  // schedule and as Full Release Validation's exact-target child.
-  const extensionGroups = createExtensionTestShards({
-    shardCount: DEFAULT_EXTENSION_TEST_SHARD_COUNT,
-  }).flatMap((shard) => shard.planGroups);
-  const sourceRoots = expectDefined(
-    collectTrackedBundledPluginSourceCandidates(process.cwd()),
-    "bundled plugin source metadata",
-  )
-    .filter((entry) => entry.manifestPath && !entry.packageJsonPath)
-    .map((entry) => `extensions/${entry.dirName}`);
-  const sourceGroups = createChangedExtensionConfigShardsForPaths(sourceRoots, process.cwd(), {
-    includePrExemptRuntimeTests: true,
-  }).map((shard) => ({
-    config: expectDefined(shard.configs[0], "source plugin config"),
-    roots: expectDefined(shard.includePatterns, "source plugin tests"),
-  }));
-  const allExtensionGroups = [...extensionGroups, ...sourceGroups];
-  // Discover in the same Node context as the prerelease planner, without the
-  // parent Vitest invocation's file filter or transformed config module graph.
-  const discovery = spawnSync(
-    process.execPath,
-    [
-      "--import",
-      "./scripts/tsx.mjs",
-      "--input-type=module",
-      "-e",
-      `
-      import { globSync } from "node:fs";
-      import path from "node:path";
-      import { pathToFileURL } from "node:url";
-      const files = {};
-      const projects = {};
-      for (const config of JSON.parse(process.argv[1])) {
-        const module = await import(pathToFileURL(path.resolve(config)).href);
-        const root = config === "test/vitest/vitest.ui-e2e.config.ts"
-          ? module.createUiE2eVitestConfig({ ...process.env, OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY: "1" }, [])
-          : module.default;
-        projects[config] = (root.test.projects ?? [root]).map(project => {
-          if (!project || typeof project !== "object" || !project.test) {
-            throw new Error("Unsupported inline test project in " + config);
-          }
-          const test = project.test;
-          const cwd = test.dir ?? test.root ?? project.root ?? root.test.dir ?? root.test.root ?? root.root ?? process.cwd();
-          const exclude = (test.exclude ?? []).map(pattern => path.isAbsolute(pattern) ? path.relative(cwd, pattern).split(path.sep).join("/") : pattern);
-          return {
-            name: test.name,
-            files: globSync(test.include ?? [], { cwd, exclude }).map(file => path.relative(process.cwd(), path.resolve(cwd, file)).split(path.sep).join("/")),
-          };
-        });
-        files[config] = [...new Set(projects[config].flatMap(project => project.files))];
-      }
-      process.stdout.write(JSON.stringify({ files, projects }));
-    `,
-      JSON.stringify([
-        ...new Set([
-          ...allExtensionGroups.map((group) => group.config),
-          "ui/vitest.config.ts",
-          "test/vitest/vitest.ui-browser.config.ts",
-          "test/vitest/vitest.ui-e2e.config.ts",
-        ]),
-      ]),
-    ],
-    {
-      encoding: "utf8",
-      env: { ...process.env, OPENCLAW_VITEST_INCLUDE_FILE: undefined },
-      maxBuffer: 4 * 1024 * 1024,
-    },
-  );
-  expect(discovery.status, discovery.stderr).toBe(0);
-  const discovered: {
-    files: Record<string, string[]>;
-    projects: Record<string, Array<{ name: string; files: string[] }>>;
-  } = JSON.parse(discovery.stdout);
-  const configFiles = discovered.files;
-  const retainedExtensionGroups = allExtensionGroups.map((group) => ({
-    configs: [group.config],
-    includePatterns: expectDefined(configFiles[group.config], group.config).filter((file) =>
-      group.roots.some((root) => file === root || file.startsWith(`${root}/`)),
-    ),
-  }));
-  const hourly = createNodeTestShardBundles({
-    ...common,
-    compactMode: "pull-request",
-    includePrExemptRuntimeTests: true,
-    includeReleaseOnlyToolingShards: true,
-    includeProofTests: true,
-    compactNodeJobCap: 77,
-  });
-  const release = createNodeTestShardBundles({
-    ...common,
-    includeReleaseOnlyRuntimeTests: true,
-    includePrExemptRuntimeTests: true,
-    includeReleaseOnlyToolingShards: true,
-  });
-  const uiPr = createUiTestShardGroups({ includePrExemptRuntimeTests: false });
-  const uiHourly = createUiTestShardGroups({ includeReleaseOnlyTests: false });
-  const uiRelease = createUiTestShardGroups();
-  const uiProjects = expectDefined(
-    discovered.projects["ui/vitest.config.ts"],
-    "UI package projects",
-  );
-  const browserFiles = expectDefined(
-    configFiles["test/vitest/vitest.ui-browser.config.ts"],
-    "native Chromium config inventory",
-  );
-  expect(uiProjects.find((project) => project.name === "browser")?.files.toSorted()).toEqual(
-    browserFiles.toSorted(),
-  );
-  const dedicatedGroups = (plan: ReturnType<typeof createUiTestShardGroups>) => {
-    const projectGroups = (config: string, groups: typeof plan.ui) =>
-      expectDefined(discovered.projects[config], config).map((project) => ({
-        configs: [config],
-        includePatterns: project.files.filter((file) =>
-          groups.some((group) => !group.includePatterns || group.includePatterns.includes(file)),
-        ),
-      }));
-    const ui = projectGroups("ui/vitest.config.ts", plan.ui);
-    const e2e = projectGroups("test/vitest/vitest.ui-e2e.config.ts", plan.e2e);
-    const browser = {
-      configs: ["test/vitest/vitest.ui-browser.config.ts"],
-      includePatterns: browserFiles.filter((file) =>
-        plan.ui.some((group) => !group.includePatterns || group.includePatterns.includes(file)),
-      ),
-    };
-    return { ui, e2e, canonical: [browser, ...e2e] };
-  };
-  const prUiOwners = dedicatedGroups(uiPr);
-  const hourlyUiOwners = dedicatedGroups(uiHourly);
-  const releaseUiOwners = dedicatedGroups(uiRelease);
-  expect(hourly.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(77);
-  // Node retains canonical jsdom ownership. The UI package independently runs
-  // those projects; native Chromium and mocked E2E have dedicated owners only.
-  const projectNodeOwners = (jobs: NonNullable<ReturnType<typeof createChangedNodeTestShards>>) =>
-    jobs.flatMap<PlannedTestOwner>((shard) =>
-      shard.targets
-        ? shard.targets.flatMap((file) =>
-            buildVitestRunPlans([file]).map((plan) => ({
-              configs: [resolveCanonicalNodeTestConfig(file, plan.config) ?? plan.config],
-              includePatterns: [file],
-            })),
-          )
-        : fallbackGroups([shard]),
-    );
-  const prGroups = [...projectNodeOwners(pr), ...prUiOwners.canonical];
-  const changedPr = expectDefined(
-    createChangedNodeTestShards(prExemptFiles, {
-      ...common,
-      includePrExemptRuntimeTests: false,
-      includeReleaseOnlyToolingShards: false,
-      dedicatedUiTests: true,
-      dedicatedUiE2e: true,
-    }),
-    "directly edited PR-exempt owner plan",
-  );
-  const changedUiOwners = dedicatedGroups(
-    createUiTestShardGroups({
-      includeReleaseOnlyTests: false,
-      includePrExemptRuntimeTests: false,
-      changedPaths: prExemptFiles,
-    }),
-  );
-
-  const hourlyGroups = [
-    ...hourly.flatMap((job) => job.groups),
-    ...retainedExtensionGroups,
-    ...hourlyUiOwners.canonical,
-  ];
-  const releaseGroups = [
-    ...fallbackGroups(release),
-    ...retainedExtensionGroups,
-    ...releaseUiOwners.canonical,
-  ];
-  const configsByFile = new Map(
-    prExemptFiles.map((file) => {
-      const rawConfig = expectDefined(buildVitestRunPlans([file])[0]?.config, file);
-      return [file, resolveCanonicalNodeTestConfig(file, rawConfig) ?? rawConfig];
-    }),
-  );
-  const indexOwners = (groups: readonly PlannedTestOwner[]) => {
-    const owners = new Map<string, PlannedTestOwner[]>();
-    for (const group of groups) {
-      const candidates = prExemptFiles.filter((file) =>
-        group.configs.includes(expectDefined(configsByFile.get(file), file)),
-      );
-      const files = group.includePatterns
-        ? expectDefined(
-            intersectIncludePatterns([...group.includePatterns], candidates, path.matchesGlob),
-            group.configs.join(", "),
-          )
-        : candidates;
-      for (const file of files) {
-        const entries = owners.get(file) ?? [];
-        entries.push(group);
-        owners.set(file, entries);
-      }
-    }
-    return owners;
-  };
-  const prOwners = indexOwners(prGroups);
-  const changedPrOwners = indexOwners(projectNodeOwners(changedPr));
-  // Dedicated UI executes its inline projects; preserve that handoff rather
-  // than assigning its ordinary package projects to generic Node rows.
-  for (const group of [...changedUiOwners.ui, ...changedUiOwners.e2e]) {
-    for (const file of group.includePatterns) {
-      if (!configsByFile.has(file)) {
-        continue;
-      }
-      const entries = changedPrOwners.get(file) ?? [];
-      entries.push(group);
-      changedPrOwners.set(file, entries);
-    }
-  }
-  const hourlyOwners = indexOwners(hourlyGroups);
-  const releaseOwners = indexOwners(releaseGroups);
-  for (const file of prExemptFiles) {
-    const fixedSmokeOptIn = file === "src/config/utility-model-separation-migration.io.test.ts";
-    expect(
-      selectedFiles(pr).filter((target) => target === file),
-      file,
-    ).toHaveLength(fixedSmokeOptIn ? 1 : 0);
-    expect(prOwners.get(file) ?? [], file).toHaveLength(fixedSmokeOptIn ? 1 : 0);
-    expect(changedPrOwners.get(file)?.length ?? 0, file).toBeGreaterThan(0);
-    expect(hourlyOwners.get(file) ?? [], file).toHaveLength(1);
-    expect(releaseOwners.get(file) ?? [], file).toHaveLength(1);
-    if (file.startsWith("ui/")) {
-      const kind = isUiTestTarget(file) ? "ui" : "e2e";
-      const selectedProjects = (groups: readonly { includePatterns: readonly string[] }[]) =>
-        groups.filter((group) => group.includePatterns.includes(file));
-      expect(selectedProjects(prUiOwners[kind]), file).toHaveLength(0);
-      expect(selectedProjects(hourlyUiOwners[kind]), file).toHaveLength(1);
-      expect(selectedProjects(releaseUiOwners[kind]), file).toHaveLength(1);
-    }
-  }
 });
 
-it("opts in a PR-exempt process proof for test and opaque subject edits beside hub inputs", () => {
-  const target = "test/scripts/bench-gateway-installed.test.ts";
-  const source = "scripts/bench-gateway-startup.ts";
-  expect(listPrExemptRuntimeTestFiles()).toContain(target);
-  const options = {
-    runnerBackend: "github",
-    includeReleaseOnlyRuntimeTests: false,
-    includePrExemptRuntimeTests: false,
-    includeReleaseOnlyToolingShards: false,
+it("keeps cron recovery suites in bounded scheduler-worker plans", () => {
+  const files = selectedFiles(
+    createChangedNodeTestShards(["src/cron/store/scheduler-actor.worker.ts"], {
+      selectionMode: "aggressive",
+      preferNamedTestFamilies: true,
+      runnerBackend: "hybrid",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    }),
+  );
+  expect(files).toEqual(
+    expect.arrayContaining([
+      "src/cron/service/ops.test.ts",
+      "src/cron/service.one-shot-schedule-ownership.test.ts",
+    ]),
+  );
+  expect(files).not.toContain("src/cron/isolated-agent.model-preflight.test.ts");
+});
+
+it("keeps the aggressive fixed smoke within two Node rows", () => {
+  let smoke: string[] = [];
+  resolveChangedNodeTestTargets(["src/infra/new-unlisted-module.ts"], {
+    selectionMode: "aggressive",
+    onSelection: ({ rule, targets }) => {
+      if (rule === "fixed-smoke") {
+        smoke = targets;
+      }
+    },
+  });
+  expect(smoke).toHaveLength(2);
+  const rows = createChangedNodeTestShards(["src/infra/new-unlisted-module.ts"], {
+    selectedTestTargets: smoke,
+    selectionMode: "aggressive",
+    runnerBackend: "hybrid",
+    dedicatedBuildArtifacts: false,
+    dedicatedUiTests: true,
+    dedicatedUiE2e: true,
+  });
+  expect(selectedFiles(rows).toSorted()).toEqual(smoke.toSorted());
+  expect(rows?.filter((row) => !row.requiresDist).length).toBeLessThanOrEqual(2);
+});
+
+it("keeps the hybrid hourly plan within the main-tier cap", () => {
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
+  const workerRows = createNodeWorkerE2eTestShards();
+  const plannerProofPattern = /^test\/scripts\/ci-changed-node-test-plan(?:\.[^/]+)?\.test\.ts$/u;
+  const plannerProofSource = plannerProofPattern.source;
+  // oxlint-disable-next-line typescript/unbound-method -- Forward with the original receiver below.
+  const testPattern = RegExp.prototype.test;
+  let plannerFileChecks = 0;
+  // oxlint-disable-next-line eslint/no-extend-native -- Count synchronous work without retaining every regex call in a spy.
+  RegExp.prototype.test = function (this: RegExp, value: string) {
+    if (this.source === plannerProofSource && this.flags === "u") {
+      plannerFileChecks += 1;
+    }
+    return testPattern.call(this, value);
   };
-  for (const changedPath of [target, source]) {
+  const hourly = (() => {
+    try {
+      return [
+        ...createNodeTestShardBundles({
+          runnerBackend: "hybrid",
+          compactMode: "pull-request",
+          compactNodeJobCap: 77 - workerRows.length,
+          mainValidation: true,
+          includeProofTests: true,
+          includeReleaseOnlyToolingShards: true,
+          includePrExemptRuntimeTests: true,
+          includeReleaseOnlyRuntimeTests: false,
+          includeReleaseOnlyPluginShards: false,
+        }),
+        ...workerRows,
+      ];
+    } finally {
+      // oxlint-disable-next-line eslint/no-extend-native -- Restore the instrumented method even when planning throws.
+      RegExp.prototype.test = testPattern;
+    }
+  })();
+  expect(plannerFileChecks).toBeGreaterThan(0);
+  expect(plannerFileChecks).toBeLessThan(100_000);
+  expect(hourly.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(77);
+  expect(hourly.length).toBeLessThanOrEqual(79);
+  expect(
+    hourly.every((job) => (job.predictedSeconds ?? 0) <= (job.timeoutMinutes ?? 60) * 60),
+  ).toBe(true);
+});
+
+it.each(["test/scripts/bench-gateway-installed.test.ts", "scripts/bench-gateway-startup.ts"])(
+  "opts in the installed benchmark for %s beside hub inputs",
+  (changedPath) => {
+    const target = "test/scripts/bench-gateway-installed.test.ts";
+    expect(listPrExemptRuntimeTestFiles()).toContain(target);
+    const options = {
+      runnerBackend: "github",
+      includeReleaseOnlyRuntimeTests: false,
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyToolingShards: false,
+    };
     const precise = createChangedNodeTestShards([changedPath], options);
     expect(precise, changedPath).not.toBeNull();
     expect(selectedFiles(precise), changedPath).toContain(target);
     const withHub = createChangedNodeTestShards(["tsconfig.json", changedPath], options);
     expect(withHub, changedPath).not.toBeNull();
-    expect(selectedFiles(withHub), changedPath).toContain(target);
-    expect(selectedFiles(withHub)).not.toContain(
+    const withHubFiles = selectedFiles(withHub);
+    expect(withHubFiles, changedPath).toContain(target);
+    expect(withHubFiles).not.toContain(
       "extensions/acpx/src/runtime-advertised-model.process.test.ts",
     );
-  }
-});
-
-it("keeps precise first-signin targets under exclusive Gateway admission", () => {
-  const target = "src/gateway/setup-inference.first-signin.integration.test.ts";
-  const jobs = createChangedNodeTestShards([target], { runnerBackend: "hybrid" });
-  expect(jobs).not.toBeNull();
-  const owner = jobs?.find((job) =>
-    job.groups?.some((group) => group.includePatterns?.includes(target)),
-  );
-  expect(owner).toMatchObject({ planConcurrency: 1 });
-  expect(jobs?.flatMap((job) => job.targets ?? [])).not.toContain(target);
-});
-
-it("keeps boundary coverage when only a deferred proof helper changes", () => {
-  const helper = "test/helpers/sqlite-sessions-transcripts-flip-proof-assertions.ts";
-  const shards = createChangedNodeTestShards([helper]);
-  expect(shards).toContainEqual(
-    expect.objectContaining({
-      checkName: "checks-node-changed-boundary",
-      configs: ["test/vitest/vitest.boundary.config.ts"],
-    }),
-  );
-  const withDeleted = createChangedNodeTestShards([helper, "src/deleted-unowned-source.ts"]);
-  expect(withDeleted).not.toBeNull();
-  expect(selectedFiles(withDeleted)).toEqual(
-    expect.arrayContaining(["src/gateway/client-callsites.guard.test.ts"]),
-  );
-  expect(selectedFiles(withDeleted)).not.toContain(
-    "extensions/acpx/src/runtime-advertised-model.process.test.ts",
-  );
-});
+  },
+);
 
 it("retains package and plugin consumers together in a mixed diff", () => {
   const changedPaths = [
@@ -377,7 +162,44 @@ it("retains package and plugin consumers together in a mixed diff", () => {
   expect(extensionGroups.every((group) => (group.includePatterns?.length ?? 0) > 0)).toBe(true);
 });
 
-it("keeps UI and core changes with exact owners and direct consumers", () => {
+it.each(["packages/markdown-core/src/render-aware-chunking.ts"])(
+  "selects channel chunk-contract suites when %s changes",
+  (source) => {
+    expect(
+      resolveChangedNodeTestTargets([source], {
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+    ).toContain("extensions/telegram/src/format.test.ts");
+  },
+);
+
+it.each([
+  {
+    name: "the #170662 diff",
+    paths: [
+      "ui/src/pages/chat/components/chat-transcript-layout-solid.tsx",
+      "ui/src/pages/chat/solid-render-lifecycle.ts",
+    ],
+  },
+  { name: "message reveal", paths: ["ui/src/pages/chat/components/chat-message-reveal.ts"] },
+  { name: "Solid render lifecycle", paths: ["ui/src/pages/chat/solid-render-lifecycle.ts"] },
+])("selects transcript browser owners for $name", ({ paths }) => {
+  const selection = resolveUiE2ePrTestSelection(paths);
+  expect(selection.mode).toBe("owners");
+  for (const file of [
+    "ui/src/e2e/chat-collapsed-reply-reveal.e2e.test.ts",
+    "ui/src/e2e/chat-position-rail.e2e.test.ts",
+  ]) {
+    expect(selection.reasons[file], file).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^direct route\/component dependency: /u)]),
+    );
+  }
+});
+
+it.each(["node", "bun-all"])("keeps exact UI and core owners with %s timings", (runtimePolicy) => {
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", runtimePolicy);
   const paths = [
     "ui/src/components/markdown-file-links.ts",
     "src/agents/live-provider-owner.ts",
@@ -386,7 +208,6 @@ it("keeps UI and core changes with exact owners and direct consumers", () => {
   const options = {
     runnerBackend: "hybrid",
     dedicatedUiE2e: true,
-    includeReleaseOnlyToolingShards: false,
     includeReleaseOnlyRuntimeTests: false,
   };
   const shards = createChangedNodeTestShards(paths, options);
@@ -396,77 +217,26 @@ it("keeps UI and core changes with exact owners and direct consumers", () => {
   expect(targets).toEqual(
     expect.arrayContaining([
       "ui/src/components/markdown-file-links.test.ts",
-      "ui/src/app/control-ui-chunking.test.ts",
-      "ui/src/app/vite-config.node.test.ts",
       "src/agents/live-model-filter.test.ts",
-      "src/agents/live-model-dynamic-candidates.test.ts",
-      "src/agents/live-target-matcher.test.ts",
-      "src/agents/model-compat.test.ts",
     ]),
   );
-  // These whole-UI and transitive consumers belonged to the old broad fallback.
-  for (const unrelated of [
-    "test/ui.presenter-next-run.test.ts",
-    "test/talk-browser-defaults.test.ts",
-    "src/audit/execution-decision-facts.test.ts",
-    "src/auto-reply/reply/commands-export-session.test.ts",
-    "src/gateway/server-methods/session-change-event.fallback.test.ts",
-    "test/scripts/pr-worktree-provision.test.ts",
-    "test/scripts/pr-merge-recovery.test.ts",
-    "test/scripts/mobile-release-ci.test.ts",
-  ]) {
-    expect(targets, unrelated).not.toContain(unrelated);
-  }
+  expect(targets).not.toContain("src/audit/execution-decision-facts.test.ts");
   expect(new Set(targets).size).toBe(targets.length);
   expect(new Set(shards?.map((shard) => shard.checkName)).size).toBe(shards?.length);
+  const protectedFiles = getPrProtectedRuntimeTestFiles();
   expect(
-    targets
-      .filter(isReleaseOnlyRuntimeTestFile)
-      .every((file) => PR_PROTECTED_RUNTIME_TEST_FILES.includes(file)),
+    targets.filter(isReleaseOnlyRuntimeTestFile).every((file) => protectedFiles.includes(file)),
   ).toBe(true);
   expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
-  const placement = vi.spyOn(testTimings, "readRuntimePlacementTimings").mockReturnValue([]);
-  let canonical: CompactNodeTestShard[];
-  try {
-    canonical = createNodeTestShardBundles({
-      compactMode: "pull-request",
-      runnerBackend: "hybrid",
-      includeReleaseOnlyPluginShards: false,
-      includeReleaseOnlyToolingShards: true,
-      includeProofTests: false,
-      includeReleaseOnlyRuntimeTests: true,
-    });
-  } finally {
-    placement.mockRestore();
-  }
-  for (const job of shards ?? []) {
-    for (const group of job.groups ?? []) {
-      const ownerJob = expectDefined(
-        canonical.find((candidate) =>
-          candidate.groups.some((owner) => owner.shard_name === group.shard_name),
-        ),
-        `canonical UI consumer job for ${group.shard_name}`,
-      );
-      const owner = expectDefined(
-        ownerJob.groups.find((candidate) => candidate.shard_name === group.shard_name),
-        "canonical UI consumer group",
-      );
-      if (group.includePatterns) {
-        expect(group.includePatterns.length).toBeGreaterThan(0);
-      } else {
-        expect(group).toEqual(owner);
-      }
-      expect(group.configs.every((config) => owner.configs.includes(config))).toBe(true);
-      expect(group.env).toEqual(owner.env);
-      expect(group.fallbackMaxWorkers).toBe(owner.fallbackMaxWorkers);
-      expect(group.minTotalMemoryBytes).toBe(owner.minTotalMemoryBytes);
-      expect(job.env).toEqual(ownerJob.env);
-      expect(job.runner).toBe(ownerJob.runner);
-      expect(job.planConcurrency).toBe(ownerJob.planConcurrency);
-    }
-  }
-  expect(createChangedNodeTestShards([paths[1]!, "ui/src/AGENTS.md"], options)).toEqual(
-    createChangedNodeTestShards([paths[1]!], options),
+  const deletedDocumentationPaths = [paths[1]!, "ui/src/AGENTS.md"];
+  expect(createChangedNodeTestShards(deletedDocumentationPaths, options)).toEqual(
+    createChangedNodeTestShards(deletedDocumentationPaths, {
+      ...options,
+      selectedTestTargets: [
+        ...resolveChangedNodeTestTargets([paths[1]!], options),
+        "extensions/qa-lab/src/scenario-catalog.test.ts",
+      ],
+    }),
   );
   for (const hub of ["package.json", "tsconfig.json"]) {
     const withHub = createChangedNodeTestShards([...paths, hub], options);
@@ -478,34 +248,142 @@ it("keeps UI and core changes with exact owners and direct consumers", () => {
   }
 });
 
-it("adds the fixed smoke once to narrow, hub, and directly edited smoke plans", () => {
-  const smoke = [
-    "test/gateway-rpc-exporters.test.ts",
-    "src/config/io.load-async.test.ts",
-    "src/config/io.compat.test.ts",
-    "src/config/utility-model-separation-migration.io.test.ts",
-    "src/plugins/loader.runtime-registry.test.ts",
-    "test/qa-channel-message-tool-delivery.test.ts",
+it("keeps new-plugin, core, and manifest changes within the complete PR matrix cap", () => {
+  const changedPaths = [
+    "package.json",
+    "extensions/slack-huddles/openclaw.plugin.json",
+    "extensions/slack-huddles/src/config.test.ts",
+    "scripts/lib/official-external-plugin-catalog.json",
+    "src/meeting-bot/status-call-source.ts",
+    "scripts/generate-plugin-inventory-doc.mts",
+    "test/scripts/bundled-plugin-build-entries.test.ts",
   ];
-  for (const changedPaths of [
-    ["src/infra/retry.test.ts"],
-    ["tsconfig.json"],
-    ["test/gateway-rpc-exporters.test.ts"],
+  const shards = expectDefined(
+    createChangedNodeTestShards(changedPaths, {
+      runnerBackend: "hybrid",
+      compactNodeJobCap: 130,
+      dedicatedBuildArtifacts: false,
+      includeReleaseOnlyRuntimeTests: false,
+      includePrExemptRuntimeTests: false,
+      dedicatedUiE2e: true,
+      dedicatedUiTests: true,
+    }),
+    "new plugin and global-input owner plan",
+  );
+  expect(shards.filter((shard) => !shard.requiresDist).length).toBeLessThanOrEqual(130);
+  expect(new Set(shards.map((shard) => shard.checkName)).size).toBe(shards.length);
+  const files = selectedFiles(shards);
+  expect(files).toContain("src/plugins/official-external-plugin-catalog.test.ts");
+  for (const split of [
+    "src/cli/run-main.bare-root.test.ts",
+    "src/cli/run-main.command-dispatch.test.ts",
+    "src/cli/run-main.gateway-startup.test.ts",
+    "src/plugins/official-external-plugin-catalog.hosted.test.ts",
   ]) {
-    const shards = createChangedNodeTestShards(changedPaths, {
+    expect(files, split).toContain(split);
+  }
+  expect(files).toContain("src/plugins/bundled-plugin-metadata.test.ts");
+  expect(files).toContain("test/scripts/bundled-plugin-build-entries.test.ts");
+  expect(shards.some((shard) => shard.checkName.startsWith("checks-node-changed-extensions"))).toBe(
+    true,
+  );
+  expect(
+    shards.some((shard) => shard.configs.includes("test/vitest/vitest.boundary.config.ts")),
+  ).toBe(true);
+});
+
+it.each([
+  [
+    "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
+    ["cache", "fallback", "accounting"],
+  ],
+  ["src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts", ["cache"]],
+  ["src/agents/sessions/agent-session-compaction.ts", ["fallback", "accounting"]],
+  ["src/auto-reply/reply/agent-runner-memory.ts", ["fallback"]],
+  [
+    "packages/agent-core/src/harness/compaction/compaction-preparation.ts",
+    ["fallback", "accounting"],
+  ],
+  ["packages/ai/src/transports/anthropic-messages.ts", ["cache"]],
+  ["src/gateway/server-methods/agent-subagent-registration.ts", ["cancellation"]],
+  ["src/agents/subagents/spawn/subagent-system-prompt.ts", []],
+] as const)("selects only owned cross-boundary proofs when %s changes", (source, proofs) => {
+  const behaviorTests = {
+    cache: "src/agents/embedded-agent-runner.prompt-cache.test.ts",
+    fallback: "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
+    accounting: "src/cron/session-context-accounting.gateway.integration.test.ts",
+    cancellation: "src/agents/subagents/registry/subagent-control.native-cancellation.test.ts",
+  };
+  const declared = new Set<string>();
+  const selected = new Set(
+    resolveChangedNodeTestTargets([source], {
+      selectionMode: "aggressive",
+      onSelection: ({ rule, targets }) => {
+        if (rule === "declared-behavior") {
+          targets.forEach((test) => declared.add(test));
+        }
+      },
+    }),
+  );
+  expect([...declared].toSorted()).toEqual(proofs.map((proof) => behaviorTests[proof]).toSorted());
+  if (source.endsWith("/subagent-system-prompt.ts")) {
+    expect(selected).toContain("src/agents/subagents/spawn/subagent-system-prompt.test.ts");
+    expect(selected).not.toContain(behaviorTests.cancellation);
+  }
+  if (source.startsWith("src/gateway/")) {
+    return;
+  }
+  const directory = source.replace(/[^/]+$/u, "");
+  const importers = resolveAffectedTestsFromImportGraph(source, process.cwd(), {
+    tooling: true,
+    forceFull: true,
+    resolveAliases: true,
+    runtimeOnly: true,
+  }).filter(
+    (file) =>
+      file.startsWith(directory) && !/^(?:src|packages)\/[^/]+(?:\/src)?\/$/u.test(directory),
+  );
+  expect(importers.filter((file) => !selected.has(file))).toEqual([]);
+});
+
+it("selects the exec completion tests when the owed-result owner changes", () => {
+  const selected = new Set(
+    resolveChangedNodeTestTargets(["src/sessions/owed.ts"], {
+      selectionMode: "aggressive",
       includePrExemptRuntimeTests: false,
       includeReleaseOnlyRuntimeTests: false,
-      dedicatedBuildArtifacts: false,
-    });
-    expect(shards).not.toBeNull();
-    const files = selectedFiles(shards);
-    for (const target of smoke) {
-      expect(
-        files.filter((file) => file === target),
-        target,
-      ).toHaveLength(1);
-    }
-    expect(files).not.toContain("extensions/acpx/src/runtime-advertised-model.process.test.ts");
-    expect(shards?.every((shard) => (shard.predictedSeconds ?? 0) <= 300)).toBe(true);
+    }),
+  );
+  for (const test of [
+    "src/agents/bash-process-durable.test.ts",
+    "src/agents/bash-tools.exec-notify.store-failure.test.ts",
+    "src/agents/bash-tools.exec-runtime.test.ts",
+    "src/agents/bash-tools.exec.egress-lifecycle.test.ts",
+    "src/agents/bash-tools.notify-on-exit-ack.test.ts",
+    "src/agents/bash-tools.test.ts",
+  ]) {
+    expect(selected.has(test), test).toBe(true);
   }
+});
+
+it("keeps reset-fork coverage when the parent-fork transcript owner changes", () => {
+  const source = "src/config/sessions/session-accessor.sqlite-parent-fork.ts";
+  const ownerTest = "src/config/sessions/session-accessor.parent-fork.test.ts";
+  const resetFork = "src/gateway/server.sessions.create.fork-search.test.ts";
+  const options = {
+    selectionMode: "aggressive" as const,
+    includePrExemptRuntimeTests: false,
+    includeReleaseOnlyRuntimeTests: false,
+  };
+  const changedPaths = [source, ownerTest];
+  const targets = resolveChangedNodeTestTargets(changedPaths, options);
+  expect(targets).toContain(resetFork);
+  expect(
+    selectedFiles(
+      createChangedNodeTestShards(changedPaths, { ...options, selectedTestTargets: targets }),
+    ),
+  ).toContain(resetFork);
+  const testOnly = resolveChangedNodeTestTargets([ownerTest], options);
+  expect(testOnly).toContain(ownerTest);
+  expect(testOnly).not.toContain(resetFork);
 });

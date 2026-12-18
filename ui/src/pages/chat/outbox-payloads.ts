@@ -1,8 +1,9 @@
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { t } from "../../i18n/index.ts";
+import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   outboxPayloadTab,
-  observeOutboxRecoveryOwner,
   readOutboxPayload,
   removeOutboxPayloads,
   writeOutboxPayload,
@@ -12,18 +13,12 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { storageTargetForGateway, type ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import {
-  captureDurableChatAttachments,
-  readBlobAsDataUrl,
-} from "./durable-composer-persistence.ts";
+import { captureDurableChatAttachments } from "./durable-composer-persistence.ts";
 
 type Host = ChatComposerScope & { sessionKey?: string };
 type PayloadUpdate = Pick<ChatQueueItem, "attachments" | "attachmentPayload"> & {
   attachmentStorageError?: undefined;
-} & (
-    | { sendState: "unconfirmed" | "held"; sendError: string }
-    | { sendState?: never; sendError?: never }
-  );
+};
 type PayloadResult =
   | { status: "ready"; update: PayloadUpdate }
   | { status: "failed"; reason: OutboxPayloadFailure };
@@ -35,19 +30,14 @@ export function outboxPayloadError(reason: OutboxPayloadFailure): string {
 }
 
 export function failOutboxPayload(item: ChatQueueItem, reason: OutboxPayloadFailure) {
-  const attempted =
-    (item.sendAttempts ?? 0) > 0 ||
-    item.sendRequestStartedAtMs !== undefined ||
-    item.sendState === "unconfirmed";
+  const awaitingDelivery =
+    item.sendState !== "failed" &&
+    ((item.sendAttempts ?? 0) > 0 || item.sendRequestStartedAtMs !== undefined);
   return {
     ...item,
     attachmentStorageError: reason,
     sendState:
-      item.sendState === "held"
-        ? ("held" as const)
-        : attempted
-          ? ("unconfirmed" as const)
-          : ("failed" as const),
+      item.sendState === "held" || awaitingDelivery ? ("held" as const) : ("failed" as const),
     sendError: outboxPayloadError(reason),
   };
 }
@@ -64,14 +54,12 @@ export function captureOutboxPayloadOwner(
   host: Host,
   scope: StoredChatOutboxScope = payloadScope(host),
 ): () => boolean {
-  const client = host.client;
   const gateway = host.settings?.gatewayUrl;
-  const recoveryScope = observeOutboxRecoveryOwner(host);
+  const recoveryScope = readOfflineStorageScope(host);
   const incognito = isIncognitoComposerScope(host, scope);
   return () =>
-    host.client === client &&
     host.settings?.gatewayUrl === gateway &&
-    observeOutboxRecoveryOwner(host) === recoveryScope &&
+    readOfflineStorageScope(host) === recoveryScope &&
     isIncognitoComposerScope(host, scope) === incognito;
 }
 
@@ -83,15 +71,13 @@ async function preparePayload(
   if (!item.attachments?.length && !item.attachmentPayload && !item.attachmentStorageError) {
     return { status: "ready", update: {} };
   }
-  // Incognito keeps the existing tab-only inline outbox and its quota. It must
-  // never acquire restart-persistent Blob ownership or hydrate a regular row.
   const scope = payloadScope(host, item);
   if (isIncognitoComposerScope(host, scope)) {
     return item.attachmentPayload
       ? { status: "failed", reason: "unavailable" }
       : { status: "ready", update: {} };
   }
-  const recoveryScope = observeOutboxRecoveryOwner(host);
+  const recoveryScope = readOfflineStorageScope(host);
   if (!recoveryScope) {
     return { status: "failed", reason: "unavailable" };
   }
@@ -135,7 +121,6 @@ async function preparePayload(
       return { status: "failed", reason: "unavailable" };
     }
     try {
-      // Restore into isolated objects; no consumer sees a partially hydrated batch.
       const attachments = await Promise.all(
         result.value.map(async (attachment, index) => ({
           ...metadata[index]!,
@@ -162,15 +147,11 @@ async function preparePayload(
           await removeOutboxPayloads([copy.value]);
           return { status: "failed", reason: "unavailable" };
         }
-        // A duplicate tab carries the same submission, never a fresh send. It
-        // owns its copied bytes, but needs explicit review before retrying.
         return {
           status: "ready",
           update: {
             ...update,
             attachmentPayload: copy.value,
-            sendState: item.sendState === "held" ? "held" : "unconfirmed",
-            sendError: t("chat.sendErrors.outboxPayloadCopied"),
           },
         };
       }
@@ -179,7 +160,6 @@ async function preparePayload(
       return { status: "failed", reason: "missing" };
     }
   }
-  // Delivery already happened: read existing bytes, never allocate a new bundle.
   if (purpose === "handoff" || item.attachmentStorageError === "missing") {
     return { status: "failed", reason: "missing" };
   }
@@ -201,9 +181,6 @@ async function preparePayload(
   };
 }
 
-// Preview and drain share reads/copies so a cloned tab cannot create competing refs.
-// Check admission per caller; only equivalent bundle identities and metadata may join.
-// Share attachment updates, never the first caller's delivery state or captured destination.
 const pendingPayloads = new Map<string, Promise<PayloadResult>>();
 export async function prepareOutboxPayload(
   host: Host,
@@ -212,7 +189,7 @@ export async function prepareOutboxPayload(
 ): Promise<PayloadResult> {
   const reference = item.attachmentPayload;
   const scope = payloadScope(host, item);
-  if (!reference || isIncognitoComposerScope(host, scope) || !observeOutboxRecoveryOwner(host)) {
+  if (!reference || isIncognitoComposerScope(host, scope) || !readOfflineStorageScope(host)) {
     return preparePayload(host, item, purpose);
   }
   const key = JSON.stringify([
@@ -222,7 +199,7 @@ export async function prepareOutboxPayload(
     reference.recoveryScope,
     scope,
     host.settings?.gatewayUrl,
-    host.client?.recoveryScope,
+    readOfflineStorageScope(host),
     purpose,
     item.attachments?.map(({ mimeType, fileName, sizeBytes, origin }) => [
       mimeType,

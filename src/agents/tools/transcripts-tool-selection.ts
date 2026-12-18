@@ -1,13 +1,13 @@
+import { activeSessions } from "../../transcripts/capture-startup.js";
 import {
-  activeSessions,
   authorizeTranscriptSource,
   resolveSourceProvider,
   type TranscriptCaptureSelection,
   type TranscriptsRuntimeContext,
 } from "../../transcripts/capture.js";
-import type { TranscriptSessionDescriptor } from "../../transcripts/provider-types.js";
 import { readTranscriptStringParam } from "../../transcripts/source-locator.js";
 import { transcriptSessionSelector, type TranscriptsStore } from "../../transcripts/store.js";
+import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
 import { toolText } from "./transcripts-tool-result.js";
 
 type TranscriptSessionIdentity = Pick<TranscriptSessionDescriptor, "sessionId" | "startedAt">;
@@ -27,8 +27,6 @@ function ownsTranscriptSession(
   if (typeof ownerAgentId === "string") {
     return ownerAgentId === ctx.agentId;
   }
-  // Shipped ownerless rows stay with main; provider access still decides whether
-  // the current caller may act on an account-bound canonical source.
   return ctx.agentId ? ctx.agentId === "main" : ctx.caller?.kind === "operator";
 }
 
@@ -81,8 +79,6 @@ export async function resolveTranscriptToolSession(params: {
   let entry:
     | { session: TranscriptSessionDescriptor; selector: string; inputRevision?: string }
     | undefined;
-  // Current raw handles can span historical dates, but never another raw ID
-  // or a conflicting qualified meaning. Authorization cannot break a tie.
   const preferActive =
     !qualified.length &&
     exactActive &&
@@ -94,17 +90,16 @@ export async function resolveTranscriptToolSession(params: {
     };
   } else {
     const candidates = explicit ? qualified : [...qualified, ...unqualified];
-    const distinct = candidates.filter(
-      (candidate, index) =>
-        candidates.findIndex((other) => sameSessionIdentity(candidate.session, other.session)) ===
-        index,
-    );
-    if (distinct.length > 1) {
+    const first = candidates[0];
+    if (
+      first &&
+      candidates.some((candidate) => !sameSessionIdentity(candidate.session, first.session))
+    ) {
       throw new Error(
         "Ambiguous transcripts session; pass selector from start, import, status, or the local transcripts list.",
       );
     }
-    entry = distinct[0];
+    entry = first;
   }
   const activeCandidate = preferActive
     ? exactActive
@@ -116,10 +111,7 @@ export async function resolveTranscriptToolSession(params: {
     sameSessionIdentity(entry.session, activeCandidate.session)
       ? activeCandidate
       : undefined;
-  // Reads authorize the durable descriptor that owns the notes. Mutations keep
-  // the admitted capture's authority even after a same-tuple durable rewrite.
-  const session = durableRead ? entry?.session : (selectedActive?.session ?? entry?.session);
-  // The revision belongs to the matched descriptor, even if its row changes while matching waits.
+  const session = selectedActive?.session ?? entry?.session;
   const historicalRevision = !selectedActive ? entry?.inputRevision : undefined;
   if (
     !entry ||

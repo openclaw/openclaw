@@ -3,13 +3,19 @@ import Testing
 @testable import OpenClaw
 
 struct RuntimeLocalizationSourceGuardTests {
-    @Test func `live activity state persists semantics and external detail`() throws {
-        for status in OpenClawActivityAttributes.ContentState.Status.allCases {
+    @Test func `live activity state round trips every phase`() throws {
+        for phase in OpenClawActivityAttributes.ContentState.Phase.allCases {
             let state = OpenClawActivityAttributes.ContentState(
-                status: status,
-                verbatimDetail: status == .attention ? "Backend supplied detail" : nil,
-                startedAt: Date(timeIntervalSince1970: 1234),
-                voiceSamples: status == .voiceSpeaking ? [12, 96, 240] : nil)
+                phase: phase,
+                caption: "Fix login redirect",
+                line: "Backend supplied detail",
+                command: phase == .approval ? "pnpm build" : nil,
+                approvalID: phase == .approval ? "approval-1" : nil,
+                allowedDecisions: phase == .approval ? ["allow-once", "deny"] : nil,
+                updatedAt: Date(timeIntervalSince1970: 1234),
+                inCall: phase == .speaking,
+                voiceSamples: phase == .speaking ? [12, 96, 240] : nil,
+                stepID: 3)
             let data = try JSONEncoder().encode(state)
             let decoded = try JSONDecoder().decode(OpenClawActivityAttributes.ContentState.self, from: data)
 
@@ -17,45 +23,32 @@ struct RuntimeLocalizationSourceGuardTests {
         }
     }
 
-    @Test func `live activity state decodes shipped legacy payloads`() throws {
-        let cases: [(LegacyContentState, OpenClawActivityAttributes.ContentState.Status, String?)] = [
-            (LegacyContentState(statusText: "Disconnected", isDisconnected: true), .disconnected, nil),
-            (LegacyContentState(statusText: "Idle", isIdle: true), .idle, nil),
-            (LegacyContentState(statusText: "Reconnecting...", isConnecting: true), .reconnecting, nil),
-            (LegacyContentState(statusText: "Connecting...", isConnecting: true), .connecting, nil),
-            (LegacyContentState(statusText: "Approval needed"), .approvalNeeded, nil),
-            (LegacyContentState(statusText: "Action required"), .actionRequired, nil),
-            (LegacyContentState(statusText: "Backend supplied attention"), .attention, "Backend supplied attention"),
-            (
-                LegacyContentState(statusText: "Backend supplied connection detail", isConnecting: true),
-                .connecting,
-                "Backend supplied connection detail"),
+    @Test func `live activity state decodes the shipped payloads as out of date or their nearest phase`() throws {
+        let cases: [(String, OpenClawActivityAttributes.ContentState.Phase)] = [
+            (#"{"status":"toolRunning","startedAt":1234,"agentBadge":"M"}"#, .working),
+            (#"{"status":"voiceSpeaking","startedAt":1234}"#, .speaking),
+            (#"{"status":"voiceListening","startedAt":1234}"#, .listening),
+            (#"{"status":"approvalNeeded","startedAt":1234}"#, .offline),
+            (#"{"statusText":"Idle","isIdle":true,"startedAt":1234}"#, .offline),
         ]
 
-        for (legacy, expectedStatus, expectedDetail) in cases {
-            let data = try JSONEncoder().encode(legacy)
-            let decoded = try JSONDecoder().decode(OpenClawActivityAttributes.ContentState.self, from: data)
+        for (json, expected) in cases {
+            let decoded = try JSONDecoder().decode(
+                OpenClawActivityAttributes.ContentState.self,
+                from: Data(json.utf8))
 
-            #expect(decoded.status == expectedStatus)
-            #expect(decoded.verbatimDetail == expectedDetail)
-            #expect(decoded.startedAt == legacy.startedAt)
+            #expect(decoded.phase == expected)
+            #expect(decoded.updatedAt == Date(timeIntervalSinceReferenceDate: 1234))
         }
     }
 
     @Test func `runtime owned copy remains localizable at render time`() throws {
-        let attributes = try Self.source("Sources/LiveActivity/OpenClawActivityAttributes.swift")
-        let manager = try Self.source("Sources/LiveActivity/LiveActivityManager.swift")
-        let widget = try Self.source("ActivityWidget/OpenClawLiveActivity.swift")
+        let widget = try Self.source("Sources/LiveActivity/OpenClawActivityViews.swift")
         let project = try Self.source("project.yml")
-        let talkManager = try Self.source("Sources/Voice/TalkModeManager.swift")
         let watchInbox = try Self.source("WatchApp/Sources/WatchInboxView.swift")
         let chat = try Self.sharedSource("OpenClawChatUI/ChatMessageViews.swift")
 
-        #expect(attributes.contains("var verbatimDetail: String?"))
-        #expect(attributes.contains("private enum LegacyCodingKeys"))
-        #expect(manager.contains("status: .disconnected"))
-        #expect(!manager.contains("statusText: String(localized: \"Disconnected\")"))
-        #expect(widget.contains("Text(verbatim: detail)"))
+        #expect(widget.contains("Text(verbatim: line.text)"))
         #expect(project.contains("""
           OpenClawActivityWidget:
         """))
@@ -63,28 +56,13 @@ struct RuntimeLocalizationSourceGuardTests {
               - path: Resources/Localizable.xcstrings
                 buildPhase: resources
         """))
-        #expect(chat.contains("private var title: LocalizedStringResource"))
-        #expect(chat.contains("private var accessibilityText: LocalizedStringResource"))
-        #expect(chat.contains("Text(self.accessibilityText)"))
+        #expect(chat.contains("title: LocalizedStringResource"))
+        #expect(chat.contains("accessibilityText: LocalizedStringResource"))
+        #expect(chat.contains("Text(presentation.title)"))
+        #expect(chat.contains("Text(presentation.accessibilityText)"))
         #expect(watchInbox.contains("case localized(LocalizedStringResource)"))
         #expect(!watchInbox.contains("WatchTextValue: ExpressibleByStringLiteral"))
         #expect(watchInbox.contains("accessory: .verbatim(self.store.talkSummaryText)"))
-        #expect(talkManager.contains("var gatewayTalkActiveModeTitle: String = .init(localized: \"Not active\")"))
-        #expect(!talkManager.contains("gatewayTalkActiveModeTitle = \""))
-    }
-
-    @Test func `voice waveform stays on avatar without expanded contour`() throws {
-        let widget = try Self.source("ActivityWidget/OpenClawLiveActivity.swift")
-
-        #expect(!widget.contains("DynamicIslandExpandedRegion(.bottom)"))
-        #expect(!widget.contains("expandedVoiceContour"))
-        #expect(widget.contains(".keylineTint(self.islandKeylineTint(state: state))"))
-        #expect(widget.contains("case .voiceListening, .voiceActive:\n            OpenClawActivityStyle.sea"))
-        #expect(widget.contains("TalkAvatarWaveformView("))
-        #expect(widget.contains("Text(\"LIVE\")"))
-        #expect(!widget.contains("compactVoiceLeading"))
-        #expect(!widget.contains("compactVoiceTrailing"))
-        #expect(!widget.contains("Color.clear\n                .frame(width: 1, height: 1)"))
     }
 
     private static func source(_ path: String) throws -> String {
@@ -105,12 +83,4 @@ struct RuntimeLocalizationSourceGuardTests {
     private static let iosRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .deletingLastPathComponent()
-
-    private struct LegacyContentState: Encodable {
-        let statusText: String
-        var isIdle = false
-        var isDisconnected = false
-        var isConnecting = false
-        var startedAt = Date(timeIntervalSince1970: 1234)
-    }
 }

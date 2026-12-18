@@ -1,22 +1,31 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { z } from "zod";
 import type { BrowserDashboardIdentity } from "../browser-dashboard.types.js";
 import {
+  assertBrowserSessionTabAuthority,
   getBrowserStateRuntime,
   getPendingBrowserDashboardRegistrations,
   getOptionalBrowserStateRuntime,
   setBrowserStateRuntime,
   type BrowserStateRuntime,
-  type BrowserDashboardRegistration,
   type BrowserSessionTabOperationKey,
+  type BrowserSessionTabAuthority,
 } from "../browser-runtime-state.js";
 import {
   clearDurableTabAliases,
   rememberDurableTabAliases,
   resetDurableTabAliases,
 } from "./session-tab-ephemeral-aliases.js";
+import {
+  browserSessionTabNativeIdentity,
+  browserSessionTabStorageKey,
+  resolveBrowserSessionKey,
+} from "./session-tab-identity.js";
 import {
   activeDurableStorageKeys,
   forgetColdNativeActivity,
@@ -78,7 +87,10 @@ const browserSessionTabRecordSchema = z
         canonical.includes(record.profile) ||
         !canonical.every((entry, index) => entry === record.profileAliases?.[index])
       ) {
-        context.addIssue({ code: "custom", message: "profile aliases must be canonical" });
+        context.addIssue({
+          code: "custom",
+          message: "profile aliases must be sorted, unique, and exclude the primary profile",
+        });
       }
     }
     const cleanupFieldCount = [
@@ -100,11 +112,9 @@ export type BrowserDashboardStopIntent = z.infer<typeof browserDashboardStopInte
 function browserDashboardStopIntentKey(
   identity: Pick<BrowserDashboardIdentity, "sessionKey" | "agentId" | "instanceId" | "name">,
 ): string {
-  return `dashboard-stop:${createHash("sha256")
-    .update(
-      JSON.stringify([identity.sessionKey, identity.agentId, identity.instanceId, identity.name]),
-    )
-    .digest("hex")}`;
+  return `dashboard-stop:${sha256Hex(
+    JSON.stringify([identity.sessionKey, identity.agentId, identity.instanceId, identity.name]),
+  )}`;
 }
 
 export function parseBrowserDashboardStopIntent(
@@ -116,12 +126,6 @@ export function parseBrowserDashboardStopIntent(
     ? parsed.data
     : undefined;
 }
-
-export type BrowserSessionTabAuthority = {
-  runtime?: BrowserStateRuntime;
-  assertCurrent?: () => void;
-  dashboardRegistration?: BrowserDashboardRegistration;
-};
 
 export async function readBrowserDashboardStopIntent(
   identity: BrowserDashboardIdentity,
@@ -187,7 +191,6 @@ type BrowserSessionTabStoreRuntime = {
   gateway?: PluginRuntime["gateway"];
 };
 
-/** Opens and publishes Browser's canonical durable tab store during plugin registration. */
 export function initializeBrowserSessionTabStore(runtime: BrowserSessionTabStoreRuntime) {
   const state: ReturnType<typeof getBrowserStateRuntime> = {
     sessionTabs: runtime.state.openKeyedStore<unknown>({
@@ -196,7 +199,6 @@ export function initializeBrowserSessionTabStore(runtime: BrowserSessionTabStore
       overflowPolicy: "reject-new",
     }),
     sessionTabOperations: new Map(),
-    // Metadata registration must not materialize the broad host runtime.
     get gateway() {
       return runtime.gateway;
     },
@@ -249,20 +251,14 @@ export async function drainBrowserSessionTabStore(runtime: BrowserStateRuntime):
   while (runtime.sessionTabOperations.size > 0 || runtime.dashboardOperations.size > 0) {
     await Promise.allSettled([
       ...runtime.sessionTabOperations.values(),
-      ...[...runtime.dashboardOperations.values()].map(({ promise }) => promise),
+      ...runtime.dashboardOperations.values(),
     ]);
   }
 }
 
-export function assertBrowserSessionTabAuthority(authority: BrowserSessionTabAuthority) {
-  const runtime = authority.runtime ?? getBrowserStateRuntime();
-  if (getOptionalBrowserStateRuntime() !== runtime) {
-    throw new Error("Browser session tab store owner changed");
-  }
-  authority.assertCurrent?.();
-}
-
-export function getBrowserSessionTabStore(authority: BrowserSessionTabAuthority = {}) {
+export function getBrowserSessionTabStore(
+  authority: BrowserSessionTabAuthority = {},
+): PluginStateKeyedStore<unknown, 2> {
   const runtime = authority.runtime ?? getBrowserStateRuntime();
   const withCurrent = runtime.sessionTabs.withCurrent;
   if (!withCurrent) {
@@ -270,10 +266,13 @@ export function getBrowserSessionTabStore(authority: BrowserSessionTabAuthority 
   }
   return withCurrent({
     assertCurrent: () => assertBrowserSessionTabAuthority({ ...authority, runtime }),
+    sessionEntryCurrent: authority.sessionEntryCurrent,
   });
 }
 
-export function getOptionalBrowserSessionTabStore(authority: BrowserSessionTabAuthority = {}) {
+export function getOptionalBrowserSessionTabStore(
+  authority: BrowserSessionTabAuthority = {},
+): PluginStateKeyedStore<unknown, 2> | undefined {
   return authority.runtime || getOptionalBrowserStateRuntime()
     ? getBrowserSessionTabStore(authority)
     : undefined;
@@ -288,30 +287,17 @@ export async function withBrowserSessionTabOperation<T>(
   const runtime = authority.runtime ?? getBrowserStateRuntime();
   const store = getBrowserSessionTabStore({ ...authority, runtime });
   const selected = Array.isArray(keys) ? [...new Set(keys)] : [keys];
-  const previous = selected.flatMap((key) => runtime.sessionTabOperations.get(key) ?? []);
-  const pending = Promise.all([...previous, ...dependencies]).then(async () => {
-    assertBrowserSessionTabAuthority({ ...authority, runtime });
-    return await operation(store);
+  return await enqueueKeyedTask({
+    tails: runtime.sessionTabOperations,
+    keys: selected,
+    task: async () => {
+      await Promise.all(dependencies);
+      assertBrowserSessionTabAuthority({ ...authority, runtime });
+      return await operation(store);
+    },
   });
-  const settled = pending.then(
-    () => {},
-    () => {},
-  );
-  for (const key of selected) {
-    runtime.sessionTabOperations.set(key, settled);
-  }
-  try {
-    return await pending;
-  } finally {
-    for (const key of selected) {
-      if (runtime.sessionTabOperations.get(key) === settled) {
-        runtime.sessionTabOperations.delete(key);
-      }
-    }
-  }
 }
 
-/** Hold same-process mutation admission through the fresh read and synchronous effect dispatch. */
 export async function dispatchBrowserSessionTabIfCurrent<T>(
   key: string,
   predicate: (current: unknown) => boolean,
@@ -324,7 +310,6 @@ export async function dispatchBrowserSessionTabIfCurrent<T>(
       return undefined;
     }
     assertBrowserSessionTabAuthority(captured);
-    // Do not retain admission while the network response is pending.
     return { result: dispatch() };
   });
   return await dispatched?.result;
@@ -352,7 +337,6 @@ function parseBrowserDashboardTab(key: string, value: unknown) {
     : undefined;
 }
 
-/** Discovery only; reconciliation rereads current authority after awaited work. */
 export async function readBrowserDashboardSessionOwners(): Promise<
   Array<{
     sessionKey: string;
@@ -371,7 +355,6 @@ export async function readBrowserDashboardSessionOwners(): Promise<
   return [...dashboards, ...stopIntents];
 }
 
-/** Ordinary close commands cannot discard a dashboard's retained page. */
 export function findRetainedBrowserDashboardTab(
   targetId: string,
   profile: string | undefined,
@@ -380,7 +363,7 @@ export function findRetainedBrowserDashboardTab(
   return tabs.find(
     (tab) =>
       tab.nativeTargetId === targetId &&
-      (!profile || tab.profile === profile) &&
+      (!profile || tab.profile === profile || tab.profileAliases?.includes(profile)) &&
       (tab.dashboard?.state === "active" || tab.dashboard?.state === "stopping"),
   );
 }
@@ -395,8 +378,6 @@ function withDashboardTabAdmission<T>(
 ): Promise<T> {
   const runtime = authority.runtime ?? getBrowserStateRuntime();
   const operations = runtime.sessionTabOperations;
-  // An unidentified close joins existing target admissions. Later mutations join
-  // that close; target keys are reserved together so neither side can wait on itself.
   const dependencies = targets
     ? [operations.get(unidentifiedDashboardCloseLane)].filter((entry) => entry !== undefined)
     : [...operations].flatMap(([key, pending]) =>
@@ -426,8 +407,6 @@ export async function dispatchBrowserTabClose<T>(
     }
     return await dispatch();
   }
-  // Join earlier registration preparation before reserving any close lane;
-  // registration still acquires storage, native identity, and target in order.
   const registrations = getPendingBrowserDashboardRegistrations(runtime, targetId, profile);
   if (registrations.length > 0) {
     await Promise.all(registrations.map(({ settled }) => settled));
@@ -470,37 +449,16 @@ export async function dispatchBrowserTabClose<T>(
   return await admitted?.result;
 }
 
-export function browserSessionTabStorageKey(record: {
-  sessionKey: string;
-  nativeTargetId: string;
-  profileFingerprint: string;
-  browserInstanceFingerprint: string;
-}): string {
-  return `sha256:${createHash("sha256")
-    .update(
-      JSON.stringify([
-        record.sessionKey,
-        record.nativeTargetId,
-        record.profileFingerprint,
-        record.browserInstanceFingerprint,
-      ]),
-    )
-    .digest("hex")}`;
-}
-
-export function browserSessionTabNativeIdentity(
-  record: Pick<BrowserSessionTabRecord, "sessionKey" | "profile" | "nativeTargetId">,
-): string {
-  return `${record.sessionKey}\u0000${record.profile}\u0000${record.nativeTargetId}`;
-}
-
 export function compareBrowserSessionTabProfileAliases(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export function parseBrowserSessionTabRecord(value: unknown): BrowserSessionTabRecord | undefined {
   const parsed = browserSessionTabRecordSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success &&
+    resolveBrowserSessionKey(parsed.data.sessionKey) === parsed.data.sessionKey
+    ? parsed.data
+    : undefined;
 }
 
 export function sameBrowserSessionTabRecord(
@@ -549,11 +507,7 @@ async function retireColdNativeActivityIfUnowned(
   if (!identity || readColdNativeActivity(identity) === undefined) {
     return;
   }
-  // Only observed cold identities need a scan of the bounded canonical store.
-  // Retained dashboard rows and sibling generations still own their activity.
   const entries = await store.entries().catch((error: unknown) => {
-    // This read follows an accepted mutation. Preserve conservative activity on
-    // failure without turning the committed write into a retry or compensation.
     logger.warn(`Could not retire Browser tab activity: ${String(error)}`);
     return undefined;
   });
@@ -574,6 +528,9 @@ async function retireColdNativeActivityIfUnowned(
 }
 
 type BrowserSessionTabUpdate = (current: unknown) => BrowserSessionTabRecord | undefined;
+type BrowserSessionTabMutation =
+  | { operation: "update"; update: BrowserSessionTabUpdate }
+  | { operation: "delete"; predicate: (current: unknown) => boolean };
 type BrowserSessionTabWriteOptions = BrowserSessionTabAuthority & {
   onCommitted?: (record: BrowserSessionTabRecord) => void;
 };
@@ -593,18 +550,18 @@ export async function withBrowserSessionTabSelection<T>(
   select: (tab: BrowserSessionTabSelection) => Promise<T>,
 ): Promise<T> {
   const captured = { ...authority, runtime: authority.runtime ?? getBrowserStateRuntime() };
-  return await withBrowserSessionTabOperation(
-    key,
-    captured,
-    async (store) =>
-      await select({
-        lookup: () => store.lookup(key),
-        update: (update, onCommitted) =>
-          updateBrowserSessionTabInOperation(store, key, update, { ...captured, onCommitted }),
-        deleteIf: (predicate) =>
-          deleteBrowserSessionTabInOperation(store, key, predicate, captured),
-      }),
-  );
+  return await withBrowserSessionTabOperation(key, captured, async (store) => {
+    const mutate = (
+      mutation: BrowserSessionTabMutation,
+      options: BrowserSessionTabWriteOptions = captured,
+    ) => mutateBrowserSessionTabInOperation(store, key, mutation, options);
+    return await select({
+      lookup: () => store.lookup(key),
+      update: async (update, onCommitted) =>
+        (await mutate({ operation: "update", update }, { ...captured, onCommitted })).next,
+      deleteIf: async (predicate) => (await mutate({ operation: "delete", predicate })).deleted,
+    });
+  });
 }
 
 export async function updateBrowserSessionTab(
@@ -645,31 +602,29 @@ async function withBrowserSessionTabNativeIdentities<T>(
     dashboardTargets.length > 0
       ? withDashboardTabAdmission(dashboardTargets, authority, operation)
       : operation();
-  const identities = [
-    ...new Set(
-      records.flatMap((record) =>
-        record?.interactionTargetKind === "native" ? [browserSessionTabNativeIdentity(record)] : [],
-      ),
-    ),
-  ].toSorted();
-  const run = async (index: number): Promise<T> => {
-    const identity = identities[index];
-    return identity === undefined
-      ? await runOperation()
-      : await withBrowserSessionTabNativeActivity(identity, authority, () => run(index + 1));
-  };
-  return await run(0);
+  const nativeKeys = records.flatMap((record) =>
+    record?.interactionTargetKind === "native"
+      ? [`native:${browserSessionTabNativeIdentity(record)}`]
+      : [],
+  );
+  return nativeKeys.length > 0
+    ? await withBrowserSessionTabOperation(nativeKeys, authority, runOperation)
+    : await runOperation();
 }
 
-async function updateBrowserSessionTabInOperation(
+async function mutateBrowserSessionTabInOperation(
   store: ReturnType<typeof getBrowserSessionTabStore>,
   key: string,
-  update: BrowserSessionTabUpdate,
+  mutation: BrowserSessionTabMutation,
   authority: BrowserSessionTabWriteOptions,
-): Promise<BrowserSessionTabRecord | undefined> {
+): Promise<{ next: BrowserSessionTabRecord | undefined; deleted: boolean }> {
   let observed = await store.observe(key);
   while (true) {
-    const next = update(observed.value);
+    const next = mutation.operation === "update" ? mutation.update(observed.value) : undefined;
+    const deleted =
+      mutation.operation === "delete" &&
+      observed.value !== undefined &&
+      mutation.predicate(observed.value);
     const previous = parseBrowserSessionTabRecord(observed.value);
     const outcome = await withBrowserSessionTabNativeIdentities(
       [previous, next],
@@ -678,26 +633,36 @@ async function updateBrowserSessionTabInOperation(
         const result = await store.compareAndApply(
           key,
           observed.comparison,
-          next
-            ? { operation: "update", action: "set", value: next }
-            : { operation: "update", action: "keep" },
+          mutation.operation === "delete"
+            ? { operation: "delete", action: deleted ? "delete" : "keep" }
+            : next
+              ? { operation: "update", action: "set", value: next }
+              : { operation: "update", action: "keep" },
         );
         if (
           result.status === "conflict" ||
-          !next ||
+          (!next && !deleted) ||
           getOptionalBrowserStateRuntime() !== authority.runtime
         ) {
           return result;
         }
-        authority.onCommitted?.(next);
+        if (next) {
+          authority.onCommitted?.(next);
+        } else {
+          clearDurableTabAliases(key);
+          activeDurableStorageKeys().delete(key);
+        }
         if (
-          previous?.interactionTargetKind === "native" &&
-          (next.interactionTargetKind !== "native" ||
-            browserSessionTabNativeIdentity(previous) !== browserSessionTabNativeIdentity(next))
+          deleted ||
+          (previous?.interactionTargetKind === "native" &&
+            (next?.interactionTargetKind !== "native" ||
+              browserSessionTabNativeIdentity(previous) !== browserSessionTabNativeIdentity(next)))
         ) {
           await retireColdNativeActivityIfUnowned(
             store,
-            browserSessionTabNativeIdentity(previous),
+            previous?.interactionTargetKind === "native"
+              ? browserSessionTabNativeIdentity(previous)
+              : undefined,
             authority,
           );
         }
@@ -708,47 +673,6 @@ async function updateBrowserSessionTabInOperation(
       observed = outcome.current;
       continue;
     }
-    return next;
-  }
-}
-
-async function deleteBrowserSessionTabInOperation(
-  store: ReturnType<typeof getBrowserSessionTabStore>,
-  key: string,
-  predicate: (current: unknown) => boolean,
-  authority: BrowserSessionTabAuthority,
-): Promise<boolean> {
-  let observed = await store.observe(key);
-  while (true) {
-    const shouldDelete = observed.value !== undefined && predicate(observed.value);
-    const removed = parseBrowserSessionTabRecord(observed.value);
-    const outcome = await withBrowserSessionTabNativeIdentities([removed], authority, async () => {
-      const result = await store.compareAndApply(key, observed.comparison, {
-        operation: "delete",
-        action: shouldDelete ? "delete" : "keep",
-      });
-      if (
-        result.status === "conflict" ||
-        !shouldDelete ||
-        getOptionalBrowserStateRuntime() !== authority.runtime
-      ) {
-        return result;
-      }
-      clearDurableTabAliases(key);
-      activeDurableStorageKeys().delete(key);
-      await retireColdNativeActivityIfUnowned(
-        store,
-        removed?.interactionTargetKind === "native"
-          ? browserSessionTabNativeIdentity(removed)
-          : undefined,
-        authority,
-      );
-      return result;
-    });
-    if (outcome.status === "conflict") {
-      observed = outcome.current;
-      continue;
-    }
-    return shouldDelete;
+    return { next, deleted };
   }
 }

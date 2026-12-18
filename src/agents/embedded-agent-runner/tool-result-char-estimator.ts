@@ -13,20 +13,19 @@ export const TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE = 2;
 const IMAGE_CHAR_ESTIMATE = 8_000;
 export const TOOL_IMAGE_CHARS = IMAGE_CHAR_ESTIMATE * TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE;
 
-export type MessageCharEstimateCache = WeakMap<AgentMessage, number>;
-
-function isImageBlock(block: unknown): boolean {
+export function formatImageOmissionNotice(imageCount: number, retainedImages: number): string {
+  const omittedImages = imageCount - retainedImages;
   return (
-    Boolean(block) && typeof block === "object" && (block as { type?: unknown }).type === "image"
+    `[${omittedImages} image${omittedImages === 1 ? "" : "s"} omitted from context` +
+    `${retainedImages === 0 ? "; no images fit the context limit" : ""}; rerun with fewer images]`
   );
 }
+
+export type MessageCharEstimateCache = WeakMap<AgentMessage, number>;
 
 function estimateUnknownChars(value: unknown): number {
   if (typeof value === "string") {
     return value.length;
-  }
-  if (value === undefined) {
-    return 0;
   }
   try {
     const serialized = JSON.stringify(value);
@@ -61,7 +60,11 @@ function estimateContentBlockChars(content: unknown[], toolResult = false): numb
       chars += toolResult
         ? prepareToolResultTextChars(block, block.text, weight)
         : block.text.length;
-    } else if (isImageBlock(block)) {
+    } else if (
+      block &&
+      typeof block === "object" &&
+      (block as { type?: unknown }).type === "image"
+    ) {
       chars += IMAGE_CHAR_ESTIMATE * weight;
     } else {
       chars += estimateUnknownChars(block) * weight;
@@ -128,7 +131,6 @@ export function estimateMessageChars(msg: AgentMessage, contentOverride?: unknow
   }
 
   if (isToolResultMessage(msg)) {
-    // `details` is stripped before provider conversion; estimate only visible content.
     const content = contentOverride ?? getToolResultContent(msg);
     return estimateContentBlockChars(content, true);
   }
@@ -152,10 +154,6 @@ export function estimateMessageChars(msg: AgentMessage, contentOverride?: unknow
   }
 
   return 256;
-}
-
-export function createMessageCharEstimateCache(): MessageCharEstimateCache {
-  return new WeakMap<AgentMessage, number>();
 }
 
 export function estimateMessageCharsCached(

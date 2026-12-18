@@ -11,8 +11,6 @@ import { DEFAULT_QA_LIVE_PROVIDER_MODE, formatQaProviderModeHelp } from "../../p
 import type { QaTransportAdapterFactory } from "../../qa-transport-registry.js";
 
 export type LiveTransportQaCommandOptions = QaRunnerCommandOptions & {
-  channelDriver?: string;
-  concurrency?: number;
   doctor?: boolean;
   scenarioFiles?: string[];
 };
@@ -32,7 +30,6 @@ type LiveTransportQaCliRegistrationOptions = Omit<
 
 export { createLazyCliRuntimeLoader };
 
-// All dedicated commands share one memoized import of the consolidated suite host.
 export const loadLiveTransportQaSuiteRuntime = createLazyCliRuntimeLoader<
   typeof import("./live-transport-suite.runtime.js")
 >(() => import("./live-transport-suite.runtime.js"));

@@ -1,25 +1,30 @@
-/** Aggregates redacted SecretRef degradation diagnostics at the Gateway activation boundary. */
 import { isProviderScopedSecretResolutionError } from "../secrets/resolve-errors.js";
 import {
+  formatSecretDegradationRetryHint,
   redactSecretDegradationReason,
-  SECRET_DEGRADATION_RETRY_HINT,
   type DegradedSecretOwner,
   type SecretDegradation,
+  type SecretDegradationRetryContext,
 } from "../secrets/runtime-degraded-state.js";
 import type { GatewayStartupLog } from "./server-startup-config-helpers.js";
 
-function logSecretDegradation(log: GatewayStartupLog, degradation: SecretDegradation): void {
+function logSecretDegradation(
+  log: GatewayStartupLog,
+  degradation: SecretDegradation,
+  context?: SecretDegradationRetryContext,
+): void {
   const reason = redactSecretDegradationReason(degradation.reason);
+  const retryHint = formatSecretDegradationRetryHint(reason, context);
   log.warn(
     `[SECRETS_DEGRADED] ${degradation.state} ${degradation.kind}:${degradation.id}: ` +
-      `${reason}. Retry: ${degradation.retryHint}.`,
+      `${reason}. Retry: ${retryHint}.`,
     {
       event: "secrets.degraded",
       ownerKind: degradation.kind,
       ownerId: degradation.id,
       reason,
       state: degradation.state,
-      retryHint: degradation.retryHint,
+      retryHint,
     },
   );
 }
@@ -28,10 +33,12 @@ function logSecretProviderDegradation(
   log: GatewayStartupLog,
   providerFailure: NonNullable<DegradedSecretOwner["providerFailures"]>[number],
   degradations: SecretDegradation[],
+  context?: SecretDegradationRetryContext,
 ): void {
   const reason = redactSecretDegradationReason(
     degradations[0]?.reason ?? "secret resolution failed",
   );
+  const retryHint = formatSecretDegradationRetryHint(reason, context);
   const affectedOwners = degradations
     .map(({ kind, id, state }) => ({ ownerKind: kind, ownerId: id, state }))
     .toSorted(
@@ -43,19 +50,18 @@ function logSecretProviderDegradation(
     .join(", ");
   log.warn(
     `[SECRETS_PROVIDER_DEGRADED] ${providerFailure.source}:${providerFailure.provider}: ${reason}. ` +
-      `Affected owners: ${affectedOwnerSummary}. Retry: ${SECRET_DEGRADATION_RETRY_HINT}.`,
+      `Affected owners: ${affectedOwnerSummary}. Retry: ${retryHint}.`,
     {
       event: "secrets.provider_degraded",
       source: providerFailure.source,
       provider: providerFailure.provider,
       reason,
       affectedOwners,
-      retryHint: SECRET_DEGRADATION_RETRY_HINT,
+      retryHint,
     },
   );
 }
 
-/** Logs one provider diagnostic per failed provider and owner diagnostics for ref failures. */
 export function logPreparedSecretDegradations(
   log: GatewayStartupLog,
   owners: DegradedSecretOwner[],
@@ -73,7 +79,7 @@ export function logPreparedSecretDegradations(
       id: owner.ownerId,
       reason: owner.reason,
       state: owner.degradationState ?? "cold",
-      retryHint: SECRET_DEGRADATION_RETRY_HINT,
+      retryHint: formatSecretDegradationRetryHint(owner.reason),
     };
     if (!owner.providerFailures?.length) {
       logSecretDegradation(log, degradation);
@@ -84,15 +90,12 @@ export function logPreparedSecretDegradations(
     }
     for (const providerFailure of owner.providerFailures) {
       const key = `${providerFailure.source}\0${providerFailure.provider}`;
-      const group = providerDegradations.get(key);
-      if (group) {
-        group.degradations.push({ ...degradation, reason: "secret provider failed" });
-      } else {
-        providerDegradations.set(key, {
-          providerFailure,
-          degradations: [{ ...degradation, reason: "secret provider failed" }],
-        });
+      let group = providerDegradations.get(key);
+      if (!group) {
+        group = { providerFailure, degradations: [] };
+        providerDegradations.set(key, group);
       }
+      group.degradations.push({ ...degradation, reason: "secret provider failed" });
     }
   }
   for (const group of providerDegradations.values()) {
@@ -100,21 +103,22 @@ export function logPreparedSecretDegradations(
   }
 }
 
-/** Logs typed thrown failures with the same provider-level aggregation as prepared snapshots. */
 export function logThrownSecretDegradations(
   log: GatewayStartupLog,
   error: unknown,
   degradations: SecretDegradation[],
+  context?: SecretDegradationRetryContext,
 ): void {
   if (isProviderScopedSecretResolutionError(error)) {
     logSecretProviderDegradation(
       log,
       { source: error.source, provider: error.provider },
       degradations,
+      context,
     );
     return;
   }
   for (const degradation of degradations) {
-    logSecretDegradation(log, degradation);
+    logSecretDegradation(log, degradation, context);
   }
 }

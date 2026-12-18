@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { isBuiltin, registerHooks } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { list as listTar } from "tar";
+import { list as listTar } from "tar/raw";
 import { hashFile } from "./gateway-bench-installed-package.ts";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "./package-lifecycle-marker.mjs";
 import { isRecord } from "./record-shared.mjs";
@@ -20,23 +19,51 @@ export type PackagedOwnerEvidence = {
 export async function verifyPackageMember(packageRoot: string, tarball: string, file: string) {
   const relative = path.relative(packageRoot, file).replaceAll(path.sep, "/");
   assert.ok(relative.startsWith("dist/") && !relative.split("/").includes(".."));
-  const bytes = execFileSync("tar", ["-xOf", tarball, `package/${relative}`], {
-    maxBuffer: 32 * 1024 * 1024,
-    windowsHide: true,
+  const maxBytes = 32 * 1024 * 1024;
+  let matches = 0;
+  let sha256: string | undefined;
+  await listTar({
+    file: tarball,
+    strict: true,
+    maxDecompressionRatio: Infinity,
+    filter: (name) => name === `package/${relative}`,
+    async onEntry(entry) {
+      matches += 1;
+      if (matches !== 1) {
+        throw new Error(`Expected one package member: ${relative}`);
+      }
+      if (
+        entry.type !== "File" ||
+        !Number.isSafeInteger(entry.size) ||
+        entry.size < 0 ||
+        entry.size > maxBytes
+      ) {
+        throw new Error(`Expected a regular package member within ${maxBytes} bytes: ${relative}`);
+      }
+      const hash = createHash("sha256");
+      let bytes = 0;
+      for await (const chunk of entry.body) {
+        bytes += chunk.length;
+        if (bytes > maxBytes) {
+          throw new Error(`Package member exceeds ${maxBytes} bytes: ${relative}`);
+        }
+        hash.update(chunk);
+      }
+      if (bytes === entry.size && bytes <= maxBytes) {
+        sha256 = hash.digest("hex");
+      }
+    },
   });
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  assert.equal(matches, 1, `Expected one package member: ${relative}`);
+  assert.ok(sha256, `Expected a regular package member within ${maxBytes} bytes: ${relative}`);
   assert.equal(
-    createHash("sha256")
-      .update(await fs.readFile(file))
-      .digest("hex"),
+    await hashFile(file),
     sha256,
     `Installed module differs from the bound package: ${relative}`,
   );
   return { file: relative, sha256 };
 }
 
-// Authenticate the installed package once, before any owner can import computed
-// or transitive local modules. External npm dependencies are installed separately.
 export async function createPackagedOwnerLoader(installedRoot: string, tarball: string) {
   assert.ok(
     (await fs.lstat(installedRoot)).isDirectory(),
@@ -48,7 +75,7 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
   await listTar({
     file: tarball,
     strict: true,
-    onReadEntry(entry) {
+    async onEntry(entry) {
       const parts = entry.path.replace(/\/$/u, "").split("/");
       if (
         parts.shift() !== "package" ||
@@ -65,18 +92,16 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
         errors.push(`Unsupported or duplicate package member: ${entry.path}`);
         return;
       }
-      // Published tarballs carry this marker; successful postinstall removes it.
-      // A still-installed marker is rejected as an unbound member below.
       if (relative === PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH) {
         return;
       }
       const binding = { file: relative, sha256: "" };
       bindings.set(relative, binding);
       const hash = createHash("sha256");
-      entry.on("data", (chunk: Buffer) => hash.update(chunk));
-      entry.on("end", () => {
-        binding.sha256 = hash.digest("hex");
-      });
+      for await (const chunk of entry.body) {
+        hash.update(chunk);
+      }
+      binding.sha256 = hash.digest("hex");
     },
   });
   assert.equal(errors.length, 0, errors.join("\n"));
@@ -104,8 +129,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
     for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
       const relative = path.relative(packageRoot, file).replaceAll(path.sep, "/");
-      // Only top-level dependency roots may belong to npm instead of the archive.
-      // Once inside a bundled package, nested dependencies must remain bound too.
       if (isExternalDependency(relative)) {
         continue;
       }
@@ -159,8 +182,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
   const manifest: unknown = JSON.parse(readBoundManifest().toString("utf8"));
   assert.ok(isRecord(manifest) && typeof manifest.name === "string", "Missing package name");
   const packageName = manifest.name;
-  // Keep the import's actual source bound through lazy imports and require(), not
-  // just the initial scan. The observer owns this hook until its process finishes.
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       let required = false;
@@ -173,8 +194,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
       } else if (specifier.startsWith("file:") || specifier.startsWith(".")) {
         required = localMember(new URL(specifier, context.parentURL).href) !== undefined;
       } else if (parent !== undefined && !isBuiltin(specifier) && !specifier.includes(":")) {
-        // OpenClaw artifacts have no external # aliases. Internal aliases and
-        // self-references must remain archive-bound; bare npm dependencies may not.
         required =
           specifier.startsWith("#") ||
           specifier === packageName ||
@@ -183,8 +202,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
           .split("/")
           .slice(0, specifier.startsWith("@") ? 2 : 1)
           .join("/");
-        // Preserve Node's extension and package resolution, including bundled CJS.
-        // An archive-owned dependency cannot escape via a replacement symlink.
         for (
           let directory: string | undefined = path.posix.dirname(parent);
           directory;
@@ -236,8 +253,6 @@ function isCallable(value: unknown): value is Callable {
   return typeof value === "function";
 }
 
-// Use named owner exports, never coincidental minified function names. Missing or
-// ambiguous owners fail instead of replacing production authority in the fixture.
 async function loadPackagedOwner(
   packageRoot: string,
   bindings: ReadonlyMap<string, PackagedOwnerEvidence>,

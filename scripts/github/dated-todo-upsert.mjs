@@ -178,16 +178,6 @@ function urgentKeys(text) {
   return keys;
 }
 
-function selectTrackingIssue(issues) {
-  return issues
-    .filter(isTrustedTracker)
-    .toSorted(
-      (left, right) =>
-        Number(right.state === "open") - Number(left.state === "open") ||
-        right.number - left.number,
-    )[0];
-}
-
 async function ensureTrackerLabel({ github, owner, repo }) {
   try {
     await github.rest.issues.getLabel({ owner, repo, name: TRACKER_LABEL });
@@ -222,10 +212,11 @@ export async function runDatedTodoUpsert({
     per_page: 100,
   });
   const trackingIssues = labeledIssues.filter(isTrustedTracker);
-  const issue = selectTrackingIssue(trackingIssues);
+  const issue = trackingIssues.toSorted(
+    (left, right) =>
+      Number(right.state === "open") - Number(left.state === "open") || right.number - left.number,
+  )[0];
 
-  // Search is diagnostics-only: its index is eventually consistent, so it
-  // must never decide whether the canonical labeled tracker exists.
   let markerSearchItems = [];
   try {
     const { data } = await github.rest.search.issuesAndPullRequests({
@@ -259,8 +250,6 @@ export async function runDatedTodoUpsert({
 
   const previousUrgent = urgentKeys(issue?.body);
   const nextUrgent = urgentKeys(body);
-  // The notification contract intentionally keys current report items by
-  // file:line, matching the weekly report format requested by operators.
   const addedUrgent = [...nextUrgent]
     .filter((key) => !previousUrgent.has(key))
     .toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0));

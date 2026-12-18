@@ -1,7 +1,31 @@
+import { isRouteBaseUrl } from "./inference-cache-route.js";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
 export type ProviderKind = "openai" | "azure" | "other";
+
+type InferenceRouteIdentity = Pick<CodexInferenceProxy, "baseUrl" | "configurationIdentity">;
+export type CodexThreadFingerprintInference = {
+  inferenceRoute?: InferenceRouteIdentity;
+  inferenceProviderRoutes?: ReadonlyMap<string, InferenceRouteIdentity>;
+};
+
+export function resolveCodexThreadFingerprintConfig(
+  config: JsonObject,
+  inference?: CodexThreadFingerprintInference,
+): JsonObject {
+  if (!inference) {
+    return config;
+  }
+  let normalized = config;
+  for (const provider of configuredProviders(config)) {
+    const route = inference.inferenceProviderRoutes?.get(provider) ?? inference.inferenceRoute;
+    if (route && isRouteBaseUrl(readProviderBaseUrl(config, provider), route.baseUrl)) {
+      normalized = withProviderBaseUrl(normalized, provider, route.configurationIdentity);
+    }
+  }
+  return normalized;
+}
 
 export function providerKind(name: unknown): ProviderKind | undefined {
   if (name === "Amazon Bedrock" || name === "Amazon Bedrock Runtime") {
@@ -51,10 +75,9 @@ export function projectProviderRoutes(
 }
 
 export function readProviderBaseUrl(config: JsonObject | undefined, provider: string): unknown {
-  if (provider === "openai") {
-    return config?.openai_base_url;
-  }
-  return readProviderField(config, provider, "base_url");
+  return provider === "openai"
+    ? config?.openai_base_url
+    : readProviderField(config, provider, "base_url");
 }
 
 export function readProviderField(
@@ -85,7 +108,6 @@ export function withProviderBaseUrl(
   const providerKey = `model_providers.${provider}`;
   const baseUrlKey = `${providerKey}.base_url`;
   const flat = config?.[providerKey];
-  // A sparse native table overlay changes only this URL; native still owns auth and headers.
   return {
     ...config,
     model_providers: {

@@ -17,7 +17,7 @@ For most users, the upgrade is in place:
 - runtime state stays under `~/.openclaw/matrix/`
 
 You do not need to rename config keys or reinstall the plugin under a new name.
-The root `openclaw` package no longer bundles Matrix runtime code or Matrix SDK
+The root `openclaw` package does not bundle Matrix runtime code or Matrix SDK
 dependencies. If `openclaw channels status` shows Matrix is configured but the
 plugin is not installed, run `openclaw doctor --fix` or
 `openclaw plugins install @openclaw/matrix`; do not install Matrix SDK packages
@@ -25,39 +25,42 @@ into the root OpenClaw package.
 
 ## What the migration does automatically
 
-Matrix migration runs when you run [`openclaw doctor --fix`](/gateway/doctor). File-based sidecars next to the dedicated Matrix store retain their client-start fallback, but credential-file import is Doctor-only; runtime reads only canonical SQLite credential state.
+Matrix migration runs when you run [`openclaw doctor --fix`](/gateway/doctor). The supported sync-cache JSON import retains its client-start fallback. Credential-file import is Doctor-only; runtime reads only the current SQLite credential state.
 
 Doctor migration covers:
 
 - importing and verifying retired `~/.openclaw/credentials/matrix/credentials*.json` files before archiving them
 - keeping the same account selection and `channels.matrix` config
-- importing file-based sidecar state (`bot-storage.json` sync cache, `recovery-key.json`, `legacy-crypto-migration.json`, IndexedDB snapshots) into Matrix SQLite state; migrated files are archived with a `.migrated` suffix
+- importing supported account-scoped `bot-storage.json` sync caches into Matrix SQLite state and archiving migrated files with a `.migrated` suffix
 - reusing the most complete existing token-hash storage root for the same Matrix account, homeserver, user, and device when the access token changes later
 
-## Upgrading from OpenClaw releases older than 2026.4
+## Upgrading from older state formats
 
-Releases through the 2026.6 train also migrated the original flat single-store
-Matrix layout (`~/.openclaw/matrix/bot-storage.json` plus
-`~/.openclaw/matrix/crypto/`) and prepared encrypted-state recovery from the
-old rust crypto store. Current releases no longer carry that migration.
+<a id="retired-pre-july-state-files"></a>
 
-If you are upgrading an installation that still uses the flat layout, first
-upgrade to a 2026.6 release, run `openclaw doctor --fix`, and start the gateway
-once so the flat store and any recoverable room keys are migrated. Then update
-to the latest release.
+Current releases support Matrix state written on or after July 1, 2026. Older
+state needs an intermediate release first:
+
+| Old state                                                                                                                                                                                                            | Upgrade path                                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Flat single-store layout from releases older than 2026.4 (`~/.openclaw/matrix/bot-storage.json` plus `~/.openclaw/matrix/crypto/`)                                                                                   | Install a 2026.6 release, run `openclaw doctor --fix`, and start the Gateway once to migrate the store and any recoverable room keys. Then follow the next row. |
+| `thread-bindings.json`, `startup-verification.json`, `recovery-key.json`, `legacy-crypto-migration.json`, `crypto-idb-snapshot.json`, `storage-meta.json`, or `inbound-dedupe.json` in an active Matrix storage root | Install `2026.9.5`, run `openclaw doctor --fix`, and start the Matrix channel once to import them. Then upgrade to the latest release.                          |
+
+Current Doctor and runtime refuse the JSON files in the second row and leave
+them unchanged.
 
 The previous public Matrix plugin did **not** automatically create Matrix room-key backups. If your old installation had local-only encrypted history that was never backed up, some older encrypted messages may remain unreadable after the upgrade regardless of the migration path.
 
 ## Recommended upgrade flow
 
-1. Update OpenClaw and the Matrix plugin normally.
+1. Use the normal [`openclaw update` flow](/install/updating). It updates the official npm Matrix plugin with OpenClaw and restarts the managed Gateway. For independent installations sharing encrypted account state, follow the [crypto-store upgrade precautions](/channels/matrix/encryption#encryption-and-verification), including the older version's final-save limitation.
 2. Run:
 
    ```bash
    openclaw doctor --fix
    ```
 
-3. Start or restart the gateway.
+3. If the updater did not restart your Gateway, start or restart it.
 4. Check current verification and backup state:
 
    ```bash

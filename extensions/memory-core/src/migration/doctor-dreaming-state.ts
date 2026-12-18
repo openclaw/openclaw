@@ -1,193 +1,368 @@
-import fs from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  archiveLegacyStateSource,
-  legacyStateFileExists,
-} from "openclaw/plugin-sdk/runtime-doctor-migrations";
-import {
-  normalizeDailyIngestionState,
-  normalizeSessionIngestionState,
-  writeDailyIngestionState,
-  writeSessionIngestionState,
-} from "../dreaming-ingestion-state.js";
-import {
+  configureMemoryCoreState,
+  DREAMING_MEMORY_BACKUP_NAMESPACE,
+  memoryCoreWorkspaceEntryKey,
+  memoryCoreWorkspaceStateKey,
+  SESSION_BACKFILL_FILES_NAMESPACE,
+  SHORT_TERM_LOCK_MAX_ENTRIES,
+  SHORT_TERM_LOCK_NAMESPACE,
   SHORT_TERM_META_NAMESPACE,
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
   SHORT_TERM_RECALL_NAMESPACE,
-  configureMemoryCoreDreamingState,
-  writeMemoryCoreWorkspaceEntries,
-  writeMemoryCoreWorkspaceEntry,
 } from "../dreaming-state.js";
-// Import from the defining modules, not the short-term-promotion barrel: the
-// barrel pulls memory-host-events/kysely, which doctor enumeration cold-loads.
-import { normalizeShortTermPhaseSignalStore } from "../short-term-promotion-store.js";
-import { normalizeShortTermRecallStore } from "../short-term-promotion-utils.js";
-import { resolveConfiguredWorkspaces } from "./doctor-workspaces.js";
-import { dreamingStateComparison } from "./dreaming-state-comparison.js";
+import { memoryHostWorkspacePrefix } from "./doctor-host-event-sources.js";
+import { reportReview } from "./doctor-memory-reports.js";
+import {
+  memoryNoteReader,
+  openWorkspace,
+  retiredMemoryFiles,
+} from "./doctor-retired-memory-files.js";
+import { retiredMemoryEvents } from "./retired-memory-events.js";
 
-type LegacySource = {
-  workspaceDir: string;
-  label: string;
-  filePath: string;
-};
+const workspaceNamespaces = [
+  "dreaming-daily-ingestion",
+  "dreaming-session-ingestion-files",
+  "dreaming-session-ingestion-seen",
+  "legacy-dreaming-source-acknowledgements",
+  SHORT_TERM_META_NAMESPACE,
+  SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
+  SHORT_TERM_RECALL_NAMESPACE,
+  DREAMING_MEMORY_BACKUP_NAMESPACE,
+];
 
-const LEGACY_DREAMING_STATE_DIR = path.join("memory", ".dreams");
+type Input = Pick<
+  Parameters<PluginDoctorStateMigration["detectLegacyState"]>[0],
+  "config" | "env" | "context"
+>;
 
-async function readJsonFile(filePath: string): Promise<unknown> {
-  return JSON.parse(await fs.readFile(filePath, "utf8"));
+async function scopedEntries(store: PluginStateKeyedStore<unknown>, prefix: string) {
+  const entries = store.entriesInKeyRange
+    ? await store.entriesInKeyRange({
+        keyStartInclusive: prefix + ":",
+        keyEndExclusive: prefix + ";",
+        limit: 50000,
+        order: "asc",
+      })
+    : await store.entries();
+  return entries.filter(({ key }) => key.startsWith(prefix + ":"));
 }
 
-async function collectLegacySources(
-  config: unknown,
-  env: NodeJS.ProcessEnv,
-): Promise<LegacySource[]> {
-  const sources: LegacySource[] = [];
-  for (const workspaceDir of await resolveConfiguredWorkspaces(config, env)) {
-    const candidates = [
-      { label: "daily ingestion", fileName: "daily-ingestion.json" },
-      { label: "session ingestion", fileName: "session-ingestion.json" },
-      { label: "short-term recall", fileName: "short-term-recall.json" },
-      { label: "phase signals", fileName: "phase-signals.json" },
-    ];
-    for (const candidate of candidates) {
-      const filePath = path.join(workspaceDir, LEGACY_DREAMING_STATE_DIR, candidate.fileName);
-      if (await legacyStateFileExists(filePath)) {
-        sources.push({ workspaceDir, label: candidate.label, filePath });
+async function removeUnchanged(
+  store: PluginStateKeyedStore<unknown>,
+  key: string,
+  expected: unknown,
+) {
+  if (!store.observe || !store.compareAndApply) {
+    throw new Error("Memory retirement requires conditional state deletion");
+  }
+  const current = await store.observe(key);
+  if (current.value === undefined) {
+    return;
+  }
+  if (
+    !isDeepStrictEqual(current.value, expected) ||
+    (
+      await store.compareAndApply(key, current.comparison, {
+        operation: "delete",
+        action: "delete",
+      })
+    ).status !== "applied"
+  ) {
+    throw new Error("Memory state changed during retirement. Retry Doctor.");
+  }
+}
+
+async function workspaces({ config, env }: Pick<Input, "config" | "env">) {
+  const { resolveMemoryWorkspaces } = await import("openclaw/plugin-sdk/memory-core-host-status");
+  return resolveMemoryWorkspaces(config, { env });
+}
+async function agentTargets(agentIds: string[], env: NodeJS.ProcessEnv) {
+  const { captureMemoryAgentDatabaseOptions } = await import("../memory-agent-database.js");
+  return agentIds
+    .map((id) => captureMemoryAgentDatabaseOptions(id, env))
+    .filter((owner) => existsSync(owner.path));
+}
+async function workspacePlan(workspaceDir: string, agentIds: string[], { context, env }: Input) {
+  const claims = new Map<string, Record<string, unknown>>();
+  const files = await openWorkspace(workspaceDir);
+  const notes = files ? memoryNoteReader(files) : undefined;
+  const unreadable: unknown[] = [];
+  const sources = files ? await retiredMemoryFiles(files, (error) => unreadable.push(error)) : [];
+  const corpusPaths = new Set(sources.filter((file) => file.corpus).map((file) => file.relative));
+  const checkpoints = new Map<string, () => Promise<void>>();
+  const rows: Array<() => Promise<void>> = [];
+  const report = reportReview(workspaceDir, context, files?.rootReal);
+  const roots = new Set([workspaceDir, files?.rootReal ?? workspaceDir]);
+  const open = (namespace: string, maxEntries = 50000) =>
+    context.openPluginStateKeyedStore<unknown>({ namespace, maxEntries });
+  for (const dir of roots) {
+    const scope = memoryCoreWorkspaceStateKey(dir);
+    for (const namespace of workspaceNamespaces) {
+      const store = open(namespace);
+      for (const { key, value } of await scopedEntries(store, scope)) {
+        if (
+          !isRecord(value) ||
+          value.workspaceKey !== scope ||
+          typeof value.key !== "string" ||
+          key !== memoryCoreWorkspaceEntryKey(dir, value.key) ||
+          typeof value.workspaceDir !== "string" ||
+          memoryCoreWorkspaceStateKey(value.workspaceDir) !== scope
+        ) {
+          continue;
+        }
+        if (
+          namespace === SHORT_TERM_META_NAMESPACE &&
+          value.key !== "recall" &&
+          value.key !== "phase"
+        ) {
+          continue;
+        }
+        if (
+          namespace === "legacy-dreaming-source-acknowledgements" &&
+          !/^legacy-source:(?:daily ingestion|session ingestion|short-term recall|phase signals)$/u.test(
+            value.key,
+          )
+        ) {
+          continue;
+        }
+        if (
+          namespace === SHORT_TERM_RECALL_NAMESPACE &&
+          isRecord(value.value) &&
+          value.value.key === value.key &&
+          typeof value.value.path === "string" &&
+          corpusPaths.has(value.value.path) &&
+          (/^memory:claim:[a-f0-9]{12}$/u.test(value.key) ||
+            (value.key.startsWith(`memory:${value.value.path}:`) &&
+              /^\d+:\d+:[a-f0-9]{12}$/u.test(value.key.slice(value.value.path.length + 8))))
+        ) {
+          claims.set(value.key, value.value);
+        }
+        rows.push(async () => {
+          if (
+            namespace === "dreaming-session-ingestion-files" &&
+            isRecord(value.value) &&
+            value.value.markdown === true
+          ) {
+            await open(SESSION_BACKFILL_FILES_NAMESPACE).registerIfAbsent(key, value);
+          }
+          await removeUnchanged(store, key, value);
+        });
+      }
+    }
+    const locks = open(SHORT_TERM_LOCK_NAMESPACE, SHORT_TERM_LOCK_MAX_ENTRIES);
+    const lock = await locks.lookup(scope);
+    if (
+      isRecord(lock) &&
+      typeof lock.owner === "string" &&
+      typeof lock.acquiredAt === "number" &&
+      (await import("../memory-workspace-lock.js")).isShortTermLockStealable(
+        {
+          owner: lock.owner,
+          acquiredAt: lock.acquiredAt,
+          ...(typeof lock.ownerStartTime === "number"
+            ? { ownerStartTime: lock.ownerStartTime }
+            : {}),
+        },
+        Date.now(),
+      )
+    ) {
+      rows.push(() => removeUnchanged(locks, scope, lock));
+    }
+    const prefix = memoryHostWorkspacePrefix(dir);
+    for (const file of sources.slice()) {
+      if (!file.archive) {
+        continue;
+      }
+      const store = context.openPluginStateKeyedStore<unknown>({
+        namespace: "memory-host.event-migration-checkpoints",
+        maxEntries: 10000,
+        overflowPolicy: "reject-new",
+      });
+      const key = `${prefix}:archive:${file.archive.generation}`;
+      const checkpoint = await store.lookup(key);
+      if (isRecord(checkpoint) && checkpoint.kind === "migration-checkpoint") {
+        if (checkpoint.contentHash !== file.archive.hash) {
+          sources.splice(sources.indexOf(file), 1);
+          continue;
+        }
+        checkpoints.set(file.relative, () => removeUnchanged(store, key, checkpoint));
+      }
+    }
+    const events = open("memory-host.events", 10000);
+    const existing = await scopedEntries(events, `${prefix}:event`);
+    const stored = existing.flatMap(({ key, value }) =>
+      isRecord(value) && value.kind === "event" ? [{ key, value, event: value.event }] : [],
+    );
+    const retired = retiredMemoryEvents(stored.map((row) => row.event));
+    const completions: Array<() => Promise<void>> = [];
+    for (const { key, value, event } of stored) {
+      if (!retired.has(event)) {
+        continue;
+      }
+      if (isRecord(event) && event.type === "memory.dream.completed") {
+        completions.push(async () => {
+          if (notes && typeof value.recordedAt === "number") {
+            await report.capture(
+              event,
+              typeof value.sequence === "number" && value.sequence < 0
+                ? undefined
+                : value.recordedAt,
+            );
+          }
+          await removeUnchanged(events, key, value);
+        });
+      } else {
+        rows.push(() => removeUnchanged(events, key, value));
+      }
+    }
+    rows.push(...completions);
+    if (retired.size && retired.size === existing.length) {
+      const cursors = open("memory-host.event-cursors", 1000);
+      const key = `${prefix}:cursor`;
+      const cursor = await cursors.lookup(key);
+      if (isRecord(cursor) && cursor.kind === "cursor") {
+        rows.unshift(() => removeUnchanged(cursors, key, cursor));
       }
     }
   }
-  return sources;
+  const targets = corpusPaths.size ? await agentTargets(agentIds, env) : [];
+  return {
+    unreadable,
+    databases: targets.map((owner) => owner.path),
+    workspaceDir,
+    rows,
+    sources,
+    async apply() {
+      if (notes) {
+        if (corpusPaths.size) {
+          configureMemoryCoreState(context.openPluginStateKeyedStore);
+          const { retainCorpusEvidence } = await import("./doctor-corpus-evidence.js");
+          const retainedEntryKeys = await retainCorpusEvidence(
+            workspaceDir,
+            await notes(),
+            sources,
+            targets,
+            claims,
+          );
+          if (targets.length && claims.size) {
+            const { pruneMemoryEntryOrigins } = await import("../memory-entry-origins.js");
+            for (const { agentId } of targets) {
+              const prune = (assertCurrent?: () => void) =>
+                pruneMemoryEntryOrigins({
+                  assertCurrent,
+                  workspaceDir,
+                  agentIds: [agentId],
+                  env,
+                  entryKeys: claims.keys(),
+                  retainedEntryKeys,
+                });
+              if (context.runAgentWorker) {
+                await context.runAgentWorker(agentId, prune);
+              } else {
+                await prune();
+              }
+            }
+          }
+        }
+        for (const source of sources) {
+          if (source.corpus) {
+            continue;
+          }
+          for (const event of source.events ?? []) {
+            if (isRecord(event) && typeof event.timestamp === "string") {
+              await report.capture(event);
+            }
+          }
+          await checkpoints.get(source.relative)?.();
+          await source.remove();
+        }
+      }
+      for (const remove of rows) {
+        await remove();
+      }
+      for (const source of sources) {
+        if (source.corpus) {
+          await source.remove();
+        }
+      }
+    },
+  };
 }
 
-async function migrateDailyIngestion(source: LegacySource): Promise<number> {
-  const state = normalizeDailyIngestionState(await readJsonFile(source.filePath));
-  await writeDailyIngestionState(source.workspaceDir, state);
-  return Object.keys(state.files).length;
-}
-
-async function migrateSessionIngestion(source: LegacySource): Promise<number> {
-  const state = normalizeSessionIngestionState(await readJsonFile(source.filePath));
-  await writeSessionIngestionState(source.workspaceDir, state);
-  return Object.keys(state.files).length + Object.keys(state.seenMessages).length;
-}
-
-async function migrateShortTermStore(
-  source: LegacySource,
-  kind: "recall" | "phase",
-): Promise<number> {
-  const nowIso = new Date().toISOString();
-  const raw = await readJsonFile(source.filePath);
-  const state =
-    kind === "recall"
-      ? normalizeShortTermRecallStore(raw, nowIso)
-      : normalizeShortTermPhaseSignalStore(raw, nowIso);
-  await Promise.all([
-    writeMemoryCoreWorkspaceEntries({
-      namespace:
-        kind === "recall" ? SHORT_TERM_RECALL_NAMESPACE : SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
-      workspaceDir: source.workspaceDir,
-      entries: Object.entries(state.entries).map(([key, value]) => ({ key, value })),
-    }),
-    writeMemoryCoreWorkspaceEntry({
-      namespace: SHORT_TERM_META_NAMESPACE,
-      workspaceDir: source.workspaceDir,
-      key: kind,
-      value: { updatedAt: state.updatedAt },
-    }),
-  ]);
-  return Object.keys(state.entries).length;
-}
-
-async function migrateSource(source: LegacySource): Promise<number> {
-  if (source.label === "daily ingestion") {
-    return await migrateDailyIngestion(source);
+export async function planRetiredMemoryState(input: Input) {
+  const plans: Awaited<ReturnType<typeof workspacePlan>>[] = [];
+  for (const { workspaceDir, agentIds } of await workspaces(input)) {
+    const plan = await workspacePlan(workspaceDir, agentIds, input);
+    if (plan.rows.length || plan.sources.length || plan.unreadable.length) {
+      plans.push(plan);
+    }
   }
-  if (source.label === "session ingestion") {
-    return await migrateSessionIngestion(source);
-  }
-  return await migrateShortTermStore(
-    source,
-    source.label === "short-term recall" ? "recall" : "phase",
+  const files = plans.flatMap((plan) =>
+    plan.sources.map(({ relative }) => path.join(plan.workspaceDir, relative)),
   );
+  const rowCount = plans.reduce((sum, plan) => sum + plan.rows.length, 0);
+  const unreadable = plans.flatMap((plan) => plan.unreadable);
+  const summary = `${rowCount} retired Dreaming state rows and ${files.length} machine files`;
+  return {
+    files,
+    databases: plans.flatMap((plan) => plan.databases),
+    databaseWork:
+      rowCount > 0 || plans.some((plan) => plan.sources.some((file) => file.events || file.corpus)),
+    preview: unreadable.length
+      ? ["- Retry unreadable retired Memory Core files"]
+      : plans.length
+        ? [`- Remove ${summary}`]
+        : [],
+    async apply() {
+      if (unreadable.length) {
+        throw unreadable[0];
+      }
+      for (const plan of plans) {
+        await plan.apply();
+      }
+      return { changes: plans.length ? [`Removed ${summary}.`] : [], warnings: [] };
+    },
+  };
 }
 
 export const dreamingStateMigration: PluginDoctorStateMigration = {
-  id: "memory-core-dreams-json-to-sqlite",
-  label: "Memory Core dreaming state",
+  id: "memory-core-retired-dreaming-state",
+  label: "Memory Core retired Dreaming state",
+  async collectBackupResources(params) {
+    const resources: Array<{ path: string; kind: "file" | "sqlite" }> = [];
+    for (const { workspaceDir: dir, agentIds } of await workspaces(params)) {
+      const files = await openWorkspace(dir);
+      if (files) {
+        const sources = await retiredMemoryFiles(files);
+        if (sources.some((file) => file.corpus)) {
+          for (const owner of await agentTargets(agentIds, params.env)) {
+            resources.push({ path: owner.path, kind: "sqlite" });
+          }
+        }
+        for (const { relative } of sources) {
+          resources.push({ path: path.join(dir, relative), kind: "file" });
+        }
+      }
+    }
+    return resources;
+  },
   async detectLegacyState(params) {
-    configureMemoryCoreDreamingState(params.context.openPluginStateKeyedStore);
-    const sources = await collectLegacySources(params.config, params.env);
-    if (sources.length === 0) {
+    if (params.invocationPurpose === "startup") {
       return null;
     }
-    return {
-      preview: sources.map(
-        (source) => `- Memory Core ${source.label}: ${source.filePath} -> SQLite plugin state`,
-      ),
-    };
+    const { preview } = await planRetiredMemoryState(params);
+    return preview.length ? { preview } : null;
   },
   async migrateLegacyState(params) {
-    configureMemoryCoreDreamingState(params.context.openPluginStateKeyedStore);
-    const changes: string[] = [];
-    const warnings: string[] = [];
-    const notices: string[] = [];
-    for (const source of await collectLegacySources(params.config, params.env)) {
-      const targetHasRows = await dreamingStateComparison.targetHasRows(source);
-      if (targetHasRows) {
-        let sourceAcknowledged: boolean;
-        try {
-          sourceAcknowledged = await dreamingStateComparison.sourceIsAcknowledged(source);
-        } catch (err) {
-          warnings.push(
-            `Skipped Memory Core ${source.label} import for ${source.workspaceDir} because the legacy source could not be compared: ${String(err)}`,
-          );
-          continue;
-        }
-        if (sourceAcknowledged) {
-          // Older releases may rewrite these rollback sources. The stored hash
-          // keeps unchanged sources informational; rewritten sources fail closed.
-          notices.push(
-            `Retained acknowledged Memory Core ${source.label} legacy source for rollback: ${source.filePath}`,
-          );
-          continue;
-        }
-        // Each retired journal mirrors the SQLite namespaces used by the runtime.
-        // Keep canonical state active and retain only the divergent rollback source.
-        changes.push(
-          `Resolved Memory Core ${source.label} legacy conflict by keeping canonical SQLite plugin state`,
-        );
-        await archiveLegacyStateSource({
-          filePath: source.filePath,
-          label: `Memory Core ${source.label} conflicting legacy source`,
-          changes,
-          warnings,
-        });
-        continue;
-      }
-      let imported: number;
-      try {
-        imported = await migrateSource(source);
-      } catch (err) {
-        warnings.push(
-          `Skipped Memory Core ${source.label} import for ${source.workspaceDir} because the legacy source could not be imported: ${String(err)}`,
-        );
-        continue;
-      }
-      changes.push(
-        `Migrated Memory Core ${source.label} -> SQLite plugin state (${imported} row(s))`,
-      );
-      await archiveLegacyStateSource({
-        filePath: source.filePath,
-        label: `Memory Core ${source.label}`,
-        changes,
-        warnings,
-      });
+    if (params.invocationPurpose === "startup") {
+      return { changes: [], warnings: [] };
     }
-    return {
-      changes,
-      warnings,
-      ...(notices.length > 0 ? { notices } : {}),
-    };
+    return (await planRetiredMemoryState(params)).apply();
   },
 };

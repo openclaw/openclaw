@@ -21,7 +21,6 @@ import type {
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import { withCodexAppServerThreadMutation } from "./thread-ownership-queue.js";
 
-/** Queued cancellation settles the caller without letting successors overtake its lane. */
 export async function withCodexAppServerThreadMutationHold<T>(
   threadId: string,
   run: (hold: (until: Promise<unknown>) => void, start: () => void) => Promise<T>,
@@ -63,7 +62,6 @@ export {
   withCodexConversationThreadActivity,
 } from "./thread-ownership-queue.js";
 
-/** Codex subscriptions belong to a physical connection, not the native thread ID alone. */
 export function isSameCodexAppServerThreadOwner(
   current: Pick<CodexAppServerThreadBinding, "threadId" | "clientId"> | undefined,
   expected: Pick<CodexAppServerThreadBinding, "threadId" | "clientId"> | undefined,
@@ -76,7 +74,6 @@ export function isSameCodexAppServerThreadOwner(
   );
 }
 
-/** Fences native subscription and commit together; Codex subscriptions are not reference-counted. */
 export async function withExclusiveCodexAppServerThread<T>(params: {
   bindingStore: CodexAppServerBindingStore;
   identity: CodexAppServerBindingIdentity;
@@ -93,7 +90,6 @@ export async function withExclusiveCodexAppServerThread<T>(params: {
   });
 }
 
-/** Publishes one owned subscription with its persistent or ephemeral retention lifetime. */
 export async function retainCodexAppServerBindingSubscription(
   client: CodexAppServerClient,
   threadId: string,
@@ -103,11 +99,12 @@ export async function retainCodexAppServerBindingSubscription(
     client,
     threadId,
     ownership?.release ??
-      (async (releasedThreadId, assertCurrent) => {
+      (async (releasedThreadId, assertCurrent, withCurrent) => {
         const unsubscribed = await unsubscribeCodexThreadBestEffort(client, {
           threadId: releasedThreadId,
           timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
           assertCurrent,
+          withCurrent,
         });
         if (!unsubscribed) {
           assertCurrent?.();
@@ -123,7 +120,6 @@ export async function retainCodexAppServerBindingSubscription(
   );
 }
 
-/** Rolls back the exact subscription Codex created before its binding was committed. */
 export async function rollbackCodexAppServerBindingSubscription(
   client: CodexAppServerClient,
   threadId: string,
@@ -132,13 +128,9 @@ export async function rollbackCodexAppServerBindingSubscription(
   if (retained && (await releaseCodexAppServerLiveThread(client, threadId))) {
     return;
   }
-  // Failed retention can mean another generation already owns this exact
-  // subscription; resume did not create a second connection-scoped listener.
   if (isCodexAppServerLiveThreadClaimed(client, threadId)) {
     return;
   }
-  // Start/resume subscribes before its response; failed retention has no
-  // registry owner, so the responding physical client must unsubscribe it.
   if (
     !(await unsubscribeCodexThreadBestEffort(client, {
       threadId,
@@ -149,10 +141,14 @@ export async function rollbackCodexAppServerBindingSubscription(
   }
 }
 
-/** Releases only the physical client and native thread recorded by the displaced binding owner. */
 export async function releaseCodexAppServerBindingSubscription(
-  binding: Pick<CodexAppServerThreadBinding, "threadId" | "clientId">,
-  options: { allowUntracked?: boolean; assertCurrent?: () => void; retainedClientId?: string } = {},
+  binding: Pick<CodexAppServerThreadBinding, "threadId" | "clientId" | "conversationIncognito">,
+  options: {
+    allowUntracked?: boolean;
+    assertCurrent?: () => void;
+    withCurrent?: (write: () => void) => Promise<void>;
+    retainedClientId?: string;
+  } = {},
 ): Promise<void> {
   options.assertCurrent?.();
   const clientLease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId);
@@ -165,25 +161,25 @@ export async function releaseCodexAppServerBindingSubscription(
         clientLease.client,
         binding.threadId,
         options.assertCurrent,
+        options.withCurrent,
       )
     ) {
       return;
     }
     options.assertCurrent?.();
-    // Evicted idle owners also disappear from the registry. Only an explicit
-    // claimed generation proves an active turn still owns its subscription.
     if (isCodexAppServerLiveThreadClaimed(clientLease.client, binding.threadId)) {
       throw new Error(
         `Codex thread ${binding.threadId} has an active run; stop it before changing its owner.`,
       );
     }
-    if (!options.allowUntracked) {
+    if (!options.allowUntracked && binding.conversationIncognito !== true) {
       return;
     }
     const unsubscribed = await unsubscribeCodexThreadBestEffort(clientLease.client, {
       threadId: binding.threadId,
       timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
       assertCurrent: options.assertCurrent,
+      withCurrent: options.withCurrent,
     });
     if (!unsubscribed) {
       await closeCodexStartupClientBestEffort(clientLease.client);
@@ -192,7 +188,6 @@ export async function releaseCodexAppServerBindingSubscription(
       );
     }
   } finally {
-    // A same-client caller releases its outer lease only after this cleanup returns.
     await clientLease.release(
       binding.clientId !== options.retainedClientId &&
         !isCodexAppServerLiveThreadClaimed(clientLease.client, binding.threadId),
@@ -200,7 +195,6 @@ export async function releaseCodexAppServerBindingSubscription(
   }
 }
 
-/** Clears and releases one exact conversation generation without touching its replacement. */
 export async function retireCodexConversationThreadBinding(params: {
   bindingStore: CodexAppServerBindingStore;
   identity: Extract<CodexAppServerBindingIdentity, { kind: "conversation" }>;
@@ -211,13 +205,13 @@ export async function retireCodexConversationThreadBinding(params: {
   afterClear?: () => Promise<void>;
 }): Promise<boolean> {
   const assertCurrent = params.assertCurrent;
-  const expected = params.bindingStore.read(params.identity);
+  const expected = await params.bindingStore.readAsync(params.identity);
   if (!expected || (params.expectedThreadId && expected.threadId !== params.expectedThreadId)) {
     return false;
   }
   return await withCodexAppServerThreadMutation(expected.threadId, () =>
     params.bindingStore.withLease(params.identity, async () => {
-      const current = params.bindingStore.read(params.identity);
+      const current = await params.bindingStore.readAsync(params.identity);
       if (
         !current ||
         !isSameCodexAppServerThreadOwner(current, expected) ||
@@ -225,9 +219,6 @@ export async function retireCodexConversationThreadBinding(params: {
       ) {
         return false;
       }
-      // Keep the old row authoritative through unsubscribe; Codex has one
-      // subscription per physical client, so clearing first races a new owner.
-      // Admission happens under both owner locks; release and public detach must settle together.
       assertCurrent?.();
       await releaseCodexAppServerBindingSubscription(current, {
         allowUntracked: params.allowUntracked,
@@ -247,8 +238,6 @@ export async function retireCodexConversationThreadBinding(params: {
         return true;
       } catch (error) {
         try {
-          // Public binding storage commits separately. Restore its exact native
-          // owner on failure without ever overwriting a replacement generation.
           const restored = await params.bindingStore.mutate(
             params.identity,
             { kind: "set", binding: current, if: { kind: "absent" } },
@@ -260,12 +249,11 @@ export async function retireCodexConversationThreadBinding(params: {
             });
           }
         } catch (restorationError) {
-          const recoveryError = new AggregateError(
+          throw new AggregateError(
             [error, restorationError],
             `Codex conversation detachment failed and native thread ${current.threadId} could not be restored; run /codex resume ${current.threadId} to recover it`,
             { cause: restorationError },
           );
-          throw recoveryError;
         }
         throw error;
       }

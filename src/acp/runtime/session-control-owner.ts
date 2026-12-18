@@ -1,19 +1,24 @@
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type {
+  AcpSessionRuntimeLocator,
+  AcpSessionControlBinding,
+} from "./session-meta-control.types.js";
 
-/** ACP task control keeps the spawner authoritative over a navigation parent. */
+export function matchesAcpSessionRuntimeLocator(
+  current: AcpSessionRuntimeLocator | undefined,
+  expected: AcpSessionRuntimeLocator,
+): boolean {
+  return (
+    current?.backend === expected.backend &&
+    current.runtimeSessionName === expected.runtimeSessionName
+  );
+}
+
 export function resolveAcpSessionControlOwner(
   entry: Pick<SessionEntry, "spawnedBy" | "parentSessionKey"> | undefined,
 ): string | undefined {
   return entry?.spawnedBy?.trim() || entry?.parentSessionKey?.trim();
 }
-
-/** A cleanup target constraint; live task and actor authority remain separate. */
-export type AcpSessionControlBinding = Readonly<{
-  sessionId: string;
-  lifecycleRevision?: string;
-  sessionStartedAt?: number;
-  ownerKey: string;
-}>;
 
 export function matchesAcpSessionControlBinding(
   entry: SessionEntry | undefined,

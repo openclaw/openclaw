@@ -1,21 +1,19 @@
+import { sleepWithAbort } from "@openclaw/retry";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "../infra/restart-budget.js";
+import { hasPluginLifecycleLeaseDemand } from "../plugins/plugin-lifecycle-lease.js";
 import type { ChannelKind } from "./config-reload-plan.js";
 import type { GatewayDeferredChannelReload } from "./config-reload-status.types.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
-import {
-  isCurrentGatewayReloadGeneration,
-  isGatewayReloadGenerationAborted,
-} from "./server-reload-generation.js";
 
 const CHANNEL_RELOAD_DEFERRAL_POLL_MS = 500;
 const CHANNEL_RELOAD_STILL_PENDING_WARN_MS = 30_000;
 
 export function createGatewayActiveWorkTracker(options: {
   params: Pick<GatewayReloadHandlerParams, "logReload">;
-  myGeneration: number;
+  reloadSignal: AbortSignal;
 }) {
-  const { params, myGeneration } = options;
+  const { params, reloadSignal } = options;
   let deferredChannelReload:
     | {
         channels: ChannelKind[];
@@ -24,12 +22,7 @@ export function createGatewayActiveWorkTracker(options: {
       }
     | undefined;
   const getDeferredChannelReloads = (): readonly GatewayDeferredChannelReload[] => {
-    if (
-      !deferredChannelReload ||
-      !isCurrentGatewayReloadGeneration(myGeneration) ||
-      isGatewayReloadGenerationAborted(myGeneration) ||
-      !deferredChannelReload.isCurrent()
-    ) {
+    if (!deferredChannelReload || reloadSignal.aborted || !deferredChannelReload.isCurrent()) {
       return [];
     }
     const { channels, publicationPending } = deferredChannelReload;
@@ -47,15 +40,21 @@ export function createGatewayActiveWorkTracker(options: {
       [counts.acpRuns, "ACP turn(s)"],
       [counts.mediaRuns, "media generation(s)"],
       [counts.cronRuns, "cron run(s)"],
+      [counts.sessionAdmissions, "admitted session turn(s)"],
+      [counts.sessionMutations, "session lifecycle mutation(s)"],
+      [counts.chatRuns, "chat run(s)"],
+      [counts.queuedTurns, "queued chat turn(s)"],
+      [counts.terminalPersistence, "terminal session write(s)"],
+      [counts.terminalSessions, "open terminal session(s)"],
+      [counts.lifecycleWrites, "backup or migration write(s)"],
     ] as const;
     return details.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
   };
   const formatDeferredWorkStatus = (status: "active" | "still active") => {
     try {
       const details = formatActiveDetails(getActiveCounts()).join(", ");
-      return `${details} ${status}`;
+      return details ? `${details} ${status}` : "no active work";
     } catch (err) {
-      // Diagnostics must not prevent the existing timeout from forcing a restart.
       return `pending work unknown (${String(err)})`;
     }
   };
@@ -64,8 +63,6 @@ export function createGatewayActiveWorkTracker(options: {
     isTransactionCurrent: () => boolean,
     publicationPending: boolean,
   ): Promise<boolean> => {
-    // Returns true when the wait was cancelled (restart or config supersession),
-    // false when active work drained or timed out and channel reload may proceed.
     if (!isTransactionCurrent()) {
       return true;
     }
@@ -75,6 +72,18 @@ export function createGatewayActiveWorkTracker(options: {
     }
     const channelIds = [...new Set(channels)];
     const channelNames = channelIds.join(", ");
+    const shouldProceedForLeaseDemand = (counts: ReturnType<typeof getActiveCounts>) => {
+      if (!hasPluginLifecycleLeaseDemand()) {
+        return false;
+      }
+      params.logReload.warn(
+        `channel reload proceeding (${channelNames}) with ${formatActiveDetails(counts).join(", ")} still active: caller(s) waiting for the plugin lifecycle lease held by this reload`,
+      );
+      return true;
+    };
+    if (shouldProceedForLeaseDemand(initial)) {
+      return false;
+    }
     const initialDetails = formatActiveDetails(initial);
     params.logReload.warn(
       `config change requires channel reload (${channelNames}) — deferring until ${initialDetails.join(
@@ -92,18 +101,18 @@ export function createGatewayActiveWorkTracker(options: {
     deferredChannelReload = deferred;
     try {
       while (true) {
-        if (!isTransactionCurrent() || isGatewayReloadGenerationAborted(myGeneration)) {
+        if (!isTransactionCurrent() || reloadSignal.aborted) {
           return true;
         }
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, CHANNEL_RELOAD_DEFERRAL_POLL_MS);
-          timer.unref?.();
-        });
-        if (!isTransactionCurrent() || isGatewayReloadGenerationAborted(myGeneration)) {
+        await sleepWithAbort(CHANNEL_RELOAD_DEFERRAL_POLL_MS, undefined, { ref: false });
+        if (!isTransactionCurrent() || reloadSignal.aborted) {
           return true;
         }
         const current = getActiveCounts();
         if (current.totalActive <= 0) {
+          return false;
+        }
+        if (shouldProceedForLeaseDemand(current)) {
           return false;
         }
         const elapsedMs = Date.now() - startedAt;
@@ -125,7 +134,6 @@ export function createGatewayActiveWorkTracker(options: {
         }
       }
     } finally {
-      // A cancelled wait must not clear a newer transaction's diagnostic lease.
       if (deferredChannelReload === deferred) {
         deferredChannelReload = undefined;
       }

@@ -1,6 +1,3 @@
-/**
- * Owns pending assistant reply directives and tool-media handoff.
- */
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
@@ -24,68 +21,6 @@ export function hasReplyDirectiveMetadata(
   );
 }
 
-export function mergeReplyDirectiveResults(
-  first: ReplyDirectiveParseResult | null | undefined,
-  second: ReplyDirectiveParseResult | null | undefined,
-): ReplyDirectiveParseResult | null {
-  if (!first) {
-    return second ?? null;
-  }
-  if (!second) {
-    return first;
-  }
-  return {
-    text: `${first.text ?? ""}${second.text ?? ""}`,
-    replyToId: second.replyToId ?? first.replyToId,
-    replyToCurrent: first.replyToCurrent || second.replyToCurrent,
-    replyToTag: first.replyToTag || second.replyToTag,
-    audioAsVoice: first.audioAsVoice || second.audioAsVoice || undefined,
-    isSilent: first.isSilent || second.isSilent,
-  };
-}
-
-function clearPendingToolMedia(state: PendingToolMediaState) {
-  state.pendingToolMediaUrls = [];
-  state.pendingToolMediaAttachments = [];
-  state.pendingToolMediaTrustByUrl.clear();
-  state.pendingToolAudioAsVoice = false;
-}
-
-function hasReplyMedia(payload: BlockReplyPayload): boolean {
-  return (payload.mediaUrls ?? []).some((url) => url.trim().length > 0);
-}
-
-function readAlignedPendingToolMedia(
-  state: Pick<
-    EmbeddedAgentSubscribeState,
-    "pendingToolMediaUrls" | "pendingToolMediaAttachments" | "pendingToolMediaTrustByUrl"
-  >,
-) {
-  const seen = new Set<string>();
-  const mediaUrls: string[] = [];
-  const attachments: NonNullable<BlockReplyPayload["attachments"]> = [];
-  for (const [index, url] of state.pendingToolMediaUrls.entries()) {
-    if (seen.has(url)) {
-      continue;
-    }
-    seen.add(url);
-    mediaUrls.push(url);
-    const { trustedLocalMedia: _untrustedInput, ...attachment } =
-      state.pendingToolMediaAttachments?.[index] ?? {};
-    attachments.push({
-      ...attachment,
-      ...(state.pendingToolMediaTrustByUrl.get(url) === true ? { trustedLocalMedia: true } : {}),
-    });
-  }
-  return {
-    mediaUrls,
-    attachments: attachments.some((entry) => Object.keys(entry).length > 0)
-      ? attachments
-      : undefined,
-  };
-}
-
-/** Moves queued tool media into a non-reasoning assistant reply payload. */
 export function consumePendingToolMediaIntoReply(
   state: PendingToolMediaState,
   payload: BlockReplyPayload,
@@ -97,9 +32,8 @@ export function consumePendingToolMediaIntoReply(
   if (!pendingMedia) {
     return payload;
   }
-  if (hasReplyMedia(payload)) {
-    // Pending tool media is a fallback delivery queue; explicit final media is
-    // the assistant's user-visible selection, while tool output remains in the transcript.
+  let mergedPayload: BlockReplyPayload;
+  if ((payload.mediaUrls ?? []).some((url) => url.trim().length > 0)) {
     const metadataByUrl = new Map(
       (pendingMedia.mediaUrls ?? []).map((url, index) => [
         url,
@@ -117,27 +51,28 @@ export function consumePendingToolMediaIntoReply(
       selectedAttachments.every((entry) => Object.keys(entry).length === 0)
         ? payload
         : { ...payload, attachments: selectedAttachments };
-    const selectedPayload =
+    mergedPayload =
       allSelectedMediaIsPending &&
       (payload.mediaUrls ?? []).every(
         (url) => state.pendingToolMediaTrustByUrl.get(url.trim()) === true,
       )
         ? { ...payloadWithMetadata, trustedLocalMedia: true }
         : payloadWithMetadata;
-    clearPendingToolMedia(state);
-    return selectedPayload;
+  } else {
+    mergedPayload = {
+      ...payload,
+      ...pendingMedia,
+      audioAsVoice: payload.audioAsVoice || pendingMedia.audioAsVoice || undefined,
+      ...(payload.trustedLocalMedia ? { trustedLocalMedia: true } : {}),
+    };
   }
-  const mergedPayload: BlockReplyPayload = {
-    ...payload,
-    ...pendingMedia,
-    audioAsVoice: payload.audioAsVoice || pendingMedia.audioAsVoice || undefined,
-    ...(payload.trustedLocalMedia ? { trustedLocalMedia: true } : {}),
-  };
-  clearPendingToolMedia(state);
+  state.pendingToolMediaUrls = [];
+  state.pendingToolMediaAttachments = [];
+  state.pendingToolMediaTrustByUrl.clear();
+  state.pendingToolAudioAsVoice = false;
   return mergedPayload;
 }
 
-/** Restores reserved tool media after its outbound delivery was rejected. */
 export function restorePendingToolMediaReply(
   state: PendingToolMediaState &
     Pick<EmbeddedAgentSubscribeState, "pendingToolMediaDeliveryFailed">,
@@ -166,18 +101,35 @@ export function restorePendingToolMediaReply(
   state.pendingToolMediaDeliveryFailed = true;
 }
 
-/** Reads queued tool media without clearing it. */
 export function readPendingToolMediaReply(state: PendingToolMediaState): BlockReplyPayload | null {
   if (state.pendingToolMediaUrls.length === 0 && !state.pendingToolAudioAsVoice) {
     return null;
   }
-  const pendingMedia = readAlignedPendingToolMedia(state);
+  const seen = new Set<string>();
+  const mediaUrls: string[] = [];
+  const attachments: NonNullable<BlockReplyPayload["attachments"]> = [];
+  for (const [index, url] of state.pendingToolMediaUrls.entries()) {
+    if (seen.has(url)) {
+      continue;
+    }
+    seen.add(url);
+    mediaUrls.push(url);
+    const { trustedLocalMedia: _untrustedInput, ...attachment } =
+      state.pendingToolMediaAttachments?.[index] ?? {};
+    attachments.push({
+      ...attachment,
+      ...(state.pendingToolMediaTrustByUrl.get(url) === true ? { trustedLocalMedia: true } : {}),
+    });
+  }
+  const alignedAttachments = attachments.some((entry) => Object.keys(entry).length > 0)
+    ? attachments
+    : undefined;
   const allPendingMediaTrusted =
-    pendingMedia.mediaUrls.length > 0 &&
-    pendingMedia.mediaUrls.every((url) => state.pendingToolMediaTrustByUrl.get(url) === true);
+    mediaUrls.length > 0 &&
+    mediaUrls.every((url) => state.pendingToolMediaTrustByUrl.get(url) === true);
   return {
-    mediaUrls: pendingMedia.mediaUrls.length ? pendingMedia.mediaUrls : undefined,
-    attachments: pendingMedia.attachments,
+    mediaUrls: mediaUrls.length ? mediaUrls : undefined,
+    attachments: alignedAttachments,
     audioAsVoice: state.pendingToolAudioAsVoice || undefined,
     ...(allPendingMediaTrusted ? { trustedLocalMedia: true } : {}),
   };
@@ -192,8 +144,6 @@ export function recordPendingAssistantReplyDirectives(
     return;
   }
   const current = state.pendingAssistantReplyDirectives;
-  // Closing an inline span can retract provisional tags. Keep only source
-  // occurrences after the first still-unconsumed voice directive's boundary.
   const audioAsVoice = Boolean(
     parsed.audioAsVoice ||
     (current?.audioAsVoice &&
@@ -215,7 +165,6 @@ export function recordPendingAssistantReplyDirectives(
   };
 }
 
-/** Merges pending reply directives into one reply payload and clears them. */
 export function consumePendingAssistantReplyDirectivesIntoReply(
   state: Pick<EmbeddedAgentSubscribeState, "pendingAssistantReplyDirectives">,
   payload: BlockReplyPayload,
@@ -234,7 +183,6 @@ export function consumePendingAssistantReplyDirectivesIntoReply(
   };
 }
 
-/** True when a reply payload has text, media, or voice content worth sending. */
 export function hasAssistantVisibleReply(params: {
   text?: string;
   mediaUrls?: string[];
@@ -244,7 +192,6 @@ export function hasAssistantVisibleReply(params: {
   return resolveSendableOutboundReplyParts(params).hasContent || Boolean(params.audioAsVoice);
 }
 
-/** Exact tool-owned media that the managed WebChat pipeline may hide from display text. */
 export function resolveManagedStreamMediaUrls(
   state: Pick<EmbeddedAgentSubscribeState, "pendingToolMediaTrustByUrl">,
   mediaUrls: readonly string[],

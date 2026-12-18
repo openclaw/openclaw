@@ -1,28 +1,25 @@
 import { filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveMatrixRoomId } from "../send.js";
-import { withResolvedActionClient, withResolvedRoomAction } from "./client.js";
+import { withResolvedRoomAction } from "./client.js";
 import { EventType, type MatrixActionClientOpts } from "./types.js";
 
 export async function getMatrixMemberInfo(
   userId: string,
   opts: MatrixActionClientOpts & { roomId: string },
 ) {
-  return await withResolvedActionClient(opts, async (client) => {
-    const roomId = await resolveMatrixRoomId(client, opts.roomId);
+  return await withResolvedRoomAction(opts.roomId, opts, async (client, roomId) => {
     const members = await client.getJoinedRoomMembers(roomId);
     if (!members.includes(userId)) {
       throw new Error(`User ${userId} is not a member of room ${roomId}`);
     }
     const profile = await client.getUserProfile(userId);
-    // Membership and power levels are not included in profile calls; fetch state separately if needed.
     return {
       userId,
       profile: {
         displayName: profile?.displayname ?? null,
         avatarUrl: profile?.avatar_url ?? null,
       },
-      membership: null, // Would need separate room state query
-      powerLevel: null, // Would need separate power levels state query
+      membership: null,
+      powerLevel: null,
       displayName: profile?.displayname ?? null,
       roomId,
     };

@@ -1,4 +1,3 @@
-// Prepares the trusted harness manifest for npm Telegram live E2E scenarios.
 import fs from "node:fs";
 import { isRecord as isPackageJsonRecord } from "../../../../packages/normalization-core/src/record-coerce.ts";
 import {
@@ -24,7 +23,6 @@ const packageExports = isPackageJsonRecord(parsedPackageJson.exports)
   : {};
 parsedPackageJson.exports = packageExports;
 
-// Match the private build's facades without adding them to the candidate package.
 for (const subpath of [...privateLocalOnlyPluginSdkEntrypoints, ...privateQaPluginSdkEntrypoints]) {
   const exportPath = `./plugin-sdk/${subpath}`;
   if (!packageExports[exportPath]) {

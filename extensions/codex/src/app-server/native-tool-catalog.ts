@@ -1,24 +1,87 @@
 import path from "node:path";
-import { resolveCodexAppServerLocalHomeDir } from "./auth-start-options.js";
-import { readCodexClientSessionMeta } from "./client-runtime.js";
+import { resolveCodexAppServerVerifiedLocalHomeDir } from "./auth-start-options.js";
+import { isCodexAppServerLiveThreadProtected, withCodexClientWorkspace } from "./client-runtime.js";
+import { readCodexWorkspaceSessionMeta } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
-import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
+import {
+  buildCodexAppServerConnectionFingerprint,
+  buildCodexAppServerRuntimeFingerprint,
+} from "./plugin-app-cache-key.js";
 import {
   isJsonObject,
   type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
 } from "./protocol.js";
-import type { CodexAppServerThreadBinding } from "./session-binding.js";
+import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
+import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client-lifecycle.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 
 export function hasCodexNativeToolCatalog(
   binding: CodexAppServerThreadBinding | undefined,
-): binding is CodexAppServerThreadBinding {
+): binding is CodexAppServerThreadBinding & { connectionScope: "supervision" } {
   return binding?.connectionScope === "supervision" && !binding.pendingSupervisionBranch;
 }
 
-/** Pinned serde omits empty catalogs and false deferLoading; declarations remain native-owned. */
+function hasProtectedManagedCatalog(
+  binding: CodexAppServerThreadBinding,
+  client: CodexAppServerClient,
+): boolean {
+  return (
+    binding.connectionScope !== "supervision" &&
+    !binding.pendingSupervisionBranch &&
+    binding.clientId === client.getInstanceId() &&
+    isCodexAppServerLiveThreadProtected(client, binding.threadId)
+  );
+}
+
+export async function loadCodexAttemptNativeToolCatalog(
+  params: Omit<Parameters<typeof loadCodexNativeToolCatalog>[0], "binding" | "client"> & {
+    binding: CodexAppServerThreadBinding | undefined;
+    ephemeral?: boolean;
+    signal: AbortSignal;
+    acquireClient: () => Promise<CodexAppServerClient>;
+    releaseClient: (client: CodexAppServerClient) => void | Promise<void>;
+  },
+): Promise<CodexDynamicToolSpec[] | undefined> {
+  const { binding } = params;
+  if (!binding) {
+    return undefined;
+  }
+  params.signal.throwIfAborted();
+  params.assertCurrent();
+  if (hasCodexNativeToolCatalog(binding)) {
+    const client = await params.acquireClient();
+    try {
+      return await loadCodexNativeToolCatalog({ ...params, binding, client });
+    } finally {
+      await params.releaseClient(client);
+    }
+  }
+  if (
+    binding.restrictedThreadConfigFingerprint ||
+    params.ephemeral ||
+    (params.appServer.start.transport !== "stdio" && params.appServer.start.transport !== "unix") ||
+    params.appServer.remoteWorkspaceRoot
+  ) {
+    return undefined;
+  }
+  const retained = await retainSharedCodexAppServerClientByInstanceId(binding.clientId, {
+    signal: params.signal,
+    waitForExit: false,
+  });
+  try {
+    params.signal.throwIfAborted();
+    params.assertCurrent();
+    if (!retained || !hasProtectedManagedCatalog(binding, retained.client)) {
+      return undefined;
+    }
+    return await loadCodexNativeToolCatalog({ ...params, binding, client: retained.client });
+  } finally {
+    await retained?.release();
+  }
+}
+
 export function parseCodexNativeToolCatalog(
   metadata: unknown,
   threadId: string,
@@ -26,7 +89,7 @@ export function parseCodexNativeToolCatalog(
 ): CodexDynamicToolSpec[] {
   const fail = () =>
     new Error(
-      "The canonical Codex native tool catalog is missing, corrupt, or changed; the thread is preserved. Reconnect and inspect its native metadata before retrying.",
+      "The saved Codex native tool catalog is missing, corrupt, or changed; the thread is preserved. Reconnect and inspect its native metadata before retrying.",
     );
   if (!isJsonObject(metadata) || metadata.id !== threadId) {
     throw fail();
@@ -47,8 +110,10 @@ export function parseCodexNativeToolCatalog(
       typeof value.description !== "string" ||
       !isJsonObject(value.inputSchema) ||
       (value.deferLoading !== undefined && typeof value.deferLoading !== "boolean") ||
-      Object.keys(value).some(
-        (key) => !["type", "name", "description", "inputSchema", "deferLoading"].includes(key),
+      Object.keys(value).some((key) =>
+        key === "outputSchema"
+          ? value.outputSchema !== null
+          : !["type", "name", "description", "inputSchema", "deferLoading"].includes(key),
       ) ||
       names.has(value.name) ||
       names.size >= 2000
@@ -60,7 +125,7 @@ export function parseCodexNativeToolCatalog(
       type: "function",
       name: value.name,
       description: value.description,
-      inputSchema: structuredClone(value.inputSchema),
+      inputSchema: value.inputSchema,
       ...(value.deferLoading === true ? { deferLoading: true } : {}),
     };
   };
@@ -92,38 +157,53 @@ export function parseCodexNativeToolCatalog(
   return tools;
 }
 
-/** Existing supervised bindings identify data, never authorize an executor or a new adoption. */
 export async function loadCodexNativeToolCatalog(params: {
   client: CodexAppServerClient;
   binding: CodexAppServerThreadBinding;
   appServer: CodexAppServerRuntimeOptions;
   agentDir: string;
   assertCurrent: () => void;
+  authority?: CodexBindingAuthority;
 }): Promise<CodexDynamicToolSpec[]> {
   const { binding, client, appServer, agentDir, assertCurrent } = params;
   assertCurrent();
-  const home = resolveCodexAppServerLocalHomeDir(appServer.start, agentDir);
-  const actualHome = client.getRuntimeIdentity()?.codexHome;
+  const runtimeIdentity = client.getRuntimeIdentity();
+  const home = resolveCodexAppServerVerifiedLocalHomeDir(
+    appServer,
+    agentDir,
+    runtimeIdentity?.codexHome,
+  );
+  const runtimeFingerprint =
+    binding.connectionScope === "supervision"
+      ? buildCodexAppServerConnectionFingerprint(appServer, agentDir)
+      : buildCodexAppServerRuntimeFingerprint({
+          appServer,
+          appServerVersion: client.getServerVersion(),
+          runtimeIdentity,
+        });
   if (
-    !hasCodexNativeToolCatalog(binding) ||
+    (!hasCodexNativeToolCatalog(binding) && !hasProtectedManagedCatalog(binding, client)) ||
     !binding.dynamicToolsFingerprint ||
-    (appServer.start.transport !== "stdio" && appServer.start.transport !== "unix") ||
-    appServer.remoteWorkspaceRoot ||
-    !actualHome ||
-    path.resolve(actualHome) !== path.resolve(home) ||
-    binding.appServerRuntimeFingerprint !==
-      buildCodexAppServerConnectionFingerprint(appServer, agentDir)
+    !home ||
+    binding.appServerRuntimeFingerprint !== runtimeFingerprint
   ) {
     throw new Error(
-      "Canonical Codex declarations require the original verified local binding and selected native connection; the thread is preserved.",
+      "Saved Codex declarations require the original verified local binding and selected native connection; the thread is preserved.",
     );
   }
-  const metadata = await readCodexClientSessionMeta(
-    client,
-    path.join(home, "sessions"),
-    binding.rolloutPath,
-    binding.threadId,
+  const metadata = await withCodexClientWorkspace(client, (state, maxCachedSessions) =>
+    readCodexWorkspaceSessionMeta(
+      client,
+      state,
+      path.join(home, "sessions"),
+      binding.rolloutPath,
+      binding.threadId,
+      maxCachedSessions,
+    ),
   );
-  assertCurrent();
-  return parseCodexNativeToolCatalog(metadata, binding.threadId, binding.dynamicToolsFingerprint);
+  const consume = () => {
+    assertCurrent();
+    return parseCodexNativeToolCatalog(metadata, binding.threadId, binding.dynamicToolsFingerprint);
+  };
+  return params.authority ? await params.authority.withCurrent(consume) : consume();
 }

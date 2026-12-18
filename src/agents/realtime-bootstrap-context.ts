@@ -1,9 +1,3 @@
-/**
- * Realtime bootstrap context loader.
- *
- * Voice/realtime sessions use this to inject selected profile files into model
- * instructions with deterministic ordering and a hard character budget.
- */
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -12,7 +6,7 @@ import { root } from "../infra/fs-safe.js";
 import { resolveUserPath, truncateUtf16Safe } from "../utils.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveBootstrapFilesForRun } from "./bootstrap-files.js";
-import { buildBootstrapContextFiles } from "./embedded-agent-helpers.js";
+import { buildBootstrapContextFiles } from "./embedded-agent-helpers/bootstrap.js";
 import { resolveAgentIdentity } from "./identity.js";
 import {
   DEFAULT_IDENTITY_FILENAME,
@@ -23,14 +17,12 @@ import {
 const REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS =
   "Agent context: You speak for an OpenClaw agent that can run many sessions at once, such as direct chats, channel conversations, background work, subagents, and scheduled jobs. This voice call is attached to one of those sessions. You cannot see the other sessions directly, but they belong to the same agent, so never claim you are only in this conversation, have no other work, or are not the one running it. For questions about other sessions, what is running, progress, or priorities, delegate to OpenClaw instead of guessing.";
 
-/** Default ordered profile files included in realtime bootstrap context. */
 export const REALTIME_BOOTSTRAP_CONTEXT_FILE_NAMES = [
   DEFAULT_IDENTITY_FILENAME,
   DEFAULT_USER_FILENAME,
   DEFAULT_SOUL_FILENAME,
 ] as const;
 
-/** Default profile file names resolved through the agent bootstrap pipeline. */
 export type RealtimeBootstrapContextFileName =
   (typeof REALTIME_BOOTSTRAP_CONTEXT_FILE_NAMES)[number];
 
@@ -52,20 +44,6 @@ function formatRealtimeBootstrapContextFileName(pathValue: string): string {
   return path.basename(pathValue.trim().replace(/\\/g, "/"));
 }
 
-function resolveRealtimeBootstrapContextContentBudget(params: {
-  preamble: string;
-  fileNames: readonly string[];
-  totalMaxChars: number;
-}): number {
-  const separatorChars = "\n\n".length * params.fileNames.length;
-  const headingChars = params.fileNames.reduce(
-    (total, fileName) => total + `### ${fileName}\n`.length,
-    0,
-  );
-  return params.totalMaxChars - params.preamble.length - separatorChars - headingChars;
-}
-
-/** Builds bounded realtime instructions from selected profile bootstrap files. */
 export async function resolveRealtimeBootstrapContextInstructions(params: {
   agentId: string;
   config: OpenClawConfig;
@@ -117,13 +95,8 @@ export async function resolveRealtimeBootstrapContextInstructions(params: {
     }
   }
   selectedFiles.sort((left, right) => {
-    // Preserve requested profile-file order, then path-sort duplicate sources.
-    const leftOrder = requestedOrder.get(left.name) ?? 0;
-    const rightOrder = requestedOrder.get(right.name) ?? 0;
-    if (leftOrder !== rightOrder) {
-      return leftOrder - rightOrder;
-    }
-    return left.path.localeCompare(right.path);
+    const order = (requestedOrder.get(left.name) ?? 0) - (requestedOrder.get(right.name) ?? 0);
+    return order || left.path.localeCompare(right.path);
   });
   if (selectedFiles.length === 0) {
     return undefined;
@@ -134,19 +107,17 @@ export async function resolveRealtimeBootstrapContextInstructions(params: {
     "\n",
   );
   const fileNames = selectedFiles.map((file) => formatRealtimeBootstrapContextFileName(file.path));
-  const contentBudget = resolveRealtimeBootstrapContextContentBudget({
-    preamble,
-    fileNames,
-    totalMaxChars,
-  });
+  const contentBudget =
+    totalMaxChars -
+    preamble.length -
+    "\n\n".length * fileNames.length -
+    fileNames.reduce((total, fileName) => total + `### ${fileName}\n`.length, 0);
   if (contentBudget <= 0) {
     params.warn?.(
       `realtime bootstrap context budget is too small to include selected profile files (limit ${totalMaxChars})`,
     );
     return undefined;
   }
-  // Divide the remaining budget evenly; buildBootstrapContextFiles enforces
-  // both per-file and aggregate UTF-16-safe truncation.
   const perFileMaxChars = Math.max(1, Math.floor(contentBudget / selectedFiles.length));
   const contextFiles = buildBootstrapContextFiles(selectedFiles, {
     maxChars: perFileMaxChars,
@@ -169,7 +140,6 @@ export async function resolveRealtimeBootstrapContextInstructions(params: {
     : truncateUtf16Safe(instructions, totalMaxChars);
 }
 
-/** Compose the shared agent framing and optional identity/profile context for voice. */
 export async function resolveRealtimeVoiceAgentContextInstructions(params: {
   agentId: string;
   config: OpenClawConfig;
@@ -182,7 +152,6 @@ export async function resolveRealtimeVoiceAgentContextInstructions(params: {
   const sections = [REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS];
   if (params.includeIdentity) {
     try {
-      // Preserve voice-call's optional rich fields without extending the config schema.
       const identity = asOptionalRecord(resolveAgentIdentity(params.config, params.agentId));
       const fields = [
         ["Name", identity?.name],

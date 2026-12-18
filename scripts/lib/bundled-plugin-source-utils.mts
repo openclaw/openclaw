@@ -1,9 +1,7 @@
-// Discovers bundled plugin source directories and reads optional metadata files.
 import { spawnSync } from "node:child_process";
 import fs, { type PathOrFileDescriptor } from "node:fs";
 import path from "node:path";
 
-/** Read a UTF-8 file when it exists, returning null on missing/unreadable paths. */
 export function readIfExists(filePath: PathOrFileDescriptor): string | null {
   try {
     return fs.readFileSync(filePath, "utf8");
@@ -23,8 +21,10 @@ function readJsonFile(filePath: string): unknown {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-/** Collect tracked metadata paths without reading plugin JSON or scanning directories. */
 export function collectTrackedBundledPluginSourceCandidates(repoRoot: string) {
+  if (!fs.existsSync(path.join(repoRoot, ".git"))) {
+    return null;
+  }
   const pathspecs = [
     ":(glob)extensions/*/openclaw.plugin.json",
     ":(glob)extensions/*/package.json",
@@ -99,7 +99,6 @@ function collectBundledPluginSourceCandidatesFromDirectory(repoRoot: string) {
     .toSorted((left, right) => left.dirName.localeCompare(right.dirName));
 }
 
-/** Collect bundled plugin manifests and package metadata from git or the extensions directory. */
 export function collectBundledPluginSources(
   params: { repoRoot?: string; requirePackageJson?: boolean } = {},
 ) {

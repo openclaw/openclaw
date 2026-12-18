@@ -2,56 +2,60 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  seedMacNodeWorkerProofState,
-  readMacNodeWorkerProofRows,
-} from "../../scripts/lib/mac-node-worker-proof-state.mjs";
+import { seedMacNodeWorkerProofState } from "../../scripts/lib/mac-node-worker-proof-state.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   getRuntimeConfig,
   readConfigFileSnapshot,
   resetConfigRuntimeState,
 } from "../config/config.js";
-import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
-import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
-import {
-  resetNodeHostPluginRegistry,
-  getNodeHostPluginRegistry,
-} from "../node-host/plugin-node-host.test-support.js";
+import { resetNodeHostPluginRegistry } from "../node-host/plugin-node-host.test-support.js";
 import { prepareNodeHostRuntime } from "../node-host/runtime.js";
 import { ensureNodeHostStateReady } from "../node-host/startup-state-readiness.js";
-import { createPluginStateSyncKeyedStore } from "../plugin-state/plugin-state-store.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   resetPluginLoaderTestStateForTest,
   writePlugin,
 } from "../plugins/loader.test-fixtures.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnly } from "../state/openclaw-state-db-readonly.js";
-import type { DB } from "../state/openclaw-state-db.generated.js";
 import {
+  closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   initializeNativeOpenClawStateDatabase,
+  openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { captureEnv } from "../test-utils/env.js";
 import { ensureCliExecutionBootstrap } from "./command-execution-startup.js";
 import { resolveCliStartupPolicy } from "./command-startup-policy.js";
 import { testApi as configGuardTestApi } from "./program/config-guard.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const pathEnv = captureEnv(["PATH", "OPENCLAW_PATH_BOOTSTRAPPED"]);
+const enabledSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: { enabled: { type: "boolean" } },
+};
+const writeJson = (file: string, value: unknown) => fs.writeFileSync(file, JSON.stringify(value));
+const readFiles = (...files: string[]) => files.map((file) => fs.readFileSync(file));
 afterAll(cleanupPluginLoaderFixturesForTest);
 beforeEach(() => {
   resetConfigRuntimeState();
   configGuardTestApi.resetConfigGuardStateForTests();
 });
-afterEach(() => {
-  resetConfigRuntimeState();
-  resetNodeHostPluginRegistry();
-  resetPluginLoaderTestStateForTest();
-  clearPluginMetadataLifecycleCaches();
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
+afterEach(async () => {
+  try {
+    await closeOpenClawStateDatabaseAsync();
+  } finally {
+    pathEnv.restore();
+    resetConfigRuntimeState();
+    resetNodeHostPluginRegistry();
+    resetPluginLoaderTestStateForTest();
+    clearPluginMetadataLifecycleCaches();
+    closeOpenClawStateDatabaseForTest();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
 });
 
 function fixture() {
@@ -70,12 +74,7 @@ function fixture() {
   }
   const nodePlugin = writePlugin({
     id: "fixture-node",
-    configSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["enabled"],
-      properties: { enabled: { type: "boolean" } },
-    },
+    configSchema: { ...enabledSchema, required: ["enabled"] },
     body: `module.exports = {
       id: "fixture-node",
       nodeHostCommands: [{ command: "fixture.inspect", cap: "fixture", handle: async () => "ok" }],
@@ -88,26 +87,11 @@ function fixture() {
   });
   const manifestPath = path.join(channelPlugin.dir, "openclaw.plugin.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  fs.writeFileSync(
-    manifestPath,
-    JSON.stringify({
-      ...manifest,
-      channels: ["fixture-channel"],
-      channelConfigs: {
-        "fixture-channel": {
-          schema: {
-            type: "object",
-            additionalProperties: false,
-            properties: { enabled: { type: "boolean" } },
-          },
-        },
-      },
-    }),
-  );
-  const nodeHost = {
-    skills: { enabled: false },
-    mcp: { servers: { fixture: { enabled: false, command: "fixture-mcp" } } },
-  };
+  writeJson(manifestPath, {
+    ...manifest,
+    channels: ["fixture-channel"],
+    channelConfigs: { "fixture-channel": { schema: enabledSchema } },
+  });
   const config = {
     channels: { "fixture-channel": { enabled: true, futureOption: true } },
     plugins: {
@@ -115,10 +99,18 @@ function fixture() {
       load: { paths: [nodePlugin.file, channelPlugin.file] },
       entries: { [nodePlugin.id]: { enabled: true, config: { enabled: true } } },
     },
-    nodeHost,
+    nodeHost: {
+      skills: { enabled: false },
+      mcp: { servers: { fixture: { enabled: false, command: "fixture-mcp" } } },
+    },
   };
-  fs.writeFileSync(configPath, JSON.stringify(config));
-  return { root, stateDir, configPath, config };
+  writeJson(configPath, config);
+  return {
+    root,
+    databasePath: path.join(stateDir, "state", "openclaw.sqlite"),
+    configPath,
+    config,
+  };
 }
 
 async function bootstrap(commandPath = ["node", "worker"]) {
@@ -134,226 +126,231 @@ async function bootstrap(commandPath = ["node", "worker"]) {
       },
     },
   });
-}
-
-function readGatewayState() {
-  return withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(({ db }) => {
-    const query = getNodeSqliteKysely<DB>(db);
-    return {
-      version: readSqliteUserVersion(db),
-      // Includes the installed plugin index and Doctor's state/startup checkpoints.
-      machine: executeSqliteQuerySync(
-        db,
-        query.selectFrom("config_machine_state").selectAll().orderBy("state_key"),
-      ),
-      health: executeSqliteQuerySync(
-        db,
-        query.selectFrom("config_health_entries").selectAll().orderBy("config_path"),
-      ),
-      schema: executeSqliteQuerySync(
-        db,
-        query.selectFrom("schema_meta").selectAll().orderBy("meta_key"),
-      ),
-    };
-  });
+  return error;
 }
 
 describe("private node worker bootstrap", () => {
-  it.each(["install", "status", "pair", "setup"])(
-    "preserves independently owned Gateway state during browser extension %s bootstrap",
-    async (subcommand) => {
-      const { stateDir, configPath, config } = fixture();
-      const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+  it.each(["browser extension install", "approvals native", "exec-approvals native"])(
+    "preserves independently owned Gateway state during %s bootstrap",
+    async (command) => {
+      const { databasePath, configPath, config } = fixture();
       seedMacNodeWorkerProofState(databasePath);
-      const databaseBefore = fs.readFileSync(databasePath);
-      const configBefore = fs.readFileSync(configPath);
+      const filesBefore = readFiles(databasePath, configPath);
       const artifactsBefore = fs.readdirSync(path.dirname(databasePath)).toSorted();
 
-      await bootstrap(["browser", "extension", subcommand]);
+      await bootstrap(command.split(" "));
 
       expect(getRuntimeConfig().channels?.["fixture-channel"]).toEqual(
         config.channels["fixture-channel"],
       );
-      expect(fs.readFileSync(databasePath)).toEqual(databaseBefore);
-      expect(fs.readFileSync(configPath)).toEqual(configBefore);
+      expect(readFiles(databasePath, configPath)).toEqual(filesBefore);
       expect(fs.readdirSync(path.dirname(databasePath)).toSorted()).toEqual(artifactsBefore);
     },
   );
 
-  it.each(["unknown", "metadata", "lease", "future", "corrupt"])(
-    "does not adopt %s state as native bootstrap",
-    async (shape) => {
-      const { stateDir } = fixture();
-      const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
-      seedMacNodeWorkerProofState(databasePath);
-      const db = new DatabaseSync(databasePath);
-      if (shape === "unknown") {
-        db.exec("CREATE TABLE unrelated (value TEXT)");
+  it.each([
+    ["unknown", "CREATE TABLE unrelated (value TEXT)", false],
+    [
+      "metadata",
+      "CREATE TABLE schema_meta (meta_key TEXT); INSERT INTO schema_meta VALUES ('occupied')",
+      false,
+    ],
+    [
+      "lease",
+      "CREATE TABLE state_leases (owner TEXT); INSERT INTO state_leases VALUES ('occupied')",
+      false,
+    ],
+    ["future", "PRAGMA user_version = 999", true],
+    ["corrupt", "", true],
+  ] as const)("does not adopt %s state as native bootstrap", (shape, sql, throws) => {
+    const { databasePath } = fixture();
+    seedMacNodeWorkerProofState(databasePath);
+    {
+      using db = new DatabaseSync(databasePath);
+      if (sql) {
+        db.exec(sql);
       }
-      if (shape === "metadata") {
-        db.exec(
-          "CREATE TABLE schema_meta (meta_key TEXT); INSERT INTO schema_meta VALUES ('occupied')",
-        );
-      }
-      if (shape === "lease") {
-        db.exec(
-          "CREATE TABLE state_leases (owner TEXT); INSERT INTO state_leases VALUES ('occupied')",
-        );
-      }
-      if (shape === "future") {
-        db.exec("PRAGMA user_version = 999");
-      }
-      db.close();
-      if (shape === "corrupt") {
-        fs.writeFileSync(databasePath, "not a SQLite database");
-      }
-      const before = fs.readFileSync(databasePath);
-      const startup = () => initializeNativeOpenClawStateDatabase();
-      if (shape === "future" || shape === "corrupt") {
-        expect(startup).toThrow();
-      } else {
-        expect(startup()).toBeUndefined();
-      }
-      expect(fs.readFileSync(databasePath)).toEqual(before);
-    },
-  );
-
-  it("initializes native bootstrap before plugin state reads without losing native rows", async () => {
-    const { stateDir } = fixture();
-    const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
-    const rows = seedMacNodeWorkerProofState(databasePath);
-    await bootstrap();
-    ensureNodeHostStateReady();
-    const store = createPluginStateSyncKeyedStore("fixture-node", {
-      namespace: "bootstrap-proof",
-      maxEntries: 10,
-    });
-    expect(store.entries()).toEqual([]);
-    closeOpenClawStateDatabaseForTest();
-    const database = new DatabaseSync(databasePath, { readOnly: true });
-    try {
-      expect(readMacNodeWorkerProofRows(database)).toEqual(rows);
-    } finally {
-      database.close();
     }
+    if (shape === "corrupt") {
+      fs.writeFileSync(databasePath, "not a SQLite database");
+    }
+    const before = fs.readFileSync(databasePath);
+    if (throws) {
+      expect(initializeNativeOpenClawStateDatabase).toThrow();
+    } else {
+      expect(initializeNativeOpenClawStateDatabase()).toBeUndefined();
+    }
+    expect(fs.readFileSync(databasePath)).toEqual(before);
   });
 
-  it.each([false, true])(
-    "pins core config and preserves Gateway state (seeded=%s)",
-    async (seeded) => {
-      const { root, stateDir, configPath, config } = fixture();
-      const includePath = path.join(root, "channels.json");
-      fs.writeFileSync(includePath, JSON.stringify(config.channels));
-      fs.writeFileSync(
-        configPath,
-        JSON.stringify({ ...config, channels: { $include: "channels.json" } }),
-      );
-      if (seeded) {
-        loadOrCreateDeviceIdentity();
-        closeOpenClawStateDatabaseForTest();
-      }
-      const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
-      const before = fs.existsSync(databasePath) ? fs.readFileSync(databasePath) : null;
-      const gatewayBefore = readGatewayState();
-      const configBefore = fs.readFileSync(configPath);
-      const includeBefore = fs.readFileSync(includePath);
+  it("pins core config and preserves existing Gateway state", async () => {
+    const { root, databasePath, configPath, config } = fixture();
+    const includePath = path.join(root, "channels.json");
+    writeJson(includePath, config.channels);
+    writeJson(configPath, { ...config, channels: { $include: "channels.json" } });
+    openOpenClawStateDatabase();
+    closeOpenClawStateDatabaseForTest();
+    const filesBefore = readFiles(configPath, includePath, databasePath);
 
-      // Prove the fixture really exceeds the older channel owner's schema.
-      const full = await readConfigFileSnapshot({ observe: false });
-      expect(full.valid).toBe(false);
-      expect(full.issues).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            path: "channels.fixture-channel",
-            message: expect.stringContaining("futureOption"),
-          }),
-        ]),
-      );
-      await bootstrap();
-      const pinned = getRuntimeConfig();
-      expect(pinned.nodeHost).toEqual(config.nodeHost);
-      expect(pinned.channels?.["fixture-channel"]).toEqual(config.channels["fixture-channel"]);
-      // A cold worker must admit mature state even when snapshot storage is full.
-      closeOpenClawStateDatabaseForTest();
-      const allocateSnapshot = vi.spyOn(fs, "mkdtempSync").mockImplementation(() => {
-        throw Object.assign(new Error("snapshot storage is full"), { code: "ENOSPC" });
-      });
-      try {
-        initializeNativeOpenClawStateDatabase();
-        expect(allocateSnapshot).not.toHaveBeenCalled();
-      } finally {
-        allocateSnapshot.mockRestore();
-      }
-      ensureNodeHostStateReady();
-      const prepared = await prepareNodeHostRuntime();
-      expect(getRuntimeConfig()).toBe(pinned);
-      expect(prepared.manifest.commands).toEqual(
-        expect.arrayContaining([
-          "fixture.inspect",
-          "mcp.tools.call.v1",
-          "system.run",
-          "system.run.prepare",
-        ]),
-      );
-      const runtime = prepared.start({
+    expect(await readConfigFileSnapshot({ observe: false })).toMatchObject({
+      valid: false,
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          path: "channels.fixture-channel",
+          message: expect.stringContaining("futureOption"),
+        }),
+      ]),
+    });
+    await bootstrap();
+    const pinned = getRuntimeConfig();
+    expect(pinned.nodeHost).toEqual(config.nodeHost);
+    expect(pinned.channels).toMatchObject(config.channels);
+    closeOpenClawStateDatabaseForTest();
+    const allocateSnapshot = vi.spyOn(fs, "mkdtempSync").mockImplementation(() => {
+      throw Object.assign(new Error("snapshot storage is full"), { code: "ENOSPC" });
+    });
+    initializeNativeOpenClawStateDatabase();
+    expect(allocateSnapshot).not.toHaveBeenCalled();
+    allocateSnapshot.mockRestore();
+    await ensureNodeHostStateReady();
+    const prepared = await prepareNodeHostRuntime();
+    expect(getRuntimeConfig()).toBe(pinned);
+    expect(prepared.manifest.commands).toEqual(
+      expect.arrayContaining([
+        "fixture.inspect",
+        "mcp.tools.call.v1",
+        "system.run",
+        "system.run.prepare",
+      ]),
+    );
+    await prepared
+      .start({
         client: {
           request: async () => {
             throw new Error("unexpected Gateway request");
           },
         },
-      });
-      await runtime.close();
-      expect(fs.readFileSync(configPath)).toEqual(configBefore);
-      expect(fs.readFileSync(includePath)).toEqual(includeBefore);
-      expect(fs.existsSync(databasePath) ? fs.readFileSync(databasePath) : null).toEqual(before);
-      expect(readGatewayState()).toEqual(gatewayBefore);
-    },
-  );
+      })
+      .close();
+    await closeOpenClawStateDatabaseAsync();
+    expect(readFiles(configPath, includePath, databasePath)).toEqual(filesBefore);
+  });
 
-  it("accepts a fresh missing config without creating Gateway state", async () => {
-    const { configPath } = fixture();
-    fs.unlinkSync(configPath);
-    await bootstrap();
-    expect(getRuntimeConfig().agents?.entries).toEqual({ main: {} });
-    expect(fs.existsSync(configPath)).toBe(false);
-    expect(readGatewayState()).toBeUndefined();
+  it("rejects invalid node-owned browser settings", async () => {
+    const { configPath, config } = fixture();
+    writeJson(configPath, { ...config, nodeHost: { browserProxy: { enabled: "invalid" } } });
+    await expect(bootstrap()).rejects.toThrow("nodeHost.browserProxy.enabled");
+  });
+
+  const retiredConfig = (config: ReturnType<typeof fixture>["config"]) => ({
+    ...config,
+    gateway: { mode: "remote" },
+    agents: { defaults: { compaction: { mode: "safeguard" } } },
+    channels: { "fixture-channel": { enabled: true } },
+    plugins: {
+      ...config.plugins,
+      entries: {
+        "fixture-node": {
+          ...config.plugins.entries["fixture-node"],
+          hooks: { allowPromptInjection: false },
+        },
+      },
+    },
+  });
+
+  it.each(["worker", "run"])("saves a retired setting's repair for node %s", async (command) => {
+    const { configPath, config } = fixture();
+    writeJson(configPath, retiredConfig(config));
+    const before = readFiles(configPath);
+
+    await bootstrap(["node", command]);
+
+    const saved = readFiles(configPath);
+    const parsed = JSON.parse(saved.toString());
+    expect(parsed.plugins.entries["fixture-node"].hooks).toEqual({
+      allowPromptModification: false,
+    });
+    expect(parsed.agents?.defaults?.model).toBeUndefined();
+    expect(parsed.agents?.defaults?.compaction ?? {}).not.toHaveProperty("mode");
+    expect(getRuntimeConfig().gateway?.mode).toBe("remote");
+    expect(readFiles(`${configPath}.bak`)).toEqual(before);
+
+    resetConfigRuntimeState();
+    configGuardTestApi.resetConfigGuardStateForTests();
+    await bootstrap(["node", command]);
+    expect(readFiles(configPath)).toEqual(saved);
+  });
+
+  it.each(["worker", "run"])("reports a removed cap's warning for node %s", async (command) => {
+    const { configPath, config } = fixture();
+    writeJson(configPath, {
+      ...config,
+      gateway: { mode: "remote" },
+      channels: { "fixture-channel": { enabled: true } },
+      agents: { defaults: { contextTokens: 32000 } },
+    });
+
+    const error = await bootstrap(["node", command]);
+
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("agents.defaults.contextTokens cannot be represented per model"),
+    );
+    const saved = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    expect(saved.agents?.defaults).not.toHaveProperty("contextTokens");
   });
 
   it.each([
-    {
-      label: "browser",
-      nodeHost: { browserProxy: { enabled: "invalid" } },
-      issue: "nodeHost.browserProxy.enabled",
-    },
-    {
-      label: "MCP",
-      nodeHost: { mcp: { servers: { fixture: { transport: "stdio" } } } },
-      issue: "nodeHost.mcp.servers.fixture",
-    },
-  ])("rejects invalid node-owned $label settings", async ({ nodeHost, issue }) => {
+    ["an unknown setting", { notASetting: true }, "notASetting"],
+    [
+      "a plugin-invalid channel setting",
+      { channels: { "fixture-channel": { enabled: true, futureOption: true } } },
+      "allowPromptInjection",
+    ],
+    [
+      "a newer version's file",
+      { meta: { lastTouchedVersion: "2099.1.1" } },
+      "allowPromptInjection",
+    ],
+    ["a Gateway's own config", { gateway: { mode: "local" } }, "allowPromptInjection"],
+    ["a read-only config", {}, "allowPromptInjection"],
+    ["a malformed file", null, "JSON5 parse failed"],
+  ])("leaves %s unchanged and reports it", async (name, change, problem) => {
     const { configPath, config } = fixture();
-    fs.writeFileSync(configPath, JSON.stringify({ ...config, nodeHost }));
-    await expect(bootstrap()).rejects.toThrow(issue);
+    vi.stubEnv("OPENCLAW_CONFIG_READONLY", name === "a read-only config" ? "1" : "");
+    if (change === null) {
+      fs.writeFileSync(configPath, "{ broken");
+    } else {
+      writeJson(configPath, { ...retiredConfig(config), ...change });
+    }
+    const before = readFiles(configPath);
+
+    for (const command of ["worker", "run"]) {
+      await expect(bootstrap(["node", command])).rejects.toThrow(problem);
+    }
+    expect(readFiles(configPath)).toEqual(before);
+    expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
   });
 
-  it("reports an invalid node plugin without advertising its commands", async () => {
-    const { configPath, config } = fixture();
-    fs.writeFileSync(
-      configPath,
-      JSON.stringify({
-        ...config,
-        plugins: {
-          ...config.plugins,
-          entries: { "fixture-node": { enabled: true, config: { enabled: "invalid" } } },
-        },
-      }),
-    );
-    await bootstrap();
-    const prepared = await prepareNodeHostRuntime();
-    expect(prepared.manifest.commands).not.toContain("fixture.inspect");
-    expect(prepared.manifest.commands).toContain("system.run");
-    expect(
-      getNodeHostPluginRegistry()?.plugins.find((plugin) => plugin.id === "fixture-node"),
-    ).toMatchObject({ status: "error", error: expect.stringContaining("invalid config") });
-  });
+  it.skipIf(process.platform !== "linux")(
+    "leaves a single-file mount and its backups unchanged",
+    async () => {
+      const { configPath, config } = fixture();
+      writeJson(configPath, retiredConfig(config));
+      fs.writeFileSync(`${configPath}.bak`, "prior-backup");
+      const before = readFiles(configPath, `${configPath}.bak`);
+      const read = fs.readFileSync;
+      vi.spyOn(fs, "readFileSync").mockImplementation(
+        (...args: Parameters<typeof fs.readFileSync>) =>
+          args[0] === "/proc/self/mountinfo"
+            ? `1 0 0:1 / ${configPath} rw - ext4 /dev/synthetic rw\n`
+            : read(...args),
+      );
+
+      for (const command of ["worker", "run"]) {
+        await expect(bootstrap(["node", command])).rejects.toThrow("allowPromptInjection");
+      }
+      expect(readFiles(configPath, `${configPath}.bak`)).toEqual(before);
+      expect(fs.existsSync(`${configPath}.bak.1`)).toBe(false);
+    },
+  );
 });

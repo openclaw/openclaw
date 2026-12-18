@@ -1,5 +1,5 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
+import type { OpenClawConfig, WizardPrompter } from "openclaw/plugin-sdk/core";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
 import { fingerprint } from "../protocol/index.js";
 import {
@@ -24,22 +24,7 @@ import {
   ReefTransportClient,
 } from "./transport.js";
 
-type Prompt = {
-  note(message: string, title?: string): Promise<void>;
-  text(params: {
-    message: string;
-    initialValue?: string;
-    placeholder?: string;
-    sensitive?: boolean;
-    validate?: (value: string) => string | undefined;
-  }): Promise<string>;
-  select<T>(params: {
-    message: string;
-    options: Array<{ value: T; label: string; hint?: string }>;
-    initialValue?: T;
-  }): Promise<T>;
-  confirm(params: { message: string; initialValue?: boolean }): Promise<boolean>;
-};
+type Prompt = Pick<WizardPrompter, "note" | "text" | "select" | "confirm">;
 
 const reefSetupAdapter = {
   applyAccountConfig: ({
@@ -154,9 +139,6 @@ export const reefSetupWizard = {
       }
       token = await prompter.text({ message: "Magic-link token", sensitive: true });
     }
-    // Reserve the keys immediately before consuming auth or claiming a handle.
-    // Definitive relay rejection releases it; ambiguous transport failure keeps
-    // the binding because the relay may have committed the request.
     const reservation = await reserveReefIdentityBinding(runtime, { handle, relayUrl });
     let effectiveRequestPolicy = requestPolicy;
     try {
@@ -180,9 +162,6 @@ export const reefSetupWizard = {
           await finalizeReefIdentityBinding(runtime, reservation);
           throw verificationError;
         }
-        // Signed access proves these keys already own the handle. Finalize
-        // before checking account ownership so an account mismatch cannot
-        // redirect the same keys to a different handle.
         await finalizeReefIdentityBinding(runtime, reservation);
         const { handles } = await client.listOwnHandles(setupSession);
         const existing = handles.find((entry) => entry.handle === handle);
@@ -260,9 +239,6 @@ export const reefSetupWizard = {
             authProfileId,
             pinnedModel,
             policyVersion,
-            // ChatGPT OAuth can include profile refresh and a reasoning-model
-            // cold start. Keep the hard fail-closed deadline, but give that
-            // host-owned path the full bounded budget accepted by the schema.
             timeoutMs: 120_000,
           }
         : { provider, pinnedModel, apiKeyEnv, policyVersion, timeoutMs: 30_000 };
@@ -295,7 +271,6 @@ async function confirmReefOAuthAgentRuntime(params: {
   runtime: ReturnType<typeof getReefRuntime>;
 }): Promise<boolean> {
   const { resolveSessionAgentIdStrict } = await import("openclaw/plugin-sdk/agent-scope-runtime");
-  // Reef's unbound completion uses the system owner, then the legacy/sole owner.
   const agentId = resolveSessionAgentIdStrict({
     config: params.cfg,
     agentId: params.cfg.agents?.defaults?.systemAgent?.agentId,

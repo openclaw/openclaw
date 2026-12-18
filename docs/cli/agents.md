@@ -10,6 +10,18 @@ title: "Agents"
 
 Manage isolated agents (workspaces + auth + routing). Running `openclaw agents` with no subcommand is equivalent to `openclaw agents list`.
 
+Creation summaries strip terminal escape sequences and show embedded newlines,
+tabs, and carriage returns as `\n`, `\t`, and `\r`. Workspace paths and other
+values in saved configuration and `--json` output retain their original contents.
+
+## Reserved agent IDs
+
+`openclaw` and `crestodian` are reserved system-agent IDs (case-insensitive). A display name such as `OpenClaw` is fine when the agent's ID is different.
+
+A configured agent with a reserved ID conflicts with managed setup, and for the `openclaw` ID the setup helper is omitted. Full Access and tool allowlists do not resolve the conflict. To fix it, move the agent to a non-reserved ID while preserving its workspace, sessions, database, channel bindings, and credentials. There is no automatic rename: changing only the config key or deleting and recreating the agent does not keep history. Back up the affected state first.
+
+The `openclaw` setup tool manages only the Gateway hosting the conversation. It does not select another Gateway by node or host. `/openclaw` rescue accepts supported commands, not free-form setup instructions, and cannot enable a missing tool from free-form text.
+
 ## Examples
 
 ```bash
@@ -25,6 +37,7 @@ openclaw agents bind --agent work --bind telegram:ops
 openclaw agents unbind --agent work --bind telegram:ops
 openclaw agents set-identity --workspace ~/.openclaw/workspace --from-identity
 openclaw agents set-identity --agent main --avatar avatars/openclaw.png
+openclaw agents render-blobster design.json --out ~/.openclaw/workspace/avatars/blobster.svg
 openclaw agents delete work
 ```
 
@@ -34,41 +47,31 @@ openclaw agents delete work
 
 Options: `--json`, `--bindings` (include full routing rules, not only per-agent counts/summaries).
 
-For an explicit multi-agent roster, the default badge and JSON `isDefault` field
-use `agents.defaults.systemAgent.agentId`. Doctor preserves the migrated default
-there across restarts. Without a designation, every entry reports `isDefault: false`;
-set one with `openclaw config set agents.defaults.systemAgent.agentId <id>`.
-The Control UI's **Set Default** action writes the same designation.
-
-Provider-status labels include optional account display names beside account IDs.
-Routing rules continue to identify accounts by channel and account ID.
-
-An agent whose database belongs to another agent appears as **degraded**, with the refusal reason and repair guidance. The Gateway can continue serving healthy agents when a secondary agent is refused. Follow [Doctor's database recovery guidance](/gateway/doctor/state-and-sessions), then restart the Gateway after repairing the files.
-
-Provider rows summarize local account status for the displayed binding scopes.
-A wildcard includes each locally known account once; message routing still applies
-peer and account precedence. Stored bindings with an omitted or blank account id
-refer to the literal `default` account key, independently of a channel's preferred
-account for commands. Use `--json --bindings` to include provider rows in JSON.
-
-Identity fields saved in config take precedence. Fields that are not configured
-fall back to `IDENTITY.md` in the agent's workspace. Unsupported avatar values
-and unreadable local images also fall back to the workspace avatar.
+- In a multi-agent roster, the default badge and JSON `isDefault` use `agents.defaults.systemAgent.agentId`. Without it, every entry reports `isDefault: false`; set one with `openclaw config set agents.defaults.systemAgent.agentId <id>` or the Control UI's **Set default** action.
+- Provider rows show local account status, with account display names beside account IDs. A wildcard includes each known account once. Stored bindings with an omitted or blank account id refer to the literal `default` account. Use `--json --bindings` to include provider rows in JSON.
+- An agent whose database belongs to another agent appears as **degraded**, with the reason and repair guidance; healthy agents keep serving. Follow [Doctor's database recovery guidance](/gateway/doctor/state-and-sessions), then restart the Gateway.
+- Identity fields saved in config take precedence. Unset fields, unsupported avatar values, and unreadable local images fall back to `IDENTITY.md` in the agent's workspace.
 
 ### `agents add [name]`
 
 Options: `--role <role>`, `--workspace <dir>`, `--model <id>`, `--agent-dir <dir>`, `--bind <channel[:accountId]>` (repeatable), `--non-interactive`, `--json`.
 
-- The automation flags `--workspace`, `--model`, `--agent-dir`, `--bind`, and `--non-interactive` select the non-interactive path. Non-interactive mode requires an agent name and, unless `--role` is supplied, `--workspace`.
-- `--json` alone keeps the guided wizard interactive. Prompts and status are written to stderr, and stdout contains one JSON summary after setup completes.
-- Non-interactive `--json` reports normalized agent IDs in the summary without extra stdout status messages.
-- `main` is an ordinary agent id. Recreating it after another agent owns the installation can require `openclaw doctor --fix` to repair legacy session or shared-auth ownership first.
-- Interactive mode offers optional auth copying. When the fleet has no default agent, choose a source agent or **Skip copying auth profiles** (the default). Selecting a source still requires confirmation before copying. Only portable static credentials (`api_key` and static `token` profiles) are copied unless a credential opts out with `copyToAgents: false`; OAuth refresh-token profiles are not copied unless a provider opts in with `copyToAgents: true`. Without a copy, OAuth stays available through the shared auth base. If the source agent has its own local OAuth profile, sign in separately for the new agent.
+Basic non-interactive creation uses the local Gateway while it is running and never retries the write locally. Check `agents list` before retrying an uncertain result. Interactive setup, `--role`, `--agent-dir`, and `--bind` require the local Gateway to be stopped: stop it through its service manager, wait for it to exit, and rerun the command.
+
+- `--workspace`, `--model`, `--agent-dir`, `--bind`, and `--non-interactive` select the non-interactive path, which requires an agent name and, unless `--role` is supplied, `--workspace`.
+- `--json` alone keeps the guided wizard interactive: prompts go to stderr and stdout gets one JSON summary. Non-interactive `--json` reports normalized agent IDs without extra stdout messages.
+- If a requested binding belongs to another agent, non-interactive creation keeps the new agent and any non-conflicting bindings but exits `1`. Resolve the named conflicts with `agents bind` and `agents unbind`.
+- `main` is an ordinary agent id. Recreating it after another agent owns the installation can require `openclaw doctor --fix` first.
+- Interactive mode offers optional auth copying from a source agent (default: **Skip copying auth profiles**), with confirmation. Only portable static credentials (`api_key` and static `token` profiles) are copied unless a credential sets `copyToAgents: false`; OAuth refresh-token profiles are copied only when a provider sets `copyToAgents: true`. Shared OAuth stays available without copying; sign in separately for an agent-local OAuth profile.
+- An id whose deletion has finished can be recreated. An id whose deletion cleanup is still pending is refused until cleanup finishes.
+- Retained and held agent databases stay out of Gateway startup, runtime discovery, and update migrations; requests to a held agent return restoration guidance while healthy agents stay available.
+- `agents add` can restore a retained or held agent database: it verifies ownership and backs up and migrates an older SQLite schema (stop the Gateway first). A failed restoration leaves the database held; run `openclaw doctor --fix` for guidance.
+- With PostgreSQL agent storage, a retained local anchor must match an initialized server namespace, or creation refuses before changing anything. Restore a matching backup, or follow the [manual discard procedure](/gateway/postgresql#recover-a-retained-agent-store) if the history is intentionally gone. A failed first creation can be retried normally; an incomplete anchor left by an older version needs the same recovery.
 
 #### Role templates
 
 `--role` works in interactive and non-interactive creation, including `--json`.
-Bundled roles are [Claw sources](/cli/claws): each role directory contains a
+Bundled roles are [Template sources](/cli/templates): each role directory contains a
 `CLAW.md` manifest with identity and `SOUL.md` content, plus its operating
 program in `workspace/AGENTS.md`. Available roles:
 
@@ -79,61 +82,33 @@ program in `workspace/AGENTS.md`. Available roles:
 | `writer`      | Writer         | Turn a brief and source material into a usable draft.                |
 | `reviewer`    | Reviewer       | Check artifacts against requirements and return actionable findings. |
 
-A role seeds `AGENTS.md`, `SOUL.md`, and a complete `IDENTITY.md`; `USER.md`
-still uses the standard template. Existing workspace files are preserved. The
-role's name, emoji, and theme are saved in agent config, and new role workspaces
-skip the identity ceremony: no `BOOTSTRAP.md` is created. The bundled roles
-leave skills unchanged.
-Role delegation settings are also applied. A standalone chief of staff targets the
-standard specialist ids; use the team command to create and wire all four agents.
-When creating an agent through Ask OpenClaw, you can give a display name separately
-from its id, such as “QA Writer” with id `qa-writer`. The approval includes both.
-An explicit display name replaces the role's default name while keeping its
-emoji, theme, and operating instructions.
-Unknown roles are rejected with the available role names. A workspace with an
-unfinished bootstrap cannot adopt a role. OpenClaw checks completion before
-adding role files; rejected adoption leaves workspace files and agent config
-unchanged. Complete its bootstrap or choose a new workspace.
+A role seeds `AGENTS.md`, `SOUL.md`, and a complete `IDENTITY.md`; `USER.md` uses the standard template. Existing workspace files are kept. The role's name, emoji, theme, and delegation settings are saved in agent config, no `BOOTSTRAP.md` is created, and skills are unchanged. A standalone chief of staff targets the standard specialist ids; use `agents team create` to create and wire all four.
 
-With the experimental Claws surface enabled, the equivalent source path is
-`openclaw claws add docs/reference/templates/roles/<role>` from a source
-checkout. Follow the [Claw preview and consent flow](/cli/claws#inspect-and-preview)
-to add it. Use `agents team create` to wire the agents into a team.
+- An explicit display name (for example “QA Writer” with id `qa-writer` through Ask OpenClaw) replaces the role's default name and keeps its emoji, theme, and instructions.
+- Unknown roles are rejected with the available role names.
+- A workspace with an unfinished bootstrap cannot adopt a role; files and config stay unchanged. Complete its bootstrap or choose a new workspace.
+
+With Templates enabled, the equivalent is `openclaw templates add docs/reference/templates/roles/<role>` from a source checkout; see [Template preview and consent](/cli/templates#inspect-and-preview).
 
 ### `agents team create`
+
+Team creation requires the local Gateway to be stopped.
 
 Options: `--preset <name>` (default and only bundled preset: `team`),
 `--coordinator <id>` (default: `coordinator`), `--prefix <p>`,
 `--workspace-root <dir>`, `--non-interactive`, `--json`.
 
 Creates a chief of staff (`coordinator`) plus `researcher`, `writer`, and `reviewer` from the role
-templates. Each workspace lives at `<workspace-root>/<agentId>`; the default
-root is the installation's default workspace directory. `--prefix editorial`
-namespaces every id, producing `editorial-coordinator`, `editorial-researcher`,
-`editorial-writer`, and `editorial-reviewer`. It also prefixes a custom
-`--coordinator` id. If any resulting id exists, the command reports the conflicts
-and adds no agents.
-
-Existing agents remain in place, including an implicit `main` on an already
-configured installation.
+templates. Each workspace lives at `<workspace-root>/<agentId>` (default root: the installation's default workspace directory). `--prefix editorial` produces `editorial-coordinator`, `editorial-researcher`, `editorial-writer`, and `editorial-reviewer`, and also prefixes a custom `--coordinator` id. If any resulting id exists, the command reports the conflicts and adds no agents. Existing agents, including an implicit `main`, stay in place.
 
 ```bash
 openclaw agents team create --prefix editorial --workspace-root ~/agents --non-interactive --json
 openclaw agent --agent editorial-coordinator --message "Research this topic and draft a brief."
 ```
 
-The coordinator's `subagents.allowAgents` names the three specialist ids and
-`delegationMode` is `"prefer"`. Specialists receive `subagents.allowAgents: []`
-and instructions to return results without further delegation. This does not
-change global delegation defaults or tool policy. See [Team preset](/concepts/multi-agent#team-preset).
-Delegation remains team wiring in config; the role Claws will carry these
-settings once the separate Claw profile support lands.
+The coordinator's `subagents.allowAgents` names the three specialists and `delegationMode` is `"prefer"`. Specialists get `subagents.allowAgents: []` and instructions to return results without further delegation. Global delegation defaults and tool policy are unchanged. See [Team preset](/concepts/multi-agent#team-preset).
 
-The coordinator is an explicit chat target. If
-`agents.defaults.systemAgent.agentId` is unset, team creation sets it to the
-coordinator for ambient system work and default-compatible operations. An existing
-owner is preserved and reported. Channel bindings take precedence over this default.
-With `--json`, the summary includes `coordinatorId`, the created `agents` and
+If `agents.defaults.systemAgent.agentId` is unset, team creation sets it to the coordinator; an existing value is kept and reported. Channel bindings take precedence over this default. With `--json`, the summary includes `coordinatorId`, the created `agents` and
 their paths, `ambientOwnerId`, and a `note` when another ambient owner is retained.
 
 ### `agents bindings`
@@ -152,26 +127,31 @@ Options: `--agent <id>` (defaults to the current default agent), `--bind <channe
 
 Options: `--agent <id>`, `--workspace <dir>`, `--identity-file <path>`, `--from-identity`, `--name <name>`, `--theme <theme>`, `--emoji <emoji>`, `--avatar <value>`, `--json`. See [Set identity](#set-identity) below.
 
+### `agents render-blobster <design>`
+
+Options: `--out <path>` (required, `.svg` or `.png`), `--json`.
+
+Validates a versioned Blobster design JSON file (or `-` for standard input) against OpenClaw's bounded SVG shape allowlist and writes a deterministic 256×256 `.svg` or transparent `.png` without network access or Gateway configuration. Use `--json` to return `{ id, name, description, out, format, bytes }`. In chat, the bundled `create-blobster` skill uses this command to preview and apply custom Blobster avatars for agents and [Templates](/cli/templates).
+
 ### `agents delete <id>`
 
 Options: `--force`, `--json`.
 
+- Pass the `id` from `openclaw agents list --json`. Deletion ignores case and surrounding whitespace. It rejects input that would require dropping, replacing, or truncating characters, even with `--force`.
 - The only configured agent cannot be deleted.
 - Without `--force`, interactive confirmation is required (fails in a non-TTY session; re-run with `--force`).
-- Workspace, agent state, and session transcript directories move to Trash, not hard-deleted. If Trash is unavailable, agent config deletion still succeeds and reports paths requiring manual cleanup; `--json` exposes path outcomes in `removed` and `failed` arrays.
-- If session-store cleanup fails, the agent is removed from config but its files and pending cleanup are retained. Resolve the reported storage error, then retry the same deletion command; `--json` reports `purgeFailed: true` until the purge succeeds.
-- On installations that have not migrated shared auth yet, the legacy owner cannot be deleted. Run `openclaw doctor --fix`; after relocation into shared state SQLite, `main` follows the same deletion rules as any other agent.
-- An agent that owns a session database still used by another configured agent cannot be deleted, even when retaining files. Keep that owner configured; moving shared history to another owner requires a supported migration, which is not currently available.
-- When the Gateway is reachable, deletion routes through the Gateway so config and session-store cleanup share the same writer as runtime traffic. If the configured local Gateway cannot be reached before connecting, the CLI falls back to the offline local path and removes the agent's scheduled jobs transactionally. If local Gateway credentials are unavailable before the CLI can test reachability, deletion still falls back locally but warns that cron cleanup was skipped because a live scheduler may own the store.
-- If another agent's workspace is the same path, inside this workspace, or contains this workspace, the workspace is retained, and `--json` reports `workspaceRetained`, `workspaceRetainedReason`, and `workspaceSharedWith`.
-- Cleanup also retains directories containing another agent's registered database, so deleting a parent directory cannot discard the survivor's history.
-- Cleanup resolves symlink targets using their filesystem meaning, including `..` segments, so a dangling workspace link cannot select an unrelated neighboring directory.
-
-Automatic local fallback never applies to a remote Gateway or an
-`OPENCLAW_GATEWAY_URL` override, including loopback SSH tunnels. Connection or
-credential failures exit with an error and leave local config, workspace, and
-session state alone. Restore the Gateway connection and credentials, or run the
-command on the Gateway host.
+- Workspace, agent state, and session transcript directories move to Trash, not hard-deleted. If any paths still exist, the confirmation lists them first.
+- An agent that is no longer in config but still has a registered database (for example, after its directory was deleted by hand) can be deleted the same way. This removes the registration and stops Doctor's `Skipped missing registered agent database` warning. An id with no config entry, deletion record, or registration is reported as not found.
+- When the Gateway is reachable, deletion runs through the Gateway and the CLI waits for its result. If the configured local Gateway cannot be reached, the CLI deletes locally and removes the agent's scheduled jobs; if local Gateway credentials are unavailable, it deletes locally but warns that cron cleanup was skipped. A remote Gateway or an `OPENCLAW_GATEWAY_URL` override (including loopback SSH tunnels) never falls back locally: restore the connection or run the command on the Gateway host.
+- Gateway deletion stops new sessions, turns, and automations for the agent, cancels its active turns, background commands, and terminals, and waits for them to finish. Other agents keep working. If a run does not stop within 15 seconds, deletion reports its session ID and keeps the agent; wait for that run to end, then retry. Active MCP views also keep deletion pending; close them and retry. Interrupted deletions resume after a Gateway restart.
+- An id with pending deletion cleanup refuses new session writes and workspace, agent-directory, or session-store relocation until cleanup finishes.
+- If Trash is unavailable or session-store cleanup fails, the agent is removed from config but its files and pending cleanup are kept. Gateway deletion returns `UNAVAILABLE` with `removed` and `failed` details (and `purgeFailed: true` for session-store failures); offline `--json` reports the same outcomes. Resolve the reported error, then retry the same command.
+- Gateway `agents.delete` with `deleteFiles: false` keeps the database, workspace, and transcript directories but still retires session entries. Deleting or deleted agents appear under `agentDeletions` in detailed readiness responses and do not fail readiness.
+- On installations that have not migrated shared auth yet, the legacy owner cannot be deleted. Run `openclaw doctor --fix` first.
+- An agent that owns a session database still used by another configured agent cannot be deleted, even when retaining files. Keep that owner configured; moving shared history to another owner is not currently supported.
+- Deletion removes only bindings that target the deleted agent, not the channel accounts they routed. Surviving account-wide or channel-wide bindings keep routing; a surviving peer binding covers only that peer. If one agent remains, routing falls back to it. Otherwise unbound traffic is left undispatched unless `agents.defaults.systemAgent.agentId`, a legacy owner, or a caller-supplied owner catches it. Channels that retry inbound messages (Telegram, for example) may deliver a queued message after rebinding; see [routing retry limits](/concepts/multi-agent#routing-rules).
+- To retire the agent's bot too, remove its channel account first, naming a surviving agent: `openclaw channels remove --agent <surviving-agent-id> --channel <channel> --account <id> --delete`. Without `--agent`, a multi-agent config with no fallback owner fails with `AgentSelectionRequiredError`. Skip this if another agent still uses that account.
+- A workspace shared with another agent (same path, parent, or child) is kept, and `--json` reports `workspaceRetained`, `workspaceRetainedReason`, and `workspaceSharedWith`. Directories holding another agent's registered database are also kept. Symlinks resolve by their real target, so a dangling link cannot select an unrelated directory.
 
 ## Routing bindings
 
@@ -215,6 +195,7 @@ If you omit `--agent` for `bind` or `unbind`, OpenClaw targets the current defau
 
 - A stored binding without `accountId` matches the literal `default` account key only.
 - `accountId: "*"` is the channel-wide fallback (all accounts) and is less specific than an explicit account binding.
+- Binding conflicts, duplicate detection, and removal compare normalized account IDs, just like message routing; account ID casing does not create a separate route.
 - If the same agent already has a matching channel binding without `accountId`, and you later bind with an explicit or resolved `accountId`, OpenClaw upgrades that existing binding in place instead of adding a duplicate.
 
 Examples:
@@ -248,6 +229,7 @@ Each agent workspace can include an `IDENTITY.md` at the workspace root:
 
 - Example path: `~/.openclaw/workspace/IDENTITY.md`
 - `set-identity --from-identity` reads from the workspace root (or an explicit `--identity-file`).
+- Identity files must be valid UTF-8. Invalid encoding fails the import without changing the saved identity.
 
 Avatar paths resolve relative to the workspace root and cannot escape it, even through a symlink.
 
@@ -256,8 +238,8 @@ Avatar paths resolve relative to the workspace root and cannot escape it, even t
 `set-identity` writes fields into `agents.entries.*.identity`: `name`, `theme`, `emoji`, `avatar` (workspace-relative path, http(s) URL, or data URI).
 
 - `--agent` or `--workspace` selects the target agent. If `--workspace` matches more than one agent, the command fails and asks you to pass `--agent`.
-- `--workspace` and `--identity-file` only select the agent or identity file. They do not change `agents.entries.*.workspace`.
-  For `--json`, `workspace` is the resolved identity directory: the `--workspace` locator, the parent of `--identity-file`, or the agent's workspace when identity is read from there. It is `null` only when identity is supplied through flags with no identity directory. `storedWorkspace` reports the agent's persisted workspace.
+- `--workspace` and `--identity-file` only select the agent or identity file; they do not change `agents.entries.*.workspace`. Blank values are rejected; other paths keep leading and trailing whitespace, so quote them.
+- In `--json`, `workspace` is the resolved identity directory (`null` when identity comes only from flags) and `storedWorkspace` is the agent's saved workspace.
 - Relocate an existing agent with `openclaw config set agents.entries.<id>.workspace <dir>`, then follow the CLI restart hint and confirm with `openclaw agents list`.
 - Local workspace-relative avatar image files are limited to 2 MB. HTTP(S) URLs and `data:` URIs are not checked against the local file-size limit.
 - When no explicit identity fields are provided, the command reads identity data from `IDENTITY.md`.
@@ -288,7 +270,6 @@ Config sample:
   agents: {
     entries: {
       main: {
-        default: true,
         identity: {
           name: "OpenClaw",
           theme: "space lobster",

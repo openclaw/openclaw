@@ -58,7 +58,7 @@ type LaunchAgentInstallOverrides = Omit<
   "env" | "stdout" | "programArguments"
 >;
 
-export function launchAgentFixture(
+function launchAgentFixture(
   env: LaunchAgentInstallFixture["env"],
   programArguments: string[],
   overrides: LaunchAgentInstallOverrides = {},
@@ -90,4 +90,12 @@ export function capturePassThroughOutput(
   const stdout = new PassThrough();
   stdout.on("data", (chunk: Buffer) => append(chunk.toString(encoding)));
   return stdout;
+}
+
+export function captureOutput(encoding?: BufferEncoding) {
+  let output = "";
+  return {
+    stdout: capturePassThroughOutput((text) => (output += text), encoding),
+    text: () => output,
+  };
 }

@@ -1,13 +1,11 @@
-// Owns HTTP rejection transport and per-connection request ordering.
 import { channel } from "node:diagnostics_channel";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { clearTimeout, setTimeout } from "node:timers";
 import { createDeferredCore } from "../shared/deferred.js";
 
-// This is a transport grace period, not another body-upload allowance. The
-// request stays paused; Node's readable high-water mark bounds residual input.
 const REJECTION_CLOSE_TIMEOUT_MS = 1_000;
+const responseFinishDiagnostics = channel("http.server.response.finish");
 
 type Rejection = {
   request: IncomingMessage;
@@ -24,27 +22,34 @@ type HttpConnection = {
 
 const connections = new WeakMap<Duplex, HttpConnection>();
 
-/** Abort disconnected work without treating normal request/response completion as cancellation. */
 export function createHttpRequestAbortSignal(req: IncomingMessage, res: ServerResponse) {
   const controller = new AbortController();
+  let responseFinished = res.writableFinished;
   const abortIfRequestIncomplete = () => {
     if (!req.complete) {
       controller.abort();
     }
   };
   const abortIfResponseStillOpen = () => {
-    if (!res.writableEnded) {
+    if (!responseFinished) {
       controller.abort();
     }
   };
+  const finishResponse = () => {
+    const { socket } = req;
+    responseFinished = socket != null && !socket.destroyed;
+    abortIfResponseStillOpen();
+  };
+  res.prependOnceListener("finish", finishResponse);
   req.once("close", abortIfRequestIncomplete);
   res.once("close", abortIfResponseStillOpen);
-  if ((req.destroyed && !req.complete) || (res.destroyed && !res.writableEnded)) {
+  if ((req.destroyed && !req.complete) || (res.destroyed && !responseFinished)) {
     controller.abort();
   }
   return {
     signal: controller.signal,
     cleanup: () => {
+      res.off("finish", finishResponse);
       req.off("close", abortIfRequestIncomplete);
       res.off("close", abortIfResponseStillOpen);
     },
@@ -76,8 +81,6 @@ function connectionFor(socket: Duplex): HttpConnection {
       socket.pause();
     }
   };
-  // Node resumes input after parsing each message. Reapply backpressure at
-  // that event so queued admission retains at most the current read batch.
   socket.on("resume", pauseQueuedInput);
   const onClose = () => {
     connection.detach();
@@ -89,16 +92,10 @@ function connectionFor(socket: Duplex): HttpConnection {
   return connection;
 }
 
-/** Closing is selected before any ordered response write can reach the socket. */
 export function isHttpConnectionClosing(socket: Duplex): boolean {
   return socket.destroyed || socket.writableEnded || Boolean(connections.get(socket)?.rejection);
 }
 
-/**
- * Serialize application admission, not Node's response writes. A later request
- * must not cross async routing/auth while an earlier body can still be rejected.
- * Already admitted work finishes; queued work is never dispatched after closure.
- */
 export async function runHttpConnectionRequest(
   req: IncomingMessage,
   run: () => Promise<void>,
@@ -120,8 +117,6 @@ export async function runHttpConnectionRequest(
     }
     if (!isHttpConnectionClosing(socket)) {
       if (response === "upgrade") {
-        // The preceding HTTP response released queue-owned backpressure before
-        // admission. From this point the upgrade owner controls all socket flow.
         connection.requests.delete(ready.resolve);
         connection.detach();
         connections.delete(socket);
@@ -151,7 +146,6 @@ export async function runHttpConnectionRequest(
   }
 }
 
-/** Keep security/CORS headers, but discard metadata for an abandoned representation. */
 export function clearHttpResponseRepresentationHeaders(res: ServerResponse): void {
   for (const header of [
     "Content-Encoding",
@@ -169,7 +163,6 @@ export function clearHttpResponseRepresentationHeaders(res: ServerResponse): voi
   }
 }
 
-/** Fence synchronously at the byte/time limit, before a reader rejects its promise. */
 export function selectHttpRequestRejection(req: IncomingMessage): Rejection {
   const socket = req.socket;
   const connection = connectionFor(socket);
@@ -189,8 +182,6 @@ export function selectHttpRequestRejection(req: IncomingMessage): Rejection {
   }
   req.pause();
   socket.pause();
-  // A completed request no longer provides body backpressure. Do not let its
-  // parser consume an arbitrary pipeline during the half-close grace period.
   const pauseCompletedRequest = () => {
     if (req.complete) {
       socket.pause();
@@ -207,9 +198,6 @@ export function selectHttpRequestRejection(req: IncomingMessage): Rejection {
     req.off("close", detachRequestError);
     req.off("readable", pauseCompletedRequest);
     socket.off("error", rejection.destroy);
-    // Some Node-compatible runtimes finish dispatching the request's terminal error after the
-    // socket close listeners. Keep ownership through that dispatch, then release it before the
-    // closed promise resumes application work.
     queueMicrotask(detachRequestError);
     completion.resolve();
   };
@@ -223,7 +211,6 @@ export function selectHttpRequestRejection(req: IncomingMessage): Rejection {
   return rejection;
 }
 
-/** Preserve the caller's error representation and security headers until half-close. */
 export async function sendHttpRequestRejection(
   req: IncomingMessage,
   res: ServerResponse,
@@ -236,7 +223,6 @@ export async function sendHttpRequestRejection(
     return await rejection.closed;
   }
   if (res.headersSent || res.destroyed || res.writableEnded) {
-    // Ending a committed chunked response would falsely complete a partial body.
     rejection.destroy();
     return await rejection.closed;
   }
@@ -258,8 +244,6 @@ export async function sendHttpRequestRejection(
     if (contentType) {
       res.setHeader("Content-Type", contentType);
     }
-    // res.end() invokes Node's destroySoon on Connection: close. Write the
-    // entire framed response, then half-close only after its ordered callback.
     const onWritten = (error?: Error | null) => {
       if (error) {
         rejection.destroy();
@@ -267,24 +251,13 @@ export async function sendHttpRequestRejection(
         rejection.phase = "written";
         try {
           socket.end();
-          // Do not resume application body consumers after rejection. Reading
-          // the socket alone lets Node buffer only up to request backpressure.
           socket.resume();
         } catch {
           rejection.destroy();
         }
       }
     };
-    if (process.versions.bun) {
-      // Bun's native HTTP response owns framing/closure; raw socket.end() does
-      // not flush that response and Bun emits no HTTP finish diagnostics event.
-      // Unlike Node's destroySoon path, use its ordered native end operation.
-      res.end(body, () => {
-        if (rejection.phase === "writing") {
-          rejection.phase = "written";
-        }
-      });
-    } else if (req.method === "HEAD") {
+    if (req.method === "HEAD") {
       const writeHeaders = () => {
         if (!res.socket || rejection.phase !== "writing") {
           return;
@@ -292,24 +265,30 @@ export async function sendHttpRequestRejection(
         stopWaitingForSocket?.();
         try {
           res.flushHeaders();
-          res.socket.write("", onWritten);
+          if (process.versions.bun) {
+            res.write("", onWritten);
+          } else {
+            res.socket.write("", onWritten);
+          }
         } catch {
           rejection.destroy();
         }
       };
       if (!res.socket) {
-        // HEAD write callbacks do not flush headers. The public notification lets a
-        // standalone SDK response wait for earlier responses without private
-        // socket-assignment events; Node completes that handoff on this stack.
-        const finished = channel("http.server.response.finish");
-        const onFinish = (message: unknown) => {
-          // SAFETY: Node documents this channel's payload as including the response's socket.
-          if ((message as { socket: Duplex }).socket === socket) {
-            queueMicrotask(writeHeaders);
-          }
-        };
-        finished.subscribe(onFinish);
-        stopWaitingForSocket = () => finished.unsubscribe(onFinish);
+        if (process.versions.bun) {
+          const onSocket = () => queueMicrotask(writeHeaders);
+          res.once("socket", onSocket);
+          stopWaitingForSocket = () => res.off("socket", onSocket);
+        } else {
+          const onFinish = (message: unknown) => {
+            // SAFETY: Node documents this channel's payload as including the response's socket.
+            if ((message as { socket: Duplex }).socket === socket) {
+              queueMicrotask(writeHeaders);
+            }
+          };
+          responseFinishDiagnostics.subscribe(onFinish);
+          stopWaitingForSocket = () => responseFinishDiagnostics.unsubscribe(onFinish);
+        }
       }
       writeHeaders();
     } else {
@@ -324,7 +303,6 @@ export async function sendHttpRequestRejection(
   res.off("close", onResponseClose);
 }
 
-/** Release handler/limiter ownership only after the selected transport closes. */
 export function waitForHttpRequestRejection(req: IncomingMessage): Promise<void> | undefined {
   return connections.get(req.socket)?.rejection?.closed;
 }

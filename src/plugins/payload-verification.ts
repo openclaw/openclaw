@@ -1,11 +1,12 @@
-// Static payload checks for installed plugins after a core update swaps package files.
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { pathExists } from "../infra/fs-safe.js";
+import { safeStat } from "../infra/path-existence.js";
 import { resolveUserPath } from "../utils.js";
 import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "./config-state.js";
@@ -13,22 +14,17 @@ import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginBundleFormat } from "./manifest-types.js";
 import { resolvePackageExtensionEntries, type PackageManifest } from "./manifest.js";
 import {
-  resolveTrustedSourceLinkedOfficialClawHubSpec,
-  resolveTrustedSourceLinkedOfficialNpmSpec,
+  resolveTrustedSourceLinkedOfficialClawHubInstall,
+  resolveTrustedSourceLinkedOfficialNpmInstall,
 } from "./official-external-install-records.js";
 import { validatePackageExtensionEntriesForInstall } from "./package-entry-resolution.js";
 import {
   auditOpenClawPeerDependencyLink,
   resolveOpenClawHostDependency,
 } from "./plugin-peer-link.js";
-import type { PluginVerificationFailureReason } from "./runtime-degraded-state.js";
+import type { PluginVerificationFailure } from "./runtime-degraded-state.js";
 
-export type PluginPayloadSmokeFailure = {
-  pluginId: string;
-  installPath?: string;
-  reason: PluginVerificationFailureReason;
-  detail: string;
-};
+export type PluginPayloadSmokeFailure = PluginVerificationFailure;
 
 export type PluginPayloadSmokeResult = {
   checked: string[];
@@ -56,19 +52,15 @@ export function isPayloadMissing(env: NodeJS.ProcessEnv, rawInstallPath?: string
   );
 }
 
-/** Finds tracked install records whose package payload is absent on disk. */
 export async function collectMissingPluginInstallPayloads(params: {
   records: Record<string, PluginInstallRecord>;
   config?: OpenClawConfig;
-  skipDisabledPlugins?: boolean;
-  syncOfficialPluginInstalls?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<MissingPluginInstallPayload[]> {
   const env = params.env ?? process.env;
-  const normalizedPluginConfig =
-    params.skipDisabledPlugins && params.config
-      ? normalizePluginsConfig(params.config.plugins)
-      : undefined;
+  const normalizedPluginConfig = params.config
+    ? normalizePluginsConfig(params.config.plugins)
+    : undefined;
   const missing: MissingPluginInstallPayload[] = [];
   for (const [pluginId, record] of Object.entries(params.records).toSorted(([left], [right]) =>
     left.localeCompare(right),
@@ -76,12 +68,14 @@ export async function collectMissingPluginInstallPayloads(params: {
     if (!TRACKED_SOURCES.has(record.source)) {
       continue;
     }
-    const officialNpmSpec = params.syncOfficialPluginInstalls
-      ? resolveTrustedSourceLinkedOfficialNpmSpec({ pluginId, record })
-      : undefined;
-    const officialClawHubSpec = params.syncOfficialPluginInstalls
-      ? resolveTrustedSourceLinkedOfficialClawHubSpec({ pluginId, record })
-      : undefined;
+    const officialNpmSpec = resolveTrustedSourceLinkedOfficialNpmInstall({
+      pluginId,
+      record,
+    })?.npmSpec;
+    const officialClawHubSpec = resolveTrustedSourceLinkedOfficialClawHubInstall({
+      pluginId,
+      record,
+    })?.clawhubSpec;
     if (normalizedPluginConfig && params.config) {
       const enableState = resolveEffectiveEnableState({
         id: pluginId,
@@ -111,7 +105,6 @@ export async function collectMissingPluginInstallPayloads(params: {
       const bundleFailure = validateBundleInstallRecordPayload({
         pluginId,
         installPath,
-        record,
         bundleFormat: bundlePayload.bundleFormat,
       });
       if (bundleFailure) {
@@ -126,18 +119,6 @@ export async function collectMissingPluginInstallPayloads(params: {
   return missing;
 }
 
-/**
- * Verify that each tracked plugin install record on disk is structurally
- * loadable: code packages contain a parseable `package.json` and declared
- * package entry files, while bundle packages satisfy their bundle manifest
- * contract.
- *
- * IMPORTANT: this is intentionally a *static* check. We do NOT execute the
- * plugin's code, so post-update side effects (network calls, filesystem
- * writes, registry registration) cannot fire while the gateway is still
- * stopped. The goal is to catch obvious payload corruption — missing files,
- * unparseable manifests — before we hand control back to the restart path.
- */
 export async function runPluginPayloadSmokeCheck(params: {
   records: Record<string, PluginInstallRecord>;
   env: NodeJS.ProcessEnv;
@@ -152,9 +133,9 @@ export async function runPluginPayloadSmokeCheck(params: {
     if (!record || typeof record !== "object" || !TRACKED_SOURCES.has(record.source)) {
       continue;
     }
-    const rawInstallPath = typeof record.installPath === "string" ? record.installPath.trim() : "";
+    const rawInstallPath = normalizeOptionalString(record.installPath);
+    checked.push(pluginId);
     if (!rawInstallPath) {
-      checked.push(pluginId);
       failures.push({
         pluginId,
         reason: "missing-install-path",
@@ -163,7 +144,6 @@ export async function runPluginPayloadSmokeCheck(params: {
       continue;
     }
     const installPath = resolveUserPath(rawInstallPath, params.env);
-    checked.push(pluginId);
 
     const dirStat = await safeStat(installPath);
     if (!dirStat?.isDirectory()) {
@@ -201,7 +181,6 @@ export async function runPluginPayloadSmokeCheck(params: {
     const bundleFailure = validateBundleInstallRecordPayload({
       pluginId,
       installPath,
-      record,
       bundleFormat: bundlePayload.bundleFormat,
     });
     if (bundleFailure) {
@@ -212,7 +191,6 @@ export async function runPluginPayloadSmokeCheck(params: {
   return { checked, failures };
 }
 
-/** Verifies the exact manifest records selected for this process. */
 export async function runPluginPayloadSmokeCheckForManifestRecords(params: {
   plugins: readonly Pick<PluginManifestRecord, "id" | "rootDir" | "format">[];
   env: NodeJS.ProcessEnv;
@@ -227,7 +205,6 @@ export async function runPluginPayloadSmokeCheckForManifestRecords(params: {
       } satisfies PluginInstallRecord,
     ]),
   );
-  // Manifest snapshots do not carry install ownership; their synthetic npm source is not a ledger.
   return await runPluginPayloadSmokeCheck({
     records,
     env: params.env,
@@ -235,7 +212,7 @@ export async function runPluginPayloadSmokeCheckForManifestRecords(params: {
   });
 }
 
-type PackagePayloadManifest = PackageManifest & { main?: unknown; exports?: unknown };
+type PackagePayloadManifest = PackageManifest & { main?: unknown };
 
 type PackagePayloadManifestReadResult =
   | { status: "missing" }
@@ -258,10 +235,13 @@ async function readPackagePayloadManifest(
     return { status: "unreadable", error: err instanceof Error ? err.message : String(err) };
   }
   try {
+    const manifest: unknown = JSON.parse(packageJson);
+    if (!isRecord(manifest)) {
+      return { status: "invalid", error: "package.json must be an object" };
+    }
     return {
       status: "present",
-      // SAFETY: Package manifest consumers below validate every field they read from parsed JSON.
-      manifest: JSON.parse(packageJson) as PackagePayloadManifest,
+      manifest,
     };
   } catch (err) {
     return { status: "invalid", error: err instanceof Error ? err.message : String(err) };
@@ -273,28 +253,17 @@ function formatPackagePayloadReadFailure(params: {
   installPath: string;
   packagePayload: Exclude<PackagePayloadManifestReadResult, { status: "present" }>;
 }): PluginPayloadSmokeFailure {
-  if (params.packagePayload.status === "unreadable") {
-    const packageJsonPath = path.join(params.installPath, "package.json");
-    return {
-      pluginId: params.pluginId,
-      installPath: params.installPath,
-      reason: "unreadable-package-json",
-      detail: `Could not read package.json at ${packageJsonPath}: ${params.packagePayload.error}`,
-    };
-  }
-  if (params.packagePayload.status === "invalid") {
-    return {
-      pluginId: params.pluginId,
-      installPath: params.installPath,
-      reason: "invalid-package-json",
-      detail: `Could not parse package.json: ${params.packagePayload.error}`,
-    };
-  }
+  const { pluginId, installPath, packagePayload } = params;
   return {
-    pluginId: params.pluginId,
-    installPath: params.installPath,
-    reason: "missing-package-json",
-    detail: `package.json is missing under ${params.installPath}`,
+    pluginId,
+    installPath,
+    reason: `${packagePayload.status}-package-json`,
+    detail:
+      packagePayload.status === "unreadable"
+        ? `Could not read package.json at ${path.join(installPath, "package.json")}: ${packagePayload.error}`
+        : packagePayload.status === "invalid"
+          ? `Could not parse package.json: ${packagePayload.error}`
+          : `package.json is missing under ${installPath}`,
   };
 }
 
@@ -317,7 +286,6 @@ async function validatePackagePayload(params: {
   const failures: PluginPayloadSmokeFailure[] = [];
 
   const hostDependency = resolveOpenClawHostDependency(params.manifest);
-  // Older non-npm installs never guaranteed direct host links; only npm ownership can repair them.
   if (
     hostDependency &&
     (hostDependency.declaration === "peerDependencies" ||
@@ -342,24 +310,21 @@ async function validatePackagePayload(params: {
   }
 
   const extensionResolution = resolvePackageExtensionEntries(params.manifest);
-  if (extensionResolution.status === "invalid" || extensionResolution.status === "empty") {
-    failures.push({
-      pluginId: params.pluginId,
-      installPath: params.installPath,
-      reason: "missing-extension-entry",
-      detail: `Plugin extension entry validation failed: ${
-        extensionResolution.status === "invalid"
-          ? extensionResolution.error
-          : "package.json openclaw.extensions is empty"
-      }`,
-    });
-    return failures;
-  } else if (extensionResolution.status === "ok") {
-    const extensionValidation = await validatePackageExtensionEntriesForInstall({
-      packageDir: params.installPath,
-      extensions: extensionResolution.entries,
-      manifest: params.manifest,
-    });
+  if (extensionResolution.status !== "missing") {
+    const extensionValidation =
+      extensionResolution.status === "ok"
+        ? await validatePackageExtensionEntriesForInstall({
+            packageDir: params.installPath,
+            extensions: extensionResolution.entries,
+            manifest: params.manifest,
+          })
+        : {
+            ok: false,
+            error:
+              extensionResolution.status === "invalid"
+                ? extensionResolution.error
+                : "package.json openclaw.extensions is empty",
+          };
     if (!extensionValidation.ok) {
       failures.push({
         pluginId: params.pluginId,
@@ -369,13 +334,9 @@ async function validatePackagePayload(params: {
       });
     }
 
-    // Native plugin loading follows the declared extensions, not npm's main.
-    // Checking both would quarantine a loadable plugin or duplicate its real entry failure.
     return failures;
   }
 
-  // Without native extension metadata, only check an explicitly declared npm
-  // main. Conditional exports remain outside this static smoke-check contract.
   if (typeof params.manifest.main !== "string" || !params.manifest.main.trim()) {
     return failures;
   }
@@ -418,18 +379,9 @@ function resolveBundleInstallRecordPayload(params: {
 function validateBundleInstallRecordPayload(params: {
   pluginId: string;
   installPath: string;
-  record: PluginInstallRecord;
-  bundleFormat?: PluginBundleFormat | null;
+  bundleFormat: PluginBundleFormat | null;
 }): PluginPayloadSmokeFailure | null {
-  const hasBundleRecordMetadata = isBundleInstallRecord(params.record);
-  const bundleFormat =
-    params.bundleFormat === undefined
-      ? detectBundleManifestFormat(params.installPath)
-      : params.bundleFormat;
-  if (!hasBundleRecordMetadata && !bundleFormat) {
-    return null;
-  }
-  if (!bundleFormat) {
+  if (!params.bundleFormat) {
     return {
       pluginId: params.pluginId,
       installPath: params.installPath,
@@ -439,7 +391,7 @@ function validateBundleInstallRecordPayload(params: {
   }
   const bundleManifest = loadBundleManifest({
     rootDir: params.installPath,
-    bundleFormat,
+    bundleFormat: params.bundleFormat,
   });
   if (bundleManifest.ok) {
     return null;
@@ -452,12 +404,4 @@ function validateBundleInstallRecordPayload(params: {
       : "invalid-bundle-manifest",
     detail: `Bundle manifest validation failed: ${bundleManifest.error}`,
   };
-}
-
-async function safeStat(target: string): Promise<import("node:fs").Stats | null> {
-  try {
-    return await fs.stat(target);
-  } catch {
-    return null;
-  }
 }

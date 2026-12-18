@@ -1,9 +1,14 @@
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
-  CliBackendExecute,
-  CliBackendExecuteContext,
+  CliBackendExecuteV2,
+  CliBackendExecuteContextV2,
 } from "../../plugins/cli-backend.types.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "../agent-tools.before-tool-call.state.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
@@ -25,6 +30,7 @@ export async function createExecution(
     config?: OpenClawConfig;
     sessionEntry?: RunCliAgentParams["sessionEntry"];
     nativeTools?: string[];
+    operatorScopes?: string[];
     abortSignal?: AbortSignal;
     timeoutMs?: number;
     runId?: string;
@@ -33,7 +39,16 @@ export async function createExecution(
 ) {
   const runId = options.runId ?? `plugin-owner-${++nextRunId}`;
   const config = options.config ?? { tools: { exec: { security: "full", ask: "off" } } };
-  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "plugin-test");
+  setRuntimeConfigSnapshot(config);
+  const admission = prepareSystemAgentRunAdmission(
+    config,
+    runId,
+    "main",
+    "plugin-test",
+    undefined,
+    options.operatorScopes &&
+      createTestOperatorAuthority({ profileId: "plugin-test", scopes: options.operatorScopes }),
+  );
   activeAdmissions.push(admission);
   const context = buildPreparedCliRunContext({
     provider: "claude-cli",
@@ -67,7 +82,7 @@ export async function createExecution(
 
 export function runPlugin(
   context: PreparedCliRunContext,
-  execute: CliBackendExecute,
+  execute: CliBackendExecuteV2,
   options: {
     noOutputTimeoutMs?: number;
     consumeStdout?: (chunk: string) => void;
@@ -80,10 +95,12 @@ export function runPlugin(
     onNoOutputTimeout?: NonNullable<
       Parameters<typeof executePluginOwnedProcess>[0]["onNoOutputTimeout"]
     >;
-    onOutstandingWorkChange?: (active: boolean) => void;
+    onOutstandingWorkChange?: NonNullable<
+      Parameters<typeof executePluginOwnedProcess>[0]["onOutstandingWorkChange"]
+    >;
     activeToolCount?: () => number;
     getActiveLoopbackAskUserDeadline?: () => number | undefined;
-    onActiveLoopbackAskUserDeadlineChange?: (listener: () => void) => () => void;
+    setOnActiveLoopbackAskUserDeadlineChange?: (listener: (() => void) | undefined) => void;
     onInterrupted?: (reason: "aborted" | "timeout") => boolean;
   } = {},
 ) {
@@ -108,7 +125,7 @@ export function runPlugin(
     onOutstandingWorkChange: options.onOutstandingWorkChange,
     activeToolCount: options.activeToolCount,
     getActiveLoopbackAskUserDeadline: options.getActiveLoopbackAskUserDeadline,
-    onActiveLoopbackAskUserDeadlineChange: options.onActiveLoopbackAskUserDeadlineChange,
+    setOnActiveLoopbackAskUserDeadlineChange: options.setOnActiveLoopbackAskUserDeadlineChange,
     ...(options.onInterrupted ? { onInterrupted: options.onInterrupted } : {}),
     noOutputTimeoutMs: options.noOutputTimeoutMs ?? 2_000,
     consumeStdout: options.consumeStdout ?? (() => {}),
@@ -116,7 +133,7 @@ export function runPlugin(
 }
 
 export function requestNativeTool(
-  execution: CliBackendExecuteContext,
+  execution: CliBackendExecuteContextV2,
   toolName = "Bash",
   toolInput: Record<string, unknown> = { command: "echo approved" },
 ) {
@@ -133,9 +150,10 @@ export function closePluginTestAdmissions(): void {
     admission.close();
   }
   resetAdjustedParamsByToolCallIdForTests();
+  clearRuntimeConfigSnapshot();
 }
 
-export function waitUntilAborted(execution: CliBackendExecuteContext): Promise<void> {
+export function waitUntilAborted(execution: CliBackendExecuteContextV2): Promise<void> {
   const signal = execution.abortSignal;
   if (!signal) {
     throw new Error("Host execution did not expose its abort signal.");

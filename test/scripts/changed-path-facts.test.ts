@@ -19,7 +19,7 @@ describe("changed path facts", () => {
       ["scripts/check-changed.mjs", "rootTooling"],
       [".agents/skills/openclaw-pr-maintainer/scripts/github-activity.sh", "rootTooling"],
       [".agents/skills/openclaw-pr-maintainer/SKILL.md", "docs"],
-      ["test/scripts/github-activity-helper.test.ts", "rootTest"],
+      [".agents/skills/unknown/controller/run.mjs", "unknown"],
       [".github/workflows/ci.yml", "rootTooling"],
       ["package.json", "rootGlobal"],
       ["assets/legacy.png", "legacyRootAsset"],

@@ -3,21 +3,23 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import process from "node:process";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   composeReleaseChildAttemptEvidence,
+  resolveReleaseAttemptJobs,
   releaseChildSpec,
   releaseCompositeJobsSha256,
   validateReleaseChildRunProvenance,
+  terminalPolicyPass,
 } from "./full-release-validation-policy.mjs";
 import { canonicalizeJsonValue } from "./lib/canonical-json.mjs";
 import {
   FULL_RELEASE_CHILD_EVIDENCE_JOB as PUBLISHER_JOB,
   serializeReleaseArtifact,
 } from "./lib/full-release-evidence.mjs";
-import { execGhRead } from "./lib/plain-gh.mjs";
+import { createReleaseEvidenceClient } from "./release-ci-summary.mjs";
 
 const MAX_INPUT_BYTES = 128 * 1024;
-
 function required(name, pattern) {
   const value = process.env[name] ?? "";
   if (!pattern.test(value)) {
@@ -33,46 +35,7 @@ function readJson(path, maxBytes) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-function github(repository, endpoint, paginate = false) {
-  const args = ["api", `repos/${repository}/${endpoint}`];
-  if (paginate) {
-    args.push("--paginate", "--slurp");
-  }
-  return JSON.parse(
-    execGhRead(args, {
-      encoding: "utf8",
-      timeout: 60_000,
-      maxBuffer: 4 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    }),
-  );
-}
-
-function readJobs(repository, runId, runAttempt) {
-  const pages = github(
-    repository,
-    `actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100`,
-    true,
-  );
-  if (!Array.isArray(pages) || pages.length === 0 || pages.length > 20) {
-    throw new Error("Child evidence job inventory is incomplete");
-  }
-  const jobs = pages.flatMap((page) => {
-    if (!Array.isArray(page.jobs) || page.total_count !== pages[0].total_count) {
-      throw new Error("Child evidence job inventory is incomplete");
-    }
-    return page.jobs;
-  });
-  if (
-    jobs.length !== pages[0].total_count ||
-    jobs.some((job) => String(job.run_id) !== runId || job.run_attempt !== runAttempt)
-  ) {
-    throw new Error("Child evidence job inventory is incomplete or belongs to another attempt");
-  }
-  return jobs;
-}
-
-function seal() {
+async function seal() {
   const repository = required("GITHUB_REPOSITORY", /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u);
   const runId = required("GITHUB_RUN_ID", /^[1-9][0-9]*$/u);
   const runAttempt = Number(required("GITHUB_RUN_ATTEMPT", /^[1-9][0-9]*$/u));
@@ -98,7 +61,8 @@ function seal() {
   if (!Number.isSafeInteger(runAttempt) || runAttempt > 32) {
     throw new Error("Child evidence attempt inventory exceeds its bound");
   }
-  const run = github(repository, `actions/runs/${runId}`);
+  const client = createReleaseEvidenceClient(repository);
+  const run = await client.getRun(runId);
   const expected = {
     key: role,
     repository,
@@ -113,32 +77,78 @@ function seal() {
   if (
     run.run_attempt !== runAttempt ||
     run.head_repository?.full_name !== repository ||
-    run.status !== "in_progress" ||
+    !["queued", "in_progress"].includes(run.status) ||
     run.conclusion !== null
   ) {
     throw new Error("Child evidence publisher is not in the current active workflow attempt");
   }
-  const lineage = github(repository, `compare/${workflowSha}...main?per_page=1`);
-  if (
-    !["ahead", "identical"].includes(lineage.status) ||
-    lineage.merge_base_commit?.sha !== workflowSha
-  ) {
-    throw new Error("Child evidence workflow SHA is not a main ancestor");
+  const targetInput =
+    role === "stableClientCompatibility"
+      ? "target_sha"
+      : role === "npmTelegram"
+        ? "harness_ref"
+        : role.startsWith("releaseChecks")
+          ? "ref"
+          : "target_ref";
+  if (inputs[targetInput] !== targetSha) {
+    throw new Error("Child evidence target differs from the exact dispatched product source");
   }
   const attempts = [];
   let publisher;
-  for (let attempt = 1; attempt <= runAttempt; attempt += 1) {
-    const allJobs = readJobs(repository, runId, attempt);
-    const publishers = allJobs.filter((job) => job.name === PUBLISHER_JOB);
+  const observed = new Map();
+  let retries = 0;
+  while (attempts.length < runAttempt) {
+    const attempt = attempts.length + 1;
+    const allJobs = await client.getRunAttemptJobs(runId, attempt, { requireComplete: true });
+    if (allJobs.some((job) => String(job.run_id) !== runId || job.run_attempt !== attempt)) {
+      throw new Error("Child evidence job inventory belongs to another attempt");
+    }
+    if (observed.size) {
+      const byId = new Map(allJobs.map((job) => [job.id, job]));
+      for (const [id, prior] of observed) {
+        const job = byId.get(id);
+        if (
+          job?.name !== prior.name ||
+          (prior.status === "completed" && job.conclusion !== prior.conclusion)
+        ) {
+          throw new Error(`Child evidence job identity changed in attempt ${attempt}`);
+        }
+      }
+    }
+    const resolvedJobs = resolveReleaseAttemptJobs(allJobs, attempt, {
+      allowRunning: attempt === runAttempt,
+    });
+    const publishers = resolvedJobs.filter((job) => job.name === PUBLISHER_JOB);
     if (attempt === runAttempt) {
       if (publishers.length !== 1 || publishers[0].status !== "in_progress") {
         throw new Error("Child evidence publisher job identity is ambiguous or inactive");
       }
+      if (publisher && publisher.id !== publishers[0].id) {
+        throw new Error(`Child evidence publisher job identity changed in attempt ${attempt}`);
+      }
       publisher = publishers[0];
     }
-    const jobs = allJobs.filter((job) => job.name !== PUBLISHER_JOB);
-    if (jobs.some((job) => job.status !== "completed")) {
-      throw new Error("Child evidence cannot seal while predecessor jobs are active");
+    const activeJobs = resolvedJobs.filter(
+      (job) => job.name !== PUBLISHER_JOB && job.status !== "completed",
+    );
+    if (activeJobs.length > 0) {
+      if (attempt === runAttempt && retries < 5) {
+        for (const job of resolvedJobs) {
+          observed.set(job.id, job);
+        }
+        await sleep(1000 * 2 ** retries);
+        retries += 1;
+        continue;
+      }
+      const examples = activeJobs
+        .slice(0, 5)
+        .map(
+          (job) =>
+            `${JSON.stringify(job.name.slice(0, 160))} (id=${JSON.stringify(job.id)}, status=${JSON.stringify(job.status)})`,
+        );
+      throw new Error(
+        `Child evidence cannot seal while predecessor jobs are active in attempt ${attempt} (${activeJobs.length}): ${examples.join(", ")}`,
+      );
     }
     attempts.push({ runAttempt: attempt, jobs: allJobs });
   }
@@ -153,8 +163,6 @@ function seal() {
       .filter(([key]) => key !== "dispatch_id")
       .map(([key, value]) => [key, String(value)]),
   );
-  // The uploader is still active. Consumers must independently require its success
-  // and the completed child conclusion before accepting these predecessor facts.
   const receipt = canonicalizeJsonValue({
     schema: "openclaw.full-release-child-evidence/v1",
     repository,
@@ -167,11 +175,17 @@ function seal() {
     dispatchId,
     sourceParentRunId: parent[1],
     sourceParentAttempt: Number(parent[2]),
-    workloadConclusion: composite.jobs.every((job) =>
-      ["success", "neutral"].includes(job.conclusion),
-    )
-      ? "success"
-      : "failure",
+    workloadConclusion:
+      (role !== "stableClientCompatibility" ||
+        terminalPolicyPass({
+          key: role,
+          jobs: composite.jobs,
+          status: "completed",
+          conclusion: "success",
+        })) &&
+      composite.jobs.every((job) => ["success", "neutral"].includes(job.conclusion))
+        ? "success"
+        : "failure",
     inputs: inputsWithoutDispatch,
     publisher: { jobId: String(publisher.id), jobName: PUBLISHER_JOB },
     ...composite,
@@ -187,7 +201,7 @@ function seal() {
 }
 
 try {
-  seal();
+  await seal();
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

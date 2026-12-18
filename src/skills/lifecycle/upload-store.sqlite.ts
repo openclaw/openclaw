@@ -1,5 +1,3 @@
-import type { DatabaseSync } from "node:sqlite";
-// SQLite ownership helpers for Gateway skill-upload staging.
 import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
@@ -10,6 +8,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB as OpenClawStateDatabase } from "../../state/openclaw-state-db.generated.js";
 import {
   openOpenClawStateDatabase,
@@ -24,7 +23,6 @@ export type SkillUploadDatabase = Pick<
   OpenClawStateDatabase,
   "skill_upload_chunks" | "skill_uploads" | "state_leases"
 >;
-// Archive bytes belong to the authoritative install claim, not metadata retries.
 export function selectSkillUploadMetadata(kysely: Kysely<SkillUploadDatabase>) {
   return kysely
     .selectFrom("skill_uploads")
@@ -48,16 +46,6 @@ export type SkillUploadMetadataRow = InferResult<
   ReturnType<typeof selectSkillUploadMetadata>
 >[number];
 
-export function resolveSkillUploadDatabaseOptions(options: {
-  env?: NodeJS.ProcessEnv;
-  path?: string;
-}): OpenClawStateDatabaseOptions {
-  return {
-    ...(options.env ? { env: options.env } : {}),
-    ...(options.path ? { path: options.path } : {}),
-  };
-}
-
 function openSkillUploadDatabase(options: OpenClawStateDatabaseOptions) {
   const database = openOpenClawStateDatabase(options);
   return {
@@ -67,7 +55,7 @@ function openSkillUploadDatabase(options: OpenClawStateDatabaseOptions) {
 }
 
 export function deleteSkillUploadState(
-  db: DatabaseSync,
+  db: EngineConnection,
   kysely: Kysely<SkillUploadDatabase>,
   uploadId: string,
 ): void {
@@ -117,7 +105,7 @@ export function deleteOwnedSkillUpload(
 }
 
 export function hasLiveSkillUploadInstallLease(
-  db: DatabaseSync,
+  db: EngineConnection,
   kysely: Kysely<SkillUploadDatabase>,
   uploadId: string,
   nowMs: number,
@@ -136,7 +124,7 @@ export function hasLiveSkillUploadInstallLease(
 }
 
 export function deleteExpiredSkillUploadUnlessLeasedInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { uploadId: string; nowMs: number },
 ): "active" | "deleted" | "leased" | "missing" {
   const kysely = getNodeSqliteKysely<SkillUploadDatabase>(db);
@@ -208,8 +196,16 @@ export function requireUploadMetadata(
   options: OpenClawStateDatabaseOptions,
 ): SkillUploadMetadataRow {
   const { database, kysely } = openSkillUploadDatabase(options);
+  return requireUploadMetadataInDatabase(database.db, kysely, uploadId);
+}
+
+export function requireUploadMetadataInDatabase(
+  db: EngineConnection,
+  kysely: Kysely<SkillUploadDatabase>,
+  uploadId: string,
+): SkillUploadMetadataRow {
   const row = executeSqliteQueryTakeFirstSync(
-    database.db,
+    db,
     selectSkillUploadMetadata(kysely).where("upload_id", "=", uploadId),
   );
   if (!row) {

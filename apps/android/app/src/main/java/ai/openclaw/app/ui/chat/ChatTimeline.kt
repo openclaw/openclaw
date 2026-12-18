@@ -11,6 +11,13 @@ import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 
+internal data class ChatTimelineTool(
+  val key: String,
+  val activity: ChatToolActivity,
+) {
+  val identity: Pair<String, String?> get() = key to activity.toolCallId
+}
+
 internal sealed class ChatTimelineItem {
   data class Message(
     val message: ChatMessage,
@@ -40,16 +47,17 @@ internal sealed class ChatTimelineItem {
 
   data class ToolActivity(
     val key: String,
-    val tools: List<ChatToolActivity>,
+    val tools: List<ChatTimelineTool>,
     val turnBoundary: Boolean = false,
     /** Results render at the call, but only a later source answer can cover a failure. */
     val lastFailureMessageIndex: Int = -1,
     val hasUnresolvedTools: Boolean = false,
     val knownRunIds: Set<String> = emptySet(),
     val disclosureKey: String = key,
-    val toolKeys: List<String> = tools.mapIndexed { index, tool -> tool.toolCallId ?: "anonymous:$index" },
-    val liveTools: Map<String, ChatPendingToolCall> = emptyMap(),
-    val settledToolKeys: Set<String> = emptySet(),
+    val liveTools: Map<Pair<String, String?>, ChatPendingToolCall> = emptyMap(),
+    val settledToolKeys: Set<Pair<String, String?>> = emptySet(),
+    /** Live calls keep their transcript scope when completed replies split disclosures. */
+    val toolScope: String = disclosureKey,
   ) : ChatTimelineItem()
 
   data class QuestionPrompt(
@@ -87,6 +95,7 @@ internal sealed class ChatTimelineItem {
 internal enum class SystemDividerKind {
   Compaction,
   Reset,
+  ProjectMove,
 }
 
 internal data class ChatTimeline(
@@ -106,6 +115,7 @@ internal data class PreparedChatHistory(
   val workSpans: List<PreparedChatWorkSpan>,
   val toolScope: String,
   val toolScopesByRun: Map<String, String>,
+  val liveDisclosureKeys: Map<String, String>,
 )
 
 internal fun prepareChatHistory(
@@ -115,6 +125,21 @@ internal fun prepareChatHistory(
 ): PreparedChatHistory {
   val toolScopes = toolScopes(messages)
   val rows = buildTranscriptTimeline(messages, toolScopes)
+  val workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey)
+  val toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap()
+  val liveDisclosureKeys = mutableMapOf<String, String>()
+  var spanIndex = 0
+  rows.forEachIndexed { index, row ->
+    if (row is ChatTimelineItem.ToolActivity) {
+      liveDisclosureKeys[row.toolScope]?.let { rows[index] = row.copy(disclosureKey = it) }
+    }
+    val span = workSpans.getOrNull(spanIndex) ?: return@forEachIndexed
+    if (index + 1 != span.endExclusive) return@forEachIndexed
+    spanIndex++
+    val run = span.completedRunId ?: return@forEachIndexed
+    val scope = toolScopesByRun[run] ?: return@forEachIndexed
+    liveDisclosureKeys[scope] = "$scope:after:$run"
+  }
   val latestUser =
     rows.asReversed().firstNotNullOfOrNull { item ->
       (item as? ChatTimelineItem.Message)?.message?.takeIf {
@@ -128,8 +153,6 @@ internal fun prepareChatHistory(
     latestUserMessageVersion = latestUser?.let(::stableMessageVersion),
     rawHistoryVersionPrefix =
       buildString {
-        append(messages.size)
-        append(':')
         append(latest?.id.orEmpty())
         append(':')
         append(latest?.role.orEmpty())
@@ -140,9 +163,10 @@ internal fun prepareChatHistory(
         append(":turnBoundary=")
         append(latest?.turnBoundary ?: false)
       },
-    workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey),
+    workSpans = workSpans,
     toolScope = messages.indexOfLast { it.startsToolScope() }.takeIf { it >= 0 }?.let { toolScopes[it] } ?: "root",
-    toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap(),
+    toolScopesByRun = toolScopesByRun,
+    liveDisclosureKeys = liveDisclosureKeys,
   )
 }
 
@@ -189,20 +213,9 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
     }
-  val items = projectToolActivity(sourceItems, rows, pendingToolCalls, toolScope, toolScopesByRun)
+  val items = projectToolActivity(sourceItems, pendingToolCalls)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
-  if (items.isEmpty()) {
-    return ChatTimeline(
-      items = items,
-      readAnchorIndex = null,
-      latestContentIndex = null,
-      latestUserMessageId = null,
-      latestUserMessageVersion = null,
-      latestContentVersion = "",
-    )
-  }
-
-  val latestContentIndex = 0
+  val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
   // reader anchor even after streaming rows collapse into a finished reply.
   val readAnchorIndex = latestUserIndex ?: latestContentIndex
@@ -211,17 +224,21 @@ internal fun PreparedChatHistory.buildTimeline(
     items = items,
     readAnchorIndex = readAnchorIndex,
     latestContentIndex = latestContentIndex,
-    latestUserMessageId = latestUserMessageId,
-    latestUserMessageVersion = latestUserMessageVersion,
+    latestUserMessageId = latestUserMessageId.takeIf { latestContentIndex != null },
+    latestUserMessageVersion = latestUserMessageVersion.takeIf { latestContentIndex != null },
     latestContentVersion =
-      latestContentVersion(
-        rawHistoryVersionPrefix,
-        pendingRunCount,
-        pendingToolCalls,
-        stream,
-        outboxItems + recoveryOutboxItems,
-        questions,
-      ),
+      if (latestContentIndex == null) {
+        ""
+      } else {
+        latestContentVersion(
+          rawHistoryVersionPrefix,
+          pendingRunCount,
+          pendingToolCalls,
+          stream,
+          outboxItems + recoveryOutboxItems,
+          questions,
+        )
+      },
   )
 }
 
@@ -234,9 +251,9 @@ internal fun ChatMessage.isForwardedBoundary(): Boolean =
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
   toolScopes: List<String>,
-): List<ChatTimelineItem> {
+): MutableList<ChatTimelineItem> {
   val toolsByMessage = projectTranscriptToolActivity(messages)
-  return buildList {
+  return mutableListOf<ChatTimelineItem>().apply {
     val completedTools = mutableListOf<TranscriptTool>()
     var completedToolsKey: String? = null
     var completedToolsTurnBoundary = false
@@ -248,7 +265,7 @@ private fun buildTranscriptTimeline(
 
     fun flushToolActivity() {
       if (completedTools.isEmpty()) return
-      add(ChatTimelineItem.ToolActivity(checkNotNull(completedToolsKey), coalesceToolActivity(completedTools), completedToolsTurnBoundary, lastFailureMessageIndex, hasUnresolvedTools, completedToolsRunIds, toolScope, coalescedToolKeys(completedTools, checkNotNull(completedToolsKey)), settledToolKeys = settledToolKeys(completedTools, checkNotNull(completedToolsKey))))
+      add(ChatTimelineItem.ToolActivity(checkNotNull(completedToolsKey), coalesceToolActivity(completedTools, checkNotNull(completedToolsKey)), completedToolsTurnBoundary, lastFailureMessageIndex, hasUnresolvedTools, completedToolsRunIds, toolScope, settledToolKeys = settledToolKeys(completedTools, checkNotNull(completedToolsKey))))
       completedTools.clear()
       completedToolsKey = null
       completedToolsTurnBoundary = false
@@ -302,7 +319,7 @@ private fun buildTranscriptTimeline(
           classified?.let(::add)
         }
         if (tools.isNotEmpty()) {
-          add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(tools), pendingTurnBoundary, lastFailure, unresolvedTools, knownRunIds, toolScope, coalescedToolKeys(tools, key), settledToolKeys = settledToolKeys(tools, key)))
+          add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(tools, key), pendingTurnBoundary, lastFailure, unresolvedTools, knownRunIds, toolScope, settledToolKeys = settledToolKeys(tools, key)))
           pendingTurnBoundary = false
         }
       }
@@ -360,6 +377,7 @@ private fun stableMessageVersion(message: ChatMessage): String {
   val role = message.role.trim().lowercase()
   val idempotencyKey = message.idempotencyKey?.trim().orEmpty()
   if (idempotencyKey.isNotEmpty()) return "$role:idempotency:$idempotencyKey"
+  message.entryId?.let { return "$role:entry:$it" }
 
   return buildString {
     append(role)
@@ -516,6 +534,14 @@ private fun classifyTranscriptMessage(
         )
       }
 
+      "project-move" -> {
+        ChatTimelineItem.SystemDivider(
+          key = "divider:project-move:$keySuffix",
+          kind = SystemDividerKind.ProjectMove,
+          label = nativeString("Moved to the \$project project", marker.projectName.orEmpty()),
+        )
+      }
+
       else -> {
         null
       }
@@ -525,24 +551,21 @@ private fun classifyTranscriptMessage(
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
-    val label: String
-    val body: String
-    when (provenance.sourceTool) {
-      "main_session_restart_recovery" -> {
-        label = nativeString("System · restart recovery")
-        body = nativeString("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
-      }
+    val (label, body) =
+      when (provenance.sourceTool) {
+        "main_session_restart_recovery" -> {
+          nativeString("System · restart recovery") to
+            nativeString("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
+        }
 
-      "restart-sentinel" -> {
-        label = nativeString("System · gateway restarted")
-        body = rawBody
-      }
+        "restart-sentinel" -> {
+          nativeString("System · gateway restarted") to rawBody
+        }
 
-      else -> {
-        label = nativeString("System")
-        body = rawBody
+        else -> {
+          nativeString("System") to rawBody
+        }
       }
-    }
     if (body.isBlank()) return null
     val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     return ChatTimelineItem.SystemNotice(
@@ -579,15 +602,12 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
   val calls = mutableMapOf<String, MutableMap<String?, TranscriptTool>>()
   var turnRunId: String? = null
   messages.forEachIndexed { messageIndex, message ->
-    if (message.turnBoundary || message.isForwardedBoundary()) {
+    // A later turn may reuse a harness-local call ID.
+    if (message.turnBoundary || message.isForwardedBoundary() || message.transcriptMarker != null) {
       calls.clear()
       turnRunId = null
     }
-    // A later turn may reuse a harness-local call ID.
-    if (message.transcriptMarker != null) {
-      calls.clear()
-      turnRunId = null
-    } else if (message.role.equals("user", ignoreCase = true)) {
+    if (message.transcriptMarker == null && message.role.equals("user", ignoreCase = true)) {
       val continuesRun = turnRunId != null && message.steerTargetRunId == turnRunId
       if (!continuesRun) {
         // Known runs can finish after a newer prompt. Only unattributed calls are
@@ -660,16 +680,19 @@ private fun mergeToolActivity(
     activityPrepared = next.activityPrepared || previous.activityPrepared,
   )
 
-private fun coalesceToolActivity(parts: List<TranscriptTool>): List<ChatToolActivity> {
-  val merged = linkedMapOf<Triple<String?, String?, Int>, ChatToolActivity>()
+private fun coalesceToolActivity(
+  parts: List<TranscriptTool>,
+  source: String,
+): List<ChatTimelineTool> {
+  val merged = linkedMapOf<Triple<String?, String?, Int>, ChatTimelineTool>()
   parts.forEachIndexed { index, part ->
     val key = Triple(part.runId, part.activity.toolCallId, if (part.activity.toolCallId == null) index else -1)
     val previous = merged[key]
     merged[key] =
       if (previous == null) {
-        part.activity
+        ChatTimelineTool(part.presentationKey(source, index), part.activity)
       } else {
-        mergeToolActivity(previous, part.activity)
+        previous.copy(activity = mergeToolActivity(previous.activity, part.activity))
       }
   }
   return merged.values.toList()
@@ -679,18 +702,18 @@ private fun ChatMessage.startsToolScope(): Boolean = role.equals("user", ignoreC
 
 internal fun ChatMessage.toolScopeKey(): String = idempotencyKey ?: entryId ?: id
 
-private fun coalescedToolKeys(
-  parts: List<TranscriptTool>,
+private fun TranscriptTool.presentationKey(
   source: String,
-): List<String> = parts.mapIndexed { index, part -> "${part.runId.orEmpty()}:${part.activity.toolCallId ?: "anonymous:$source:$index"}" }.distinct()
+  index: Int,
+): String = "${runId.orEmpty()}:${activity.toolCallId ?: "anonymous:$source:$index"}"
 
 private fun settledToolKeys(
   parts: List<TranscriptTool>,
   source: String,
-): Set<String> =
+): Set<Pair<String, String?>> =
   parts
     .mapIndexedNotNull { index, part ->
-      if (part.pending) null else "${part.runId.orEmpty()}:${part.activity.toolCallId ?: "anonymous:$source:$index"}"
+      if (part.pending) null else part.presentationKey(source, index) to part.activity.toolCallId
     }.toSet()
 
 private fun toolScopes(messages: List<ChatMessage>): List<String> {

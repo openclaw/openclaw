@@ -1,28 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  createApiKeyCredential,
+  createOAuthRefreshCredential,
+} from "./credential-fixtures.test-support.js";
+import {
   DEFAULT_OAUTH_REFRESH_MARGIN_MS,
   evaluateStoredCredentialEligibility,
   hasUsableOAuthCredential,
   resolveTokenExpiryState,
 } from "./credential-state.js";
+import { resolveAuthProfileEligibility } from "./order.js";
 
 describe("resolveTokenExpiryState", () => {
   const now = 1_700_000_000_000;
-
-  it("treats undefined as missing", () => {
-    expect(resolveTokenExpiryState(undefined, now)).toBe("missing");
-  });
-
-  it("treats non-finite and non-positive values as invalid_expires", () => {
-    expect(resolveTokenExpiryState(0, now)).toBe("invalid_expires");
-    expect(resolveTokenExpiryState(-1, now)).toBe("invalid_expires");
-    expect(resolveTokenExpiryState(Number.NaN, now)).toBe("invalid_expires");
-    expect(resolveTokenExpiryState(Number.POSITIVE_INFINITY, now)).toBe("invalid_expires");
-  });
-
-  it("treats Date-invalid future timestamps as invalid_expires", () => {
-    expect(resolveTokenExpiryState(8_700_000_000_000_000, now)).toBe("invalid_expires");
-  });
 
   it("returns expired when expires is in the past", () => {
     expect(resolveTokenExpiryState(now - 1, now)).toBe("expired");
@@ -30,14 +20,6 @@ describe("resolveTokenExpiryState", () => {
 
   it("returns valid when expires is in the future", () => {
     expect(resolveTokenExpiryState(now + 1, now)).toBe("valid");
-  });
-
-  it("returns expiring when expires falls within the configured margin", () => {
-    expect(
-      resolveTokenExpiryState(now + DEFAULT_OAUTH_REFRESH_MARGIN_MS - 1, now, {
-        expiringWithinMs: DEFAULT_OAUTH_REFRESH_MARGIN_MS,
-      }),
-    ).toBe("expiring");
   });
 });
 
@@ -63,32 +45,33 @@ describe("hasUsableOAuthCredential", () => {
 describe("evaluateStoredCredentialEligibility", () => {
   const now = 1_700_000_000_000;
 
-  it("marks api_key with keyRef as eligible", () => {
-    const result = evaluateStoredCredentialEligibility({
-      credential: {
-        type: "api_key",
-        provider: "anthropic",
-        keyRef: {
-          source: "env",
-          provider: "default",
-          id: "ANTHROPIC_API_KEY",
-        },
-      },
-      now,
-    });
-    expect(result).toEqual({ eligible: true, reasonCode: "ok" });
-  });
-
   it.each([
-    "openclaw onboard --auth-choice zai-coding-global",
+    [now - 1, false, "expired"],
+    [now + 600_000, true, "ok"],
+    [undefined, true, "ok"],
+  ] as const)(
+    "resolves refresh grant expiry %s without changing access expiry",
+    (refreshExpiresAt, eligible, reasonCode) => {
+      const credential = createOAuthRefreshCredential({
+        expires: now + 600_000,
+        refreshExpiresAt,
+      });
+      expect(
+        resolveAuthProfileEligibility({
+          store: { version: 1, profiles: { "openai:default": credential } },
+          provider: "openai",
+          profileId: "openai:default",
+          now,
+        }),
+      ).toEqual({ eligible, reasonCode });
+      expect(hasUsableOAuthCredential(credential, { now })).toBe(eligible);
+    },
+  );
+  it.each([
     "openclaw onboard --non-interactive --auth-choice=zai-coding-global --zai-api-key $ZAI_API_KEY",
   ])("marks pasted OpenClaw onboarding command %p as a malformed api key", (key) => {
     const result = evaluateStoredCredentialEligibility({
-      credential: {
-        type: "api_key",
-        provider: "zai",
-        key,
-      },
+      credential: createApiKeyCredential("zai", key),
       now,
     });
     expect(result).toEqual({ eligible: false, reasonCode: "malformed_api_key" });

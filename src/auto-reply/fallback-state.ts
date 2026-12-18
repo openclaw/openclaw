@@ -1,10 +1,13 @@
-/** Formats model-fallback notice state for UI/status messages and persisted transition tracking. */
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { formatRawAssistantErrorForUi } from "../agents/embedded-agent-helpers.js";
+import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
+import {
+  isProviderRefusalFallbackAttempt,
+  PROVIDER_REFUSAL_FAILOVER_LABEL,
+} from "../agents/model-fallback.types.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatRawAssistantErrorForUi } from "../shared/assistant-error-format.js";
 import type { FallbackNoticeState } from "../status/fallback-notice-state.js";
 import type { RuntimeFallbackAttempt } from "./reply/agent-runner-execution.types.js";
 
@@ -20,23 +23,19 @@ const TRANSIENT_FALLBACK_REASONS = new Set([
 const TRANSIENT_ERROR_DETAIL_HINT_RE =
   /\b(?:429|5\d\d|too many requests|usage limit|quota|try again in|retry[- ]after|seconds?|minutes?|hours?|temporarily unavailable|overloaded|service unavailable|throttl\w*)\b/i;
 
-function truncateFallbackReasonPart(value: string, max = FALLBACK_REASON_PART_MAX): string {
-  const text = value.replace(/\s+/g, " ").trim();
-  if (text.length <= max) {
-    return text;
-  }
-  return `${truncateUtf16Safe(text, max - 1).trimEnd()}…`;
+function truncateFallbackReasonPart(value: string): string {
+  return truncateWithMarker(value.replace(/\s+/g, " ").trim(), FALLBACK_REASON_PART_MAX, {
+    marker: "…",
+    reserve: 1,
+    trimEnd: true,
+  });
 }
 
 function formatFallbackAttemptErrorPreview(attempt: RuntimeFallbackAttempt): string | undefined {
   const rawError = attempt.error?.trim();
-  if (!rawError) {
+  if (!rawError || !attempt.reason || !TRANSIENT_FALLBACK_REASONS.has(attempt.reason)) {
     return undefined;
   }
-  if (!attempt.reason || !TRANSIENT_FALLBACK_REASONS.has(attempt.reason)) {
-    return undefined;
-  }
-  // Only expose transient-looking raw details; permanent/auth errors can leak noisy provider text.
   if (!TRANSIENT_ERROR_DETAIL_HINT_RE.test(rawError)) {
     return undefined;
   }
@@ -50,8 +49,19 @@ function formatFallbackAttemptErrorPreview(attempt: RuntimeFallbackAttempt): str
   return formatted;
 }
 
-function formatFallbackAttemptReason(attempt: RuntimeFallbackAttempt): string {
-  const errorPreview = formatFallbackAttemptErrorPreview(attempt);
+function formatFallbackAttemptReason(
+  attempt: RuntimeFallbackAttempt,
+  includeErrorDetails = true,
+): string {
+  if (isProviderRefusalFallbackAttempt(attempt)) {
+    return PROVIDER_REFUSAL_FAILOVER_LABEL;
+  }
+  if (attempt.reason === "auth") {
+    return attempt.authProfileReason === "expired"
+      ? `${attempt.provider} sign-in expired`
+      : "sign-in failed";
+  }
+  const errorPreview = includeErrorDetails ? formatFallbackAttemptErrorPreview(attempt) : undefined;
   if (errorPreview) {
     return errorPreview;
   }
@@ -59,36 +69,30 @@ function formatFallbackAttemptReason(attempt: RuntimeFallbackAttempt): string {
   if (reason) {
     return reason.replace(/_/g, " ");
   }
+  if (!includeErrorDetails) {
+    return "error";
+  }
   const code = attempt.code?.trim();
-  if (code) {
-    return code;
-  }
-  if (typeof attempt.status === "number") {
-    return `HTTP ${attempt.status}`;
-  }
-  return truncateFallbackReasonPart(attempt.error || "error");
+  return (
+    code ||
+    (attempt.status !== undefined
+      ? `HTTP ${attempt.status}`
+      : truncateFallbackReasonPart(attempt.error || "error"))
+  );
 }
 
-function formatFallbackAttemptSummary(attempt: RuntimeFallbackAttempt): string {
-  return `${buildModelCatalogRef(attempt.provider, attempt.model)} ${formatFallbackAttemptReason(attempt)}`;
-}
-
-function buildFallbackReasonSummary(attempts: RuntimeFallbackAttempt[]): string {
+function buildFallbackReasonSummary(
+  attempts: RuntimeFallbackAttempt[],
+  includeErrorDetails = true,
+): string {
   const firstAttempt = attempts[0];
   const firstReason = firstAttempt
-    ? formatFallbackAttemptReason(firstAttempt)
+    ? formatFallbackAttemptReason(firstAttempt, includeErrorDetails)
     : "selected model unavailable";
   const moreAttempts = attempts.length > 1 ? ` (+${attempts.length - 1} more attempts)` : "";
   return `${truncateFallbackReasonPart(firstReason)}${moreAttempts}`;
 }
 
-function buildFallbackAttemptSummaries(attempts: RuntimeFallbackAttempt[]): string[] {
-  return attempts.map((attempt) =>
-    truncateFallbackReasonPart(formatFallbackAttemptSummary(attempt)),
-  );
-}
-
-/** Builds the visible notice shown when runtime falls back from the selected model. */
 export function buildFallbackNotice(params: {
   selectedProvider: string;
   selectedModel: string;
@@ -96,17 +100,17 @@ export function buildFallbackNotice(params: {
   activeModel: string;
   attempts: RuntimeFallbackAttempt[];
   cfg?: OpenClawConfig;
+  includeErrorDetails?: boolean;
 }): string | null {
   const selected = buildModelCatalogRef(params.selectedProvider, params.selectedModel);
   const active = buildModelCatalogRef(params.activeProvider, params.activeModel);
   if (areRuntimeModelRefsEquivalent(selected, active, { config: params.cfg })) {
     return null;
   }
-  const reasonSummary = buildFallbackReasonSummary(params.attempts);
+  const reasonSummary = buildFallbackReasonSummary(params.attempts, params.includeErrorDetails);
   return `↪️ Model Fallback: ${active} (selected ${selected}; ${reasonSummary})`;
 }
 
-/** Builds the visible notice shown after a successful embedded provider-policy retry. */
 export function buildProviderPolicyRetryNotice(params: {
   provider: string;
   model: string;
@@ -121,7 +125,6 @@ export function buildProviderPolicyRetryNotice(params: {
   return `↪️ Retried on ${label}`;
 }
 
-/** Builds the visible notice shown when runtime returns to the selected model. */
 export function buildFallbackClearedNotice(params: {
   selectedProvider: string;
   selectedModel: string;
@@ -129,43 +132,12 @@ export function buildFallbackClearedNotice(params: {
 }): string {
   const selected = buildModelCatalogRef(params.selectedProvider, params.selectedModel);
   const previous = normalizeOptionalString(params.previousActiveModel);
-  if (previous && previous !== selected) {
-    return `↪️ Model Fallback cleared: ${selected} (was ${previous})`;
-  }
-  return `↪️ Model Fallback cleared: ${selected}`;
+  return `↪️ Model Fallback cleared: ${selected}${previous && previous !== selected ? ` (was ${previous})` : ""}`;
 }
 
-type ResolvedFallbackTransition = {
-  selectedModelRef: string;
-  activeModelRef: string;
-  fallbackActive: boolean;
-  fallbackTransitioned: boolean;
-  fallbackCleared: boolean;
-  reasonSummary: string;
-  attemptSummaries: string[];
-  previousState: {
-    selectedModel?: string;
-    activeModel?: string;
-    reason?: string;
-  };
-  nextState: {
-    selectedModel?: string;
-    activeModel?: string;
-    reason?: string;
-  };
-  stateChanged: boolean;
-};
-
-/** Resolves fallback state transitions and the next persisted notice-state fields. */
-export function resolveFallbackTransition(params: {
-  selectedProvider: string;
-  selectedModel: string;
-  activeProvider: string;
-  activeModel: string;
-  attempts: RuntimeFallbackAttempt[];
-  state?: FallbackNoticeState;
-  cfg?: OpenClawConfig;
-}): ResolvedFallbackTransition {
+export function resolveFallbackTransition(
+  params: Parameters<typeof buildFallbackNotice>[0] & { state?: FallbackNoticeState },
+) {
   const selectedModelRef = buildModelCatalogRef(params.selectedProvider, params.selectedModel);
   const activeModelRef = buildModelCatalogRef(params.activeProvider, params.activeModel);
   const previousState = {
@@ -179,13 +151,10 @@ export function resolveFallbackTransition(params: {
     activeModelRef,
     comparisonOptions,
   );
-  const fallbackTransitioned =
-    fallbackActive &&
-    (previousState.selectedModel !== selectedModelRef ||
-      previousState.activeModel !== activeModelRef);
   const previousStateMatchesCurrent =
     previousState.selectedModel === selectedModelRef &&
     previousState.activeModel === activeModelRef;
+  const fallbackTransitioned = fallbackActive && !previousStateMatchesCurrent;
   const previousStateWasRealFallback = previousStateMatchesCurrent
     ? fallbackActive
     : Boolean(
@@ -199,12 +168,16 @@ export function resolveFallbackTransition(params: {
       );
   const fallbackCleared = !fallbackActive && previousStateWasRealFallback;
   const reasonSummary = buildFallbackReasonSummary(params.attempts);
-  const attemptSummaries = buildFallbackAttemptSummaries(params.attempts);
+  const attemptSummaries = params.attempts.map((attempt) =>
+    truncateFallbackReasonPart(
+      `${buildModelCatalogRef(attempt.provider, attempt.model)} ${formatFallbackAttemptReason(attempt)}`,
+    ),
+  );
   const nextState = fallbackActive
     ? {
         selectedModel: selectedModelRef,
         activeModel: activeModelRef,
-        reason: reasonSummary,
+        reason: buildFallbackReasonSummary(params.attempts, params.includeErrorDetails),
       }
     : {
         selectedModel: undefined,

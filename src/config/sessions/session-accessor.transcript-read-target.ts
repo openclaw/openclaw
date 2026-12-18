@@ -3,7 +3,7 @@ import {
   resolveConcreteSessionStorePath,
   resolveExplicitSessionStorePathForScope,
 } from "./paths.js";
-import { resolveSessionEntry } from "./session-accessor.sqlite-exact-read.js";
+import { resolveSessionEntryReadOnly } from "./session-accessor.sqlite-exact-read.js";
 import type {
   SessionTranscriptReadScope,
   SessionTranscriptReadTarget,
@@ -29,7 +29,6 @@ export function prepareSessionTranscriptReadTargetCore(
   if (!storePath) {
     throw new Error("Transcript reads require a concrete session store path");
   }
-  // Entry validation remains a reader-time operation; preparation carries only its scope.
   const entryValidationScope =
     sessionKey && scope.sessionEntry?.sessionId !== scope.sessionId
       ? { agentId, ...(scope.env ? { env: scope.env } : {}), sessionKey, storePath }
@@ -37,7 +36,6 @@ export function prepareSessionTranscriptReadTargetCore(
   return { agentId, sessionKey, storePath, entryValidationScope };
 }
 
-/** Resolve a prepared store directly; only unbound callers need runtime configuration. */
 export function resolveSessionTranscriptReadTargetCore(
   scope: SessionTranscriptReadScope,
   resolveDefaultStorePath?: (scope: SessionTranscriptReadScope & { agentId: string }) => string,
@@ -45,7 +43,7 @@ export function resolveSessionTranscriptReadTargetCore(
   const { agentId, sessionKey, storePath, entryValidationScope } =
     prepareSessionTranscriptReadTargetCore(scope, resolveDefaultStorePath);
   const resolved = entryValidationScope
-    ? resolveSessionEntry(entryValidationScope, { readOnly: true })
+    ? resolveSessionEntryReadOnly(entryValidationScope)
     : undefined;
   const resolvedSessionKey = resolved?.normalizedKey ?? sessionKey;
   return {

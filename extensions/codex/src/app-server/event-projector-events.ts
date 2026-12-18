@@ -1,14 +1,16 @@
 import {
   embeddedAgentLog,
   emitAgentEvent as emitGlobalAgentEvent,
+  formatSubagentProgressReference,
   projectAgentActivityItem,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asFiniteNumber,
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
+import { readCodexAppServerWarningMessage } from "./client-notifications.js";
 import {
   isNonSuccessItemStatus,
   isProjectedNativeToolItem,
@@ -24,6 +26,7 @@ import {
   isCommandBearingToolItem,
   itemToolArgs,
   itemToolResult,
+  itemTranscriptResultText,
   projectCodexToolActivity,
   shouldSuppressChannelProgressForItem,
 } from "./event-projector-tool-items.js";
@@ -35,10 +38,9 @@ import { CodexToolTranscriptProjection } from "./event-projector-tool-transcript
 import { readHookOutputEntries, readNullableString } from "./event-projector-values.js";
 import { isJsonObject, type CodexThreadItem, type JsonObject } from "./protocol.js";
 
-type AgentEvent = Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0];
+type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 
-/** Downstream event consumers must never corrupt the canonical Codex turn projection. */
-export function emitCodexAgentEvent(params: EmbeddedRunAttemptParams, event: AgentEvent): void {
+export function emitCodexAgentEvent(params: CodexRunAttemptParams, event: AgentEvent): void {
   try {
     emitGlobalAgentEvent({
       runId: params.runId,
@@ -97,17 +99,11 @@ function normalizeApprovalReviewStatus(status: string | undefined): string | und
 const GUARDIAN_TIMEOUT_WARNING =
   "Automatic approval review timed out while evaluating the requested approval.";
 
-// These routine Codex diagnostics lack structured codes. Match complete templates so only
-// host-managed notices stay log-only and other actionable warnings still reach chat.
-const LOG_ONLY_CODEX_WARNING_PATTERNS = [
-  /^Configured service tier `[^`\r\n]+` is not advertised as supported for model `[^`\r\n]+` and will be omitted from requests\.$/,
-  /^Code Mode is enabled in configuration, but model `[^`\r\n]+` does not advertise Code Mode support\. This may degrade model performance\. Disable `features\.code_mode` and `features\.code_mode_only`, or select a model whose metadata enables Code Mode\.$/,
-];
-
 export function projectNormalizedToolItem(params: {
   phase: "start" | "result";
   item: CodexThreadItem | undefined;
   detailMode?: ToolProgressDetailMode;
+  outputTextByItem?: ReadonlyMap<string, string>;
 }): NormalizedToolItemProjection | undefined {
   const { item } = params;
   if (!item || !isProjectedNativeToolItem(item)) {
@@ -122,7 +118,15 @@ export function projectNormalizedToolItem(params: {
   const commandBearing = isCommandBearingToolItem(item, args);
   const meta = itemMeta(item, params.detailMode);
   const emit = shouldEmitTranscriptToolProgress(name);
-  const result = emit && params.phase === "result" ? itemToolResult(item) : undefined;
+  const metadata = emit && params.phase === "result" ? itemToolResult(item) : undefined;
+  const result =
+    emit && params.phase === "result" && item.type === "commandExecution"
+      ? {
+          text: itemTranscriptResultText(item, params.outputTextByItem),
+          exitCode: item.exitCode,
+          details: metadata,
+        }
+      : metadata;
   const event = emit
     ? {
         stream: "tool",
@@ -203,8 +207,6 @@ export class CodexEventProjection {
     const riskLevel = review ? readString(review, "riskLevel") : undefined;
     const userAuthorization = review ? readString(review, "userAuthorization") : undefined;
     const rationale = review ? readNullableString(review, "rationale") : undefined;
-    // Codex emits the routine warning immediately before its structured terminal fact.
-    // Exact byte equality consumes only that duplicate; every other warning is flushed.
     const expectedWarning =
       status === "timed_out"
         ? GUARDIAN_TIMEOUT_WARNING
@@ -289,12 +291,8 @@ export class CodexEventProjection {
   }
 
   handleWarning(params: JsonObject): void {
-    const summary = readString(params, "summary") ?? readString(params, "message");
-    const details = readString(params, "details");
-    const message = [summary, details].filter(Boolean).join("\n");
-    if (LOG_ONLY_CODEX_WARNING_PATTERNS.some((pattern) => pattern.test(message))) {
-      embeddedAgentLog.warn(message);
-    } else if (message) {
+    const message = readCodexAppServerWarningMessage(params);
+    if (message) {
       this.emitAgentEvent({ stream: "notice", data: { phase: "warning", message } });
     }
   }
@@ -314,7 +312,6 @@ export class CodexEventProjection {
         data: { fromModel, toModel, ...(reason ? { reason } : {}) },
       });
       if (reason === "highRiskCyberActivity") {
-        this.cyberNoticeState = "fallback";
         this.emitCyberNotice("fallback", { model: fromModel, fallbackModel: toModel });
       }
     }
@@ -335,7 +332,6 @@ export class CodexEventProjection {
     ) {
       return;
     }
-    this.cyberNoticeState = "buffering";
     const model = readString(params, "model");
     const fallbackModel = readString(params, "fasterModel");
     this.emitCyberNotice("buffering", {
@@ -348,7 +344,6 @@ export class CodexEventProjection {
     if (codexErrorInfo !== "cyberPolicy" || this.cyberNoticeState === "blocked") {
       return;
     }
-    this.cyberNoticeState = "blocked";
     this.emitCyberNotice("blocked", { model: this.responseModel ?? model });
   }
 
@@ -367,7 +362,6 @@ export class CodexEventProjection {
     if (this.cyberNoticeState !== "buffering") {
       return;
     }
-    this.cyberNoticeState = undefined;
     this.emitCyberNotice("cleared");
   }
 
@@ -375,6 +369,7 @@ export class CodexEventProjection {
     state: "buffering" | "blocked" | "fallback" | "cleared",
     models: { model?: string; fallbackModel?: string } = {},
   ): void {
+    this.cyberNoticeState = state === "cleared" ? undefined : state;
     if (this.provider !== "openai") {
       return;
     }
@@ -391,6 +386,7 @@ export class CodexEventProjection {
       stream: "run_status",
       data: {
         phase: "retrying",
+        reason: "codex_retry",
         message: rateLimited
           ? "Rate limited. The provider is retrying."
           : "Connection interrupted. The provider is retrying.",
@@ -465,11 +461,16 @@ export class CodexEventProjection {
       return;
     }
     const activity = item.type === "subAgentActivity";
-    // Activity notifications complete immediately, even when they announce a worker starting.
     if (activity && params.phase === "start") {
       return;
     }
     const subagent = activity || item.type === "collabAgentToolCall";
+    const references = activity
+      ? [readString(item, "agentThreadId")]
+      : Array.isArray(item.receiverThreadIds)
+        ? item.receiverThreadIds.filter((id): id is string => typeof id === "string")
+        : [];
+    const reference = references.map(formatSubagentProgressReference).filter(Boolean).join(", ");
     const kind = subagent ? "tool" : itemKind(item);
     if (!kind) {
       return;
@@ -478,7 +479,6 @@ export class CodexEventProjection {
     const args = itemToolArgs(item);
     const commandBearing = isCommandBearingToolItem(item, args);
     const subagentStatus = readString(item, activity ? "kind" : "status");
-    // Messaging can queue without starting a turn; it does not own the worker's live row.
     const interaction = activity && subagentStatus === "interacted";
     const status =
       subagent && subagentStatus === "interrupted"
@@ -496,6 +496,7 @@ export class CodexEventProjection {
                 : itemStatus(item);
     const meta = subagent
       ? [
+          reference,
           interaction ? "message sent" : activity ? subagentStatus : status,
           readString(item, activity ? "agentPath" : "tool"),
         ]
@@ -513,7 +514,7 @@ export class CodexEventProjection {
               : item.id,
           phase: params.phase,
           kind,
-          title: itemTitle(item),
+          title: subagent ? "Subagent" : itemTitle(item),
           ...(status ? { status } : {}),
           ...(status === undefined
             ? { summary: "Outcome unknown", title: `${itemTitle(item)} — outcome unknown` }
@@ -569,6 +570,7 @@ export class CodexEventProjection {
     const projection = projectNormalizedToolItem({
       ...params,
       detailMode: this.toolProgress.toolProgressDetailMode(),
+      outputTextByItem: this.toolProgress.outputTextByItem,
     });
     if (!projection || !params.item) {
       return;

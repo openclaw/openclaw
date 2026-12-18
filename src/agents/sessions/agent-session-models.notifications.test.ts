@@ -1,17 +1,16 @@
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { hasModelFallbackStop } from "../failover-error.js";
 import {
-  createTestSession,
+  createModelSelectionSession,
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
-import { createResourceLoader } from "./agent-session-loop-resource-loader.test-support.js";
 import type { ThinkingLevelSelectEvent } from "./extensions/types.js";
 import { SessionMetadataCommittedError } from "./session-manager-metadata-error.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
-import { SettingsManager } from "./settings-manager.js";
 
 const reasoningModel = {
   ...testModel,
@@ -31,30 +30,13 @@ async function createNotificationSession(
     model?: () => Promise<void>;
   } = {},
 ) {
-  const resourceLoader = createResourceLoader(
-    new Map([
-      [
-        "thinking_level_select",
-        [async (event: unknown) => options.thinking?.(event as ThinkingLevelSelectEvent)],
-      ],
-      ["model_select", [async () => options.model?.()]],
-    ]),
-  );
-  const fixture = await createTestSession({
+  return createModelSelectionSession({
     model: options.reasoning === false ? plainModel : reasoningModel,
-    settingsManager: SettingsManager.inMemory({
-      compaction: { enabled: false },
-      retry: { enabled: false },
-      defaultThinkingLevel: "high",
-    }),
-    resourceLoader,
-  });
-  fixture.modelRegistry.registerProvider(testModel.provider, {
-    api: testModel.api,
-    baseUrl: testModel.baseUrl,
     models: [reasoningModel, plainModel],
+    thinkingLevel: "high",
+    onThinkingSelect: async (event) => options.thinking?.(event),
+    onModelSelect: async () => options.model?.(),
   });
-  return { ...fixture, extensionRuntime: resourceLoader.getExtensions().runtime };
 }
 
 function notificationFailure(
@@ -136,8 +118,7 @@ describe("metadata notifications after publication", () => {
   });
 
   it("joins both started hooks and retains both notification failures", async () => {
-    const modelHookStarted = createDeferredCore();
-    const releaseModelHook = createDeferredCore();
+    const modelHookGate = createEnteredGate();
     const failures: Error[] = [];
     const fixture = await createNotificationSession({
       reasoning: false,
@@ -147,8 +128,7 @@ describe("metadata notifications after publication", () => {
         throw failure;
       },
       model: async () => {
-        modelHookStarted.resolve();
-        await releaseModelHook.promise;
+        await modelHookGate.hold();
         const failure = notificationFailure(fixture, new Error("model hook failed"));
         failures.push(failure);
         throw failure;
@@ -166,11 +146,11 @@ describe("metadata notifications after publication", () => {
       },
     );
     try {
-      await modelHookStarted.promise;
+      await modelHookGate.entered;
       await setImmediate();
       expect(settled).toBe(false);
     } finally {
-      releaseModelHook.resolve();
+      modelHookGate.release();
     }
     const failure = await outcome;
     expect(failure).toBeInstanceOf(SessionMetadataCommittedError);
@@ -205,16 +185,12 @@ describe("metadata notifications after publication", () => {
       entries: structuredClone(sessionManager.getEntries()),
       model: session.model,
       thinking: session.thinkingLevel,
-      defaultModel: settingsManager.getDefaultModel(),
+      defaultModel: settingsManager.getGlobalSettings().defaultModel,
       defaultThinking: settingsManager.getDefaultThinkingLevel(),
     };
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const held = withSessionManagerWrite(sessionManager, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const gate = createEnteredGate();
+    const held = withSessionManagerWrite(sessionManager, gate.wait);
+    await gate.entered;
     let settled = false;
     const change = extensionRuntime.setModel(plainModel).catch((error: unknown) => error);
     void change.then(() => {
@@ -226,7 +202,7 @@ describe("metadata notifications after publication", () => {
       expect(sessionManager.getEntries()).toEqual(before.entries);
       extensionRuntime.invalidate("detached extension invalidated while queued");
     } finally {
-      release.resolve();
+      gate.release();
       await held;
       await change;
     }
@@ -234,7 +210,7 @@ describe("metadata notifications after publication", () => {
     expect.soft(sessionManager.getEntries()).toEqual(before.entries);
     expect.soft(session.model).toBe(before.model);
     expect.soft(session.thinkingLevel).toBe(before.thinking);
-    expect.soft(settingsManager.getDefaultModel()).toBe(before.defaultModel);
+    expect.soft(settingsManager.getGlobalSettings().defaultModel).toBe(before.defaultModel);
     expect.soft(settingsManager.getDefaultThinkingLevel()).toBe(before.defaultThinking);
     expect(failure).toBeInstanceOf(Error);
     expect(failure).toMatchObject({

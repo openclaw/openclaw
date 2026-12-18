@@ -1,16 +1,11 @@
-/** Chrome MCP existing-session adapter public facade. */
 export { ChromeMcpDocumentUnavailableError } from "./chrome-mcp-contracts.js";
 export type { ChromeMcpOperationOptions, ChromeMcpProfileOptions } from "./chrome-mcp-contracts.js";
-export { parseChromeMcpUnixProcessListForTest } from "./chrome-mcp-process.js";
 export {
   closeChromeMcpSession,
   getChromeMcpPid,
-  resetChromeMcpSessionsForTest,
-  setChromeMcpProcessCleanupDepsForTest,
-  setChromeMcpSessionFactoryForTest,
+  getChromeMcpStatus,
 } from "./chrome-mcp-session.js";
 export {
-  countChromeMcpTabs,
   ensureChromeMcpAvailable,
   listChromeMcpTabs,
   openChromeMcpTab,
@@ -31,6 +26,7 @@ export {
   selectChromeMcpOption,
   resolveChromeMcpNavigateCallTimeoutMs,
   takeChromeMcpScreenshot,
+  probeChromeMcpSnapshot,
   takeChromeMcpSnapshot,
   uploadChromeMcpFile,
   withChromeMcpDocument,

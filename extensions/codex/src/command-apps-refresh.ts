@@ -1,7 +1,3 @@
-import {
-  renderMessagePresentationFallbackText,
-  type MessagePresentation,
-} from "openclaw/plugin-sdk/interactive-runtime";
 import type { PluginCommandResult } from "openclaw/plugin-sdk/plugin-entry";
 import { defaultCodexAppInventoryCache } from "./app-server/app-inventory-cache.js";
 import {
@@ -18,16 +14,14 @@ import {
   readCodexHostedAppsSupport,
 } from "./command-plugins-readiness.js";
 import type { CodexPluginCommandContext } from "./command-plugins-runtime.js";
+import { buildCodexPresentationReply } from "./command-presentation.js";
 
-/** Refreshes hosted app inventory for the current account/runtime. */
 export async function refreshCodexHostedApps(
   context: CodexPluginCommandContext,
 ): Promise<PluginCommandResult> {
   let account: CodexAppServerRequestResult<"account/read">;
   try {
     account = await context.request("account/read", { refreshToken: false });
-    // The refresh has no threadId. Check the same runtime-wide feature state,
-    // without using a selected plugin's policy as permission to refresh apps.
     const support = await readCodexHostedAppsSupport(
       { request: context.request },
       { status: "known", value: account },
@@ -43,7 +37,6 @@ export async function refreshCodexHostedApps(
       appCacheKey: context.appCacheKey,
     });
   } catch (error) {
-    // Scope changes take precedence over a transport failure from the old account.
     await context.validateCurrent();
     const reason =
       error instanceof CodexAppServerRpcError && error.code === -32601
@@ -58,7 +51,7 @@ export async function refreshCodexHostedApps(
       text: `${reason} Run /codex plugins refresh to retry for the current Codex account/runtime. Previous inventory was not confirmed; no conversation policy was changed.`,
     };
   }
-  const presentation: MessagePresentation = {
+  return buildCodexPresentationReply({
     title: "Hosted app refresh",
     blocks: [
       {
@@ -74,10 +67,5 @@ export async function refreshCodexHostedApps(
         text: "Use /codex plugins list to find configured plugins, then /codex plugins status <name>@<marketplace> to inspect one.",
       },
     ],
-  };
-  return {
-    text: renderMessagePresentationFallbackText({ presentation }),
-    presentation,
-    presentationTextMode: "fallback",
-  };
+  });
 }

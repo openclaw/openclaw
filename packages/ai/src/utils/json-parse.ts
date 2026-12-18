@@ -1,25 +1,9 @@
-// JSON parse helpers recover structured values from partial model output.
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { parse as partialParse } from "partial-json";
 
-const VALID_JSON_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t", "u"]);
+const SIMPLE_JSON_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"]);
 const JSON_CONTROL_ESCAPES = new Set(["b", "f", "n", "r", "t"]);
 
-function isControlCharacter(char: string): boolean {
-  const codePoint = char.codePointAt(0);
-  return codePoint !== undefined && codePoint >= 0x00 && codePoint <= 0x1f;
-}
-
-/**
- * Repairs malformed JSON string literals by:
- * - escaping raw control characters inside strings
- * - doubling backslashes before invalid escape characters
- *
- * By default a valid control escape (`\n`, `\t`, ...) that follows a Windows-path-looking
- * prefix is treated as an unescaped path separator and doubled. Pass
- * `preserveValidControlEscapes` when the text is authoritative (for example a completed
- * tool-call argument buffer) and every valid escape must survive as written.
- */
 export function repairJson(
   json: string,
   options?: { preserveValidControlEscapes?: boolean },
@@ -67,26 +51,18 @@ export function repairJson(
           index += 5;
           continue;
         }
-        // A \u not followed by four hex digits is an invalid escape: double the
-        // backslash like the other invalid escapes below. Falling through would
-        // hit the valid-escape branch (VALID_JSON_ESCAPES contains "u") and
-        // re-emit the broken \u, leaving the JSON unparseable.
-        repaired += "\\\\";
-        stringValuePrefix += "\\";
-        continue;
       }
 
       if (!preserveValidControlEscapes && JSON_CONTROL_ESCAPES.has(nextChar)) {
-        // Only this suffix can influence the Windows-path heuristic.
         stringValuePrefix = stringValuePrefix.slice(-160);
-        if (looksLikeWindowsPathPrefix(stringValuePrefix)) {
+        if (/(?:^|[^A-Za-z0-9])[A-Za-z]:(?:[\\/][^"\\/:*?<>|\r\n]*)*$/.test(stringValuePrefix)) {
           repaired += "\\\\";
           stringValuePrefix += "\\";
           continue;
         }
       }
 
-      if (VALID_JSON_ESCAPES.has(nextChar)) {
+      if (SIMPLE_JSON_ESCAPES.has(nextChar)) {
         repaired += `\\${nextChar}`;
         stringValuePrefix += nextChar === "\\" ? "\\" : `\\${nextChar}`;
         index += 1;
@@ -98,7 +74,7 @@ export function repairJson(
       continue;
     }
 
-    repaired += isControlCharacter(char) ? JSON.stringify(char).slice(1, -1) : char;
+    repaired += char.charCodeAt(0) <= 0x1f ? JSON.stringify(char).slice(1, -1) : char;
     stringValuePrefix += char;
   }
 
@@ -109,24 +85,16 @@ export function parseJsonWithRepair(json: string): unknown {
   return JSON.parse(repairJson(json)) as unknown;
 }
 
-function looksLikeWindowsPathPrefix(prefix: string): boolean {
-  return /(?:^|[^A-Za-z0-9])[A-Za-z]:(?:[\\/][^"\\/:*?<>|\r\n]*)*$/.test(prefix);
-}
-
-/**
- * Attempts to parse potentially incomplete JSON during streaming.
- * Always returns a valid object, even if the JSON is incomplete.
- *
- * @param partialJson The partial JSON string from streaming
- * @returns Parsed object or empty object if parsing fails
- */
-export function parseStreamingJson(partialJson: string | undefined): Record<string, unknown> {
+export function parseStreamingJson(
+  partialJson: string | undefined,
+  options?: { preserveValidControlEscapes?: boolean },
+): Record<string, unknown> {
   if (!partialJson || partialJson.trim() === "") {
     return {};
   }
 
   try {
-    return asNonArrayRecord(parseJsonWithRepair(partialJson));
+    return asNonArrayRecord(JSON.parse(repairJson(partialJson, options)));
   } catch {
     try {
       return asNonArrayRecord(partialParse(partialJson));
@@ -138,16 +106,8 @@ export function parseStreamingJson(partialJson: string | undefined): Record<stri
 
 const TOOL_ARGUMENT_PREVIEW_FIRST_CHECKPOINT_CHARS = 512;
 
-/** Returns true when the streamed argument buffer crossed its next preview checkpoint. */
 export type ToolArgumentPreviewSchedule = (accumulatedChars: number) => boolean;
 
-/**
- * Streamed tool-call arguments are preview-only; the terminal parse re-reads
- * the full buffer authoritatively at content_block_stop. Reparsing every delta
- * scans an ever-growing buffer and makes assembly quadratic in the argument
- * size, so refresh previews on a geometric length schedule instead — bounded
- * staleness, linear total parse work.
- */
 export function createToolArgumentPreviewSchedule(): ToolArgumentPreviewSchedule {
   let nextCheckpointChars = TOOL_ARGUMENT_PREVIEW_FIRST_CHECKPOINT_CHARS;
   return (accumulatedChars: number): boolean => {

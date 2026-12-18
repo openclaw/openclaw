@@ -16,13 +16,9 @@ export type HttpCaptureParams = {
 
 export type HttpCaptureErrorParams = Omit<HttpCaptureParams, "response"> & { error: unknown };
 
-// Bound the diagnostic clone independently of the caller's response body.
 const MAX_CAPTURED_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
-// A stalled clone can retain the caller's transport until both tee branches
-// cancel. Match the shared body reader's idle limit in src/infra/http-body.ts.
 const CAPTURED_RESPONSE_BODY_IDLE_TIMEOUT_MS = 10_000;
 
-/** Distinguishes the capture deadline from a genuine response-stream failure. */
 class CaptureReadIdleTimeoutError extends Error {}
 
 export type CapturedResponseBodyResult =
@@ -31,9 +27,6 @@ export type CapturedResponseBodyResult =
   | { status: "failed"; buffer: Buffer; error: unknown }
   | { status: "too-large" | "unavailable" };
 
-// Oversized or non-streaming bodies produce metadata-only captures. Never await
-// reader.cancel(): this clone's cancellation waits for the still-live caller's
-// tee branch and would hang capture finalization.
 export function readCapturedResponseBodyBounded(
   response: Response,
   owner: CaptureOwner,
@@ -73,7 +66,6 @@ export function readCapturedResponseBodyBounded(
       return;
     }
     canceled = true;
-    // A clone is one tee branch: awaiting cancel can wait for the live caller.
     try {
       void reader.cancel(reason).catch(() => undefined);
     } catch (error) {
@@ -83,9 +75,7 @@ export function readCapturedResponseBodyBounded(
   const release = () => {
     try {
       reader?.releaseLock();
-    } catch {
-      // A pending read releases its lock when the canceled read settles.
-    }
+    } catch {}
   };
   const finish = (result: CapturedResponseBodyResult) => {
     if (finished) {
@@ -100,7 +90,6 @@ export function readCapturedResponseBodyBounded(
       }
       record(result);
     } catch (error) {
-      // Persistence failure is not a second stream error. Preserve it for close.
       reportCapturePersistenceFailure(owner, error);
     } finally {
       chunks = [];
@@ -112,8 +101,6 @@ export function readCapturedResponseBodyBounded(
   owner.pending.add(finalize);
   if (signal) {
     const onAbort = () => {
-      // Bun can deliver the caller's abort in the same turn as a clean body
-      // EOF. Give the pending stream read one poll turn to record that EOF.
       setTimeout(() => {
         if (finished) {
           return;
@@ -134,9 +121,6 @@ export function readCapturedResponseBodyBounded(
       signal.addEventListener("abort", onAbort, { once: true });
       detachAbort = () => signal.removeEventListener("abort", onAbort);
     }
-  }
-  if (finished) {
-    return;
   }
   void (async () => {
     try {
@@ -162,7 +146,6 @@ export function readCapturedResponseBodyBounded(
           cancel: async (error) => cancel(error),
           read: () => reader!.read(),
         });
-        // Finalize may have synchronously recorded and closed this exact store.
         if (finished || !owner.active) {
           return;
         }

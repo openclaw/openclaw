@@ -1,132 +1,192 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
-import { zstdCompressSync } from "node:zlib";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { encodeMemoryEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import {
-  encodeMemoryEmbedding,
-  ensureMemoryIndexSchema,
-  loadSqliteVecExtension,
-} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { openOpenClawAgentDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
-import { openOpenClawStateDatabase } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+  openOpenClawAgentDatabase,
+  resolveOpenClawAgentSqlitePath,
+} from "openclaw/plugin-sdk/sqlite-runtime";
+import { describe, expect, it, vi } from "vitest";
+import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
+import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
-import {
-  DREAMING_MEMORY_BACKUP_NAMESPACE,
-  SHORT_TERM_RECALL_NAMESPACE,
-  readMemoryCoreWorkspaceEntries,
-  writeMemoryCoreWorkspaceEntries,
-} from "./dreaming-state.js";
-import {
-  listMemoryEntryOrigins,
-  listMemorySessionTombstones,
-  recordMemoryEntryOrigins,
-} from "./memory-entry-origins.js";
-import { forgetMemoryEntries } from "./memory-forget.js";
-import {
-  createMemoryForgetFixture,
-  seedMemoryForgetSession,
-} from "./memory-forget.test-helpers.js";
+  memoryForgetHarness,
+  memoryOrigin,
+  memoryBackup as backup,
+  memoryIndexFixture,
+} from "./memory-forget.suite.test-support.js";
+import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
+import { readSessionIngestionState } from "./session-backfill-state.js";
 import { runSessionBackfill } from "./session-backfill.js";
-import { readPhaseSignalStore, writePhaseSignalStore } from "./short-term-promotion-store.js";
-import { readShortTermRecallEntries } from "./short-term-promotion.js";
+import { writeTranscript } from "./session-ingestion.test-support.js";
 
-describe("memory forget", () => {
-  let fixture: Awaited<ReturnType<typeof createMemoryForgetFixture>>;
-  let stateDir: string;
-  let workspaceDir: string;
-  let cfg: OpenClawConfig;
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>();
+  const { memoryForgetPlanningObserverEntrypoint } =
+    await import("./memory-forget-planning-observer-entrypoint.test-support.js");
+  return {
+    ...actual,
+    resolveRuntimeWorkerUrl(entry: Parameters<typeof actual.resolveRuntimeWorkerUrl>[0]) {
+      return actual.resolveRuntimeWorkerUrl(
+        entry.sourceWorkerName === "manager-search.worker"
+          ? memoryForgetPlanningObserverEntrypoint
+          : entry,
+      );
+    },
+  };
+});
 
-  beforeEach(async () => {
-    fixture = await createMemoryForgetFixture();
-    ({ stateDir, workspaceDir, cfg } = fixture);
+describe("memory forget line ending properties", () => {
+  const quotation = "User: remove only this quotation.";
+  const header = "# Notes  ";
+  const survivor = "Keep café 🦊\rlone carriage return  ";
+  const endings = [
+    { name: "LF", bytes: "\n" },
+    { name: "CRLF", bytes: "\r\n" },
+  ];
+  const cases = ["first", "middle"].flatMap((position) =>
+    endings.flatMap((first) =>
+      endings.flatMap((second) =>
+        [{ name: "none", bytes: "" }, ...endings].map((ending) => {
+          const selected = `- Candidate: ${quotation}`;
+          const tail = survivor + ending.bytes;
+          return {
+            position,
+            first: first.name,
+            second: second.name,
+            ending: ending.name,
+            content:
+              position === "first"
+                ? selected + first.bytes + header + second.bytes + tail
+                : header + first.bytes + selected + second.bytes + tail,
+            retained: header + (position === "first" ? second.bytes : first.bytes) + tail,
+          };
+        }),
+      ),
+    ),
+  );
+  const scrub = (content: string, snippet: string) =>
+    scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(),
+      corpusSnippets: new Set([snippet]),
+      agentId: "main",
+    });
+
+  it.each(cases)("keeps unmatched bytes: $position/$first/$second/$ending", ({ content }) => {
+    expect(scrub(content, "not present in these records")).toEqual({
+      content,
+      removedEntries: 0,
+      removedLines: 0,
+    });
   });
 
-  afterEach(async () => {
-    await fixture.cleanup();
+  it.each(cases)(
+    "removes only selected bytes: $position/$first/$second/$ending",
+    ({ content, retained }) => {
+      const result = scrub(content, quotation);
+      expect(result).toEqual({ content: retained, removedEntries: 0, removedLines: 1 });
+      expect(scrub(result.content, quotation)).toEqual({
+        content: retained,
+        removedEntries: 0,
+        removedLines: 0,
+      });
+    },
+  );
+});
+
+describe("memory forget", () => {
+  const h = memoryForgetHarness();
+  const { origins, tombstones, readText } = h;
+  const forget = (sessionId: string, dryRun = false) =>
+    h.forget({ sessionIds: [sessionId], dryRun });
+
+  const archivedOrigin = memoryOrigin("archived-entry", "archived");
+
+  it("previews an unresolved session without creating the absent agent store", async () => {
+    const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+    await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+    const { artifacts, ...report } = await forget("missing", true);
+    expect(report).toEqual({
+      agentId: "main",
+      dryRun: true,
+      sessionIds: ["missing"],
+      participantMatches: [],
+      sessionResolutions: [{ sessionId: "missing", source: "unresolved" }],
+      entryKeys: [],
+      mixedLineageEntryKeys: [],
+      untargetableEntryKeys: [],
+      curatedWrites: [],
+      refusals: [],
+    });
+    expect(Object.values(artifacts).every((count) => count === 0)).toBe(true);
+    for (const suffix of ["", "-wal", "-shm"]) {
+      await expect(fs.stat(`${databasePath}${suffix}`)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
   it("previews and forgets sessions without fetching unrelated session bodies", async () => {
     const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
-    const insert = db.prepare(`INSERT INTO memory_index_chunks
-      (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-      VALUES (?, ?, ?, 1, 1, 'fixture-hash', 'test', ?, x'', 1)`);
-    const provenance = db.prepare(`INSERT INTO memory_index_chunk_provenance
-      (chunk_id, origin_class, session_kind, observed_at) VALUES (?, 'agent', 'interactive', 1)`);
+    const indexData = memoryIndexFixture(db);
     const body = "unrelated session body 🚀\0".repeat(4_096);
     for (let index = 0; index < 32; index += 1) {
       const id = `session-${index}`;
-      insert.run(id, `sessions/main/${index === 0 ? "target" : id}.jsonl`, "sessions", body);
-      provenance.run(id);
+      indexData.chunk(id, `sessions/main/${index === 0 ? "target" : id}.jsonl`, { text: body });
+      indexData.provenance(id);
     }
-    insert.run(
-      "memory-target",
-      "memory/target.md",
-      "memory",
-      "## Session ID: target\nForget this.",
-    );
-    insert.run("memory-keep", "MEMORY.md", "memory", "Keep this memory.\0🚀");
-    // Observe cached executions too: Kysely retains a statement after its second use.
-    for (let pass = 0; pass < 2; pass += 1) {
-      await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"], dryRun: true });
-    }
-    // oxlint-disable-next-line typescript/unbound-method -- Called below with the intercepted native statement receiver.
-    const { all: originalAll, iterate: originalIterate } = StatementSync.prototype;
-    let fetchedBytes = 0;
-    let fetchedRows = 0;
-    const observeRow = (row: Record<string, unknown>) => {
-      fetchedRows += 1;
-      for (const value of Object.values(row)) {
-        if (typeof value === "string") {
-          fetchedBytes += Buffer.byteLength(value);
-        }
-      }
-    };
-    const allSpy = vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (
-      this: StatementSync,
-      ...args
-    ) {
-      const rows = originalAll.apply(this, args);
-      if (this.sourceSQL.includes('left join "memory_index_chunk_provenance"')) {
-        rows.forEach(observeRow);
-      }
-      return rows;
+    indexData.chunk("memory-target", "memory/target.md", {
+      source: "memory",
+      text: "## Session ID: target\nForget this.",
     });
-    const iterateSpy = vi.spyOn(StatementSync.prototype, "iterate").mockImplementation(function (
-      this: StatementSync,
-      ...args
-    ) {
-      const rows = originalIterate.apply(this, args);
-      if (!this.sourceSQL.includes('left join "memory_index_chunk_provenance"')) {
-        return rows;
-      }
-      return (function* () {
-        for (const row of rows) {
-          observeRow(row);
-          yield row;
-        }
-        return undefined;
-      })();
+    indexData.chunk("memory-keep", "MEMORY.md", {
+      source: "memory",
+      text: "Keep this memory.\0🚀",
+    });
+    const counters = new Int32Array(new SharedArrayBuffer(6 * Int32Array.BYTES_PER_ELEMENT));
+    const runtime = await import("./memory/manager-cpu-worker-runtime.js");
+    const plan = runtime.runMemoryForgetIndexPlan;
+    const dispatch = vi.spyOn(runtime, "runMemoryForgetIndexPlan").mockImplementation((request) => {
+      const observedRequest = { ...request, forgetReadObservation: counters.buffer };
+      return plan(observedRequest);
+    });
+    let hostPlannerReads = 0;
+    const readSpies = (["all", "iterate"] as const).map((method) => {
+      const original = StatementSync.prototype[method];
+      return vi.spyOn(StatementSync.prototype, method).mockImplementation(
+        new Proxy(original, {
+          apply(target, statement: StatementSync, args) {
+            if (statement.sourceSQL.includes('left join "memory_index_chunk_provenance"')) {
+              hostPlannerReads++;
+            }
+            return Reflect.apply(target, statement, args);
+          },
+        }),
+      );
     });
     try {
-      const preview = await forgetMemoryEntries({
-        cfg,
-        agentId: "main",
-        sessionIds: ["target"],
-        dryRun: true,
-      });
+      for (let pass = 0; pass < 2; pass++) {
+        await forget("target", true);
+      }
+      expect([Atomics.load(counters, 0), Atomics.load(counters, 1)]).toEqual([1, 1]);
+      const calibration = db.prepare(
+        'select chunk.id from memory_index_chunks as chunk left join "memory_index_chunk_provenance" as provenance on provenance.chunk_id = chunk.id where 0',
+      );
+      hostPlannerReads = 0;
+      expect(calibration.all()).toEqual([]);
+      expect([...calibration.iterate()]).toEqual([]);
+      expect(hostPlannerReads).toBe(2);
+      hostPlannerReads = 0;
+      for (let slot = 2; slot < counters.length; slot++) {
+        Atomics.store(counters, slot, 0);
+      }
+      const preview = await forget("target", true);
       expect(preview.artifacts.indexChunks).toBe(2);
       expect(db.prepare("SELECT count(*) AS count FROM memory_index_chunks").get()).toEqual({
         count: 34,
       });
-      const result = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"] });
+      const result = await forget("target");
       expect(result).toEqual({ ...preview, dryRun: false });
       expect(db.prepare("SELECT id FROM memory_index_chunks ORDER BY id").all()).toEqual(
         ["memory-keep", ...Array.from({ length: 31 }, (_, index) => `session-${index + 1}`)]
@@ -136,158 +196,81 @@ describe("memory forget", () => {
       expect(
         db.prepare("SELECT text FROM memory_index_chunks WHERE id = 'session-1'").get(),
       ).toEqual({ text: body });
+      const fetchedRows = Atomics.load(counters, 2);
+      const fetchedBytes = Atomics.load(counters, 3);
       expect(fetchedRows).toBe(68);
       expect(fetchedBytes).toBeLessThan(16_384);
+      expect([Atomics.load(counters, 4), Atomics.load(counters, 5)]).toEqual([2, 2]);
+      expect(hostPlannerReads).toBe(0);
     } finally {
-      allSpy.mockRestore();
-      iterateSpy.mockRestore();
+      readSpies.forEach((spy) => spy.mockRestore());
+      dispatch.mockRestore();
     }
   });
 
-  it.each([true, false])(
-    "reports no cache deletion for an empty selection (dryRun=%s)",
-    async (dryRun) => {
-      const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
-      db.prepare(`INSERT INTO memory_embedding_cache
-      (provider, model, provider_key, hash, embedding, dims, updated_at)
-      VALUES ('test', 'test', 'test', 'unrelated', ?, 2, 1)`).run(encodeMemoryEmbedding([1, 0]));
-      const report = await forgetMemoryEntries({
-        cfg,
-        agentId: "main",
-        hookSources: ["no-matching-source"],
-        dryRun,
-      });
-      expect(report.sessionIds).toEqual([]);
-      expect(report.artifacts.embeddingCacheRows).toBe(0);
-      expect(db.prepare("SELECT hash FROM memory_embedding_cache").all()).toEqual([
-        { hash: "unrelated" },
-      ]);
-    },
-  );
-
-  it.each([
-    { label: "session ID", selector: "archived" },
-    { label: "session key", selector: "agent:main:archived" },
-  ])("purges an archived-only session selected by its $label", async ({ selector }) => {
+  it("purges an archived-only session selected by its session ID", async () => {
+    const selector = "archived";
     await seedMemoryForgetSession("archived");
-    recordMemoryEntryOrigins({
-      agentId: "main",
-      origins: [
-        {
-          entryKey: "archived-entry",
-          agentId: "main",
-          sessionId: "archived",
-          sessionKey: "agent:main:archived",
-          originClass: "owner",
-          observedAt: 1_000,
-        },
-      ],
-    });
-    await fs.writeFile(
-      path.join(workspaceDir, "MEMORY.md"),
+    await h.recordOrigins([archivedOrigin]);
+    await h.write(
+      "MEMORY.md",
       "# Long-Term Memory\n<!-- openclaw-memory-promotion:archived-entry -->\n- Archived secret.\n",
     );
-    await fs.writeFile(path.join(workspaceDir, "USER.md"), "# User\nKeep curated profile.\n");
-    const corpusDir = path.join(workspaceDir, "memory", ".dreams", "session-corpus");
+    await h.write("USER.md", "# User\nKeep curated profile.\n");
+    const corpusDir = h.path("memory", ".dreams", "session-corpus");
     await fs.mkdir(corpusDir, { recursive: true });
     await fs.writeFile(
       path.join(corpusDir, "archived.txt"),
       "[main/sessions/main/archived#L1] User: An archived private fact.\n",
     );
-    await appendSessionTranscriptMessageByIdentity({
-      agentId: "main",
-      sessionId: "archived",
-      sessionKey: "agent:main:archived",
-      message: {
-        role: "assistant",
-        timestamp: 2_000,
-        content: [
-          { type: "toolCall", id: "curated", name: "write", arguments: { path: "USER.md" } },
-        ],
-      },
+    await h.append("archived", {
+      role: "assistant",
+      timestamp: 2_000,
+      content: ["USER.md", "users/alice/USER.md", "memory.md"].map((filePath, index) => ({
+        type: "toolCall",
+        id: `curated-${index}`,
+        name: "write",
+        arguments: { path: filePath },
+      })),
     });
-    await expect(
-      deleteSessionEntry({
-        agentId: "main",
-        sessionKey: "agent:main:archived",
-        expectedSessionId: "archived",
-        archiveTranscript: true,
-      }),
-    ).resolves.toBe(true);
-    const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
-    expect(
-      db.prepare("SELECT session_id FROM session_windows WHERE session_id = ?").get("archived"),
-    ).toBeUndefined();
-    expect(
-      db
-        .prepare(
-          "SELECT session_id, session_key FROM session_transcript_archives WHERE session_id = ?",
-        )
-        .get("archived"),
-    ).toEqual({ session_id: "archived", session_key: "agent:main:archived" });
-
-    const preview = await forgetMemoryEntries({
-      cfg,
-      agentId: "main",
-      sessionIds: [selector],
-      dryRun: true,
-    });
+    await expect(h.archive("archived")).resolves.toBe(true);
+    const preview = await forget(selector, true);
     expect(preview).toMatchObject({
       sessionIds: ["archived"],
       sessionResolutions: [
         { sessionId: "archived", sessionKey: "agent:main:archived", source: "archived" },
       ],
       entryKeys: ["archived-entry"],
-      curatedWrites: [{ relativePath: "USER.md", observedAt: expect.any(Number) }],
+      curatedWrites: expect.arrayContaining(
+        ["USER.md", "users/alice/USER.md", "memory.md"].map((relativePath) => ({
+          relativePath,
+          observedAt: expect.any(Number),
+        })),
+      ),
       artifacts: { memoryEntries: 1, sessionCorpusLines: 1, originRows: 1 },
     });
-    expect(listMemorySessionTombstones({ agentId: "main" })).toEqual([]);
+    expect(tombstones()).toEqual([]);
 
-    const report = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: [selector] });
+    const report = await forget(selector);
     expect(report).toEqual({ ...preview, dryRun: false });
-    expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).not.toContain(
-      "Archived secret",
-    );
-    expect(await fs.readFile(path.join(workspaceDir, "USER.md"), "utf8")).toContain(
-      "Keep curated profile",
-    );
-    expect(listMemoryEntryOrigins({ agentId: "main" })).toEqual([]);
-    expect(listMemorySessionTombstones({ agentId: "main" })).toMatchObject([
-      { sessionId: "archived", reason: "forgotten" },
-    ]);
+    expect(await h.read("MEMORY.md")).not.toContain("Archived secret");
+    expect(await h.read("USER.md")).toContain("Keep curated profile");
+    expect(await origins()).toEqual([]);
+    expect(tombstones()).toMatchObject([{ sessionId: "archived", reason: "forgotten" }]);
   });
 
   it("leaves the original memory file intact when a rewrite fails mid-write", async () => {
     await seedMemoryForgetSession("archived");
-    recordMemoryEntryOrigins({
-      agentId: "main",
-      origins: [
-        {
-          entryKey: "archived-entry",
-          agentId: "main",
-          sessionId: "archived",
-          sessionKey: "agent:main:archived",
-          originClass: "owner",
-          observedAt: 1_000,
-        },
-      ],
-    });
-    const memoryPath = path.join(workspaceDir, "MEMORY.md");
+    await h.recordOrigins([archivedOrigin]);
+    const memoryPath = h.path("MEMORY.md");
     const originalContent =
       "# Long-Term Memory\n" +
       "Curated operator fact that must survive.\n" +
       "<!-- openclaw-memory-promotion:archived-entry -->\n" +
       "- Archived secret.\n";
     await fs.writeFile(memoryPath, originalContent);
-    await deleteSessionEntry({
-      agentId: "main",
-      sessionKey: "agent:main:archived",
-      expectedSessionId: "archived",
-      archiveTranscript: true,
-    });
+    await h.archive("archived");
 
-    // Exercise both the old direct write and the replacement temp write so this
-    // regression fails against the original boundary for the observed data loss.
     const writeFile = fs.writeFile.bind(fs);
     const directWriteFault = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
       if (args[0] === memoryPath) {
@@ -309,57 +292,39 @@ describe("memory forget", () => {
       return await open(...args);
     });
     try {
-      await expect(
-        forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["archived"] }),
-      ).rejects.toMatchObject({ code: "ENOSPC" });
+      await expect(forget("archived")).rejects.toMatchObject({ code: "ENOSPC" });
     } finally {
       fault.mockRestore();
       directWriteFault.mockRestore();
     }
-    expect(await fs.readFile(memoryPath, "utf8")).toBe(originalContent);
+    expect(await readText(memoryPath)).toBe(originalContent);
 
-    // A retry with the fault cleared still completes the purge.
-    const report = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["archived"] });
+    const report = await forget("archived");
     expect(report.entryKeys).toEqual(["archived-entry"]);
-    expect(await fs.readFile(memoryPath, "utf8")).not.toContain("Archived secret");
+    expect(await readText(memoryPath)).not.toContain("Archived secret");
   });
 
   it("durably tombstones an unresolved explicit session without changing mixed-newline artifacts", async () => {
     const content = "# Long-Term Memory\r\nKeep this.\n";
-    const memoryPath = path.join(workspaceDir, "MEMORY.md");
+    const memoryPath = h.path("MEMORY.md");
     await fs.writeFile(memoryPath, content);
-    const backup = {
-      key: "unrelated-backup",
-      value: {
-        createdAt: "2026-08-25T00:00:00.000Z",
-        content,
-        contentHash: createHash("sha256").update(content).digest("hex"),
-      },
-    };
-    await writeMemoryCoreWorkspaceEntries({
-      namespace: DREAMING_MEMORY_BACKUP_NAMESPACE,
-      workspaceDir,
-      entries: [backup],
-    });
+    const savedBackup = backup(content, "unrelated-backup");
+    await h.writeEntries(DREAMING_MEMORY_BACKUP_NAMESPACE, [savedBackup]);
     const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
-    db.prepare(
-      `INSERT INTO memory_index_chunks
-        (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-       VALUES ('unrelated', 'MEMORY.md', 'memory', 1, 2,
-         'unrelated-hash', 'test', 'Keep this.', ?, 1)`,
-    ).run(encodeMemoryEmbedding([1, 0]));
+    memoryIndexFixture(db).chunk("unrelated", "MEMORY.md", {
+      source: "memory",
+      text: "Keep this.",
+      hash: "unrelated-hash",
+      endLine: 2,
+      embedding: encodeMemoryEmbedding([1, 0]),
+    });
     db.prepare(
       `INSERT INTO memory_embedding_cache
         (provider, model, provider_key, hash, embedding, dims, updated_at)
        VALUES ('test', 'test', 'test', 'unrelated-hash', ?, 2, 1)`,
     ).run(encodeMemoryEmbedding([1, 0]));
 
-    const preview = await forgetMemoryEntries({
-      cfg,
-      agentId: "main",
-      sessionIds: ["unknown-session"],
-      dryRun: true,
-    });
+    const preview = await forget("unknown-session", true);
     expect(preview).toMatchObject({
       sessionIds: ["unknown-session"],
       sessionResolutions: [{ sessionId: "unknown-session", source: "unresolved" }],
@@ -370,655 +335,485 @@ describe("memory forget", () => {
         .filter(([name]) => name !== "embeddingCacheRows")
         .every(([, count]) => count === 0),
     ).toBe(true);
-    expect(listMemorySessionTombstones({ agentId: "main" })).toEqual([]);
+    expect(tombstones()).toEqual([]);
 
-    const report = await forgetMemoryEntries({
-      cfg,
-      agentId: "main",
-      sessionIds: ["unknown-session"],
-    });
+    const report = await forget("unknown-session");
     expect(report).toEqual({ ...preview, dryRun: false });
-    const tombstones = listMemorySessionTombstones({ agentId: "main" });
-    expect(tombstones).toMatchObject([{ sessionId: "unknown-session", reason: "forgotten" }]);
-    expect(
-      await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["unknown-session"] }),
-    ).toEqual({
+    const savedTombstones = tombstones();
+    expect(savedTombstones).toMatchObject([{ sessionId: "unknown-session", reason: "forgotten" }]);
+    expect(await forget("unknown-session")).toEqual({
       ...report,
       artifacts: { ...report.artifacts, embeddingCacheRows: 0 },
     });
-    expect(listMemorySessionTombstones({ agentId: "main" })).toEqual(tombstones);
-    expect(await fs.readFile(memoryPath, "utf8")).toBe(content);
+    expect(tombstones()).toEqual(savedTombstones);
+    expect(await readText(memoryPath)).toBe(content);
     expect(db.prepare("SELECT id FROM memory_index_chunks").all()).toEqual([{ id: "unrelated" }]);
     expect(db.prepare("SELECT hash FROM memory_embedding_cache").all()).toEqual([]);
-    expect(
-      await readMemoryCoreWorkspaceEntries({
-        namespace: DREAMING_MEMORY_BACKUP_NAMESPACE,
-        workspaceDir,
-      }),
-    ).toEqual([backup]);
+    expect(await h.readEntries(DREAMING_MEMORY_BACKUP_NAMESPACE)).toEqual([savedBackup]);
   });
 
-  it.each([
-    { label: "LF", targetEnding: "\n", survivorEnding: "\n" },
-    { label: "CRLF", targetEnding: "\r\n", survivorEnding: "\r\n" },
-    { label: "mixed", targetEnding: "\r\n", survivorEnding: "\n" },
-  ])(
-    "preserves surviving line endings when purging $label corpus, memory, and backups",
-    async ({ targetEnding, survivorEnding }) => {
-      const memoryPath = path.join(workspaceDir, "MEMORY.md");
-      const corpusDir = path.join(workspaceDir, "memory", ".dreams", "session-corpus");
-      const corpusPath = path.join(corpusDir, "2026-08-26.txt");
-      const quotation = "User: Remove this selected private fact.";
-      const retainedMemory = "# Long-Term Memory\r\nKeep this.\nAnother retained line.\r\n";
-      const content = `${retainedMemory}- Candidate: ${quotation}\r\n`;
-      const retainedCorpus = `[main/sessions/main/survivor#L1] User: Keep this unrelated fact.${survivorEnding}`;
-      await fs.mkdir(corpusDir, { recursive: true });
-      await fs.writeFile(memoryPath, content);
-      await fs.writeFile(
-        corpusPath,
-        `[main/sessions/main/target#L1] ${quotation}${targetEnding}${retainedCorpus}`,
-      );
-      await writeMemoryCoreWorkspaceEntries({
-        namespace: DREAMING_MEMORY_BACKUP_NAMESPACE,
-        workspaceDir,
-        entries: [
-          {
-            key: "backup",
-            value: {
-              createdAt: "2026-08-25T00:00:00.000Z",
-              content,
-              contentHash: createHash("sha256").update(content).digest("hex"),
-            },
-          },
-        ],
-      });
+  it("preserves mixed line endings when purging corpus, memory, and backups", async () => {
+    const memoryPath = h.path("MEMORY.md");
+    const corpusDir = h.path("memory", ".dreams", "session-corpus");
+    const corpusPath = path.join(corpusDir, "2026-08-26.txt");
+    const quotation = "User: Remove this selected private fact.";
+    const retainedMemory =
+      `# Long-Term Memory\r\nKeep this.\n- Session ID: survivor; ${quotation}\r\n` +
+      `- [main/sessions/main/survivor#L2] ${quotation}\r\n`;
+    const content = `${retainedMemory}- Candidate: ${quotation}\r\n`;
+    const retainedCorpus =
+      "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n" +
+      "[main/sessions/main/survivor#L2] User: See [main/sessions/main/target#L1].\n";
+    await fs.mkdir(corpusDir, { recursive: true });
+    await fs.writeFile(memoryPath, content);
+    await fs.writeFile(
+      corpusPath,
+      `[main/sessions/main/target#L1] ${quotation}\r\n${retainedCorpus}`,
+    );
+    await h.writeEntries(DREAMING_MEMORY_BACKUP_NAMESPACE, [backup(content)]);
 
-      const preview = await forgetMemoryEntries({
-        cfg,
+    const preview = await forget("target", true);
+    expect(preview.artifacts).toMatchObject({
+      memoryFiles: 1,
+      memoryLines: 1,
+      sessionCorpusFiles: 1,
+      sessionCorpusLines: 1,
+      backups: 1,
+    });
+    expect(await readText(memoryPath)).toBe(content);
+    const report = await forget("target");
+    expect(report).toEqual({ ...preview, dryRun: false });
+    expect(await readText(memoryPath)).toBe(retainedMemory);
+    expect(await readText(corpusPath)).toBe(retainedCorpus);
+    expect(await h.readEntries(DREAMING_MEMORY_BACKUP_NAMESPACE)).toEqual([backup(retainedMemory)]);
+  });
+
+  it.each(["<div>Keep this note.</div>", "***", "---", "> A quotation.", "~~~\ncode\n~~~"])(
+    "keeps the adjacent Markdown block %s",
+    (block) => {
+      const result = scrubMemoryContent({
+        content: `- [main/sessions/main/target#L1] Imported <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n${block}\n`,
+        sessionIds: new Set(["target"]),
         agentId: "main",
-        sessionIds: ["target"],
-        dryRun: true,
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
       });
-      expect(preview.artifacts).toMatchObject({
-        memoryFiles: 1,
-        memoryLines: 1,
-        sessionCorpusFiles: 1,
-        sessionCorpusLines: 1,
-        backups: 1,
-      });
-      expect(await fs.readFile(memoryPath, "utf8")).toBe(content);
-      const report = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"] });
-      expect(report).toEqual({ ...preview, dryRun: false });
-      expect(await fs.readFile(memoryPath, "utf8")).toBe(retainedMemory);
-      expect(await fs.readFile(corpusPath, "utf8")).toBe(retainedCorpus);
-      expect(
-        await readMemoryCoreWorkspaceEntries({
-          namespace: DREAMING_MEMORY_BACKUP_NAMESPACE,
-          workspaceDir,
-        }),
-      ).toEqual([
-        {
-          key: "backup",
-          value: {
-            createdAt: "2026-08-25T00:00:00.000Z",
-            content: retainedMemory,
-            contentHash: createHash("sha256").update(retainedMemory).digest("hex"),
-          },
-        },
-      ]);
+      expect(result.content).toBe(`${block}\n`);
     },
   );
 
-  it("removes staged backfill entries when their source session is forgotten", async () => {
-    await seedMemoryForgetSession("backfilled");
-    const nowMs = Date.parse("2026-08-26T12:00:00.000Z");
-    const privateFact = "The project launch code is amber-indigo.";
-    await appendSessionTranscriptMessageByIdentity({
-      agentId: "main",
-      sessionId: "backfilled",
-      sessionKey: "agent:main:backfilled",
-      message: {
-        role: "user",
-        content: privateFact,
-        timestamp: nowMs,
-        __openclaw: { senderIsOwner: true },
-      },
-    });
-    const applied = await runSessionBackfill({
-      agentId: "main",
-      workspaceDir,
-      apply: true,
-      nowMs,
-      timezone: "UTC",
-    });
-    expect(applied.stagedEntries).toBe(1);
-    const report = await forgetMemoryEntries({
-      cfg,
-      agentId: "main",
-      sessionIds: ["backfilled"],
-    });
-    const remaining = await readShortTermRecallEntries({ workspaceDir, nowMs });
-    expect(report.artifacts.shortTermEntries).toBe(1);
-    expect(remaining.map((entry) => entry.snippet)).not.toContain(privateFact);
+  it("refuses joined session imports before changing files or tombstones", async () => {
+    const ids = ["first", "second"];
+    const joined =
+      ids
+        .map(
+          (id) =>
+            `- [main/sessions/main/${id}#L1] ${id} <!-- openclaw:session-import:main:${id}:${id[0]!.repeat(43)} -->`,
+        )
+        .join(" ") + "\n";
+    await h.write("MEMORY.md", joined);
+    for (const id of ids) {
+      for (const dryRun of [true, false]) {
+        await expect(forget(id, dryRun)).rejects.toThrow(/MEMORY.md:1.*separate lines/iu);
+      }
+    }
+    expect(tombstones()).toEqual([]);
+    expect((await forget("unrelated", true)).artifacts.memoryFiles).toBe(0);
+    expect(await h.read("MEMORY.md")).toBe(joined);
+    const example = `~~~\n${joined}~~~\n`;
+    await h.write("MEMORY.md", example);
+    expect((await forget("first", true)).artifacts.memoryFiles).toBe(0);
   });
 
-  it.each(["prefix-survivor", "prefix.jsonl.other", "PREFIX"])(
-    "does not purge session %s when an unresolved explicit selector is prefix",
-    async (survivorId) => {
-      await seedMemoryForgetSession(survivorId);
-      const corpusDir = path.join(workspaceDir, "memory", ".dreams", "session-corpus");
-      await fs.mkdir(corpusDir, { recursive: true });
-      const corpusPath = path.join(corpusDir, "2026-08-26.txt");
-      const content = `[main/sessions/main/${survivorId}#L1] User: Preserve this unrelated fact.\n`;
-      await fs.writeFile(corpusPath, content);
-      const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
-      db.prepare(
-        `INSERT INTO memory_index_chunks
-        (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-       VALUES ('survivor-chunk', ?, 'sessions', 1, 1,
-         'survivor-hash', 'test', 'Preserve this unrelated fact.', ?, 1)`,
-      ).run(`sessions/main/${survivorId}.jsonl`, encodeMemoryEmbedding([1, 0]));
-      db.prepare(
-        `INSERT INTO memory_index_chunk_provenance
-        (chunk_id, origin_class, session_kind, observed_at)
-       VALUES ('survivor-chunk', 'owner', 'interactive', 1)`,
-      ).run();
-      const report = await forgetMemoryEntries({
-        cfg,
+  it("attaches a standalone marker only to its immediately preceding session citation", () => {
+    const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
+    const keep = "- [main/sessions/main/other#L2] Keep this.\n";
+    const target = "- [main/sessions/main/target#L1] Remove this.\n";
+    const block = "<div>Keep this note.</div>\n";
+    const scrub = (content: string) =>
+      scrubMemoryContent({
+        content,
+        sessionIds: new Set(["target"]),
         agentId: "main",
-        sessionIds: ["prefix"],
-      });
-      const remainingContent = await fs.readFile(corpusPath, "utf8").catch(() => "missing");
-      const remainingChunks = db.prepare("SELECT id FROM memory_index_chunks").all();
-      expect(report.sessionResolutions).toEqual([{ sessionId: "prefix", source: "unresolved" }]);
-      expect(remainingContent).toBe(content);
-      expect(remainingChunks).toEqual([{ id: "survivor-chunk" }]);
-    },
-  );
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+      }).content;
+    const example = `[main/sessions/main/target#L1] Private ${marker} My correction.`;
+    const note = "  Session ID: survivor; Interview moved\n  to Friday morning.\n";
+    expect(scrub(`- ${example}\n\n${note}`)).toBe(note);
+    for (const content of [
+      `~~~\n${example}\n~~~`,
+      "~~~\nSession ID: target\nkeep this sample\n~~~\nHandwritten note.\n",
+      `Unrelated example: ${example}`,
+      example.replace("/target#", "/other#"),
+      `- ${example} See [main/sessions/main/other#L2-L4].\n` +
+        `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n` +
+        `- [main/sessions/main/target#L1] See [conversation](sessions/main/other) ${marker}\n`,
+    ]) {
+      expect(scrub(content)).toBe(content);
+    }
+    for (const paragraph of [
+      example.replace("Private ", "Private\ncontinued "),
+      example + "\ncontinued",
+      target.slice(2) + marker,
+      target.slice(2) + "continued\n" + marker,
+    ]) {
+      const neighbor = "Separate correction.\n" + keep;
+      expect(scrub(paragraph + "\n\n" + neighbor)).toBe(neighbor);
+    }
+    const paragraph = target.slice(2);
+    const otherMarker = marker.replace(":target:", ":other:");
+    expect(scrub(paragraph + otherMarker + "\n" + keep)).toBe(
+      paragraph + otherMarker + "\n" + keep,
+    );
+    expect(scrub(paragraph + "\n" + marker + "\n" + keep)).toBe(paragraph + "\n" + keep);
+    expect(scrub(keep + target + marker + "\n" + block)).toBe(keep + block);
+    for (const source of ["other", "target.jsonl", "target.jsonl.reset.2026-01-10T12-30-00.000Z"]) {
+      const correction = `[main/sessions/main/${source}#L1] Keep this correction.\n`;
+      expect(scrub(correction + marker + "\n" + block)).toBe(correction + block);
+    }
+    expect(scrub(keep + marker + "\n" + block)).toBe(keep + block);
+    expect(scrub(target + block + marker + "\n")).toBe(target + block);
+  });
 
   it.each([
-    { failure: "none", corpusExtension: "txt" },
-    { failure: "index", corpusExtension: "txt" },
-    { failure: "sources", corpusExtension: "txt" },
-    { failure: "backup", corpusExtension: "txt" },
-    { failure: "memory", corpusExtension: "txt" },
-    { failure: "corpus", corpusExtension: "txt" },
-    { failure: "origins", corpusExtension: "txt" },
-    { failure: "memory", corpusExtension: "md" },
+    ["", "", "\n"],
+    ["> ", "> ", "\n"],
+    ["- ", "  ", "\n\n"],
   ])(
-    "durably purges every derived owner after a $failure failure with $corpusExtension corpus",
-    async ({ failure, corpusExtension }) => {
-      await seedMemoryForgetSession("survivor");
-      await seedMemoryForgetSession("target", "gmail");
-      recordMemoryEntryOrigins({
-        agentId: "main",
-        origins: [
-          {
-            entryKey: "mixed-entry",
-            agentId: "main",
-            sessionId: "target",
-            sessionKey: "agent:main:target",
-            originClass: "owner",
-            observedAt: 1_000,
-          },
-          {
-            entryKey: "mixed-entry",
-            agentId: "main",
-            sessionId: "survivor",
-            sessionKey: "agent:main:survivor",
-            originClass: "owner",
-            observedAt: 1_000,
-          },
-          {
-            entryKey: "clean-entry",
-            agentId: "main",
-            sessionId: "survivor",
-            sessionKey: "agent:main:survivor",
-            originClass: "owner",
-            observedAt: 1_000,
-          },
-        ],
-      });
-      const memoryContent = [
-        "# Long-Term Memory",
-        "Curated operator fact.",
-        "<!-- openclaw-memory-lineage:old-lineage -->",
-        "<!-- openclaw-memory-promotion:mixed-entry -->",
-        "- Erase the mixed secret.",
-        "<!-- openclaw-memory-promotion:clean-entry -->",
-        "- Keep the clean fact.",
-        "<!-- openclaw-memory-promotion:legacy-entry -->",
-        "- Preserve an untargetable legacy fact.",
-        "",
-      ].join("\n");
-      await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), memoryContent);
-      await fs.writeFile(path.join(workspaceDir, "USER.md"), "# User\nCurated private profile.\n");
-      const sourceSnippet = "User: Please remember violet-mongoose-42.";
-      const assistantSnippet = "Assistant: The launch code is violet-mongoose-42.";
-      const lightDiaryPath = path.join(
-        workspaceDir,
-        "memory",
-        "dreaming",
-        "light",
-        "2026-08-26.md",
-      );
-      const rootDiaryPath = path.join(workspaceDir, "DREAMS.md");
-      await fs.mkdir(path.dirname(lightDiaryPath), { recursive: true });
-      await fs.writeFile(
-        lightDiaryPath,
-        `# Light Dream\n- Candidate: ${sourceSnippet}\n- Candidate: Keep an unrelated memory.\n`,
-      );
-      await fs.writeFile(rootDiaryPath, `# Dream Diary\n- Candidate: ${assistantSnippet}\n`);
-      const corpusDir = path.join(workspaceDir, "memory", ".dreams", "session-corpus");
-      await fs.mkdir(corpusDir, { recursive: true });
-      const mixedCorpusPath = path.join(corpusDir, `2026-08-25.${corpusExtension}`);
-      const removedCorpusPath = path.join(corpusDir, `2026-08-26.${corpusExtension}`);
-      await fs.writeFile(
-        mixedCorpusPath,
-        `[main/sessions/main/target#L1] ${sourceSnippet}\n[main/sessions/main/survivor#L1] keep\n`,
-      );
-      await fs.writeFile(removedCorpusPath, `[main/sessions/main/target#L2] ${assistantSnippet}\n`);
-      await writeMemoryCoreWorkspaceEntries({
-        namespace: SHORT_TERM_RECALL_NAMESPACE,
-        workspaceDir,
-        entries: [
-          {
-            key: "mixed-entry",
-            value: { key: "mixed-entry", path: "memory/source.md", snippet: "erase" },
-          },
-          {
-            key: "clean-entry",
-            value: { key: "clean-entry", path: "memory/source.md", snippet: "keep" },
-          },
-        ],
-      });
-      await writePhaseSignalStore(workspaceDir, {
-        version: 1,
-        updatedAt: "2026-08-26T00:00:00.000Z",
-        entries: {
-          "mixed-entry": { key: "mixed-entry", lightHits: 1, remHits: 0 },
-          "clean-entry": { key: "clean-entry", lightHits: 0, remHits: 1 },
-        },
-      });
-      await writeSessionIngestionState(workspaceDir, {
-        version: 3,
-        files: {
-          "main:sessions/main/target": {
-            mtimeMs: 1,
-            size: 1,
-            contentHash: "hash",
-            lineCount: 1,
-            lastContentLine: 1,
-          },
-        },
-        seenMessages: {
-          "main:sessions/main/target": ["target-hash"],
-          "main:sessions/main/survivor": ["survivor-hash"],
-        },
-      });
-      await writeMemoryCoreWorkspaceEntries({
-        namespace: DREAMING_MEMORY_BACKUP_NAMESPACE,
-        workspaceDir,
-        entries: [
-          {
-            key: "backup",
-            value: {
-              createdAt: "2026-08-25T00:00:00.000Z",
-              content: `${memoryContent}- Candidate: ${sourceSnippet}\n`,
-              contentHash: createHash("sha256")
-                .update(`${memoryContent}- Candidate: ${sourceSnippet}\n`)
-                .digest("hex"),
-            },
-          },
-        ],
-      });
-
-      const agentDatabase = openOpenClawAgentDatabase({ agentId: "main" });
-      const db = agentDatabase.db;
-      const loaded = await loadSqliteVecExtension({ db });
-      expect(loaded.ok).toBe(true);
-      const schema = ensureMemoryIndexSchema({ db, cacheEnabled: true, ftsEnabled: true });
-      expect(schema.ftsAvailable, schema.ftsError).toBe(true);
-      db.exec(`
-      CREATE VIRTUAL TABLE memory_index_chunks_vec USING vec0(
-        id TEXT PRIMARY KEY, embedding FLOAT[2]
-      );
-    `);
-      const transcriptPath = path.join(stateDir, "agents", "main", "sessions", "target.jsonl");
-      await fs.mkdir(path.dirname(transcriptPath), { recursive: true });
-      await fs.writeFile(transcriptPath, "source transcript survives deletion\n");
-      const narrativeSessionId = "3cb3f634-6821-4123-8123-abcdef123456";
-      const narrativeArchiveName = `${narrativeSessionId}.jsonl.deleted.2026-08-26T10-00-00.000Z.zst`;
-      const narrativeArchivePath = path.join(path.dirname(transcriptPath), narrativeArchiveName);
-      const narrativeTranscript = [
-        {
-          type: "message",
-          message: { role: "user", content: `Write a dream diary entry: ${sourceSnippet}` },
-        },
-        {
-          type: "session",
-          sessionKey: "agent:main:dreaming-narrative-memory-core-v2-light-orphan",
-        },
-      ];
-      await fs.writeFile(
-        narrativeArchivePath,
-        zstdCompressSync(
-          `${narrativeTranscript.map((record) => JSON.stringify(record)).join("\n")}\n`,
-        ),
-      );
-      expect(
-        db
-          .prepare("SELECT session_id FROM session_windows WHERE session_id = ?")
-          .get(narrativeSessionId),
-      ).toBeUndefined();
-      const indexedFiles = [
-        { path: "MEMORY.md", source: "memory", originClass: "owner" },
-        {
-          path: `memory/.dreams/session-corpus/2026-08-26.${corpusExtension}`,
-          source: "memory",
-          originClass: "owner",
-        },
-        {
-          path: "sessions/main/target.jsonl.reset.2026-08-25T10-00-00.000Z.zst",
-          source: "sessions",
-          originClass: "owner",
-        },
-        {
-          path: `sessions/main/${narrativeArchiveName}`,
-          source: "sessions",
-          originClass: "owner",
-          sessionKind: "unknown",
-          text: "violet",
-        },
-        {
-          path: "sessions/main/survivor.jsonl.deleted.2026-08-25T10-00-00.000Z.zst",
-          source: "sessions",
-          originClass: "owner",
-        },
-      ];
-      for (const [index, file] of indexedFiles.entries()) {
-        const chunkId = `chunk-${index}`;
-        const hash = `hash-${index}`;
-        const text = file.text ?? "erase";
-        db.prepare(
-          `INSERT INTO memory_index_chunks (
-          id, path, source, start_line, end_line, hash, model, text, embedding, updated_at
-        ) VALUES (?, ?, ?, 1, 1, ?, 'test', ?, ?, 1)`,
-        ).run(chunkId, file.path, file.source, hash, text, encodeMemoryEmbedding([1, 0]));
-        db.prepare(
-          "INSERT INTO memory_index_sources (path, source, hash, mtime, size) VALUES (?, ?, ?, 1, 1)",
-        ).run(file.path, file.source, hash);
-        db.prepare("INSERT INTO memory_index_chunks_vec (id, embedding) VALUES (?, ?)").run(
-          chunkId,
-          new Float32Array([1, 0]),
-        );
-        db.prepare(
-          `INSERT INTO memory_embedding_cache
-          (provider, model, provider_key, hash, embedding, dims, updated_at)
-         VALUES ('test', 'test', 'test', ?, ?, 2, 1)`,
-        ).run(hash, encodeMemoryEmbedding([1, 0]));
-        db.prepare(
-          `INSERT INTO memory_index_chunk_provenance
-          (chunk_id, origin_class, session_kind, observed_at)
-         VALUES (?, ?, ?, 1)`,
-        ).run(chunkId, file.originClass, file.sessionKind ?? "interactive");
-      }
-      db.exec("DROP TABLE IF EXISTS memory_session_tombstones");
-      const revisionBefore = (
-        db.prepare("SELECT revision FROM memory_index_state WHERE id = 1").get() as {
-          revision: number;
-        }
-      ).revision;
-
-      const preview = await forgetMemoryEntries({
-        cfg,
-        agentId: "main",
-        hookSources: ["gmail"],
-        dryRun: true,
-      });
-      expect(preview).toMatchObject({
-        dryRun: true,
-        sessionIds: ["target"],
-        entryKeys: ["mixed-entry"],
-        mixedLineageEntryKeys: ["mixed-entry"],
-        untargetableEntryKeys: ["legacy-entry"],
-        artifacts: {
-          memoryFiles: 3,
-          memoryEntries: 1,
-          memoryLines: 2,
-          sessionCorpusFiles: 2,
-          sessionCorpusLines: 2,
-          indexChunks: 4,
-          indexSources: 3,
-          ftsRows: 4,
-          vectorRows: 4,
-          embeddingCacheRows: 5,
-          shortTermEntries: 1,
-          seenHashScopes: 1,
-          backups: 1,
-          originRows: 2,
-        },
-      });
-      expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toBe(memoryContent);
-      expect(
-        db
-          .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
-          .get("memory_session_tombstones"),
-      ).toBeUndefined();
-      expect(
-        (
-          db.prepare("SELECT revision FROM memory_index_state WHERE id = 1").get() as {
-            revision: number;
-          }
-        ).revision,
-      ).toBe(revisionBefore);
-
-      if (failure !== "none") {
-        const failureMessage = `synthetic ${failure} storage failure`;
-        if (failure === "memory" || failure === "corpus") {
-          const open = fs.open.bind(fs);
-          const failedPath =
-            failure === "memory" ? path.join(workspaceDir, "MEMORY.md") : mixedCorpusPath;
-          const failedTempPrefix = `${failedPath}.forget.`;
-          const fault = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-            const target = args[0];
-            if (typeof target === "string" && target.startsWith(failedTempPrefix)) {
-              throw new Error(failureMessage);
-            }
-            return await open(...args);
-          });
-          try {
-            await expect(
-              forgetMemoryEntries({ cfg, agentId: "main", hookSources: ["gmail"] }),
-            ).rejects.toThrow(failureMessage);
-          } finally {
-            fault.mockRestore();
-          }
-        } else {
-          const trigger =
-            failure === "backup"
-              ? "BEFORE UPDATE ON plugin_state_entries WHEN OLD.plugin_id = 'memory-core' AND OLD.namespace = 'dreaming-memory-backups'"
-              : failure === "index"
-                ? "BEFORE DELETE ON memory_index_chunks WHEN OLD.id = 'chunk-0'"
-                : failure === "sources"
-                  ? "BEFORE DELETE ON memory_index_sources WHEN OLD.source = 'sessions'"
-                  : "BEFORE DELETE ON memory_entry_origins WHEN OLD.entry_key = 'mixed-entry'";
-          // KV writes use the admitted worker; agent writes retain this native connection.
-          const faultDb = failure === "backup" ? openOpenClawStateDatabase().db : agentDatabase.db;
-          faultDb.exec(
-            `CREATE ${failure === "backup" ? "" : "TEMP "}TRIGGER abort_forget ${trigger} BEGIN SELECT RAISE(ABORT, '${failureMessage}'); END`,
-          );
-          try {
-            await expect(
-              forgetMemoryEntries({ cfg, agentId: "main", hookSources: ["gmail"] }),
-            ).rejects.toMatchObject(
-              failure === "backup"
-                ? { cause: { message: failureMessage } }
-                : { message: failureMessage },
-            );
-          } finally {
-            faultDb.exec("DROP TRIGGER abort_forget");
-          }
-        }
-        expect(listMemorySessionTombstones({ agentId: "main" })).toMatchObject([
-          { sessionId: "target", reason: "forgotten" },
-        ]);
-      }
-      const retryPreview = await forgetMemoryEntries({
-        cfg,
-        agentId: "main",
-        hookSources: ["gmail"],
-        dryRun: true,
-      });
-      const report = await forgetMemoryEntries({ cfg, agentId: "main", hookSources: ["gmail"] });
-      expect(report).toEqual({ ...retryPreview, dryRun: false });
-      const survivingMemory = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8");
-      expect(survivingMemory).toContain("Curated operator fact.");
-      expect(survivingMemory).toContain("Keep the clean fact.");
-      expect(survivingMemory).toContain("Preserve an untargetable legacy fact.");
-      expect(survivingMemory).not.toContain("mixed secret");
-      expect(survivingMemory).not.toContain("old-lineage");
-      expect(await fs.readFile(lightDiaryPath, "utf8")).toBe(
-        "# Light Dream\n- Candidate: Keep an unrelated memory.\n",
-      );
-      expect(await fs.readFile(rootDiaryPath, "utf8")).toBe("# Dream Diary\n");
-      expect(await fs.readFile(path.join(workspaceDir, "USER.md"), "utf8")).toContain("Curated");
-      expect(await fs.readFile(mixedCorpusPath, "utf8")).toBe(
-        "[main/sessions/main/survivor#L1] keep\n",
-      );
-      await expect(fs.stat(removedCorpusPath)).rejects.toMatchObject({ code: "ENOENT" });
-      for (const table of [
-        "memory_index_chunks",
-        "memory_index_chunks_fts",
-        "memory_index_chunks_vec",
-        "memory_index_chunk_provenance",
-      ]) {
+    "forgets only the selected citation in a shared block (%s)",
+    (prefix, continuation, separator) => {
+      const first = `${prefix}[main/sessions/main/target#L1] Private\n${continuation}continued <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->${separator}`;
+      const second = `${continuation}[main/sessions/main/other#L2] Keep this edit.\n${continuation}<!-- openclaw:session-import:main:other:${"b".repeat(43)} -->\n`;
+      const neighbor = "- Unrelated note.\n";
+      for (const [selected, retained] of [
+        ["target", second],
+        ["other", first],
+      ] as const) {
         expect(
-          (db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count,
+          scrubMemoryContent({
+            content: first + second + neighbor,
+            sessionIds: new Set([selected]),
+            agentId: "main",
+            entryKeys: new Set(),
+            corpusSnippets: new Set(),
+          }).content,
+        ).toBe(retained + neighbor);
+      }
+    },
+  );
+
+  it.each([
+    ["> - ", ">   "],
+    ["> > 1. ", "> >    "],
+    ["1. ", "   "],
+  ])("forgets the parsed item rather than only its marker line (%s)", (prefix, continuation) => {
+    const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
+    const neighbor = "- [main/sessions/main/other#L2] Keep this.\n";
+    for (const first of [true, false]) {
+      const content = `${prefix}[main/sessions/main/target#L1] Private${first ? " " + marker : ""}\n${continuation}continuation${first ? "" : " " + marker}\n\n${neighbor}`;
+      expect(
+        scrubMemoryContent({
+          content,
+          sessionIds: new Set(["target"]),
+          agentId: "main",
+          entryKeys: new Set(),
+          corpusSnippets: new Set(),
+        }).content,
+      ).toBe(neighbor);
+    }
+  });
+
+  it("forgets a continuation but preserves nested and sibling citations to another session", () => {
+    const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
+    const nested =
+      "  - Session ID: survivor; Interview moved\n    See [main/sessions/main/other#L3] for\n    the new room and time.\n" +
+      "  - [main/sessions/main/other#L3] Meeting changed\n    to Thursday at noon.\n";
+    const sibling = " - [main/sessions/main/other#L2] Keep this.\n";
+    for (const first of [true, false]) {
+      const result = scrubMemoryContent({
+        content: `- [main/sessions/main/target#L1] Original${first ? " " + marker : ""}\nLazy continuation.\n\n  - [main/sessions/main/target#L4] Private detail.\n${nested}${first ? "" : "  " + marker + "\n"}${sibling}`,
+        sessionIds: new Set(["target"]),
+        agentId: "main",
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+      });
+      expect(result.content).toBe(nested + sibling);
+    }
+  });
+
+  it("stops a wrapped import before another top-level paragraph or list item", () => {
+    const citation = "- [main/sessions/main/other#L1] Preserve my note.";
+    for (const boundary of ["\n\nUnrelated note.\n", "\n- Neighbor.\n"]) {
+      const prefix = citation + boundary;
+      const result = scrubMemoryContent({
+        content: `${prefix}  [main/sessions/main/target#L2] Excerpt <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n`,
+        sessionIds: new Set(["target"]),
+        agentId: "main",
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+      });
+      expect(result.content).toBe(prefix);
+    }
+  });
+
+  it.each(["bullet", "paragraph"])(
+    "keeps an inline correction through rollback and forgets its marked %s",
+    async (kind) => {
+      await seedMemoryForgetSession("inline-edit");
+      await h.append("inline-edit", {
+        role: "user",
+        content: "Meet on Tuesday.",
+        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
+        __openclaw: { senderIsOwner: true },
+      });
+      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      await runSessionBackfill({ ...options, apply: true });
+      const neighbor = "- Keep this unrelated note.\n";
+      const original = await readText(file);
+      const edited =
+        (kind === "paragraph" ? original.replace(/^- /u, "") : original).replace(
+          "-->",
+          "--> Actually Thursday.",
+        ) + neighbor;
+      await fs.writeFile(file, edited);
+      expect(
+        (await runSessionBackfill({ ...options, rollback: true })).rollback?.removedStagedEntries,
+      ).toBe(0);
+      expect((await runSessionBackfill(options)).candidateCount).toBe(0);
+      expect(await readText(file)).toBe(edited);
+      await forget("inline-edit");
+      expect(await readText(file)).toBe(neighbor);
+    },
+  );
+
+  it.each([
+    ["forget", ""],
+    ["rollback", ""],
+    ["forget", "  \n"],
+    ["rollback", "\t\r\n  \r\n"],
+  ])(
+    "protects handwritten Markdown after forgetting the last import, then %s (whitespace: %j)",
+    async (operation, whitespace) => {
+      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+      for (const id of ["first", "last"]) {
+        await seedMemoryForgetSession(id);
+        await h.append(id, {
+          role: "user",
+          content: `My ${id} meeting is Thursday.`,
+          timestamp: Date.parse(id === "first" ? "2026-08-26T12:00:00Z" : "2026-08-26T13:00:00Z"),
+          __openclaw: { senderIsOwner: true },
+        });
+      }
+      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      const authored = "    keep this example\r\n\nAnother note without a final newline";
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, authored);
+      expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(2);
+      if (whitespace) {
+        const published = await readText(file);
+        await fs.writeFile(file, published.replace("\n\n- [", `\n${whitespace}- [`));
+      }
+      await forget("last");
+      expect(await readText(file)).toContain("My first meeting");
+      if (operation === "forget") {
+        await forget("first");
+      } else {
+        expect(
+          (await runSessionBackfill({ ...options, rollback: true })).rollback?.removedStagedEntries,
         ).toBe(1);
       }
-      expect(
-        (
-          db.prepare("SELECT COUNT(*) AS count FROM memory_embedding_cache").get() as {
-            count: number;
-          }
-        ).count,
-      ).toBe(0);
-      expect(
-        (db.prepare("SELECT path FROM memory_index_sources").all() as Array<{ path: string }>).map(
-          (row) => row.path,
-        ),
-      ).toEqual(["MEMORY.md", "sessions/main/survivor.jsonl.deleted.2026-08-25T10-00-00.000Z.zst"]);
-      expect(
-        db
-          .prepare("SELECT id FROM memory_index_chunks_fts WHERE memory_index_chunks_fts MATCH ?")
-          .all("violet"),
-      ).toEqual([]);
-      expect(await fs.readFile(transcriptPath, "utf8")).toBe(
-        "source transcript survives deletion\n",
-      );
-      expect(
-        (
-          db.prepare("SELECT revision FROM memory_index_state WHERE id = 1").get() as {
-            revision: number;
-          }
-        ).revision,
-      ).toBeGreaterThan(revisionBefore);
-      expect(
-        (
-          await readMemoryCoreWorkspaceEntries({
-            namespace: SHORT_TERM_RECALL_NAMESPACE,
-            workspaceDir,
-          })
-        ).map((entry) => entry.key),
-      ).toEqual(["clean-entry"]);
-      expect(
-        Object.keys((await readPhaseSignalStore(workspaceDir, new Date().toISOString())).entries),
-      ).toEqual(["clean-entry"]);
-      expect((await readSessionIngestionState(workspaceDir)).seenMessages).toEqual({
-        "main:sessions/main/survivor": ["survivor-hash"],
-      });
-      const backups = await readMemoryCoreWorkspaceEntries<{
-        content: string;
-        contentHash: string;
-      }>({ namespace: DREAMING_MEMORY_BACKUP_NAMESPACE, workspaceDir });
-      expect(backups[0]?.value.content).not.toContain("mixed secret");
-      expect(backups[0]?.value.content).not.toContain(sourceSnippet);
-      expect(backups[0]?.value.contentHash).toBe(
-        createHash("sha256").update(backups[0]!.value.content).digest("hex"),
-      );
-      expect(listMemoryEntryOrigins({ agentId: "main" }).map((origin) => origin.entryKey)).toEqual([
-        "clean-entry",
-      ]);
-      const tombstones = listMemorySessionTombstones({ agentId: "main" });
-      expect(tombstones).toEqual([
-        {
-          agentId: "main",
-          sessionId: "target",
-          reason: "forgotten",
-          createdAt: expect.any(Number),
-        },
-      ]);
-
-      const repeated = await forgetMemoryEntries({ cfg, agentId: "main", hookSources: ["gmail"] });
-      expect(repeated.sessionIds).toEqual(["target"]);
-      expect(Object.values(repeated.artifacts).every((count) => count === 0)).toBe(true);
-      expect(listMemorySessionTombstones({ agentId: "main" })).toEqual(tombstones);
+      expect(await readText(file)).toBe(whitespace + authored);
     },
   );
 
-  it("keeps missing provenance untargetable without creating its table during dry-run", async () => {
-    await seedMemoryForgetSession("target");
-    const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
-    db.exec("DROP TABLE IF EXISTS memory_entry_origins");
-    db.exec("DROP TABLE IF EXISTS memory_session_tombstones");
-    const memoryContent =
-      "# Long-Term Memory\n<!-- openclaw-memory-promotion:legacy-entry -->\n- Keep old memory.\n";
-    await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), memoryContent);
-    const revision = (
-      db.prepare("SELECT revision FROM memory_index_state WHERE id = 1").get() as {
-        revision: number;
+  it.each(["rollback", "forget"])(
+    "preserves existing indented Markdown on %s",
+    async (operation) => {
+      await seedMemoryForgetSession("indented");
+      await h.append("indented", {
+        role: "user",
+        content: "My next meeting is Thursday.",
+        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
+        __openclaw: { senderIsOwner: true },
+      });
+      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      const authored = "    keep this example\r\n\nAnother note without a final newline";
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, authored);
+      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+      expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(1);
+      if (operation === "forget") {
+        await forget("indented");
+      } else {
+        await runSessionBackfill({ ...options, rollback: true });
       }
-    ).revision;
+      expect(await readText(file)).toBe(authored);
+    },
+  );
 
-    const report = await forgetMemoryEntries({
-      cfg,
-      agentId: "main",
-      sessionIds: ["target"],
-      dryRun: true,
-    });
-
-    expect(report.entryKeys).toEqual([]);
-    expect(report.untargetableEntryKeys).toEqual(["legacy-entry"]);
-    expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toBe(memoryContent);
-    expect(
-      db
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
-        .get("memory_entry_origins"),
-    ).toBeUndefined();
-    expect(
-      db
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
-        .get("memory_session_tombstones"),
-    ).toBeUndefined();
-    expect(
-      (
-        db.prepare("SELECT revision FROM memory_index_state WHERE id = 1").get() as {
-          revision: number;
-        }
-      ).revision,
-    ).toBe(revision);
-
-    const deleted = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"] });
-    expect(deleted.artifacts.memoryFiles).toBe(0);
-    expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toBe(memoryContent);
-    expect(listMemorySessionTombstones({ agentId: "main" })).toMatchObject([
-      { agentId: "main", sessionId: "target", reason: "forgotten" },
+  it("prefers the published archive citation over a superseded reservation", async () => {
+    await h.seedSession("project");
+    const archive = path.join(
+      h.stateDir,
+      "agents/main/sessions/project.jsonl.reset.2026-08-27T12-00-00.000Z",
+    );
+    await writeTranscript(archive, [
+      {
+        role: "user",
+        owner: true,
+        content: "Private launch note.",
+        timestamp: "2026-08-26T12:00:00.000Z",
+      },
     ]);
-    expect(
-      db
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
-        .get("memory_entry_origins"),
-    ).toBeUndefined();
+    const apply = () =>
+      runSessionBackfill({
+        agentId: "main",
+        workspaceDir: h.workspaceDir,
+        timezone: "UTC",
+        apply: true,
+      });
+    const writes = await import("./short-term-promotion-memory-write.js");
+    using failure = vi
+      .spyOn(writes, "commitMemoryContent")
+      .mockRejectedValueOnce(new Error("Interrupted before publication"));
+    await expect(apply()).rejects.toThrow("Interrupted before publication");
+    failure.mockRestore();
+    const earlier = archive.replace(".reset.", ".deleted.");
+    await fs.copyFile(archive, earlier);
+    expect((await apply()).stagedEntries).toBe(1);
+    const file = h.path("memory/session-backfill/main/2026-08-26.md");
+    const published = await readText(file);
+    expect(published).toContain(path.basename(earlier));
+    await fs.writeFile(file, published.slice(2).replace(" <!--", "\n<!--"));
+    await forget("project");
+    expect((await readText(file)).trim()).toBe("");
+  });
+
+  it("forgets the published excerpt but preserves copied markers and other citations", async () => {
+    const sessionId = "project";
+    await h.seedSession(sessionId);
+    for (const content of ["First private launch detail.", "Second private launch detail."]) {
+      await h.append(sessionId, {
+        role: "user",
+        content,
+        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
+        __openclaw: { senderIsOwner: true },
+      });
+    }
+    const events = await readSessionTranscriptEvents({
+      agentId: "main",
+      sessionId,
+      sessionKey: "agent:main:project",
+    });
+    const archive = "project.jsonl.reset.2026-08-27T12-00-00.000Z";
+    const dir = path.join(h.stateDir, "agents", "main", "sessions");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, archive),
+      events.map((event) => JSON.stringify(event)).join("\n") + "\n",
+    );
+    const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+    expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(2);
+    const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+    const [first, second] = (await readText(file)).trim().split("\n\n");
+    expect(first).toContain("[main/sessions/main/project#");
+    const correction = `[main/sessions/main/${archive}#L2] Keep this correction.\n`;
+    const markerStart = first!.indexOf("<!--");
+    const marker = first!.slice(markerStart);
+    const corpus = h.path("memory", ".dreams", "session-corpus");
+    await fs.mkdir(corpus, { recursive: true });
+    await fs.writeFile(path.join(corpus, "2026-08-26.txt"), first!.slice(2, markerStart));
+    const examples =
+      `~~~md\n${first}\n~~~\n\n    ${first}\n\n` +
+      `- [main/sessions/main/other#L1] Keep this note. ${marker}\n\n` +
+      `Unrelated note. ${marker}\n\n`;
+    await fs.writeFile(
+      file,
+      examples + correction + marker + "\n\n" + second!.slice(2).replace(" <!--", "\n<!--") + "\n",
+    );
+    await forget(sessionId);
+    expect(await readText(file)).toBe(examples + correction);
+  });
+
+  it("forgets imported excerpts by exact session id, not a filename prefix", async () => {
+    for (const sessionId of ["project", "project.jsonl"]) {
+      await seedMemoryForgetSession(sessionId);
+      await h.append(sessionId, {
+        role: "user",
+        content: `Private launch note for ${sessionId}.`,
+        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
+        __openclaw: { senderIsOwner: true },
+      });
+    }
+    const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+    expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(2);
+    const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+    const note = "An unrelated note.\n";
+    await fs.appendFile(file, note);
+    const corpusDir = h.path("memory", ".dreams", "session-corpus");
+    await fs.mkdir(corpusDir, { recursive: true });
+    await fs.writeFile(
+      path.join(corpusDir, "2026-08-26.txt"),
+      "[main/sessions/main/project#L1] User: Private launch note for project.jsonl.\n",
+    );
+    const archive = h.path("sessions", "main", "project.jsonl");
+    await fs.mkdir(path.dirname(archive), { recursive: true });
+    await fs.writeFile(archive, "");
+    await runSessionBackfill({ ...options, apply: true, archiveFiles: [archive] });
+    const archiveKey = `session-backfill:${archive.replaceAll("\\", "/")}`;
+    await forget("project");
+    const state = await readSessionIngestionState(h.workspaceDir);
+    expect(Object.keys(state.seenMessages)).toEqual(["main:project.jsonl"]);
+    expect(Object.keys(state.files).toSorted()).toEqual([
+      "main:sessions/main/project.jsonl",
+      archiveKey,
+    ]);
+    const remaining = await readText(file);
+    expect(remaining).toContain("Private launch note for project.jsonl.");
+    expect(remaining).not.toContain("Private launch note for project. ");
+    const adjacent = "- [main/sessions/main/other#L1] Keep the adjacent item.\n\n";
+    const nested = "   - [main/sessions/main/other#L3] nested citation\n";
+    await fs.writeFile(
+      file,
+      adjacent +
+        " " +
+        remaining
+          .replace("launch note for", `launch\n   note\n\n   1. for\n${nested}   continuation`)
+          .replace("-->\n", "-->  \n"),
+    );
+    await forget("project.jsonl");
+    expect(await readSessionIngestionState(h.workspaceDir)).toEqual({
+      version: 3,
+      files: { [archiveKey]: state.files[archiveKey] },
+      seenMessages: {},
+    });
+    expect(await readText(file)).toBe(adjacent + nested + note);
+    expect((await runSessionBackfill(options)).candidateCount).toBe(0);
+  });
+
+  it("does not purge a dotted-suffix session when an unresolved selector is its prefix", async () => {
+    const survivorId = "prefix.jsonl.other";
+    await seedMemoryForgetSession(survivorId);
+    const corpusDir = h.path("memory", ".dreams", "session-corpus");
+    await fs.mkdir(corpusDir, { recursive: true });
+    const corpusPath = path.join(corpusDir, "2026-08-26.txt");
+    const content = `[main/sessions/main/${survivorId}#L1] User: Preserve this unrelated fact.\n`;
+    await fs.writeFile(corpusPath, content);
+    const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
+    const indexData = memoryIndexFixture(db);
+    indexData.chunk("survivor-chunk", `sessions/main/${survivorId}.jsonl`, {
+      text: "Preserve this unrelated fact.",
+      hash: "survivor-hash",
+      embedding: encodeMemoryEmbedding([1, 0]),
+    });
+    indexData.provenance("survivor-chunk", "owner");
+    const report = await forget("prefix");
+    const remainingContent = await readText(corpusPath).catch(() => "missing");
+    const remainingChunks = db.prepare("SELECT id FROM memory_index_chunks").all();
+    expect(report.sessionResolutions).toEqual([{ sessionId: "prefix", source: "unresolved" }]);
+    expect(remainingContent).toBe(content);
+    expect(remainingChunks).toEqual([{ id: "survivor-chunk" }]);
   });
 });

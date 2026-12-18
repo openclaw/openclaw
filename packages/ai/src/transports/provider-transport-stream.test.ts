@@ -1,31 +1,18 @@
-// Verifies transport-aware model stream aliases and fail-closed boundaries.
 import type { Api, Model } from "@openclaw/llm-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
+import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import {
   buildTransportAwareSimpleStreamFn,
   createBoundaryAwareStreamFnForModel,
-  createOpenClawTransportStreamFnForModel,
   createTransportAwareStreamFnForModel,
   prepareTransportAwareSimpleModel,
+  resolvePromptCachePrewarmRefusal,
   resolveTransportAwareSimpleApi,
 } from "./provider-transport-stream.js";
 
 const managedTransportModels = new WeakSet<object>();
 const initialHost = getAiTransportHost();
-
-function attachManagedTransport<TModel extends object>(model: TModel, config: unknown): TModel {
-  if (!config) {
-    return model;
-  }
-  const attached = { ...model };
-  managedTransportModels.add(attached);
-  return attached;
-}
-
-const attachModelProviderRequestTransport = attachManagedTransport;
-const attachModelProviderLocalService = attachManagedTransport;
 
 beforeAll(() => {
   configureAiTransportHost({
@@ -43,139 +30,52 @@ afterAll(() => {
   configureAiTransportHost(initialHost);
 });
 
-function buildModel<TApi extends Api>(
-  api: TApi,
-  params: {
-    id: string;
-    provider: string;
-    baseUrl: string;
-  },
-): Model<TApi> {
-  // Minimal model rows keep the transport matrix focused on api/provider/baseUrl.
-  return {
-    id: params.id,
-    name: params.id,
-    api,
-    provider: params.provider,
-    baseUrl: params.baseUrl,
-    reasoning: true,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 200_000,
-    maxTokens: 8_192,
-  };
+function buildModel<TApi extends Api>(api: TApi, id: string, provider: string) {
+  const model = makeProviderModel(api, provider, id);
+  managedTransportModels.add(model);
+  return model;
 }
 
 describe("provider transport stream contracts", () => {
   it("covers the supported transport api alias matrix", () => {
-    // Supported APIs can be projected to OpenClaw transport aliases when needed.
-    const cases = [
-      {
-        api: "openai-responses" as const,
-        provider: "openai",
-        id: "gpt-5.4",
-        baseUrl: "https://api.openai.com/v1",
-        alias: "openclaw-openai-responses-transport",
-      },
-      {
-        api: "openai-chatgpt-responses" as const,
-        provider: "openai",
-        id: "codex-mini-latest",
-        baseUrl: "https://chatgpt.com/backend-api",
-        alias: "openclaw-openai-chatgpt-responses-transport",
-      },
-      {
-        api: "openai-completions" as const,
-        provider: "xai",
-        id: "grok-4",
-        baseUrl: "https://api.x.ai/v1",
-        alias: "openclaw-openai-completions-transport",
-      },
-      {
-        api: "azure-openai-responses" as const,
-        provider: "azure-openai-responses",
-        id: "gpt-5.4",
-        baseUrl: "https://example.openai.azure.com/openai/v1",
-        alias: "openclaw-azure-openai-responses-transport",
-      },
-      {
-        api: "anthropic-messages" as const,
-        provider: "anthropic",
-        id: "claude-sonnet-4.6",
-        baseUrl: "https://api.anthropic.com",
-        alias: "openclaw-anthropic-messages-transport",
-      },
-      {
-        api: "google-generative-ai" as const,
-        provider: "google",
-        id: "gemini-3.1-pro-preview",
-        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-        alias: "openclaw-google-generative-ai-transport",
-        providerOwnedRuntime: true,
-      },
+    const cases: [Model, string][] = [
+      [buildModel("openai-responses", "gpt-5.4", "openai"), "openclaw-openai-responses-transport"],
+      [
+        buildModel("openai-chatgpt-responses", "codex-mini-latest", "openai"),
+        "openclaw-openai-chatgpt-responses-transport",
+      ],
+      [buildModel("openai-completions", "grok-4", "xai"), "openclaw-openai-completions-transport"],
+      [
+        buildModel("azure-openai-responses", "gpt-5.4", "azure-openai-responses"),
+        "openclaw-azure-openai-responses-transport",
+      ],
+      [
+        buildModel("anthropic-messages", "claude-sonnet-4.6", "anthropic"),
+        "openclaw-anthropic-messages-transport",
+      ],
+      [
+        buildModel("google-generative-ai", "gemini-3.1-pro-preview", "google"),
+        "openclaw-google-generative-ai-transport",
+      ],
     ];
 
-    for (const testCase of cases) {
-      const model = attachModelProviderRequestTransport(
-        buildModel(testCase.api, {
-          id: testCase.id,
-          provider: testCase.provider,
-          baseUrl: testCase.baseUrl,
-        }),
-        {
-          proxy: {
-            mode: "explicit-proxy",
-            url: "http://proxy.internal:8443",
-          },
-        },
-      );
-
-      expect(resolveTransportAwareSimpleApi(testCase.api)).toBe(testCase.alias);
-      if (testCase.providerOwnedRuntime) {
+    for (const [model, alias] of cases) {
+      expect(resolveTransportAwareSimpleApi(model.api)).toBe(alias);
+      if (model.api === "google-generative-ai") {
         continue;
       }
       expect(createBoundaryAwareStreamFnForModel(model)).toBeTypeOf("function");
       expect(createTransportAwareStreamFnForModel(model)).toBeTypeOf("function");
       expect(buildTransportAwareSimpleStreamFn(model)).toBeTypeOf("function");
+      const { provider, id } = model;
       const preparedModel = prepareTransportAwareSimpleModel(model);
-      expect(preparedModel.api).toBe(testCase.alias);
-      expect(preparedModel.provider).toBe(testCase.provider);
-      expect(preparedModel.id).toBe(testCase.id);
+      expect(preparedModel).toMatchObject({ api: alias, provider, id });
       expect(managedTransportModels.has(preparedModel)).toBe(true);
     }
   });
 
-  it("keeps public and Codex Responses transport aliases distinguishable", () => {
-    const publicModel = attachModelProviderRequestTransport(
-      buildModel("openai-responses", {
-        id: "gpt-5.4",
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-      }),
-      { proxy: { mode: "env-proxy" } },
-    );
-    const codexModel = attachModelProviderRequestTransport(
-      buildModel("openai-chatgpt-responses", {
-        id: "codex-mini-latest",
-        provider: "openai",
-        baseUrl: "https://chatgpt.com/backend-api",
-      }),
-      { proxy: { mode: "env-proxy" } },
-    );
-
-    expect(isOpenAICodexResponsesModel(prepareTransportAwareSimpleModel(publicModel))).toBe(false);
-    expect(isOpenAICodexResponsesModel(prepareTransportAwareSimpleModel(codexModel))).toBe(true);
-  });
-
   it("fails closed when a required Google transport is unavailable", () => {
-    const model = attachModelProviderRequestTransport(
-      buildModel("google-generative-ai", {
-        id: "gemini-3.1-pro-preview",
-        provider: "google",
-        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-      }),
-      { proxy: { mode: "env-proxy" } },
-    );
+    const model = buildModel("google-generative-ai", "gemini-3.1-pro-preview", "google");
 
     expect(() => createTransportAwareStreamFnForModel(model)).toThrow(
       'Managed transport stream is unavailable for api "google-generative-ai"',
@@ -183,99 +83,97 @@ describe("provider transport stream contracts", () => {
   });
 
   it("fails closed when unsupported apis carry transport overrides", () => {
-    const model = attachModelProviderRequestTransport(
-      buildModel("ollama", {
-        id: "qwen3:32b",
-        provider: "ollama",
-        baseUrl: "http://localhost:11434",
-      }),
-      {
-        proxy: {
-          mode: "explicit-proxy",
-          url: "http://proxy.internal:8443",
-        },
-      },
-    );
+    const model = buildModel("ollama", "qwen3:32b", "ollama");
 
     expect(resolveTransportAwareSimpleApi(model.api)).toBeUndefined();
     expect(createBoundaryAwareStreamFnForModel(model)).toBeUndefined();
-    expect(() => createTransportAwareStreamFnForModel(model)).toThrow(
-      'Model-provider request.proxy/request.tls/localService is not yet supported for api "ollama"',
-    );
-    expect(() => buildTransportAwareSimpleStreamFn(model)).toThrow(
-      'Model-provider request.proxy/request.tls/localService is not yet supported for api "ollama"',
-    );
-    expect(() => prepareTransportAwareSimpleModel(model)).toThrow(
-      'Model-provider request.proxy/request.tls/localService is not yet supported for api "ollama"',
-    );
-  });
-
-  it("keeps unsupported apis unchanged when no transport overrides are attached", () => {
-    const model = buildModel("ollama", {
-      id: "qwen3:32b",
-      provider: "ollama",
-      baseUrl: "http://localhost:11434",
-    });
-
-    expect(createTransportAwareStreamFnForModel(model)).toBeUndefined();
-    expect(buildTransportAwareSimpleStreamFn(model)).toBeUndefined();
-    expect(prepareTransportAwareSimpleModel(model)).toBe(model);
-  });
-
-  it("keeps OpenAI API-key default streams on OpenClaw transport", () => {
-    const cases = [
-      buildModel("openai-responses", {
-        id: "gpt-5.4",
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-      }),
-      buildModel("openai-completions", {
-        id: "gpt-4o",
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-      }),
-    ] as const;
-
-    for (const model of cases) {
-      expect(createBoundaryAwareStreamFnForModel(model)).toBeTypeOf("function");
-      expect(createOpenClawTransportStreamFnForModel(model)).toBeTypeOf("function");
-      expect(createTransportAwareStreamFnForModel(model)).toBeUndefined();
-      expect(buildTransportAwareSimpleStreamFn(model)).toBeUndefined();
-      expect(prepareTransportAwareSimpleModel(model)).toBe(model);
+    for (const prepare of [
+      createTransportAwareStreamFnForModel,
+      buildTransportAwareSimpleStreamFn,
+      prepareTransportAwareSimpleModel,
+    ]) {
+      expect(() => prepare(model)).toThrow(
+        'Model-provider request.proxy/request.tls/localService is not yet supported for api "ollama"',
+      );
     }
   });
+});
 
-  it("routes localService models through the OpenClaw simple-completion transport", () => {
-    const model = attachModelProviderLocalService(
-      buildModel("openai-completions", {
-        id: "gemma4",
-        provider: "llmman",
-        baseUrl: "http://127.0.0.1:17434/v1",
-      }),
-      {
-        command: "/usr/local/bin/llmman",
-        args: ["serve", "gemma4"],
-      },
-    );
+const nativeOpenAI = { baseUrl: "https://api.openai.com/v1" };
+const ultrafastRequest = { fastMode: "ultrafast" };
 
-    expect(createTransportAwareStreamFnForModel(model)).toBeTypeOf("function");
-    expect(buildTransportAwareSimpleStreamFn(model)).toBeTypeOf("function");
-    const preparedModel = prepareTransportAwareSimpleModel(model);
-    expect(preparedModel.api).toBe("openclaw-openai-completions-transport");
-    expect(preparedModel.provider).toBe("llmman");
-    expect(preparedModel.id).toBe("gemma4");
-  });
-
-  it("keeps Codex defaults on the OpenClaw transport until OpenClaw preserves attribution", () => {
-    const model = buildModel("openai-chatgpt-responses", {
-      id: "gpt-5.4",
-      provider: "openai",
-      baseUrl: "https://chatgpt.com/backend-api",
-    });
-
-    expect(createBoundaryAwareStreamFnForModel(model)).toBeTypeOf("function");
-    expect(createTransportAwareStreamFnForModel(model)).toBeUndefined();
-    expect(buildTransportAwareSimpleStreamFn(model)).toBeUndefined();
-    expect(prepareTransportAwareSimpleModel(model)).toBe(model);
-  });
+it.each([
+  [
+    "Anthropic Messages",
+    makeProviderModel("anthropic-messages", "anthropic", "claude-test"),
+    ultrafastRequest,
+    undefined,
+  ],
+  [
+    "OpenAI Responses",
+    makeProviderModel("openai-responses", "openai", "gpt-5.6", nativeOpenAI),
+    undefined,
+    undefined,
+  ],
+  // Without cache markers there is nothing to renew, even where earlier writes are on record.
+  [
+    "disabled retention",
+    makeProviderModel("anthropic-messages", "anthropic", "claude-test"),
+    { cacheRetention: "none" },
+    "no known warmable lifetime",
+  ],
+  // Bedrock Converse reports cache-write tiers, but a prewarm there would generate a reply.
+  [
+    "Bedrock Converse",
+    makeProviderModel("bedrock-converse-stream", "amazon-bedrock", "anthropic.claude-test"),
+    undefined,
+    "no known warmable lifetime",
+  ],
+  // Chat Completions has no zero-output request; its transport caps the prewarm at one output
+  // token. Whether the route is worth warming is the lifetime's call.
+  [
+    "Chat Completions",
+    makeProviderModel("openai-completions", "openrouter", "anthropic/claude-test"),
+    undefined,
+    undefined,
+  ],
+  // Gemini's implicit cache does not reliably count a one-token read as a hit.
+  [
+    "Gemini Interactions",
+    makeProviderModel("google-interactions", "google", "gemini-test"),
+    undefined,
+    "no known warmable lifetime",
+  ],
+  // OpenAI keeps the cache, but fails a reasoning reply cut short by a one-token cap.
+  [
+    "native OpenAI Chat Completions",
+    makeProviderModel("openai-completions", "openai", "gpt-5.6", nativeOpenAI),
+    undefined,
+    "prewarm unsupported on this route",
+  ],
+  [
+    "the ultrafast tier",
+    makeProviderModel("openai-responses", "openai", "gpt-5.6", nativeOpenAI),
+    ultrafastRequest,
+    "prewarm unsupported on the ultrafast tier",
+  ],
+  // The request wrapper refuses Ultrafast on this model instead of sending Fast.
+  [
+    "the ultrafast tier on a model without it",
+    makeProviderModel("openai-responses", "openai", "gpt-5.6", {
+      ...nativeOpenAI,
+      compat: { supportedServiceTiers: ["default", "priority"] },
+    }),
+    ultrafastRequest,
+    "prewarm unsupported on the ultrafast tier",
+  ],
+  // A Responses-compatible route sends no OpenAI service tier: ultrafast is ordinary fast mode.
+  [
+    "ultrafast on a route without service tiers",
+    makeProviderModel("openai-responses", "example-proxy", "gpt-5.6"),
+    ultrafastRequest,
+    undefined,
+  ],
+])("prewarm refusal on %s", (_label, model, requestParams, expected) => {
+  expect(resolvePromptCachePrewarmRefusal(model, requestParams)).toBe(expected);
 });

@@ -10,28 +10,13 @@ sidebarTitle: "Advanced configuration"
 
 ## GPT-5 prompt contribution
 
-OpenClaw adds a shared GPT-5 prompt contribution to matching GPT-5-family
-OpenClaw-assembled prompts. The OpenAI plugin setting below controls the
-friendly style on OpenAI-family routes. Older GPT-4.x model ids do not match.
-
-The native Codex app-server harness does not receive the persona/tool-
-discipline behavior contract or the friendly interaction-style overlay through
-developer instructions; native Codex keeps Codex-owned base, model, and
-project-doc behavior, and OpenClaw disables Codex's built-in personality for
-native threads so agent workspace personality files stay authoritative.
-OpenClaw contributes only runtime context to native Codex threads: channel
-delivery, OpenClaw dynamic tools, ACP delegation, workspace context, and
-OpenClaw skills. The heartbeat-guidance text from this same contribution is the
-one exception: native Codex heartbeat turns do get it, injected as dedicated
-collaboration instructions rather than through the shared prompt-contribution
-hook.
-
-The GPT-5 contribution adds a tagged behavior contract for persona
-persistence, execution safety, tool discipline, output shape, completion
-checks, and verification on matching OpenClaw-assembled prompts. Channel-
-specific reply and silent-message behavior stays in the shared OpenClaw system
-prompt and outbound delivery policy. The friendly interaction-style layer is
-separate and configurable.
+OpenClaw adds a behavior contract (persona persistence, execution safety, tool
+discipline, output shape, completion checks, verification) and an optional
+friendly style only to GPT-5 prompts. GPT-6 models, including Astra and Sol,
+get the shared instructions only. Native Codex threads also use OpenClaw's base
+instructions; if you supply your own Codex base instructions, OpenClaw sends its
+policy as developer instructions instead. This setting controls the friendly
+style:
 
 | Value                  | Effect                                      |
 | ---------------------- | ------------------------------------------- |
@@ -60,27 +45,16 @@ separate and configurable.
   </Tab>
 </Tabs>
 
-<Tip>
-Values are case-insensitive at runtime, so `"Off"` and `"off"` both disable the
-friendly style layer.
-</Tip>
-
-<Note>
-The retired `agents.defaults.promptOverlays` key is no longer read; config
-validation rejects it, and `openclaw doctor --fix` migrates its personality
-value into `plugins.entries.openai.config.personality` when that key is unset.
-</Note>
+Values are case-insensitive. The retired `agents.defaults.promptOverlays` key
+is rejected by config validation; `openclaw doctor --fix` migrates its
+personality value into `plugins.entries.openai.config.personality`.
 
 ## Advanced configuration
 
-The `transport` and `serviceTier` examples below are authored embedded-provider
-request settings, so an otherwise eligible `auto` route stays on OpenClaw
-instead of selecting Codex implicitly. Valid `fastMode` / `fast_mode` values
-and valid cutoff keys are typed agent-runtime controls and do not select a
-runtime. Runtime-specific examples therefore pin `agentRuntime.id` explicitly.
-The native Codex app-server harness owns its transport and request settings.
-Authored embedded-provider settings can therefore select the declared OpenClaw
-fallback even with explicit `agentRuntime.id: "codex"`; see
+`transport` and `serviceTier` are embedded-provider request settings: they keep
+an `auto` route on OpenClaw instead of selecting Codex, and can select the
+OpenClaw fallback even with `agentRuntime.id: "codex"`. `fastMode` /
+`fast_mode` and cutoff keys do not affect runtime selection. See
 [Runtime selection](/concepts/agent-runtimes#runtime-selection).
 
 <AccordionGroup>
@@ -95,20 +69,13 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     | `"websocket-cached"`  | Explicitly use the session-cached WebSocket path, with the same pre-dispatch SSE fallback |
     | `"websocket"`         | Use a transient WebSocket for the request, with pre-dispatch SSE fallback |
 
-    Cached modes keep one eligible connection per session. When the prior
-    request and response still match the current history, OpenClaw sends only
-    the new input and references the prior response with
-    `previous_response_id`. Otherwise it sends full history without that
-    reference.
-
-    A setup or handshake failure before request dispatch falls back to SSE; it
-    is not retried or reconnected first. After dispatch, failures with an
-    unknown outcome remain replay-unsafe and fail closed. The explicit server
-    rejections `previous_response_not_found`,
-    `websocket_connection_limit_reached`, and the Zero Data Retention
-    `unsupported_parameter` rejection of `previous_response_id` are safe
-    exceptions: OpenClaw closes the failed socket and retries that turn once
-    over SSE with full history and no rejected `previous_response_id`.
+    Cached modes keep one connection per session and send only new input with
+    `previous_response_id` when history still matches. Idle connections expire
+    after five minutes. A failure before dispatch falls back to SSE; after
+    dispatch, unknown-outcome failures stop without replay. The rejections
+    `previous_response_not_found`, `websocket_connection_limit_reached`, and
+    Zero Data Retention `unsupported_parameter` for `previous_response_id`
+    retry once over SSE with full history.
 
     ```json5
     {
@@ -125,6 +92,8 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     }
     ```
 
+    Single SSE events over 16 MiB are cancelled.
+
     Related OpenAI docs:
     - [Responses API WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode)
     - [Streaming API responses (SSE)](https://platform.openai.com/docs/guides/streaming-responses)
@@ -134,21 +103,34 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
   <Accordion title="Fast mode">
     OpenClaw exposes a shared fast-mode toggle for `openai/*`:
 
-    - **Chat/UI:** `/fast status|auto|on|off`
+    - **Chat/UI:** `/fast status|auto|on|off|ultrafast|default`
     - **Config:** `agents.defaults.models["<provider>/<model>"].params.fastMode`
 
-    Valid `params.fastMode` / `params.fast_mode` values and valid cutoff keys
-    are typed runtime controls. They do not count as authored provider request
-    params and do not select OpenClaw or Codex. The example below pins embedded
-    OpenClaw because it describes a direct provider request.
+    On the embedded runtime, fast mode sends `service_tier = "priority"`
+    (OpenAI API Fast mode, formerly Priority processing). `/fast ultrafast` or
+    `params.fastMode: "ultrafast"` sends `service_tier = "ultrafast"` and caps the
+    context budget at **260,000 tokens** (smaller configured budgets still win).
+    Fast mode does not change `reasoning` or `text.verbosity`.
 
-    When enabled on the embedded runtime, OpenClaw maps fast mode to OpenAI API
-    Fast mode (formerly Priority processing) and sends
-    `service_tier = "priority"`. Fast mode does not rewrite `reasoning` or
-    `text.verbosity`. `fastMode: "auto"` starts new model calls fast until the
-    auto cutoff, then starts later retry, fallback, tool-result, or continuation
-    calls without fast mode. The cutoff defaults to 60 seconds; set
-    `params.fastAutoOnSeconds` on the active model to change it.
+    `fastMode: "auto"` starts new model calls fast, then runs retry, fallback,
+    tool-result, and continuation calls after the cutoff without fast mode. The
+    cutoff defaults to 60 seconds; set `params.fastAutoOnSeconds` on the model.
+
+    The Control UI offers only tiers the model, route, and API account support
+    (for example, GPT-6 Cyber shows Standard only); the hosted catalog can update
+    `compat.supportedServiceTiers`. An unavailable preferred speed falls back
+    Ultrafast → Fast → Standard, never upward, without changing the saved
+    preference. An unsupported explicit `service_tier` fails that model's request
+    locally; configured fallback models can run without that tier. Custom
+    endpoints and ChatGPT account catalogs keep their own tier policy.
+
+    If OpenAI rejects `service_tier` before any output, OpenClaw retries at the
+    next slower tier. After two consecutive Ultrafast rejections on the same
+    account and model, requests use Fast for ten minutes or twenty requests,
+    then probe Ultrafast again; this cooldown resets on Gateway restart. If a
+    response reports a different served tier, the Speed tooltip shows requested
+    and served tiers for a minute. Tier errors are not retried after
+    cancellation or an ambiguous connection failure.
 
     ```json5
     {
@@ -206,122 +188,41 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     }
     ```
 
-    Supported values: `auto`, `default`, `flex`, `priority`.
+    Supported values: `auto`, `default`, `flex`, `priority`, `ultrafast`,
+    depending on route, account, and model. `serviceTier` / `service_tier` is a
+    default: a session or per-message speed wins (Standard sends `default`, Fast
+    `priority`, Ultrafast `ultrafast`). `/fast default` clears the session
+    override. Speed changes apply to later requests, not one in flight.
 
     <Warning>
-    `params.serviceTier` is an authored embedded-provider setting, not native
-    Codex app-server configuration. It is forwarded only by the embedded
-    runtime to native OpenAI endpoints (`api.openai.com`) and native ChatGPT
-    endpoints (`chatgpt.com/backend-api`). If you route either provider through
-    a proxy, OpenClaw leaves `service_tier` untouched. Configure the native
-    harness separately with `plugins.entries.codex.config.appServer.serviceTier`;
-    the shared Fast-mode run control can supersede that value.
+    `params.serviceTier` is forwarded only by the embedded runtime on OpenAI
+    Responses routes (including compatible base URLs) and ChatGPT endpoints
+    (`chatgpt.com/backend-api`). Configure native Codex separately with
+    `plugins.entries.codex.config.appServer.serviceTier`; the shared Fast-mode
+    control can override it.
     </Warning>
 
   </Accordion>
 
-  <Accordion title="Server-side compaction (Responses API)">
-    For store-capable direct OpenAI Responses models (`openai/*` resolved to
-    `api.openai.com`), the OpenAI plugin's OpenClaw stream wrapper auto-enables
-    server-side compaction:
+  <Accordion title="Saved item conflicts (Responses API)">
+    If the server rejects saved items with `item_conflict` before output starts,
+    OpenClaw retries once with saved conversation text and tool results, without
+    the rejected item IDs or reasoning, and saves the repair in the transcript.
+    After output starts, the repair applies to the next request (`deferred`);
+    the same turn retries only when the run is provably replay-safe. Gateway logs
+    record `item_conflict_recovery` with the outcome (`started`, `recovered`,
+    `failed`, or `deferred`). If recovery fails, the reply suggests retry,
+    `/compact`, or switching models. Subagent completion deliveries retry up to
+    three times.
 
-    - Forces `store: true` (unless model compat sets `supportsStore: false`)
-    - Injects `context_management: [{ type: "compaction", compact_threshold: ... }]`
-    - Default `compact_threshold`: 70% of `contextWindow` (or `80000` when
-      unavailable)
-
-    The same resolved route and effective threshold gate the client preflight,
-    so OpenClaw does not delay local compaction unless the transport will inject
-    `context_management`. ChatGPT OAuth, custom proxies, and routes with
-    `compat.supportsStore: false` are not store-capable and therefore ignore
-    these server-compaction controls. This applies to the built-in OpenClaw
-    runtime path and to OpenAI provider hooks used by embedded runs. The native
-    Codex app-server harness manages its own context through Codex and is not
-    affected by this setting.
-
-    OpenAI emits the compacted state as an encrypted `compaction` output item.
-    Keep that item opaque. For stateless continuation, carry the newest item
-    forward and drop the earlier input prefix it replaces. OpenClaw does this
-    automatically: it persists and replays the item only for the matching
-    route, session, and auth identity, preserves it across worker transcript
-    commits, and filters it from user-visible history and diagnostics. Never
-    display or log the encrypted content.
-
-    <Tabs>
-      <Tab title="Enable explicitly">
-        Useful for store-capable endpoints like Azure OpenAI Responses. Setting
-        this to `true` does not override endpoint or `supportsStore` capability:
-
-        ```json5
-        {
-          agents: {
-            defaults: {
-              models: {
-                "azure-openai-responses/gpt-5.5": {
-                  params: { responsesServerCompaction: true },
-                },
-              },
-            },
-          },
-        }
-        ```
-      </Tab>
-      <Tab title="Custom threshold">
-        ```json5
-        {
-          agents: {
-            defaults: {
-              models: {
-                "openai/gpt-5.5": {
-                  params: {
-                    responsesServerCompaction: true,
-                    responsesCompactThreshold: 120000,
-                  },
-                },
-              },
-            },
-          },
-        }
-        ```
-      </Tab>
-      <Tab title="Disable">
-        ```json5
-        {
-          agents: {
-            defaults: {
-              models: {
-                "openai/gpt-5.5": {
-                  params: { responsesServerCompaction: false },
-                },
-              },
-            },
-          },
-        }
-        ```
-      </Tab>
-    </Tabs>
-
-    <Note>
-    `responsesServerCompaction` only controls `context_management` injection.
-    The public OpenAI Responses API also uses `/responses/compact` by default
-    for budget-triggered compaction. Set
-    `params.responsesCompactEndpoint: false` to disable this separate endpoint.
-    Provider-confirmed overflow and endpoint failures use client-side
-    summarization. Manual compaction keeps its existing behavior unless this
-    endpoint is explicitly enabled with `params.responsesCompactEndpoint: true`.
-
-    Direct OpenAI Responses models still force `store: true` unless compat
-    sets `supportsStore: false`.
-    </Note>
+    OpenAI Responses sessions on the embedded runtime compact with OpenClaw's own
+    [checkpoint](/concepts/compaction) on every route.
 
   </Accordion>
 
   <Accordion title="Strict-agentic GPT mode">
-    For `openai` provider GPT-5-family models run through OpenClaw's embedded
-    runtime, OpenClaw already defaults to a stricter execution contract called
-    `strict-agentic`. It auto-activates whenever the resolved provider is
-    `openai` and the model id matches the GPT-5 family, unless config
-    explicitly opts back out:
+    GPT-5-family `openai` models on the embedded runtime default to the
+    `strict-agentic` execution contract. Opt out with:
 
     ```json5
     {
@@ -333,8 +234,8 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     }
     ```
 
-    Setting `"strict-agentic"` explicitly is a no-op on a supported lane (it
-    is already the default) and inert on unsupported provider/model pairs.
+    Setting `"strict-agentic"` explicitly is a no-op: it is already the default
+    on supported models and inert on other provider/model pairs.
 
     With `strict-agentic` active, OpenClaw:
     - Makes `progress_card` available for substantial work unless `tools.updatePlan` disables it
@@ -343,15 +244,8 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     - Uses explicit harness plan events when the selected harness provides
       them
 
-    OpenClaw does not classify assistant prose to decide whether a turn is a
-    plan, progress update, or final answer.
-
-    <Note>
-    This contract lives entirely in OpenClaw's embedded agent runner. It does
-    not apply to the native Codex app-server harness, which manages its own
-    turn and plan behavior; the harness selection matters more than the
-    execution-contract setting for native Codex runs.
-    </Note>
+    It does not apply to the native Codex app-server harness, which manages its
+    own turn and plan behavior.
 
   </Accordion>
 
@@ -369,6 +263,10 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
       OpenAI does not get these headers, even though it is a native route)
     - Keep OpenAI-only request shaping (`service_tier`, `store`,
       reasoning-compat, prompt-cache hints)
+    - Send tool-bearing turns for reasoning models configured with
+      `openai-completions` on `api.openai.com` to `/v1/responses`, because
+      Chat Completions rejects function tools with reasoning for current GPT
+      models. Credentials, endpoint host, and proxy routes are unchanged.
 
     **Proxy/compatible routes:**
     - Use looser compat behavior
@@ -379,10 +277,22 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
       proxies such as vLLM
     - Do not force strict tool schemas or native-only headers
 
-    If a usable tool schema is incompatible with requested strict mode, the request uses
-    `strict: false`. Debug logs report the downgrade under `openai-transport`,
-    with a bounded sample of incompatible tools. Built-in and managed Responses
-    requests share duplicate suppression for the same model and schemas.
+    Both native OpenAI and compatible `openai-completions` routes accept
+    `params.extraBody` (alias `extra_body`). For example, to send an explicit
+    [OpenAI safety identifier](https://developers.openai.com/api/docs/guides/safety-best-practices#implement-safety-identifiers),
+    configure a model with `api: "openai-completions"` and set its per-model
+    params:
+
+    ```json5
+    { extraBody: { safety_identifier: "<stable-user-id-hash>" } }
+    ```
+
+    Supply a stable, non-PII hash yourself; OpenClaw does not derive it from
+    user identity. This passthrough applies on the embedded runtime only, not to
+    `api: "openai-responses"` models or native Codex.
+
+    If a tool schema is incompatible with strict mode, the request uses
+    `strict: false` and debug logs report it under `openai-transport`.
 
   </Accordion>
 </AccordionGroup>

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  findPersistedAuthProfileCredential,
+  findPersistedAuthProfileCredentialAsync,
   isPendingOAuthRefreshFence,
   isSameOAuthRefreshGeneration,
   resolveApiKeyForProfile,
@@ -9,9 +9,8 @@ import {
 } from "openclaw/plugin-sdk/agent-runtime";
 import { decodeOpenAICodexJwtPayload } from "openclaw/plugin-sdk/provider-auth";
 import type { CodexAppServerPreparedAuth } from "./auth-types.js";
+import type { CodexAppServerHomeScope } from "./config-contracts.js";
 
-// A distinct native provider selects HTTP and local summarization. OpenClaw's
-// public provider remains `openai`; this id belongs only to its private process.
 export const CODEX_RESPONSES_OAUTH_PROVIDER = "openclaw_token_sharing";
 
 export function isCodexResponsesOAuthRun(params: {
@@ -21,6 +20,26 @@ export function isCodexResponsesOAuthRun(params: {
     params.runtimePlan?.auth.selectedAuthMode === "oauth" &&
     params.runtimePlan.auth.selectedAuthFlow === "chatgpt-token-sharing"
   );
+}
+
+export function resolveCodexInferenceCredential(params: {
+  authProfileId?: string;
+  authProfileStore: AuthProfileStore;
+  homeScope: CodexAppServerHomeScope;
+}): AuthProfileCredential | undefined {
+  const credential = params.authProfileId
+    ? params.authProfileStore.profiles[params.authProfileId]
+    : undefined;
+  if (
+    params.homeScope !== "user" &&
+    credential?.type === "oauth" &&
+    credential.authFlow === "chatgpt-identity"
+  ) {
+    throw new Error(
+      "ChatGPT subscription sharing was not granted; sign in again and enable sharing.",
+    );
+  }
+  return credential;
 }
 
 export function isCodexResponsesOAuthCredential(credential: AuthProfileCredential | undefined) {
@@ -35,7 +54,6 @@ export function isCodexResponsesOAuth(prepared: CodexAppServerPreparedAuth | und
   return prepared?.kind === "profile" && prepared.snapshot?.inferenceAuth === "host-oauth";
 }
 
-/** The OAuth owner verified this ID token. Decoding here compares identity, never proves it. */
 function fingerprintCodexResponsesOAuth(credential: AuthProfileCredential | undefined) {
   if (!isCodexResponsesOAuthCredential(credential) || credential?.type !== "oauth") {
     throw new Error("ChatGPT subscription sharing is unavailable; sign in with OpenClaw again.");
@@ -61,8 +79,6 @@ export async function resolveCodexResponsesOAuthProfileFingerprint(params: {
 }): Promise<string> {
   const credential = params.store.profiles[params.profileId];
   if (credential?.type === "oauth" && isPendingOAuthRefreshFence(credential)) {
-    // A cold client can observe an in-progress durable refresh. Its selected
-    // profile owner must settle before we can bind the verified subject.
     const resolved = await resolveApiKeyForProfile({
       cfg: params.config,
       store: params.store,
@@ -83,21 +99,16 @@ export async function resolveCodexResponsesOAuthProfileFingerprint(params: {
   return fingerprintCodexResponsesOAuth(credential);
 }
 
-/** Keep OAuth refresh and persisted grant ownership in OpenClaw, outside native Codex auth. */
-export function createCodexResponsesOAuth(params: {
+export async function createCodexResponsesOAuth(params: {
   profileId: string;
   store: AuthProfileStore;
   fingerprint: string;
   agentDir?: string;
   config?: Parameters<typeof resolveApiKeyForProfile>[0]["cfg"];
-}): CodexResponsesOAuth {
+}): Promise<CodexResponsesOAuth> {
   const persisted =
-    Boolean(findPersistedAuthProfileCredential(params)) ||
+    Boolean(await findPersistedAuthProfileCredentialAsync(params)) ||
     params.store.runtimePersistedProfileIds?.includes(params.profileId) === true;
-  const readCredential = () =>
-    persisted
-      ? findPersistedAuthProfileCredential(params)
-      : params.store.profiles[params.profileId];
   const validate = (credential: AuthProfileCredential | undefined) => {
     if (fingerprintCodexResponsesOAuth(credential) !== params.fingerprint) {
       throw new Error("ChatGPT subscription sharing identity changed; reconnect before retrying.");
@@ -109,8 +120,6 @@ export function createCodexResponsesOAuth(params: {
     credential: AuthProfileCredential | undefined,
     reference: AuthProfileCredential | undefined,
   ) => {
-    // The durable refresh owner removes the ID token while it holds the claim.
-    // Only its exact previously validated token generation may join that refresh.
     if (
       credential?.type === "oauth" &&
       reference?.type === "oauth" &&
@@ -130,7 +139,9 @@ export function createCodexResponsesOAuth(params: {
   };
   return {
     async resolve(forceRefresh) {
-      const credential = readCredential();
+      const credential = persisted
+        ? await findPersistedAuthProfileCredentialAsync(params)
+        : params.store.profiles[params.profileId];
       validateCurrent(credential, lastCredential);
       const resolved = await resolveApiKeyForProfile({
         cfg: params.config,
@@ -152,8 +163,12 @@ export function createCodexResponsesOAuth(params: {
       const resolvedCredential = resolved.credential;
       validate(resolvedCredential);
       lastCredential = resolvedCredential;
+      if (persisted && !resolved.readCurrentCredential) {
+        throw new Error("ChatGPT subscription sharing credential authority is unavailable.");
+      }
+      const readCredential =
+        resolved.readCurrentCredential ?? (() => params.store.profiles[params.profileId]);
       const assertCurrent = () => validateCurrent(readCredential(), resolvedCredential);
-      assertCurrent();
       return { token: resolved.apiKey, assertCurrent };
     },
   };

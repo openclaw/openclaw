@@ -14,11 +14,11 @@ scenario:
     - Archiving a visible session sends the expected patch and shows an undoable confirmation.
   docsRefs:
     - docs/web/control-ui.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - ui/src/e2e/session-manager-history.e2e.test.ts
-    - ui/src/pages/sessions/sessions-page.ts
-    - ui/src/pages/sessions/view.ts
+    - ui/src/pages/sessions/sessions-page.tsx
+    - ui/src/pages/sessions/view.tsx
   execution:
     kind: playwright
     path: ui/src/e2e/session-manager-history.e2e.test.ts

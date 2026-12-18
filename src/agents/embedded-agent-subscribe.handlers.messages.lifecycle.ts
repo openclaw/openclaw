@@ -1,12 +1,19 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-/**
- * Handles assistant message lifecycle boundaries, and final reconciliation.
- */
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
+import { detectToolCallShapedText } from "../../packages/tool-call-repair/src/index.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
-import { coerceChatContentText } from "../shared/chat-content.js";
+import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
+import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { resolveAssistantMessagePhase } from "../shared/chat-message-content.js";
+import { isToolCallBlockType } from "../shared/tool-block-contract.js";
+import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
+import {
+  snapshotAssistantMessage,
+  type AssistantSnapshotReasoning,
+} from "./embedded-agent-subscribe.assistant-snapshot.js";
 import {
   recordPendingAssistantReplyDirectives,
   resolveManagedStreamMediaUrls,
@@ -18,9 +25,10 @@ import {
 import {
   emitAssistantCommentaryStreamData,
   emitAssistantMessageStart,
+  emitPersistentReasoning,
   emitReasoningEnd,
   extractStandaloneMessageToolText,
-  hasMessageToolOnlySourceDelivery,
+  shouldSuppressSourceReplyOutput,
   isOpenAiCompletionsAssistantMessage,
   isSubscribeTranscriptOnlyOpenClawAssistantMessage,
   resolveAssistantStreamBlockIndex,
@@ -30,7 +38,6 @@ import {
 } from "./embedded-agent-subscribe.handlers.messages.stream.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { appendRawStream } from "./embedded-agent-subscribe.raw-stream.js";
-import { warnIfAssistantEmittedSuspiciousText } from "./embedded-agent-subscribe.tool-text-diagnostics.js";
 import {
   createThinkingTagStreamState,
   extractAssistantThinking,
@@ -40,25 +47,45 @@ import {
   promoteThinkingTagsToBlocks,
 } from "./embedded-agent-utils.js";
 import type { AgentEvent, AgentMessage } from "./runtime/index.js";
+import { normalizeToolPolicyName } from "./tool-policy.js";
+
+function isRegisteredToolName(
+  toolName: string | undefined,
+  registeredToolNames: ReadonlySet<string> | undefined,
+): boolean | undefined {
+  if (!toolName || !registeredToolNames) {
+    return undefined;
+  }
+  const normalized = normalizeToolPolicyName(toolName);
+  for (const registeredToolName of registeredToolNames) {
+    if (normalizeToolPolicyName(registeredToolName) === normalized) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function handleMessageStart(
   ctx: EmbeddedAgentSubscribeContext,
   evt: AgentEvent & { message: AgentMessage },
+  sourceMessageId?: string,
 ) {
   const msg = evt.message;
   if (msg?.role !== "assistant" || isSubscribeTranscriptOnlyOpenClawAssistantMessage(msg)) {
     return;
   }
 
-  // Only message_start opens another message's stream and block replies.
+  ctx.state.lastReasoningSent = undefined;
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
   ctx.state.assistantMessageStartIndex = ctx.state.assistantMessageIndex;
-  // Use assistant message_start as the earliest "writing" signal for typing.
+  ctx.state.assistantReplyToId = sourceMessageId;
   emitAssistantMessageStart(ctx);
 }
 
 export function handleMessageEnd(
   ctx: EmbeddedAgentSubscribeContext,
   evt: AgentEvent & { message: AgentMessage },
+  assistantReasoning?: AssistantSnapshotReasoning,
 ): void | Promise<void> {
   const msg = evt.message;
   if (msg.role === "user" && ctx.state.lastAssistant) {
@@ -67,12 +94,16 @@ export function handleMessageEnd(
       messageEnd: ctx.state.assistantMessageIndex,
       finalMessageStart: ctx.state.assistantMessageStartIndex,
       lastAssistant: ctx.state.lastAssistant,
+      keptAnswer: ctx.state.keptAnswer,
+      sourceReplyDeliveryState: ctx.state.sourceReplyDeliveryState,
     });
+    ctx.state.inputAnswer = undefined;
+    ctx.state.keptAnswer = undefined;
     ctx.state.sourceReplyDeliveryState = "missing";
     ctx.state.messageToolOnlySourceReplyDelivered = false;
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
-    ctx.state.currentSourceMessagingToolSentTextsNormalized.length = 0;
+    ctx.state.currentSourceMessagingToolSentTexts.length = 0;
     ctx.state.lastAssistant = undefined;
     return;
   }
@@ -80,78 +111,116 @@ export function handleMessageEnd(
     return;
   }
 
-  // Transcript-only messages never reach the provider, so this counts exactly
-  // the completed model round trips consumers see as `assistantTurns`.
+  ctx.state.commentaryTextProjection = undefined;
+  ctx.state.commentaryDelta = undefined;
+  ctx.state.commentaryStreams = undefined;
+  ctx.state.commentaryAppend = undefined;
   ctx.state.assistantTurnCount += 1;
   const assistantMessage = msg;
   const assistantPhase = resolveAssistantMessagePhase(assistantMessage);
   const suppressVisibleAssistantOutput = assistantPhase === "commentary";
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
-  const suppressMessageToolOnlySourceReplyOutput = hasMessageToolOnlySourceDelivery(ctx);
-  // Provider completion can omit thinking_end; close the visible lane before final output.
-  if (!suppressMessageToolOnlySourceReplyOutput) {
-    emitReasoningEnd(ctx);
-  }
-  ctx.noteLastAssistant(assistantMessage);
-  if (suppressVisibleAssistantOutput) {
+  const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx, assistantMessage);
+  const canEmitReply = () =>
+    !ctx.params.silentExpected &&
+    !suppressDeterministicApprovalOutput &&
+    !suppressSourceReplyOutput;
+  const diagnosticSessionId = (ctx.params.session as { id?: string }).id;
+  const appendRawMessage = (getText: () => string) =>
     appendRawStream(
       () => ({
         ts: Date.now(),
         event: "assistant_message_end",
         runId: ctx.params.runId,
-        sessionId: (ctx.params.session as { id?: string }).id,
-        rawText: coerceChatContentText(extractEmbeddedAssistantText(assistantMessage)),
+        sessionId: diagnosticSessionId,
+        rawText: getText(),
         rawThinking: extractAssistantThinking(assistantMessage),
       }),
       ctx.params.sessionKey,
     );
+  if (!suppressSourceReplyOutput) {
+    emitReasoningEnd(ctx);
+  }
+  ctx.noteLastAssistant(assistantMessage);
+  ctx.state.keptAnswer = undefined;
+  if (suppressVisibleAssistantOutput) {
+    appendRawMessage(() => extractEmbeddedAssistantText(assistantMessage));
     emitAssistantCommentaryStreamData(ctx, assistantMessage, true);
-    // Commentary-tagged tool turns can still carry durable reasoning under /reasoning on.
     const suppressedTrimmedReasoning = ctx.state.includeReasoning
-      ? extractAssistantThinking(assistantMessage).trim()
+      ? extractAssistantThinking(assistantMessage)
       : "";
-    if (
-      !ctx.params.silentExpected &&
-      !suppressDeterministicApprovalOutput &&
-      !suppressMessageToolOnlySourceReplyOutput &&
-      ctx.state.includeReasoning &&
-      suppressedTrimmedReasoning &&
-      ctx.params.onBlockReply &&
-      suppressedTrimmedReasoning !== ctx.state.lastReasoningSent
-    ) {
-      ctx.state.lastReasoningSent = suppressedTrimmedReasoning;
-      ctx.emitBlockReply({ text: suppressedTrimmedReasoning, isReasoning: true });
-    }
+    emitPersistentReasoning(ctx, suppressedTrimmedReasoning);
     return;
   }
   const sourceContent = assistantMessage.content;
   promoteThinkingTagsToBlocks(assistantMessage);
 
   let rawText: string | undefined;
-  const getRawText = () =>
-    (rawText ??= coerceChatContentText(extractEmbeddedAssistantText(assistantMessage)));
+  const getRawText = () => (rawText ??= extractEmbeddedAssistantText(assistantMessage));
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
+  const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
   const rawVisibleText = snapshot.text;
-  appendRawStream(
-    () => ({
-      ts: Date.now(),
-      event: "assistant_message_end",
-      runId: ctx.params.runId,
-      sessionId: (ctx.params.session as { id?: string }).id,
-      rawText: getRawText(),
-      rawThinking: extractAssistantThinking(assistantMessage),
-    }),
-    ctx.params.sessionKey,
-  );
-  warnIfAssistantEmittedSuspiciousText(ctx, assistantMessage);
+  appendRawMessage(getRawText);
+  {
+    const structuredToolInvocation = assistantMessage.content.some((block) =>
+      isToolCallBlockType(block.type),
+    );
+    const text =
+      extractTextFromChatContent(assistantMessage.content, {
+        joinWith: "\n",
+        normalizeText: (chunk) => chunk.trim(),
+      }) ?? "";
+    const toolDetection = structuredToolInvocation ? null : detectToolCallShapedText(text);
+    if (toolDetection) {
+      const provider = normalizeOptionalString(assistantMessage.provider);
+      const model = normalizeOptionalString(assistantMessage.model);
+      const registeredTool = isRegisteredToolName(toolDetection.toolName, ctx.builtinToolNames);
+      const sessionId = normalizeOptionalString(diagnosticSessionId);
+      ctx.log.warn(
+        "Assistant reply looks like a tool call, but no structured tool invocation was emitted; treating it as text.",
+        {
+          runId: ctx.params.runId,
+          ...(sessionId ? { sessionId } : {}),
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
+          pattern: toolDetection.kind,
+          ...(toolDetection.toolName ? { toolName: toolDetection.toolName } : {}),
+          ...(registeredTool !== undefined ? { registeredTool } : {}),
+        },
+      );
+    }
+    const roleDetection =
+      text.includes("[") || text.includes("<") || text.includes("&")
+        ? markdownToIR(text, {
+            assistantTranscriptRoleHeaders: true,
+            enableSpoilers: true,
+            linkify: false,
+            tableMode: "off",
+          }).annotations?.[0]
+        : undefined;
+    if (roleDetection?.type === "assistant_transcript_role") {
+      const provider = normalizeOptionalString(assistantMessage.provider);
+      const model = normalizeOptionalString(assistantMessage.model);
+      const sessionId = normalizeOptionalString(diagnosticSessionId);
+      ctx.log.warn(
+        "Assistant reply contains transcript-role-looking text; treating it as inert assistant text.",
+        {
+          runId: ctx.params.runId,
+          ...(sessionId ? { sessionId } : {}),
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
+          pattern: roleDetection.kind,
+          role: roleDetection.role,
+        },
+      );
+    }
+  }
   const messageToolText = extractStandaloneMessageToolText(rawVisibleText, {
     allowRoutedReply: isOpenAiCompletionsAssistantMessage(assistantMessage),
     allowCurrentSourceReply:
       ctx.params.sourceReplyDeliveryMode === "message_tool_only" &&
       ctx.builtinToolNames?.has("message") === true,
   });
-  // JSON decoding can introduce control syntax after snapshot sanitization.
-  // Retain the selected text phase without requiring another outer <final> envelope.
   const text =
     messageToolText === undefined
       ? rawVisibleText
@@ -159,18 +228,12 @@ export function handleMessageEnd(
           scopeAssistantMessageToStreamBlock(assistantMessage, snapshot.parts[0]?.index, undefined),
           () => messageToolText,
         );
-  // Exact NO_REPLY stays silent. The legacy rewrite (silentReplyRewrite) was
-  // removed by contract; global messaging-tool send evidence is not a
-  // user-route reply and must never be mirrored into the final payload.
   const rawThinking =
     ctx.state.includeReasoning || ctx.state.streamReasoning
       ? extractAssistantThinking(assistantMessage) || extractThinkingFromTaggedText(getRawText())
       : "";
-  const trimmedReasoning = rawThinking ? rawThinking.trim() : "";
-  const trimmedText = text.trim();
   ctx.resetPartialReplyDirectives();
   const parsedText = parseReplyDirectives(text);
-  // Final media is emitted after the buffered text drains, never on its first chunk.
   recordPendingAssistantReplyDirectives(ctx.state, parsedText);
   const cleanedText = parsedText.text;
   const { mediaUrls } = resolveSendableOutboundReplyParts(parsedText, { text: "" });
@@ -187,8 +250,6 @@ export function handleMessageEnd(
     ctx.state.lastAssistantStreamContentIndex,
     ctx.state.lastAssistantStreamItemId,
   );
-  // Draining hidden reasoning or NO_REPLY consumes source without preparing a
-  // visible reply. A final replacement must rebuild that logical reply in full.
   if (ctx.state.lastBlockReplyText == null) {
     ctx.blockChunker.reset();
     ctx.state.blockReplyScopeStart = undefined;
@@ -236,18 +297,13 @@ export function handleMessageEnd(
     ctx.state.deltaBufferIsCommentary = false;
     ctx.state.hasFlushedPartialText = false;
     ctx.blockChunker.reset();
-    // Late text_end events still use the partial lane's tag/inline state.
-    const { thinking, final, inlineCode } = ctx.state.partialBlockState;
-    ctx.state.partialBlockState = { thinking, final, inlineCode };
+    const { reasoningDepth, final, inlineCode } = ctx.state.partialBlockState;
+    ctx.state.partialBlockState = { reasoningDepth, final, inlineCode };
     ctx.state.assistantStream = undefined;
     ctx.state.reasoningStreamOpen = false;
   };
 
-  if (
-    !ctx.params.silentExpected &&
-    !suppressDeterministicApprovalOutput &&
-    !suppressMessageToolOnlySourceReplyOutput
-  ) {
+  if (canEmitReply()) {
     ctx.emitAssistantStreamData(
       {
         text: cleanedText,
@@ -260,55 +316,52 @@ export function handleMessageEnd(
     );
   }
 
-  const silentExpectedWithoutSentinel =
-    ctx.params.silentExpected && !isSilentReplyText(trimmedText, SILENT_REPLY_TOKEN);
-  const finalAssistantText = silentExpectedWithoutSentinel ? "" : text;
-  const addedDuringMessage = ctx.state.assistantTexts.length > ctx.state.assistantTextBaseline;
+  const finalAssistantText = ctx.params.silentExpected ? "" : cleanedText;
+  const lastVisibleItemRecorded =
+    lastSourceIndex !== undefined &&
+    ctx.state.lastAssistantTextMessageIndex >= ctx.state.assistantMessageStartIndex &&
+    resolveSourceIndex(
+      ctx.state.lastAssistantTextContentIndex,
+      ctx.state.lastAssistantTextItemId,
+    ) === lastSourceIndex;
+  const addedDuringMessage =
+    ctx.state.assistantTexts.length > ctx.state.assistantTextBaseline || lastVisibleItemRecorded;
   const chunkerHasBuffered = Boolean(ctx.params.onBlockReply) && ctx.blockChunker.hasBuffered();
   ctx.finalizeAssistantTexts({
     text: finalAssistantText,
     addedDuringMessage,
     chunkerHasBuffered,
   });
-
-  const onBlockReply = ctx.params.onBlockReply;
-  const shouldEmitReasoning = Boolean(
+  const answersInput =
     !ctx.params.silentExpected &&
-    !suppressDeterministicApprovalOutput &&
-    !suppressMessageToolOnlySourceReplyOutput &&
-    ctx.state.includeReasoning &&
-    trimmedReasoning &&
-    onBlockReply &&
-    trimmedReasoning !== ctx.state.lastReasoningSent,
-  );
-  const shouldEmitReasoningBeforeAnswer =
-    shouldEmitReasoning && ctx.state.blockReplyBreak === "message_end" && !addedDuringMessage;
-  const maybeEmitReasoning = () => {
-    if (!shouldEmitReasoning || !trimmedReasoning) {
-      return;
-    }
-    ctx.state.lastReasoningSent = trimmedReasoning;
-    // Lane purity: the payload carries raw thinking only. Tool persistence is
-    // the verbose lane's job; interleaving comes from arrival order.
-    ctx.emitBlockReply({ text: trimmedReasoning, isReasoning: true });
-  };
-
-  if (shouldEmitReasoningBeforeAnswer) {
-    maybeEmitReasoning();
+    assistantMessage.stopReason === "stop" &&
+    assistantMessage.endTurn !== false &&
+    preparedReply.terminalReply.disposition === "visible" &&
+    Boolean(cleanedText.trim() || mediaUrls.length > 0);
+  const addsNothing =
+    assistantMessage.stopReason === "stop" &&
+    (preparedReply.terminalReply.disposition !== "visible" || !cleanedText.trim()) &&
+    mediaUrls.length === 0 &&
+    !parsedText.audioAsVoice &&
+    !assistantMessage.openclawDelivery?.audioAsVoice &&
+    !assistantMessage.openclawDelivery?.tts?.text?.trim();
+  ctx.state.keptAnswer = addsNothing ? ctx.state.inputAnswer : undefined;
+  if (
+    !addsNothing &&
+    assistantMessage.stopReason !== "toolUse" &&
+    assistantMessage.endTurn !== false
+  ) {
+    ctx.state.inputAnswer = undefined;
   }
 
-  if (
-    !ctx.params.silentExpected &&
-    !suppressDeterministicApprovalOutput &&
-    !suppressMessageToolOnlySourceReplyOutput &&
-    onBlockReply
-  ) {
-    // Reconcile source first, then finalize the parser and attachment selection
-    // together. Replaying provider events here would rotate logical-item state.
+  const onBlockReply = ctx.params.onBlockReply;
+  emitPersistentReasoning(ctx, rawThinking);
+
+  if (canEmitReply() && onBlockReply) {
     const pending = ctx.flushBlockReplyBuffer({
       assistantMessageIndex: ctx.state.assistantMessageIndex,
       final: true,
-      finalReply: parsedText,
+      finalReply: { ...parsedText, text: cleanedText },
     });
     if (pending) {
       void pending.catch((err: unknown) => {
@@ -316,13 +369,20 @@ export function handleMessageEnd(
       });
     }
   }
-
-  if (!shouldEmitReasoningBeforeAnswer) {
-    maybeEmitReasoning();
+  if (answersInput) {
+    ctx.state.inputAnswer = {
+      assistant: applyAssistantDeliveryDirectives(
+        snapshotAssistantMessage(assistantMessage, assistantReasoning).snapshot,
+      ),
+      messageIndex: ctx.state.lastAssistantTextMessageIndex,
+    };
+    const sourceReceipt = readAgentAssistantSource(assistantMessage);
+    if (sourceReceipt) {
+      bindAgentAssistantSource(ctx.state.inputAnswer.assistant, sourceReceipt);
+    }
   }
+
   if (!ctx.params.silentExpected && rawThinking) {
-    // Emit-always: bus/archive get message-end thinking regardless of the
-    // streamReasoning rendering setting (gated inside emitReasoningStream).
     ctx.emitReasoningStream(rawThinking);
   }
 
@@ -334,27 +394,14 @@ export function handleMessageEnd(
     const flushBlockReplyBufferResult = ctx.flushBlockReplyBuffer();
     if (isPromiseLike<void>(flushBlockReplyBufferResult)) {
       return flushBlockReplyBufferResult
-        .then(() => {
-          const onBlockReplyFlushResult = ctx.params.onBlockReplyFlush?.({
-            reason: "message_end",
-          });
-          if (isPromiseLike<void>(onBlockReplyFlushResult)) {
-            return onBlockReplyFlushResult;
-          }
-          return undefined;
-        })
-        .finally(() => {
-          finalizeMessageEnd();
-        });
+        .then(() => ctx.params.onBlockReplyFlush?.({ reason: "message_end" }))
+        .finally(finalizeMessageEnd);
     }
     const onBlockReplyFlushResult = ctx.params.onBlockReplyFlush({ reason: "message_end" });
     if (isPromiseLike<void>(onBlockReplyFlushResult)) {
-      return onBlockReplyFlushResult.finally(() => {
-        finalizeMessageEnd();
-      });
+      return onBlockReplyFlushResult.finally(finalizeMessageEnd);
     }
   }
 
   finalizeMessageEnd();
-  return undefined;
 }

@@ -1,4 +1,3 @@
-// Builds stable snapshots of plugin registry contributions.
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -16,6 +15,7 @@ import {
   isBundledPluginInsideDevSourceRoot,
   resolveOpenClawDevSourceRoot,
 } from "./dev-source-root.js";
+import { isConfiguredPluginPathDiagnosticCode } from "./discovery-availability.js";
 import { discoverConfiguredPluginLoadPaths, type PluginDiscoveryResult } from "./discovery.js";
 import { resolvePluginDoctorContractArtifact } from "./doctor-contract-artifact.js";
 import { safeFileSignature, safeHashFile } from "./installed-plugin-index-hash.js";
@@ -32,6 +32,7 @@ import {
   hasInstalledPluginIndexWorkspaceScopeMismatch,
   hasMissingConfigPathActivationMetadata,
   loadInstalledPluginIndexWithDiscovery,
+  projectInstalledPluginIndexPolicy,
   resolveInstalledPluginIndexPolicyHash,
   type InstalledPluginIndex,
   type InstalledPluginIndexRecord,
@@ -79,7 +80,6 @@ export type LoadPluginRegistryParams = LoadInstalledPluginIndexParams &
     allowCurrent?: boolean;
   };
 
-// Shared with plugin-registry-refresh.ts.
 export function resolveControlPlaneRegistryParams<T extends LoadInstalledPluginIndexParams>(
   params: T,
 ): T {
@@ -165,7 +165,7 @@ function fileContentMatches(
   ) {
     return true;
   }
-  return safeHashFile({ filePath, diagnostics: [], required: false }) === hash;
+  return safeHashFile(filePath) === hash;
 }
 
 function hasStaleDoctorContractFiles(
@@ -235,9 +235,6 @@ function hasStalePersistedPluginMetadataFiles(index: InstalledPluginIndex): bool
     if (!fs.existsSync(packageJsonPath)) {
       return plugin.enabled;
     }
-    if (!isRealPathInside(plugin.rootDir, packageJsonPath, realpathCache)) {
-      return true;
-    }
     return !fileContentMatches(
       packageJsonPath,
       plugin.packageJson.hash,
@@ -293,7 +290,6 @@ function hasMismatchedPersistedBundledRoot(
             safeRealpathSync(plugin.rootDir, realpathCache) ?? plugin.rootDir,
           ),
         );
-      // A new mount replaces the bundled owner even when its cached build is unchanged.
       return Boolean(
         sourcePluginRoot &&
         (overlays.some((root) => isRealPathInside(root, sourcePluginRoot, realpathCache)) ||
@@ -329,9 +325,6 @@ function hasRecoveredInstallRecordsMissingFromPersistedIndex(
         ? { filePath: params.pluginIndexFilePath }
         : {}),
   });
-  // A durable owner can outlive removed package bytes. Lifecycle mutations fail
-  // closed without child rows; registry recovery only needs to detect records
-  // that are absent from the persisted top-level ledger.
   return Object.keys(installRecords).some((pluginId) => !index.installRecords?.[pluginId]);
 }
 
@@ -344,23 +337,22 @@ function requiresDerivedRegistryValidation(
 ): boolean {
   const bundledRoot = resolveBundledPluginsDir(env);
   return (
-    // Capture file freshness before any other reason starts derived discovery.
-    // Otherwise that discovery can cache the old bytes and hide a concurrent replacement.
     hasStalePluginFiles() ||
     hasInstalledPluginIndexWorkspaceScopeMismatch(index, params.workspaceDir) ||
     params.candidates !== undefined ||
     params.discovery !== undefined ||
     params.diagnostics !== undefined ||
     params.installRecords !== undefined ||
-    // Persisted source selection cannot encode this process's development checkout preference.
     resolveOpenClawDevSourceRoot(env) !== null ||
     (bundledRoot !== undefined &&
       isBundledPluginInsideDevSourceRoot({ rootDir: bundledRoot, env })) ||
     normalizePluginsConfig(params.config?.plugins).loadPaths.length > 0 ||
     hasMissingConfigPathActivationMetadata(index) ||
     hasMissingInstalledPluginOwnerMetadata(index, env) ||
-    index.diagnostics.some(({ pluginId, source }) =>
-      Boolean(pluginId && source && path.isAbsolute(source) && !fs.existsSync(source)),
+    index.diagnostics.some(
+      ({ code, pluginId, source }) =>
+        (params.config !== undefined && isConfiguredPluginPathDiagnosticCode(code)) ||
+        Boolean(pluginId && source && path.isAbsolute(source) && !fs.existsSync(source)),
     ) ||
     hasMismatchedBundledRoot() ||
     hasRecoveredInstallRecordsMissingFromPersistedIndex(index, params, env) ||
@@ -379,7 +371,6 @@ function hasConfiguredGlobalSourcePluginMissingFromPersistedIndex(
     [
       ...Object.keys(plugins.entries),
       ...plugins.allow,
-      // Slot normalization already represents disabled or unset selections as nullish.
       ...Object.values(plugins.slots).filter((pluginId): pluginId is string => pluginId != null),
     ].filter((pluginId) => !persistedPluginIds.has(pluginId)),
   );
@@ -412,7 +403,6 @@ export function loadPluginRegistrySnapshotWithMetadata(
   return preparePluginRegistrySnapshotReader(params)(params.workspaceDir);
 }
 
-/** A fleet shares one fresh physical inventory check while retaining workspace selection. */
 export function preparePluginRegistrySnapshotReader(params: LoadPluginRegistryParams = {}) {
   let prepared: ReturnType<typeof preparePersistedRegistryValidation> | undefined;
   return (workspaceDir: string | undefined): PluginRegistrySnapshotResult =>
@@ -431,8 +421,7 @@ function preparePersistedRegistryValidation(params: LoadPluginRegistryParams) {
     persistedIndex,
     hasStalePluginFiles: () =>
       (stalePluginFiles ??= persistedIndex
-        ? // Freshness precedes derived discovery, which can retain package bytes.
-          hasStalePersistedPluginMetadataFiles(persistedIndex) ||
+        ? hasStalePersistedPluginMetadataFiles(persistedIndex) ||
           hasStaleDoctorContractFiles(persistedIndex, params)
         : false),
     hasMismatchedBundledRoot: () =>
@@ -482,33 +471,59 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
       code: "persisted-registry-missing",
       message: "Persisted plugin registry is missing or invalid; using derived plugin index.",
     });
-  } else if (
-    params.config &&
-    persistedIndex.policyHash !==
-      resolveInstalledPluginIndexPolicyHash(params.config, params.env, {
-        artifactPreservingReadOnly: params.artifactPreservingReadOnly,
-      })
-  ) {
-    diagnostics.push({
-      level: "warn",
-      code: "persisted-registry-stale-policy",
-      message:
-        "Persisted plugin registry policy does not match current config; using derived plugin index. Run `openclaw plugins registry --refresh` to update the persisted registry.",
-    });
-  } else if (
-    !requiresDerivedRegistryValidation(
-      persistedIndex,
-      params,
-      env,
-      hasStalePluginFiles,
-      hasMismatchedBundledRoot,
-    )
-  ) {
-    return {
-      snapshot: persistedIndex,
-      source: "persisted",
-      diagnostics,
-    };
+  } else {
+    const policyHash = params.config
+      ? resolveInstalledPluginIndexPolicyHash(params.config, params.env, {
+          artifactPreservingReadOnly: params.artifactPreservingReadOnly,
+        })
+      : persistedIndex.policyHash;
+    if (policyHash !== persistedIndex.policyHash) {
+      diagnostics.push({
+        level: "warn",
+        code: "persisted-registry-stale-policy",
+        message:
+          "Persisted plugin registry policy does not match current config; projecting current policy over the persisted inventory. Run `openclaw plugins registry --refresh` to update the persisted registry.",
+      });
+    }
+    if (
+      !requiresDerivedRegistryValidation(
+        persistedIndex,
+        params,
+        env,
+        hasStalePluginFiles,
+        hasMismatchedBundledRoot,
+      )
+    ) {
+      if (policyHash === persistedIndex.policyHash) {
+        return { snapshot: persistedIndex, source: "persisted", diagnostics };
+      }
+      const projected: InstalledPluginIndex = {
+        ...persistedIndex,
+        policyHash,
+        plugins: projectInstalledPluginIndexPolicy({
+          plugins: persistedIndex.plugins,
+          config: params.config,
+          env,
+          artifactPreservingReadOnly: params.artifactPreservingReadOnly,
+        }),
+      };
+      const activated: InstalledPluginIndex = {
+        ...projected,
+        plugins: projected.plugins.filter(
+          (plugin, index) => plugin.enabled && !persistedIndex.plugins[index]?.enabled,
+        ),
+      };
+      if (
+        activated.plugins.length === 0 ||
+        !(
+          hasStalePersistedPluginMetadataFiles(activated) ||
+          hasStaleDoctorContractFiles(activated, params) ||
+          hasMismatchedPersistedBundledRoot(activated, env)
+        )
+      ) {
+        return { snapshot: projected, source: "derived", diagnostics };
+      }
+    }
   }
 
   const derived = loadInstalledPluginIndexWithDiscovery({
@@ -551,7 +566,6 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
       ),
     );
   if (persistedIndex && contentMatches) {
-    // Including package paths also prevents exclusions, so the first comparison is complete.
     const packageMetadataMatches =
       comparePackageJsonPath ||
       isDeepStrictEqual(
@@ -581,9 +595,12 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
     });
   }
 
-  preservePluginSourceAdmissions(persistedIndex, derived.index);
+  const snapshot = persistedIndex?.plugins.some((plugin) => plugin.sourceAdmissions)
+    ? { ...derived.index, plugins: derived.index.plugins.map((plugin) => ({ ...plugin })) }
+    : derived.index;
+  preservePluginSourceAdmissions(persistedIndex, snapshot);
   return {
-    snapshot: derived.index,
+    snapshot,
     source: "derived",
     diagnostics,
     discovery: derived.discovery,
@@ -603,8 +620,6 @@ export async function inspectPluginRegistry(
   return withPluginCache(createPluginCache(), () => {
     const inspectionParams = resolveControlPlaneRegistryParams(params);
     const persisted = readPersistedInstalledPluginIndexSync(inspectionParams);
-    // Explicit inspection crosses the management boundary, so it must not reuse the
-    // plugin-file facts that produced the persisted snapshot it is verifying.
     const result = loadPluginRegistrySnapshotWithMetadata({
       ...inspectionParams,
       allowCurrent: false,

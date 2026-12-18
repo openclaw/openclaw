@@ -1,4 +1,3 @@
-// Verifies PATH prepend normalization, merge, and removal helpers.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -9,14 +8,13 @@ import {
   removePathPrepend,
 } from "./path-prepend.js";
 
-const env = (value: Record<string, string>) => value;
 const pathLine = (...parts: string[]) => parts.join(path.delimiter);
 
 describe("path prepend helpers", () => {
   it.each([
-    [env({ PATH: "/usr/bin" }), "PATH"],
-    [env({ Path: "/usr/bin" }), "Path"],
-    [env({ HOME: "/tmp" }), "PATH"],
+    [{ PATH: "/usr/bin" }, "PATH"],
+    [{ Path: "/usr/bin" }, "Path"],
+    [{ HOME: "/tmp" }, "PATH"],
   ])("finds the PATH key for %j", (envEntry, expected) => {
     expect(findPathKey(envEntry)).toBe(expected);
   });
@@ -64,19 +62,19 @@ describe("path prepend helpers", () => {
   });
 
   it.each([
-    [env({ HOME: "/tmp/home" }), ["/custom/bin"], env({ HOME: "/tmp/home" })],
-    [env({ path: "" }), ["/custom/bin"], env({ path: "" })],
-    [env({ PATH: "/usr/bin" }), [], env({ PATH: "/usr/bin" })],
-    [env({ PATH: "/usr/bin" }), undefined, env({ PATH: "/usr/bin" })],
-  ])("respects requireExisting for %j with prepend %j", (envValue, prepend, expected) => {
-    applyPathPrepend(envValue, prepend, { requireExisting: true });
+    [{ PATH: "/usr/bin" }, [], { PATH: "/usr/bin" }],
+    [{ PATH: "/usr/bin" }, undefined, { PATH: "/usr/bin" }],
+  ])("preserves %j when prepends are empty or undefined", (envValue, prepend, expected) => {
+    applyPathPrepend(envValue, prepend);
     expect(envValue).toEqual(expected);
   });
 
-  it("creates PATH when prepends are provided and no path key exists", () => {
-    const envLocal = { HOME: "/tmp/home" };
+  it.each([
+    [{ HOME: "/tmp/home" }, { HOME: "/tmp/home", PATH: "/custom/bin" }],
+    [{ path: "" }, { path: "/custom/bin" }],
+  ])("creates a path value while preserving the key in %j", (envLocal, expected) => {
     applyPathPrepend(envLocal, ["/custom/bin"]);
-    expect(envLocal).toEqual({ HOME: "/tmp/home", PATH: "/custom/bin" });
+    expect(envLocal).toEqual(expected);
   });
 
   describe("removePathPrepend", () => {

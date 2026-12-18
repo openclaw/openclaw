@@ -1,4 +1,3 @@
-// Cron snapshot tests cover runtime skill state attached to scheduled runs.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -13,8 +12,9 @@ const {
   resolveEffectiveAgentSkillFilterMock: vi.fn(),
 }));
 
+// mock-isolation: Snapshot refresh tests supply eligibility and snapshots without filesystem or approval-store access.
 vi.mock("./cron-snapshot.runtime.js", () => ({
-  resolveNodeExecEligibility: resolveNodeExecEligibilityMock,
+  resolveNodeExecEligibilityAsync: resolveNodeExecEligibilityMock,
   getRemoteSkillEligibility: getRemoteSkillEligibilityMock,
   resolveReusableWorkspaceSkillSnapshot: resolveReusableWorkspaceSkillSnapshotMock,
   resolveEffectiveAgentSkillFilter: resolveEffectiveAgentSkillFilterMock,
@@ -34,8 +34,18 @@ describe("resolveCronSkillsSnapshot", () => {
     resolveReusableWorkspaceSkillSnapshotMock.mockReturnValue({
       snapshot: { prompt: "fresh", skills: [] },
       shouldRefresh: true,
-      snapshotVersion: 0,
     });
+  });
+
+  it("skips discovery for a fresh fast run", async () => {
+    const snapshot = await resolveCronSkillsSnapshot({
+      workspaceDir: "/workspace",
+      config: {},
+      agentId: "writer",
+      isFastTestEnv: true,
+    });
+    expect(snapshot).toEqual({ prompt: "", skills: [] });
+    expect(resolveReusableWorkspaceSkillSnapshotMock).not.toHaveBeenCalled();
   });
 
   it("refreshes when the cached skill filter changes", async () => {
@@ -55,12 +65,13 @@ describe("resolveCronSkillsSnapshot", () => {
     });
 
     expect(resolveReusableWorkspaceSkillSnapshotMock).toHaveBeenCalledOnce();
-    const snapshotOptions = resolveReusableWorkspaceSkillSnapshotMock.mock.calls[0]?.[0] as
-      | { agentId?: string; watch?: boolean; hydrateExisting?: boolean }
-      | undefined;
-    expect(snapshotOptions?.agentId).toBe("writer");
-    expect(snapshotOptions?.watch).toBe(false);
-    expect(snapshotOptions?.hydrateExisting).toBe(false);
+    expect(resolveReusableWorkspaceSkillSnapshotMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "writer",
+        existingSnapshot: expect.objectContaining({ prompt: "old" }),
+        watch: false,
+      }),
+    );
     expect(result).toEqual({ prompt: "fresh", skills: [] });
   });
 });

@@ -1,4 +1,3 @@
-// Checks published public repository advisories independently of aggregate advisory feeds.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
 import semver from "semver";
@@ -83,8 +82,6 @@ function githubRange(value: unknown) {
   if (typeof value !== "string" || value.length > 256) {
     return null;
   }
-  // GitHub documents one comparator or a lower/upper pair separated by ", ".
-  // Do not guess at legacy prose or semicolon ranges: absence of a match is not clearance.
   const bounds = value.split(", ");
   const validBounds =
     bounds.length <= 2 &&
@@ -98,7 +95,6 @@ function githubRange(value: unknown) {
   }
   try {
     return bounds.map((bound) => {
-      // GitHub's zero floor is not npm's partial-version ">0" (which means >=1.0.0).
       const normalized = bound === ">= 0" ? ">= 0.0.0-0" : bound.replace(/ 0$/u, " 0.0.0");
       return new semver.Comparator(normalized);
     });
@@ -108,9 +104,6 @@ function githubRange(value: unknown) {
 }
 
 function patchedUpperBound(range: semver.Comparator[], value: unknown) {
-  // Some publishers leave an open vulnerable lower bound alongside a patched
-  // suffix. Only this unambiguous shape supplies the missing upper bound; prose,
-  // unions, partial versions, prereleases, and already-bounded ranges do not.
   const lower = range[0];
   if (
     range.length !== 1 ||
@@ -155,9 +148,7 @@ function nextCursor(
     ) {
       return { ok: true, value: cursor };
     }
-  } catch {
-    // Invalid continuation is incomplete coverage, never permission to follow another host.
-  }
+  } catch {}
   return { ok: false, error: "invalid-pagination" };
 }
 
@@ -221,11 +212,9 @@ function collectRepositoryMatches(
       if (affected.length === 0) {
         continue;
       }
-      // Keep the reviewed lookup even if the publisher's cap removes every match.
       const upper = patchedUpperBound(range, vulnerability.patched_versions);
       const match = matches.get(name) ?? { ranges: new Set<string>(), versions: new Set<string>() };
       match.ranges.add(range.map((bound) => bound.value).join(" "));
-      // Evidence retains the publisher range; only installed-version matching is capped.
       for (const version of affected.filter((candidate) => !upper || upper.test(candidate))) {
         match.versions.add(version);
       }
@@ -326,7 +315,6 @@ export async function fetchPublishedRepositoryAdvisories({
         label: "Upstream advisory request",
         timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remainingMs),
         run: async ({ signal, timeoutPromise }): Promise<Result<JsonResponse, CoverageReason>> => {
-          // Source role owns credentials; registry metadata and redirects never receive the token.
           const headers: Record<string, string> = { accept: "application/json" };
           if (github) {
             headers["x-github-api-version"] = "2022-11-28";
@@ -357,15 +345,11 @@ export async function fetchPublishedRepositoryAdvisories({
                     { signal, timeoutPromise },
                   ),
                 );
-                // GitHub documents these as resource-scoped permission failures, not throttling.
-                // Keep that advisory unresolved without poisoning unrelated reviewed requests.
                 resourceDenied =
                   isRecord(error) &&
                   (error.message === "Resource not accessible by integration" ||
                     error.message === "Resource not accessible by personal access token");
-              } catch {
-                // Unknown or unreadable 403 responses may be secondary limits: stop globally.
-              }
+              } catch {}
             }
             if (github && [401, 403, 429].includes(response.status) && !resourceDenied) {
               githubFailure = reason;
@@ -394,8 +378,6 @@ export async function fetchPublishedRepositoryAdvisories({
   }
 
   async function reconcileAdvisory(advisory: PublishedRepositoryAdvisory) {
-    // Repository ranges can remain stale after GitHub reviews the same GHSA.
-    // Exact reviewed package ranges override the parsed publisher range; missing proof retains it.
     const response = await request(`${GITHUB_API}/advisories/${advisory.id}`, "reviewed");
     const ranges = response.ok ? reviewedPackageRanges(response.value.data, advisory) : null;
     if (!ranges) {
@@ -478,7 +460,6 @@ export async function fetchPublishedRepositoryAdvisories({
           issues.push({ subject: repository, reason: metadata.error });
           return;
         }
-        // An authenticated token may see private repositories; their advisories are outside this check.
         if (!isRecord(metadata.value.data) || metadata.value.data.private !== false) {
           issues.push({ subject: repository, reason: "repository-not-public" });
           return;
@@ -518,7 +499,6 @@ export async function fetchPublishedRepositoryAdvisories({
             pageAdvisories,
             issues,
           );
-          // Other workers must leave capacity for every finding before this worker awaits review.
           pendingReconciliations += pageAdvisories.length;
           for (const advisory of pageAdvisories) {
             const reconciled = await reconcileAdvisory(advisory);

@@ -6,6 +6,7 @@ import {
   updateMcpLoopbackToolCallCapture,
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
@@ -22,6 +23,10 @@ function createTracking() {
   const tracking = createCliToolTracking(context);
   tracking.beginGatewayCapture("deadline-test", () => {});
   return tracking;
+}
+
+function finishParsed(tracking: Tracking, toolCallId: string, isError = false) {
+  tracking.handleCliToolResult({ toolCallId, name: "mcp__openclaw__ask_user", isError });
 }
 
 function startParsed(tracking: Tracking, toolCallId: string, args: Record<string, unknown>) {
@@ -58,7 +63,7 @@ describe("CLI loopback ask_user deadline tracking", () => {
   it("keeps the deadline until Claude emits the correlated tool result", () => {
     const tracking = createTracking();
     const listener = vi.fn();
-    tracking.onActiveLoopbackAskUserDeadlineChange(listener);
+    tracking.setOnActiveLoopbackAskUserDeadlineChange(listener);
     const capture = startQuestion(tracking, "tool-1");
     expect(tracking.getActiveLoopbackAskUserDeadline()).toBe(Date.now() + 910_000);
     expect(listener).toHaveBeenCalledOnce();
@@ -74,19 +79,11 @@ describe("CLI loopback ask_user deadline tracking", () => {
     expect(tracking.getActiveLoopbackAskUserDeadline()).toBe(Date.now() + 10_000);
     expect(listener).toHaveBeenCalledOnce();
 
-    tracking.handleCliToolResult({
-      toolCallId: "tool-1",
-      name: "mcp__openclaw__ask_user",
-      isError: false,
-    });
+    finishParsed(tracking, "tool-1");
     expect(tracking.getActiveLoopbackAskUserDeadline()).toBe(Date.now() + 70_000);
     expect(listener).toHaveBeenCalledTimes(2);
 
-    tracking.handleCliToolResult({
-      toolCallId: "tool-2",
-      name: "mcp__openclaw__ask_user",
-      isError: false,
-    });
+    finishParsed(tracking, "tool-2");
     expect(tracking.getActiveLoopbackAskUserDeadline()).toBeUndefined();
     expect(listener).toHaveBeenCalledTimes(3);
     tracking.finalizeCapture(() => {});
@@ -105,11 +102,7 @@ describe("CLI loopback ask_user deadline tracking", () => {
     const tracking = createTracking();
     startQuestion(tracking, "invalid", "bad");
     expect(tracking.getActiveLoopbackAskUserDeadline()).toBeUndefined();
-    tracking.handleCliToolResult({
-      toolCallId: "invalid",
-      name: "mcp__openclaw__ask_user",
-      isError: true,
-    });
+    finishParsed(tracking, "invalid", true);
 
     const args = { questions: [], timeoutSeconds: 3_600 };
     startParsed(tracking, "duplicate-1", args);
@@ -189,4 +182,133 @@ describe("CLI conversation delivery evidence", () => {
       }
     },
   );
+});
+
+it("carries a loopback tool's sign-in button to the CLI reply", () => {
+  const tracking = createTracking();
+  const toolName = "linear__connect";
+  const authorizationUrl = "https://auth.example.test/authorize?state=fixture-state";
+  const capture = markMcpLoopbackToolCallStarted({
+    captureKey: "deadline-test",
+    toolName,
+    args: {},
+  });
+  if (!capture) {
+    throw new Error("expected captured connect call");
+  }
+  try {
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      toolName,
+      args: {},
+      outcome: "completed",
+      result: {
+        content: [{ type: "text", text: "The user now sees a sign-in button for linear." }],
+        details: { mcpConnect: { serverName: "linear", authorizationUrl } },
+      },
+    });
+    expect(tracking.withExecutionEvidence({ text: "Tap Connect." }).latestMcpConnectAction).toEqual(
+      { serverName: "linear", authorizationUrl },
+    );
+  } finally {
+    markMcpLoopbackToolCallFinished(capture);
+    tracking.finalizeCapture(() => {});
+  }
+});
+
+describe("CLI scheduler add evidence", () => {
+  it.each([
+    ["mcp__openclaw__automations", "automations"],
+    ["mcp__openclaw__cron", "cron"],
+  ] as const)("counts a successful %s add toward successfulCronAdds", (name, toolName) => {
+    const tracking = createTracking();
+    const args = { action: "add", job: { name: "reminder", schedule: { kind: "at", atMs: 1 } } };
+    tracking.handleCliToolUseStart({
+      toolCallId: "automations-call",
+      name,
+      kind: "mcp_tool_use",
+      args,
+    });
+    const capture = markMcpLoopbackToolCallStarted({ captureKey: "deadline-test", toolName, args });
+    if (!capture) {
+      throw new Error("expected captured automations call");
+    }
+    try {
+      recordMcpLoopbackToolCallResult({
+        captureHandle: capture,
+        toolName,
+        args,
+        outcome: "completed",
+      });
+      tracking.handleCliToolResult({ toolCallId: "automations-call", name, isError: false });
+      const result = tracking.withExecutionEvidence({ text: "On it." });
+      expect(result.successfulCronAdds).toBe(1);
+    } finally {
+      markMcpLoopbackToolCallFinished(capture);
+      tracking.finalizeCapture(() => {});
+    }
+  });
+
+  it.each([
+    ["list", "automations"],
+    ["get", "cron"],
+  ] as const)("does not count non-add %s calls (action %s)", (action, toolName) => {
+    const tracking = createTracking();
+    const args = { action };
+    const name = `mcp__openclaw__${toolName}`;
+    tracking.handleCliToolUseStart({
+      toolCallId: "automations-call",
+      name,
+      kind: "mcp_tool_use",
+      args,
+    });
+    const capture = markMcpLoopbackToolCallStarted({ captureKey: "deadline-test", toolName, args });
+    if (!capture) {
+      throw new Error("expected captured automations call");
+    }
+    try {
+      recordMcpLoopbackToolCallResult({
+        captureHandle: capture,
+        toolName,
+        args,
+        outcome: "completed",
+      });
+      tracking.handleCliToolResult({ toolCallId: "automations-call", name, isError: false });
+      const result = tracking.withExecutionEvidence({ text: "On it." });
+      expect(result.successfulCronAdds).toBeUndefined();
+    } finally {
+      markMcpLoopbackToolCallFinished(capture);
+      tracking.finalizeCapture(() => {});
+    }
+  });
+});
+
+describe("CLI message send evidence", () => {
+  it("keeps a final send that repeats an earlier progress send", () => {
+    const tracking = createCliToolTracking(buildPreparedCliRunContext());
+    const name = "mcp__openclaw__message";
+    for (const final of [false, true]) {
+      const toolCallId = `send-final-${final}`;
+      tracking.handleCliToolUseStart({
+        toolCallId,
+        name,
+        kind: "mcp_tool_use",
+        args: {
+          action: "send",
+          channel: "test-channel",
+          target: "chat123",
+          message: "done",
+          final,
+        },
+      });
+      tracking.handleCliToolResult({
+        toolCallId,
+        name,
+        isError: false,
+        result: { details: { status: "sent" } },
+      });
+    }
+    const result = tracking.withExecutionEvidence({ text: "done" });
+    expect(result.messagingToolSentTargets?.map(isProgressSend)).toEqual([true, false]);
+  });
 });

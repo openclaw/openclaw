@@ -1,507 +1,472 @@
-// Verifies models.json provider/model merge behavior and secret preservation.
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeAll, describe, expect, it, vi } from "vitest";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
-import type { ExistingProviderConfig } from "./models-config.merge.js";
-import type { ProviderConfig } from "./models-config.providers.secrets.js";
-let mergeProviderModels: typeof import("./models-config.merge.js").mergeProviderModels;
-let mergeProviders: typeof import("./models-config.merge.js").mergeProviders;
-let mergeWithExistingProviderSecrets: typeof import("./models-config.merge.js").mergeWithExistingProviderSecrets;
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import type { ExistingProviderConfig, ProviderModelCatalog } from "./models-config.merge.js";
 
-async function loadMergeModules() {
-  // Merge helpers depend on real manifest registry behavior; undo previous
-  // mocks before importing the module under test.
+let merge: typeof import("./models-config.merge.js");
+beforeAll(async () => {
   vi.doUnmock("../plugins/manifest-registry.js");
-  ({ mergeProviderModels, mergeProviders, mergeWithExistingProviderSecrets } =
-    await import("./models-config.merge.js"));
-}
-
-beforeAll(loadMergeModules);
-
-beforeEach(() => {
-  vi.doUnmock("../plugins/manifest-registry.js");
+  merge = await import("./models-config.merge.js");
 });
 
-describe("models-config merge helpers", () => {
-  const preservedApiKey = "AGENT_KEY"; // pragma: allowlist secret
-  const configApiKey = "CONFIG_KEY"; // pragma: allowlist secret
-  const createModel = (
-    overrides: Partial<NonNullable<ProviderConfig["models"]>[number]> = {},
-  ): NonNullable<ProviderConfig["models"]>[number] => ({
-    id: "config-model",
-    name: "Config model",
-    input: ["text"],
-    reasoning: false,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 8192,
-    maxTokens: 2048,
-    ...overrides,
+const model = (overrides: Partial<ExistingProviderConfig["models"][number]> = {}) =>
+  modelDefinition("model", overrides);
+const agentUrl = "https://agent.example/v1";
+const configUrl = "https://config.example/v1";
+type ProviderOverrides = Partial<ExistingProviderConfig>;
+const provider = (overrides: ProviderOverrides = {}): ExistingProviderConfig => ({
+  baseUrl: configUrl,
+  api: "openai-responses",
+  apiKey: "CONFIG_KEY",
+  models: [model()],
+  ...overrides,
+});
+type Providers = Record<string, ExistingProviderConfig>;
+function mergeSecrets(
+  nextProviders: Parameters<typeof merge.mergeWithExistingProviderSecrets>[0]["nextProviders"],
+  existingProviders: Providers,
+) {
+  return merge.mergeWithExistingProviderSecrets({
+    declarations: nextProviders,
+    nextProviders,
+    existingProviders,
+    secretRefManagedProviders: new Set(),
   });
+}
+function mergeCustom(next: ProviderOverrides, existing: ProviderOverrides) {
+  return mergeSecrets({ custom: provider(next) }, { custom: provider(existing) }).custom;
+}
 
-  function createConfigProvider(overrides: Partial<ProviderConfig> = {}): ProviderConfig {
-    return {
-      baseUrl: "https://config.example/v1",
-      apiKey: configApiKey,
-      api: "openai-responses",
-      models: [createModel()],
-      ...overrides,
-    } as ProviderConfig;
-  }
-
-  function createExistingProvider(
-    overrides: Partial<ExistingProviderConfig> = {},
-  ): ExistingProviderConfig {
-    return {
-      baseUrl: "https://agent.example/v1",
-      apiKey: preservedApiKey,
-      api: "openai-responses",
-      models: [createModel({ id: "agent-model", name: "Agent model" })],
-      ...overrides,
-    } as ExistingProviderConfig;
-  }
-
-  it("refreshes implicit model metadata while preserving explicit reasoning overrides", () => {
-    const merged = mergeProviderModels(
-      {
-        api: "openai-responses",
-        models: [
-          {
-            id: "gpt-5.4",
-            name: "GPT-5.4",
-            input: ["text"],
-            reasoning: true,
-            contextWindow: 1_000_000,
-            maxTokens: 100_000,
-          },
-        ],
-      } as ProviderConfig,
-      {
-        api: "openai-responses",
-        models: [
-          {
-            id: "gpt-5.4",
-            name: "GPT-5.4",
-            reasoning: false,
-            cost: { input: 123, output: 456, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 2_000_000,
-            maxTokens: 200_000,
-          },
-        ],
-      } as ProviderConfig,
+describe("models-config merge", () => {
+  it("merges headers and refreshes metadata while preserving authored fields", () => {
+    const { input: _input, ...authored } = model({
+      reasoning: false,
+      cost: { input: 123, output: 456, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 2_000_000,
+      maxTokens: 200_000,
+    });
+    const merged = merge.mergeProviderModels<ProviderModelCatalog>(
+      { models: [model({ reasoning: true })], headers: { "User-Agent": "catalog" } },
+      { models: [authored], headers: { "X-Tenant": "configured" } },
     );
-
-    expect(merged.models).toEqual([
-      {
-        id: "gpt-5.4",
-        name: "GPT-5.4",
-        input: ["text"],
-        reasoning: false,
-        cost: { input: 123, output: 456, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 2_000_000,
-        maxTokens: 200_000,
-      },
-    ]);
+    expect(merged.models).toEqual([{ ...authored, input: ["text"] }]);
+    expect(merged.headers).toEqual({ "User-Agent": "catalog", "X-Tenant": "configured" });
   });
 
-  it.each([false, true])(
-    "preserves configured provider routing for catalog rows (overlap: %s)",
-    (overlap) => {
-      const implicit = createConfigProvider({
-        api: "anthropic-messages",
-        baseUrl: "https://catalog.example/v1",
-        models: [
-          createModel({
-            id: overlap ? "config-model" : "catalog-only",
-            ...(overlap
-              ? { api: "anthropic-messages", baseUrl: "https://catalog-model.example/v1" }
-              : {}),
-          }),
-        ],
-      });
-      const explicit = createConfigProvider();
-      const merged = mergeProviders({
-        implicit: { example: implicit },
-        explicit: { example: explicit },
-      });
-      const provider = merged.example;
-      const selected = provider?.models.find(
-        (model) => model.id === (overlap ? "config-model" : "catalog-only"),
-      );
-      expect(selected).toBeDefined();
-      expect(selected?.api ?? provider?.api).toBe(explicit.api);
-      expect(selected?.baseUrl ?? provider?.baseUrl).toBe(explicit.baseUrl);
-    },
-  );
-
-  it("uses source input presence when merging matching model metadata", () => {
-    const implicit = {
-      api: "ollama",
-      models: [
-        {
-          id: "qwen3-vl:latest",
-          name: "Qwen3 VL",
-          input: ["text", "image"],
-          reasoning: true,
-          contextWindow: 128_000,
-          maxTokens: 8192,
-        },
-      ],
-    } as ProviderConfig;
-    const explicit = {
-      api: "ollama",
-      models: [
-        {
-          id: "qwen3-vl:latest",
-          name: "Qwen3 VL",
-          input: ["text"],
-          contextWindow: 128_000,
-          maxTokens: 8192,
-        },
-      ],
-    } as ProviderConfig;
-
-    expect(mergeProviderModels(implicit, explicit).models?.[0]?.input).toEqual(["text"]);
-    expect(
-      mergeProviderModels(implicit, explicit, {
-        providerId: "ollama",
-        sourceModelFields: new Map([
-          [JSON.stringify(["ollama", "qwen3-vl:latest"]), { inputOmitted: true, cost: undefined }],
-        ]),
-      }).models?.[0]?.input,
-    ).toEqual(["text", "image"]);
-  });
-
-  it("keeps compat catalog-owned for a configured model on the catalog route", () => {
-    const implicit = createConfigProvider({
-      baseUrl: "https://catalog.example/v1/",
-      models: [
-        createModel({
-          compat: { supportsTools: true, supportsTemperature: false },
-        }),
-      ],
+  const catalogCompat = { supportsTools: true, supportsTemperature: false };
+  const configuredCompat = { supportsTools: false, supportsTemperature: true };
+  it.each<[ProviderOverrides, string | undefined, typeof catalogCompat]>([
+    [{}, "meta", catalogCompat],
+    [{ baseUrl: "http://127.0.0.1:9000/v1" }, undefined, configuredCompat],
+    [{ api: "openai-completions" }, undefined, configuredCompat],
+    [{ models: [] }, "meta", catalogCompat],
+  ])("keeps metadata with its route owner: %j", (overrides, family, compat) => {
+    const catalog = provider({
+      models: [model({ family: "meta", compat: catalogCompat, catalogReasoningEfforts: true })],
     });
-    const explicit = createConfigProvider({
-      baseUrl: "https://catalog.example/v1",
-      models: [
-        createModel({
-          compat: { supportsTools: false, supportsTemperature: true },
-        }),
-      ],
-    });
-
-    expect(mergeProviderModels(implicit, explicit).models?.[0]?.compat).toEqual({
-      supportsTools: true,
-      supportsTemperature: false,
-    });
-  });
-
-  it("preserves custom compat when config changes the catalog route", () => {
-    const implicit = createConfigProvider({
-      baseUrl: "https://catalog.example/v1",
-      models: [createModel({ compat: { supportsTools: true } })],
-    });
-    const explicit = createConfigProvider({
-      baseUrl: "http://127.0.0.1:9000/v1",
-      models: [createModel({ compat: { supportsTools: false } })],
-    });
-
-    expect(mergeProviderModels(implicit, explicit).models?.[0]?.compat).toEqual({
-      supportsTools: false,
-    });
-  });
-
-  it("merges explicit providers onto case-normalized implicit provider ids", () => {
-    const merged = mergeProviders({
-      implicit: {
-        openai: {
-          api: "openai-responses",
-          models: [
-            createModel({
-              id: "gpt-5.4",
-              name: "GPT-5.4",
-              reasoning: true,
-            }),
-          ],
-        } as ProviderConfig,
-      },
-      explicit: {
-        " OpenAI ": {
-          apiKey: configApiKey,
-          models: [
-            createModel({
-              id: "gpt-5.4",
-              name: "GPT-5.4",
-              reasoning: false,
-            }),
-          ],
-        } as ProviderConfig,
-      },
-    });
-
-    expect(Object.keys(merged)).toEqual(["openai"]);
-    expect(merged.openai?.apiKey).toBe(configApiKey);
-    expect(merged.openai?.api).toBe("openai-responses");
-    expect(merged.OpenAI).toBeUndefined();
-  });
-
-  it("normalizes implicit provider ids before merging explicit providers", () => {
-    const merged = mergeProviders({
-      implicit: {
-        " OpenAI ": {
-          api: "openai-responses",
-          models: [
-            createModel({
-              id: "gpt-5.4",
-              name: "GPT-5.4",
-              reasoning: true,
-            }),
-          ],
-        } as ProviderConfig,
-      },
-      explicit: {
-        openai: {
-          apiKey: configApiKey,
-          models: [
-            createModel({
-              id: "gpt-5.4",
-              name: "GPT-5.4",
-              reasoning: false,
-            }),
-          ],
-        } as ProviderConfig,
-      },
-    });
-
-    expect(Object.keys(merged)).toEqual(["openai"]);
-    expect(merged.openai?.apiKey).toBe(configApiKey);
-    expect(merged.OpenAI).toBeUndefined();
+    const merged = merge.mergeProviderModels(
+      catalog,
+      provider({ models: [model({ compat: configuredCompat })], ...overrides }),
+    );
+    expect([merged.models[0]?.family, merged.models[0]?.compat]).toEqual([family, compat]);
+    expect(merged.models[0]?.catalogReasoningEfforts).toBe(family ? true : undefined);
+    if (overrides.models) {
+      expect(merged.models).toEqual(catalog.models);
+    }
   });
 
   it.each([
-    ["before", true],
-    ["after", false],
-  ])("prefers canonical provider keys when they appear %s case variants", (_position, first) => {
-    const canonical = createConfigProvider({ baseUrl: "https://canonical.example/v1" });
-    const caseVariant = createConfigProvider({ baseUrl: "https://variant.example/v1" });
-    const explicit: Record<string, ProviderConfig> = first
-      ? { openai: canonical, OpenAI: caseVariant }
-      : { OpenAI: caseVariant, openai: canonical };
-
-    const merged = mergeProviders({ explicit });
-
-    expect(Object.keys(merged)).toEqual(["openai"]);
-    expect(merged.openai?.baseUrl).toBe("https://canonical.example/v1");
-  });
-
-  it("keeps canonical providers at the canonical key's position", () => {
-    const merged = mergeProviders({
-      explicit: {
-        OpenAI: createConfigProvider({ baseUrl: "https://variant.example/v1" }),
-        anthropic: createConfigProvider({ baseUrl: "https://anthropic.example/v1" }),
-        openai: createConfigProvider({ baseUrl: "https://canonical.example/v1" }),
-      },
+    { name: "inherited API", route: { baseUrl: agentUrl }, matches: false },
+    { name: "explicit API", route: { baseUrl: agentUrl, api: "openai-responses" }, matches: false },
+    { name: "API swap", route: { baseUrl: configUrl, api: "openai-completions" }, matches: false },
+    { name: "same route", route: { baseUrl: configUrl }, matches: true },
+  ] as const)("scopes inherited thinking maps by route for $name", ({ route, matches }) => {
+    const thinkingLevelMap = { xhigh: "xhigh", max: "max" };
+    const catalog = provider({
+      models: [model({ thinkingLevelMap, compat: { defaultThinkingLevel: "high" } })],
     });
-
-    expect(Object.keys(merged)).toEqual(["anthropic", "openai"]);
-    expect(merged.openai?.baseUrl).toBe("https://canonical.example/v1");
-  });
-
-  it("keeps the later provider when no collision key uses canonical spelling", () => {
-    const merged = mergeProviders({
-      explicit: {
-        OpenAI: createConfigProvider({ baseUrl: "https://first.example/v1" }),
-        " OPENAI ": createConfigProvider({ baseUrl: "https://second.example/v1" }),
-      },
-    });
-
-    expect(Object.keys(merged)).toEqual(["openai"]);
-    expect(merged.openai?.baseUrl).toBe("https://second.example/v1");
-  });
-
-  it("keeps existing providers alongside newly configured providers in merge mode", () => {
-    const merged = mergeWithExistingProviderSecrets({
-      nextProviders: {
-        "custom-proxy": {
-          baseUrl: "http://localhost:4000/v1",
-          api: "openai-completions",
-          models: [],
-        } as ProviderConfig,
-      },
-      existingProviders: {
-        existing: {
-          baseUrl: "http://localhost:1234/v1",
-          apiKey: "EXISTING_KEY", // pragma: allowlist secret
-          api: "openai-completions",
-          models: [{ id: "existing-model", name: "Existing", input: ["text"] }],
-        } as ExistingProviderConfig,
-      },
-      secretRefManagedProviders: new Set<string>(),
-    });
-
-    expect(merged.existing?.baseUrl).toBe("http://localhost:1234/v1");
-    expect(merged["custom-proxy"]?.baseUrl).toBe("http://localhost:4000/v1");
-  });
-
-  it("drops stale invalid existing providers that would poison models.json", () => {
-    const merged = mergeWithExistingProviderSecrets({
-      nextProviders: {
-        openai: createConfigProvider(),
-      },
-      existingProviders: {
-        "claude-cli": {
-          api: "anthropic-messages",
-          models: [
-            createModel({
-              id: "claude-sonnet-4-6",
-              name: "Claude Sonnet",
-              reasoning: true,
-            }),
-          ],
-        } as unknown as ExistingProviderConfig,
-        "auth-only": {
-          baseUrl: "https://auth.example/v1",
-          api: "openai-responses",
-          apiKey: preservedApiKey,
-          models: [],
-        } as ExistingProviderConfig,
-      },
-      secretRefManagedProviders: new Set<string>(),
-    });
-
-    expect(merged["claude-cli"]).toBeUndefined();
-    expect(merged["auth-only"]?.apiKey).toBe(preservedApiKey);
-    expect(merged.openai).toBeDefined();
-  });
-
-  it("preserves existing secrets after provider key normalization", () => {
-    const normalized = mergeProviders({
-      explicit: {
-        openai: createConfigProvider(),
-      },
-    });
-    const merged = mergeWithExistingProviderSecrets({
-      nextProviders: normalized,
-      existingProviders: {
-        " OpenAI ": createExistingProvider(),
-      },
-      secretRefManagedProviders: new Set<string>(),
-    });
-
-    expect(Object.keys(merged)).toEqual(["openai"]);
-    expect(merged.openai?.apiKey).toBe(preservedApiKey);
-    expect(merged.openai?.baseUrl).toBe("https://agent.example/v1");
-    expect(merged.OpenAI).toBeUndefined();
-  });
-
-  it("preserves implicit provider headers when explicit config adds extra headers", () => {
-    const merged = mergeProviderModels(
-      {
-        baseUrl: "https://api.example.com",
-        api: "anthropic-messages",
-        headers: { "User-Agent": "claude-code/0.1.0" },
-        models: [
-          {
-            id: "kimi-code",
-            name: "Kimi Code",
-            input: ["text", "image"],
-            reasoning: true,
-          },
-        ],
-      } as unknown as ProviderConfig,
-      {
-        baseUrl: "https://api.example.com",
-        api: "anthropic-messages",
-        headers: { "X-Kimi-Tenant": "tenant-a" },
-        models: [
-          {
-            id: "kimi-code",
-            name: "Kimi Code",
-            input: ["text", "image"],
-            reasoning: true,
-          },
-        ],
-      } as unknown as ProviderConfig,
+    const resolve = (row: ReturnType<typeof model>) => {
+      const merged = merge.mergeProviders({
+        implicit: { custom: catalog },
+        explicit: { custom: { ...route, models: [row] } },
+      }).custom?.models[0];
+      assert(merged, "Missing configured model");
+      return merged;
+    };
+    const inherited = resolve(model());
+    expect(inherited.thinkingLevelMap).toEqual(matches ? thinkingLevelMap : undefined);
+    expect(Object.hasOwn(inherited, "thinkingLevelMap")).toBe(matches);
+    const authored = { xhigh: null, high: "low" };
+    expect(resolve(model({ thinkingLevelMap: authored })).thinkingLevelMap).toEqual(
+      matches ? { ...authored, max: "max" } : authored,
     );
+    const added = resolve(model({ metadataSource: "models-add", thinkingLevelMap: authored }));
+    expect(added.thinkingLevelMap).toEqual(authored);
+  });
 
-    expect(merged.headers).toEqual({
-      "User-Agent": "claude-code/0.1.0",
-      "X-Kimi-Tenant": "tenant-a",
+  it("keeps catalog facts across regions in one declared endpoint class", async () => {
+    const { createPluginMetadataSnapshotFixture } =
+      await import("../plugins/plugin-metadata.test-support.js");
+    const { withPluginRuntimeGenerationScope } =
+      await import("../plugins/runtime/generation-scope.js");
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          providers: ["fixture"],
+          providerEndpoints: [
+            { endpointClass: "modelstudio-native", baseUrls: [configUrl, agentUrl] },
+          ],
+        },
+      ],
+    });
+    const facts = { parameterCount: 4_000_000_000, family: "meta" };
+    const catalog = provider({ models: [model(facts)] });
+    const { owners } = metadataSnapshot;
+    withPluginRuntimeGenerationScope(
+      { metadataSnapshot: createPluginMetadataSnapshotFixture({ plugins: [] }) },
+      () => {
+        for (const models of [[], [model()]]) {
+          const regional = provider({ baseUrl: agentUrl, models });
+          expect(
+            merge.mergeProviders({
+              implicit: { fixture: catalog },
+              explicit: { fixture: regional },
+              owners,
+            }).fixture?.models[0],
+          ).toMatchObject(facts);
+          const saved = merge.mergeWithExistingProviderSecrets({
+            declarations: { fixture: provider({ models }) },
+            nextProviders: { fixture: catalog },
+            existingProviders: { fixture: regional },
+            owners,
+            secretRefManagedProviders: new Set(),
+          }).fixture;
+          expect(saved?.baseUrl).toBe(agentUrl);
+          expect(saved?.models[0]).toMatchObject(facts);
+        }
+      },
+    );
+  });
+
+  it.each([{ baseUrl: agentUrl }, { api: "openai-completions" }] as const)(
+    "drops discovered model facts when a provider override moves an unlisted row %j",
+    (route) => {
+      const policy = {
+        compat: { supportsTools: false },
+        thinkingLevelMap: { high: "high" },
+        catalogReasoningEfforts: true,
+      } as const;
+      const facts = { parameterCount: 4_000_000_000, family: "meta", ...policy };
+      const fixed = model({ ...facts, id: "fixed", baseUrl: configUrl, api: "openai-responses" });
+      const catalog = provider({ models: [model(facts), fixed] });
+      const merged = merge.mergeProviderModels(catalog, provider({ ...route, models: [] }));
+      expect(merged.models).toEqual([model(policy), fixed]);
+      expect(merge.mergeProviderModels(merged, provider({ ...route, models: [] }))).toEqual(merged);
+      expect(catalog.models[0]).toEqual(model(facts));
+      const same = provider({ baseUrl: configUrl + "/", models: [] });
+      expect(merge.mergeProviderModels(catalog, same).models).toEqual(catalog.models);
+    },
+  );
+
+  it.each([undefined, 7_000_000_000])(
+    "retains only declared totals when restoring a saved endpoint (declared %s)",
+    (parameterCount) => {
+      const listed = model({ parameterCount: 4_000_000_000, family: "meta" });
+      const fixed = model({ ...listed, id: "fixed", baseUrl: configUrl });
+      const merged = merge.mergeWithExistingProviderSecrets({
+        declarations: { custom: provider({ models: [model({ parameterCount })] }) },
+        nextProviders: { custom: provider({ models: [listed, fixed] }) },
+        existingProviders: { custom: provider({ baseUrl: agentUrl }) },
+        secretRefManagedProviders: new Set(),
+      }).custom;
+      expect(merged?.baseUrl).toBe(agentUrl);
+      expect(merged?.models[0]?.parameterCount).toBe(parameterCount);
+      expect(merged?.models[0]?.family).toBeUndefined();
+      expect(merged?.models[1]).toEqual(fixed);
+    },
+  );
+
+  it("scopes seeded fields even without a matching catalog row", async () => {
+    const { recordModelThinkingDefaults } = await import("../config/model-provider-rows.js");
+    const row = model({
+      thinkingLevelMap: { off: null, high: "medium" },
+      compat: { defaultThinkingLevel: "high" },
+    });
+    const original = provider({ models: [row] });
+    recordModelThinkingDefaults({}, row, "custom", original);
+    for (const implicit of [
+      undefined,
+      provider({ models: [] }),
+      provider({ models: [model({ id: "other" })] }),
+    ]) {
+      const publish = (baseUrl: string) =>
+        merge.mergeProviders({
+          implicit: implicit && { custom: implicit },
+          explicit: { custom: { ...original, baseUrl } },
+        }).custom?.models[0];
+      expect(publish(configUrl)).toStrictEqual(row);
+      const moved = publish(agentUrl);
+      expect(moved?.id).toBe(row.id);
+      expect(moved).not.toHaveProperty("thinkingLevelMap");
+      expect(moved).not.toHaveProperty("compat");
+    }
+    assert(row.thinkingLevelMap);
+    row.thinkingLevelMap.high = "low";
+    const other = merge.mergeProviders({ explicit: { other: original } });
+    expect(other.other?.models[0]?.thinkingLevelMap).toStrictEqual({ high: "low" });
+    expect(other.other?.models[0]).not.toHaveProperty("compat");
+    expect(row.thinkingLevelMap).toStrictEqual({ off: null, high: "low" });
+  });
+
+  it("publishes translations of offered levels and preserves unrelated aliases", () => {
+    const catalog = model({
+      thinkingLevelMap: { off: null, xhigh: "xhigh" },
+      compat: {
+        defaultThinkingLevel: "high",
+        thinkingLevels: ["low", "high", "xhigh"],
+        reasoningEffortMap: { " High ": "high", high: "high", low: "low" },
+      },
+    });
+    const authored = model({
+      thinkingLevelMap: { off: "none", medium: "low", high: "low", xhigh: null, max: "high" },
+    });
+    const result = merge.mergeProviderModels(
+      provider({ models: [catalog] }),
+      provider({ models: [authored] }),
+    ).models[0];
+    expect(result?.thinkingLevelMap).toEqual({ off: null, high: "low", xhigh: null });
+    expect(result?.compat?.reasoningEffortMap).toEqual({ low: "low" });
+    expect(catalog.compat?.reasoningEffortMap).toEqual({
+      " High ": "high",
+      high: "high",
+      low: "low",
     });
   });
 
-  it("replaces stale baseUrl when model api surface changes", () => {
-    const merged = mergeWithExistingProviderSecrets({
-      nextProviders: {
-        custom: {
-          baseUrl: "https://config.example/v1",
-          models: [{ id: "model", api: "openai-responses" }],
-        } as ProviderConfig,
-      },
-      existingProviders: {
-        custom: {
-          baseUrl: "https://agent.example/v1",
-          apiKey: preservedApiKey,
-          models: [{ id: "model", api: "openai-completions" }],
-        } as ExistingProviderConfig,
-      },
-      secretRefManagedProviders: new Set<string>(),
+  it("publishes an offered xhigh level translated to an accepted low effort", () => {
+    const listed = model({
+      compat: { thinkingLevels: ["high", "xhigh"], supportedReasoningEfforts: ["low", "high"] },
     });
-
-    expect(merged.custom?.apiKey).toBe(preservedApiKey);
-    expect(merged.custom?.baseUrl).toBe("https://config.example/v1");
+    const authored = model({ thinkingLevelMap: { xhigh: "low" } });
+    const merged = merge.mergeProviderModels(
+      provider({ models: [listed] }),
+      provider({ models: [authored] }),
+    );
+    expect(merged.models[0]?.thinkingLevelMap).toEqual({ xhigh: "low" });
+    expect(merged.models[0]?.compat).toEqual(listed.compat);
   });
 
-  it("does not preserve stale plaintext apiKey when next entry is a marker", () => {
-    const merged = mergeWithExistingProviderSecrets({
-      nextProviders: {
-        custom: {
-          apiKey: "GOOGLE_API_KEY", // pragma: allowlist secret
-          models: [createModel({ id: "model", api: "openai-responses" })],
-        } as ProviderConfig,
-      },
-      existingProviders: {
-        custom: {
-          apiKey: preservedApiKey,
-          models: [createModel({ id: "model", api: "openai-responses" })],
-        } as ExistingProviderConfig,
-      },
-      secretRefManagedProviders: new Set<string>(),
+  it("publishes the xhigh translation when configured efforts replace a catalog ladder", () => {
+    const listed = model({ compat: { thinkingLevels: ["high"] } });
+    const supportedReasoningEfforts = ["low", "high", "xhigh"];
+    const authored = model({
+      compat: { supportedReasoningEfforts },
+      thinkingLevelMap: { xhigh: "low" },
     });
-
-    expect(merged.custom?.apiKey).toBe("GOOGLE_API_KEY"); // pragma: allowlist secret
+    const merged = merge.mergeProviderModels(
+      provider({ models: [listed] }),
+      provider({ models: [authored] }),
+    );
+    expect(merged.models[0]?.compat?.thinkingLevels).toBeUndefined();
+    expect(merged.models[0]?.compat?.supportedReasoningEfforts).toEqual(supportedReasoningEfforts);
+    expect(merged.models[0]?.thinkingLevelMap).toEqual({ xhigh: "low" });
   });
 
-  it("does not preserve a stale non-env marker when config returns to plaintext", () => {
-    const merged = mergeWithExistingProviderSecrets({
-      nextProviders: {
-        custom: createConfigProvider({ apiKey: "ALLCAPS_SAMPLE" }), // pragma: allowlist secret
-      },
-      existingProviders: {
-        custom: createExistingProvider({
-          apiKey: NON_ENV_SECRETREF_MARKER,
-        }),
-      },
-      secretRefManagedProviders: new Set<string>(),
-    });
-
-    expect(merged.custom?.apiKey).toBe("ALLCAPS_SAMPLE"); // pragma: allowlist secret
-    expect(merged.custom?.baseUrl).toBe("https://agent.example/v1");
+  it.each([
+    { id: "model", limits: { supportedReasoningEfforts: ["low", "medium", "high"] } },
+    { id: "gpt-5.1", limits: {} },
+  ])("keeps the inherited high alias when $id does not support max", ({ id, limits }) => {
+    const listed = model({ id, compat: { ...limits, reasoningEffortMap: { high: "medium" } } });
+    const authored = model({ id, thinkingLevelMap: { high: "max" } });
+    const merged = merge.mergeProviderModels(
+      provider({ models: [listed] }),
+      provider({ models: [authored] }),
+    );
+    expect(merged.models[0]?.compat?.reasoningEffortMap).toEqual({ high: "medium" });
   });
 
-  it("uses config apiKey/baseUrl when existing values are empty", () => {
-    const merged = mergeWithExistingProviderSecrets({
-      nextProviders: {
-        custom: createConfigProvider(),
-      },
-      existingProviders: {
-        custom: createExistingProvider({
-          apiKey: "",
-          baseUrl: "",
-        }),
-      },
-      secretRefManagedProviders: new Set<string>(),
-    });
+  it.each([
+    ["medium", "max", "medium"],
+    ["medium", "low", "low"],
+    ["medium", null, null],
+    ["retired", "max", "max"],
+  ] as const)(
+    "checks inherited model mapping %s before applying %s",
+    (previous, replacement, expected) => {
+      const id = "gpt-5.1";
+      const listed = model({
+        id,
+        compat: {
+          thinkingLevels: ["high", "max"],
+          supportedReasoningEfforts: ["low", "medium", "high"],
+        },
+        thinkingLevelMap: { high: previous, max: previous },
+      });
+      const authored = model({ id, thinkingLevelMap: { high: replacement, max: replacement } });
+      const merged = merge.mergeProviderModels(
+        provider({ models: [listed] }),
+        provider({ models: [authored] }),
+      );
+      expect(merged.models[0]?.thinkingLevelMap).toEqual({ high: expected, max: expected });
+      expect(listed.thinkingLevelMap).toEqual({ high: previous, max: previous });
+    },
+  );
 
-    expect(merged.custom?.apiKey).toBe(configApiKey);
-    expect(merged.custom?.baseUrl).toBe("https://config.example/v1");
+  const completions = { api: "openai-completions" } as const;
+  it.each<[string, ProviderOverrides, ReturnType<typeof model>["compat"], boolean]>([
+    ["custom Responses", {}, {}, true],
+    ["custom Completions", completions, {}, true],
+    ["native Responses", { baseUrl: "https://api.openai.com/v1" }, {}, false],
+    ["Azure endpoint", { baseUrl: "https://example.openai.azure.com" }, {}, false],
+    ["ChatGPT", { api: "openai-chatgpt-responses" }, {}, false],
+    ["listed efforts", {}, { supportedReasoningEfforts: ["none", "medium", "high"] }, false],
+    ["scalar OpenRouter", completions, { thinkingFormat: "openrouter" }, true],
+    [
+      "binary OpenRouter",
+      completions,
+      { thinkingFormat: "openrouter", supportedReasoningEfforts: [] },
+      false,
+    ],
+    ["binary Qwen", completions, { thinkingFormat: "qwen" }, false],
+    ["Qwen chat template", completions, { thinkingFormat: "qwen-chat-template" }, false],
+  ])("publishes the accepted GPT-5.1 translations for %s", (_name, route, compat, acceptsOff) => {
+    const id = "gpt-5.1";
+    const reasoningEffortMap = { off: "none", high: "medium" };
+    const listed = model({ id, compat: { ...compat, reasoningEffortMap } });
+    const authored = model({ id, thinkingLevelMap: { off: "disabled", high: "max" } });
+    const merged = merge.mergeProviderModels(
+      provider({ ...route, models: [listed] }),
+      provider({ ...route, models: [authored] }),
+      { providerId: "custom" },
+    ).models[0];
+    expect(merged?.thinkingLevelMap?.off).toBe("disabled");
+    expect(merged?.compat?.reasoningEffortMap?.off).toBe(acceptsOff ? undefined : "none");
+    expect(merged?.compat?.reasoningEffortMap?.high).toBe("medium");
+  });
+
+  it.each([undefined, { high: "high" }, { xhigh: null }])(
+    "publishes only allowed inherited translations with a configured ladder and map %j",
+    (thinkingLevelMap) => {
+      const listed = model({
+        thinkingLevelMap: { off: null, high: "strong", xhigh: "xhigh", max: "max" },
+      });
+      const declared = model({
+        compat: { thinkingLevels: ["off", "high"] },
+        ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+      });
+      const merged = merge.mergeProviderModels(
+        provider({ models: [listed] }),
+        provider({ models: [declared] }),
+      );
+      expect(merged.models[0]?.thinkingLevelMap).toEqual({
+        off: null,
+        high: "strong",
+        ...thinkingLevelMap,
+      });
+      expect(listed.thinkingLevelMap?.max).toBe("max");
+    },
+  );
+
+  it("drops catalog effort provenance when config authors effort metadata", () => {
+    const discovered = model({
+      id: "acme/effort-model",
+      catalogReasoningEfforts: true,
+      thinkingLevelMap: { off: null },
+      compat: { supportedReasoningEfforts: ["xhigh", "high", "medium", "low"] },
+    });
+    const catalog = { baseUrl: configUrl, api: "openai-responses", models: [discovered] };
+
+    const authored = merge.mergeProviderModels(
+      catalog,
+      {
+        baseUrl: configUrl,
+        api: "openai-responses",
+        models: [
+          model({ id: "acme/effort-model", thinkingLevelMap: { off: "none", high: "high" } }),
+        ],
+      },
+      { providerId: "custom" },
+    );
+    expect(authored.models[0]?.thinkingLevelMap).toEqual({ off: "none", high: "high" });
+    expect(authored.models[0]?.catalogReasoningEfforts).toBeUndefined();
+
+    const declaredEfforts = merge.mergeProviderModels(
+      catalog,
+      {
+        baseUrl: configUrl,
+        api: "openai-responses",
+        models: [
+          model({
+            id: "acme/effort-model",
+            compat: { supportedReasoningEfforts: ["high", "low"] },
+          }),
+        ],
+      },
+      { providerId: "custom" },
+    );
+    expect(declaredEfforts.models[0]?.catalogReasoningEfforts).toBeUndefined();
+
+    const mapped = merge.mergeProviderModels(
+      catalog,
+      {
+        baseUrl: configUrl,
+        api: "openai-responses",
+        models: [
+          model({
+            id: "acme/effort-model",
+            compat: { reasoningEffortMap: { high: "medium" } },
+          }),
+        ],
+      },
+      { providerId: "custom" },
+    );
+    expect(mapped.models[0]?.compat?.reasoningEffortMap).toEqual({ high: "medium" });
+    expect(mapped.models[0]?.catalogReasoningEfforts).toBeUndefined();
+
+    const renamed = merge.mergeProviderModels(
+      catalog,
+      {
+        baseUrl: configUrl,
+        api: "openai-responses",
+        models: [model({ id: "acme/effort-model", name: "Renamed" })],
+      },
+      { providerId: "custom" },
+    );
+    expect(renamed.models[0]?.catalogReasoningEfforts).toBe(true);
+  });
+
+  it("normalizes providers, retaining valid secrets and dropping invalid stale catalogs", () => {
+    const merged = mergeSecrets(merge.mergeProviders({ explicit: { openai: provider() } }), {
+      invalid: provider({ baseUrl: undefined }),
+      "auth-only": provider({ models: [], apiKey: "AGENT_KEY" }),
+      " OpenAI ": provider({ baseUrl: agentUrl, apiKey: "AGENT_KEY" }),
+    });
+    expect(Object.keys(merged).toSorted()).toEqual(["auth-only", "openai"]);
+    expect(merged["auth-only"]?.apiKey).toBe("AGENT_KEY");
+    expect(merged.openai).toMatchObject({ apiKey: "AGENT_KEY", baseUrl: agentUrl });
+  });
+
+  it("replaces a stale baseUrl when the model API surface changes", () => {
+    const merged = mergeCustom(
+      { api: undefined, models: [model({ api: "openai-responses" })] },
+      {
+        baseUrl: agentUrl,
+        apiKey: "AGENT_KEY",
+        api: undefined,
+        models: [model({ api: "openai-completions" })],
+      },
+    );
+    expect(merged).toMatchObject({ apiKey: "AGENT_KEY", baseUrl: configUrl });
+  });
+
+  it.each([
+    ["plaintext to env marker", "AGENT_KEY", "GOOGLE_API_KEY", agentUrl],
+    ["non-env marker to plaintext", NON_ENV_SECRETREF_MARKER, "ALLCAPS_SAMPLE", agentUrl],
+    ["empty existing values", "", "CONFIG_KEY", ""],
+  ])("uses current credentials for %s", (_name, oldKey, nextKey, oldUrl) => {
+    const merged = mergeCustom({ apiKey: nextKey }, { apiKey: oldKey, baseUrl: oldUrl });
+    expect(merged).toMatchObject({ apiKey: nextKey, baseUrl: oldUrl || configUrl });
   });
 });

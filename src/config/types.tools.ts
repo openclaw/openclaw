@@ -1,5 +1,3 @@
-// Defines tool availability and allowlist configuration types.
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { z } from "zod";
 import type { SafeBinProfileFixture } from "../infra/exec-safe-bin-policy.js";
 import type { AgentElevatedAllowFromConfig } from "./types.base.js";
@@ -10,7 +8,6 @@ import type {
   ToolPolicySchema,
 } from "./zod-schema.agent-runtime.js";
 type SchemaToolsConfig = NonNullable<z.input<typeof ToolsSchema>>;
-// The web security preprocess erases input inference; parsed output retains its optional authoring shape.
 type ParsedToolsConfig = NonNullable<z.output<typeof ToolsSchema>>;
 type SchemaMediaConfig = NonNullable<SchemaToolsConfig["media"]>;
 type SchemaAudioConfig = NonNullable<SchemaMediaConfig["audio"]>;
@@ -31,11 +28,9 @@ export type MediaUnderstandingModelConfig = Omit<
 export type MediaUnderstandingConfig = Omit<SchemaAudioConfig, "scope" | "request"> & {
   scope?: MediaUnderstandingScopeConfig;
   request?: ConfiguredProviderRequest;
-  /** Ordered model list (fallbacks in order). */
   models?: MediaUnderstandingModelConfig[];
 };
 
-/** Per-capability defaults and policy. Models live only in tools.media.models. */
 export type MediaUnderstandingCapabilityConfig = Omit<MediaUnderstandingConfig, "models">;
 
 export type LinkModelConfig = NonNullable<
@@ -47,9 +42,7 @@ export type LinkToolsConfig = Omit<NonNullable<SchemaToolsConfig["links"]>, "sco
 };
 
 export type MediaToolsConfig = {
-  /** Canonical model list for image/audio/video, selected by capability tags. */
   models?: MediaUnderstandingModelConfig[];
-  /** Max concurrent media understanding runs. */
   concurrency?: number;
   image?: MediaUnderstandingCapabilityConfig;
   audio?: MediaUnderstandingCapabilityConfig;
@@ -61,18 +54,15 @@ export type ToolProfileId = NonNullable<SchemaToolsConfig["profile"]>;
 export type ToolLoopDetectionConfig = NonNullable<SchemaToolsConfig["loopDetection"]>;
 
 export type ToolSearchConfig = NonNullable<SchemaToolsConfig["toolSearch"]>;
+export type ToolSearchSelector = NonNullable<Exclude<ToolSearchConfig, boolean>["include"]>[number];
 
 export type CodeModeConfig = NonNullable<SchemaToolsConfig["codeMode"]>;
-
-export type SwarmConfig = NonNullable<SchemaToolsConfig["swarm"]>;
-
-export type SessionsToolsVisibility = "self" | "tree" | "agent" | "all";
 
 export type ToolAllowDenyPolicyConfig = NonNullable<z.input<typeof ToolPolicySchema>>;
 
 export type ToolPolicyConfig = ToolAllowDenyPolicyConfig & {
-  /** Built-in profile used as the base policy before allow/deny merges. */
   profile?: ToolProfileId;
+  exec?: { mode?: ExecToolConfig["mode"] };
 };
 
 export type GroupToolPolicyConfig = ToolAllowDenyPolicyConfig;
@@ -84,17 +74,12 @@ export function parseToolsBySenderTypedKey(
   rawKey: string,
 ): { type: ToolsBySenderKeyType; value: string } | undefined {
   const trimmed = rawKey.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  const lowered = normalizeLowercaseStringOrEmpty(trimmed);
+  const lowered = trimmed.toLowerCase();
   for (const type of TOOLS_BY_SENDER_KEY_TYPES) {
     const prefix = `${type}:`;
     if (!lowered.startsWith(prefix)) {
       continue;
     }
-    // Preserve the original value casing after the typed prefix; usernames and
-    // display names can be case-sensitive in channel-specific matching code.
     return {
       type,
       value: trimmed.slice(prefix.length),
@@ -103,29 +88,11 @@ export function parseToolsBySenderTypedKey(
   return undefined;
 }
 
-/**
- * Per-sender overrides.
- *
- * Prefer explicit key prefixes:
- * - channel:<channelId>:<senderId>
- * - id:<senderId>
- * - e164:<phone>
- * - username:<handle>
- * - name:<display-name>
- * - * (wildcard)
- *
- * Legacy unprefixed keys are supported for backward compatibility and are matched as senderId only.
- */
 export type GroupToolPolicyBySenderConfig = Record<string, GroupToolPolicyConfig>;
 
 export type ExecToolConfig = Omit<NonNullable<SchemaToolsConfig["exec"]>, "safeBinProfiles"> & {
-  /** Preserve readonly authoring fixtures accepted by the safe-bin policy owner. */
   safeBinProfiles?: Record<string, SafeBinProfileFixture>;
 };
-
-export type FsToolsConfig = NonNullable<SchemaToolsConfig["fs"]>;
-
-export type SessionsSpawnToolsConfig = NonNullable<SchemaToolsConfig["sessions_spawn"]>;
 
 export type GitHubToolIdentityConfig = NonNullable<SchemaToolsConfig["github"]>;
 
@@ -154,3 +121,5 @@ export type ToolsConfig = Omit<
 };
 
 export type MessageToolsConfig = NonNullable<SchemaToolsConfig["message"]>;
+
+export type GatewayToolPolicyConfig = NonNullable<SchemaToolsConfig["gatewayPolicy"]>;

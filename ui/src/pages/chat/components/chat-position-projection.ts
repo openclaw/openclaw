@@ -1,8 +1,14 @@
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
-import type { coalesceAgentRunFrames } from "../chat-agent-run-grouping.ts";
+import { resolveAssistantReplyPhase } from "../chat-assistant-reply.ts";
+import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { prepareChatMessageRender } from "./chat-message-markdown.ts";
+import {
+  isSessionActivityGroup,
+  isInterSessionMessage,
+  readInterSessionSummary,
+} from "../chat-turn-boundary.ts";
+import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 
 type ChatPositionMarker = {
   id: string;
@@ -11,18 +17,27 @@ type ChatPositionMarker = {
   message: unknown;
 };
 
-export type ChatPositionIndex = {
-  markers: ChatPositionMarker[];
-  /** Transcript order, including continuations after an intervening user steer. */
-  markerIdsByMessageId: Map<string, string>;
-};
+export type ChatPositionIndex = Readonly<{
+  markers: readonly Readonly<ChatPositionMarker>[];
+  markerIdsByMessageId: ReadonlyMap<string, string>;
+  resolveLiveMessage?: (message: unknown) => unknown;
+}>;
 
-type RenderItem = ReturnType<typeof coalesceAgentRunFrames>[number];
+type RenderItem = SystemEventRenderItem;
+
+export function isVisibleChatStream(part: Parameters<typeof prepareChatStreamRender>[0]): boolean {
+  const prepared = prepareChatStreamRender(part);
+  return (
+    resolveMessageVisibleContent(prepared.message, prepared.normalizedMessage) === "non-text" ||
+    Boolean(prepared.displayMarkdown.trim())
+  );
+}
 
 export function projectChatPositions(
-  items: readonly RenderItem[],
+  items: Iterable<RenderItem>,
   expandedWork: ReadonlyMap<string, boolean>,
   messageRowKeysById: Map<string, string>,
+  searchActive = false,
 ): ChatPositionIndex {
   const markers = new Map<string, ChatPositionMarker>();
   const markerIdsByMessageId = new Map<string, string>();
@@ -35,24 +50,43 @@ export function projectChatPositions(
   ) => {
     const marker = markers.get(id);
     if (marker) {
-      marker.message = message;
+      if (
+        role !== "assistant" ||
+        resolveAssistantReplyPhase(message) !== "commentary" ||
+        resolveAssistantReplyPhase(marker.message) !== "final_answer"
+      ) {
+        marker.message = message;
+      }
     } else {
       markers.set(id, { id, role, anchorId: messageId, message });
     }
     markerIdsByMessageId.set(messageId, id);
-    messageRowKeysById.set(messageId, rowKey);
+    if (!messageRowKeysById.has(messageId)) {
+      messageRowKeysById.set(messageId, rowKey);
+    }
   };
   const group = (item: MessageGroup, rowKey: string) => {
+    if (
+      isSessionActivityGroup(item) &&
+      !isInterSessionMessage(item.messages[0]?.message) &&
+      !searchActive &&
+      !expandedWork.get("session-activity:" + item.key)
+    ) {
+      return;
+    }
     if ((item.role !== "user" && item.role !== "assistant") || item.visibleContent === "none") {
       return;
     }
     for (const source of item.messages) {
-      if (!source.hasVisibleContent) {
+      if (
+        !source.hasVisibleContent ||
+        (!searchActive &&
+          readInterSessionSummary(source.message) &&
+          !expandedWork.get("session-activity:" + source.key))
+      ) {
         continue;
       }
       const messageId = persistedMessageEntryId(source.message) ?? source.key;
-      // A run can span frames, search matches, or a history page missing its user boundary.
-      // Without run identity, retain the transcript's existing group boundary.
       const markerId =
         item.role === "user"
           ? messageId
@@ -74,7 +108,6 @@ export function projectChatPositions(
         group(part, rowKey);
       }
     } else if (item.kind === "work-group" && expandedWork.get(item.key)) {
-      // Folded work has no mounted bubble to reveal. Its visible final reply owns the anchor.
       for (const part of item.groups) {
         group(part, rowKey === item.key ? `${item.key}:${part.key}` : rowKey);
       }
@@ -83,19 +116,16 @@ export function projectChatPositions(
         if (part.kind !== "stream") {
           continue;
         }
-        const message = {
-          role: "assistant",
-          content: [{ type: "text", text: part.text }],
-          timestamp: part.startedAt,
-        };
-        const { normalizedMessage, displayMarkdown } = prepareChatMessageRender(message);
-        if (
-          resolveMessageVisibleContent(message, normalizedMessage) !== "non-text" &&
-          !displayMarkdown.trim()
-        ) {
+        if (!isVisibleChatStream(part)) {
           continue;
         }
-        add(item.runId ? `run:${item.runId}` : item.key, "assistant", part.key, message, rowKey);
+        add(
+          item.runId ? `run:${item.runId}` : item.key,
+          "assistant",
+          part.key,
+          prepareChatStreamRender(part).message,
+          rowKey,
+        );
       }
     }
   };

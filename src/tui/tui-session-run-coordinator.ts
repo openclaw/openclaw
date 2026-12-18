@@ -1,4 +1,4 @@
-// Owns bounded TUI run state, transcript persistence, and serialized history reloads.
+import { rememberBoundedKey } from "../infra/dedupe.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import { TuiStreamAssembler } from "./tui-stream-assembler.js";
 import { getPendingSubmitAcceptedRunId, hasPendingSubmit } from "./tui-submit-state.js";
@@ -6,22 +6,17 @@ import type { ChatEvent, TuiHistoryLoadResult, TuiStateAccess } from "./tui-type
 
 const MAX_TRACKED_RUNS = 200;
 const RETAINED_TRACKED_RUNS = 150;
-const TRACKED_RUN_RETENTION_MS = 10 * 60 * 1000;
 const HISTORY_RELOAD_QUEUED = 1;
 const HISTORY_RELOAD_OWNED = 1 << 1;
 const HISTORY_RELOAD_DISPLAYED = 1 << 2;
 const HISTORY_RELOAD_GAP_RECOVERY = 1 << 3;
 
-/** A small FIFO membership tracker for run IDs that need no lifecycle metadata. */
 export function createTuiRunIdTracker() {
   const runIds = new Set<string>();
   return {
     note: (runId: string) => {
       if (runId) {
-        runIds.add(runId);
-      }
-      if (runIds.size > MAX_TRACKED_RUNS) {
-        runIds.delete(runIds.values().next().value as string);
+        rememberBoundedKey(runIds, runId, MAX_TRACKED_RUNS);
       }
     },
     forget: (runId: string) => void runIds.delete(runId),
@@ -52,16 +47,15 @@ type TuiSessionRunCoordinatorContext = {
   replayHistoryRunEvent: (event: ChatEvent) => void;
 };
 
-/** Keeps one session's run, persistence, and transcript ownership together. */
 export class TuiSessionRunCoordinator {
   readonly sessionRuns = new Map<string, SessionRunObservation>();
-  readonly finalizedRuns = new Map<string, number>();
-  readonly finalizedRunsWithDisplay = new Map<string, number>();
+  readonly finalizedRuns = new Set<string>();
+  readonly finalizedRunsWithDisplay = new Set<string>();
   readonly pendingNewSessionRunIds = new Set<string>();
-  readonly persistedTerminalRunIds = new Map<string, number>();
+  readonly persistedTerminalRunIds = new Set<string>();
   readonly liveTerminalErrorMessages = new Map<string, string>();
-  readonly completedRuns = new Map<string, number>();
-  readonly postFinalizingRuns = new Map<string, number>();
+  readonly completedRuns = new Set<string>();
+  readonly postFinalizingRuns = new Set<string>();
   readonly streamAssembler: TuiStreamAssembler;
 
   pendingHistoryRefresh = false;
@@ -85,40 +79,25 @@ export class TuiSessionRunCoordinator {
     });
   }
 
-  private pruneRunMap(
-    runs: Map<string, number> | Map<string, SessionRunObservation>,
+  private pruneRuns(
+    runs: Map<string, SessionRunObservation> | Set<string>,
     protectActiveRun = false,
   ): void {
     if (runs.size <= MAX_TRACKED_RUNS) {
       return;
     }
-    const keepUntil = Date.now() - TRACKED_RUN_RETENTION_MS;
     const canRemove = (runId: string) =>
       !protectActiveRun ||
       (runId !== this.context.state.activeChatRunId &&
         runId !== getPendingSubmitAcceptedRunId(this.context.state) &&
         !this.confirmedStreamRunIds.has(runId));
 
-    for (const [runId, observation] of runs) {
+    for (const runId of runs.keys()) {
       if (runs.size <= RETAINED_TRACKED_RUNS) {
         break;
       }
-      if (
-        (typeof observation === "number" ? observation : observation.seenAt) < keepUntil &&
-        canRemove(runId)
-      ) {
-        runs.delete(runId);
-      }
-    }
-    if (runs.size <= MAX_TRACKED_RUNS) {
-      return;
-    }
-    for (const runId of runs.keys()) {
       if (canRemove(runId)) {
         runs.delete(runId);
-      }
-      if (runs.size <= RETAINED_TRACKED_RUNS) {
-        break;
       }
     }
   }
@@ -129,6 +108,9 @@ export class TuiSessionRunCoordinator {
       runId === getPendingSubmitAcceptedRunId(this.context.state);
     if (!confirmedRun && this.isRetiredOrphanRun(runId)) {
       return;
+    }
+    if (!this.sessionRuns.has(runId) && !this.finalizedRuns.has(runId)) {
+      this.liveTerminalErrorMessages.clear();
     }
     if (confirmedRun) {
       this.confirmedStreamRunIds.add(runId);
@@ -145,7 +127,7 @@ export class TuiSessionRunCoordinator {
       }
     }
     this.sessionRuns.set(runId, { seenAt: Date.now() });
-    this.pruneRunMap(this.sessionRuns, true);
+    this.pruneRuns(this.sessionRuns, true);
   }
 
   isRetiredOrphanRun(runId: string): boolean {
@@ -162,8 +144,8 @@ export class TuiSessionRunCoordinator {
 
   resolveMostRecentPromotableRun(): string | undefined {
     const pendingRunId = getPendingSubmitAcceptedRunId(this.context.state);
-    let nextRunId: string | undefined;
-    let nextSeenAt = -1;
+    let confirmedRunId: string | undefined;
+    let confirmedSeenAt = -1;
     let unconfirmedRunId: string | undefined;
     let unconfirmedSeenAt = -1;
     for (const [runId, { seenAt }] of this.sessionRuns) {
@@ -174,14 +156,12 @@ export class TuiSessionRunCoordinator {
         }
         continue;
       }
-      if (seenAt > nextSeenAt) {
-        nextRunId = runId;
-        nextSeenAt = seenAt;
+      if (seenAt > confirmedSeenAt) {
+        confirmedRunId = runId;
+        confirmedSeenAt = seenAt;
       }
     }
-    // Peers that omit lifecycle starts can still own a visible concurrent turn,
-    // but a confirmed run must always outrank later unconfirmed delta traffic.
-    return nextRunId ?? unconfirmedRunId;
+    return confirmedRunId ?? unconfirmedRunId;
   }
 
   private forgetSessionRun(runId: string): boolean {
@@ -203,8 +183,6 @@ export class TuiSessionRunCoordinator {
         return;
       }
       const active = new Set(activeRunIds);
-      // Exact membership can retire older observations, never events received
-      // during the RPC. Object identity also distinguishes same-clock deltas.
       for (const { runId, observation, deferredEvent } of observations) {
         if (
           !active.has(runId) &&
@@ -225,8 +203,6 @@ export class TuiSessionRunCoordinator {
       this.rejectUnconfirmedRuns = true;
       const activeRunId = this.context.state.activeChatRunId;
       const pendingRunId = getPendingSubmitAcceptedRunId(this.context.state);
-      // Sequenced Gateway deltas, lifecycle starts, and accepted submits are
-      // confirmed separately; leftover orphan deltas cannot reopen completed work.
       for (const candidateRunId of this.sessionRuns.keys()) {
         if (candidateRunId === activeRunId || candidateRunId === pendingRunId) {
           continue;
@@ -237,19 +213,19 @@ export class TuiSessionRunCoordinator {
   }
 
   noteCompletedRun(runId: string): void {
-    this.completedRuns.set(runId, Date.now());
-    this.pruneRunMap(this.completedRuns);
+    this.completedRuns.add(runId);
+    this.pruneRuns(this.completedRuns);
   }
 
   noteFinalizedRun(runId: string, options?: { displayedFinal?: boolean }): void {
-    this.finalizedRuns.set(runId, Date.now());
+    this.finalizedRuns.add(runId);
     this.noteCompletedRun(runId);
     if (options?.displayedFinal) {
-      this.finalizedRunsWithDisplay.set(runId, Date.now());
+      this.finalizedRunsWithDisplay.add(runId);
     }
     this.dropSessionRun(runId);
-    this.pruneRunMap(this.finalizedRuns);
-    this.pruneRunMap(this.finalizedRunsWithDisplay);
+    this.pruneRuns(this.finalizedRuns);
+    this.pruneRuns(this.finalizedRunsWithDisplay);
 
     for (const retainedRunId of this.liveTerminalErrorMessages.keys()) {
       if (!this.finalizedRunsWithDisplay.has(retainedRunId)) {
@@ -259,13 +235,13 @@ export class TuiSessionRunCoordinator {
   }
 
   notePostFinalizingRun(runId: string): void {
-    this.postFinalizingRuns.set(runId, Date.now());
-    this.pruneRunMap(this.postFinalizingRuns);
+    this.postFinalizingRuns.add(runId);
+    this.pruneRuns(this.postFinalizingRuns);
   }
 
   notePersistedRun(runId: string): void {
-    this.persistedTerminalRunIds.set(runId, Date.now());
-    this.pruneRunMap(this.persistedTerminalRunIds);
+    this.persistedTerminalRunIds.add(runId);
+    this.pruneRuns(this.persistedTerminalRunIds);
   }
 
   collectTrackedSessionRunIds() {
@@ -308,7 +284,6 @@ export class TuiSessionRunCoordinator {
       return;
     }
     const previous = reload.deferredEvent;
-    // A terminal event remains authoritative over a delayed streaming delta.
     if (!previous || previous.state === "delta" || event.state !== "delta") {
       reload.deferredEvent = event;
     }
@@ -316,7 +291,7 @@ export class TuiSessionRunCoordinator {
 
   private async loadHistoryPreservingTerminalErrors(): Promise<TuiHistoryLoadResult> {
     const generation = this.historyReloadGeneration;
-    const result = (await this.context.loadHistory()) ?? { loaded: false };
+    const result = await this.context.loadHistory();
     if (!result.loaded || generation !== this.historyReloadGeneration) {
       return result;
     }
@@ -340,8 +315,6 @@ export class TuiSessionRunCoordinator {
     }
 
     const generation = this.historyReloadGeneration;
-    // Snapshot each run's flags before awaiting; an overlapping gap owns the
-    // next drain and must not inherit or erase this drain's finalization.
     const reloads: Array<{
       runId: string;
       flags: number;
@@ -375,15 +348,11 @@ export class TuiSessionRunCoordinator {
         const historyOwned = Boolean(flags & HISTORY_RELOAD_OWNED);
         const previouslyDisplayed = Boolean(flags & HISTORY_RELOAD_DISPLAYED);
         const gapRecovery = Boolean(flags & HISTORY_RELOAD_GAP_RECOVERY);
-        // The newest stream cannot exclude peers when exact membership is
-        // unknown. Non-gap reloads have a separate per-run persistence barrier.
         const restoredInFlight =
           result.loaded &&
           (result.activeRunIds?.includes(runId) ??
             (result.runOutcome.state === "active" &&
               (gapRecovery || result.runOutcome.runId === runId)));
-        // Lifecycle starts apply immediately; chat deltas wait for replay. Both
-        // can supersede this RPC, but not when inherited from an earlier reload.
         const observedDuringReload =
           gapRecovery &&
           ((this.sessionRuns.has(runId) && this.sessionRuns.get(runId) !== observation) ||
@@ -408,7 +377,6 @@ export class TuiSessionRunCoordinator {
     );
   }
 
-  /** Settle the complete queue and report whether this caller's session owner survived. */
   queueHistoryReload(
     runIds?: Iterable<string>,
     historyOwnedRunIds: Iterable<string> = [],
@@ -435,7 +403,6 @@ export class TuiSessionRunCoordinator {
       }
       this.historyReloadRuns.set(runId, reload);
     }
-    // An empty persistence barrier must not defer the first real reload.
     if (!this.historyReloadQueued && !this.historyReloadRunner.isRunning()) {
       return Promise.resolve(isCurrent());
     }

@@ -1,5 +1,3 @@
-// Session-binding normalization creates stable channel/account/conversation keys
-// and removes invalid self-parent relationships.
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -7,15 +5,9 @@ import {
 import { normalizeAccountId } from "../../routing/session-key.js";
 import type { ConversationRef } from "./session-binding.types.js";
 
-type ConversationTargetRefShape = {
-  conversationId: string;
-  parentConversationId?: string | null;
-};
-
-/**
- * Normalizes conversation ids and drops self-referential parent ids.
- */
-export function normalizeConversationTargetRef<T extends ConversationTargetRefShape>(ref: T): T {
+export function normalizeConversationTargetRef<
+  T extends { conversationId: string; parentConversationId?: string | null },
+>(ref: T): T {
   const conversationId = normalizeOptionalString(ref.conversationId) ?? "";
   const parentConversationId = normalizeOptionalString(ref.parentConversationId);
   const { parentConversationId: _ignoredParentConversationId, ...rest } = ref;
@@ -28,19 +20,14 @@ export function normalizeConversationTargetRef<T extends ConversationTargetRefSh
   } as T;
 }
 
-/**
- * Normalizes a full conversation reference for stable binding keys.
- */
 export function normalizeConversationRef<T extends ConversationRef>(ref: T): T {
-  const normalizedTarget = normalizeConversationTargetRef(ref);
   return {
-    ...normalizedTarget,
+    ...normalizeConversationTargetRef(ref),
     channel: normalizeLowercaseStringOrEmpty(ref.channel),
     accountId: normalizeAccountId(ref.accountId),
   };
 }
 
-/** Capture only canonical identity fields; caller context must not cross IPC. */
 export function captureConversationRef(ref: ConversationRef): ConversationRef {
   const { channel, accountId, conversationId, parentConversationId } = ref;
   return normalizeConversationRef({
@@ -51,15 +38,10 @@ export function captureConversationRef(ref: ConversationRef): ConversationRef {
   });
 }
 
-/**
- * Builds the adapter registry key shared by channel/account scoped bindings.
- */
 export function buildChannelAccountKey(params: { channel: string; accountId: string }): string {
   return `${normalizeLowercaseStringOrEmpty(params.channel)}:${normalizeAccountId(params.accountId)}`;
 }
 
-// The public inspection shape stays unchanged; private request scope survives
-// prepared-result copies even when the selected record belongs to a parent.
 const INSPECTED_CONVERSATION = Symbol.for("openclaw.sessionBinding.inspectedConversation");
 type ScopedBindingInspection = {
   status: "available" | "unavailable";

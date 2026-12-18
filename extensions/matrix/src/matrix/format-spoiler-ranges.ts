@@ -1,4 +1,3 @@
-// Matrix helper module resolves spoiler delimiters in ordinary Markdown inline blocks.
 import MarkdownIt, { type Env } from "markdown-it";
 import { findCodeRegions, isInsideCode, tokenizeHtmlTags } from "openclaw/plugin-sdk/text-chunking";
 import { isMarkdownEscaped, projectMatrixMarkdown } from "./format-profile.js";
@@ -96,16 +95,12 @@ function findInlineMetadataRanges(
       labelStack.pop();
     }
     if (markdown[index] === "<") {
-      const autolink = /^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*>/u.exec(markdown.slice(index));
+      const autolink = /^<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>/u.exec(
+        markdown.slice(index),
+      );
       if (autolink && !isMarkdownEscaped(markdown, index)) {
         ranges.push({ start: index, end: index + autolink[0].length });
         index += autolink[0].length - 1;
-        continue;
-      }
-      const emailAutolink = /^<[^<>\s@]+@[^<>\s@]+>/u.exec(markdown.slice(index));
-      if (emailAutolink && !isMarkdownEscaped(markdown, index)) {
-        ranges.push({ start: index, end: index + emailAutolink[0].length });
-        index += emailAutolink[0].length - 1;
       }
     }
   }
@@ -124,7 +119,6 @@ export function prepareMatrixMarkdownSource(markdown: string) {
   }
   lineStarts.push(markdown.length);
   const inlineRanges = tokens.flatMap((token) => {
-    // Table-cell inline tokens have no source map because pipes belong to GFM table grammar.
     if (token.type !== "inline" || !token.map) {
       return [];
     }
@@ -139,7 +133,7 @@ export function prepareMatrixMarkdownSource(markdown: string) {
     })),
   );
   for (const match of markdown.matchAll(/^\s*\[[^\]\n]+\]:\s*.+$/gmu)) {
-    const start = match.index ?? 0;
+    const start = match.index;
     const labelEnd = match[0].indexOf("]:");
     const reference = spoilerParser.utils.normalizeReference(match[0].slice(1, labelEnd));
     if (references.has(reference)) {
@@ -203,8 +197,6 @@ function hasMatrixSpoilerMetadataCollision(
   const underlineTags = source.underlineTags.filter(
     (tag) => !isMarkdownEscaped(markdown, tag.start),
   );
-  // Matrix consumes underline tags before parsing inline code, so backticks
-  // inside their attributes cannot make a literal code region.
   const literalRanges = [
     ...source.tableRanges,
     ...codeRegions.filter(

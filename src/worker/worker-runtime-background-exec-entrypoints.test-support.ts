@@ -1,4 +1,3 @@
-// Separate crash-test processes share one invocation's compiled runtime graph.
 const currentModuleUrl = import.meta.url;
 
 export const workerBackgroundExecEntrypoints = {
@@ -46,5 +45,10 @@ export const workerBackgroundExecEntrypoints = {
     currentModuleUrl,
     sourceWorkerName: "../plugins/plugin-module-loader-cache",
     distWorkerPath: "plugins/plugin-module-loader-cache.js",
+  },
+  thinking: {
+    currentModuleUrl,
+    sourceWorkerName: "../auto-reply/thinking",
+    distWorkerPath: "auto-reply/thinking.js",
   },
 } as const;

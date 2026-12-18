@@ -1,10 +1,11 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 
 function resolveCaseInsensitiveAllowedToolName(
   rawName: string,
-  allowedToolNames: Set<string>,
+  allowedToolNames: Iterable<string>,
 ): string | null {
   const folded = normalizeLowercaseStringOrEmpty(rawName);
   let caseInsensitiveMatch: string | null = null;
@@ -18,6 +19,36 @@ function resolveCaseInsensitiveAllowedToolName(
     caseInsensitiveMatch = name;
   }
   return caseInsensitiveMatch;
+}
+
+export type ToolCallGuard = {
+  reservedToolNames?: readonly string[];
+  isCallable?: (name: string) => boolean | undefined;
+};
+
+export function findDeclaredTool(
+  name: string,
+  tools?: readonly { name: string }[],
+  guard?: ToolCallGuard,
+) {
+  if (!name || !tools?.length) {
+    return undefined;
+  }
+  let declared = tools.find((tool) => tool.name === name);
+  if (!declared) {
+    const match = resolveCaseInsensitiveAllowedToolName(
+      name,
+      tools.map((tool) => tool.name),
+    );
+    declared = match ? tools.find((tool) => tool.name === match) : undefined;
+  }
+  if (!declared) {
+    return undefined;
+  }
+  return {
+    name: declared.name,
+    callable: guard?.isCallable?.(declared.name) ?? isAgentToolExecutionAvailable(declared),
+  };
 }
 
 function resolveExactAllowedToolName(
@@ -55,14 +86,12 @@ function buildStructuredToolNameCandidates(rawName: string): string[] {
   addCandidate(trimmed);
   const structuredSeeds = [trimmed];
 
-  const xmlFragmentOffset = ['"', "'", "<"]
-    .map((separator) => trimmed.indexOf(separator))
-    .filter((offset) => offset > 0)
-    .reduce<number | undefined>(
-      (earliest, offset) => (earliest === undefined || offset < earliest ? offset : earliest),
-      undefined,
-    );
-  if (xmlFragmentOffset !== undefined) {
+  const xmlFragmentOffset = Math.min(
+    ...['"', "'", "<"]
+      .map((separator) => trimmed.indexOf(separator))
+      .filter((offset) => offset > 0),
+  );
+  if (Number.isFinite(xmlFragmentOffset)) {
     const prefix = trimmed.slice(0, xmlFragmentOffset);
     addCandidate(prefix);
     structuredSeeds.push(prefix);
@@ -73,10 +102,8 @@ function buildStructuredToolNameCandidates(rawName: string): string[] {
     addCandidate(normalizedDelimiter);
 
     const segments = normalizeStringEntries(normalizedDelimiter.split("."));
-    if (segments.length > 1) {
-      for (let index = 1; index < segments.length; index += 1) {
-        addCandidate(segments.slice(index).join("."));
-      }
+    for (let index = 1; index < segments.length; index += 1) {
+      addCandidate(segments.slice(index).join("."));
     }
   }
 
@@ -171,8 +198,27 @@ export function resolveToolCallName(
   allowedToolNames?: Set<string>,
   rawToolCallId?: string,
   requireAllowed = false,
+  reservedToolNames?: readonly string[],
 ): string | null {
   const trimmed = rawName.trim();
+  const candidate = trimmed || rawToolCallId?.trim();
+  if (candidate && reservedToolNames?.length) {
+    if (trimmed && allowedToolNames) {
+      const fullName = allowedToolNames.has(trimmed)
+        ? trimmed
+        : resolveCaseInsensitiveAllowedToolName(trimmed, allowedToolNames);
+      if (fullName) {
+        return fullName;
+      }
+    }
+    const reserved = new Set(reservedToolNames.map(normalizeToolPolicyName));
+    if (
+      resolveStructuredAllowedToolName(candidate, reserved) ||
+      inferToolNameFromToolCallId(candidate, reserved)
+    ) {
+      return requireAllowed ? null : trimmed;
+    }
+  }
   if (!trimmed) {
     return (
       inferToolNameFromToolCallId(rawToolCallId, allowedToolNames) ??
@@ -183,13 +229,11 @@ export function resolveToolCallName(
     return trimmed;
   }
 
-  const exact = resolveExactAllowedToolName(trimmed, allowedToolNames);
-  if (exact) {
-    return exact;
-  }
-  const inferredFromName = inferToolNameFromToolCallId(trimmed, allowedToolNames);
-  if (inferredFromName) {
-    return inferredFromName;
+  const resolved =
+    resolveExactAllowedToolName(trimmed, allowedToolNames) ||
+    inferToolNameFromToolCallId(trimmed, allowedToolNames);
+  if (resolved) {
+    return resolved;
   }
 
   if (looksLikeMalformedToolNameCounter(trimmed)) {

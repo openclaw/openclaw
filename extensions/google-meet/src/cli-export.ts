@@ -1,12 +1,14 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
+import { canonicalPathFromExistingAncestor } from "openclaw/plugin-sdk/file-access-runtime";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
+import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createTranscriptSpeakerLabels } from "openclaw/plugin-sdk/transcripts";
 import { listGoogleMeetCalendarEvents, type GoogleMeetCalendarLookupResult } from "./calendar.js";
 import {
   formatDuration,
   formatOptional,
-  type GoogleMeetExportManifest,
   type GoogleMeetExportRequest,
   type GoogleMeetExportWarning,
   writeStdoutLine,
@@ -17,61 +19,13 @@ import type {
   GoogleMeetLatestConferenceRecordResult,
 } from "./meet-api.js";
 
-export function renderArtifactsSummary(result: GoogleMeetArtifactsResult): string {
-  const lines: string[] = [];
-  if (result.input) {
-    lines.push(`input: ${result.input}`);
-  }
-  if (result.space) {
-    lines.push(`space: ${result.space.name}`);
-  }
-  lines.push(`conference records: ${result.conferenceRecords.length}`);
-  for (const entry of result.artifacts) {
-    lines.push("");
-    lines.push(`record: ${entry.conferenceRecord.name}`);
-    lines.push(`started: ${formatOptional(entry.conferenceRecord.startTime)}`);
-    lines.push(`ended: ${formatOptional(entry.conferenceRecord.endTime)}`);
-    lines.push(`participants: ${entry.participants.length}`);
-    lines.push(`recordings: ${entry.recordings.length}`);
-    lines.push(`transcripts: ${entry.transcripts.length}`);
-    lines.push(
-      `transcript entries: ${entry.transcriptEntries.reduce(
-        (count, transcript) => count + transcript.entries.length,
-        0,
-      )}`,
-    );
-    lines.push(`smart notes: ${entry.smartNotes.length}`);
-    if (entry.smartNotesError) {
-      lines.push(`smart notes warning: ${entry.smartNotesError}`);
-    }
-    for (const recording of entry.recordings) {
-      lines.push(`- recording: ${recording.name}`);
-    }
-    for (const transcript of entry.transcripts) {
-      lines.push(`- transcript: ${transcript.name}`);
-      if (transcript.documentTextError) {
-        lines.push(`- transcript document body warning: ${transcript.documentTextError}`);
-      }
-    }
-    for (const transcriptEntries of entry.transcriptEntries) {
-      if (transcriptEntries.entriesError) {
-        lines.push(
-          `- transcript entries warning: ${transcriptEntries.transcript}: ${transcriptEntries.entriesError}`,
-        );
-      }
-    }
-    for (const smartNote of entry.smartNotes) {
-      lines.push(`- smart note: ${smartNote.name}`);
-      if (smartNote.documentTextError) {
-        lines.push(`- smart note document body warning: ${smartNote.documentTextError}`);
-      }
-    }
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-function renderAttendance(result: GoogleMeetAttendanceResult, markdown: boolean): string {
-  const lines: string[] = markdown ? ["# Google Meet Attendance"] : [];
+function createReport(
+  title: string,
+  result: Pick<GoogleMeetArtifactsResult, "input" | "space" | "conferenceRecords">,
+  format: "summary" | "markdown",
+) {
+  const markdown = format === "markdown";
+  const lines: string[] = markdown ? [`# Google Meet ${title}`] : [];
   const field = (label: string, value: string | number) => {
     lines.push(`${markdown ? label : label.toLowerCase()}: ${value}`);
   };
@@ -85,6 +39,14 @@ function renderAttendance(result: GoogleMeetAttendanceResult, markdown: boolean)
     lines.push("");
   }
   field("Conference records", result.conferenceRecords.length);
+  return { markdown, lines, field };
+}
+
+export function renderAttendance(
+  result: GoogleMeetAttendanceResult,
+  format: "summary" | "markdown",
+): string {
+  const { markdown, lines, field } = createReport("Attendance", result, format);
   field("Attendance rows", result.attendance.length);
   for (const row of result.attendance) {
     const identity = row.displayName || row.user || row.participant;
@@ -105,14 +67,6 @@ function renderAttendance(result: GoogleMeetAttendanceResult, markdown: boolean)
     }
   }
   return `${lines.join("\n")}\n`;
-}
-
-export function renderAttendanceSummary(result: GoogleMeetAttendanceResult): string {
-  return renderAttendance(result, false);
-}
-
-export function renderAttendanceMarkdown(result: GoogleMeetAttendanceResult): string {
-  return renderAttendance(result, true);
 }
 
 export function writeLatestConferenceRecordSummary(
@@ -146,21 +100,45 @@ export function writeCalendarEventsSummary(
   }
 }
 
-function participantDisplayName(
+function appendTranscriptEntries(
+  lines: string[],
   entry: GoogleMeetArtifactsResult["artifacts"][number],
-  name: string,
-): string {
-  const participant = entry.participants.find((candidate) => candidate.name === name);
-  if (!participant) {
-    return name;
-  }
-  return (
-    participant.signedinUser?.displayName ??
-    participant.anonymousUser?.displayName ??
-    participant.phoneUser?.displayName ??
-    participant.signedinUser?.user ??
-    name
+  format: "summary" | "transcript",
+): void {
+  const names = new Map(
+    entry.participants.map((participant) => [
+      participant.name,
+      participant.signedinUser?.displayName ??
+        participant.anonymousUser?.displayName ??
+        participant.phoneUser?.displayName ??
+        participant.signedinUser?.user,
+    ]),
   );
+  const speakerLabel = createTranscriptSpeakerLabels();
+  for (const group of entry.transcriptEntries) {
+    lines.push("", `### ${format === "summary" ? "Transcript Entries: " : ""}${group.transcript}`);
+    if (group.entriesError) {
+      lines.push(`Warning: ${group.entriesError}`);
+      continue;
+    }
+    if (format === "summary" && !group.entries.length) {
+      lines.push("_No transcript entries._");
+    }
+    for (const { participant, text, startTime, endTime } of group.entries) {
+      const speaker = participant
+        ? speakerLabel(participant, names.get(participant) || participant)
+        : "";
+      if (format === "transcript") {
+        lines.push(`- ${speaker || "unknown"}${startTime ? ` [${startTime}]` : ""}: ${text ?? ""}`);
+      } else {
+        const times =
+          startTime || endTime
+            ? ` (${formatOptional(startTime)} -> ${formatOptional(endTime)})`
+            : "";
+        lines.push(`- ${speaker ? `${speaker}: ` : ""}${text ?? ""}${times}`);
+      }
+    }
+  }
 }
 
 function appendArtifactDocuments(
@@ -182,32 +160,54 @@ function appendArtifactDocuments(
   }
 }
 
-export function renderArtifactsMarkdown(result: GoogleMeetArtifactsResult): string {
-  const lines: string[] = ["# Google Meet Artifacts"];
-  if (result.input) {
-    lines.push(`Input: ${result.input}`);
-  }
-  if (result.space) {
-    lines.push(`Space: ${result.space.name}`);
-  }
-  lines.push("");
-  lines.push(`Conference records: ${result.conferenceRecords.length}`);
+export function renderArtifacts(
+  result: GoogleMeetArtifactsResult,
+  format: "summary" | "markdown",
+): string {
+  const { markdown, lines, field } = createReport("Artifacts", result, format);
   for (const entry of result.artifacts) {
-    lines.push("");
-    lines.push(`## ${entry.conferenceRecord.name}`);
-    lines.push(`Started: ${formatOptional(entry.conferenceRecord.startTime)}`);
-    lines.push(`Ended: ${formatOptional(entry.conferenceRecord.endTime)}`);
-    lines.push("");
-    lines.push(`Participants: ${entry.participants.length}`);
-    lines.push(`Recordings: ${entry.recordings.length}`);
-    lines.push(`Transcripts: ${entry.transcripts.length}`);
-    lines.push(
-      `Transcript entries: ${entry.transcriptEntries.reduce(
-        (count, transcript) => count + transcript.entries.length,
-        0,
-      )}`,
+    lines.push("", `${markdown ? "##" : "record:"} ${entry.conferenceRecord.name}`);
+    field("Started", formatOptional(entry.conferenceRecord.startTime));
+    field("Ended", formatOptional(entry.conferenceRecord.endTime));
+    if (markdown) {
+      lines.push("");
+    }
+    field("Participants", entry.participants.length);
+    field("Recordings", entry.recordings.length);
+    field("Transcripts", entry.transcripts.length);
+    field(
+      "Transcript entries",
+      entry.transcriptEntries.reduce((count, transcript) => count + transcript.entries.length, 0),
     );
-    lines.push(`Smart notes: ${entry.smartNotes.length}`);
+    field("Smart notes", entry.smartNotes.length);
+    if (!markdown) {
+      if (entry.smartNotesError) {
+        lines.push(`smart notes warning: ${entry.smartNotesError}`);
+      }
+      for (const recording of entry.recordings) {
+        lines.push(`- recording: ${recording.name}`);
+      }
+      for (const transcript of entry.transcripts) {
+        lines.push(`- transcript: ${transcript.name}`);
+        if (transcript.documentTextError) {
+          lines.push(`- transcript document body warning: ${transcript.documentTextError}`);
+        }
+      }
+      for (const transcriptEntries of entry.transcriptEntries) {
+        if (transcriptEntries.entriesError) {
+          lines.push(
+            `- transcript entries warning: ${transcriptEntries.transcript}: ${transcriptEntries.entriesError}`,
+          );
+        }
+      }
+      for (const smartNote of entry.smartNotes) {
+        lines.push(`- smart note: ${smartNote.name}`);
+        if (smartNote.documentTextError) {
+          lines.push(`- smart note document body warning: ${smartNote.documentTextError}`);
+        }
+      }
+      continue;
+    }
     const warnings = collectGoogleMeetArtifactWarnings({
       conferenceRecords: [entry.conferenceRecord],
       artifacts: [entry],
@@ -228,30 +228,7 @@ export function renderArtifactsMarkdown(result: GoogleMeetArtifactsResult): stri
       }
     }
     appendArtifactDocuments(lines, "Transcripts", entry.transcripts);
-    for (const transcriptEntries of entry.transcriptEntries) {
-      lines.push("");
-      lines.push(`### Transcript Entries: ${transcriptEntries.transcript}`);
-      if (transcriptEntries.entriesError) {
-        lines.push(`Warning: ${transcriptEntries.entriesError}`);
-        continue;
-      }
-      if (transcriptEntries.entries.length === 0) {
-        lines.push("_No transcript entries._");
-        continue;
-      }
-      for (const transcriptEntry of transcriptEntries.entries) {
-        const times =
-          transcriptEntry.startTime || transcriptEntry.endTime
-            ? ` (${formatOptional(transcriptEntry.startTime)} -> ${formatOptional(
-                transcriptEntry.endTime,
-              )})`
-            : "";
-        const speaker = transcriptEntry.participant
-          ? `${participantDisplayName(entry, transcriptEntry.participant)}: `
-          : "";
-        lines.push(`- ${speaker}${transcriptEntry.text ?? ""}${times}`);
-      }
-    }
+    appendTranscriptEntries(lines, entry, "summary");
     appendArtifactDocuments(lines, "Smart Notes", entry.smartNotes);
   }
   return `${lines.join("\n")}\n`;
@@ -320,23 +297,8 @@ function renderTranscriptMarkdown(result: GoogleMeetArtifactsResult): string {
     lines.push(`## ${entry.conferenceRecord.name}`);
     if (entry.transcriptEntries.length === 0) {
       lines.push("_No transcript entries._");
-      continue;
     }
-    for (const transcriptEntries of entry.transcriptEntries) {
-      lines.push("");
-      lines.push(`### ${transcriptEntries.transcript}`);
-      if (transcriptEntries.entriesError) {
-        lines.push(`Warning: ${transcriptEntries.entriesError}`);
-        continue;
-      }
-      for (const transcriptEntry of transcriptEntries.entries) {
-        const speaker = transcriptEntry.participant
-          ? participantDisplayName(entry, transcriptEntry.participant)
-          : "unknown";
-        const time = transcriptEntry.startTime ? ` [${transcriptEntry.startTime}]` : "";
-        lines.push(`- ${speaker}${time}: ${transcriptEntry.text ?? ""}`);
-      }
-    }
+    appendTranscriptEntries(lines, entry, "transcript");
     for (const [title, documents] of [
       ["Transcript Document Bodies", entry.transcripts],
       ["Smart Note Document Bodies", entry.smartNotes],
@@ -404,17 +366,26 @@ export function buildGoogleMeetExportManifest(params: {
   tokenSource?: "cached-access-token" | "refresh-token";
   calendarEvent?: GoogleMeetCalendarLookupResult;
   zipFile?: string;
-}): GoogleMeetExportManifest {
-  const transcriptEntryCount = params.artifacts.artifacts.reduce(
-    (count, entry) =>
-      count +
-      entry.transcriptEntries.reduce(
-        (entryCount, transcript) => entryCount + transcript.entries.length,
-        0,
-      ),
-    0,
-  );
+}) {
   const warnings = collectGoogleMeetArtifactWarnings(params.artifacts);
+  const counts = {
+    conferenceRecords: params.artifacts.conferenceRecords.length,
+    artifacts: params.artifacts.artifacts.length,
+    attendanceRows: params.attendance.attendance.length,
+    recordings: 0,
+    transcripts: 0,
+    transcriptEntries: 0,
+    smartNotes: 0,
+    warnings: warnings.length,
+  };
+  for (const entry of params.artifacts.artifacts) {
+    counts.recordings += entry.recordings.length;
+    counts.transcripts += entry.transcripts.length;
+    counts.smartNotes += entry.smartNotes.length;
+    for (const transcript of entry.transcriptEntries) {
+      counts.transcriptEntries += transcript.entries.length;
+    }
+  }
   return {
     generatedAt: new Date().toISOString(),
     ...(params.request ? { request: params.request } : {}),
@@ -424,25 +395,7 @@ export function buildGoogleMeetExportManifest(params: {
       ...(params.artifacts.input ? { artifacts: params.artifacts.input } : {}),
       ...(params.attendance.input ? { attendance: params.attendance.input } : {}),
     },
-    counts: {
-      conferenceRecords: params.artifacts.conferenceRecords.length,
-      artifacts: params.artifacts.artifacts.length,
-      attendanceRows: params.attendance.attendance.length,
-      recordings: params.artifacts.artifacts.reduce(
-        (count, entry) => count + entry.recordings.length,
-        0,
-      ),
-      transcripts: params.artifacts.artifacts.reduce(
-        (count, entry) => count + entry.transcripts.length,
-        0,
-      ),
-      transcriptEntries: transcriptEntryCount,
-      smartNotes: params.artifacts.artifacts.reduce(
-        (count, entry) => count + entry.smartNotes.length,
-        0,
-      ),
-      warnings: warnings.length,
-    },
+    counts,
     conferenceRecords: params.artifacts.conferenceRecords.map((record) => record.name),
     files: params.files,
     ...(params.zipFile ? { zipFile: params.zipFile } : {}),
@@ -461,15 +414,15 @@ export function googleMeetExportFileNames(): string[] {
   ];
 }
 
-function defaultExportDirectory(): string {
-  return `google-meet-export-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-}
-
-async function publishMeetExportFile(outputPath: string, content: string | Buffer): Promise<void> {
+async function publishMeetExportFile(
+  outputPath: string,
+  content: string | Buffer,
+  rootDir?: string,
+): Promise<void> {
   const absolutePath = path.resolve(outputPath);
   await writeExternalFileWithinRoot({
-    rootDir: path.dirname(absolutePath),
-    path: path.basename(absolutePath),
+    rootDir: rootDir ?? path.dirname(absolutePath),
+    path: absolutePath,
     write: async (tempPath) => {
       await fsp.writeFile(tempPath, content);
     },
@@ -478,6 +431,7 @@ async function publishMeetExportFile(outputPath: string, content: string | Buffe
 
 export async function writeMeetExportBundle(params: {
   outputDir?: string;
+  rootDir?: string;
   artifacts: GoogleMeetArtifactsResult;
   attendance: GoogleMeetAttendanceResult;
   zip?: boolean;
@@ -485,13 +439,20 @@ export async function writeMeetExportBundle(params: {
   tokenSource?: "cached-access-token" | "refresh-token";
   calendarEvent?: GoogleMeetCalendarLookupResult;
 }): Promise<{ outputDir: string; files: string[]; zipFile?: string }> {
-  const outputDir = params.outputDir?.trim() || defaultExportDirectory();
-  await fsp.mkdir(outputDir, { recursive: true });
+  const requestedDir =
+    readNonBlankString(params.outputDir) ??
+    `google-meet-export-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  const rootDir = params.rootDir && (await canonicalPathFromExistingAncestor(params.rootDir));
+  const outputDir = rootDir
+    ? await canonicalPathFromExistingAncestor(path.resolve(rootDir, requestedDir))
+    : requestedDir;
+  if (!rootDir) {
+    await fsp.mkdir(outputDir, { recursive: true });
+  }
   let zipOutputDir = outputDir;
   if (params.zip) {
     const resolvedOutputDir = path.resolve(outputDir);
     if (resolvedOutputDir !== path.parse(resolvedOutputDir).root) {
-      // POSIX backslashes are filename characters; Windows accepts both separator spellings.
       zipOutputDir = outputDir.replace(path.sep === "\\" ? /[\\/]+$/ : /\/+$/, "");
     }
   }
@@ -500,7 +461,7 @@ export async function writeMeetExportBundle(params: {
   const files = [
     {
       name: "summary.md",
-      content: `${renderArtifactsMarkdown(params.artifacts)}\n${renderAttendanceMarkdown(params.attendance)}`,
+      content: `${renderArtifacts(params.artifacts, "markdown")}\n${renderAttendance(params.attendance, "markdown")}`,
     },
     { name: "attendance.csv", content: renderAttendanceCsv(params.attendance) },
     { name: "transcript.md", content: renderTranscriptMarkdown(params.artifacts) },
@@ -524,7 +485,7 @@ export async function writeMeetExportBundle(params: {
     },
   ];
   for (const file of files) {
-    await publishMeetExportFile(path.join(outputDir, file.name), file.content);
+    await publishMeetExportFile(path.join(outputDir, file.name), file.content, rootDir);
   }
   const result: { outputDir: string; files: string[]; zipFile?: string } = {
     outputDir,
@@ -535,7 +496,7 @@ export async function writeMeetExportBundle(params: {
     for (const file of files) {
       zip.file(file.name, file.content);
     }
-    await publishMeetExportFile(zipFile, await zip.generateAsync({ type: "nodebuffer" }));
+    await publishMeetExportFile(zipFile, await zip.generateAsync({ type: "nodebuffer" }), rootDir);
     result.zipFile = zipFile;
   }
   return result;

@@ -1,13 +1,44 @@
 ---
-summary: "Pick an OpenAI model ref, including GPT-6 Astra, Sol, Luna, and the GPT-5.6 tiers"
+summary: "Pick an OpenAI model ref, including GPT-6.1 Sol, GPT-6 Astra, Sol, Luna, and the GPT-5.6 tiers"
 read_when:
   - You are choosing which OpenAI model ref to run
-  - You want to select GPT-6 Sol or Luna
+  - You want to select GPT-6.1 Sol, GPT-6 Sol, or Luna
   - You want Astra async tools, mid-turn steering, or cached reasoning changes
   - Your account does not expose a GPT-5.6 tier
 title: "OpenAI models"
 sidebarTitle: "Models"
 ---
+
+## GPT-6.2 Astra and Sol
+
+Select `openai/gpt-6.2-astra` or `openai/gpt-6.2-sol` explicitly with an OpenAI
+Platform API key or a paid ChatGPT/Codex subscription. The account catalog
+decides availability.
+
+Both accept text and images, with a 1,050,000-token physical context window,
+922,000 maximum input tokens, and 128,000 maximum output tokens. OpenClaw keeps
+the conservative 272,000-token default budget; opt into longer context as
+described in [setup](/providers/openai/setup#context-window-defaults-and-long-context-opt-in).
+Account-reported subscription budgets remain authoritative.
+
+Reasoning cannot be disabled. Use `low`, `medium` (default), `high`, `xhigh`, or
+`max`; `minimal` maps to `low`. Tool-bearing turns use the Responses API. Do not
+send temperature, top-p, or log-probability controls.
+Standard, Fast, and Ultrafast use the existing speed controls; account and
+workspace policy can restrict a tier. Ultrafast requires Pro 200 for Sol,
+Pro 500 for both models, or eligible workspace access.
+
+Standard API pricing per million tokens is $8 input / $0.40 cached input /
+$40 output for Astra, and $2 / $0.10 / $10 for Sol. Thirty-minute cache writes
+cost $10 and $2.50 respectively; 12-hour writes cost $20 and $5. Above 272,000
+input tokens, input/cache rates double and output rates multiply by 1.5 for
+the full request. Fast costs 2× Standard. Ultrafast costs 3× through February
+28, 2027, then 6× beginning March 1, 2027 (Pacific time). Subscription usage
+and API billing remain separate.
+
+See the official [Astra reference](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+[Sol reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol), and
+[migration guide](https://developers.openai.com/api/docs/guides/latest-model).
 
 ## Quick choice
 
@@ -15,6 +46,8 @@ sidebarTitle: "Models"
 | ------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------- |
 | ChatGPT/Codex subscription, native Codex runtime  | `openai/gpt-6-astra`                                               | Fresh subscription setup; sign in with Codex auth.                  |
 | Direct API-key billing for agent turns            | `openai/gpt-6-astra` plus an ordered API-key auth profile          | Fresh API-key setup uses Astra.                                     |
+| GPT-6.2 Astra or Sol                              | `openai/gpt-6.2-astra` or `openai/gpt-6.2-sol`                     | Select explicitly with API-key or eligible subscription auth.       |
+| GPT-6.1 Sol                                       | `openai/gpt-6.1-sol`                                               | Select explicitly; reasoning cannot be disabled.                    |
 | GPT-6 Sol                                         | `openai/gpt-6-sol`                                                 | Select explicitly; account access can differ between auth routes.   |
 | Lower-cost GPT-6 Luna                             | `openai/gpt-6-luna`                                                | Select explicitly; check the account catalog for availability.      |
 | Choose an exact GPT-5.6 tier                      | `openai/gpt-5.6-sol`, `-terra`, or `-luna`                         | Check `models list` for the tiers available to this account.        |
@@ -24,18 +57,144 @@ sidebarTitle: "Models"
 | Image generation or editing                       | `openai/gpt-image-2`                                               | Works with `OPENAI_API_KEY` or Codex OAuth.                         |
 | Transparent-background images                     | `openai/gpt-image-1.5`                                             | Set `outputFormat` to `png` or `webp` and `background=transparent`. |
 
-### Retired subscription model references
+Utility completions on the Codex runtime use the same account as the model
+picker, so a model listed by your ChatGPT account needs no API key. An explicit
+auth profile or utility-model override still applies.
 
-GPT-5.4 and GPT-5.4 Mini are retired from the ChatGPT-account Codex route. Run `openclaw doctor --fix` to replace persisted subscription references with their documented successors: `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`, respectively. This includes defaults, per-agent model selections, automation overrides, and unlocked session overrides whose selected route is known. The Platform API-key route is unaffected. Doctor retains pinned overrides when their successor is outside the agent's model policy, or when clearing an override would keep the same retired model and account. Doctor also retains the original reference and warns when its declared successor is retired or definitively unsupported on the selected account route; unknown availability and temporary cooldowns do not block migration. It reports the model or policy change needed, along with unresolved or conflicting account routes. Review the repair output, restart the Gateway, and re-enable any automation that was disabled after repeated failures.
+<a id="retired-subscription-model-references" />
+
+GPT-5.4 and GPT-5.4 Mini are retired on the ChatGPT-account Codex route (the API-key route is unaffected). Run [`openclaw doctor --fix`](/cli/doctor/running) to move saved subscription references to `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`. Review the repair output (Doctor keeps pinned or policy-blocked references and reports why), restart the Gateway, and re-enable any automation disabled after repeated failures.
+
+## Models your API key lists
+
+With an OpenAI API key, the picker offers every chat model your account's
+`/v1/models` lists that runs on the Responses API, including models newer than
+your OpenClaw release. Uncatalogued models get text input, a 128k context
+window, and unknown cost. Embedding, image, video, audio, realtime, speech,
+transcription, moderation, legacy completions, live, cyber, experiment, and
+alpha IDs are hidden from the default picker, but
+`openclaw models list --provider openai` and `--all` list them, and they still
+run when referenced (for example `gpt-5.6-cyber`). Models past their shutdown date and search models
+(Chat Completions only) are not listed.
+
+GPT-3.5, GPT-4 (including GPT-4o and GPT-4.1), o1, o3, and o4 models are hidden
+but can be selected by reference; OpenClaw runs them on its function-tool
+runtime automatically. o1, o3-mini, GPT-3.5, GPT-4, GPT-4 Turbo, and GPT-4.1
+nano reject OpenAI's hosted web search, so set `tools.web.search.provider` to a
+managed provider such as `brave`, or `tools.web.search.enabled: false` (see
+[Native OpenAI web search](/tools/web#native-openai-web-search)).
+
+<a id="daybreak-blue-and-red" />
+<a id="daybreak-alias-retirement" />
+
+## Daybreak
+
+OpenAI [deprecated](https://developers.openai.com/api/reference/resources/responses/methods/retrieve)
+the `openai/gpt-daybreak-blue-latest` and `openai/gpt-daybreak-red-latest`
+aliases; the December 14, 2026 retirement date applied to organizations with an
+approved exception. Check your project's current model access before replacing
+them. OpenClaw preserves explicit alias references, never picks a successor
+from an alias, and does not choose Blue as an implicit cyber failover target.
+Move them to a specific approved model and Access program with
+[Daybreak alias migration](/cli/doctor/running#daybreak-alias-migration). For
+direct Responses API use, see the
+[Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
+Selecting a model or access program does not grant account access.
+
+With no saved session Access choice, a replay-safe cyber refusal retries once on
+the same model and account with authorized Blue Access. An explicit choice,
+including Standard, is not escalated. Run `openclaw doctor --fix` to remove the
+retired `cyberFailover.model` field from
+`agents.defaults.embeddedAgent.cyberFailover` (OpenClaw runtime) or
+`plugins.entries.codex.config.appServer.cyberFailover` (native Codex); `mode`
+and `cooloffMs` are kept. See
+[model failover](/concepts/model-failover#automatic-cyber-policy-escalation)
+and [Codex runtime behavior](/plugins/codex-harness/runtime-behavior#automatic-daybreak-escalation).
+
+### Chat Access control
+
+The chat and new-session model controls show a **Daybreak** toggle when the
+selected model and runtime advertise **Daybreak Blue** or **Daybreak Red** for
+the account. Off selects **Standard**. A model that requires Daybreak keeps the
+toggle on. Saved choices are scoped to the user and agent.
+
+An unset session choice follows the configured model/agent Access default, or
+Standard. Incompatible choices only downgrade (`daybreak_red` to
+`daybreak_blue` or `standard`, `daybreak_blue` to `standard`), never escalate;
+Red-only models require an explicit Daybreak Red selection. An empty
+`accessPrograms: {}` keeps provider/native defaults. Automatic changes show a
+one-time **System** notice, for example: “Access level `blue` not available on
+this model, falling back to `standard`.”
+
+The session choice survives `/new` and reset, is inherited by forks, and applies
+from the next turn. A `sessions_spawn` child on the same agent and model keeps
+it; pass [`cyberAccessProgram`](/tools/subagents/tool-reference#tool-parameters)
+to choose explicitly. Non-OpenAI and CLI turns use Standard without clearing the
+saved choice.
+
+Operators with `operator.admin` can use eligible programs when their role omits
+`accessPrograms`. `gateway.roles.definitions.<role>.accessPrograms.cyber` is a
+ceiling for every operator: `[]` permits Standard only, and Blue and Red are
+listed independently. Restricted operators without it get Standard only. The
+role's model policy, account access, and provider entitlement still apply.
+
+Entitlement comes only from authenticated `available_access_programs.cyber`
+metadata (native Codex: `availableAccessPrograms.cyber`) for the selected
+account, model, route, and runtime. Model listings and subscription type are not
+entitlement, custom endpoints do not inherit grants, and the provider enforces
+entitlement on every request. Both ChatGPT subscription and Platform API-key
+authentication support explicit programs; the managed Codex runtime enables
+API-key access programs unless the native feature is explicitly disabled.
+
+### Responses access program and speed
+
+For the OpenClaw runtime on an official OpenAI Platform or ChatGPT subscription
+Responses endpoint, set the selected
+model's `params.accessPrograms.cyber` to `standard`, `daybreak_blue`, or
+`daybreak_red`. Omitting it defaults to Standard; `accessPrograms: {}` keeps
+OpenAI's model/account/project defaults. Neither accepts `null`. Native Codex
+also accepts this setting on ChatGPT authentication, and a session override
+wins. It never grants access.
+
+Daybreak and speed are separate request settings. For example, an approved
+account using the publicly documented GPT-6.1 Sol route can request:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "openai/gpt-6.1-sol": {
+          agentRuntime: { id: "openclaw" },
+          params: {
+            accessPrograms: { cyber: "daybreak_blue" },
+            serviceTier: "ultrafast", // "priority" for Fast
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+GPT-6.1 Sol and GPT-6 Astra require **Daybreak Red approval** and project
+access even though their request value is `daybreak_blue`; `daybreak_red` is not
+the correct value for those models. Match the program to the selected model in
+the [Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
+The model and account must independently support the requested
+[Fast](https://developers.openai.com/api/docs/guides/fast-mode) or
+[Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode) tier.
+OpenClaw keeps the deprecated aliases' Responses metadata only to interpret
+saved selections: Blue specifies reasoning and Standard/Fast; Red also allows
+reasoning off and specifies Standard. Neither lists Ultrafast, unknown cost
+estimates do not mean requests are free, and these rows say nothing about
+current availability. Their speed limits are not applied to specific model IDs.
 
 ## GPT-6 Astra
 
 Select `openai/gpt-6-astra` with an OpenAI API-key profile or a ChatGPT/Codex
-subscription that has access to Astra. Access is rolling out; a successful
-account catalog remains authoritative, so adding model support does not grant
-access to an account that has not received it.
-If ChatGPT/Codex catalog discovery is unavailable, the offline fallback list
-omits Astra until account discovery succeeds.
+subscription that has access to Astra. The account catalog decides access; the
+offline fallback list omits Astra.
 
 ```bash
 openclaw models set openai/gpt-6-astra
@@ -45,18 +204,12 @@ Astra uses the Responses API for agent tool calls. It supports text and image
 input, a 1,050,000-token context window, and up to 128,000 output tokens.
 OpenClaw retains its ordinary 272,000-token active input budget by default.
 The supported reasoning efforts are `low`, `medium`, `high`, `xhigh`, and `max`.
-OpenClaw defaults Astra to `medium` on both the OpenClaw and Codex runtimes
-when the account supports that effort.
-The OpenAI provider owns this default, so model selection, Control UI, and
-Codex turn requests share it. Explicit agent, model, global, and session
-thinking settings still take precedence; switching models does not clear an
-existing `high` override. Use `/think default` to clear a session override.
-An existing `minimal` setting maps to `low`. Astra cannot disable reasoning;
-`off` never sends the unsupported `none` effort.
-Temperature and `top_p` are not sent.
-These defaults also apply to configured Astra model entries without explicit
-reasoning or temperature compatibility metadata.
-Azure Responses deployments continue to use their configured capabilities.
+The default is `medium` on both runtimes when the account supports it. Explicit
+agent, model, global, and session settings take precedence, and switching models
+does not clear an override; use `/think default` to clear one. `minimal` maps to
+`low`; Astra cannot disable reasoning, so `off` never sends `none`. Temperature
+and `top_p` are not sent. Azure Responses deployments use their configured
+capabilities.
 
 `/think ultra` is also available on the OpenClaw and Codex runtimes. Ultra enables
 proactive sub-agent orchestration; it is not a raw Responses API effort. OpenClaw
@@ -82,7 +235,6 @@ Responses endpoint. Configure the existing model settings:
           agentRuntime: { id: "openclaw" },
           params: {
             transport: "auto",
-            responsesServerCompaction: false,
           },
         },
       },
@@ -91,42 +243,53 @@ Responses endpoint. Configure the existing model settings:
 }
 ```
 
-- **Async function calls:** Astra can continue reasoning while OpenClaw runs a
-  direct function tool. OpenClaw sends the completed result in the next model
-  request after the active response finishes. This
-  applies to direct tools; code-mode tools retain their existing execution flow.
-- **Mid-turn steering:** [Steering messages](/concepts/queue#queue-modes) can
-  reach Astra while it is reasoning, using the active session's cached
-  WebSocket. Use `auto` or `websocket-cached`; SSE keeps ordinary queued
-  steering at the next available runtime boundary. Each live batch owns one
-  response; later messages can steer its successor. Context or payload hooks
-  that rewrite the active request's prefix keep ordinary queued delivery.
+- **Async function calls:** Astra keeps reasoning while OpenClaw runs a direct
+  function tool, and receives the result in the next request. Code-mode tools
+  keep their existing execution flow, and `sessions_yield` stays synchronous.
+- **Mid-turn steering:** [Steering messages](/concepts/queue#queue-modes) reach
+  Astra while it reasons over the session's cached WebSocket (`auto` or
+  `websocket-cached`). With SSE, steering waits for the next runtime boundary.
 - **Reasoning changes without rebuilding the cached prefix:** Change the
-  [thinking level](/tools/thinking), for example with `/think high`, before
-  the next user turn. OpenClaw preserves the original request-level effort
-  and places a `configuration_update` at the new turn. This optimization
-  works across matching session history over SSE or cached WebSockets.
-  Automatic steering continuations keep their inherited settings. If steering
-  waits for a tool result or approval, the explicit continuation uses current
-  request settings, including output limits and reasoning settings, without
-  repeating accepted steering. Earlier `configuration_update` items retain
-  their effect; a changed request-level effort does not replace those controls.
-  When accepted steering waits for a tool result or approval and its history
-  contains effort controls, finish that input with a compatible Astra model
-  and mode before switching.
+  [thinking level](/tools/thinking), for example `/think high`, before the next
+  user turn. OpenClaw keeps the original request effort and adds a
+  `configuration_update`, over SSE or cached WebSockets. This excludes automatic
+  truncation, pro mode, and API multi-agent mode. Rewritten or compacted
+  history, or a changed model, route, session, or auth profile, starts a fresh
+  request with the selected effort. If accepted steering waits for a tool result
+  or approval and its history contains effort controls, finish it on a
+  compatible Astra model before switching.
 
-The example disables automatic server compaction because OpenAI cannot combine
-it with configuration updates. Cache-preserving effort changes also exclude
-automatic truncation, pro mode, and API multi-agent mode. The original effort
-and admitted controls survive transport expiry and Gateway restarts in saved
-provider replay metadata. Matching history replays the same prefix without
-extending socket or provider cache lifetimes. Rewritten or compacted history,
-incompatible settings, or a changed model, route, session, or auth profile starts
-a fresh request using the selected effort. Older transcripts without this
-metadata also start fresh after transport expiry.
+The native [Codex harness](/plugins/codex-harness) also applies cache-preserving
+effort updates on managed threads for models its catalog marks eligible, but not
+the async-tool or steering behavior.
 
-The native [Codex harness](/plugins/codex-harness) owns its own Responses loop;
-these built-in-runtime capabilities do not imply native Codex support.
+## GPT-6.1 Sol
+
+Select `openai/gpt-6.1-sol` with an OpenAI API-key profile or a
+ChatGPT/Codex subscription that exposes it:
+
+```bash
+openclaw models set openai/gpt-6.1-sol
+```
+
+It uses the Responses API for tool calls, accepts text and images, and supports
+a 1,050,000-token context window with up to 128,000 output tokens. Direct
+OpenAI API-key traffic keeps its 272,000-token active input budget by default.
+The OpenClaw harness defaults to a 500,000-token active window with ChatGPT/Codex
+subscription auth; native Codex owns its context window. Account catalogs can
+report smaller windows, which take precedence.
+
+Reasoning defaults to `medium` and supports `low`, `medium`, `high`, `xhigh`,
+and `max`. Unlike GPT-6 Sol, GPT-6.1 Sol cannot disable reasoning: `off` does
+not send `none`, and `minimal` maps to `low`. OpenClaw offers `/think ultra`
+through its existing orchestration mode; native Codex uses the account's
+advertised efforts.
+
+Standard API prices per million tokens are $2 input, $0.10 cache reads, $2.50
+cache writes, and $10 output. Above 272K input tokens, input and cache rates
+double and output costs 1.5 times the standard rate for the full request.
+See the [GPT-6.1 Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol)
+for current capabilities, pricing, and regional availability.
 
 ## GPT-6 Sol and Luna
 
@@ -140,11 +303,8 @@ openclaw models set openai/gpt-6-sol
 ```
 
 Use `openclaw models set openai/gpt-6-luna` to select Luna. API organization
-and Codex workspace access can differ. A successful account catalog is
-authoritative; OpenClaw does not add subscription access or silently substitute
-another model. When subscription discovery is unavailable, the offline fallback
-list omits both models. Existing model selections stay unchanged, and fresh
-OpenAI setup continues to use Astra.
+and Codex workspace access can differ; the account catalog decides, and the
+offline fallback list omits both models. Fresh OpenAI setup uses Astra.
 
 Both models use the Responses API for agent tool calls and support text and
 image input, a 1,050,000-token context window, and up to 128,000 output tokens.
@@ -180,12 +340,9 @@ lower-cost tier. See the
 and [access guide](https://help.openai.com/en/articles/20001325-a-preview-of-gpt-5-6-sol-terra-and-luna).
 
 OpenAI's [GPT-5.6 Sol model page](https://developers.openai.com/api/docs/models/gpt-5.6-sol)
-documents the bare `openai/gpt-5.6` id as a supported alias for Sol. Fresh
-API-key and ChatGPT/Codex OAuth setup use `openai/gpt-6-astra`. Existing
-GPT-5.6 selections retain their canonical Sol identity. Run
-`openclaw doctor --fix` to rewrite persisted bare OpenAI refs to that canonical
-identity. The native Codex catalog can show the exact Sol, Terra, and Luna ids depending on
-workspace access. Check the current account with:
+documents the bare `openai/gpt-5.6` id as an alias for Sol;
+`openclaw doctor --fix` rewrites persisted bare refs to the full Sol id. Check
+which tiers the current account has with:
 
 ```bash
 openclaw models list --provider openai
@@ -202,11 +359,10 @@ OpenClaw surfaces the upstream access error and does not silently replace a
 GPT-5.6 selection with GPT-5.5.
 
 <Note>
-Eligible exact official HTTPS routes may select the bundled Codex app-server
-plugin when runtime policy is unset or `auto`; authored Completions routes,
-custom endpoints, and request-transport overrides remain on OpenClaw. Plaintext
-official HTTP endpoints are rejected. Explicit provider/model runtime config remains
-authoritative. Run `openclaw doctor --fix` to repair stale legacy Codex model
-refs, `codex-cli/*` refs, or old runtime session pins that were not set by
-explicit runtime config.
+Official HTTPS routes may select the bundled Codex app-server runtime when
+runtime policy is unset or `auto`; Completions routes, custom endpoints, and
+transport overrides stay on OpenClaw, and plaintext HTTP official endpoints are
+rejected. See [Implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).
+Run `openclaw doctor --fix` to repair legacy Codex, `codex-cli/*`, or stale
+runtime session pins.
 </Note>

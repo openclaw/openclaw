@@ -1,11 +1,10 @@
+export { COMPUTER_USE_V2_BASE_ACTION_NAMES as COMPUTER_USE_V2_ACTION_NAMES } from "../plugins/computer-use-schemas.js";
 export {
-  COMPUTER_USE_V2_ACTION_NAMES,
   ComputerActParamsSchema,
   ComputerActResultSchema,
   ComputerUseCapabilityDescriptorSchema,
   ScreenSnapshotParamsSchema,
   ScreenSnapshotResultSchema,
-  compileComputerUseValidator,
   parseComputerActParamsJSON,
   parseScreenSnapshotParamsJSON,
 } from "../plugins/computer-use-contract.js";

@@ -1,7 +1,15 @@
+import { createAbortError as createRetryAbortError } from "../../packages/retry/src/index.js";
+
+export { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+
 export function createAbortError(message: string, options?: ErrorOptions): Error {
-  const error = new Error(message, options);
-  error.name = "AbortError";
-  return error;
+  const stackTraceLimit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 0;
+  try {
+    return createRetryAbortError(message, options);
+  } finally {
+    Error.stackTraceLimit = stackTraceLimit;
+  }
 }
 
 export function isAbortError(error: unknown): boolean {
@@ -20,38 +28,22 @@ export function isAbortError(error: unknown): boolean {
   }
 }
 
-export function racePromiseWithAbortSignal<T>(
-  promise: Promise<T>,
+export async function waitForAbortSignal(
   signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) {
-    return promise;
-  }
-  const abortError = () => createAbortError("Operation aborted", { cause: signal.reason });
-  if (signal.aborted) {
-    // The source may already be running. Observe its rejection while preserving
-    // the existing abort's precedence, even over an already-settled source.
-    return Promise.race([Promise.reject(abortError()), promise]);
-  }
+  until?: Promise<unknown>,
+): Promise<void> {
   let onAbort!: () => void;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(abortError());
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) {
-      onAbort();
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = () => resolve();
+    if (!signal || signal.aborted) {
+      resolve();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
     }
   });
-  return Promise.race([promise, aborted]).finally(() => {
-    signal.removeEventListener("abort", onAbort);
-  });
-}
-
-/** Resolves when the signal aborts, or immediately when no wait is needed. */
-export async function waitForAbortSignal(signal?: AbortSignal): Promise<void> {
-  if (!signal || signal.aborted) {
-    return;
+  try {
+    await (until ? Promise.race([until, aborted]) : aborted);
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
-  await new Promise<void>((resolve) => {
-    signal.addEventListener("abort", () => resolve(), { once: true });
-  });
 }

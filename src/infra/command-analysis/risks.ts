@@ -1,9 +1,6 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-// Command risk detection follows nested carriers, shell wrappers, and inline
-// interpreter eval paths used by approval policy and command explanations.
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
-  COMMAND_CARRIER_EXECUTABLES,
   isEnvAssignmentToken,
   parseEnvInvocationPrelude,
   resolveCarrierCommandArgv,
@@ -24,10 +21,6 @@ import {
 } from "../shell-wrapper-resolution.js";
 import { detectInterpreterInlineEvalArgv, type InterpreterInlineEvalHit } from "./inline-eval.js";
 
-/** Shared command carrier constants used by approval policy and command explanation. */
-export { SOURCE_EXECUTABLES };
-
-/** Command and flag pair that can carry nested command text. */
 type CommandCarrierHit = {
   command: string;
   flag?: string;
@@ -35,19 +28,10 @@ type CommandCarrierHit = {
 
 type CarriedShellBuiltinHit = { kind: "eval" } | { kind: "source"; command: string };
 
-// Recurse through env, carriers, and shell wrappers while guarding argv cycles.
 function commandArgvKey(argv: readonly string[]): string {
   return argv.join("\0");
 }
 
-function isCommandCarrierExecutable(executable: string, options?: { includeExec?: boolean }) {
-  return (
-    COMMAND_CARRIER_EXECUTABLES.has(executable) ||
-    Boolean(options?.includeExec && executable === "exec")
-  );
-}
-
-/** Builds candidate command argv arrays from nested carriers and shell wrappers. */
 export function buildCommandPayloadArgvCandidates(
   argv: string[],
   seenArgv = new Set<string>(),
@@ -58,9 +42,7 @@ export function buildCommandPayloadArgvCandidates(
   }
   seenArgv.add(key);
   const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
-  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv, 0, {
-    includeExec: true,
-  });
+  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
   const executableArgv = carriedArgv ?? assignmentStrippedArgv;
   const carriedCandidates = carriedArgv
     ? buildCommandPayloadArgvCandidates(carriedArgv, seenArgv)
@@ -74,11 +56,22 @@ export function buildCommandPayloadArgvCandidates(
           : [[shellWrapperPayload]];
       })()
     : [];
-  return uniqueCommandPayloadArgvCandidates([
+  const seenCandidates = new Set<string>();
+  return [
     ...(executableArgv.length > 0 ? [executableArgv] : []),
     ...carriedCandidates,
     ...shellWrapperCandidates,
-  ]);
+  ].filter((candidate) => {
+    if (candidate.length === 0) {
+      return false;
+    }
+    const candidateKey = commandArgvKey(candidate);
+    if (seenCandidates.has(candidateKey)) {
+      return false;
+    }
+    seenCandidates.add(candidateKey);
+    return true;
+  });
 }
 
 function stripLeadingEnvAssignments(argv: string[]): string[] {
@@ -87,21 +80,6 @@ function stripLeadingEnvAssignments(argv: string[]): string[] {
     index += 1;
   }
   return index > 0 ? argv.slice(index) : argv;
-}
-
-function uniqueCommandPayloadArgvCandidates(candidates: string[][]): string[][] {
-  const seen = new Set<string>();
-  return candidates.filter((candidate) => {
-    if (candidate.length === 0) {
-      return false;
-    }
-    const key = commandArgvKey(candidate);
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
 }
 
 type ShellPositionalCarrierPlan = { kind: "all" } | { kind: "indexes"; indexes: number[] };
@@ -165,19 +143,6 @@ function resolveShellPositionalCarrierPlan(command: string): ShellPositionalCarr
   return { kind: "indexes", indexes };
 }
 
-function resolveShellPositionalCarrierArgv(params: {
-  executableArgv: string[];
-  valueTokenIndex: number;
-  plan: ShellPositionalCarrierPlan;
-}): string[] {
-  const positionalArgv = params.executableArgv.slice(params.valueTokenIndex + 1);
-  const carriedArgv =
-    params.plan.kind === "all"
-      ? positionalArgv
-      : params.plan.indexes.map((index) => positionalArgv[index] ?? "");
-  return carriedArgv.map((token) => token.trim()).filter((token) => token.length > 0);
-}
-
 function detectShellPositionalCarrierInlineEvalArgvInternal(
   argv: string[],
   seenArgv: Set<string>,
@@ -207,11 +172,14 @@ function detectShellPositionalCarrierInlineEvalArgvInternal(
     return null;
   }
 
-  const carriedArgv = resolveShellPositionalCarrierArgv({
-    executableArgv,
-    valueTokenIndex: inlineMatch.valueTokenIndex,
-    plan: carrierPlan,
-  });
+  const positionalArgv = executableArgv.slice(inlineMatch.valueTokenIndex + 1);
+  const carriedArgv = (
+    carrierPlan.kind === "all"
+      ? positionalArgv
+      : carrierPlan.indexes.map((index) => positionalArgv[index] ?? "")
+  )
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0);
   if (carriedArgv.length === 0) {
     return null;
   }
@@ -235,11 +203,7 @@ function detectCarrierInlineEvalArgvInternal(
     return detectInlineEvalArgvInternal(dispatchUnwrap.argv, seenArgv);
   }
 
-  const executable = normalizeExecutableToken(executableArgv[0] ?? "");
-  if (!isCommandCarrierExecutable(executable, { includeExec: true })) {
-    return null;
-  }
-  const carriedArgv = resolveCarrierCommandArgv(executableArgv, 0, { includeExec: true });
+  const carriedArgv = resolveCarrierCommandArgv(executableArgv);
   if (!carriedArgv) {
     return null;
   }
@@ -257,8 +221,6 @@ function detectInlineEvalArgvInternal(
   if (!Array.isArray(argv)) {
     return null;
   }
-  // Try direct interpreters first, then shell positional trampoline patterns,
-  // then transparent carriers such as sudo/env/exec.
   return (
     detectInterpreterInlineEvalArgv(argv) ??
     detectShellPositionalCarrierInlineEvalArgvInternal(argv, seenArgv) ??
@@ -283,6 +245,43 @@ export function detectInlineEvalInSegments(
     }
   }
   return null;
+}
+
+export type ExecProgramVisibility = { opaque: boolean };
+
+const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
+const PYTHON_NON_PROGRAM_FLAGS = new Set(["-V", "--version", "-h", "--help"]);
+const NODE_NON_PROGRAM_FLAGS = new Set(["-v", "--version", "-h", "--help", "-c", "--check"]);
+
+function runsProgramOutsideArgv(argv: string[]): boolean {
+  const executable = normalizeExecutableToken(argv[0] ?? "");
+  const args = argv.slice(1);
+  if (PYTHON_EXECUTABLE.test(executable)) {
+    if (args.some((arg) => PYTHON_NON_PROGRAM_FLAGS.has(arg) || arg.startsWith("-m"))) {
+      return false;
+    }
+  } else if (executable !== "node" || args.some((arg) => NODE_NON_PROGRAM_FLAGS.has(arg))) {
+    return false;
+  }
+  return detectInterpreterInlineEvalArgv(argv) === null;
+}
+
+export function detectOpaqueInterpreterProgram(
+  command: string,
+  segments: readonly ExecCommandSegment[],
+): ExecProgramVisibility {
+  const opaque = segments.some((segment) => {
+    const candidates = buildCommandPayloadArgvCandidates(segment.argv);
+    if (!candidates.some(runsProgramOutsideArgv)) {
+      return false;
+    }
+    return (
+      segments.length > 1 ||
+      segment.raw.trim() !== command.trim() ||
+      candidates.some((argv) => isShellWrapperExecutable(normalizeExecutableToken(argv[0] ?? "")))
+    );
+  });
+  return { opaque };
 }
 
 export function detectCommandCarrierArgv(argv: string[]): CommandCarrierHit[] {
@@ -350,10 +349,7 @@ export function detectShellWrapperThroughCarrierArgv(
   shellCommandFlag: (argv: string[], startIndex: number) => unknown,
 ): string | null {
   const executable = normalizeExecutableToken(argv[0] ?? "");
-  if (!isCommandCarrierExecutable(executable, { includeExec: true })) {
-    return null;
-  }
-  const carriedArgv = resolveCarrierCommandArgv(argv, 0, { includeExec: true });
+  const carriedArgv = resolveCarrierCommandArgv(argv);
   if (!carriedArgv) {
     return null;
   }
@@ -364,11 +360,7 @@ export function detectShellWrapperThroughCarrierArgv(
 }
 
 export function detectCarriedShellBuiltinArgv(argv: string[]): CarriedShellBuiltinHit | null {
-  const executable = normalizeExecutableToken(argv[0] ?? "");
-  if (!isCommandCarrierExecutable(executable, { includeExec: true })) {
-    return null;
-  }
-  const carriedArgv = resolveCarrierCommandArgv(argv, 0, { includeExec: true });
+  const carriedArgv = resolveCarrierCommandArgv(argv);
   if (!carriedArgv) {
     return null;
   }

@@ -1,22 +1,36 @@
-// Plugin state SQLite helpers persist plugin state in the OpenClaw state database.
-import type { DatabaseSync } from "node:sqlite";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import type { ExpressionBuilder } from "kysely";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import { sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
+import { readTrackedStateDatabaseIdentity } from "../state/openclaw-state-db-handle.js";
+import type { DB } from "../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabase,
-  closeOpenClawStateDatabaseAsync,
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import {
+  listResidentPluginStateEntries,
+  livePluginStateRow,
+  readPluginStateNamespace,
+} from "./plugin-state-namespace-owner.js";
+import { invalidatePluginStateMutation } from "./plugin-state-operation-epochs.js";
+import {
+  pluginStatePublication,
+  recordPluginStateReadDependency,
+} from "./plugin-state-publication.js";
 import {
   runWriteTransaction,
   withPluginStateDatabaseReadOnly,
   wrapPluginStateError,
 } from "./plugin-state-store.database.js";
 import {
+  assertPluginStateKey,
   parseStoredJson,
   getPluginStateKysely,
   selectPluginStateEntry,
@@ -26,7 +40,6 @@ import {
   countLivePluginStateNamespaceEntries,
   lookupPluginStateEntry,
   type PluginStateDatabase,
-  type PluginStateReadRow,
 } from "./plugin-state-store.kernel.js";
 import {
   clearPluginStateNamespace,
@@ -35,10 +48,10 @@ import {
   updatePluginStateEntry,
 } from "./plugin-state-store.mutations.js";
 import {
+  decodePluginStateLookups,
   listPluginStateEntries,
   lookupPluginStateEntries,
   validatePluginStateKeyRange,
-  type PluginStateKeyRangeParams,
 } from "./plugin-state-store.reads.js";
 import {
   countLivePluginStateEntries,
@@ -98,9 +111,43 @@ function writePluginState<T>(
   }
 }
 
+function residentNamespace(
+  store: PluginStateDatabase,
+  scope: { pluginId: string; namespace: string },
+) {
+  if (
+    store.db.isTransaction ||
+    openClawStateDatabaseCache.getCachedOpenClawStateDatabase(store.path)?.db !== store.db
+  ) {
+    return undefined;
+  }
+  const identity = readTrackedStateDatabaseIdentity(sqlPublicationAnchor(store.db))?.key;
+  return identity ? readPluginStateNamespace(identity, scope) : undefined;
+}
+
+function residentLookups(
+  store: PluginStateDatabase,
+  scope: { pluginId: string; namespace: string; keys: readonly string[] },
+) {
+  const rows = residentNamespace(store, scope);
+  if (!rows) {
+    return undefined;
+  }
+  for (const key of scope.keys) {
+    assertPluginStateKey(store.db, key, "lookup");
+  }
+  const now = Date.now();
+  return decodePluginStateLookups(
+    scope.keys,
+    (key) => livePluginStateRow(rows.get(key), now)?.value_json,
+    store.path,
+  );
+}
+
 type PluginStateRegisterParams = PluginStateRegisterEntryParams & { env?: NodeJS.ProcessEnv };
 
 export function pluginStateRegister(params: PluginStateRegisterParams): void {
+  invalidatePluginStateMutation(params);
   writePluginState(
     "register",
     "Failed to register plugin state entry.",
@@ -109,7 +156,6 @@ export function pluginStateRegister(params: PluginStateRegisterParams): void {
   );
 }
 
-/** Prepared doctor rows only: validation and plugin-owned accessors run before BEGIN. */
 export function pluginStateImportBatch(
   params: Pick<
     PluginStateRegisterParams,
@@ -126,6 +172,7 @@ export function pluginStateImportBatch(
   if (entries.length > PLUGIN_STATE_DOCTOR_IMPORT_BATCH_ROWS) {
     throw new RangeError("Plugin state doctor import batch exceeds its row limit");
   }
+  invalidatePluginStateMutation(params);
   try {
     const result = runWriteTransaction(
       "register",
@@ -133,14 +180,10 @@ export function pluginStateImportBatch(
         const retention = readPluginStateRetention(store.db, { ...params, now: Date.now() });
         for (const entry of entries) {
           try {
-            // A row can evict before failing. Roll back only that row, then commit
-            // the successful prefix before reporting failure so Doctor can resume.
             runSqliteImmediateTransactionSync(store.db, () =>
               registerPluginStateEntry(store, { ...params, ...entry }, retention),
             );
           } catch (error) {
-            // Only a surviving outer transaction can commit its prefix. Lost
-            // savepoints close the handle; corruption must still reach its owner.
             if (!store.db.isOpen || !store.db.isTransaction || isSqliteCorruptionError(error)) {
               throw error;
             }
@@ -167,6 +210,7 @@ export function pluginStateImportBatch(
 export function pluginStateRegisterIfAbsent(
   params: Omit<PluginStateRegisterParams, "createdAtMs">,
 ): boolean {
+  invalidatePluginStateMutation(params);
   return writePluginState(
     "register",
     "Failed to register plugin state entry.",
@@ -180,6 +224,7 @@ export function pluginStateUpdate(
     updateValueJson: (current: unknown) => { valueJson: string; ttlMs?: number } | undefined;
   },
 ): boolean {
+  invalidatePluginStateMutation(params);
   return writePluginState(
     "register",
     "Failed to update plugin state entry.",
@@ -227,12 +272,33 @@ export function pluginStateLookup(params: {
   key: string;
   env?: NodeJS.ProcessEnv;
 }): unknown {
-  return readPluginState(
+  let opened = false;
+  const dependency = { pluginId: params.pluginId, namespace: params.namespace, keys: [params.key] };
+  const result = readPluginState(
     "lookup",
     "Failed to read plugin state entry.",
-    (store) => lookupPluginStateEntry(store, params),
+    (store) => {
+      opened = true;
+      recordPluginStateReadDependency({
+        ...dependency,
+        identity: readTrackedStateDatabaseIdentity(sqlPublicationAnchor(store.db))?.key,
+      });
+      const resident = residentLookups(store, { ...params, keys: [params.key] });
+      if (!resident) {
+        return lookupPluginStateEntry(store, params);
+      }
+      const lookup = resident[0]!;
+      if (!lookup.ok) {
+        throw lookup.error;
+      }
+      return lookup.value;
+    },
     params.env,
   );
+  if (!opened) {
+    recordPluginStateReadDependency(dependency);
+  }
+  return result;
 }
 
 export function pluginStateLookupMany(params: {
@@ -244,14 +310,25 @@ export function pluginStateLookupMany(params: {
   if (params.keys.length === 0) {
     return [];
   }
-  return (
-    readPluginState(
-      "lookup",
-      "Failed to read plugin state entries.",
-      (store) => lookupPluginStateEntries(store, params),
-      params.env,
-    ) ?? params.keys.map(() => ok(undefined))
+  let opened = false;
+  const dependency = { pluginId: params.pluginId, namespace: params.namespace, keys: params.keys };
+  const result = readPluginState(
+    "lookup",
+    "Failed to read plugin state entries.",
+    (store) => {
+      opened = true;
+      recordPluginStateReadDependency({
+        ...dependency,
+        identity: readTrackedStateDatabaseIdentity(sqlPublicationAnchor(store.db))?.key,
+      });
+      return residentLookups(store, params) ?? lookupPluginStateEntries(store, params);
+    },
+    params.env,
   );
+  if (!opened) {
+    recordPluginStateReadDependency(dependency);
+  }
+  return result ?? params.keys.map(() => ok(undefined));
 }
 
 export function pluginStateConsume(params: {
@@ -260,6 +337,7 @@ export function pluginStateConsume(params: {
   key: string;
   env?: NodeJS.ProcessEnv;
 }): unknown {
+  invalidatePluginStateMutation(params);
   return writePluginState(
     "consume",
     "Failed to consume plugin state entry.",
@@ -274,6 +352,7 @@ export function pluginStateDelete(params: {
   key: string;
   env?: NodeJS.ProcessEnv;
 }): boolean {
+  invalidatePluginStateMutation(params);
   return writePluginState(
     "delete",
     "Failed to delete plugin state entry.",
@@ -291,6 +370,7 @@ export function pluginStateDeleteIf(params: {
   predicate: (current: unknown) => boolean;
   env?: NodeJS.ProcessEnv;
 }): boolean {
+  invalidatePluginStateMutation(params);
   return writePluginState(
     "delete",
     "Failed to conditionally delete plugin state entry.",
@@ -310,12 +390,27 @@ export function pluginStateDeleteIf(params: {
   );
 }
 
-/** Deletes one bounded set of exact observed rows in a single synchronous transaction. */
+export function observedPluginStateRow(
+  eb: ExpressionBuilder<Pick<DB, "plugin_state_entries">, "plugin_state_entries">,
+  scope: { pluginId: string; namespace: string },
+  entry: PluginDoctorRawStateEntry,
+) {
+  return eb
+    .and({
+      plugin_id: scope.pluginId,
+      namespace: scope.namespace,
+      entry_key: entry.key,
+      value_json: entry.valueJson,
+      created_at: entry.createdAt,
+    })
+    .and("expires_at", entry.expiresAt === null ? "is" : "=", entry.expiresAt);
+}
+
 export function pluginStateDeleteEntriesIfUnchanged(params: {
   pluginId: string;
   namespace: string;
   entries: readonly PluginDoctorRawStateEntry[];
-  assertOwnedInTransaction: (database: DatabaseSync) => void;
+  assertOwnedInTransaction: (database: EngineConnection) => void;
   env?: NodeJS.ProcessEnv;
 }): { deleted: number; changed: number } {
   if (params.entries.length > MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES) {
@@ -326,26 +421,21 @@ export function pluginStateDeleteEntriesIfUnchanged(params: {
   if (params.entries.length === 0) {
     return { deleted: 0, changed: 0 };
   }
-  // Copy plugin-visible envelopes before BEGIN; no plugin-owned accessors run in the transaction.
   const observed = params.entries.map(({ value: _value, ...entry }) => entry);
+  invalidatePluginStateMutation(params);
   return runWriteTransaction(
     "delete",
     ({ db }) => {
       params.assertOwnedInTransaction(db);
       let deleted = 0;
       for (const entry of observed) {
-        let query = getPluginStateKysely(db)
+        const query = getPluginStateKysely(db)
           .deleteFrom("plugin_state_entries")
-          .where("plugin_id", "=", params.pluginId)
-          .where("namespace", "=", params.namespace)
-          .where("entry_key", "=", entry.key)
-          .where("value_json", "=", entry.valueJson)
-          .where("created_at", "=", entry.createdAt);
-        query =
-          entry.expiresAt === null
-            ? query.where("expires_at", "is", null)
-            : query.where("expires_at", "=", entry.expiresAt);
-        deleted += Number(executeSqliteQuerySync(db, query).numAffectedRows ?? 0);
+          .where((eb) => observedPluginStateRow(eb, params, entry))
+          .returning(["plugin_id", "namespace", "entry_key"]);
+        const result = executeSqliteQuerySync(db, query);
+        pluginStatePublication.stageDeletions(db, result.rows);
+        deleted += result.rows.length;
       }
       return { deleted, changed: observed.length - deleted };
     },
@@ -353,7 +443,6 @@ export function pluginStateDeleteEntriesIfUnchanged(params: {
   );
 }
 
-/** Doctor-only bounded raw read keeps malformed rows visible and preserves exact CAS bytes. */
 export function pluginStateDoctorEntriesInKeyRange(params: {
   pluginId: string;
   namespace: string;
@@ -363,7 +452,6 @@ export function pluginStateDoctorEntriesInKeyRange(params: {
   env?: NodeJS.ProcessEnv;
 }): PluginDoctorRawStateEntry[] {
   if (
-    !params.prefix ||
     !Number.isSafeInteger(params.limit) ||
     params.limit < 1 ||
     params.limit > MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES ||
@@ -373,35 +461,45 @@ export function pluginStateDoctorEntriesInKeyRange(params: {
       `Plugin doctor state reads require a valid prefix and a limit of 1-${MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES}.`,
     );
   }
-  return readPluginStateRowsInKeyRange(
-    {
-      ...params,
-      keyStartInclusive: params.after === undefined ? params.prefix : `${params.after}\0`,
-      keyEndExclusive: `${params.prefix}\uffff`,
-    },
-    (row): PluginDoctorRawStateEntry => {
-      const createdAt = normalizeSqliteNumber(row.created_at);
-      const expiresAt = normalizeSqliteNumber(row.expires_at);
-      const entry: PluginDoctorRawStateEntry = {
-        key: row.entry_key,
-        valueJson: row.value_json,
-        createdAt: createdAt ?? 0,
-        expiresAt: expiresAt ?? null,
-      };
-      if (
-        !Number.isSafeInteger(createdAt) ||
-        (createdAt ?? -1) < 0 ||
-        (row.expires_at !== null && !Number.isSafeInteger(expiresAt))
-      ) {
-        return entry;
-      }
-      try {
-        entry.value = JSON.parse(row.value_json) as unknown;
-      } catch {
-        // Keep corrupt rows in the page so Doctor can advance past them safely.
-      }
-      return entry;
-    },
+  const range = {
+    ...params,
+    keyStartInclusive: params.after ?? params.prefix,
+    keyEndExclusive: `${params.prefix}\uffff`,
+  };
+  validatePluginStateKeyRange(range);
+  return (
+    readPluginState(
+      "entries",
+      "Failed to list plugin state entries by key range.",
+      ({ db }) =>
+        selectPluginStateEntriesInKeyRange(db, {
+          ...range,
+          exclusiveStart: params.after !== undefined,
+          order: "asc",
+          now: Date.now(),
+        }).map((row): PluginDoctorRawStateEntry => {
+          const createdAt = normalizeSqliteNumber(row.created_at);
+          const expiresAt = normalizeSqliteNumber(row.expires_at);
+          const entry: PluginDoctorRawStateEntry = {
+            key: row.entry_key,
+            valueJson: row.value_json,
+            createdAt: createdAt ?? 0,
+            expiresAt: expiresAt ?? null,
+          };
+          if (
+            !Number.isSafeInteger(createdAt) ||
+            (createdAt ?? -1) < 0 ||
+            (row.expires_at !== null && !Number.isSafeInteger(expiresAt))
+          ) {
+            return entry;
+          }
+          try {
+            entry.value = JSON.parse(row.value_json) as unknown;
+          } catch {}
+          return entry;
+        }),
+      params.env,
+    ) ?? []
   );
 }
 
@@ -414,12 +512,13 @@ export function pluginStateCount(params: {
     readPluginState(
       "count",
       "Failed to count plugin state entries.",
-      ({ db }) =>
-        countLivePluginStateNamespaceEntries(db, {
-          pluginId: params.pluginId,
-          namespace: params.namespace,
-          now: Date.now(),
-        }),
+      (store) => {
+        const rows = residentNamespace(store, params);
+        const now = Date.now();
+        return rows
+          ? [...rows.values()].filter((row) => livePluginStateRow(row, now)).length
+          : countLivePluginStateNamespaceEntries(store.db, { ...params, now });
+      },
       params.env,
     ) ?? 0
   );
@@ -434,31 +533,12 @@ export function pluginStateEntries(params: {
     readPluginState(
       "entries",
       "Failed to list plugin state entries.",
-      (store) => listPluginStateEntries(store, params),
-      params.env,
-    ) ?? []
-  );
-}
-
-function readPluginStateRowsInKeyRange<T>(
-  params: PluginStateKeyRangeParams & { env?: NodeJS.ProcessEnv },
-  mapRow: (row: PluginStateReadRow, databasePath: string) => T,
-): T[] {
-  validatePluginStateKeyRange(params);
-  return (
-    readPluginState(
-      "entries",
-      "Failed to list plugin state entries by key range.",
-      ({ db, path: databasePath }) =>
-        selectPluginStateEntriesInKeyRange(db, {
-          pluginId: params.pluginId,
-          namespace: params.namespace,
-          keyStartInclusive: params.keyStartInclusive,
-          keyEndExclusive: params.keyEndExclusive,
-          limit: params.limit,
-          order: params.order ?? "asc",
-          now: Date.now(),
-        }).map((row) => mapRow(row, databasePath)),
+      (store) => {
+        const rows = residentNamespace(store, params);
+        return rows
+          ? listResidentPluginStateEntries(rows, store.path)
+          : listPluginStateEntries(store, params);
+      },
       params.env,
     ) ?? []
   );
@@ -469,6 +549,7 @@ export function pluginStateClear(params: {
   namespace: string;
   env?: NodeJS.ProcessEnv;
 }): void {
+  invalidatePluginStateMutation(params);
   writePluginState(
     "clear",
     "Failed to clear plugin state namespace.",
@@ -489,15 +570,8 @@ export function getPluginStateCapacity(
         ({ db }) => countLivePluginStateEntries(db, { pluginId, now: Date.now() }),
         env,
       ) ?? 0,
-    // Doctor's capacity contract remains available; keyed state has no aggregate row quota.
     maxEntries: Number.POSITIVE_INFINITY,
   };
 }
 
-export function closePluginStateDatabase(): void {
-  closeOpenClawStateDatabase();
-}
-
-export async function closePluginStateDatabaseAsync(): Promise<void> {
-  await closeOpenClawStateDatabaseAsync();
-}
+export const closePluginStateDatabase: () => void = closeOpenClawStateDatabase;

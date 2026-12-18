@@ -1,4 +1,3 @@
-// Discord tests cover manager.ready listener plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { GatewayDispatchEvents } from "../internal/discord.js";
 import {
@@ -6,7 +5,7 @@ import {
   DiscordVoiceReadyListener,
   DiscordVoiceResumedListener,
   DiscordVoiceStateUpdateListener,
-} from "./voice-runtime.js";
+} from "./listeners.js";
 
 describe("DiscordVoiceReadyListener", () => {
   it("starts auto-join without blocking the ready listener", async () => {

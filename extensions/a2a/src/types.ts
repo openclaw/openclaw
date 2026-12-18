@@ -14,4 +14,6 @@ export type ResolvedA2aChannelAccount = {
   enabled: boolean;
   configured: boolean;
   config: A2aChannelConfig;
+  unresolvedPeers: string[];
+  unresolvedOutboundPeers: string[];
 };

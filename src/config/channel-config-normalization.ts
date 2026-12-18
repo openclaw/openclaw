@@ -1,12 +1,21 @@
 import { asNullableRecord as asObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import type {
-  CompatMutationResult,
-  NormalizeChannelConfigEntryParams,
-  NormalizeLegacyChannelAccountParams,
-} from "./channel-compat-normalization.js";
+import type { CompatMutationResult } from "../channels/plugins/dm-access.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** Applies one channel-specific doctor migration to every object-shaped account. */
+export type NormalizeLegacyChannelAccountParams = {
+  account: Record<string, unknown>;
+  accountId: string;
+  pathPrefix: string;
+  changes: string[];
+};
+
+export type NormalizeChannelConfigEntryParams = {
+  entry: Record<string, unknown>;
+  pathPrefix: string;
+  changes: string[];
+  accountId?: string;
+};
+
 export function normalizeChannelAccounts(params: {
   entry: Record<string, unknown>;
   pathPrefix: string;
@@ -40,7 +49,6 @@ export function normalizeChannelAccounts(params: {
     : { entry: params.entry, changed: false };
 }
 
-/** Applies the same channel-specific doctor migration at root and account scope. */
 export function normalizeChannelConfigEntries(params: {
   cfg: OpenClawConfig;
   channelId: string;

@@ -1,14 +1,32 @@
-let currentFds: readonly number[] | undefined;
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+
+const inherited = resolveGlobalSingleton(
+  Symbol.for("openclaw.inheritedProcessLineage"),
+  (): { fds?: readonly number[]; nativeProcessOwner?: string } => ({}),
+);
+
+export function getInheritedNativeProcessOwner(): string | undefined {
+  return inherited.nativeProcessOwner;
+}
+
+export function bindInheritedNativeProcessOwner(entrypoint: string): () => void {
+  inherited.nativeProcessOwner = entrypoint;
+  return () => {
+    if (inherited.nativeProcessOwner === entrypoint) {
+      inherited.nativeProcessOwner = undefined;
+    }
+  };
+}
 
 export function getInheritedProcessLineageFds(): readonly number[] {
-  return currentFds ?? [];
+  return inherited.fds ?? [];
 }
 
 export function bindInheritedProcessLineageFds(fds: readonly number[]): () => void {
-  currentFds = fds;
+  inherited.fds = fds;
   return () => {
-    if (currentFds === fds) {
-      currentFds = undefined;
+    if (inherited.fds === fds) {
+      inherited.fds = undefined;
     }
   };
 }

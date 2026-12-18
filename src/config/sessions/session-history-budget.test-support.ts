@@ -55,15 +55,12 @@ export async function joinSessionHistoryBudgetSweeps(
     failures.push(
       ...outcomes.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : [])),
     );
-    // A settled sweep may enqueue its existing pending-force continuation.
-    // A single queue barrier can return before that follow-up pass completes.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
   }
 }
 
-/** Join the background producer owned by a synthetic mutation before its fixture can close. */
 export async function withSessionHistoryBudgetSweepsForTest<T>(run: () => Promise<T>): Promise<T> {
   const queueSpy = vi.spyOn(storeWriterQueue, "runQueuedStoreWrite");
   try {
@@ -109,7 +106,6 @@ export function createSessionHistoryBudgetFixture(
       sessionKey: params.sessionKey,
       storePath: readScope().storePath,
     });
-    // Seed through the canonical writers without lifecycle publication or maintenance kicks.
     runOpenClawAgentWriteTransaction((owner) => {
       writeSessionEntry(owner, resolved.sessionKey, {
         sessionId: params.sessionId,
@@ -118,7 +114,7 @@ export function createSessionHistoryBudgetFixture(
       const appended = appendTranscriptMessageInTransaction(owner, resolved, {
         message: { role: "user", content: params.content },
       });
-      assert(appended?.appended, "Historical transcript fixture append was refused");
+      assert(appended?.result.appended, "Historical transcript fixture append was refused");
       writeSessionEntry(owner, resolved.sessionKey, {
         sessionId: params.nextSessionId,
         updatedAt: params.updatedAt + 1,

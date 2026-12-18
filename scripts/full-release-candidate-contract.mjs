@@ -10,10 +10,11 @@ import {
   parseUpgradeSurvivorScenarios,
 } from "./lib/upgrade-survivor-policy.mjs";
 
-// Retained evidence must keep its producer schema so its immutable request and
-// manifest digests remain reproducible. Fresh candidate requests stay v2-only.
-const RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA = "openclaw.full-release-candidate-request/v1";
-const FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA = "openclaw.full-release-candidate-request/v2";
+const RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS = new Set([
+  "openclaw.full-release-candidate-request/v1",
+  "openclaw.full-release-candidate-request/v2",
+]);
+const FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA = "openclaw.full-release-candidate-request/v3";
 const FULL_RELEASE_CANDIDATE_MANIFEST_SCHEMA = "openclaw.full-release-candidate/v2";
 const FULL_RELEASE_CANDIDATE_BINDING_SCHEMA = "openclaw.full-release-candidate-binding/v2";
 const FULL_RELEASE_CANDIDATE_ARTIFACT_PREFIX = "full-release-candidate-v2-";
@@ -138,6 +139,11 @@ export function buildFullReleaseCandidateRequest(input) {
   );
   const effectiveBaselines =
     explicitBaselines.length > 0 ? explicitBaselines : defaultBaseline ? [defaultBaseline] : [];
+  if (!defaultBaseline || !effectiveBaselines.includes(defaultBaseline)) {
+    fail(
+      "full release candidate request upgradeSurvivorBaseline must be included in upgradeSurvivorBaselines",
+    );
+  }
   const effectiveScenarios = parseUpgradeSurvivorScenarios(
     typeof input.upgradeSurvivorScenarios === "string" ? input.upgradeSurvivorScenarios : undefined,
   );
@@ -148,10 +154,12 @@ export function buildFullReleaseCandidateRequest(input) {
     toolingSha: input.toolingSha,
     releaseProfile: input.releaseProfile,
     releaseSoak: input.releaseSoak,
+    upgradeBaseline: defaultBaseline,
     upgradeSurvivorBaselines: effectiveBaselines.toSorted(compareAscii),
     upgradeSurvivorScenarios: effectiveScenarios.toSorted(compareAscii),
     allowFrozenTargetScenarioOmissions: input.allowFrozenTargetScenarioOmissions,
     allowUnreleasedChangelog: input.allowUnreleasedChangelog,
+    ...(input.packageOnly === true ? { packageOnly: true } : {}),
     packagePublished: input.packagePublished,
     sharedImagePolicy: input.sharedImagePolicy,
     contractVersions: {
@@ -177,18 +185,21 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
   }
   const schema = value.schema;
   if (
-    schema !== RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA &&
+    !RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS.has(schema) &&
     schema !== FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA
   ) {
     fail("full release candidate request schema is invalid");
   }
+  const packageOnly =
+    schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA && value.packageOnly === true;
   exactKeys(
     value,
     [
+      ...(packageOnly ? ["packageOnly"] : []),
       "allowFrozenTargetScenarioOmissions",
       "allowUnreleasedChangelog",
       "contractVersions",
-      ...(schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA ? ["packagePublished"] : []),
+      ...(schema !== "openclaw.full-release-candidate-request/v1" ? ["packagePublished"] : []),
       "releaseProfile",
       "releaseSoak",
       "repository",
@@ -196,6 +207,7 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
       "sharedImagePolicy",
       "targetSha",
       "toolingSha",
+      ...(schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA ? ["upgradeBaseline"] : []),
       "upgradeSurvivorBaselines",
       "upgradeSurvivorScenarios",
     ],
@@ -246,11 +258,23 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
       fail("full release candidate request upgradeSurvivorBaselines are not normalized");
     }
   }
+  const upgradeBaseline =
+    schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA
+      ? ascii(value.upgradeBaseline, "full release candidate request upgradeBaseline")
+      : undefined;
+  if (
+    upgradeBaseline !== undefined &&
+    (normalizeUpgradeSurvivorBaselineSpec(upgradeBaseline) !== upgradeBaseline ||
+      !baselines.includes(upgradeBaseline))
+  ) {
+    fail(
+      "full release candidate request upgradeBaseline must be normalized and included in upgradeSurvivorBaselines",
+    );
+  }
   const scenarios = stringArray(
     value.upgradeSurvivorScenarios,
     "full release candidate request upgradeSurvivorScenarios",
   );
-  // Retained v2 evidence keeps its original scenario bytes and request digest.
   const activeScenarios = scenarios.filter((scenario) => scenario !== "msteams-polls");
   if (
     new Set(scenarios).size !== scenarios.length ||
@@ -266,8 +290,9 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
     targetSha: sha(value.targetSha, "full release candidate request targetSha"),
     toolingSha: sha(value.toolingSha, "full release candidate request toolingSha"),
     releaseProfile,
+    ...(packageOnly ? { packageOnly: true } : {}),
     releaseSoak: boolean(value.releaseSoak, "full release candidate request releaseSoak"),
-    ...(schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA
+    ...(schema !== "openclaw.full-release-candidate-request/v1"
       ? {
           packagePublished: boolean(
             value.packagePublished,
@@ -275,6 +300,7 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
           ),
         }
       : {}),
+    ...(schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA ? { upgradeBaseline } : {}),
     upgradeSurvivorBaselines: baselines,
     upgradeSurvivorScenarios: scenarios,
     allowFrozenTargetScenarioOmissions: boolean(
@@ -345,6 +371,12 @@ function validatePackage(value, request) {
 }
 
 function validateRegistry(value, request, requiredPackages) {
+  if (request.packageOnly) {
+    if (value !== null || requiredPackages.length !== 0) {
+      fail("package-only release candidate must not include a plugin registry");
+    }
+    return null;
+  }
   exactKeys(
     value,
     ["artifact", "manifestSha256", "sourceSha"],
@@ -370,7 +402,13 @@ function validateRegistry(value, request, requiredPackages) {
   };
 }
 
-function validateSharedImage(value, packageSha256) {
+function validateSharedImage(value, packageSha256, request) {
+  if (request.packageOnly) {
+    if (value !== null) {
+      fail("package-only release candidate must not include a shared image");
+    }
+    return null;
+  }
   exactKeys(
     value,
     ["archiveSha256", "artifact", "packageSha256"],
@@ -401,9 +439,12 @@ function assertProducedInSameAttempt(manifest) {
   }
   for (const [label, artifact] of [
     ["package", manifest.package.artifact],
-    ["prepublish plugin registry", manifest.prepublishPluginRegistry.artifact],
-    ["shared image", manifest.sharedImage.artifact],
+    ["prepublish plugin registry", manifest.prepublishPluginRegistry?.artifact],
+    ["shared image", manifest.sharedImage?.artifact],
   ]) {
+    if (!artifact) {
+      continue;
+    }
     if (artifact.runId !== expectedRunId || artifact.runAttempt !== expectedRunAttempt) {
       fail(`full release candidate ${label} artifact was not produced by the declared attempt`);
     }
@@ -491,7 +532,7 @@ function validateFullReleaseCandidateManifest(value) {
       request,
       preparation.requiredPrepublishPluginPackages,
     ),
-    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256),
+    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256, request),
   };
   assertProducedInSameAttempt(manifest);
   return manifest;
@@ -598,7 +639,7 @@ export function validateFullReleaseCandidateBinding(value) {
     request,
     preparation.requiredPrepublishPluginPackages,
   );
-  const sharedImage = validateSharedImage(value.sharedImage, packageValue.packageSha256);
+  const sharedImage = validateSharedImage(value.sharedImage, packageValue.packageSha256, request);
   const manifestSha256 = sha256(
     value.manifestSha256,
     "full release candidate binding manifestSha256",

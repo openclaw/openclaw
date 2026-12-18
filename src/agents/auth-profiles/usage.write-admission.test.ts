@@ -4,7 +4,9 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import * as configEnvVars from "../../config/config-env-vars.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
-import * as integrity from "../../infra/sqlite-integrity-worker.js";
+import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
+import * as operationAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import {
@@ -17,38 +19,47 @@ import {
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
 } from "../../state/openclaw-agent-write-admission.js";
-import { clearOpenClawAgentIntegrityVerification } from "../../state/openclaw-quarantine-store.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { withMockedPlatform, withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import {
+  createTestCheckpoint,
+  createEnteredGate,
+  waitForGate,
+} from "../entered-gate.test-support.js";
+import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStoreOwnership,
+  SHARED_AUTH_STORE_STATE_KEY,
 } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
+import { authProfileRuntimeMode } from "./runtime-scope.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   getRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
+import * as sqliteRead from "./sqlite-read.js";
 import {
   closeAuthProfileReadPool,
   resolveAuthProfileDatabasePath,
   runAuthProfileWriteTransaction,
-  runAuthProfileWriteTransactionAsync,
   writePersistedAuthProfileStoreRaw,
 } from "./sqlite.js";
-import { saveAuthProfileStore } from "./store-runtime.js";
-import type { AuthProfileStore } from "./types.js";
+import { saveAuthProfileStore, updateAuthProfileStoreWithLock } from "./store-runtime.js";
+import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
+import { withAuthProfileUsage } from "./usage-write.js";
 import { markAuthProfileFailure } from "./usage.js";
 
 const profileId = "fixture-provider:admission";
 const saveOptions = { filterExternalAuthProfiles: false, syncExternalCli: false };
 
-function createStore(): AuthProfileStore {
+function createStore(): AuthProfileStore & {
+  profiles: Record<typeof profileId, AuthProfileCredential>;
+} {
   return {
     version: 1,
     profiles: {
@@ -61,46 +72,55 @@ function createStore(): AuthProfileStore {
   };
 }
 
+function createPersistedSnapshot(agentDir?: string) {
+  const store = createStore();
+  saveAuthProfileStore(store, agentDir, saveOptions);
+  setRuntimeAuthProfileStoreSnapshot(store, agentDir);
+  return store;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   clearRuntimeAuthProfileStoreSnapshots();
   clearRuntimeConfigSnapshot();
 });
 
-it.each(["current", "relocated", "closed"] as const)(
-  "keeps cold auth health behind asynchronous integrity and its %s owner",
-  async (owner) => {
+it.for(["current", "relocated", "closed"] as const)(
+  "keeps cold auth health behind asynchronous preparation and its %s owner",
+  async (owner, { signal }) => {
     await withOpenClawTestState(
       { label: "auth-health-cold-owner", scenario: "minimal" },
       async (state) => {
-        const cfg = { agents: { list: [{ id: "main", default: true }, { id: "voice" }] } };
+        const cfg = { agents: { entries: { main: {}, voice: {} } } };
         setRuntimeConfigSnapshot(cfg, cfg);
         const agentDir = state.agentDir("voice");
         const options = { agentId: "voice", env: state.env };
-        const store = createStore();
-        saveAuthProfileStore(store, agentDir, saveOptions);
-        setRuntimeAuthProfileStoreSnapshot(store, agentDir);
+        const store = createPersistedSnapshot(agentDir);
         const pathname = openOpenClawAgentDatabase(options).path;
         closeOpenClawAgentDatabasesForTest(state.env.OPENCLAW_STATE_DIR);
-        clearOpenClawAgentIntegrityVerification(pathname, state.env);
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
-        const realIntegrity = integrity.assertSqliteIntegrityInWorker;
-        let checking = false;
+        revokeSqliteDatabaseAdmissionsForPath(pathname);
+        const gate = createEnteredGate();
+        const prepare = sqliteRead.prepareAgentAuthProfileRowsRead;
+        let reading = false;
         let joined = false;
-        vi.spyOn(integrity, "assertSqliteIntegrityInWorker").mockImplementation(async (...args) => {
-          if (args[0] !== pathname) {
-            return realIntegrity(...args);
-          }
-          checking = true;
-          entered.resolve();
-          try {
-            await realIntegrity(...args);
-          } finally {
-            joined = true;
-          }
-          await release.promise;
-        });
+        vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead").mockImplementation(
+          async (target) => {
+            const reader = await prepare(target);
+            if (target.databasePath !== pathname) {
+              return reader;
+            }
+            return {
+              ...reader,
+              read: async () => {
+                reading = true;
+                const rows = await reader.read();
+                joined = true;
+                await gate.hold();
+                return rows;
+              },
+            };
+          },
+        );
         let settled = false;
         const update = markAuthProfileFailure({
           store,
@@ -111,10 +131,26 @@ it.each(["current", "relocated", "closed"] as const)(
           settled = true;
         });
         void update.catch(() => {});
+        let writer: Promise<void> | undefined;
         try {
-          await Promise.race([entered.promise, update]);
-          expect({ checking, settled, usage: store.usageStats }).toEqual({
-            checking: true,
+          await Promise.race([gate.entered, update]);
+          expect({ reading, settled, usage: store.usageStats }).toEqual({
+            reading: true,
+            settled: false,
+            usage: undefined,
+          });
+          let writerEntered = false;
+          writer = runOpenClawAgentWriteAdmission(options, () => {
+            writerEntered = true;
+          });
+          await waitForGate(
+            writer,
+            update,
+            "Auth usage settled before the unrelated writer",
+            signal,
+          );
+          expect(writerEntered).toBe(true);
+          expect({ settled, usage: store.usageStats }).toEqual({
             settled: false,
             usage: undefined,
           });
@@ -129,8 +165,8 @@ it.each(["current", "relocated", "closed"] as const)(
             closeOpenClawAgentDatabaseByPath(pathname);
           }
         } finally {
-          release.resolve();
-          await Promise.allSettled([update]);
+          gate.release();
+          await Promise.allSettled([update, ...(writer ? [writer] : [])]);
         }
         expect(joined).toBe(true);
         if (owner === "current") {
@@ -160,34 +196,41 @@ it.each(["local", "legacy-shared"] as const)(
     await withOpenClawTestState(
       { label: "auth-health-admission", scenario: "minimal" },
       async (state) => {
-        const cfg = { agents: { list: [{ id: "main", default: true }, { id: "voice" }] } };
+        const cfg = { agents: { entries: { main: {}, voice: {} } } };
         setRuntimeConfigSnapshot(cfg, cfg);
         const agentId = owner === "local" ? "voice" : "main";
         const agentDir = state.agentDir(agentId);
-        const store = createStore();
-        saveAuthProfileStore(store, agentDir, saveOptions);
-        setRuntimeAuthProfileStoreSnapshot(store, agentDir);
+        const store = createPersistedSnapshot(agentDir);
         const database = openOpenClawAgentDatabase({ agentId });
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const reservation = runOpenClawAgentWorkerWrite(
           { agentId, path: database.path },
-          async () => {
-            entered.resolve();
-            await release.promise;
-          },
+          gate.wait,
         );
-        await entered.promise;
+        await gate.entered;
         let settled = false;
-        const update = markAuthProfileFailure({
+        const ready = createTestCheckpoint();
+        const update = withAuthProfileUsage(
           store,
           profileId,
-          reason: "auth",
-          agentDir: state.agentDir("voice"),
-        }).then(() => {
+          state.agentDir("voice"),
+          ({ record }) => {
+            const writing = record({
+              kind: "failure",
+              expectedProfile: store.profiles[profileId],
+              observedAt: Date.now(),
+              reason: "auth",
+              whamResult: null,
+              probeEligible: false,
+            });
+            ready.resolve();
+            return writing;
+          },
+        ).then(() => {
           settled = true;
         });
         void update.catch(() => {});
+        await ready.waitBefore(update, "Auth health did not reach recording");
         const nextWriter = runOpenClawAgentWriteAdmission(
           { agentId, path: database.path },
           () =>
@@ -202,7 +245,7 @@ it.each(["local", "legacy-shared"] as const)(
             caller: store.usageStats?.[profileId],
           }).toEqual({ settled: false, durable: undefined, runtime: undefined, caller: undefined });
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled([reservation, update, nextWriter]);
         }
         await reservation;
@@ -229,12 +272,10 @@ it.each(["warm", "cold"] as const)(
     await withOpenClawTestState(
       { label: "auth-health-relocation", scenario: "minimal" },
       async (state) => {
-        const cfg = { agents: { list: [{ id: "main", default: true }, { id: "voice" }] } };
+        const cfg = { agents: { entries: { main: {}, voice: {} } } };
         setRuntimeConfigSnapshot(cfg, cfg);
         const agentDir = state.agentDir("voice");
-        const store = createStore();
-        saveAuthProfileStore(store, agentDir, saveOptions);
-        setRuntimeAuthProfileStoreSnapshot(store, agentDir);
+        const store = createPersistedSnapshot(agentDir);
         expect(resolveSharedAuthStoreOwnership(state.env).location).toBe("legacy-main");
         const database = openOpenClawAgentDatabase({ agentId: "voice" });
         if (temperature === "cold") {
@@ -250,7 +291,6 @@ it.each(["warm", "cold"] as const)(
           "shared owner changed before write admission",
         );
         try {
-          // Publish the synthetic relocation through the same durable row and cache used by Doctor.
           writeConfigMachineState(
             SHARED_AUTH_STORE_STATE_KEY,
             { location: "state-db" },
@@ -280,13 +320,11 @@ it.each(["shared", "other-agent"] as const)(
       { label: "auth-health-owner", scenario: "minimal" },
       async (state) => {
         const cfg = {
-          agents: { list: [{ id: "main", default: true }, { id: "voice" }, { id: "other" }] },
+          agents: { entries: { main: {}, voice: {}, other: {} } },
         };
         setRuntimeConfigSnapshot(cfg, cfg);
         const ownerDir = owner === "shared" ? undefined : state.agentDir("other");
-        const store = createStore();
-        saveAuthProfileStore(store, ownerDir, saveOptions);
-        setRuntimeAuthProfileStoreSnapshot(store, ownerDir);
+        const store = createPersistedSnapshot(ownerDir);
         const database = openOpenClawAgentDatabase({ agentId: "voice" });
         const release = createDeferredCore();
         const reservation = runOpenClawAgentWorkerWrite(
@@ -304,7 +342,7 @@ it.each(["shared", "other-agent"] as const)(
         });
         void update.catch(() => {});
         try {
-          await nextTurn();
+          await update;
           expect(settled).toBe(true);
           expect(loadPersistedAuthProfileStore(ownerDir)?.usageStats?.[profileId]?.errorCount).toBe(
             1,
@@ -324,40 +362,74 @@ it.each(["shared", "other-agent"] as const)(
   },
 );
 
-it("does not recreate health after an earlier admitted writer removes the profile", async () => {
-  await withOpenClawTestState(
-    { label: "auth-health-removal", scenario: "minimal" },
-    async (state) => {
-      const cfg = { agents: { list: [{ id: "main", default: true }, { id: "voice" }] } };
-      setRuntimeConfigSnapshot(cfg, cfg);
-      const agentDir = state.agentDir("voice");
-      const store = createStore();
-      saveAuthProfileStore(store, agentDir, saveOptions);
-      setRuntimeAuthProfileStoreSnapshot(store, agentDir);
-      const database = openOpenClawAgentDatabase({ agentId: "voice" });
-      const release = createDeferredCore();
-      const removal = runOpenClawAgentWriteAdmission(
-        { agentId: "voice", path: database.path },
-        async () => {
-          await release.promise;
-          saveAuthProfileStore({ version: 1, profiles: {} }, agentDir, saveOptions);
-        },
-      );
-      const update = markAuthProfileFailure({ store, profileId, reason: "auth", agentDir });
-      void update.catch(() => {});
-      release.resolve();
-      await Promise.all([removal, update]);
-      expect(loadPersistedAuthProfileStore(agentDir)?.profiles).toEqual({});
-      for (const current of [
-        loadPersistedAuthProfileStore(agentDir),
-        getRuntimeAuthProfileStoreSnapshotCore(agentDir),
-        store,
-      ]) {
-        expect(current?.usageStats?.[profileId]).toBeUndefined();
-      }
-    },
-  );
-});
+it.each(["before-read", "after-read"] as const)(
+  "does not recreate health after an earlier admitted writer removes the profile (%s)",
+  async (order) => {
+    await withOpenClawTestState(
+      { label: "auth-health-removal", scenario: "minimal" },
+      async (state) => {
+        const cfg = { agents: { entries: { main: {}, voice: {} } } };
+        setRuntimeConfigSnapshot(cfg, cfg);
+        const agentDir = state.agentDir("voice");
+        const store = createPersistedSnapshot(agentDir);
+        const database = openOpenClawAgentDatabase({ agentId: "voice" });
+        const release = createDeferredCore();
+        const observed = createTestCheckpoint();
+        const removal = runOpenClawAgentWriteAdmission(
+          { agentId: "voice", path: database.path },
+          async () => {
+            await release.promise;
+            saveAuthProfileStore({ version: 1, profiles: {} }, agentDir, saveOptions);
+          },
+        );
+        const prepare = sqliteRead.prepareAgentAuthProfileRowsRead;
+        const read = vi
+          .spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead")
+          .mockImplementation(async (target) => {
+            const reader = await prepare(target);
+            if (target.databasePath !== database.path) {
+              return reader;
+            }
+            return {
+              ...reader,
+              read: async () => {
+                if (order === "before-read") {
+                  await removal;
+                }
+                const rows = await reader.read();
+                observed.resolve();
+                return rows;
+              },
+            };
+          });
+        const update = markAuthProfileFailure({ store, profileId, reason: "auth", agentDir });
+        void update.catch(() => {});
+        try {
+          if (order === "after-read") {
+            await observed.waitBefore(
+              update,
+              "Auth usage settled before reading the profile being removed",
+            );
+          }
+          release.resolve();
+          await Promise.all([removal, update]);
+          expect(loadPersistedAuthProfileStore(agentDir)?.profiles).toEqual({});
+          for (const current of [
+            loadPersistedAuthProfileStore(agentDir),
+            getRuntimeAuthProfileStoreSnapshotCore(agentDir),
+            store,
+          ]) {
+            expect(current?.usageStats?.[profileId]).toBeUndefined();
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([removal, update]);
+          read.mockRestore();
+        }
+      },
+    );
+  },
+);
 
 it.each(["supplied-first", "ordinary-first"] as const)(
   "keeps %s shared auth snapshots in outer commit order",
@@ -365,9 +437,7 @@ it.each(["supplied-first", "ordinary-first"] as const)(
     await withOpenClawTestState(
       { label: "auth-health-publication", scenario: "minimal" },
       async (state) => {
-        const store = createStore();
-        saveAuthProfileStore(store, undefined, saveOptions);
-        setRuntimeAuthProfileStoreSnapshot(store);
+        const store = createPersistedSnapshot();
         const updated = { ...store, usageStats: { [profileId]: { errorCount: 1 } } };
         const later = { ...store, usageStats: { [profileId]: { errorCount: 2 } } };
         const rollback = new Error("synthetic outer rollback");
@@ -420,7 +490,7 @@ it.each(["raw", "precloned"] as const)(
       async (state) => {
         const cfg = {
           agents: {
-            list: [{ id: "main", default: true }, { id: "voice" }, { id: "shared-auth" }],
+            entries: { main: {}, voice: {}, "shared-auth": {} },
           },
         };
         setRuntimeConfigSnapshot(cfg, cfg);
@@ -439,11 +509,9 @@ it.each(["raw", "precloned"] as const)(
         const fallbackHome = state.statePath("fallback-home");
         const fallbackRoot = path.join(fallbackHome, ".openclaw");
         const replacementRoot = state.statePath("replacement-state");
-        const ignoredRoot = state.statePath("ignored-state");
         const replacementAgentDir = path.join(replacementRoot, "agents", "main", "agent");
         const hostPlatform = process.platform;
         const cloneEnvironment = configEnvVars.cloneEnvWithPlatformSemantics;
-        // Only the synchronous clone sees Windows; all native work keeps the host platform.
         const windowsCapture = vi
           .spyOn(configEnvVars, "cloneEnvWithPlatformSemantics")
           .mockImplementation((env) => {
@@ -461,18 +529,14 @@ it.each(["raw", "precloned"] as const)(
             const inputEnv =
               input === "precloned" ? configEnvVars.cloneEnvWithPlatformSemantics(rawEnv) : rawEnv;
             const originalEntries = Object.entries(inputEnv);
-            const options = { env: inputEnv, stateDir: ignoredRoot };
-            const entered = createDeferredCore();
-            const release = createDeferredCore();
+            const scope = { kind: "agent-dir" as const, agentDir, env: inputEnv };
+            const gate = createEnteredGate();
             const reservation = runOpenClawAgentWorkerWrite(
               { agentId: "voice", path: database.path },
-              async () => {
-                entered.resolve();
-                await release.promise;
-              },
+              gate.wait,
             );
             void reservation.catch(() => {});
-            let writing: Promise<void> | undefined;
+            let writing: Promise<AuthProfileStore | null> | undefined;
             let enteredWriter = false;
             let settled = false;
             const updated: AuthProfileStore = {
@@ -487,35 +551,44 @@ it.each(["raw", "precloned"] as const)(
             };
             try {
               await Promise.race([
-                entered.promise,
+                gate.entered,
                 reservation.then(() => {
                   throw new Error("Auth writer reservation settled before it was held");
                 }),
               ]);
-              writing = runAuthProfileWriteTransactionAsync(
-                agentDir,
-                (transaction, owner) => {
-                  enteredWriter = true;
-                  expect(process.platform).toBe(hostPlatform);
-                  expect({
-                    databasePath: transaction.path,
-                    stateDir: owner.env.OPENCLAW_STATE_DIR,
-                    sharedDatabasePath: owner.sharedDatabasePath,
-                    sharedAgentDir: owner.env.OPENCLAW_AGENT_DIR,
-                    location: owner.location,
-                  }).toEqual({
-                    databasePath: database.path,
-                    stateDir: state.stateDir,
-                    sharedDatabasePath: resolveAuthProfileDatabasePath(sharedAgentDir),
-                    sharedAgentDir,
-                    location: "legacy-main",
-                  });
-                  writePersistedAuthProfileStoreRaw(updated, agentDir, transaction);
-                },
-                options,
-              ).finally(() => {
-                settled = true;
-              });
+              writing = authProfileRuntimeMode
+                .run(scope, () =>
+                  updateAuthProfileStoreWithLock({
+                    agentDir,
+                    saveOptions,
+                    updater(current, owner) {
+                      enteredWriter = true;
+                      expect(process.platform).toBe(hostPlatform);
+                      expect(current).toMatchObject(store);
+                      if (!owner) {
+                        throw new Error("Auth updater lost its captured owner");
+                      }
+                      expect({
+                        databasePath: owner.databasePath,
+                        stateDir: owner.env.OPENCLAW_STATE_DIR,
+                        sharedDatabasePath: owner.sharedDatabasePath,
+                        sharedAgentDir: owner.env.OPENCLAW_AGENT_DIR,
+                        location: owner.location,
+                      }).toEqual({
+                        databasePath: database.path,
+                        stateDir: state.stateDir,
+                        sharedDatabasePath: resolveAuthProfileDatabasePath(sharedAgentDir),
+                        sharedAgentDir,
+                        location: "legacy-main",
+                      });
+                      current.profiles = updated.profiles;
+                      return true;
+                    },
+                  }),
+                )
+                .finally(() => {
+                  settled = true;
+                });
               void writing.catch(() => {});
               await nextTurn();
               if (settled) {
@@ -526,26 +599,25 @@ it.each(["raw", "precloned"] as const)(
               expect(Object.entries(inputEnv)).toEqual(originalEntries);
               inputEnv.OpenClaw_State_Dir = replacementRoot;
               inputEnv.OpenClaw_Agent_Dir = replacementAgentDir;
-              options.env = {
+              scope.env = {
                 OPENCLAW_STATE_DIR: replacementRoot,
                 OPENCLAW_AGENT_DIR: replacementAgentDir,
               };
-              release.resolve();
+              gate.release();
               await writing;
               expect(loadPersistedAuthProfileStore(agentDir)).toEqual(updated);
               expect(loadPersistedAuthProfileStore(sharedAgentDir)).toEqual(store);
-              for (const root of [fallbackRoot, replacementRoot, ignoredRoot]) {
+              for (const root of [fallbackRoot, replacementRoot]) {
                 expect(fs.existsSync(root)).toBe(false);
               }
             } finally {
-              release.resolve();
+              gate.release();
               await Promise.allSettled([reservation, writing]);
             }
             await reservation;
           });
         } finally {
-          // Counterfactual broken captures can open one of these fixture-owned roots.
-          for (const stateDir of [fallbackRoot, replacementRoot, ignoredRoot]) {
+          for (const stateDir of [fallbackRoot, replacementRoot]) {
             closeAuthProfileReadPool({ kind: "root", rootPath: stateDir });
             await cleanupSessionStateForTest({ stateDir });
           }
@@ -590,4 +662,36 @@ it("keeps the explicit auth stateDir override ahead of ambient owner paths", asy
       expect(fs.existsSync(ambientRoot)).toBe(false);
     },
   );
+});
+
+it("leaves the writer free while the host decides auth usage admission", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg = { agents: { entries: { main: {}, voice: {} } } };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    writeConfigMachineState(
+      SHARED_AUTH_STORE_STATE_KEY,
+      { location: "state-db" },
+      { env: state.env },
+    );
+    noteCommittedSharedAuthStoreOwnership({ location: "state-db" }, state.env);
+    const store = createPersistedSnapshot();
+    using contention = probe.writerLock(resolveOpenClawStateSqlitePath());
+    probe.admission(operationAdmission, (request, grant, admit) => {
+      contention.observe(request.stage);
+      admit(request, grant);
+    });
+    await withAuthProfileUsage(store, profileId, undefined, ({ record }) =>
+      record({
+        kind: "failure",
+        expectedProfile: store.profiles[profileId],
+        observedAt: Date.now(),
+        reason: "auth",
+        whamResult: null,
+        probeEligible: false,
+      }),
+    );
+    expect(contention.observed).toEqual(["transaction:free", "commit:held"]);
+    expect(loadPersistedAuthProfileStore()?.usageStats?.[profileId]?.errorCount).toBe(1);
+    expect(store.usageStats?.[profileId]?.errorCount).toBe(1);
+  });
 });

@@ -1,4 +1,3 @@
-/** Selects built plugin artifacts without importing active runtime state. */
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isPathInside } from "../infra/path-guards.js";
@@ -27,7 +26,6 @@ export type PluginRuntimeArtifactSelectionParams = PluginRuntimeArtifact & {
   packageManifest?: OpenClawPackageManifest;
 };
 
-/** Canonical packaged runtime replaces staging-only dist-runtime artifacts. */
 export function resolveCanonicalDistRuntimeSource(source: string): string {
   const marker = `${path.sep}dist-runtime${path.sep}extensions${path.sep}`;
   const index = source.indexOf(marker);
@@ -38,18 +36,13 @@ export function resolveCanonicalDistRuntimeSource(source: string): string {
   return pluginCacheExistsSync(candidate) ? candidate : source;
 }
 
-/** Finalize once at execution; discovery and identity retain the selected artifact. */
 export function resolvePluginRuntimeExecutionArtifact(
   selected: PluginRuntimeArtifact,
 ): PluginRuntimeArtifact {
-  // This is the loader's existing final pass, not recursive normalization:
-  // nested staging paths can make another pass select a different file.
   const source = resolveCanonicalDistRuntimeSource(selected.source);
   const rootDir = resolveCanonicalDistRuntimeSource(selected.rootDir);
   return {
     source,
-    // A partial build can have the canonical directory without this entry;
-    // a staging symlink can also have already resolved into the canonical tree.
     rootDir:
       rootDir !== selected.rootDir &&
       !isPathInside(
@@ -61,7 +54,6 @@ export function resolvePluginRuntimeExecutionArtifact(
   };
 }
 
-/** Selects from lifecycle-owned package facts without pinning a runtime registry. */
 export function resolvePluginRuntimeArtifactSelection(
   params: PluginRuntimeArtifactSelectionParams,
 ): PluginRuntimeArtifact {
@@ -88,7 +80,6 @@ export function resolvePluginRuntimeArtifactSelection(
   return resolved;
 }
 
-/** Built hosts default only checkout plugins to compiled execution, not installed packages. */
 export function resolvePluginRuntimeArtifactPreference(
   preferBuiltPluginArtifacts?: boolean,
 ): PluginRuntimeArtifactPreference {
@@ -132,8 +123,6 @@ function resolveBundledArtifactRelativePath(
   }
   const extensions = new Set(entries.map((entry) => path.extname(entry)));
   const extension = extensions.size === 1 ? [...extensions][0] : undefined;
-  // Emitted metadata owns the format: Docker's unified ESM build can override
-  // the standalone CJS preference. Never probe a stale sibling extension.
   if (
     !extension ||
     ![".js", ".mjs", ".cjs"].includes(extension) ||
@@ -144,11 +133,9 @@ function resolveBundledArtifactRelativePath(
   return relativeSource.replace(/\.[^.]+$/u, extension);
 }
 
-function resolvePackageLocalDistRuntimeArtifact(params: {
-  source: string;
-  rootDir: string;
-  origin: PluginOrigin;
-}): string | null {
+function resolvePackageLocalDistRuntimeArtifact(
+  params: Pick<PluginRuntimeArtifactSelectionParams, "source" | "rootDir" | "origin">,
+): string | null {
   const relativeSource = path.relative(params.rootDir, params.source);
   if (
     !isTypeScriptPackageEntry(relativeSource) ||
@@ -159,7 +146,6 @@ function resolvePackageLocalDistRuntimeArtifact(params: {
     return null;
   }
   for (const artifactRelativePath of listBuiltRuntimeEntryCandidates(relativeSource)) {
-    // Bundled source peers must not shadow the canonical root build below.
     if (params.origin === "bundled" && !artifactRelativePath.startsWith("./dist/")) {
       continue;
     }
@@ -175,7 +161,7 @@ function resolvePreferredBundledRootArtifactFromCanonicalPaths(params: {
   source: string;
   rootDir: string;
   packageManifest?: OpenClawPackageManifest;
-}): { source: string; rootDir: string } {
+}): PluginRuntimeArtifact {
   const { rootDir, source } = params;
   const sourceExternal = params.packageManifest?.build?.bundledDist === false;
   const extensionsDir = path.dirname(rootDir);
@@ -190,8 +176,6 @@ function resolvePreferredBundledRootArtifactFromCanonicalPaths(params: {
   if (relativeSource === "" || relativeSource.startsWith("..") || path.isAbsolute(relativeSource)) {
     return { source, rootDir };
   }
-  // Source-external packaging can replace the flat root build while leaving its
-  // staging wrapper behind, so only bundled artifacts may fall back to dist-runtime.
   for (const artifactRootName of sourceExternal ? ["dist"] : ["dist-runtime", "dist"]) {
     const artifactRoot = path.join(
       packageRoot,
@@ -214,12 +198,11 @@ function resolvePreferredBundledRootArtifactFromCanonicalPaths(params: {
   return { source, rootDir };
 }
 
-/** Selects the lifecycle-owned root build for one bundled source artifact. */
 export function resolvePreferredBundledRootArtifact(params: {
   source: string;
   rootDir: string;
   packageManifest?: OpenClawPackageManifest;
-}): { source: string; rootDir: string } {
+}): PluginRuntimeArtifact {
   const artifacts = getPluginCacheRoot(params.rootDir).runtimeArtifacts;
   const key = JSON.stringify([
     "bundled-root",
@@ -239,16 +222,9 @@ export function resolvePreferredBundledRootArtifact(params: {
   return resolved;
 }
 
-/** Applies source, package-local, and root-build preference without runtime memo state. */
-function resolvePreferredBuiltRuntimeArtifact(params: {
-  source: string;
-  rootDir: string;
-  origin: PluginOrigin;
-  preferBuiltPluginArtifacts: boolean;
-  sourcePreferred?: boolean;
-  packageManifest?: OpenClawPackageManifest;
-}): { source: string; rootDir: string } {
-  // The stateful resolver canonicalizes both paths before memo-key construction.
+function resolvePreferredBuiltRuntimeArtifact(
+  params: PluginRuntimeArtifactSelectionParams,
+): PluginRuntimeArtifact {
   const { rootDir, source } = params;
   if (!params.preferBuiltPluginArtifacts || params.sourcePreferred) {
     return { source, rootDir };
@@ -257,8 +233,6 @@ function resolvePreferredBuiltRuntimeArtifact(params: {
     const artifactSource = resolvePackageLocalDistRuntimeArtifact({ ...params, source, rootDir });
     return artifactSource ? { source: artifactSource, rootDir } : { source, rootDir };
   }
-  // Source-external plugins keep source authoritative over package-local output;
-  // only the lifecycle-owned canonical root build may replace that pair.
   const sourceExternal = params.packageManifest?.build?.bundledDist === false;
   const packageLocalArtifactSource = sourceExternal
     ? null

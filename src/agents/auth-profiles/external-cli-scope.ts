@@ -1,8 +1,3 @@
-/**
- * External CLI auth discovery scope extraction from config.
- * Collects provider/profile ids from configured models, runtimes, auth order,
- * and agent defaults to limit CLI credential probing.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   resolveAgentModelFallbackValues,
@@ -12,14 +7,11 @@ import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { listAgentEntries } from "../agent-scope-config.js";
 
-/** Provider/profile ids that may need external CLI auth discovery. */
 export type ExternalCliAuthScope = {
   providerIds: string[];
   profileIds: string[];
 };
 
-// Include both raw and normalized provider ids so config aliases and canonical
-// provider ids can both match external CLI auth providers.
 function addProviderScopeId(out: Set<string>, value: string | undefined): void {
   const raw = value?.trim();
   if (!raw) {
@@ -32,8 +24,6 @@ function addProviderScopeId(out: Set<string>, value: string | undefined): void {
   }
 }
 
-// Model refs are provider/model strings. Only the provider prefix matters for
-// deciding which external CLI auth source may be queried.
 function addProviderScopeFromModelRef(out: Set<string>, value: string | undefined): void {
   const raw = value?.trim();
   if (!raw) {
@@ -53,8 +43,6 @@ function addProviderScopeFromModelConfig(out: Set<string>, model: AgentModelConf
   }
 }
 
-// Some runtime ids imply an external CLI auth source even when the model ref is
-// not provider-qualified, so include known CLI runtimes in provider scope.
 function addExternalCliRuntimeScope(out: Set<string>, value: string | undefined): void {
   const normalized = normalizeProviderId(value?.trim() ?? "");
   if (
@@ -81,7 +69,6 @@ function addExternalCliRuntimeScopeFromModelMap(
   }
 }
 
-/** Resolves external CLI auth discovery scope from configured auth/model surfaces. */
 export function resolveExternalCliAuthScopeFromConfig(
   cfg: OpenClawConfig,
 ): ExternalCliAuthScope | undefined {
@@ -134,7 +121,9 @@ export function resolveExternalCliAuthScopeFromConfig(
     return undefined;
   }
   return {
-    providerIds: [...providerIds].toSorted((left, right) => left.localeCompare(right)),
-    profileIds: [...profileIds].toSorted((left, right) => left.localeCompare(right)),
+    // oxlint-disable-next-line unicorn/no-array-sort -- Each Set spread is private to this returned scope.
+    providerIds: [...providerIds].sort((left, right) => left.localeCompare(right)),
+    // oxlint-disable-next-line unicorn/no-array-sort -- Each Set spread is private to this returned scope.
+    profileIds: [...profileIds].sort((left, right) => left.localeCompare(right)),
   };
 }

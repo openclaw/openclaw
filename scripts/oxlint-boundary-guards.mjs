@@ -1,3 +1,9 @@
+import noBundledChannelBareContextBuilder from "./lib/no-bundled-channel-bare-context-builder.mjs";
+import noForcedProcessExit from "./lib/no-forced-process-exit.mjs";
+import noOperatorPermissionRead from "./lib/no-operator-permission-read.mjs";
+import noOperatorRefusalConstruction from "./lib/no-operator-refusal-construction.mjs";
+import noRecursiveReaddir from "./lib/no-recursive-readdir.mjs";
+import noTurnAuthorityDerivation from "./lib/no-turn-authority-derivation.mjs";
 import {
   BOUNDARY_GUARD_FIXTURE_ROOT,
   CHAINED_ASSERTION_EXCLUDED_ROOTS,
@@ -18,16 +24,20 @@ function unwrapExpression(node) {
   return current;
 }
 
+function repositoryPath(context) {
+  const filename = context.physicalFilename.replaceAll("\\", "/");
+  const cwd = context.cwd.replaceAll("\\", "/");
+  return filename.startsWith(`${cwd}/`) ? filename.slice(cwd.length + 1) : filename;
+}
+
 function restrictedCallRule({ allowedFiles = [], message, objects, property, roots }) {
   return {
     create(context) {
-      const filename = context.physicalFilename.replaceAll("\\", "/");
-      const cwd = context.cwd.replaceAll("\\", "/");
-      const repoPath = filename.startsWith(`${cwd}/`) ? filename.slice(cwd.length + 1) : filename;
+      const repoPath = repositoryPath(context);
       if (
-        !filename.endsWith(".ts") ||
+        !/\.tsx?$/u.test(repoPath) ||
         !roots.some((root) => pathMatchesTypeAssertionRoot(repoPath, root)) ||
-        TYPE_ASSERTION_TEST_FILE_SUFFIXES.some((suffix) => filename.endsWith(suffix)) ||
+        TYPE_ASSERTION_TEST_FILE_SUFFIXES.some((suffix) => repoPath.endsWith(suffix)) ||
         allowedFiles.includes(repoPath)
       ) {
         return {};
@@ -54,7 +64,6 @@ function restrictedCallRule({ allowedFiles = [], message, objects, property, roo
   };
 }
 
-// Adapted from dmmulroy/anti-slop@446268e5d15baa968eaec669ff65358d36ae6259, MIT.
 function isTypeAssertionExpression(node) {
   return node.type === "TSAsExpression" || node.type === "TSTypeAssertion";
 }
@@ -108,9 +117,7 @@ function noChainedTypeAssertionsRule({ excludedRoots = [], roots }) {
       },
     },
     create(context) {
-      const filename = context.physicalFilename.replaceAll("\\", "/");
-      const cwd = context.cwd.replaceAll("\\", "/");
-      const repoPath = filename.startsWith(`${cwd}/`) ? filename.slice(cwd.length + 1) : filename;
+      const repoPath = repositoryPath(context);
       if (
         !roots.some((root) => pathMatchesTypeAssertionRoot(repoPath, root)) ||
         excludedRoots.some((root) => pathMatchesTypeAssertionRoot(repoPath, root)) ||
@@ -134,7 +141,6 @@ function noChainedTypeAssertionsRule({ excludedRoots = [], roots }) {
   };
 }
 
-// Adapted from dmmulroy/anti-slop, MIT.
 const FUNCTION_BOUNDARY_TYPES = new Set([
   "ArrowFunctionExpression",
   "FunctionDeclaration",
@@ -237,7 +243,7 @@ function assertedExpression(node) {
 
 function assertedIdentifier(node) {
   let expression = assertedExpression(node);
-  while (expression.type === "TSAsExpression" || expression.type === "TSTypeAssertion") {
+  while (isTypeAssertionExpression(expression)) {
     expression = assertedExpression(expression);
   }
   return expression.type === "Identifier" ? expression : null;
@@ -248,17 +254,12 @@ function isNestedAssertion(node) {
   while (parent?.type === "ParenthesizedExpression") {
     parent = parent.parent;
   }
-  return (
-    (parent?.type === "TSAsExpression" || parent?.type === "TSTypeAssertion") &&
-    assertedExpression(parent) === node
-  );
+  return parent && isTypeAssertionExpression(parent) && assertedExpression(parent) === node;
 }
 
 function assertionFromExpression(expression) {
   const unwrapped = unwrapExpressionParentheses(expression);
-  return unwrapped.type === "TSAsExpression" || unwrapped.type === "TSTypeAssertion"
-    ? unwrapped
-    : null;
+  return isTypeAssertionExpression(unwrapped) ? unwrapped : null;
 }
 
 function normalizedTypeText(sourceText, type) {
@@ -328,18 +329,18 @@ function functionBoundary(node) {
   return null;
 }
 
-function resolvedVariableForIdentifier(scopes, identifier) {
+function createResolvedVariableLookup(scopes) {
+  const variables = new Map();
   for (const scope of scopes) {
-    const reference = scope.references.find(
-      (candidate) =>
-        candidate.identifier.start === identifier.start &&
-        candidate.identifier.end === identifier.end,
-    );
-    if (reference !== undefined) {
-      return reference.resolved;
+    for (const reference of scope.references) {
+      const { start, end } = reference.identifier;
+      const key = `${start}:${end}`;
+      if (!variables.has(key)) {
+        variables.set(key, reference.resolved);
+      }
     }
   }
-  return null;
+  return (identifier) => variables.get(`${identifier.start}:${identifier.end}`) ?? null;
 }
 
 function variableDeclarator(variable) {
@@ -351,10 +352,10 @@ function variableDeclarator(variable) {
   return null;
 }
 
-function knownValueEvidence(expression, scopes, boundary, visitedVariables) {
+function knownValueEvidence(expression, resolveVariable, boundary, visitedVariables) {
   const unwrapped = unwrapExpressionParentheses(expression);
 
-  if (unwrapped.type === "TSAsExpression" || unwrapped.type === "TSTypeAssertion") {
+  if (isTypeAssertionExpression(unwrapped)) {
     if (broadTypeKind(unwrapped.typeAnnotation) !== null) {
       return null;
     }
@@ -379,7 +380,7 @@ function knownValueEvidence(expression, scopes, boundary, visitedVariables) {
   if (unwrapped.type !== "Identifier") {
     return null;
   }
-  const variable = resolvedVariableForIdentifier(scopes, unwrapped);
+  const variable = resolveVariable(unwrapped);
   if (variable === null || visitedVariables.has(variable)) {
     return null;
   }
@@ -409,13 +410,13 @@ function knownValueEvidence(expression, scopes, boundary, visitedVariables) {
 
   return knownValueEvidence(
     declarator.init,
-    scopes,
+    resolveVariable,
     boundary,
     new Set([...visitedVariables, variable]),
   );
 }
 
-function widenedBinding(variable, scopes, declarator) {
+function widenedBinding(variable, resolveVariable, declarator) {
   const boundary = functionBoundary(declarator);
   const declaredType = declarator.id.typeAnnotation?.typeAnnotation;
   const initializerAssertion = assertionFromExpression(declarator.init);
@@ -431,11 +432,16 @@ function widenedBinding(variable, scopes, declarator) {
     initializerAssertion !== null && initializerBroadKind !== null
       ? assertedExpression(initializerAssertion)
       : declarator.init;
-  const evidence = knownValueEvidence(originalExpression, scopes, boundary, new Set([variable]));
+  const evidence = knownValueEvidence(
+    originalExpression,
+    resolveVariable,
+    boundary,
+    new Set([variable]),
+  );
   return evidence === null ? null : { broadKind, evidence, declaredAt: declarator.end, boundary };
 }
 
-function resolveWidenedBinding(variable, scopes, boundary, assertedAt) {
+function resolveWidenedBinding(variable, resolveVariable, boundary, assertedAt) {
   const visitedVariables = new Set();
   let current = variable;
   for (let depth = 0; depth < MAX_TRANSPARENT_ALIAS_DEPTH; depth += 1) {
@@ -456,7 +462,7 @@ function resolveWidenedBinding(variable, scopes, boundary, assertedAt) {
       return null;
     }
 
-    const widened = widenedBinding(current, scopes, declarator);
+    const widened = widenedBinding(current, resolveVariable, declarator);
     if (widened !== null) {
       return widened;
     }
@@ -473,7 +479,7 @@ function resolveWidenedBinding(variable, scopes, boundary, assertedAt) {
     if (initializer.type !== "Identifier") {
       return null;
     }
-    current = resolvedVariableForIdentifier(scopes, initializer);
+    current = resolveVariable(initializer);
     if (current === null) {
       return null;
     }
@@ -511,14 +517,12 @@ function noWidenThenAssertRule({ roots }) {
       },
     },
     create(context) {
-      const filename = context.physicalFilename.replaceAll("\\", "/");
-      const cwd = context.cwd.replaceAll("\\", "/");
-      const repoPath = filename.startsWith(`${cwd}/`) ? filename.slice(cwd.length + 1) : filename;
+      const repoPath = repositoryPath(context);
       if (!roots.some((root) => repoPath === root || repoPath.startsWith(`${root}/`))) {
         return {};
       }
 
-      let scopes = [];
+      let resolveVariable;
       const checkAssertion = (node) => {
         if (isNestedAssertion(node)) {
           return;
@@ -528,12 +532,13 @@ function noWidenThenAssertRule({ roots }) {
           return;
         }
 
-        const variable = resolvedVariableForIdentifier(scopes, expression);
+        resolveVariable ??= createResolvedVariableLookup(context.sourceCode.scopeManager.scopes);
+        const variable = resolveVariable(expression);
         if (variable === null) {
           return;
         }
         const boundary = functionBoundary(node);
-        const widened = resolveWidenedBinding(variable, scopes, boundary, node.start);
+        const widened = resolveWidenedBinding(variable, resolveVariable, boundary, node.start);
         if (
           widened === null ||
           node.start <= widened.declaredAt ||
@@ -556,9 +561,6 @@ function noWidenThenAssertRule({ roots }) {
       };
 
       return {
-        Program() {
-          scopes = context.sourceCode.scopeManager.scopes;
-        },
         TSAsExpression: checkAssertion,
         TSTypeAssertion: checkAssertion,
       };
@@ -569,6 +571,12 @@ function noWidenThenAssertRule({ roots }) {
 export default {
   meta: { name: "openclaw-boundaries" },
   rules: {
+    "no-forced-process-exit": noForcedProcessExit,
+    "no-operator-permission-read": noOperatorPermissionRead,
+    "no-bundled-channel-bare-context-builder": noBundledChannelBareContextBuilder,
+    "no-operator-refusal-construction": noOperatorRefusalConstruction,
+    "no-recursive-readdir": noRecursiveReaddir,
+    "no-turn-authority-derivation": noTurnAuthorityDerivation,
     "no-raw-window-open-call": restrictedCallRule({
       allowedFiles: ["ui/src/lib/editor-links.ts", "ui/src/lib/open-external-url.ts"],
       roots: ["ui/src", "test/fixtures/oxlint-boundary-guards"],

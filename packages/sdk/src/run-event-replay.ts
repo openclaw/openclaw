@@ -1,19 +1,14 @@
 import { mergeChatStreamMessage, recoverTerminalReply } from "@openclaw/gateway-client";
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { computeBackoff, sleepWithAbort } from "@openclaw/retry";
 import {
-  isTerminalRunEvent,
-  projectAssistantRunEvent,
-  readChatProjection,
-  type AssistantProjection,
-} from "./chat-projection.js";
+  normalizeSessionKeyPreservingOpaquePeerIds,
+  parseAgentSessionKey,
+} from "@openclaw/session-url-contract/session-key-normalization";
+import { isTerminalRunEvent, readChatProjection } from "./chat-projection.js";
 import { EventHub } from "./event-hub.js";
 import { normalizeGatewayEvent } from "./normalize.js";
-import {
-  matchesUnsubscribedSession,
-  readUnsubscribedSession,
-  type ReplaySessionScope,
-} from "./replay-scope.js";
 import { resolveSdkRunWaitStatus } from "./run-terminal.js";
 import {
   readGatewayEventReceipt,
@@ -23,14 +18,105 @@ import {
 } from "./transport.js";
 import type { GatewayEvent, OpenClawEvent } from "./types.js";
 
+type AssistantProjection = { itemId?: string; text: string };
+
+function projectAssistantRunEvent(
+  event: OpenClawEvent,
+  previous: AssistantProjection | undefined,
+): { event: OpenClawEvent; assistant: AssistantProjection | undefined } | undefined {
+  if (event.raw?.event !== "agent" || asRecord(event.raw.payload).stream !== "assistant") {
+    return undefined;
+  }
+  const data = asRecord(event.data);
+  if (typeof data.text !== "string" && typeof data.delta !== "string") {
+    return undefined;
+  }
+  const itemId = typeof data.itemId === "string" ? data.itemId : undefined;
+  let text = typeof data.text === "string" ? data.text : undefined;
+  if (
+    text === undefined &&
+    typeof data.delta === "string" &&
+    (data.replace === true || (previous && previous.itemId === itemId))
+  ) {
+    text = (data.replace === true ? "" : (previous?.text ?? "")) + data.delta;
+  }
+  return {
+    event: text === undefined ? event : { ...event, data: { ...data, text } },
+    assistant: text === undefined ? undefined : { itemId, text },
+  };
+}
+
 const MAX_REPLAY_RUNS = 100;
 const MAX_REPLAY_EVENTS_PER_RUN = 500;
 const MAX_UNAVAILABLE_RECOVERY_OBSERVATIONS = 4;
 
+type ReplaySessionScope = { sessionKey?: string; agentId?: string; sessionId?: string };
+type UnsubscribedSession = {
+  key: string;
+  requestKey: string;
+  agentId?: string;
+  requestedAgentId?: string;
+};
+
+function readUnsubscribedSession(
+  params: unknown,
+  response: unknown,
+): UnsubscribedSession | undefined {
+  const result = asRecord(response);
+  if (result.subscribed !== false || typeof result.key !== "string") {
+    return undefined;
+  }
+  const request = asRecord(params);
+  const key = normalizeSessionKeyPreservingOpaquePeerIds(result.key);
+  const owner = parseAgentSessionKey(key)?.agentId;
+  const requestedAgentId =
+    typeof request.agentId === "string" ? normalizeAgentId(request.agentId) : undefined;
+  const requestKey = normalizeSessionKeyPreservingOpaquePeerIds(
+    typeof request.key === "string" ? request.key : undefined,
+  );
+  return {
+    key,
+    requestKey,
+    agentId:
+      owner ??
+      requestedAgentId ??
+      (key === "global" ? parseAgentSessionKey(requestKey)?.agentId : undefined),
+    requestedAgentId,
+  };
+}
+
+function matchesUnsubscribedSession(
+  scope: ReplaySessionScope,
+  subscription: UnsubscribedSession,
+): boolean {
+  const key = normalizeSessionKeyPreservingOpaquePeerIds(scope.sessionKey);
+  const owner = scope.agentId ?? parseAgentSessionKey(key)?.agentId;
+  if (owner && normalizeAgentId(owner) !== subscription.agentId) {
+    return false;
+  }
+  if (subscription.agentId && !owner) {
+    return (
+      subscription.requestedAgentId === undefined &&
+      key === subscription.requestKey &&
+      key !== "global" &&
+      key !== "unknown" &&
+      !key.startsWith("agent:")
+    );
+  }
+  if (key === subscription.key || key === subscription.requestKey) {
+    return true;
+  }
+  return (
+    key !== "global" &&
+    key !== "unknown" &&
+    !key.startsWith("agent:") &&
+    (key === parseAgentSessionKey(subscription.key)?.rest ||
+      key === parseAgentSessionKey(subscription.requestKey)?.rest)
+  );
+}
+
 function recoveryRetryDelay(attempt: number): number {
   const base = computeBackoff({ initialMs: 1_000, maxMs: 25_000, factor: 2, jitter: 0 }, attempt);
-  // Match Gateway reconnect's positive 20% spread, including its 25–30s cap
-  // interval, without clamping random draws into a synchronized retry spike.
   return Math.ceil(base * (1 + Math.random() * 0.2));
 }
 
@@ -40,7 +126,6 @@ type ReplayRun = {
   assistant?: AssistantProjection;
   scope?: ReplaySessionScope;
   textReceipt?: GatewayEventReceipt;
-  acceptanceReceipt?: GatewayEventReceipt;
   textRevision: number;
   activityRevision: number;
   unavailableObservations: number;
@@ -54,7 +139,6 @@ type ReplayRun = {
   recovery?: AbortController;
 };
 
-/** Owns normalized event publication, retained run text, and delivery-lifetime retirement. */
 export class SdkRunReplay {
   readonly events = new EventHub<OpenClawEvent>();
   private readonly replayByRunId = new Map<string, ReplayRun>();
@@ -108,7 +192,6 @@ export class SdkRunReplay {
   }
 
   noteRunAcceptance(params: unknown, response: unknown): void {
-    const receipt = takeGatewayResponseReceipt(response);
     if (this.closed || this.streamEnded) {
       return;
     }
@@ -124,9 +207,6 @@ export class SdkRunReplay {
     run.owned = true;
     run.unavailableObservations = 0;
     run.recoveryExhausted = false;
-    if (receipt) {
-      run.acceptanceReceipt = { epoch: receipt.epoch, order: receipt.order };
-    }
     run.outstanding ||= !run.settled;
     const key = result.sessionKey ?? request.sessionKey ?? request.key;
     run.scope = {
@@ -176,8 +256,6 @@ export class SdkRunReplay {
     if (projection?.state === "delta") {
       replay.chatMessage = mergeChatStreamMessage(replay.chatMessage, projection.payload);
       if (replay.chatMessage !== undefined) {
-        // Retained normalized events keep a baseline even when the raw prefix is
-        // evicted. `raw` and rawEvents() still describe the received wire frame.
         event = { ...event, data: { ...projection.payload, message: replay.chatMessage } };
       }
     } else if (projection || isTerminalRunEvent(event)) {
@@ -268,18 +346,6 @@ export class SdkRunReplay {
       if (!replay.scope || !matchesUnsubscribedSession(replay.scope, subscription)) {
         continue;
       }
-      if (
-        receipt &&
-        [replay.textReceipt, replay.acceptanceReceipt].some(
-          (observed) =>
-            observed &&
-            (observed.epoch === receipt.epoch
-              ? observed.order > receipt.order
-              : observed.epoch.current || !receipt.epoch.current),
-        )
-      ) {
-        continue;
-      }
       delete replay.chatMessage;
       delete replay.assistant;
       if (replay.observers === 0) {
@@ -298,7 +364,6 @@ export class SdkRunReplay {
     }
     const events = this.events.stream((event) => event.raw === watermark)[Symbol.asyncIterator]();
     try {
-      // Projection failure cannot undo an acknowledged transport transition.
       await events.next().catch(() => undefined);
     } finally {
       await events.return?.();
@@ -535,7 +600,6 @@ export class SdkRunReplay {
       return;
     }
     let retained = 0;
-    // Active baselines cannot be evicted: later wire frames contain only suffixes.
     for (const [runId, candidate] of [...this.replayByRunId].toReversed()) {
       if (
         candidate.chatMessage === undefined &&

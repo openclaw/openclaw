@@ -1,19 +1,18 @@
-// Thread-binding policy resolution for channel/account session spawning.
 import {
   asNonNegativeFiniteNumber,
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { normalizeAccountId } from "../routing/session-key.js";
 import {
   resolveThreadBindingLifecycle as resolveSharedThreadBindingLifecycle,
   type ThreadBindingLifecycleRecord,
 } from "../shared/thread-binding-lifecycle.js";
 import { asBoolean } from "../utils/boolean.js";
-import { resolveChannelDefaultBindingPlacement } from "./conversation-resolution.js";
 
-export { resolveThreadBindingLifecycle } from "../shared/thread-binding-lifecycle.js";
+export { supportsThreadBindingSpawn as supportsAutomaticThreadBindingSpawn } from "./conversation-resolution.js";
 
 const DEFAULT_THREAD_BINDING_IDLE_HOURS = 24;
 const DEFAULT_THREAD_BINDING_MAX_AGE_HOURS = 0;
@@ -31,10 +30,8 @@ type ChannelThreadBindingsContainerShape = {
   accounts?: Record<string, { threadBindings?: SessionThreadBindingsConfigShape } | undefined>;
 };
 
-/** Thread-bound session type controlled by spawn policy. */
 type ThreadBindingSpawnKind = "subagent" | "acp";
 
-/** Effective per-channel/account policy for creating thread-bound sessions. */
 type ThreadBindingSpawnPolicy = {
   channel: string;
   accountId: string;
@@ -43,13 +40,7 @@ type ThreadBindingSpawnPolicy = {
   defaultSpawnContext: ThreadBindingSpawnContext;
 };
 
-/** Starting transcript mode for a spawned thread-bound session. */
 type ThreadBindingSpawnContext = "isolated" | "fork";
-
-/** Returns true when top-level commands should spawn in a child thread by default. */
-export function supportsAutomaticThreadBindingSpawn(channel: string): boolean {
-  return resolveChannelDefaultBindingPlacement(channel) === "child";
-}
 
 function resolveThreadBindingHoursMs(raw: unknown, fallbackHours: number): number {
   const hours = asNonNegativeFiniteNumber(raw) ?? fallbackHours;
@@ -60,7 +51,6 @@ function resolveThreadBindingHoursMs(raw: unknown, fallbackHours: number): numbe
   return Math.min(durationMs, MAX_DATE_TIMESTAMP_MS);
 }
 
-/** Resolves thread-binding idle timeout with channel/account override before session default. */
 export function resolveThreadBindingIdleTimeoutMs(params: {
   channelIdleHoursRaw: unknown;
   sessionIdleHoursRaw: unknown;
@@ -71,7 +61,6 @@ export function resolveThreadBindingIdleTimeoutMs(params: {
   );
 }
 
-/** Resolves thread-binding max age with channel/account override before session default. */
 export function resolveThreadBindingMaxAgeMs(params: {
   channelMaxAgeHoursRaw: unknown;
   sessionMaxAgeHoursRaw: unknown;
@@ -82,7 +71,6 @@ export function resolveThreadBindingMaxAgeMs(params: {
   );
 }
 
-/** Computes the effective expiry timestamp for a thread-binding lifecycle record. */
 export function resolveThreadBindingEffectiveExpiresAt(params: {
   record: ThreadBindingLifecycleRecord;
   defaultIdleTimeoutMs: number;
@@ -91,7 +79,6 @@ export function resolveThreadBindingEffectiveExpiresAt(params: {
   return resolveSharedThreadBindingLifecycle(params).expiresAt;
 }
 
-/** Resolves the effective enabled flag for thread bindings. */
 export function resolveThreadBindingsEnabled(params: {
   channelEnabledRaw: unknown;
   sessionEnabledRaw: unknown;
@@ -108,10 +95,13 @@ function resolveChannelThreadBindings(params: {
   account?: SessionThreadBindingsConfigShape;
 } {
   const channels = params.cfg.channels as Record<string, unknown> | undefined;
-  const channelConfig = channels?.[normalizeLowercaseStringOrEmpty(params.channel)] as
-    | ChannelThreadBindingsContainerShape
-    | undefined;
-  const accountConfig = channelConfig?.accounts?.[normalizeAccountId(params.accountId)];
+  const channel = normalizeLowercaseStringOrEmpty(params.channel);
+  const channelConfig = channels?.[channel] as ChannelThreadBindingsContainerShape | undefined;
+  const accountConfig = resolveChannelAccountEntry(
+    channelConfig?.accounts,
+    normalizeAccountId(params.accountId),
+    channel,
+  );
   return {
     root: channelConfig?.threadBindings,
     account: accountConfig?.threadBindings,
@@ -122,7 +112,6 @@ function normalizeSpawnContext(value: unknown): ThreadBindingSpawnContext | unde
   return value === "isolated" || value === "fork" ? value : undefined;
 }
 
-/** Resolves effective spawn policy from account, channel, then global thread-binding config. */
 export function resolveThreadBindingSpawnPolicy(params: {
   cfg: OpenClawConfig;
   channel: string;
@@ -156,7 +145,6 @@ export function resolveThreadBindingSpawnPolicy(params: {
   };
 }
 
-/** Resolves idle timeout for a concrete channel/account config scope. */
 export function resolveThreadBindingIdleTimeoutMsForChannel(params: {
   cfg: OpenClawConfig;
   channel: string;
@@ -169,7 +157,6 @@ export function resolveThreadBindingIdleTimeoutMsForChannel(params: {
   });
 }
 
-/** Resolves max age for a concrete channel/account config scope. */
 export function resolveThreadBindingMaxAgeMsForChannel(params: {
   cfg: OpenClawConfig;
   channel: string;
@@ -182,7 +169,6 @@ export function resolveThreadBindingMaxAgeMsForChannel(params: {
   });
 }
 
-/** Formats the user-facing error for disabled thread bindings. */
 export function formatThreadBindingDisabledError(params: {
   channel: string;
   accountId: string;
@@ -191,7 +177,6 @@ export function formatThreadBindingDisabledError(params: {
   return `Thread bindings are disabled for ${params.channel} (set channels.${params.channel}.threadBindings.enabled=true to override for this account, or session.threadBindings.enabled=true globally).`;
 }
 
-/** Formats the user-facing error for disabled thread-bound session spawning. */
 export function formatThreadBindingSpawnDisabledError(params: {
   channel: string;
   accountId: string;

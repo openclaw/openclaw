@@ -1,3 +1,4 @@
+import { registerListener } from "../../../src/shared/listeners.js";
 import type { AgentsListResult } from "../api/types.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "../lib/sessions/session-key.ts";
 import type { UiPreferences } from "./settings.ts";
@@ -12,43 +13,16 @@ type AgentSelectionGateway = {
   subscribe: (listener: (snapshot: AgentSelectionGateway["snapshot"]) => void) => () => void;
 };
 
-type AgentSelectionPersistence = {
-  load: (gatewayUrl: string) => string | null;
-  save: (gatewayUrl: string, selectedAgentId: string | null) => void;
-};
-
-type AgentSelectionRoster = {
-  readonly state: { agentsList: AgentsListResult | null };
-  subscribe: (listener: () => void) => () => void;
-};
-
-type AgentSelectionPreferences = {
-  readonly settings: Pick<
-    UiPreferences,
-    "gatewayUrl" | "sidebarAgentsMode" | "sidebarPreTeamScope"
-  >;
-  patch: (patch: Pick<UiPreferences, "sidebarPreTeamScope">) => void;
-  subscribe: (listener: () => void) => () => void;
-};
-
 type AgentSelectionState = {
   selectedId: string | null;
-  /** Agent filter shared by agent-owned pages; null exposes all agents. */
   scopeId: string | null;
 };
 
-export type AgentSelectionCapability = {
-  readonly state: AgentSelectionState;
-  /** Changes on explicit selection intent or Gateway replacement, including same-id intent. */
-  readonly intentRevision: number;
-  set: (agentId: string | null, options?: { background?: boolean }) => void;
-  setScope: (agentId: string | null) => void;
-  subscribe: (listener: (state: AgentSelectionState) => void) => () => void;
-};
+export type AgentSelectionCapability = Omit<
+  ReturnType<typeof createAgentSelectionCapability>,
+  "dispose"
+>;
 
-/** Change application ownership before the Gateway session so every navigation
- * caller observes one ordered state transition. Canonical global keys need the
- * explicit agent carried by their data-plane event or owning UI surface. */
 export function selectApplicationSession(params: {
   selection: Pick<AgentSelectionCapability, "set">;
   gateway: { setSessionKey: (sessionKey: string) => void };
@@ -69,39 +43,47 @@ export function selectApplicationSession(params: {
 
 export function createAgentSelectionCapability(
   gateway: AgentSelectionGateway,
-  roster: AgentSelectionRoster,
-  persistence?: AgentSelectionPersistence,
-  preferences?: AgentSelectionPreferences,
+  roster: {
+    readonly state: { agentsList: AgentsListResult | null };
+    subscribe: (listener: () => void) => () => void;
+  },
+  persistence?: {
+    load: (gatewayUrl: string) => string | null;
+    save: (gatewayUrl: string, selectedAgentId: string | null) => void;
+  },
+  preferences?: {
+    readonly settings: Pick<
+      UiPreferences,
+      "gatewayUrl" | "sidebarAgentsMode" | "sidebarPreTeamScope"
+    >;
+    patch: (patch: Pick<UiPreferences, "sidebarPreTeamScope">) => void;
+    subscribe: (listener: () => void) => () => void;
+  },
   options: { requireConfiguredAgent?: boolean } = {},
-): AgentSelectionCapability & { dispose: () => void } {
+) {
   const reconcileSelectedId = (value: string | null): string | null => {
     const selectedId = value?.trim() ? normalizeAgentId(value) : null;
     const agentsList = roster.state.agentsList;
-    if (options.requireConfiguredAgent) {
-      const agents = agentsList?.agents.filter((agent) => agent.kind !== "system") ?? [];
-      const hasAgent = (id: string | null) =>
-        agents.some((agent) => normalizeAgentId(agent.id) === id);
-      const defaultId = agentsList ? normalizeAgentId(agentsList.defaultId) : null;
-      return hasAgent(selectedId)
-        ? selectedId
-        : hasAgent(defaultId)
-          ? defaultId
-          : agents[0]
-            ? normalizeAgentId(agents[0].id)
-            : null;
-    }
-    if (!agentsList || agentsList.agents.length === 0) {
+    if (!agentsList && !options.requireConfiguredAgent) {
       return selectedId;
     }
-    const defaultId = normalizeAgentId(agentsList.defaultId);
-    return !selectedId ||
-      !agentsList.agents.some((agent) => normalizeAgentId(agent.id) === selectedId)
-      ? defaultId
-      : selectedId;
+    const agents =
+      agentsList?.agents.filter(
+        (agent) => !options.requireConfiguredAgent || agent.kind !== "system",
+      ) ?? [];
+    const hasAgent = (id: string | null) =>
+      agents.some((agent) => normalizeAgentId(agent.id) === id);
+    const defaultId = agentsList ? normalizeAgentId(agentsList.defaultId) : null;
+    return hasAgent(selectedId)
+      ? selectedId
+      : hasAgent(defaultId)
+        ? defaultId
+        : agents[0]
+          ? normalizeAgentId(agents[0].id)
+          : null;
   };
   const resolveScopeId = (value: string | null): string | null => {
     const scopeId = value?.trim() ? normalizeAgentId(value) : null;
-    // System agents remain valid concrete chat targets, but never become shared page filters.
     const isSystem = roster.state.agentsList?.agents.some(
       (agent) => agent.kind === "system" && normalizeAgentId(agent.id) === scopeId,
     );
@@ -115,8 +97,6 @@ export function createAgentSelectionCapability(
       ? normalizeAgentId(gateway.snapshot.assistantAgentId)
       : null;
   const initialSelectedId = reconcileSelectedId(initialId);
-  // Deep links may arrive before the roster. Keep their intent private until
-  // it is a configured target, so consumers cannot issue RPCs to an unknown id.
   let pendingConfiguredId =
     options.requireConfiguredAgent && !roster.state.agentsList && persistedId
       ? normalizeAgentId(persistedId)
@@ -149,20 +129,24 @@ export function createAgentSelectionCapability(
   }
   const listeners = new Set<(next: AgentSelectionState) => void>();
   let intentRevision = 0;
+  let publishedIntentRevision = intentRevision;
 
   const publish = (next: AgentSelectionState) => {
     const selectedId = reconcileSelectedId(next.selectedId);
-    // Selection and page scope move together when a configured agent vanishes.
-    // Otherwise route-derived agent ids keep sending agent-scoped RPCs to a dead target.
     const scopeId = options.requireConfiguredAgent
       ? selectedId
       : teamMode || selectedId === next.selectedId
         ? next.scopeId
         : selectedId;
     const reconciled = { selectedId, scopeId: resolveScopeId(scopeId) };
-    if (state.selectedId === reconciled.selectedId && state.scopeId === reconciled.scopeId) {
+    if (
+      state.selectedId === reconciled.selectedId &&
+      state.scopeId === reconciled.scopeId &&
+      publishedIntentRevision === intentRevision
+    ) {
       return;
     }
+    publishedIntentRevision = intentRevision;
     state = reconciled;
     for (const listener of listeners) {
       listener(state);
@@ -170,8 +154,6 @@ export function createAgentSelectionCapability(
   };
 
   const stopPreferences = preferences?.subscribe(() => {
-    // The preference owner refreshes first on Gateway changes; selection handles
-    // that transition below without restoring the previous Gateway's filter.
     if (gateway.connection.gatewayUrl !== gatewayUrl) {
       return;
     }
@@ -179,6 +161,7 @@ export function createAgentSelectionCapability(
     if (nextTeamMode === teamMode) {
       return;
     }
+    intentRevision += 1;
     teamMode = nextTeamMode;
     if (teamMode) {
       previousScopeId = state.scopeId;
@@ -210,14 +193,9 @@ export function createAgentSelectionCapability(
         preferences?.settings.sidebarPreTeamScope === undefined && !roster.state.agentsList;
       scopeNeedsRoster = !teamMode && previousScopeNeedsRoster;
       configuredIds.clear();
-      // AgentCapability subscribes first and clears the old roster on a
-      // connection change, so a target Gateway's saved id is not judged
-      // against the previous Gateway's agents.
       publish({ selectedId, scopeId: teamMode ? null : previousScopeId });
       return;
     }
-    // A reconnect publishes a transient null before hello. Keep the last
-    // implicit default selected until the next authoritative default arrives.
     if (assistantChanged && followsGatewayDefault && nextAssistantAgentId) {
       if (!teamMode) {
         scopeNeedsRoster = !roster.state.agentsList;
@@ -249,9 +227,7 @@ export function createAgentSelectionCapability(
       roster.state.agentsList?.agents.map((agent) => normalizeAgentId(agent.id)),
     );
     let scopeId = state.scopeId;
-    if (nextIds.size > 0) {
-      // A saved selection can disappear before the first roster arrives. Explicit
-      // historical page filters remain valid even when they are no longer configured.
+    if (roster.state.agentsList) {
       if (
         previousScopeId &&
         (previousScopeNeedsRoster || configuredIds.has(previousScopeId)) &&
@@ -274,8 +250,6 @@ export function createAgentSelectionCapability(
       }
       configuredIds = nextIds;
     }
-    // Re-enable implicit ownership before publishing the roster fallback. A
-    // synchronous subscriber may establish a new explicit owner during publish.
     if (!followsGatewayDefault && reconcileSelectedId(state.selectedId) !== state.selectedId) {
       followsGatewayDefault = true;
       persistence?.save(gatewayUrl, null);
@@ -291,15 +265,12 @@ export function createAgentSelectionCapability(
   });
 
   const setSelectedId = (agentId: string | null, intent?: { background?: boolean }) => {
-    // Route hydration binds ownership without promoting its roster above the transcript.
     if (!intent?.background) {
       intentRevision += 1;
     }
     const selectedId = agentId?.trim() ? normalizeAgentId(agentId) : null;
     pendingConfiguredId =
       options.requireConfiguredAgent && !roster.state.agentsList ? selectedId : null;
-    // Team navigation changes chat ownership without replacing a page's filter.
-    // Establish ownership before publish notifies synchronous subscribers.
     followsGatewayDefault =
       !selectedId || (!pendingConfiguredId && reconcileSelectedId(selectedId) !== selectedId);
     if (!teamMode) {
@@ -316,19 +287,18 @@ export function createAgentSelectionCapability(
       return intentRevision;
     },
     set: setSelectedId,
-    setScope(agentId) {
+    setScope(agentId: string | null) {
       if (options.requireConfiguredAgent) {
         setSelectedId(agentId);
         return;
       }
+      intentRevision += 1;
       scopeNeedsRoster = false;
       const scopeId = agentId?.trim() ? normalizeAgentId(agentId) : null;
       publish({ ...state, scopeId });
     },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribe: (listener: (state: AgentSelectionState) => void) =>
+      registerListener(listeners, listener),
     dispose() {
       stopPreferences?.();
       stopGateway();

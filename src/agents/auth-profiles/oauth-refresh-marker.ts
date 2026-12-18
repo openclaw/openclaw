@@ -1,5 +1,4 @@
 import { hash, randomBytes } from "node:crypto";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OAuthCredential } from "./types.js";
 
 const OAUTH_REFRESH_FENCE_PREFIX = "openclaw-oauth-refresh-fence:v1:";
@@ -29,8 +28,6 @@ function buildOAuthRefreshSecretDigest(params: {
     params.kind,
     params.secret,
   ]);
-  // Refresh markers correlate provider-issued high-entropy OAuth token generations;
-  // they are not used for password storage or credential verification.
   return hash("sha256", generationInput, "hex");
 }
 
@@ -58,39 +55,6 @@ function parseOAuthRefreshFence(credential: OAuthRefreshFenceCredential | undefi
   };
 }
 
-/** Secret-free claim identity from already-owned credential publication facts. */
-export function readPendingOAuthRefreshClaimId(credential: unknown): string | undefined {
-  if (
-    !isRecord(credential) ||
-    credential.type !== "oauth" ||
-    typeof credential.access !== "string" ||
-    typeof credential.refresh !== "string" ||
-    credential.expires !== 1
-  ) {
-    return undefined;
-  }
-  const marker = parseOAuthRefreshFence({
-    type: "oauth",
-    access: credential.access,
-    refresh: credential.refresh,
-    expires: credential.expires,
-  });
-  return marker?.state === "pending" ? marker.claimId : undefined;
-}
-
-export function captureOAuthRefreshClaimPublication(
-  profiles: Record<string, unknown>,
-  profileIds: Iterable<string>,
-): ReadonlyMap<string, string | undefined> {
-  return new Map(
-    [...profileIds].map((profileId) => [
-      profileId,
-      readPendingOAuthRefreshClaimId(profiles[profileId]),
-    ]),
-  );
-}
-
-/** Replace one claimed OAuth generation with an inert, schema-valid durable marker. */
 export function createOAuthRefreshFence(params: {
   profileId: string;
   credential: OAuthCredential;
@@ -100,44 +64,45 @@ export function createOAuthRefreshFence(params: {
     refresh,
     expires: _expires,
     idToken: _idToken,
+    dpop: _dpop,
     oauthRef: _oauthRef,
     copyToAgents: _copyToAgents,
     ...rest
   } = params.credential;
   const claimId = randomBytes(16).toString("hex");
+  const marker = (kind: "access" | "refresh", secret: string) =>
+    `${OAUTH_REFRESH_FENCE_PREFIX}${claimId}:${kind}:${buildOAuthRefreshSecretDigest({
+      profileId: params.profileId,
+      provider: params.credential.provider,
+      kind,
+      secret,
+    })}`;
   return {
     ...rest,
     type: "oauth",
     provider: params.credential.provider,
-    access: `${OAUTH_REFRESH_FENCE_PREFIX}${claimId}:access:${buildOAuthRefreshSecretDigest({
-      profileId: params.profileId,
-      provider: params.credential.provider,
-      kind: "access",
-      secret: access,
-    })}`,
-    refresh: `${OAUTH_REFRESH_FENCE_PREFIX}${claimId}:refresh:${buildOAuthRefreshSecretDigest({
-      profileId: params.profileId,
-      provider: params.credential.provider,
-      kind: "refresh",
-      secret: refresh,
-    })}`,
+    access: marker("access", access),
+    refresh: marker("refresh", refresh),
     expires: 1,
   };
 }
 
-/** True only for the exact v1 inert marker shape written by the refresh owner. */
 export function isOAuthRefreshFence(credential: OAuthRefreshFenceCredential | undefined): boolean {
   return parseOAuthRefreshFence(credential) !== undefined;
 }
 
-/** True only while the durable refresh owner may still settle its claim. */
+export function isFailedOAuthRefreshFence(
+  credential: OAuthRefreshFenceCredential | undefined,
+): boolean {
+  return parseOAuthRefreshFence(credential)?.state === "failed";
+}
+
 export function isPendingOAuthRefreshFence(
   credential: OAuthRefreshFenceCredential | undefined,
 ): boolean {
   return parseOAuthRefreshFence(credential)?.state === "pending";
 }
 
-/** Mark a failed owner terminal without restoring its single-use refresh generation. */
 export function createFailedOAuthRefreshFence(credential: OAuthCredential): OAuthCredential {
   const fence = parseOAuthRefreshFence(credential);
   if (!fence || fence.state === "failed") {
@@ -150,7 +115,6 @@ export function createFailedOAuthRefreshFence(credential: OAuthCredential): OAut
   };
 }
 
-/** True when two persisted values share the same single-use refresh generation. */
 export function isSameOAuthRefreshGeneration(params: {
   profileId: string;
   left: OAuthCredential;
@@ -165,8 +129,7 @@ export function isSameOAuthRefreshGeneration(params: {
   );
 }
 
-/** The same secret-free generation identity for a credential and its durable fence. */
-export function readOAuthRefreshGenerationDigest(params: {
+function readOAuthRefreshGenerationDigest(params: {
   profileId: string;
   credential: OAuthCredential;
 }): string {

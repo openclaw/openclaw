@@ -1,372 +1,569 @@
-/**
- * Auth-profile failure persistence tests.
- * Exercises lock-based usage updates, provider bypasses, and cooldown
- * persistence against temporary SQLite-backed stores.
- */
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, assert, describe, expect, it, vi } from "vitest";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
+import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
+import { markAuthProfileSuccess } from "./auth-profiles/profiles.js";
+import { clearRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
 import {
-  createApiKeyCredential,
-  createAuthProfileStoreFixture,
-} from "./auth-profiles/credential-fixtures.test-support.js";
+  readPersistedAuthProfileStateRaw,
+  readPersistedAuthProfileStoreRaw,
+  writePersistedAuthProfileStateRaw,
+} from "./auth-profiles/sqlite.js";
+import {
+  ensureAuthProfileStore as loadStore,
+  saveAuthProfileStore as saveStore,
+} from "./auth-profiles/store-runtime.js";
+import type { AuthProfileStore, ProfileUsageStats } from "./auth-profiles/types.js";
+import { getStoredRateLimitReset } from "./auth-profiles/usage-state.js";
+import {
+  isProfileInCooldown,
+  markAuthProfileFailure as markFailure,
+  markAuthProfileBlockedUntil as blockUntil,
+  markInlineProviderApiKeyFailure as markInlineFailure,
+  resolveInlineProviderApiKeyUsageId as inlineUsageId,
+} from "./auth-profiles/usage.js";
 
 vi.mock("./cli-credentials.js", () => ({
   readCodexCliCredentialsCached: () => null,
   readMiniMaxCliCredentialsCached: () => null,
 }));
+// mock-isolation: Usage-state fixtures own the seeded profiles; ambient provider discovery must not add credentials.
+vi.mock("../plugins/provider-external-auth-core.js", async () =>
+  (await import("../plugins/provider-external-auth.test-support.js")).createExternalAuthMock(),
+);
 
-vi.mock("../plugins/provider-external-auth-core.js", () => ({
-  createProviderExternalAuthResolver: () => ({
-    resolveExternalAuthProfilesWithPlugins: () => [],
-  }),
-}));
-
-import { clearRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
-import { ensureAuthProfileStore, saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
-import {
-  markAuthProfileFailure,
-  markInlineProviderApiKeyFailure,
-  resolveInlineProviderApiKeyUsageId,
-} from "./auth-profiles/usage.js";
-
-type AuthProfileStore = ReturnType<typeof ensureAuthProfileStore>;
-
-let tempRoot = "";
-let tempCaseIndex = 0;
-
-beforeAll(() => {
-  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-auth-"));
-});
-
+const tempDirs = createTempDirTracker();
 afterAll(async () => {
   clearRuntimeAuthProfileStoreSnapshots();
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
-  fs.rmSync(tempRoot, { recursive: true, force: true });
+  tempDirs.cleanup();
 });
 
-function makeAgentDir(label = "case") {
-  tempCaseIndex += 1;
-  const agentDir = path.join(tempRoot, `${tempCaseIndex}-${label}`);
-  fs.mkdirSync(agentDir, { recursive: true });
-  return agentDir;
+const profileId = "anthropic:default";
+const apiKey = (provider: string, key: string) => ({ type: "api_key" as const, provider, key });
+const saveOptions = { filterExternalAuthProfiles: false, syncExternalCli: false };
+function fixture(usageStats?: AuthProfileStore["usageStats"]) {
+  const agentDir = tempDirs.make("openclaw-auth-");
+  const store: AuthProfileStore = {
+    version: 1,
+    profiles: {
+      [profileId]: apiKey("anthropic", "sk-default"),
+      "local:default": apiKey("local", "synthetic-key"),
+    },
+    usageStats,
+  };
+  saveStore(store, agentDir, saveOptions);
+  return { store: loadStore(agentDir), agentDir };
 }
 
-async function withAuthProfileStore(
-  fn: (ctx: { agentDir: string; store: AuthProfileStore }) => Promise<void>,
-): Promise<void> {
-  const agentDir = makeAgentDir("store");
-  saveAuthProfileStore(
-    createAuthProfileStoreFixture({
-      "anthropic:default": createApiKeyCredential("anthropic", "sk-default"),
-      "openrouter:default": createApiKeyCredential("openrouter", "sk-or-default"),
-    }),
-    agentDir,
-    { filterExternalAuthProfiles: false, syncExternalCli: false },
+it("does not overwrite fresher credentials with a stale runtime snapshot", async () => {
+  const auth = fixture();
+  saveStore(
+    { ...auth.store, profiles: { [profileId]: apiKey("anthropic", "sk-fresh") } },
+    auth.agentDir,
+    saveOptions,
   );
+  expect(auth.store.profiles[profileId]).toMatchObject({ key: "sk-default" });
+  await markFailure({ ...auth, profileId, reason: "rate_limit", retryAfterMs: 60_000 });
+  clearRuntimeAuthProfileStoreSnapshots();
+  const reloaded = loadStore(auth.agentDir);
+  expect(reloaded.profiles[profileId]).toMatchObject({ type: "api_key", key: "sk-fresh" });
+  expect(reloaded.usageStats?.[profileId]?.cooldownUntil).toEqual(expect.any(Number));
+});
 
-  const store = ensureAuthProfileStore(agentDir);
-  await fn({ agentDir, store });
-}
+it("records inline-key billing backoff without creating an auth profile", async () => {
+  const auth = fixture();
+  const startedAt = Date.now();
+  await markInlineFailure({ ...auth, provider: "anthropic", reason: "billing" });
+  const usageId = inlineUsageId("anthropic");
+  const stats = auth.store.usageStats?.[usageId];
+  expect(auth.store.profiles[usageId]).toBeUndefined();
+  expect(stats?.disabledReason).toBe("billing");
+  expect(loadStore(auth.agentDir).usageStats?.[usageId]?.disabledReason).toBe("billing");
+  assert(stats?.lastFailureAt !== undefined);
+  expect(stats.lastFailureAt).toBeGreaterThanOrEqual(startedAt);
+  expect(stats.lastFailureAt).toBeLessThanOrEqual(Date.now());
+  expect(stats.disabledUntil).toBe(stats.lastFailureAt + 10 * 60_000);
+});
 
-function expectCooldownInRange(remainingMs: number, minMs: number, maxMs: number): void {
-  expect(remainingMs).toBeGreaterThan(minMs);
-  expect(remainingMs).toBeLessThan(maxMs);
-}
+it("resets stale billing backoff and preserves its deadline on retry", async () => {
+  const now = Date.now();
+  const auth = fixture({
+    [profileId]: {
+      errorCount: 9,
+      failureCounts: { billing: 3 },
+      lastFailureAt: now - 48 * 60 * 60_000,
+    },
+  });
+  const fail = () => markFailure({ ...auth, profileId, reason: "billing" });
+  await fail();
+  const first = auth.store.usageStats?.[profileId];
+  expect(first).toMatchObject({ errorCount: 1, failureCounts: { billing: 1 } });
+  assert(first?.lastFailureAt !== undefined);
+  expect(first.lastFailureAt).toBeGreaterThanOrEqual(now);
+  expect(first.lastFailureAt).toBeLessThanOrEqual(Date.now());
+  const deadline = first.disabledUntil;
+  expect(deadline).toBe(first.lastFailureAt + 600_000);
+  await fail();
+  expect(auth.store.usageStats?.[profileId]?.disabledUntil).toBe(deadline);
+  expect(loadStore(auth.agentDir).usageStats?.[profileId]?.disabledUntil).toBe(deadline);
+});
 
-describe("markAuthProfileFailure", () => {
-  it("does not overwrite fresher on-disk credentials with a stale runtime snapshot", async () => {
-    const agentDir = makeAgentDir("stale-snapshot");
-    saveAuthProfileStore(
-      createAuthProfileStoreFixture({
-        "openai:default": createApiKeyCredential("openai", "sk-expired-old"),
-      }),
-      agentDir,
-      { filterExternalAuthProfiles: false, syncExternalCli: false },
-    );
-
-    const staleRuntimeStore: AuthProfileStore = createAuthProfileStoreFixture({
-      "openai:default": createApiKeyCredential("openai", "sk-expired-old"),
-    });
-
-    saveAuthProfileStore(
-      createAuthProfileStoreFixture({
-        "openai:default": createApiKeyCredential("openai", "sk-fresh-new"),
-      }),
-      agentDir,
-      { filterExternalAuthProfiles: false, syncExternalCli: false },
-    );
-
-    const staleCredential = staleRuntimeStore.profiles["openai:default"];
-    expect(staleCredential?.type).toBe("api_key");
-    expect(staleCredential && "key" in staleCredential ? staleCredential.key : undefined).toBe(
-      "sk-expired-old",
-    );
-
-    await markAuthProfileFailure({
-      store: staleRuntimeStore,
-      profileId: "openai:default",
-      reason: "rate_limit",
-      agentDir,
-    });
-
+describe("provider-driven rate-limit cooldowns", () => {
+  const model = "claude-test";
+  const hour = 60 * 60_000;
+  const reload = (agentDir: string) => {
     clearRuntimeAuthProfileStoreSnapshots();
-    const reloaded = ensureAuthProfileStore(agentDir);
-    const reloadedCredential = reloaded.profiles["openai:default"];
-    expect(reloadedCredential?.type).toBe("api_key");
+    return loadStore(agentDir);
+  };
+
+  it("keeps a longer local timeout out of the provider reset after a 429", async () => {
+    const timeoutUntil = Date.now() + 5 * 60_000;
+    const auth = fixture({
+      [profileId]: { cooldownReason: "timeout", cooldownUntil: timeoutUntil, cooldownModel: model },
+    });
+    const recordRetry = (retryAfterMs: number) =>
+      markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
+    await recordRetry(90_000);
+    await recordRetry(90_000);
+    const saved = reload(auth.agentDir);
+    expect(saved.usageStats?.[profileId]).toMatchObject({
+      cooldownUntil: timeoutUntil,
+      cooldownReason: "rate_limit",
+      lastRateLimitAt: expect.any(Number),
+    });
+    expect(getStoredRateLimitReset(saved, [profileId], model).rateLimitResetAt).toBeUndefined();
+
+    await recordRetry(10 * 60_000);
     expect(
-      reloadedCredential && "key" in reloadedCredential ? reloadedCredential.key : undefined,
-    ).toBe("sk-fresh-new");
-    expect(typeof reloaded.usageStats?.["openai:default"]?.cooldownUntil).toBe("number");
+      getStoredRateLimitReset(reload(auth.agentDir), [profileId], model).rateLimitResetAt,
+    ).toBeGreaterThan(timeoutUntil);
   });
 
-  it("disables billing failures for ~10 minutes by default (#135835)", async () => {
-    await withAuthProfileStore(async ({ agentDir, store }) => {
-      const startedAt = Date.now();
-      await markAuthProfileFailure({
-        store,
-        profileId: "anthropic:default",
-        reason: "billing",
-        agentDir,
-      });
-
-      const disabledUntil = store.usageStats?.["anthropic:default"]?.disabledUntil;
-      expect(typeof disabledUntil).toBe("number");
-      const remainingMs = (disabledUntil as number) - startedAt;
-      expectCooldownInRange(remainingMs, 9 * 60 * 1000, 11 * 60 * 1000);
-    });
-  });
-  it("records billing backoff for inline provider api keys without creating an auth profile", async () => {
-    await withAuthProfileStore(async ({ agentDir, store }) => {
-      const startedAt = Date.now();
-      await markInlineProviderApiKeyFailure({
-        store,
-        provider: "anthropic",
-        reason: "billing",
-        agentDir,
-      });
-
-      const usageId = resolveInlineProviderApiKeyUsageId("anthropic");
-      const stats = store.usageStats?.[usageId];
-      expect(store.profiles[usageId]).toBeUndefined();
-      expect(stats?.disabledReason).toBe("billing");
-      expect(ensureAuthProfileStore(agentDir).usageStats?.[usageId]?.disabledReason).toBe(
-        "billing",
-      );
-      expect(typeof stats?.disabledUntil).toBe("number");
-      const remainingMs = (stats?.disabledUntil as number) - startedAt;
-      expectCooldownInRange(remainingMs, 9 * 60 * 1000, 11 * 60 * 1000);
-    });
-  });
-
-  it("keeps persisted billing disabledUntil unchanged across mid-window retries", async () => {
-    await withAuthProfileStore(async ({ agentDir, store }) => {
-      await markAuthProfileFailure({
-        store,
-        profileId: "anthropic:default",
-        reason: "billing",
-        agentDir,
-      });
-
-      const firstDisabledUntil = store.usageStats?.["anthropic:default"]?.disabledUntil;
-      expect(typeof firstDisabledUntil).toBe("number");
-
-      await markAuthProfileFailure({
-        store,
-        profileId: "anthropic:default",
-        reason: "billing",
-        agentDir,
-      });
-
-      // A retry inside the window must not extend the lockout.
-      expect(store.usageStats?.["anthropic:default"]?.disabledUntil).toBe(firstDisabledUntil);
-    });
-  });
-
-  it("keeps persisted cooldownUntil unchanged across mid-window retries", async () => {
-    await withAuthProfileStore(async ({ agentDir, store }) => {
-      await markAuthProfileFailure({
-        store,
-        profileId: "anthropic:default",
-        reason: "rate_limit",
-        agentDir,
-      });
-
-      const firstCooldownUntil = store.usageStats?.["anthropic:default"]?.cooldownUntil;
-      expect(typeof firstCooldownUntil).toBe("number");
-
-      await markAuthProfileFailure({
-        store,
-        profileId: "anthropic:default",
-        reason: "rate_limit",
-        agentDir,
-      });
-
-      const secondCooldownUntil = store.usageStats?.["anthropic:default"]?.cooldownUntil;
-      expect(secondCooldownUntil).toBe(firstCooldownUntil);
-
-      const reloaded = ensureAuthProfileStore(agentDir);
-      expect(reloaded.usageStats?.["anthropic:default"]?.cooldownUntil).toBe(firstCooldownUntil);
-    });
-  });
-  it("records overloaded failures in the cooldown bucket", async () => {
-    await withAuthProfileStore(async ({ agentDir, store }) => {
-      await markAuthProfileFailure({
-        store,
-        profileId: "anthropic:default",
-        reason: "overloaded",
-        agentDir,
-      });
-
-      const stats = store.usageStats?.["anthropic:default"];
-      expect(typeof stats?.cooldownUntil).toBe("number");
-      expect(stats?.disabledUntil).toBeUndefined();
-      expect(stats?.disabledReason).toBeUndefined();
-      expect(stats?.failureCounts?.overloaded).toBe(1);
-    });
-  });
-
-  it("records timeout failures with model-scoped cooldown (#87462)", async () => {
-    await withAuthProfileStore(async ({ agentDir, store }) => {
-      await markAuthProfileFailure({
-        store,
-        profileId: "anthropic:default",
-        reason: "timeout",
-        modelId: "claude-sonnet-4.6",
-        agentDir,
-      });
-
-      const stats = store.usageStats?.["anthropic:default"];
-      expect(typeof stats?.cooldownUntil).toBe("number");
-      expect(stats?.cooldownReason).toBe("timeout");
-      // cooldownModel must be set so fallback models on the same profile
-      // can still bypass; otherwise one model's transient timeout takes
-      // down the whole provider chain (#87462).
-      expect(stats?.cooldownModel).toBe("claude-sonnet-4.6");
-      expect(stats?.failureCounts?.timeout).toBe(1);
-    });
-  });
-  it("disables auth_permanent failures for ~10 minutes by default", async () => {
-    await withAuthProfileStore(async ({ agentDir, store }) => {
-      const startedAt = Date.now();
-      await markAuthProfileFailure({
-        store,
-        profileId: "anthropic:default",
-        reason: "auth_permanent",
-        agentDir,
-      });
-
-      const stats = store.usageStats?.["anthropic:default"];
-      expect(typeof stats?.disabledUntil).toBe("number");
-      expect(stats?.disabledReason).toBe("auth_permanent");
-      // Should NOT set cooldownUntil (that's for transient errors)
-      expect(stats?.cooldownUntil).toBeUndefined();
-      const remainingMs = (stats?.disabledUntil as number) - startedAt;
-      expectCooldownInRange(remainingMs, 9 * 60 * 1000, 11 * 60 * 1000);
-    });
-  });
-
-  it("resets backoff counters outside the failure window", async () => {
-    const agentDir = makeAgentDir("reset-window");
-    const now = Date.now();
-    saveAuthProfileStore(
+  it("preserves a scoped timeout beyond its shorter provider reset across an upgrade", async () => {
+    const { agentDir } = fixture();
+    const start = Date.now();
+    const until = start + 30_000;
+    writePersistedAuthProfileStateRaw(
       {
         version: 1,
-        profiles: {
-          "anthropic:default": createApiKeyCredential("anthropic", "sk-default"),
-        },
         usageStats: {
-          "anthropic:default": {
-            errorCount: 9,
-            failureCounts: { billing: 3 },
-            lastFailureAt: now - 48 * 60 * 60 * 1000,
+          [profileId]: {
+            cooldownReason: "rate_limit",
+            cooldownUntil: until,
+            cooldownModel: model,
+            rateLimitReset: { at: start + 5_000, model },
+            lastRateLimitAt: start,
+            lastFailureAt: start,
+            errorCount: 1,
+            failureCounts: { timeout: 1 },
           },
         },
       },
       agentDir,
-      { filterExternalAuthProfiles: false, syncExternalCli: false },
     );
-
-    const store = ensureAuthProfileStore(agentDir);
-    await markAuthProfileFailure({
-      store,
-      profileId: "anthropic:default",
-      reason: "billing",
+    const fail = (modelId: string, retryAfterMs: number) =>
+      markFailure({
+        store: reload(agentDir),
+        agentDir,
+        profileId,
+        reason: "rate_limit",
+        modelId,
+        retryAfterMs,
+      });
+    await fail("second", 300_000);
+    const verify = () => {
+      const saved = reload(agentDir);
+      expect(isProfileInCooldown(saved, profileId, start + 6_000, model)).toBe(true);
+      expect(isProfileInCooldown(saved, profileId, until, model)).toBe(false);
+      expect(isProfileInCooldown(saved, profileId, start + 6_000, "healthy")).toBe(false);
+      expect(getStoredRateLimitReset(saved, [profileId], model).rateLimitResetAt).toBeUndefined();
+    };
+    verify();
+    expect(
+      getStoredRateLimitReset(reload(agentDir), [profileId], "second").rateLimitResetAt,
+    ).toBeGreaterThanOrEqual(start + 300_000);
+    await fail(model, 7_000);
+    verify();
+    await markAuthProfileSuccess({
+      store: reload(agentDir),
       agentDir,
+      profileId,
+      provider: "anthropic",
+      modelId: "second",
     });
-
-    expect(store.usageStats?.["anthropic:default"]?.errorCount).toBe(1);
-    expect(store.usageStats?.["anthropic:default"]?.failureCounts?.billing).toBe(1);
+    verify();
+    await fail(model, 60_000);
+    expect(
+      getStoredRateLimitReset(reload(agentDir), [profileId], model).rateLimitResetAt,
+    ).toBeGreaterThan(until);
   });
 
-  it("preserves rate-limit count after expiry so failed probes back off", async () => {
-    const agentDir = makeAgentDir("expired-cooldown");
-    const now = Date.now();
-    // Simulate state left on disk after 3 rapid failures within a 1-min cooldown
-    // window. The cooldown has since expired, but clearExpiredCooldowns() only
-    // ran in-memory and never persisted - so disk still carries errorCount: 3.
-    saveAuthProfileStore(
+  it("cools a rate-limited model down for exactly the provider's retry window", async () => {
+    const auth = fixture();
+    const before = Date.now();
+    const retryAfterMs = 36 * hour;
+    await markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
+    const after = Date.now();
+    const stats = reload(auth.agentDir).usageStats?.[profileId];
+    expect(stats).toMatchObject({ cooldownReason: "rate_limit", cooldownModel: model });
+    expect(stats?.cooldownUntil).toBeGreaterThanOrEqual(before + retryAfterMs);
+    expect(stats?.cooldownUntil).toBeLessThanOrEqual(after + retryAfterMs);
+    expect(stats?.failureCounts).toBeUndefined();
+    expect(stats?.errorCount).toBeUndefined();
+  });
+
+  it("leaves the profile usable when concurrent rate limits carry no provider timing", async () => {
+    const auth = fixture();
+    await Promise.all(
+      Array.from({ length: 12 }, () =>
+        markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model }),
+      ),
+    );
+    const store = reload(auth.agentDir);
+    expect(isProfileInCooldown(store, profileId, Date.now(), model)).toBe(false);
+    expect(store.usageStats?.[profileId]?.cooldownUntil).toBeUndefined();
+    expect(store.usageStats?.[profileId]?.failureCounts).toBeUndefined();
+    expect(store.usageStats?.[profileId]?.lastRateLimitAt).toEqual(expect.any(Number));
+  });
+
+  it("follows the latest provider deadline without escalating repeated failures", async () => {
+    const auth = fixture();
+    const fail = (retryAfterMs: number, modelId = model) =>
+      markFailure({ ...auth, profileId, reason: "rate_limit", modelId, retryAfterMs });
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await fail(60_000);
+    }
+    const repeated = reload(auth.agentDir).usageStats?.[profileId];
+    expect(repeated?.cooldownUntil).toBeLessThanOrEqual(Date.now() + 60_000);
+    expect(repeated?.failureCounts).toBeUndefined();
+
+    const before = Date.now();
+    await fail(2 * hour);
+    const extended = reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil;
+    expect(extended).toBeGreaterThanOrEqual(before + 2 * hour);
+    await fail(1_000);
+    expect(reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil).toBe(extended);
+  });
+
+  it("keeps overlapping retry deadlines independent across model successes", async () => {
+    const auth = fixture();
+    const fail = (retryAfterMs: number, modelId?: string) =>
+      markFailure({ ...auth, profileId, reason: "rate_limit", modelId, retryAfterMs });
+    await fail(2 * hour, model);
+    const extended = reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil;
+    assert(extended !== undefined);
+    const siblingStart = Date.now();
+    await fail(60_000, "sibling");
+    await fail(1_000, "sibling");
+    const shared = reload(auth.agentDir);
+    expect(isProfileInCooldown(shared, profileId, Date.now(), "healthy")).toBe(false);
+    expect(getStoredRateLimitReset(shared, [profileId], model).rateLimitResetAt).toBe(extended);
+    const sibling = getStoredRateLimitReset(shared, [profileId], "sibling").rateLimitResetAt;
+    assert(sibling !== undefined);
+    expect(sibling).toBeGreaterThanOrEqual(siblingStart + 60_000);
+    expect(sibling).toBeLessThanOrEqual(Date.now() + 60_000);
+    expect(isProfileInCooldown(shared, profileId, sibling, "sibling")).toBe(false);
+    expect(isProfileInCooldown(shared, profileId, sibling, model)).toBe(true);
+    const succeed = (modelId: string) =>
+      markAuthProfileSuccess({ ...auth, profileId, provider: "anthropic", modelId });
+    await succeed("healthy");
+    const after = reload(auth.agentDir);
+    expect(getStoredRateLimitReset(after, [profileId], model).rateLimitResetAt).toBe(extended);
+    expect(getStoredRateLimitReset(after, [profileId], "sibling").rateLimitResetAt).toBe(sibling);
+    await succeed(model);
+    const remaining = reload(auth.agentDir);
+    expect(isProfileInCooldown(remaining, profileId, Date.now(), model)).toBe(false);
+    expect(getStoredRateLimitReset(remaining, [profileId], "sibling").rateLimitResetAt).toBe(
+      sibling,
+    );
+    await fail(hour);
+    expect(isProfileInCooldown(reload(auth.agentDir), profileId, Date.now(), "healthy")).toBe(true);
+  });
+
+  it("keeps a saved provider deadline through a sibling 429 and a transport timeout", async () => {
+    const { agentDir } = fixture();
+    const at = Date.now() + 2 * hour;
+    writePersistedAuthProfileStateRaw(
       {
         version: 1,
-        profiles: {
-          "anthropic:default": createApiKeyCredential("anthropic", "sk-default"),
-        },
         usageStats: {
-          "anthropic:default": {
-            errorCount: 3,
-            failureCounts: { rate_limit: 3 },
-            lastFailureAt: now - 120_000, // 2 minutes ago
-            cooldownUntil: now - 60_000, // expired 1 minute ago
+          [profileId]: {
+            cooldownReason: "rate_limit",
+            cooldownModel: model,
+            cooldownUntil: at,
+            rateLimitReset: { at, model },
+            lastRateLimitAt: at - 2 * hour,
           },
         },
       },
       agentDir,
-      { filterExternalAuthProfiles: false, syncExternalCli: false },
     );
-
-    const store = ensureAuthProfileStore(agentDir);
-    await markAuthProfileFailure({
-      store,
-      profileId: "anthropic:default",
+    const reset = (modelId: string) =>
+      getStoredRateLimitReset(reload(agentDir), [profileId], modelId).rateLimitResetAt;
+    const limited = (modelId: string, now = Date.now()) =>
+      isProfileInCooldown(reload(agentDir), profileId, now, modelId);
+    expect(reset(model)).toBe(at);
+    expect(limited("healthy")).toBe(false);
+    await markFailure({
+      store: reload(agentDir),
+      agentDir,
+      profileId,
       reason: "rate_limit",
+      modelId: "second",
+      retryAfterMs: 60_000,
+    });
+    const second = reset("second");
+    assert(second !== undefined);
+    await markFailure({
+      store: reload(agentDir),
       agentDir,
+      profileId,
+      reason: "timeout",
+      modelId: "slow",
     });
-
-    const stats = store.usageStats?.["anthropic:default"];
-    // Expiry makes the profile eligible for a half-open probe; a failed probe
-    // keeps the consecutive count so the next retry grows from 2m to 4m.
-    expect(stats?.errorCount).toBe(1);
-    expect(stats?.failureCounts?.rate_limit).toBe(4);
-    const cooldownMs = (stats?.cooldownUntil ?? 0) - now;
-    expectCooldownInRange(cooldownMs, 235_000, 245_000);
+    expect(limited("healthy")).toBe(false);
+    expect(limited("slow")).toBe(true);
+    expect(limited("slow", Date.now() + 30_000)).toBe(false);
+    expect(reset("slow")).toBeUndefined();
+    expect(reset(model)).toBe(at);
+    expect(reset("second")).toBe(second);
+    await markAuthProfileSuccess({
+      store: reload(agentDir),
+      agentDir,
+      provider: "anthropic",
+      profileId,
+      modelId: "slow",
+    });
+    expect(limited("slow")).toBe(false);
+    expect(reset(model)).toBe(at);
+    expect(reset("second")).toBe(second);
   });
 
-  it("does not persist cooldown windows for OpenRouter profiles", async () => {
-    await withAuthProfileStore(async ({ agentDir, store }) => {
-      await markAuthProfileFailure({
-        store,
-        profileId: "openrouter:default",
-        reason: "rate_limit",
-        agentDir,
-      });
+  it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {
+    const auth = fixture();
+    const now = Date.now();
+    const legacy = {
+      cooldownUntil: now + 23 * hour,
+      cooldownReason: "rate_limit",
+      cooldownModel: model,
+      errorCount: 14,
+      failureCounts: { rate_limit: 14 },
+      lastFailureAt: now - 60_000,
+    };
+    writePersistedAuthProfileStateRaw(
+      { version: 1, usageStats: { [profileId]: legacy, "local:default": legacy } },
+      auth.agentDir,
+    );
+    const upgraded = reload(auth.agentDir);
+    expect(isProfileInCooldown(upgraded, profileId, now, model)).toBe(false);
+    expect(upgraded.usageStats?.[profileId]).toEqual({
+      lastFailureAt: now - 60_000,
+      lastRateLimitAt: now - 60_000,
+    });
 
-      await markAuthProfileFailure({
-        store,
-        profileId: "openrouter:default",
-        reason: "billing",
-        agentDir,
-      });
+    await markFailure({
+      ...auth,
+      store: upgraded,
+      profileId,
+      reason: "rate_limit",
+      modelId: model,
+      retryAfterMs: 5_000,
+    });
+    const persisted = reload(auth.agentDir).usageStats;
+    expect(persisted?.[profileId]?.cooldownUntil).toBeLessThanOrEqual(Date.now() + 5_000);
+    expect(persisted?.["local:default"]?.cooldownUntil).toBeUndefined();
+  });
+});
 
-      expect(store.usageStats?.["openrouter:default"]).toBeUndefined();
+const managedSnapshot = createPluginMetadataSnapshotFixture({
+  plugins: [{ id: "local-gateway", providers: ["local"], managesOwnAvailability: true }],
+});
+const withManagedProvider = (run: () => Promise<void>) =>
+  withPluginMetadataSnapshotScope(managedSnapshot, run, { trustConfigIdentity: true });
 
-      const reloaded = ensureAuthProfileStore(agentDir);
-      expect(reloaded.usageStats?.["openrouter:default"]).toBeUndefined();
+it.each([10_000, 120_000])(
+  "keeps the local timeout when a provider takes over a %i ms limit",
+  async (retryAfterMs) => {
+    const auth = fixture();
+    const id = "local:default";
+    const target = { ...auth, profileId: id };
+    await markFailure({ ...target, modelId: "limited", reason: "rate_limit", retryAfterMs });
+    const started = Date.now();
+    await markFailure({ ...target, modelId: "slow", reason: "timeout" });
+    const reloadOwner = () => {
+      clearRuntimeAuthProfileStoreSnapshots();
+      return loadStore(auth.agentDir);
+    };
+    const before = reloadOwner();
+    expect(isProfileInCooldown(before, id, started, "limited")).toBe(true);
+    expect(isProfileInCooldown(before, id, started, "slow")).toBe(true);
+    await withManagedProvider(async () => {
+      const observed = (store: AuthProfileStore) =>
+        ["limited", "slow", "third", "healthy"].map((model) =>
+          isProfileInCooldown(store, id, started, model),
+        );
+      const initial = observed(before);
+      await markFailure({ ...target, store: before, reason: "timeout", modelId: "third" });
+      const after = reloadOwner();
+      expect([initial, observed(after)]).toEqual([
+        [false, true, false, false],
+        [false, true, true, false],
+      ]);
+      expect(isProfileInCooldown(after, id, Date.now() + 30_000, "slow")).toBe(false);
+    });
+    expect(isProfileInCooldown(reloadOwner(), id, started, "limited")).toBe(false);
+  },
+);
+
+it("does not persist direct overload failures for self-managed providers", async () => {
+  const auth = fixture();
+  await withManagedProvider(() =>
+    markFailure({ ...auth, profileId: "local:default", reason: "overloaded" }),
+  );
+  expect(readPersistedAuthProfileStoreRaw(auth.agentDir)).toMatchObject({
+    profiles: { "local:default": { provider: "local" } },
+  });
+  expect(readPersistedAuthProfileStateRaw(auth.agentDir)).toBeNull();
+});
+
+it("keeps subscription blocks and inline-key billing on self-managed providers", async () => {
+  const auth = fixture();
+  const until = Date.now() + 60_000;
+  await withManagedProvider(async () => {
+    await blockUntil({ ...auth, profileId: "local:default", blockedUntil: until, source: "wham" });
+    await markInlineFailure({ ...auth, provider: "local", reason: "billing" });
+  });
+  const persisted = loadStore(auth.agentDir);
+  expect(persisted.usageStats?.["local:default"]).toMatchObject({
+    blockedUntil: until,
+    blockedReason: "subscription_limit",
+  });
+  expect(persisted.usageStats?.[inlineUsageId("local")]?.disabledReason).toBe("billing");
+});
+
+describe("ClawRouter capacity ownership", () => {
+  const clawRouterProfile = "clawrouter:default";
+  const models = [
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-fable-5-1",
+    "openai/gpt-6.2-sol",
+    "openai/gpt-6-astra",
+  ];
+  const withBundledClawRouter = (run: () => Promise<void>) =>
+    withPluginMetadataSnapshotScope(
+      createPluginMetadataSnapshotFixture(
+        loadPluginManifestRegistryCore({
+          installRecords: {},
+          candidates: [
+            {
+              idHint: "clawrouter",
+              rootDir: path.resolve("extensions", "clawrouter"),
+              source: path.resolve("extensions", "clawrouter", "index.ts"),
+              origin: "bundled" as const,
+            },
+          ],
+        }),
+      ),
+      run,
+      { trustConfigIdentity: true },
+    );
+  const clawRouterFixture = () => {
+    const agentDir = tempDirs.make("openclaw-clawrouter-auth-");
+    saveStore(
+      { version: 1, profiles: { [clawRouterProfile]: apiKey("clawrouter", "synthetic-key") } },
+      agentDir,
+      saveOptions,
+    );
+    return agentDir;
+  };
+  const blockedModels = (store: AuthProfileStore) =>
+    models.filter((model) => isProfileInCooldown(store, clawRouterProfile, Date.now(), model));
+
+  it("keeps OpenAI models admitted after Opus and Fable hit ClawRouter's day-long retry floor", async () => {
+    const agentDir = clawRouterFixture();
+    await withBundledClawRouter(async () => {
+      const store = loadStore(agentDir);
+      for (const modelId of models.slice(0, 2)) {
+        await markFailure({
+          store,
+          agentDir,
+          profileId: clawRouterProfile,
+          reason: "rate_limit",
+          modelId,
+          retryAfterMs: 98_971_000,
+        });
+      }
+      clearRuntimeAuthProfileStoreSnapshots();
+      expect(blockedModels(loadStore(agentDir))).toEqual([]);
+    });
+    expect(readPersistedAuthProfileStateRaw(agentDir)).toBeNull();
+  });
+
+  const storedClawRouterFixture = (stats: ProfileUsageStats) => {
+    const agentDir = clawRouterFixture();
+    writePersistedAuthProfileStateRaw(
+      { version: 1, usageStats: { [clawRouterProfile]: stats } },
+      agentDir,
+    );
+    clearRuntimeAuthProfileStoreSnapshots();
+    return agentDir;
+  };
+  const failRouterKey = async (agentDir: string) => {
+    const failedAt = Date.now();
+    await markFailure({
+      store: loadStore(agentDir),
+      agentDir,
+      profileId: clawRouterProfile,
+      reason: "auth",
+    });
+    clearRuntimeAuthProfileStoreSnapshots();
+    return { failedAt, stats: loadStore(agentDir).usageStats?.[clawRouterProfile] };
+  };
+
+  it("releases a profile-wide ClawRouter rate-limit window stored before the upgrade", async () => {
+    const agentDir = storedClawRouterFixture({
+      cooldownUntil: Date.now() + 98_971_000,
+      cooldownReason: "rate_limit",
+      lastRateLimitAt: Date.now(),
+    });
+    await withBundledClawRouter(async () => {
+      expect(blockedModels(loadStore(agentDir))).toEqual([]);
     });
   });
+
+  it.each([
+    { stored: "active rate-limit", reason: "rate_limit", untilOffsetMs: 98_971_000 },
+    { stored: "active overload", reason: "overloaded", untilOffsetMs: 5 * 60_000 },
+    { stored: "expired rate-limit", reason: "rate_limit", untilOffsetMs: -1_000 },
+  ] as const)(
+    "gives a router-key failure its own first window after a stored $stored window",
+    async ({ reason, untilOffsetMs }) => {
+      const now = Date.now();
+      const agentDir = storedClawRouterFixture({
+        cooldownUntil: now + untilOffsetMs,
+        cooldownReason: reason,
+        errorCount: 2,
+        failureCounts: { timeout: 2 },
+        lastFailureAt: now - 60_000,
+      });
+      await withBundledClawRouter(async () => {
+        const { failedAt, stats } = await failRouterKey(agentDir);
+        expect(stats).toMatchObject({
+          cooldownReason: "auth",
+          errorCount: 1,
+          failureCounts: { auth: 1 },
+        });
+        expect(stats?.cooldownUntil).toBeLessThanOrEqual(Date.now() + 30_000);
+        expect(stats?.cooldownUntil).toBeGreaterThanOrEqual(failedAt + 30_000);
+      });
+    },
+  );
 });

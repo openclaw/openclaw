@@ -45,24 +45,16 @@ export async function hasDirectMatrixMemberFlag(
     const state = await client.getRoomStateEvent(roomId, "m.room.member", normalizedUserId);
     return typeof state?.is_direct === "boolean" ? state.is_direct : null;
   } catch {
-    // API/network error - treat as unavailable
     return null;
   }
 }
-
-type MatrixDirectRoomEvidence = {
-  joinedMembers: string[] | null;
-  strict: boolean;
-  viaMemberState: boolean;
-  memberStateFlag: boolean | null;
-};
 
 export async function inspectMatrixDirectRoomEvidence(params: {
   client: MatrixClient;
   roomId: string;
   remoteUserId: string;
   selfUserId?: string | null;
-}): Promise<MatrixDirectRoomEvidence> {
+}) {
   const selfUserId =
     params.selfUserId !== undefined
       ? normalizeNullableString(params.selfUserId)

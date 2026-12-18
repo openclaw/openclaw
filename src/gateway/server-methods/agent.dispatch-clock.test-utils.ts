@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to retain its shared mocked module graph.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -24,8 +23,7 @@ describe("gateway accepted dispatch clock", () => {
     const respond = vi.fn();
     respond(true, { status: "accepted" });
     let pumps = 0;
-    const pump = vi.spyOn(vi, "runOnlyPendingTimersAsync").mockImplementation(async () => {
-      // Bound the broken implementation too, so the regression fails without hanging CI.
+    const pump = vi.spyOn(vi, "advanceTimersByTimeAsync").mockImplementation(async () => {
       if (++pumps === 2_000) {
         throw new Error("unbounded dispatch loop reached the regression guard");
       }
@@ -61,12 +59,10 @@ describe("gateway accepted dispatch clock", () => {
         });
         const prepared = createDeferred();
         const originalYield = agentHandlerHelpers.yieldAfterAgentAcceptedAck;
-        const advancePending = vi.runOnlyPendingTimersAsync.bind(vi);
+        const advancePending = vi.advanceTimersByTimeAsync.bind(vi);
         let pumps = 0;
-        const pump = vi.spyOn(vi, "runOnlyPendingTimersAsync").mockImplementation(async () => {
-          const advanced = await advancePending();
-          // Release asynchronous preparation at the former final pump. Its acknowledgement
-          // timer is now queued, but that pump's timer snapshot has already been drained.
+        const pump = vi.spyOn(vi, "advanceTimersByTimeAsync").mockImplementation(async (ms) => {
+          const advanced = await advancePending(ms);
           if (++pumps === 50) {
             prepared.resolve();
           }

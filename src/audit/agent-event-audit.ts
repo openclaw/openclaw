@@ -1,4 +1,3 @@
-/** Redaction-safe projection from live agent events into durable audit metadata. */
 import { createHash } from "node:crypto";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
@@ -18,8 +17,9 @@ import type { AgentEventPayload } from "../infra/agent-events.js";
 import type { TrustedToolExecutionEvent } from "../infra/diagnostic-events.js";
 import { isAuditLedgerEnabled } from "./audit-config.js";
 import type {
-  AuditEventInput,
+  AgentRunFinishedAuditEventInput,
   AgentRunFinishedAuditTerminal,
+  AgentRunStartedAuditEventInput,
   ToolActionAuditEventInput,
 } from "./audit-event-types.js";
 import type { AuditEventWriter } from "./audit-event-writer.js";
@@ -37,8 +37,6 @@ function auditToolName(value: unknown): string | undefined {
   if (!toolName) {
     return undefined;
   }
-  // Tool lifecycle producers include provider-controlled streams. Preserve
-  // only the compact model-facing name contract at the durable boundary.
   return isAllowedToolCallName(toolName, null) ? toolName : "unknown";
 }
 
@@ -47,8 +45,6 @@ function auditToolCallId(value: unknown): string | undefined {
   if (!toolCallId) {
     return undefined;
   }
-  // Call ids remain useful for correlation, but their provider-owned bytes
-  // are not operator metadata and must never enter the ledger verbatim.
   return `sha256:${createHash("sha256").update(toolCallId).digest("hex")}`;
 }
 
@@ -58,13 +54,9 @@ function legacyAuditSourceId(params: {
   occurredAt: number;
   action: string;
 }): string {
-  // Preserve the original store-owned identity byte-for-byte so replayed
-  // run/tool events still deduplicate after the versioned contract refactor.
   return `${params.runId}:${params.sourceSequence}:${params.occurredAt}:${params.action}`;
 }
 
-// Audit is projection-only: session/run correlation cannot establish identity.
-// Producers must carry authoritative attribution on every event that needs it.
 function projectExplicitAttribution(event: {
   agentId?: unknown;
   sessionKey?: unknown;
@@ -100,10 +92,12 @@ function classifyRunTerminal(
   return { outcome, ...terminal };
 }
 
-type AgentAuditProjection = {
-  input: AuditEventInput;
-  terminal?: { outcome: AgentRunTerminalOutcome; phase: "end" | "error" };
-};
+type AgentAuditProjection =
+  | { input: AgentRunStartedAuditEventInput; terminal?: never }
+  | {
+      input: AgentRunFinishedAuditEventInput;
+      terminal: { outcome: AgentRunTerminalOutcome; phase: "end" | "error" };
+    };
 
 function projectAgentEvent(event: AgentEventPayload): AgentAuditProjection | undefined {
   const runId = nonEmptyString(event.runId);
@@ -167,12 +161,9 @@ function projectAgentEvent(event: AgentEventPayload): AgentAuditProjection | und
   return undefined;
 }
 
-/** Project the complete trusted tool-execution lifecycle without private diagnostic content. */
 function projectToolExecutionEventToAudit(
   event: TrustedToolExecutionEvent,
 ): ToolActionAuditEventInput | undefined {
-  // Schema quarantine describes tool availability before invocation. Without
-  // a call identity it must not become a durable tool-action claim.
   if (
     event.type === "tool.execution.blocked" &&
     event.deniedReason === "unsupported_tool_schema" &&
@@ -224,8 +215,6 @@ function projectToolExecutionEventToAudit(
     event.type === "tool.execution.error"
       ? normalizeOptionalLowercaseString(event.errorCode)
       : undefined;
-  // Modern producers set terminalReason explicitly; errorCategory is only a
-  // legacy fallback and must not override a definitive timeout or failure.
   const toolCancelled =
     terminalReason === "cancelled" ||
     (terminalReason === undefined &&
@@ -234,8 +223,6 @@ function projectToolExecutionEventToAudit(
         errorCategory === "cancelled" ||
         errorCategory === "canceled"));
   const toolTimedOut = terminalReason === "timed_out";
-  // Unknown is an explicit dependency boundary, not a failed-run inference.
-  // Keep it authoritative when enclosing run provenance says cancel or timeout.
   const terminal =
     event.type === "tool.execution.completed"
       ? { status: "succeeded" as const }
@@ -262,7 +249,6 @@ function projectToolExecutionEventToAudit(
   };
 }
 
-/** Create the Gateway-owned non-blocking audit projection and persistence handle. */
 export function createAgentEventAuditRecorder(options: {
   writer: AuditEventWriter;
   getConfig: () => OpenClawConfig;
@@ -270,7 +256,7 @@ export function createAgentEventAuditRecorder(options: {
 }): AgentEventAuditRecorder {
   const { writer } = options;
   type PendingTerminal = NonNullable<AgentAuditProjection["terminal"]> & {
-    input: AuditEventInput;
+    input: AgentRunFinishedAuditEventInput;
     timer: ReturnType<typeof setTimeout>;
   };
   const terminalSettleMs = Math.max(
@@ -278,6 +264,7 @@ export function createAgentEventAuditRecorder(options: {
     Math.floor(options.terminalSettleMs ?? AGENT_RUN_TERMINAL_RETRY_GRACE_MS),
   );
   const pendingTerminals = new Map<string, PendingTerminal>();
+  const bufferedStarts = new Map<string, AgentRunStartedAuditEventInput>();
   const openRunInstances = new Set<string>();
   const settledRunInstances = new Set<string>();
 
@@ -299,23 +286,34 @@ export function createAgentEventAuditRecorder(options: {
     clearTimeout(pending.timer);
     pendingTerminals.delete(runInstance);
   };
-  const flushPending = (runInstance: string) => {
-    const pending = pendingTerminals.get(runInstance);
-    if (!pending) {
-      return;
+  const flushBufferedStarts = (maxRemaining = 0) => {
+    for (const [runInstance, start] of bufferedStarts) {
+      if (bufferedStarts.size <= maxRemaining) {
+        break;
+      }
+      bufferedStarts.delete(runInstance);
+      writer.record(start);
     }
+  };
+  const settleTerminal = (runInstance: string, finish: AgentRunFinishedAuditEventInput) => {
+    const start = bufferedStarts.get(runInstance);
     clearPending(runInstance);
     openRunInstances.delete(runInstance);
-    if (writer.record(pending.input)) {
+    if (start ? writer.recordRun(start, finish) : writer.record(finish)) {
+      bufferedStarts.delete(runInstance);
       rememberSettled(runInstance);
+    }
+  };
+  const flushPending = (runInstance: string) => {
+    const pending = pendingTerminals.get(runInstance);
+    if (pending) {
+      settleTerminal(runInstance, pending.input);
     }
   };
   const scheduleTerminal = (runInstance: string, incoming: Omit<PendingTerminal, "timer">) => {
     const existing = pendingTerminals.get(runInstance);
     let selected = incoming;
     if (existing) {
-      // A bare cleanup end can follow a definitive error without a retry start.
-      // Otherwise use the shared sticky timeout/cancellation merge contract.
       const cleanupAfterError =
         existing.phase === "error" &&
         incoming.phase === "end" &&
@@ -344,6 +342,7 @@ export function createAgentEventAuditRecorder(options: {
     record: (event) => {
       const runInstance = `${event.lifecycleGeneration ?? "unknown"}\0${event.runId}`;
       if (!isAuditLedgerEnabled(options.getConfig())) {
+        flushBufferedStarts();
         openRunInstances.delete(runInstance);
         return;
       }
@@ -358,10 +357,9 @@ export function createAgentEventAuditRecorder(options: {
         if (alreadyOpen) {
           return;
         }
-        // Retry starts cancel a provisional terminal for the same logical run.
-        // Keep the original start so one run cannot acquire unmatched starts.
         openRunInstances.add(runInstance);
-        writer.record(projection.input);
+        bufferedStarts.set(runInstance, projection.input);
+        flushBufferedStarts(MAX_TRACKED_RUN_INSTANCES);
         return;
       }
       if (settledRunInstances.has(runInstance)) {
@@ -371,16 +369,14 @@ export function createAgentEventAuditRecorder(options: {
         projection.terminal.outcome.reason === "completed" &&
         !pendingTerminals.has(runInstance)
       ) {
-        openRunInstances.delete(runInstance);
-        if (writer.record(projection.input)) {
-          rememberSettled(runInstance);
-        }
+        settleTerminal(runInstance, projection.input);
         return;
       }
       scheduleTerminal(runInstance, { input: projection.input, ...projection.terminal });
     },
     recordTool: (event) => {
       if (!isAuditLedgerEnabled(options.getConfig())) {
+        flushBufferedStarts();
         return;
       }
       const input = projectToolExecutionEventToAudit(event);
@@ -392,6 +388,7 @@ export function createAgentEventAuditRecorder(options: {
       for (const runInstance of pendingTerminals.keys()) {
         flushPending(runInstance);
       }
+      flushBufferedStarts();
       await writer.stop();
     },
   };

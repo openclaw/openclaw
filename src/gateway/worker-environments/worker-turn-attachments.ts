@@ -8,8 +8,12 @@ import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { readMediaBuffer } from "../../media/store.js";
 import { NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES } from "../../worker/node-workspace-protocol.js";
-import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
-import { MAX_PAYLOAD_BYTES } from "../server-constants.js";
+import {
+  MAX_CHAT_VIDEO_UPLOAD_BYTES,
+  chatVideoUploadLimit,
+  resolveChatAttachmentMaxBytes,
+} from "../chat-attachment-policy.js";
+import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import {
   WORKER_ATTACHMENT_DIRECTORY_PATTERN,
@@ -17,11 +21,8 @@ import {
 } from "./workspace-path-exclusions.js";
 
 const MAX_TURN_ATTACHMENTS = 16;
-// Fill the command's stdin budget without splitting a base64 quartet.
 const ATTACHMENT_CHUNK_BYTES = Math.floor(NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES / 4) * 3;
 
-// Enter verified directories before mutation: process cwd pins the directory,
-// including when another process renames it. All following names are basenames.
 const STAGE_ATTACHMENT_SCRIPT = String.raw`
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -48,7 +49,7 @@ try {
   } else {
     if (operation !== "write" || !name || name === "." || name === ".." || /[\\/\x00]/.test(name)) throw Error("invalid attachment name");
     const offset = Number(offsetText), size = Number(sizeText);
-    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < offset || size > ${MAX_PAYLOAD_BYTES}) throw Error("invalid attachment size");
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < offset || size > ${Math.max(MAX_PAYLOAD_BYTES, MAX_CHAT_VIDEO_UPLOAD_BYTES)}) throw Error("invalid attachment size");
     const encoded = fs.readFileSync(0, "utf8");
     if (encoded.length > ${Math.ceil(ATTACHMENT_CHUNK_BYTES / 3) * 4}) throw Error("attachment chunk exceeds limit");
     const bytes = Buffer.from(encoded, "base64");
@@ -82,7 +83,6 @@ try {
 }
 `;
 
-/** Transfers only admitted managed originals; workspace synchronization owns everything else. */
 export async function prepareWorkerTurnAttachments(params: {
   turn: Pick<
     SessionPlacementTurnParams,
@@ -90,7 +90,6 @@ export async function prepareWorkerTurnAttachments(params: {
   >;
   tunnel: Pick<WorkerWorkspaceTunnelHandle, "runWorkspaceCommand">;
   remoteWorkspaceDir: string;
-  // Placement ownership authorizes cleanup even after the run closes.
   assertCurrent: () => void;
   assertRunCurrent?: () => void;
 }): Promise<string | undefined> {
@@ -106,13 +105,14 @@ export async function prepareWorkerTurnAttachments(params: {
   const heldFacts = heldMessage && readPersistedMediaFacts(heldMessage);
   const message = heldFacts ? heldMessage : ((await recorder?.resolveMessage()) ?? heldMessage);
   check();
-  // The recorder retains originals for inline images and facts already staged
-  // locally. Runtime media alone omits those images or points at a host copy.
   const facts =
     heldFacts ?? (message ? readPersistedMediaFacts(message) : undefined) ?? turn.media ?? [];
   const files: Array<{ name: string; buffer: Buffer }> = [];
   const seen = new Set<string>();
-  let remainingBytes = MAX_PAYLOAD_BYTES;
+  const videoLimit = chatVideoUploadLimit(turn.config ?? {});
+  let remainingBytes = facts.some((fact) => fact.contentType?.startsWith("video/"))
+    ? Math.max(MAX_PAYLOAD_BYTES, videoLimit)
+    : MAX_PAYLOAD_BYTES;
   const maxBytes = resolveChatAttachmentMaxBytes(turn.config ?? {});
   for (const fact of facts) {
     const sources = [fact.url, fact.path];
@@ -147,7 +147,10 @@ export async function prepareWorkerTurnAttachments(params: {
     const saved = await readMediaBuffer(
       reference.id,
       "inbound",
-      Math.min(maxBytes, remainingBytes),
+      Math.min(
+        fact.contentType?.startsWith("video/") ? Math.max(videoLimit, maxBytes) : maxBytes,
+        remainingBytes,
+      ),
     );
     check();
     remainingBytes -= saved.buffer.length;
@@ -161,7 +164,7 @@ export async function prepareWorkerTurnAttachments(params: {
     return undefined;
   }
   const directory = `${WORKER_ATTACHMENT_DIRECTORY_PREFIX}${randomUUID()}`;
-  const deadline = Date.now() + turn.timeoutMs;
+  const deadline = performance.now() + turn.timeoutMs;
   const execute = async (
     operation: "init" | "write" | "cleanup",
     args: string[] = [],
@@ -170,8 +173,10 @@ export async function prepareWorkerTurnAttachments(params: {
     const cleanup = operation === "cleanup";
     const assertDispatchCurrent = cleanup ? assertCurrent : check;
     assertDispatchCurrent();
-    const timeoutMs = cleanup ? 5_000 : Math.min(60_000, Math.max(1, deadline - Date.now()));
-    if (!cleanup && Date.now() >= deadline) {
+    const timeoutMs = cleanup
+      ? 5_000
+      : Math.min(60_000, Math.max(1, Math.floor(deadline - performance.now())));
+    if (!cleanup && performance.now() >= deadline) {
       throw new Error("Cloud attachment transfer timed out; retry this turn.");
     }
     const result = await tunnel.runWorkspaceCommand({
@@ -190,8 +195,6 @@ export async function prepareWorkerTurnAttachments(params: {
       timeoutMs,
       ...(!cleanup && turn.abortSignal ? { signal: turn.abortSignal } : {}),
     });
-    // Retain the created directory identity before checking run revocation so
-    // the catch path can clean it using the still-current placement claim.
     if (operation !== "init") {
       assertDispatchCurrent();
     }
@@ -238,6 +241,5 @@ export async function prepareWorkerTurnAttachments(params: {
     }
     throw error;
   }
-  // Only a fixed template and generated UUID enter model context, well below 2 KiB.
   return `Current attachment originals are available in this execution workspace at ${JSON.stringify(directory + "/")}. List that directory to find the attached files by name; use these copies when earlier attachment markers refer to Gateway-local storage.`;
 }

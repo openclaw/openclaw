@@ -1,4 +1,3 @@
-// Plugin fixture writer commands for E2E scenarios.
 import path from "node:path";
 import { requireArg, write, writeJson } from "./common.mjs";
 
@@ -236,8 +235,6 @@ export const pluginCommands = {
   "plugin-cli": writePluginWithCli,
   "plugin-cli-registry-dep": writePluginWithCliRegistryDependency,
   "fake-is-number-package": ([dir]) => writeFakeIsNumberPackage(requireArg(dir, "dir")),
-  "plugin-manifest": ([file, id]) =>
-    writePluginManifest(requireArg(file, "file"), requireArg(id, "id")),
   "claude-bundle": writeClaudeBundle,
   marketplace: writePluginMarketplace,
 };

@@ -2,9 +2,15 @@ import type {
   QuestionAnswers,
   QuestionRequestQuestion,
 } from "../../../packages/gateway-protocol/src/schema/questions.js";
+import type { PreparedSessionEntryWorkerRead } from "../../config/sessions/session-entry-read-runtime.types.js";
 import { isEmbeddedMode } from "../../infra/embedded-mode.js";
 import type { EmbeddedQuestionBroker } from "../../infra/embedded-question-broker.js";
 import type { GatewayQuestionCall } from "../tools/gateway-question-lifecycle.js";
+import {
+  readQuestionDispatchCapability,
+  prepareQuestionInputAuthority,
+  type QuestionInputAuthority,
+} from "./host-private-capabilities.js";
 import type {
   AgentHarnessUserInputAnswers,
   AgentHarnessUserInputQuestion,
@@ -17,18 +23,29 @@ export type AgentHarnessQuestionGatewayCall = (
   extra?: { signal?: AbortSignal },
 ) => Promise<unknown>;
 
-type QuestionDispatchAuthority =
-  | { kind: "unscoped" }
-  | { kind: "source-bound"; assertCurrent: () => void };
-
 export class QuestionDispatchRefusedError extends Error {
   override name = "QuestionDispatchRefusedError";
 }
 
-/** No input was submitted; the inherited name preserves legacy runtime refusal propagation. */
+export function refuseQuestionDispatch(error: unknown): never {
+  throw new QuestionDispatchRefusedError(
+    error instanceof Error ? error.message : "question dispatch authority refused",
+    { cause: error },
+  );
+}
+
+export async function prepareQuestionDispatchAuthority(authority: QuestionInputAuthority) {
+  try {
+    const prepared = await prepareQuestionInputAuthority(authority);
+    await prepared.prepareCurrent?.();
+    return prepared;
+  } catch (error) {
+    return refuseQuestionDispatch(error);
+  }
+}
+
 export class QuestionDispatchUnsupportedError extends QuestionDispatchRefusedError {}
 
-/** A core input was refused after question and source preparation. */
 export class PreparedQuestionAnswerRefusedError extends Error {
   override name = "PreparedQuestionAnswerRefusedError";
 
@@ -42,10 +59,11 @@ export class PreparedQuestionAnswerRefusedError extends Error {
 export function buildAgentQuestionRequestQuestions(
   questions: readonly AgentHarnessUserInputQuestion[],
 ): QuestionRequestQuestion[] {
-  return questions.map(({ id, ...question }) => ({
+  return questions.map(({ id, defaultAnswers, ...question }) => ({
     ...question,
     questionId: id,
     options: [...(question.options ?? [])],
+    ...(defaultAnswers ? { defaultAnswers: [...defaultAnswers] } : {}),
   }));
 }
 
@@ -57,7 +75,6 @@ export function buildAgentQuestionAnswers(parsed: AgentHarnessUserInputAnswers):
   };
 }
 
-/** A failed transport cannot release possibly committed input for another route. */
 export class QuestionAnswerUnconfirmedError extends Error {
   override name = "QuestionAnswerUnconfirmedError";
 
@@ -69,7 +86,6 @@ export class QuestionAnswerUnconfirmedError extends Error {
   }
 }
 
-/** Custom transports opt into enforcing authority after preparation, immediately before I/O. */
 export type AgentQuestionDispatcher = {
   version: 2;
   call: (request: {
@@ -77,9 +93,39 @@ export type AgentQuestionDispatcher = {
     options: { timeoutMs?: number };
     params?: unknown;
     signal?: AbortSignal;
-    authority: QuestionDispatchAuthority;
+    authority:
+      | { kind: "unscoped" }
+      | {
+          kind: "source-bound";
+          /** @deprecated For preparation, await assertCurrentAsync; keep the final effect assertion. Sync preparation is supported through 2026-12-31. Removal in the first January 2027 stable release. */
+          assertCurrent: () => void;
+          assertCurrentAsync?: () => Promise<void>;
+        };
   }) => Promise<unknown>;
 };
+
+export async function withQuestionDispatchAuthority<T>(
+  authority: { assertCurrent: () => void } | undefined,
+  consume: () => T,
+): Promise<T> {
+  const capability = readQuestionDispatchCapability(authority?.assertCurrent);
+  const callerRead = capability?.callerRead;
+  if (!callerRead) {
+    (capability?.assertCompatibilityCurrent ?? authority?.assertCurrent)?.();
+    return consume();
+  }
+  const { withSessionEntriesFromStoresInWorker } =
+    await import("../../config/sessions/session-entry-read-runtime.js");
+  const consumePrepared = (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+    callerRead.assertPrepared(reads);
+    authority?.assertCurrent();
+    return { value: consume() };
+  };
+  const result = await withSessionEntriesFromStoresInWorker(callerRead.reads, consumePrepared, {
+    ordered: true,
+  });
+  return result.value;
+}
 
 export function resolveAgentQuestionGatewayCall(
   dispatcher?: AgentHarnessQuestionGatewayCall | AgentQuestionDispatcher,
@@ -90,6 +136,13 @@ export function resolveAgentQuestionGatewayCall(
   let embeddedBroker: EmbeddedQuestionBroker | null = null;
   return async (...args) => {
     const [method, options, params, extra] = args;
+    if (dispatcher && extra?.dispatchAuthority?.kind === "run") {
+      const authority = extra.dispatchAuthority;
+      (
+        readQuestionDispatchCapability(authority.assertCurrent)?.assertCompatibilityCurrent ??
+        authority.assertCurrent
+      )();
+    }
     if (typeof dispatcher === "function") {
       if (extra?.dispatchAuthority?.kind === "source-bound") {
         extra.dispatchAuthority.assertCurrent();
@@ -97,7 +150,7 @@ export function resolveAgentQuestionGatewayCall(
           "source-bound question input requires the default or a version 2 dispatcher",
         );
       }
-      return args.length === 4
+      return args.length === 4 && (!extra?.dispatchAuthority || extra.signal)
         ? dispatcher(method, options, params, extra?.signal ? { signal: extra.signal } : undefined)
         : dispatcher(method, options, params);
     }
@@ -109,7 +162,13 @@ export function resolveAgentQuestionGatewayCall(
         signal: extra?.signal,
         authority:
           extra?.dispatchAuthority?.kind === "source-bound"
-            ? { kind: "source-bound", assertCurrent: extra.dispatchAuthority.assertCurrent }
+            ? {
+                kind: "source-bound",
+                assertCurrent:
+                  readQuestionDispatchCapability(extra.dispatchAuthority.assertCurrent)
+                    ?.assertCompatibilityCurrent ?? extra.dispatchAuthority.assertCurrent,
+                assertCurrentAsync: extra.dispatchAuthority.prepareCurrent,
+              }
             : { kind: "unscoped" },
       });
     }
@@ -118,12 +177,12 @@ export function resolveAgentQuestionGatewayCall(
       embeddedBroker = getEmbeddedQuestionBroker();
     }
     if (embeddedBroker) {
-      // Cancellation/readback stay with the original owner during backend shutdown.
+      await extra?.dispatchAuthority?.prepareCurrent?.();
       extra?.signal?.throwIfAborted();
-      extra?.dispatchAuthority?.assertCurrent();
-      return embeddedBroker.call(method, params, extra);
+      return withQuestionDispatchAuthority(extra?.dispatchAuthority, () =>
+        embeddedBroker!.call(method, params, extra),
+      );
     }
-    // Keep tool/runtime dependencies out of question registration and SDK imports.
     const { callGatewayTool } = await import("./gateway-question-dispatch.runtime.js");
     return callGatewayTool(method, options, params, extra);
   };

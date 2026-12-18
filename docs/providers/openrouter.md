@@ -3,38 +3,32 @@ summary: "Use OpenRouter's unified API to access many models in OpenClaw"
 read_when:
   - You want a single API key for many LLMs
   - You want to run models via OpenRouter in OpenClaw
+  - You want to use Jev or Parallel for typed decisions through OpenRouter
   - You want to use OpenRouter for image generation
   - You want to use OpenRouter for music generation
   - You want to use OpenRouter for video generation
 title: "OpenRouter"
 ---
 
-OpenRouter routes requests to many models behind one API and one key. It is
-OpenAI-compatible, so OpenClaw talks to it over the same
-`openai-completions`-style transport used for other proxy providers.
+OpenRouter routes requests to many models behind one API and one key. Chat uses
+the OpenAI-compatible `openai-completions` transport. Typed decisions use the
+separate System One API.
 
 ## Getting started
 
 In a private chat, send `/login openrouter` or select OpenRouter from `/login`.
 Choose **Sign in with OpenRouter**, approve access in your browser, and return
-to chat. OpenClaw receives the browser callback and saves the credential before
-reporting success. Use `/login cancel` to cancel a pending sign-in.
+to chat. Use `/login cancel` to cancel a pending sign-in. In the Control UI, use
+**Settings → Models → Connect**. Login saves the credential without choosing a
+model; if model restrictions hide every OpenRouter model, login adds
+`openrouter/*` to them.
 
-Login saves access without choosing a starter model. If current model restrictions
-hide OpenRouter models, choose **Show all OpenRouter models** or **Keep current
-restrictions**. The credential stays saved either way. In the Control UI, use
-**Settings → Models → Connect** for the same credential-only flow, then use the
-model menu to choose a model from the Gateway's catalog.
-
-Chat browser sign-in uses the Gateway's managed [Tailscale HTTPS address](/gateway/tailscale).
-With Tailscale Serve, your browser must have access to the same tailnet. If no
-managed HTTPS address is available, enable Serve and retry, or use the CLI flow
-below. The callback does not sign you in to the Control UI.
-
-The Control UI receives the return automatically at the managed HTTPS address
-or when opened directly on the local Gateway's loopback address and port.
-Other addresses use manual redirect completion. If pasted input is incomplete
-or invalid, correct it in the same sign-in attempt and submit again.
+Chat browser sign-in uses the Gateway's managed
+[Tailscale HTTPS address](/gateway/tailscale), so your browser must be on the
+same tailnet. If no managed HTTPS address is available, enable Serve and retry,
+or use the CLI flow below. The callback does not sign you in to the Control UI.
+The Control UI completes the return automatically at the managed HTTPS address
+or the local loopback address; other addresses ask you to paste the redirect.
 
 <Tabs>
   <Tab title="OAuth">
@@ -44,10 +38,10 @@ or invalid, correct it in the same sign-in attempt and submit again.
         openclaw onboard --auth-choice openrouter-oauth
         ```
 
-        OpenClaw opens OpenRouter's browser sign-in flow (PKCE), exchanges the
-        code for an OpenRouter API key, and stores it in the default
-        OpenRouter auth profile. On remote/headless hosts, OpenClaw prints the
-        sign-in URL and asks you to paste the redirect URL after signing in.
+        OpenClaw opens OpenRouter's PKCE browser sign-in, exchanges the code
+        for an OpenRouter API key, and stores it in the `openrouter:default`
+        profile. A browser on another computer can finish sign-in by pasting the
+        redirect URL it ended on.
       </Step>
       <Step title="(Optional) Switch to a specific model">
         Onboarding defaults to `openrouter/auto`. Pick a concrete model later:
@@ -104,9 +98,7 @@ providers and models OpenRouter routes to, see [OpenRouter's model catalog](http
 For how OpenClaw resolves model refs and failover, see [Model selection](/concepts/model-providers).
 </Note>
 
-Bundled starter models enrich a nonempty public catalog. A failed live request
-reports a discovery failure rather than substituting these rows; a successful
-empty response stays empty:
+Bundled starter models:
 
 | Model ref                         | Notes                        |
 | --------------------------------- | ---------------------------- |
@@ -118,10 +110,109 @@ Any other `openrouter/<provider>/<model>` ref, including
 `openrouter/openrouter/fusion` (see [Fusion router](#fusion-router)), resolves
 dynamically against OpenRouter's live model catalog.
 
-Discovered models use OpenRouter's advertised tool support. When a model's
-`supported_parameters` list omits `tools`, OpenClaw sends requests without tool
-definitions or tool choice. Models without that metadata keep the default tool
-behavior.
+When a model's `supported_parameters` omits `tools`, OpenClaw sends no tool
+definitions. On `openrouter.ai` routes, tool definitions use
+`function.strict: false`; `compat.supportsStrictMode: false` omits the field.
+
+Routing suffixes `:nitro`, `:floor`, `:exacto`, and `:online` (alone or
+combined) reuse the base model's catalog capabilities; the request keeps the
+suffixes. Variants such as `:free` and `:thinking` have their own catalog
+entries. See [OpenRouter model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview).
+
+## Spending budget errors
+
+OpenRouter returns HTTP 403 when a guardrail, workspace, or API-key spending
+budget is exhausted. OpenClaw reports this as a billing problem; signing in
+again does not help. Wait for the reported reset time or ask your administrator
+to raise the limit. Lifetime workspace budgets do not reset.
+
+See OpenRouter's [budget error reference](https://openrouter.ai/docs/api_reference/errors-and-debugging#budget-errors)
+and [workspace budgets](https://openrouter.ai/docs/guides/features/workspaces/workspace-budgets).
+
+## Typed decisions
+
+### Parallel Decisions Fast
+
+Parallel Decisions Fast answers typed questions using live web evidence; it is
+not a chat or tool-calling model. Select it as your [decision model](/concepts/decision-models)
+with your existing OpenRouter API key, without a separate Parallel account:
+
+```json5
+{
+  agents: {
+    defaults: { decisionModel: "openrouter/parallel/decisions-fast" },
+  },
+}
+```
+
+`openrouter/parallel/decisions-fast:free` also works when OpenRouter offers it
+on your account.
+
+Both routes accept text or JSON state, up to 100 Boolean, choice, or score
+questions, and up to 32,000 input tokens per question including shared state.
+Choice questions support 2–255 options; score questions support 2–10 levels.
+Images, bounding boxes, sorting, and tagging are not supported. Web sources
+are returned in `result.metadata.annotations`. Every request runs web
+research, so use it only when the context may be sent to Parallel.
+
+See [Parallel on OpenRouter](https://parallel.ai/blog/decisions-openrouter),
+[Parallel question types](https://docs.parallel.ai/decisions/question-types), and
+[OpenRouter Decisions adapters](https://openrouter.ai/docs/guides/community/multimodal-decisions#what-each-endpoint-accepts)
+for the upstream contracts.
+
+<a id="typed-decisions-with-jev" />
+
+### Jev
+
+Select Jev as the [decision model](/concepts/decision-models), using your existing
+OpenRouter connection and auth profiles. No separate TypeSafe login is needed:
+
+```json5
+{
+  agents: {
+    defaults: { decisionModel: "openrouter/typesafe/jev-1.14" },
+  },
+}
+```
+
+The catalog includes `openrouter/typesafe/jev-1.13`, `openrouter/typesafe/jev-1.14`,
+and `openrouter/~typesafe/jev-latest` as **decision-only** routes. They do not
+appear as chat choices and do not change your primary or utility model. The
+latest alias follows new releases; pin 1.14 for reproducibility.
+
+| Input or limit | Value                                                                                           |
+| -------------- | ----------------------------------------------------------------------------------------------- |
+| State          | Text, JSON objects/arrays, or one inline PNG/JPEG image (max 4 MiB decoded) with optional text  |
+| Question types | Boolean, Choice (2–255 options), Score (2–10 non-null levels); Box on 1.14 and latest           |
+| Budget         | 262,144 tokens of state plus questions                                                          |
+| Rejected       | Sorting, tags, explicit reasoning controls (omit reasoning or use `auto`), chat-only parameters |
+| Price          | $0.042 per million input tokens; output free                                                    |
+
+Supply instructions for every question. Boolean criteria, when given, must
+describe both true and false. Jev returns no prose or reasoning trace. Remote
+images are not fetched or resized, and Image and Box support are experimental
+upstream. OpenClaw reports token counts and actual `usage.cost` as returned.
+
+Requests go to `/systemone` on the OpenRouter base URL, including a custom
+proxy path prefix, with your auth and provider routing preferences. A
+`baseUrl` override alone does not enable decisions: the plugin must declare the
+route in its [manifest model catalog](/plugins/manifest/models#modelcatalog-reference).
+
+Use `contractVersion: 2` with the `decision_evaluate` tool and tagged state
+(for example, `{ type: "text", text: "Ticket contents" }`); plugins should use
+`api.runtime.decisions.evaluateV2`. The V1 adapter returns `unsupported-input`
+when a result would lose billing or provider metadata.
+
+For an image, pass `{ type: "image", dataUri: "data:image/png;base64,...", text: "Listing photo" }`
+and a question such as `{ type: "box", instructions: "the product in the listing photo" }`.
+Box answers contain `box: { top, bottom, left, right }`, normalized to image
+size from the top-left corner. A Box answer does not mean the target exists, so
+ask a Boolean presence question in the same batch.
+
+See [Jev on OpenRouter](https://openrouter.ai/docs/guides/community/jev),
+[Multimodal Decisions](https://openrouter.ai/docs/guides/community/multimodal-decisions),
+[Box](https://docs.typesafe.ai/primitives/box), and the
+[System One API](https://openrouter.ai/docs/api/api-reference/systemone/submit-a-system-one-request).
 
 ## Image generation
 
@@ -144,17 +235,11 @@ under `agents.defaults.mediaModels.image`:
 }
 ```
 
-OpenClaw sends canonical OpenRouter image requests to the dedicated image API
-(`POST /api/v1/images`). Gemini image models additionally receive
-`aspect_ratio` and `resolution` hints, and image edits pass source images as
-`input_references`. Generated images come back as base64 (`b64_json`) with an
-optional `media_type`; when `media_type` is absent, OpenClaw sniffs the image
-format from the bytes.
-
-Configured custom OpenRouter `baseUrl` destinations retain the existing
-chat-completions image route for compatibility with proxies that do not expose
-the dedicated endpoint. Use `agents.defaults.mediaModels.image.timeoutMs` for
-slower models; the `image_generate` tool's per-call `timeoutMs` still wins.
+Requests use OpenRouter's image API (`POST /api/v1/images`); Gemini image
+models also receive `aspect_ratio` and `resolution`, and edits send source
+images as `input_references`. Custom `baseUrl` destinations use the
+chat-completions image route instead. A per-call `image_generate` `timeoutMs`
+overrides `agents.defaults.mediaModels.image.timeoutMs`.
 
 ## Video generation
 
@@ -177,11 +262,9 @@ OpenRouter can back the `video_generate` tool through its asynchronous
 }
 ```
 
-OpenClaw submits text-to-video and image-to-video jobs, polls the returned
-`polling_url`, and downloads the finished video from OpenRouter's
-`unsigned_urls` or the job content endpoint. Reference images default to
-first/last-frame images; images tagged `reference_image` are sent as input
-references instead. The bundled `google/veo-3.1-fast` default supports 4/6/8
+Text-to-video and image-to-video are supported. Reference images default to
+first/last frames; images tagged `reference_image` are sent as input
+references. The bundled `google/veo-3.1-fast` default supports 4/6/8
 second durations, `720P`/`1080P` resolutions, and `16:9`/`9:16` aspect ratios.
 Video-to-video is not supported: the upstream API only accepts text and image
 references.
@@ -209,12 +292,9 @@ output. Set an OpenRouter audio model under
 ```
 
 The bundled OpenRouter music provider defaults to `google/lyria-3-pro-preview`
-and also exposes `google/lyria-3-clip-preview`. OpenClaw sends `modalities:
-["text", "audio"]`, streams the response, collects the audio chunks, and saves
-the result as generated media for channel delivery. Lyria models accept one
-reference image through the shared `music_generate image=...` parameter.
-Streaming audio, transcript retention, and the derived SSE event envelope are
-bounded by `agents.defaults.mediaMaxMb` (the default audio cap is 16 MB).
+and also exposes `google/lyria-3-clip-preview`. Lyria models accept one
+reference image through `music_generate image=...`. Output size is bounded by
+`agents.defaults.mediaMaxMb` (default audio cap 16 MB).
 
 ## Text-to-speech
 
@@ -244,8 +324,7 @@ If `tts.providers.openrouter.apiKey` is omitted, TTS falls back to
 
 OpenRouter can transcribe inbound voice/audio attachments through the shared
 `tools.media.audio` path, using its STT endpoint (`/audio/transcriptions`).
-This applies to any channel plugin that forwards inbound voice/audio into
-media understanding preflight.
+Requests are JSON with base64 audio under `input_audio`, not multipart form uploads.
 
 ```json5
 {
@@ -264,9 +343,35 @@ media understanding preflight.
 }
 ```
 
-OpenClaw sends OpenRouter STT requests as JSON with base64 audio under
-`input_audio` (OpenRouter's STT contract), not as multipart OpenAI form
-uploads.
+`providerOptions.openrouter` on `tools.media.audio` or an audio entry in
+`tools.media.models[]` sets `temperature` on the request; every other key is
+sent to the upstream provider as OpenRouter `provider.options.<slug>`, where
+`<slug>` is the model's prefix (`elevenlabs` for `elevenlabs/scribe-v2`).
+OpenRouter drops options when a different provider serves the model. For
+example, to turn off ElevenLabs Scribe's audio-event tags such as
+`(laughter)`:
+
+```json5
+{
+  tools: {
+    media: {
+      models: [
+        {
+          provider: "openrouter",
+          model: "elevenlabs/scribe-v2",
+          capabilities: ["audio"],
+        },
+      ],
+      audio: {
+        enabled: true,
+        providerOptions: {
+          openrouter: { tag_audio_events: false },
+        },
+      },
+    },
+  },
+}
+```
 
 ## Fusion router
 
@@ -315,20 +420,13 @@ omit the `env.vars.OPENROUTER_API_KEY` line below.
 }
 ```
 
-`analysis_models` is the parallel panel; `model` inside the Fusion plugin
-config is the judge model. Do not set top-level `tool_choice` to `"required"`
-in normal agent/chat turns to try to force Fusion: OpenClaw turns can include
-its own tool definitions, and a top-level required tool choice may pick one of
-those instead of the Fusion router. When this Fusion plugin config is present,
-OpenClaw adds a sanitized system-prompt note listing the configured analysis
-models and judge model, so the agent can answer questions about its own Fusion
-panel. Other `extraBody` fields are not copied into the prompt.
+`analysis_models` is the parallel panel; `model` inside the Fusion plugin is
+the judge. Do not set top-level `tool_choice` to `"required"` to force Fusion;
+it may pick one of OpenClaw's tools instead. The system prompt lists the
+configured panel and judge so the agent can describe them.
 
-Fusion is slower by design: OpenRouter fans the prompt out to multiple
-analysis models, then runs a judge/synthesis step, so latency runs higher than
-a direct single-model request. Use it for deliberate, high-quality answers or
-escalation paths, not as a latency-sensitive default. Keep the panel small and
-pick faster analysis/judge models for quicker responses.
+Fusion is slower than a single-model request. Use it for deliberate answers or
+escalation, keep the panel small, and pick fast models for lower latency.
 
 Test a configured ref with a one-shot local call:
 
@@ -341,10 +439,8 @@ openclaw infer model run --local \
 
 ## Authentication and headers
 
-OpenRouter uses a Bearer token from your API key. OpenRouter OAuth is a PKCE
-login flow that issues an OpenRouter API key, so OpenClaw stores the result in
-the same `openrouter:default` API-key auth profile used by manual API-key
-setup.
+OAuth and manual setup both store an OpenRouter API key in the
+`openrouter:default` auth profile.
 
 To sign in or rotate the stored key on an existing install without rerunning
 full onboarding:
@@ -354,18 +450,19 @@ openclaw models auth login --provider openrouter --method oauth
 openclaw models auth login --provider openrouter --method api-key
 ```
 
-On verified OpenRouter requests (`https://openrouter.ai/api/v1`), OpenClaw adds
-OpenRouter's documented app-attribution headers:
+On requests to OpenRouter endpoints (`openrouter.ai`), OpenClaw adds OpenRouter's
+documented app-attribution headers. This applies to the bundled `openrouter`
+provider and to custom provider ids whose `baseUrl` points at OpenRouter:
 
-| Header                    | Value                                                                                                  |
-| ------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `HTTP-Referer`            | `https://openclaw.ai`                                                                                  |
-| `X-OpenRouter-Title`      | `OpenClaw`                                                                                             |
-| `X-OpenRouter-Categories` | `cli-agent,cloud-agent,programming-app,creative-writing,writing-assistant,general-chat,personal-agent` |
+| Header                    | Value                      |
+| ------------------------- | -------------------------- |
+| `HTTP-Referer`            | `https://openclaw.ai`      |
+| `X-OpenRouter-Title`      | `OpenClaw`                 |
+| `X-OpenRouter-Categories` | `personal-agent,cli-agent` |
 
 <Warning>
 If you repoint the OpenRouter provider at some other proxy or base URL, OpenClaw
-does **not** inject those OpenRouter-specific headers or Anthropic cache markers.
+does **not** inject those OpenRouter-specific headers or prompt-cache markers.
 </Warning>
 
 ## Advanced configuration
@@ -391,23 +488,21 @@ does **not** inject those OpenRouter-specific headers or Anthropic cache markers
     }
     ```
 
-    OpenClaw sends `X-OpenRouter-Cache: true` and, when configured,
-    `X-OpenRouter-Cache-TTL`. `responseCacheClear: true` forces a refresh for
-    the current request and stores the replacement response. Snake_case
-    aliases (`response_cache`, `response_cache_ttl_seconds`,
-    `response_cache_clear`) are accepted, as is `responseCacheTtl` /
-    `response_cache_ttl` without the `Seconds` suffix.
+    | Param | Alias | Description |
+    | --- | --- | --- |
+    | `responseCache` | `response_cache` | Sends `X-OpenRouter-Cache: true`. |
+    | `responseCacheTtlSeconds` | `response_cache_ttl_seconds`, `responseCacheTtl`, `response_cache_ttl` | Sends `X-OpenRouter-Cache-TTL`; clamped to 1–86400 seconds. |
+    | `responseCacheClear` | `response_cache_clear` | Refreshes and re-stores the cached response for this request. |
 
-    This is separate from provider prompt caching and from OpenRouter's
-    Anthropic `cache_control` markers. It only applies on verified
-    `openrouter.ai` routes, not custom proxy base URLs.
+    This is separate from prompt caching and applies only on `openrouter.ai`
+    routes, not custom proxy base URLs.
 
   </Accordion>
 
   <Accordion title="Anthropic cache markers">
-    On verified OpenRouter routes, Anthropic model refs keep OpenRouter's
-    Anthropic `cache_control` markers for better prompt-cache reuse on
-    system/developer prompt blocks.
+    On `openrouter.ai` routes, Anthropic model refs get `cache_control`
+    markers on system/developer prompt blocks and conversation history for
+    prompt-cache reuse.
   </Accordion>
 
   <Accordion title="Anthropic reasoning prefill">
@@ -418,31 +513,23 @@ does **not** inject those OpenRouter-specific headers or Anthropic cache markers
   </Accordion>
 
   <Accordion title="Thinking / reasoning injection">
-    OpenClaw uses the selected model's advertised reasoning efforts for its
-    thinking choices and request payloads. Models that require reasoning omit
-    the off choice. Agent turns and standalone completions share these controls
-    and reasoning-replay rules. On supported non-`auto` routes, OpenClaw maps the selected thinking level
-    to OpenRouter proxy reasoning payloads. `openrouter/auto` and unsupported
-    model hints skip that injection. Stale `openrouter/hunter-alpha` refs also
-    skip it, because OpenRouter could return final answer text in reasoning
-    fields on that retired route.
-
-    Models without an effort selector show on/off controls, or **always on**
-    when reasoning is mandatory. These models receive binary reasoning controls
-    without a scalar effort. Omitting a thinking request leaves their native
-    reasoning default unchanged; configured reasoning budgets are preserved.
+    Thinking choices follow the model's advertised reasoning efforts; models
+    that require reasoning have no off choice, and models without an effort
+    selector show on/off (or **always on**). The selected level is sent as
+    OpenRouter reasoning payload, except for `openrouter/auto`, unsupported
+    model hints, and retired `openrouter/hunter-alpha` refs. Omitting a
+    thinking request keeps the model's default; configured reasoning budgets
+    are preserved.
 
   </Accordion>
 
   <Accordion title="DeepSeek V4 reasoning replay">
-    On verified OpenRouter routes, `openrouter/deepseek/deepseek-v4-flash` and
-    `openrouter/deepseek/deepseek-v4-pro` fill missing `reasoning_content` on
-    replayed assistant turns, keeping thinking/tool conversations in DeepSeek
-    V4's required follow-up shape. OpenClaw sends OpenRouter-supported
-    `reasoning.effort` values for these routes: `xhigh`/`max` map to `xhigh`,
-    every other non-off level maps to `high`. `/think off` explicitly sends
-    `reasoning.effort: "none"` and removes reasoning replay fields instead of
-    falling back to the provider's reasoning default.
+    `openrouter/deepseek-v4-flash` and `openrouter/deepseek-v4-pro` expand to
+    `openrouter/deepseek/deepseek-v4-flash` and
+    `openrouter/deepseek/deepseek-v4-pro`, keeping routing suffixes. On verified
+    routes, OpenClaw fills missing `reasoning_content` on replayed turns.
+    `xhigh`/`max` map to `reasoning.effort: "xhigh"`, other levels to `high`,
+    and `/think off` sends `reasoning.effort: "none"` and removes replay fields.
   </Accordion>
 
   <Accordion title="OpenAI-only request shaping">
@@ -452,9 +539,13 @@ does **not** inject those OpenRouter-specific headers or Anthropic cache markers
   </Accordion>
 
   <Accordion title="Gemini-backed routes">
-    Gemini-backed OpenRouter refs stay on the proxy-Gemini path: OpenClaw keeps
-    Gemini thought-signature sanitation there, but does not enable native
-    Gemini replay validation or bootstrap rewrites.
+    On `openrouter.ai` routes, `google/gemini*` refs (including `~google/`
+    aliases and `:variant` suffixes) get one `cache_control: { type:
+    "ephemeral" }` marker on the system/developer message. `cacheRetention:
+    "none"` disables it; `"short"` and `"long"` keep the provider's default
+    window. The model's minimum cacheable prompt size applies. See
+    [Prompt caching](/reference/prompt-caching#openrouter).
+
   </Accordion>
 
   <Accordion title="Provider routing metadata">
@@ -480,8 +571,8 @@ does **not** inject those OpenRouter-specific headers or Anthropic cache markers
     }
     ```
 
-    OpenClaw forwards that object to OpenRouter as the request `provider`
-    payload. Use OpenRouter's documented snake_case fields, including `sort`,
+    It is forwarded as the request `provider` object. Use OpenRouter's
+    snake_case fields, including `sort`,
     `only`, `ignore`, `order`, `allow_fallbacks`, `require_parameters`,
     `data_collection`, `quantizations`, `max_price`, `preferred_max_latency`,
     `preferred_min_throughput`, `zdr`, and `enforce_distillable_text`.

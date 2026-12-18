@@ -1,12 +1,9 @@
-/**
- * Periodic cleanup for browser tabs tracked to primary OpenClaw sessions.
- */
 import {
   isAcpSessionKey,
   isCronSessionKey,
   isSubagentSessionKey,
 } from "openclaw/plugin-sdk/routing";
-import { getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   resolveBrowserConfig,
   type ResolvedBrowserConfig,
@@ -20,7 +17,6 @@ function minutesToMs(minutes: number): number {
   return Math.max(0, Math.floor(minutes * 60_000));
 }
 
-/** Returns true for user-facing sessions whose tabs should be tracked for cleanup. */
 function isPrimaryTrackedBrowserSessionKey(sessionKey: string): boolean {
   return (
     !isSubagentSessionKey(sessionKey) &&
@@ -34,17 +30,20 @@ function resolveBrowserTabCleanupRuntimeConfig(): ResolvedBrowserTabCleanupConfi
   return resolveBrowserConfig(cfg.browser, cfg).tabCleanup;
 }
 
-/** Starts the recurring Browser tab cleanup timer and returns its disposer. */
 export function startTrackedBrowserTabCleanupTimer(params: {
-  getResolvedBrowserConfig?: () => ResolvedBrowserConfig | null;
+  getResolvedBrowserConfig?: () =>
+    | ResolvedBrowserConfig
+    | null
+    | Promise<ResolvedBrowserConfig | null>;
+  isCurrent?: () => boolean;
   onWarn: (message: string) => void;
 }): () => Promise<void> {
   let stopped = false;
-  let timer: NodeJS.Timeout | null = null;
+  let timer: NodeJS.Timeout | undefined;
   let running: Promise<unknown> | null = null;
 
   const schedule = () => {
-    if (stopped) {
+    if (stopped || params.isCurrent?.() === false) {
       return;
     }
     let sweepMinutes = 5;
@@ -53,12 +52,11 @@ export function startTrackedBrowserTabCleanupTimer(params: {
     } catch (err) {
       params.onWarn(`failed to resolve browser tab cleanup config: ${String(err)}`);
     }
-    timer = setTimeout(run, Math.max(MIN_SWEEP_INTERVAL_MS, minutesToMs(sweepMinutes)));
-    timer.unref?.();
+    timer = setTimeout(run, Math.max(MIN_SWEEP_INTERVAL_MS, minutesToMs(sweepMinutes))).unref();
   };
 
   const run = () => {
-    if (stopped) {
+    if (stopped || params.isCurrent?.() === false) {
       return;
     }
     running = (async () => {
@@ -83,10 +81,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
   schedule();
   return async () => {
     stopped = true;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
+    clearTimeout(timer);
     await running?.catch(() => {});
   };
 }

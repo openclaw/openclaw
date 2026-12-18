@@ -1,26 +1,37 @@
-// Configures SQLite WAL and related pragmas for local stores.
-import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
-import path from "node:path";
+import os from "node:os";
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
-import { probeTreeClone } from "@openclaw/fs-safe/copy";
-import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import type { Result } from "@openclaw/normalization-core/result";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { GatewayScheduler, type GatewayScheduledJob } from "./gateway-scheduler.js";
+import { readProcessMemoryLimitBytes } from "./host-memory.js";
+import { registerNodeSqliteDisposeGuard } from "./kysely-sync-cache-state.js";
 import {
   normalizeSqliteNonNegativeInteger,
   runWithSqliteBusyTimeout,
+  setSqliteBusyTimeout,
 } from "./sqlite-busy-timeout.js";
+import {
+  getSqliteDatabaseAdmission,
+  onSqliteDatabaseWriteSettled,
+  peekSqliteDatabaseAdmissionForPath,
+  publishSqliteDatabaseAdmission,
+  readSqliteDatabaseWriteRevision,
+  type SqliteDatabaseAdmissionKey,
+} from "./sqlite-database-admission.js";
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
+import { schemaAdmission } from "./sqlite-schema-admission.js";
 import {
   createSqliteWalCheckpoint,
   type SqliteWalCheckpointMode,
   type SqliteWalCheckpointOptions,
+  type SqliteWalCheckpointSnapshot,
   type SqliteWalHealth,
 } from "./sqlite-wal-checkpoint.js";
+import { resolvePathJournalPolicy } from "./sqlite-wal-filesystem.js";
 import {
   reclaimSqliteWalFreePages,
   type SqliteWalReclamationOptions,
@@ -34,6 +45,9 @@ import {
 import {
   cancelSqliteWalWriteAdmission,
   createSqliteWalMaintenanceScheduler,
+  DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES,
+  isSqliteWalWorkerMaintained,
+  setSqliteWalAutoCheckpoint,
   type SqliteWalPeriodicRequest,
   type SqliteWalPeriodicResult,
 } from "./sqlite-wal-write-admission.js";
@@ -41,64 +55,120 @@ import {
 export type { SqliteWalHealth } from "./sqlite-wal-checkpoint.js";
 export type { SqliteWalReclamationResult } from "./sqlite-wal-reclamation.js";
 
-// WAL maintenance configures SQLite write-ahead logging and schedules bounded
-// checkpoints so state databases do not accumulate unbounded WAL files.
-const DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES = 1000;
+const DEFAULT_SQLITE_WAL_CHECKPOINT_TICK_MS = 10 * 1000;
+const MAX_SQLITE_WAL_CHECKPOINT_TICK_MS = 60 * 1000;
+const SLOW_SQLITE_WAL_CHECKPOINT_MS = 250;
 const DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS = 30 * 60 * 1000;
-// SQLite applies this ceiling when a fully checkpointed WAL resets on the next
-// commit. Keep it well above the usual ~4 MiB autocheckpoint window so only
-// pathological high-water marks pay the truncation cost.
 const DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
-const LINUX_NFS_SUPER_MAGIC = 0x6969;
-const LINUX_SMB_SUPER_MAGIC = 0x517b;
-const LINUX_CIFS_SUPER_MAGIC = 0xff534d42;
-const LINUX_SMB2_SUPER_MAGIC = 0xfe534d42;
-const LINUX_V9FS_SUPER_MAGIC = 0x01021997; // Linux 9p (V9FS)
-const PROC_MOUNTINFO_PATH = "/proc/self/mountinfo";
-// Filesystem classification runs during database open, so never let the fallback probe stall it.
-const MOUNT_COMMAND_TIMEOUT_MS = 1_000;
-const NETWORK_FILESYSTEM_TYPES = new Set(["cifs", "smbfs", "smb2", "smb3"]);
-// Cross-VM filesystems (virtiofs, 9p) cannot provide the shared-memory
-// coherence SQLite WAL requires; fall back to rollback journaling.
-const CROSS_VM_FILESYSTEM_TYPES = new Set(["virtiofs", "fuse.virtiofs", "9p", "9p2000.l"]);
+const GIB = 1024 ** 3;
+const MEDIUM_HOST_MEMORY_BYTES = 8 * GIB;
+const LARGE_HOST_MEMORY_BYTES = 64 * GIB;
+const MEDIUM_SQLITE_CACHE_KIB = 16_384;
+const LARGE_SQLITE_CACHE_KIB = 65_536;
+const MEDIUM_SQLITE_MMAP_BYTES = 256 * 1024 * 1024;
+const LARGE_SQLITE_MMAP_BYTES = 2 * GIB;
+
+function resolveSqlitePerformancePragmas(options?: {
+  databasePath?: string;
+  journalPolicy?: ReturnType<typeof resolvePathJournalPolicy>;
+}): { cacheSizeKiB?: number; mmapSizeBytes?: number } {
+  const databasePath = options?.databasePath;
+  if (!databasePath || databasePath === ":memory:") {
+    return {};
+  }
+  const total = os.totalmem();
+  const constrained = readProcessMemoryLimitBytes();
+  const effectiveBytes = constrained > 0 ? Math.min(total, constrained) : total;
+  if (effectiveBytes < MEDIUM_HOST_MEMORY_BYTES) {
+    return {};
+  }
+  const isLarge = effectiveBytes >= LARGE_HOST_MEMORY_BYTES;
+  const allowMmap = process.platform !== "win32" && options?.journalPolicy === "wal";
+  return {
+    cacheSizeKiB: isLarge ? LARGE_SQLITE_CACHE_KIB : MEDIUM_SQLITE_CACHE_KIB,
+    ...(allowMmap
+      ? { mmapSizeBytes: isLarge ? LARGE_SQLITE_MMAP_BYTES : MEDIUM_SQLITE_MMAP_BYTES }
+      : {}),
+  };
+}
+
+export function applySqlitePerformancePragmas(
+  db: DatabaseSync,
+  options?: {
+    databasePath?: string;
+    journalPolicy?: ReturnType<typeof resolvePathJournalPolicy>;
+  },
+): void {
+  const pragmas = resolveSqlitePerformancePragmas({
+    databasePath: options?.databasePath ?? db.location() ?? undefined,
+    journalPolicy: options?.journalPolicy,
+  });
+  if (pragmas.cacheSizeKiB !== undefined) {
+    try {
+      // sqlite-allow-raw -- Best-effort connection-local page cache size scaled to host RAM.
+      db.exec(`PRAGMA cache_size = -${pragmas.cacheSizeKiB};`);
+    } catch {}
+  }
+  if (pragmas.mmapSizeBytes !== undefined) {
+    try {
+      // sqlite-allow-raw -- Best-effort shared OS page-cache mmap on local POSIX WAL databases.
+      db.exec(`PRAGMA mmap_size = ${pragmas.mmapSizeBytes};`);
+    } catch {}
+  }
+}
 const JOURNAL_MODE_RETRY_INTERVAL_MS = 10;
 const JOURNAL_MODE_RETRY_SLEEP = new Int32Array(new SharedArrayBuffer(4));
 
 const log = createSubsystemLogger("infra/sqlite-wal");
+const maintenanceScheduler = new GatewayScheduler();
+let nextMaintenanceId = 0;
 
-// Gateway bootstrap loads the database owner before admitting turns. Long-lived
-// maintenance timers must not retain the context of a turn that opens a database.
-export const runInSqliteMaintenanceContext = AsyncLocalStorage.snapshot();
-
-type IntervalHandle = ReturnType<typeof setInterval> & {
-  unref?: () => void;
+// Both values belong to the database admission and expire with it.
+const COMPLETED_REVISION = 0;
+const NEXT_PASSIVE_TICK_MS = 1;
+const CHECKPOINT_STATE_BYTES = 2 * BigInt64Array.BYTES_PER_ELEMENT;
+const checkpointStateKey: SqliteDatabaseAdmissionKey<SharedArrayBuffer> = {
+  name: "sqlite-wal-checkpoint-state",
+  read: (value) =>
+    value instanceof SharedArrayBuffer && value.byteLength === CHECKPOINT_STATE_BYTES
+      ? value
+      : undefined,
 };
 
-type SqliteFilesystemJournalPolicy = "rollback" | "unsupported" | "wal";
-type MountEntry = { mountPoint: string; fsType: string; source?: string };
+function sharedCheckpointState(db: DatabaseSync, writeRevision: number): BigInt64Array | undefined {
+  let shared = getSqliteDatabaseAdmission(db, checkpointStateKey);
+  if (!shared) {
+    shared = new SharedArrayBuffer(CHECKPOINT_STATE_BYTES);
+    Atomics.store(new BigInt64Array(shared), COMPLETED_REVISION, BigInt(writeRevision) - 1n);
+    publishSqliteDatabaseAdmission(db, checkpointStateKey, shared);
+    shared = getSqliteDatabaseAdmission(db, checkpointStateKey);
+  }
+  return shared ? new BigInt64Array(shared) : undefined;
+}
 
 export type SqliteWalMaintenance = {
-  /** Last maintenance observation; reading it never checkpoints or probes storage. */
   readonly health?: SqliteWalHealth;
+  readonly checkpointObservedAtNs?: bigint;
+  readonly checkpointSnapshot?: SqliteWalCheckpointSnapshot;
   checkpoint: () => boolean;
   maintainPeriodic?: (
     request: SqliteWalPeriodicRequest,
     admit?: (stage: "transaction" | "commit") => void,
+    maintain?: () => void,
   ) => SqliteWalPeriodicResult;
   reclaimFreePages: (options?: SqliteWalReclamationOptions) => SqliteWalReclamationResult;
-  /** Inspect this retained WAL connection, independently of checkpoint completion elsewhere. */
   inspectIdle?: () => "healthy" | "retire";
+  stop: () => Promise<void>;
   close: (options?: { checkpointMode?: SqliteWalCheckpointMode }) => boolean;
 };
 
-/** Options controlling WAL autocheckpoint and periodic checkpoint behavior. */
 export type SqliteWalMaintenanceOptions = SqliteWalCheckpointOptions & {
   autoCheckpointPages?: number;
   busyTimeoutMs?: number;
   checkpointIntervalMs?: number;
   checkpointMode?: SqliteWalCheckpointMode;
-  /** Owner-held synchronous exclusion around maintenance writes, including periodic vacuum. */
   runMaintenance?: (operation: () => boolean) => boolean;
+  isScheduledMaintenanceSuspended?: () => boolean;
 };
 
 export type SqliteConnectionPragmaOptions = SqliteWalMaintenanceOptions & {
@@ -106,264 +176,37 @@ export type SqliteConnectionPragmaOptions = SqliteWalMaintenanceOptions & {
   synchronous?: "NORMAL";
 };
 
-function configureSqliteBusyTimeout(db: DatabaseSync, busyTimeoutMs: number): number {
-  const normalizedTimeoutMs = normalizeSqliteNonNegativeInteger(busyTimeoutMs, "busyTimeoutMs");
-  db.exec(`PRAGMA busy_timeout = ${normalizedTimeoutMs};`);
-  return normalizedTimeoutMs;
-}
-
-/** Restrict inspection connections without changing journal or persistence policy. */
 export function configureSqliteReadOnlyPragmas(db: DatabaseSync): void {
   db.exec("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;");
 }
 
-// auto_vacuum only takes effect when set before the first page is written.
-// Existing databases require an offline VACUUM owned by doctor/maintenance.
+export function configureSqliteSnapshotPragmas(db: DatabaseSync): void {
+  setSqliteBusyTimeout(db, 30_000);
+  db.exec("PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE;");
+}
+
 function enableIncrementalAutoVacuumForFreshDatabase(db: DatabaseSync): void {
+  const location = db.location();
+  const schema = location
+    ? peekSqliteDatabaseAdmissionForPath(location, schemaAdmission)
+    : undefined;
+  if (schema && (schema.userVersion > 0 || schema.tables.size > 0 || schema.views.size > 0)) {
+    return;
+  }
   const row = db.prepare("PRAGMA page_count").get() as { page_count?: unknown } | undefined;
   if (row?.page_count === 0) {
     db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
   }
 }
 
-/**
- * Configure lock retry before inspecting or mutating a fresh database header.
- * Concurrent first opens can otherwise fail before schema transactions begin.
- */
 export function configureSqlitePreSchemaPragmas(
   db: DatabaseSync,
   options: Pick<SqliteConnectionPragmaOptions, "busyTimeoutMs"> = {},
 ): void {
   if (options.busyTimeoutMs !== undefined) {
-    configureSqliteBusyTimeout(db, options.busyTimeoutMs);
+    setSqliteBusyTimeout(db, options.busyTimeoutMs);
   }
   enableIncrementalAutoVacuumForFreshDatabase(db);
-}
-
-function findExistingVolumePaths(
-  targetPath: string,
-): { canonicalPath: string; originalPath: string } | null {
-  let current = path.resolve(targetPath);
-  while (true) {
-    let stats: ReturnType<typeof fs.statSync>;
-    try {
-      stats = fs.statSync(current);
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return null;
-      }
-      current = parent;
-      continue;
-    }
-    const existingPath = fs.realpathSync(current);
-    return {
-      canonicalPath: stats.isDirectory() ? existingPath : path.dirname(existingPath),
-      originalPath: stats.isDirectory() ? current : path.dirname(current),
-    };
-  }
-}
-
-function parseProcMountInfoEntries(contents: string): MountEntry[] {
-  const entries: MountEntry[] = [];
-  for (const line of contents.split("\n")) {
-    const separator = line.indexOf(" - ");
-    if (separator === -1) {
-      continue;
-    }
-    const fields = line.slice(0, separator).split(" ");
-    const suffixFields = line.slice(separator + 3).split(" ");
-    const mountPoint = fields[4];
-    const fsType = suffixFields[0];
-    if (mountPoint && fsType) {
-      entries.push({
-        mountPoint: decodeMountInfoPath(mountPoint),
-        fsType,
-        ...(suffixFields[1] ? { source: decodeMountInfoPath(suffixFields[1]) } : {}),
-      });
-    }
-  }
-  return entries;
-}
-
-function parseMountCommandEntries(contents: string): MountEntry[] {
-  const entries: MountEntry[] = [];
-  for (const line of contents.split("\n")) {
-    const match =
-      /^(.+) on (.+) type ([^,\s)]+) \(/.exec(line) ?? /^(.+) on (.+) \(([^,\s)]+)/.exec(line);
-    if (match) {
-      const [, source, mountPoint, fsType] = match;
-      if (source && mountPoint && fsType) {
-        entries.push({ source, mountPoint, fsType });
-      }
-    }
-  }
-  return entries;
-}
-
-function isMountCommandTimeout(error: unknown): boolean {
-  return (
-    error !== null && typeof error === "object" && "code" in error && error.code === "ETIMEDOUT"
-  );
-}
-
-function readMountEntries(): Result<MountEntry[], "timeout"> {
-  try {
-    return {
-      ok: true,
-      value: parseProcMountInfoEntries(fs.readFileSync(PROC_MOUNTINFO_PATH, "utf8")),
-    };
-  } catch {
-    // macOS/BSD expose filesystem type names in `mount` output instead of
-    // Linux superblock magic, so keep this fallback for named filesystem types.
-  }
-  try {
-    return {
-      ok: true,
-      value: parseMountCommandEntries(
-        String(
-          process.getBuiltinModule("node:child_process").execFileSync("mount", [], {
-            killSignal: "SIGKILL",
-            timeout: MOUNT_COMMAND_TIMEOUT_MS,
-          }),
-        ),
-      ),
-    };
-  } catch (error) {
-    return isMountCommandTimeout(error) ? { ok: false, error: "timeout" } : { ok: true, value: [] };
-  }
-}
-
-function isPathWithinMount(targetPath: string, mountPoint: string): boolean {
-  const resolvedTarget = path.resolve(targetPath);
-  const resolvedMountPoint = path.resolve(mountPoint);
-  return (
-    resolvedTarget === resolvedMountPoint ||
-    resolvedMountPoint === path.parse(resolvedMountPoint).root ||
-    resolvedTarget.startsWith(`${resolvedMountPoint}${path.sep}`)
-  );
-}
-
-function isSshfsMountSource(source: string | undefined): boolean {
-  if (!source) {
-    return false;
-  }
-  const normalized = source.toLowerCase();
-  return (
-    normalized === "sshfs" ||
-    normalized.startsWith("sshfs#") ||
-    normalized.startsWith("sshfs@") ||
-    /^(?:[^/\s:]+@)?[^/\s:]+:.*/u.test(source)
-  );
-}
-
-function resolveMountTypeJournalPolicy(entry: MountEntry): SqliteFilesystemJournalPolicy {
-  const normalized = entry.fsType.toLowerCase();
-  if (normalized.startsWith("nfs") || NETWORK_FILESYSTEM_TYPES.has(normalized)) {
-    return "rollback";
-  }
-  if (CROSS_VM_FILESYSTEM_TYPES.has(normalized) || normalized.startsWith("9p")) {
-    return "rollback";
-  }
-  if (normalized === "fuse.sshfs") {
-    return "unsupported";
-  }
-  if ((normalized === "macfuse" || normalized === "osxfuse") && isSshfsMountSource(entry.source)) {
-    return "unsupported";
-  }
-  return "wal";
-}
-
-function resolveMountEntryJournalPolicy(
-  targetPath: string,
-  mountEntries: MountEntry[],
-): SqliteFilesystemJournalPolicy {
-  const mountEntry = mountEntries
-    .filter((entry) => isPathWithinMount(targetPath, entry.mountPoint))
-    .toSorted((a, b) => b.mountPoint.length - a.mountPoint.length)[0];
-  return mountEntry ? resolveMountTypeJournalPolicy(mountEntry) : "wal";
-}
-
-function combineMountEntryJournalPolicies(
-  targetPaths: readonly [string, string],
-): SqliteFilesystemJournalPolicy {
-  const mountResult = readMountEntries();
-  if (!mountResult.ok) {
-    const [originalPath, canonicalPath] = targetPaths;
-    if (process.platform === "darwin" && originalPath === canonicalPath) {
-      try {
-        // This read-only probe identifies APFS by its native name, not a numeric type.
-        // Aliased paths still require mount metadata for both original and real locations.
-        if (probeTreeClone(canonicalPath) === "apfs") {
-          return "wal";
-        }
-      } catch {
-        // Failed native inspection cannot override the unknown-filesystem policy.
-      }
-    }
-    return "rollback";
-  }
-  const policies = new Set(
-    targetPaths.map((targetPath) => resolveMountEntryJournalPolicy(targetPath, mountResult.value)),
-  );
-  if (policies.has("unsupported")) {
-    return "unsupported";
-  }
-  return policies.has("rollback") ? "rollback" : "wal";
-}
-
-function isWindowsUncPath(targetPath: string): boolean {
-  return (
-    /^\\\\\?\\UNC\\[^\\]+\\[^\\]+/i.test(targetPath) ||
-    /^\\\\(?![?.]\\)[^\\]+\\[^\\]+/.test(targetPath)
-  );
-}
-
-function isWindowsDrivePath(targetPath: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(targetPath) || /^\\\\\?\\[A-Za-z]:[\\/]/i.test(targetPath);
-}
-
-function resolvePathJournalPolicy(targetPath: string): SqliteFilesystemJournalPolicy {
-  if (process.platform === "win32") {
-    const normalizedTargetPath = path.win32.normalize(targetPath);
-    if (isWindowsUncPath(normalizedTargetPath)) {
-      return "rollback";
-    }
-    if (isWindowsDrivePath(normalizedTargetPath)) {
-      try {
-        return isWindowsUncPath(path.win32.normalize(fs.realpathSync.native(targetPath)))
-          ? "rollback"
-          : "wal";
-      } catch {
-        // Windows can deny SMB path normalization when parent components are
-        // unreadable. Treat an unclassifiable opened database as network-backed.
-        return "rollback";
-      }
-    }
-  }
-  const checkedPaths = findExistingVolumePaths(targetPath);
-  if (!checkedPaths) {
-    return "wal";
-  }
-  const mountLookupPaths = [checkedPaths.originalPath, checkedPaths.canonicalPath] as const;
-  if (typeof fs.statfsSync !== "function") {
-    return combineMountEntryJournalPolicies(mountLookupPaths);
-  }
-  try {
-    const filesystemType = fs.statfsSync(checkedPaths.canonicalPath).type;
-    if (
-      filesystemType === LINUX_NFS_SUPER_MAGIC ||
-      filesystemType === LINUX_SMB_SUPER_MAGIC ||
-      filesystemType === LINUX_CIFS_SUPER_MAGIC ||
-      filesystemType === LINUX_SMB2_SUPER_MAGIC ||
-      filesystemType === LINUX_V9FS_SUPER_MAGIC
-    ) {
-      return "rollback";
-    }
-  } catch {
-    return combineMountEntryJournalPolicies(mountLookupPaths);
-  }
-  return combineMountEntryJournalPolicies(mountLookupPaths);
 }
 
 function readJournalModeResult(row: unknown): string | null {
@@ -397,7 +240,7 @@ function requireRollbackJournalMode(db: DatabaseSync, options: SqliteWalMaintena
   }
 }
 
-function enableWalJournalMode(
+export function enableSqliteWalJournalMode(
   db: DatabaseSync,
   retryTimeoutMs: number,
   options: SqliteWalMaintenanceOptions,
@@ -407,13 +250,10 @@ function enableWalJournalMode(
   try {
     while (true) {
       try {
-        db.exec("PRAGMA journal_mode = WAL;");
-        const journalMode = readJournalModeResult(db.prepare("PRAGMA journal_mode;").get());
+        const journalMode = readJournalModeResult(db.prepare("PRAGMA journal_mode = WAL;").get());
         if (journalMode === "wal") {
           return true;
         }
-        // SQLite's in-memory databases cannot use WAL and correctly retain
-        // journal_mode=memory. They have no sidecars or checkpoint work.
         if (journalMode === "memory" && hasInMemoryMainDatabase(db)) {
           return false;
         }
@@ -428,9 +268,7 @@ function enableWalJournalMode(
           throw error;
         }
         if (!restoreBusyTimeout) {
-          // A busy handler can be bypassed to avoid deadlock. Disable it after
-          // the first BUSY so explicit retries cannot overrun this deadline.
-          configureSqliteBusyTimeout(db, 0);
+          setSqliteBusyTimeout(db, 0);
           restoreBusyTimeout = true;
         }
         Atomics.wait(
@@ -443,7 +281,7 @@ function enableWalJournalMode(
     }
   } finally {
     if (restoreBusyTimeout) {
-      configureSqliteBusyTimeout(db, retryTimeoutMs);
+      setSqliteBusyTimeout(db, retryTimeoutMs);
     }
   }
 }
@@ -454,11 +292,7 @@ function enableMacosCheckpointFullfsync(db: DatabaseSync): void {
   }
   try {
     db.exec("PRAGMA checkpoint_fullfsync = 1;");
-  } catch {
-    // Older SQLite builds may ignore or reject platform-specific pragmas. WAL
-    // setup should still proceed because this is a durability upgrade, not a
-    // prerequisite for opening the store.
-  }
+  } catch {}
 }
 
 function refuseUnsupportedFilesystem(options: SqliteWalMaintenanceOptions): never {
@@ -469,13 +303,22 @@ function refuseUnsupportedFilesystem(options: SqliteWalMaintenanceOptions): neve
   );
 }
 
-/** Configure safe journaling pragmas and return a handle for checkpoint/close maintenance. */
 export function configureSqliteWalMaintenance(
   db: DatabaseSync,
   options: SqliteWalMaintenanceOptions = {},
 ): SqliteWalMaintenance {
-  const busyTimeoutMs =
-    options.busyTimeoutMs === undefined ? 0 : configureSqliteBusyTimeout(db, options.busyTimeoutMs);
+  return configureSqliteWalMaintenanceInternal(db, options);
+}
+
+function configureSqliteWalMaintenanceInternal(
+  db: DatabaseSync,
+  options: SqliteWalMaintenanceOptions = {},
+  onJournalPolicyResolved?: (policy: ReturnType<typeof resolvePathJournalPolicy>) => void,
+): SqliteWalMaintenance {
+  const busyTimeoutMs = options.busyTimeoutMs ?? 0;
+  if (options.busyTimeoutMs !== undefined) {
+    setSqliteBusyTimeout(db, options.busyTimeoutMs);
+  }
   const autoCheckpointPages = normalizeSqliteNonNegativeInteger(
     options.autoCheckpointPages ?? DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES,
     "autoCheckpointPages",
@@ -485,35 +328,41 @@ export function configureSqliteWalMaintenance(
     "checkpointIntervalMs",
   );
   const timerIntervalMs = Math.min(checkpointIntervalMs, MAX_TIMER_TIMEOUT_MS);
+  const checkpointTickMs =
+    checkpointIntervalMs > DEFAULT_SQLITE_WAL_CHECKPOINT_TICK_MS
+      ? DEFAULT_SQLITE_WAL_CHECKPOINT_TICK_MS
+      : 0;
   const checkpointMode = options.checkpointMode ?? "TRUNCATE";
   const periodicCheckpointMode = options.checkpointMode ?? "PASSIVE";
   const journalPolicy = options.databasePath
     ? resolvePathJournalPolicy(options.databasePath)
     : "wal";
+  onJournalPolicyResolved?.(journalPolicy);
   if (journalPolicy === "unsupported") {
     refuseUnsupportedFilesystem(options);
   }
   if (journalPolicy === "rollback") {
     requireRollbackJournalMode(db, options);
   }
-  if (journalPolicy === "rollback" || !enableWalJournalMode(db, busyTimeoutMs, options)) {
+  if (journalPolicy === "rollback" || !enableSqliteWalJournalMode(db, busyTimeoutMs, options)) {
     return {
       checkpoint: () => true,
       reclaimFreePages: (reclaimOptions = {}) =>
         reclaimSqliteWalFreePages(db, () => true, reclaimOptions),
+      stop: async () => {},
       close: () => true,
     };
   }
   enableMacosCheckpointFullfsync(db);
-  db.exec(`PRAGMA wal_autocheckpoint = ${autoCheckpointPages};`);
+  setSqliteWalAutoCheckpoint(db, isSqliteWalWorkerMaintained(db) ? 0 : autoCheckpointPages);
   db.exec(`PRAGMA journal_size_limit = ${DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES};`);
   const tripwireDatabasePath =
     process.platform === "linux" && options.databasePath && fs.existsSync(options.databasePath)
       ? fs.realpathSync.native(options.databasePath)
       : undefined;
   let invalidated = false;
+  let inspectingSidecars = false;
   let splitBrainDetectionEnabled = Boolean(tripwireDatabasePath);
-  let splitBrainDetectionWarningLogged = false;
   const checkpointOwner = createSqliteWalCheckpoint(
     db,
     options,
@@ -522,7 +371,7 @@ export function configureSqliteWalMaintenance(
   const runCheckpoint = checkpointOwner.checkpoint;
 
   const runMaintenance = (operation: () => boolean): boolean => {
-    if (invalidated) {
+    if (invalidated || inspectingSidecars) {
       return false;
     }
     try {
@@ -551,15 +400,35 @@ export function configureSqliteWalMaintenance(
       throw failure.error;
     }
     if (!result) {
-      throw new Error("SQLite page reclamation owner is unavailable");
+      if (invalidated) {
+        throw new Error(
+          "SQLite page reclamation is blocked by a sidecar mismatch; a new database connection is required.",
+        );
+      }
+      if (inspectingSidecars) {
+        throw new Error(
+          "SQLite page reclamation is paused while WAL sidecars are being inspected; retry after inspection finishes.",
+        );
+      }
+      throw new Error(
+        "The SQLite WAL maintenance wrapper did not run page reclamation; retry when the wrapper allows maintenance.",
+      );
     }
     return { ...result, checkpoint: checkpointOwner.snapshot };
   };
 
-  let timer: IntervalHandle | null = null;
+  const scope = maintenanceScheduler.scope();
+  const maintenanceId = `sqlite-wal:${++nextMaintenanceId}`;
+  let nextPageBudget = 0;
+  let completedTickRevision: number | undefined;
+  let localTickDeadline = 0;
+  const deadline = (state: BigInt64Array | undefined) =>
+    Math.max(localTickDeadline, state ? Number(Atomics.load(state, NEXT_PASSIVE_TICK_MS)) : 0);
   const maintainPeriodic = (
     request: SqliteWalPeriodicRequest,
     admit?: (stage: "transaction" | "commit") => void,
+    maintain?: () => void,
+    scheduled = false,
   ): SqliteWalPeriodicResult => {
     if (invalidated) {
       return { reclaimedPages: 0 };
@@ -568,178 +437,313 @@ export function configureSqliteWalMaintenance(
       checkpointOwner.adopt(request.checkpoint);
     }
     let reclaimedPages = 0;
-    runMaintenance(() => {
-      const reclaimed = reclaimSqliteWalFreePages(db, runCheckpoint, {
-        checkpointMode: request.checkpointMode,
-        maxPages: request.maxPages,
-        beforeMutation: () => admit?.("transaction"),
-        onCommit: () => admit?.("commit"),
-      });
-      const checkpointed = reclaimed.checkpointCompleted;
-      if (
-        checkpointed &&
-        reclaimed.freePagesBefore !== null &&
-        reclaimed.remainingFreePages !== null
-      ) {
-        reclaimedPages = Math.min(
-          reclaimed.vacuumPagesRequested,
-          reclaimed.freePagesBefore - reclaimed.remainingFreePages,
-        );
+    const quiet = request.maxPages === 0;
+    const checkpointOnly = quiet && request.checkpointMode === "PASSIVE";
+    const writeRevision = checkpointOnly ? readSqliteDatabaseWriteRevision(db) : undefined;
+    const sharedState =
+      writeRevision === undefined ? undefined : sharedCheckpointState(db, writeRevision);
+    const completedBySibling =
+      sharedState !== undefined &&
+      Number(Atomics.load(sharedState, COMPLETED_REVISION)) === writeRevision;
+    if (
+      writeRevision !== undefined &&
+      (completedBySibling ||
+        (writeRevision === completedTickRevision && checkpointOwner.health?.state === "complete"))
+    ) {
+      return {
+        reclaimedPages: 0,
+        checkpoint:
+          checkpointOwner.health?.state === "complete" ? checkpointOwner.snapshot : undefined,
+      };
+    }
+    // Recheck inside worker admission. The timer may have queued this tick
+    // before a sibling finished checkpointing the same database.
+    const scheduledState = scheduled ? sharedState : undefined;
+    if (scheduled && checkpointOnly && deadline(scheduledState) > performance.now()) {
+      return { reclaimedPages: 0 };
+    }
+    const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
+      checkpointOwner.checkpoint(mode, { quiet });
+    const completed = runMaintenance(() => {
+      let checkpointed: boolean;
+      let startedAt: number | undefined;
+      if (checkpointOnly) {
+        admit?.("transaction");
+        if (scheduled) {
+          startedAt = performance.now();
+        }
+        checkpointed = runTickCheckpoint("PASSIVE");
+      } else {
+        const reclaimed = reclaimSqliteWalFreePages(db, runTickCheckpoint, {
+          checkpointMode: request.checkpointMode,
+          maxPages: request.maxPages,
+          beforeMutation: () => admit?.("transaction"),
+          onCommit: () => admit?.("commit"),
+        });
+        checkpointed = reclaimed.checkpointCompleted;
+        if (
+          checkpointed &&
+          reclaimed.freePagesBefore !== null &&
+          reclaimed.remainingFreePages !== null
+        ) {
+          reclaimedPages = Math.min(
+            reclaimed.vacuumPagesRequested,
+            reclaimed.freePagesBefore - reclaimed.remainingFreePages,
+          );
+        }
       }
       if (
         checkpointed &&
         request.checkpointMode === "PASSIVE" &&
+        checkpointOwner.health?.state === "complete" &&
         (checkpointOwner.health?.walBytes ?? 0) > DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES
       ) {
-        // A completed PASSIVE checkpoint need not recycle its high-water file
-        // until another commit. Try once without waiting for readers or writers.
         admit?.("transaction");
-        runWithSqliteBusyTimeout(db, 0, () => runCheckpoint("TRUNCATE"));
+        runWithSqliteBusyTimeout(db, 0, () => runTickCheckpoint("TRUNCATE"));
+      }
+      if (startedAt !== undefined) {
+        const finishedAt = performance.now();
+        const elapsedMs = finishedAt - startedAt;
+        if (elapsedMs >= SLOW_SQLITE_WAL_CHECKPOINT_MS) {
+          const delayMs = Math.min(
+            MAX_SQLITE_WAL_CHECKPOINT_TICK_MS,
+            Math.max(checkpointTickMs, Math.round(elapsedMs * 20)),
+          );
+          const until = Math.ceil(finishedAt + delayMs);
+          if (scheduledState) {
+            Atomics.store(scheduledState, NEXT_PASSIVE_TICK_MS, BigInt(until));
+          } else {
+            // Raw handles and suspended admissions have no shared deadline.
+            localTickDeadline = until;
+          }
+        }
+      }
+      if (checkpointed && request.maxPages > 0 && !request.continuation) {
+        try {
+          maintain?.();
+        } catch (error) {
+          if (!isSqliteLockError(error)) {
+            throw error;
+          }
+        }
       }
       return checkpointed;
     });
+    completedTickRevision =
+      completed && checkpointOwner.health?.state === "complete" ? writeRevision : undefined;
+    if (sharedState && completedTickRevision !== undefined) {
+      Atomics.store(sharedState, COMPLETED_REVISION, BigInt(completedTickRevision));
+    }
     return { reclaimedPages, checkpoint: checkpointOwner.snapshot };
   };
+  let stopCheckpointTick: (() => void) | undefined;
   const maintain = createSqliteWalMaintenanceScheduler(
     db,
-    maintainPeriodic,
+    (request) => maintainPeriodic(request, undefined, undefined, true),
     (maxPages) =>
-      timer && !invalidated
+      timerIntervalMs > 0 &&
+      !scope.signal.aborted &&
+      !invalidated &&
+      !inspectingSidecars &&
+      !options.isScheduledMaintenanceSuspended?.()
         ? { maxPages, checkpointMode: periodicCheckpointMode, checkpoint: checkpointOwner.snapshot }
         : undefined,
     checkpointOwner.adopt,
     (error) => checkpointOwner.recordError(error),
-    512,
+    () => {
+      const budget = nextPageBudget;
+      nextPageBudget = 0;
+      return budget;
+    },
+    () => stopCheckpointTick?.(),
   );
-  if (timerIntervalMs > 0) {
-    timer = runInSqliteMaintenanceContext(
-      () =>
-        setInterval(() => {
-          if (!timer || invalidated) {
-            return;
-          }
-          // Inspect the published handle before identity admission or synchronous cleanup.
-          if (tripwireDatabasePath && splitBrainDetectionEnabled) {
-            let splitBrain: SqliteWalSplitBrainEvent | undefined;
-            try {
-              splitBrain = detectSqliteWalSplitBrain(tripwireDatabasePath);
-            } catch (error) {
-              splitBrainDetectionEnabled = false;
-              if (!splitBrainDetectionWarningLogged) {
-                splitBrainDetectionWarningLogged = true;
-                log.warn("SQLite WAL split-brain detection disabled", {
-                  databaseLabel: options.databaseLabel,
-                  databasePath: tripwireDatabasePath,
-                  error: error instanceof Error ? error.message : String(error),
-                });
-              }
-            }
-            if (splitBrain) {
-              invalidated = true;
-              if (timer) {
-                clearInterval(timer);
-                timer = null;
-              }
-              terminateForSqliteWalSplitBrain(splitBrain, options.databaseLabel);
-            }
-          }
-          void maintain();
-        }, timerIntervalMs) as IntervalHandle,
+  const schedule = (phase: string, intervalMs: number, run: () => Promise<void>) =>
+    runInDetachedAsyncContext(() =>
+      scope.schedule({
+        id: `${maintenanceId}:${phase}`,
+        delayMs:
+          phase === "periodic" && options.checkpointIntervalMs === undefined
+            ? intervalMs + Math.floor(Math.random() * intervalMs)
+            : intervalMs,
+        everyMs: intervalMs,
+        run,
+      }),
     );
-    timer.unref?.();
+  if (timerIntervalMs > 0) {
+    schedule("periodic", timerIntervalMs, async () => {
+      if (tripwireDatabasePath && splitBrainDetectionEnabled) {
+        inspectingSidecars = true;
+        const releaseInspection = registerNodeSqliteDisposeGuard(db, () => {
+          throw new Error(
+            "SQLite WAL inspection is pending; await maintenance.stop() before close",
+          );
+        });
+        try {
+          let splitBrain: SqliteWalSplitBrainEvent | undefined;
+          try {
+            splitBrain = await detectSqliteWalSplitBrain(tripwireDatabasePath);
+          } catch (error) {
+            splitBrainDetectionEnabled = false;
+            log.warn("SQLite WAL split-brain detection disabled", {
+              databaseLabel: options.databaseLabel,
+              databasePath: tripwireDatabasePath,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+          if (splitBrain) {
+            invalidated = true;
+            scope.beginClose();
+            terminateForSqliteWalSplitBrain(splitBrain, options.databaseLabel);
+          }
+        } finally {
+          releaseInspection();
+          inspectingSidecars = false;
+        }
+        if (scope.signal.aborted) {
+          return;
+        }
+      }
+      nextPageBudget = 512;
+      return maintain();
+    });
   }
+  if (checkpointTickMs > 0 && !isSqliteWalWorkerMaintained(db)) {
+    let stopped = false;
+    let tick: GatewayScheduledJob | undefined;
+    const currentState = () => {
+      const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { retainedOnly: true });
+      return shared ? new BigInt64Array(shared) : undefined;
+    };
+    let delayedUntil = 0;
+    const cancelTick = () => {
+      tick?.cancel();
+      tick = undefined;
+      delayedUntil = 0;
+    };
+    const armTick = (until = 0) => {
+      if (!stopped && !tick && !scope.signal.aborted && !invalidated) {
+        delayedUntil = until;
+        const delayMs = until
+          ? Math.max(1, Math.ceil(until - performance.now()))
+          : checkpointTickMs;
+        tick = runInDetachedAsyncContext(() =>
+          scope.schedule({
+            id: `${maintenanceId}:tick`,
+            delayMs,
+            run: runTick,
+          }),
+        );
+      }
+    };
+    const onWrite = () => {
+      if (tick && !delayedUntil) {
+        return;
+      }
+      const until = deadline(currentState());
+      if (tick) {
+        if (until >= delayedUntil) {
+          return;
+        }
+        cancelTick();
+      }
+      armTick(until > performance.now() + checkpointTickMs ? until : 0);
+    };
+    const parkOrDelayTick = (state: BigInt64Array | undefined, revision: number | undefined) => {
+      if (
+        unregisterWrites &&
+        state &&
+        Number(Atomics.load(state, COMPLETED_REVISION)) === revision
+      ) {
+        cancelTick();
+        return true;
+      }
+      const until = deadline(state);
+      if (until <= performance.now()) {
+        return false;
+      }
+      cancelTick();
+      armTick(until);
+      return true;
+    };
+    const runTick = async () => {
+      tick = undefined;
+      delayedUntil = 0;
+      // Avoid queueing worker maintenance when the local admission is current.
+      // The admitted operation still checks for a concurrent checkpoint.
+      const pending = currentState();
+      if (parkOrDelayTick(pending, pending && readSqliteDatabaseWriteRevision(db))) {
+        return;
+      }
+      await maintain();
+      if (stopped) {
+        return;
+      }
+      const revision = readSqliteDatabaseWriteRevision(db);
+      const tickState = revision === undefined ? undefined : sharedCheckpointState(db, revision);
+      if (!parkOrDelayTick(tickState, revision)) {
+        armTick();
+      }
+    };
+    const unregisterWrites =
+      periodicCheckpointMode === "PASSIVE" ? onSqliteDatabaseWriteSettled(db, onWrite) : undefined;
+    if (periodicCheckpointMode === "PASSIVE") {
+      stopCheckpointTick = () => {
+        stopped = true;
+        unregisterWrites?.();
+        cancelTick();
+      };
+      armTick();
+    } else {
+      stopCheckpointTick = schedule("tick", checkpointTickMs, maintain).cancel;
+    }
+  }
+
+  const beginClose = () => {
+    stopCheckpointTick?.();
+    runInDetachedAsyncContext(() => scope.beginClose());
+    return cancelSqliteWalWriteAdmission(db);
+  };
 
   return {
     get health() {
       return checkpointOwner.health;
     },
+    get checkpointObservedAtNs() {
+      return checkpointOwner.observedAtNs;
+    },
+    get checkpointSnapshot() {
+      return checkpointOwner.snapshot;
+    },
     checkpoint,
     maintainPeriodic,
     reclaimFreePages,
     inspectIdle: () => (runMaintenance(checkpointOwner.inspectIdle) ? "healthy" : "retire"),
+    stop: async () => {
+      try {
+        await beginClose();
+      } finally {
+        await runInDetachedAsyncContext(() => scope.stop());
+      }
+    },
     close: (closeOptions) => {
-      clearInterval(timer ?? undefined);
-      timer = null;
-      void cancelSqliteWalWriteAdmission(db);
-      if (invalidated) {
+      void beginClose();
+      if (invalidated || isSqliteWalWorkerMaintained(db)) {
         return false;
       }
-      // Cache eviction passes PASSIVE: a TRUNCATE close-checkpoint waits on
-      // readers and has starved the event loop for seconds under fleet churn.
-      // Orderly dispose/delete keeps TRUNCATE so sidecars are flushed for unlink.
       return runMaintenance(() => runCheckpoint(closeOptions?.checkpointMode ?? checkpointMode));
     },
   };
 }
 
-type SqliteExitRegistration = { close: () => void; fired: boolean };
-type SqliteExitGroup = {
-  pending: Set<SqliteExitRegistration>;
-  dispatch: () => void;
-};
-let lastSqliteExitGroup: SqliteExitGroup | undefined;
-
-function detachEmptySqliteExitGroup(group: SqliteExitGroup): void {
-  if (group.pending.size > 0) {
-    return;
-  }
-  if (lastSqliteExitGroup === group) {
-    lastSqliteExitGroup = undefined;
-  }
-  process.removeListener("exit", group.dispatch);
-}
-
-/**
- * Register a best-effort exit-time close for a SQLite handle cache. Returns an
- * unregister callback the cache's orderly close path must invoke, so tests and
- * runtime shutdowns do not accumulate listeners on shared worker processes.
- */
-export function registerSqliteCacheExitClose(closeAll: () => void): () => void {
-  const registration = { close: closeAll, fired: false };
-  let group = lastSqliteExitGroup;
-  // Preserve intervening owners, such as capture finalization before database close.
-  if (!group || process.listeners("exit").at(-1) !== group.dispatch) {
-    const pending = new Set([registration]);
-    const created: SqliteExitGroup = {
-      pending,
-      dispatch: () => {
-        // Snapshot this batch before callbacks; disposal cannot skip an admitted close.
-        const snapshot = [...pending];
-        for (const entry of snapshot) {
-          if (entry.fired) {
-            continue;
-          }
-          entry.fired = true;
-          pending.delete(entry);
-          detachEmptySqliteExitGroup(created);
-          try {
-            entry.close();
-          } catch {
-            // Exit-time close is best-effort; unclean exits rely on WAL recovery.
-          }
-        }
-      },
-    };
-    // Keep the dispatcher until the last callback starts, including nested emissions.
-    process.on("exit", created.dispatch);
-    lastSqliteExitGroup = group = created;
-  } else {
-    group.pending.add(registration);
-  }
-  const owner = group;
-  return () => {
-    owner.pending.delete(registration);
-    detachEmptySqliteExitGroup(owner);
-  };
-}
-
-/** Configure per-connection SQLite pragmas in the safe lock-retry/WAL order. */
 export function configureSqliteConnectionPragmas(
   db: DatabaseSync,
   options: SqliteConnectionPragmaOptions = {},
 ): SqliteWalMaintenance {
   const { foreignKeys, synchronous, ...walOptions } = options;
-  const maintenance = configureSqliteWalMaintenance(db, walOptions);
+  let resolvedJournalPolicy: ReturnType<typeof resolvePathJournalPolicy> | undefined;
+  const maintenance = configureSqliteWalMaintenanceInternal(db, walOptions, (policy) => {
+    resolvedJournalPolicy = policy;
+  });
   try {
     if (synchronous) {
       db.exec(`PRAGMA synchronous = ${synchronous};`);
@@ -747,9 +751,12 @@ export function configureSqliteConnectionPragmas(
     if (foreignKeys) {
       db.exec("PRAGMA foreign_keys = ON;");
     }
+    applySqlitePerformancePragmas(db, {
+      databasePath: walOptions.databasePath,
+      journalPolicy: resolvedJournalPolicy,
+    });
     return maintenance;
   } catch (error) {
-    // The caller cannot dispose maintenance until this function returns it.
     try {
       maintenance.close();
     } catch (closeError) {

@@ -2,7 +2,6 @@ import { createPluginCache, retirePluginCache, withPluginCache } from "../plugin
 import { pluginSourceCaptureMaintenance } from "../plugins/plugin-source-capture-context.js";
 import { withCliCommandCleanup, type CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 
-/** Executable commands own their inventory until Gateway publication adopts it. */
 export async function withCliPluginInvocation<T>(
   gatewayRun: boolean,
   run: (cleanup?: CliHarnessCleanup) => T | Promise<T>,
@@ -14,9 +13,8 @@ export async function withCliPluginInvocation<T>(
     const cache = createPluginCache();
     cleanup?.pluginResources?.adopt({
       async release() {
-        // Gateway publication transfers the same inventory to process custody.
         if (cache.kind === "operation") {
-          const result = await retirePluginCache(cache);
+          const result = await retirePluginCache(cache, undefined, { waitForSettlement: true });
           if (result.failures.length > 0) {
             throw new AggregateError(
               result.failures.map((failure) => failure.error),

@@ -6,7 +6,6 @@ export interface PromptTemplate {
   content: string;
 }
 
-/** Parse an argument string using simple shell-style single and double quotes. */
 export function parseCommandArgs(argsString: string): string[] {
   const args: string[] = [];
   let current = "";
@@ -41,16 +40,8 @@ export function parseCommandArgs(argsString: string): string[] {
   return args;
 }
 
-/**
- * Substitute prompt template placeholders (`$1`, `$@`, `$ARGUMENTS`, `${@:N}`, `${@:N:L}`) with command arguments.
- *
- * Unsafe integer placeholders resolve to empty text instead of throwing, so malformed templates cannot abort prompt
- * loading or invocation.
- */
 export function substituteArgs(content: string, args: string[]): string {
   const allArgs = args.join(" ");
-  // Single-pass substitution: an argument inserted for one placeholder must never
-  // be re-interpreted by a later placeholder pass (e.g. `$1` inserting `$ARGUMENTS`).
   return content.replace(
     /\$(\d+)|\$\{@:(\d+)(?::(\d+))?\}|\$ARGUMENTS|\$@/g,
     (_match, num: string | undefined, startStr: string | undefined, lengthStr?: string) => {
@@ -66,20 +57,15 @@ export function substituteArgs(content: string, args: string[]): string {
         if (parsedStart === undefined) {
           return "";
         }
-        // Keep shell-style `${@:0:...}` compatibility: start 0 includes `$0` in shell, but
-        // prompt templates have no command name, so it maps to the first provided argument.
-        let start = parsedStart - 1;
-        if (start < 0) {
-          start = 0;
-        }
+        const argStartIndex = Math.max(0, parsedStart - 1);
         if (lengthStr) {
           const length = parseStrictNonNegativeInteger(lengthStr);
           if (length === undefined) {
             return "";
           }
-          return args.slice(start, start + length).join(" ");
+          return args.slice(argStartIndex, argStartIndex + length).join(" ");
         }
-        return args.slice(start).join(" ");
+        return args.slice(argStartIndex).join(" ");
       }
       return allArgs;
     },

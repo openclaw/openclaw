@@ -1,11 +1,10 @@
-// Channel setup prompt helpers build interactive prompts for channel setup.
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getChannelSetupPlugin } from "../channels/plugins/setup-registry.js";
 import type {
   ChannelSetupPlugin,
-  ChannelSetupDmPolicy,
   ChannelSetupWizardAdapter,
+  SetupChannelsOptions,
 } from "../channels/plugins/setup-wizard-types.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import {
@@ -13,27 +12,26 @@ import {
   hasConfiguredCommandOwners,
 } from "../commands/doctor-command-owner.js";
 import type { ChannelChoice } from "../commands/onboard-types.js";
+import { parseAccountQualifiedCommandOwner } from "../config/command-owner-selectors.js";
 import type { DmPolicy } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
 import { t } from "../wizard/i18n/index.js";
 import type { WizardPrompter, WizardSelectOption } from "../wizard/prompts.js";
 
-// Prompt helpers for channel setup flows; keeps wizard copy and config mutation centralized.
 type ConfiguredChannelAction = "update" | "disable" | "delete" | "skip";
 
-/** Formats account ids for channel setup prompts. */
 export function formatAccountLabel(accountId: string): string {
   return accountId === DEFAULT_ACCOUNT_ID ? "default (primary)" : accountId;
 }
 
-/** Separates the operator's administrative identity from channel chat access. */
 export async function maybeConfigureCommandOwner(params: {
   cfg: OpenClawConfig;
-  channels: Array<{ id: ChannelChoice; label: string }>;
+  channels: Array<{ id: ChannelChoice; label: string; accountId: string }>;
   prompter: WizardPrompter;
+  operatorProfile?: SetupChannelsOptions["operatorProfile"];
 }): Promise<OpenClawConfig> {
-  const { cfg, channels, prompter } = params;
+  const { cfg, channels, prompter, operatorProfile } = params;
   if (hasConfiguredCommandOwners(cfg) || channels.length === 0) {
     return cfg;
   }
@@ -71,7 +69,11 @@ export async function maybeConfigureCommandOwner(params: {
           : undefined,
     })
   ).trim();
-  const owner = formatCommandOwnerFromChannelSender({ channel: channel.id, id });
+  const owner = formatCommandOwnerFromChannelSender({
+    channel: channel.id,
+    accountId: channel.accountId,
+    id,
+  });
   if (!owner) {
     return cfg;
   }
@@ -82,10 +84,25 @@ export async function maybeConfigureCommandOwner(params: {
   if (!confirmed) {
     return cfg;
   }
+  if (
+    operatorProfile &&
+    (await prompter.confirm({
+      message: t("wizard.channels.commandOwnerLinkProfile", {
+        owner,
+        profile: operatorProfile.label,
+      }),
+      initialValue: true,
+    }))
+  ) {
+    operatorProfile.onLink({
+      channelId: channel.id,
+      accountId: channel.accountId,
+      senderId: parseAccountQualifiedCommandOwner(owner)!.senderId,
+    });
+  }
   return { ...cfg, commands: { ...cfg.commands, ownerAllowFrom: [owner] } };
 }
 
-/** Asks what to do with an already-configured channel account. */
 export async function promptConfiguredAction(params: {
   prompter: WizardPrompter;
   label: string;
@@ -126,7 +143,6 @@ export async function promptConfiguredAction(params: {
   });
 }
 
-/** Selects the account to remove/update when a channel supports multiple accounts. */
 export async function promptRemovalAccountId(params: {
   cfg: OpenClawConfig;
   prompter: WizardPrompter;
@@ -155,19 +171,17 @@ export async function promptRemovalAccountId(params: {
   return normalizeAccountId(selected) ?? defaultAccountId;
 }
 
-/** Optionally configures DM access policies for selected channel setup adapters. */
 export async function maybeConfigureDmPolicies(params: {
   cfg: OpenClawConfig;
   selection: ChannelChoice[];
   prompter: WizardPrompter;
   accountIdsByChannel?: Map<ChannelChoice, string>;
-  resolveAdapter?: (channel: ChannelChoice) => ChannelSetupWizardAdapter | undefined;
+  resolveAdapter: (channel: ChannelChoice) => ChannelSetupWizardAdapter | undefined;
 }): Promise<OpenClawConfig> {
   const { selection, prompter, accountIdsByChannel } = params;
-  const resolve = params.resolveAdapter ?? (() => undefined);
   const dmPolicies = selection
-    .map((channel) => resolve(channel)?.dmPolicy)
-    .filter(Boolean) as ChannelSetupDmPolicy[];
+    .map((channel) => params.resolveAdapter(channel)?.dmPolicy)
+    .filter((policy) => policy !== undefined);
   if (dmPolicies.length === 0) {
     return params.cfg;
   }
@@ -183,7 +197,6 @@ export async function maybeConfigureDmPolicies(params: {
   let cfg = params.cfg;
   for (const policy of dmPolicies) {
     const accountId = accountIdsByChannel?.get(policy.channel);
-    // Multi-account channels can remap the policy keys for the selected account.
     const { policyKey, allowFromKey } = policy.resolveConfigKeys?.(cfg, accountId) ?? {
       policyKey: policy.policyKey,
       allowFromKey: policy.allowFromKey,
@@ -205,7 +218,7 @@ export async function maybeConfigureDmPolicies(params: {
       ].join("\n"),
       t("wizard.channels.dmAccessTitle", { label: policy.label }),
     );
-    const nextPolicy = (await prompter.select({
+    const nextPolicy = await prompter.select<DmPolicy>({
       message: t("wizard.channels.dmPolicy", { label: policy.label }),
       options: [
         { value: "pairing", label: t("wizard.channels.dmPolicyPairing") },
@@ -213,7 +226,7 @@ export async function maybeConfigureDmPolicies(params: {
         { value: "open", label: t("wizard.channels.dmPolicyOpenOption") },
         { value: "disabled", label: t("wizard.channels.dmPolicyDisabledOption") },
       ],
-    })) as DmPolicy;
+    });
     const current = policy.getCurrent(cfg, accountId);
     if (nextPolicy !== current) {
       cfg = policy.setPolicy(cfg, nextPolicy, accountId);

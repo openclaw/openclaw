@@ -7,7 +7,7 @@ title: "Mattermost"
 sidebarTitle: "Mattermost"
 ---
 
-Status: downloadable plugin (bot token + WebSocket events). Channels, private channels, group DMs, and DMs are supported. Mattermost is a self-hostable team messaging platform ([mattermost.com](https://mattermost.com)).
+Status: downloadable plugin (bot token + WebSocket events). Supports channels, private channels, group DMs, and DMs on self-hosted [Mattermost](https://mattermost.com).
 
 ## Install
 
@@ -29,7 +29,8 @@ Details: [Plugins](/tools/plugin)
 ## Quick setup
 
 <Steps>
-  <Step title="Ensure plugin is available">
+  <Step title="Check plugin availability">
+    <a id="ensure-plugin-is-available" />
     Install `@openclaw/mattermost` with the command above. Check the [application result](/plugins/manage-plugins#apply-changes-and-inspect) before continuing.
   </Step>
   <Step title="Create a Mattermost bot">
@@ -64,12 +65,32 @@ Details: [Plugins](/tools/plugin)
 </Steps>
 
 <Note>
-Self-hosted Mattermost on a private/LAN/tailnet address: outbound Mattermost API requests pass through an SSRF guard that blocks private and internal IPs by default. Opt in with `channels.mattermost.network.dangerouslyAllowPrivateNetwork: true` (per account: `channels.mattermost.accounts.<id>.network.dangerouslyAllowPrivateNetwork`).
+Mattermost on a private/LAN/tailnet address: the SSRF guard blocks private and internal IPs by default. Opt in with `channels.mattermost.network.dangerouslyAllowPrivateNetwork: true` (per account: `channels.mattermost.accounts.<id>.network.dangerouslyAllowPrivateNetwork`).
 </Note>
+
+## Inbound batching
+
+Set `messages.inbound.byChannel.mattermost` (milliseconds) to combine rapid text posts from the same sender in the same channel and thread. Default: the global `messages.inbound.debounceMs`, or `0`. A different sender or thread ends the batch; attachments and control commands flush buffered text first.
+
+Posts with attachment cards (such as `slack_attachment` link previews) follow normal sender and bot checks and are not batched. `system_*` posts are ignored.
+
+## Corrections in group history
+
+If someone edits a text post while a question is waiting, OpenClaw can use the
+correction in the history selected for that question. The edit must reach the
+running bot before it submits the question. An edit alone never starts a reply.
+This covers individual posts already in live history, excluding combined posts,
+attachments and history fetched after a restart.
+
+## Editing a waiting DM
+
+In the built-in runtime, OpenClaw re-reads a waiting single-post DM before it starts a queued follow-up or steers an active reply. Edits made before that check reach the model and the saved conversation. The re-read waits up to three seconds; on failure or timeout OpenClaw uses the text it has.
+
+Edits do not restart a reply, change text the model already consumed, run the edited text as a command, or refresh a combined batch.
 
 ## Native slash commands
 
-Native slash commands are opt-in. When enabled, OpenClaw registers `oc_*` slash commands on every team the bot is a member of and receives callback POSTs on the gateway HTTP server.
+Native slash commands are opt-in. OpenClaw registers `oc_*` slash commands on every team the bot belongs to and receives callback POSTs on the gateway HTTP server.
 
 ```json5
 {
@@ -94,13 +115,11 @@ Registered commands: `/oc_status`, `/oc_model`, `/oc_models`, `/oc_new`, `/oc_he
     - `native` and `nativeSkills` default to `"auto"`, which resolves to disabled for Mattermost. Set them to `true` explicitly.
     - `callbackPath` defaults to `/api/channels/mattermost/command`.
     - If `callbackUrl` is omitted, OpenClaw derives `http://<gateway.customBindHost or localhost>:<gateway.port, default 18789><callbackPath>`. Wildcard bind hosts (`0.0.0.0`, `::`) fall back to `localhost`.
-    - For multi-account setups, `commands` can be set at the top level or under `channels.mattermost.accounts.<id>.commands` (account values override top-level fields).
-    - Existing slash commands with the same trigger created by other integrations are left untouched (registration skips them); commands the bot created are updated or recreated when the callback URL drifts.
-    - Command callbacks are validated with the per-command tokens returned by Mattermost when OpenClaw registers `oc_*` commands.
-    - OpenClaw refreshes current Mattermost command registration before accepting each callback, so stale tokens from deleted or regenerated slash commands stop being accepted without a gateway restart.
-    - Callback validation fails closed if the Mattermost API cannot confirm the command is still current; failed validations are cached briefly, concurrent lookups are coalesced, and fresh lookup starts are rate-limited per command to bound replay pressure.
-    - Slash callbacks fail closed when registration failed, startup was partial, or the callback token does not match the resolved command's registered token (a token valid for one command cannot reach upstream validation for a different command).
-    - Accepted callbacks are acknowledged with an ephemeral "Processing..." reply; the real answer arrives as a normal message.
+    - `commands` can also be set under `channels.mattermost.accounts.<id>.commands`; account values override top-level fields.
+    - Slash commands with the same trigger from other integrations are skipped. Commands the bot created are updated when the callback URL changes.
+    - Each callback must carry the token Mattermost issued for that command, and the Mattermost API must confirm the command is still registered. Tokens from deleted or regenerated commands are rejected without a gateway restart.
+    - Callbacks are rejected when registration failed or was partial.
+    - Accepted callbacks get an ephemeral "Processing..." reply; the answer arrives as a normal message.
 
   </Accordion>
   <Accordion title="Reachability requirement">
@@ -167,22 +186,10 @@ Config example:
 Notes:
 
 - `onchar` still responds to explicit @mentions.
-- `channels.mattermost.requireMention` is still honored, but `chatmode` is preferred. Per-channel `groups.<channelId>.requireMention` settings win over both.
-- After the bot sends a visible reply in a channel thread, later messages in that same thread are answered without a new @mention or `onchar` prefix, so multi-turn thread conversations keep flowing. Participation is remembered for 7 days after the bot last replied in that thread and persists across gateway restarts. Threads the bot has only observed are unaffected; start a new top-level message to require an explicit mention again.
-- Set `channels.mattermost.implicitMentions.threadParticipation: false` to stop participated-thread follow-ups from bypassing mention gating. Account overrides use `channels.mattermost.accounts.<id>.implicitMentions`. Mattermost does not produce `replyToBot` or `quotedBot` facts, so those flags have no effect here.
-
-Set `channels.mattermost.requireMentionInBotThreads: false` to accept follow-ups
-without an @mention or `onchar` prefix in threads whose root post was sent by the
-receiving bot. Set it to `true` to require explicit activation there even after
-the bot has participated. Omitting it preserves the behavior above.
-
-Account settings override the channel-wide value. For an individual channel,
-`groups.<channelId>.requireMentionInBotThreads` overrides
-`groups["*"].requireMentionInBotThreads`, then the account value. OpenClaw verifies
-the root post's author and channel through Mattermost; unavailable or deleted
-roots keep the existing mention behavior. Sender and channel restrictions still
-apply, and top-level messages and threads rooted in someone else's post are
-unchanged.
+- `channels.mattermost.requireMention` is honored, but `chatmode` is preferred. Per-channel `groups.<channelId>.requireMention` wins over both.
+- After the bot replies in a channel thread, later messages in that thread are answered without a mention or prefix. Participation lasts 7 days after the bot's last reply there and survives restarts. Threads the bot only observed are unaffected.
+- `channels.mattermost.implicitMentions.threadParticipation: false` turns off that thread follow-up (per account: `channels.mattermost.accounts.<id>.implicitMentions`). The `replyToBot` and `quotedBot` flags have no effect on Mattermost.
+- `channels.mattermost.requireMentionInBotThreads`: `false` accepts follow-ups without a mention or prefix in threads whose root post the bot sent; `true` requires explicit activation there even after the bot participated. Unset keeps the behavior above. Precedence: `groups.<channelId>`, then `groups["*"]`, then the account, then the channel-wide value. Deleted or unavailable roots keep normal mention rules; sender and channel restrictions still apply.
 
 ## Threading and sessions
 
@@ -190,7 +197,7 @@ Use `channels.mattermost.replyToMode` to control whether channel and group repli
 
 - `off` (default): only reply in a thread when the inbound post is already in one.
 - `first`: for top-level channel/group posts, start a thread under that post and route the conversation to a thread-scoped session.
-- `all` and `batched`: same behavior as `first` for Mattermost, because once Mattermost has a thread root, follow-up chunks and media continue in that same thread.
+- `all` and `batched`: same as `first` on Mattermost; follow-up chunks and media stay in the thread.
 - Direct messages default to `off` even when `replyToMode` is set.
 
 Use `channels.mattermost.replyToModeByChatType` to override the mode for `direct`, `group`, or `channel` chats. Set `direct` to opt direct messages into threading:
@@ -214,9 +221,8 @@ Use `channels.mattermost.replyToModeByChatType` to override the mode for `direct
 Notes:
 
 - Thread-scoped sessions use the triggering post id as the thread root.
-- `first` and `all` are equivalent because once Mattermost has a thread root, follow-up chunks and media continue in that same thread.
-- Per-chat-type overrides take precedence over `replyToMode`. Without a `direct` override, existing deployments keep flat, non-threaded DMs.
-- After a restart or session reset, thread-scoped conversations recover recent messages from Mattermost when their pending history is cold. This includes DMs with threading enabled; flat DMs are unchanged. Recovery respects sender access and context visibility, excludes the triggering message, and is bounded by `historyLimit`, a 200-post server window, and a five-second deadline. A temporary server failure does not block the new message indefinitely.
+- Per-chat-type overrides take precedence over `replyToMode`.
+- After a restart or session reset, thread-scoped conversations (including threaded DMs) reload recent posts from Mattermost, bounded by `historyLimit`, 200 posts, and five seconds, so a slow server does not hold up the new message. Recovery respects sender access and context visibility.
 
 ## Access control (DMs)
 
@@ -224,20 +230,20 @@ Notes:
 - Approve via:
   - `openclaw pairing list mattermost`
   - `openclaw pairing approve mattermost <CODE>`
-- Public DMs: `channels.mattermost.dmPolicy="open"` plus `channels.mattermost.allowFrom=["*"]` (the config schema enforces the wildcard).
+- If the pairing queue is full, slash commands return a capacity message. Approve or dismiss requests in **Settings → Channels → DM access requests**, then retry.
+- Public DMs: `channels.mattermost.dmPolicy="open"` plus `channels.mattermost.allowFrom=["*"]` (required by the schema).
 - `channels.mattermost.allowFrom` accepts user ids (recommended) and `accessGroup:<name>` entries. See [Access groups](/channels/access-groups).
 
 ## Channels (groups)
 
 - Default: `channels.mattermost.groupPolicy = "allowlist"` (mention-gated).
-- Allowlist senders with `channels.mattermost.groupAllowFrom` (user IDs recommended).
-- `channels.mattermost.groupAllowFrom` accepts `accessGroup:<name>` entries. See [Access groups](/channels/access-groups).
+- Allowlist senders with `channels.mattermost.groupAllowFrom` (user IDs recommended; `accessGroup:<name>` entries also work).
 - Per-channel mention overrides live under `channels.mattermost.groups.<channelId>.requireMention` or `channels.mattermost.groups["*"].requireMention` for a default.
-- Text commands can follow the mention: `@<bot-username> /new` runs `/new` while `commands.text` is enabled (the default). Mattermost itself executes a bare `/new` as a Mattermost slash command instead of posting it.
+- Text commands can follow the mention: `@<bot-username> /new` runs `/new` while `commands.text` is enabled (default). A bare `/new` is handled by Mattermost as its own slash command.
 - `@username` matching is mutable and only enabled when `channels.mattermost.dangerouslyAllowNameMatching: true`.
 - Open channels: `channels.mattermost.groupPolicy="open"` (mention-gated).
 - Resolution order: `channels.mattermost.groupPolicy`, then `channels.defaults.groupPolicy`, then `"allowlist"`.
-- Runtime note: if the `channels.mattermost` section is completely missing, runtime fails closed to `groupPolicy="allowlist"` for group checks (even if `channels.defaults.groupPolicy` is set) and logs a one-time warning.
+- If `channels.mattermost` is missing entirely, group checks use `groupPolicy="allowlist"` (even if `channels.defaults.groupPolicy` is set) and log a warning.
 
 Example:
 
@@ -255,6 +261,37 @@ Example:
 }
 ```
 
+## Posts from other bots
+
+OpenClaw identifies bot posts by Mattermost's `from_bot` marker. The receiving bot's own posts are always ignored. Integrations that post with a regular user's token look like people.
+
+`channels.mattermost.allowBots` controls whether posts from other bot accounts can start a turn:
+
+- `true` (default): bot posts follow the same access and mention rules as human posts.
+- `"mentions"`: in channels, a bot post must @mention this bot, match a mention pattern, or use an `onchar` prefix. Thread participation does not count. Unmentioned bot posts are kept as context. Bot DMs are unaffected.
+- `false`: bot posts are ignored.
+
+Account values override the channel-wide value. For an individual channel, `groups.<channelId>.allowBots` overrides `groups["*"].allowBots`, then the account value.
+
+Accepted bot posts pass through [bot loop protection](/channels/bot-loop-protection). Set it at `channels.mattermost.botLoopProtection`, `channels.mattermost.accounts.<id>.botLoopProtection`, or `channels.mattermost.groups.<channelId>.botLoopProtection`; values merge key by key over `groups["*"]`, the account, and `channels.defaults.botLoopProtection`. Suppressed posts log `mattermost: drop bot post (bot-loop-protection channel=<id> sender=<id>)`.
+
+The default budget (20 posts in 60 seconds) stops fast loops but not slow agent-to-agent chatter. For two agents sharing a channel, combine `allowBots: "mentions"` with a longer window:
+
+```json5
+{
+  channels: {
+    mattermost: {
+      allowBots: "mentions",
+      botLoopProtection: {
+        maxEventsPerWindow: 6,
+        windowSeconds: 600,
+        cooldownSeconds: 1800,
+      },
+    },
+  },
+}
+```
+
 ## Targets for outbound delivery
 
 Use these target formats with `openclaw message send` or cron/webhooks:
@@ -266,32 +303,17 @@ Use these target formats with `openclaw message send` or cron/webhooks:
 | `user:<id>` or `mattermost:<id>`    | DM with that user                                             |
 | `@username`                         | DM (username resolved via the Mattermost API)                 |
 
-Outbound sends support at most one attachment per message; split multiple files into separate sends.
+Outbound sends carry at most one attachment per message; split multiple files into separate sends. Unsupported binary attachment objects are rejected before anything is posted. Text with an attachment follows `textChunkLimit` and `streaming.chunkMode`: the first chunk goes with the file, the rest follow in the same thread.
 
-Set `channels.mattermost.mediaMaxMb` to limit each inbound download and outbound
-attachment in MiB. `accounts.<id>.mediaMaxMb` overrides the channel root, then
-`agents.defaults.mediaMaxMb` supplies the fallback. Without any configured cap,
-inbound downloads retain their 8 MiB default and outbound media retains the
-shared loader defaults. Outbound images may be optimized. With a configured cap,
-download or upload failures fail the send instead of posting the unchecked original
-URL. Without a configured cap, the existing URL fallback remains available.
+`channels.mattermost.mediaMaxMb` caps each inbound download and outbound attachment in MiB. Precedence: `accounts.<id>.mediaMaxMb`, the channel value, then `agents.defaults.mediaMaxMb`. With no cap, inbound downloads default to 8 MiB and a failed upload falls back to posting the URL. With a cap, a failed download or upload fails the send.
 
 <Warning>
-Bare opaque IDs (like `64ifufp...`) are **ambiguous** in Mattermost (user ID vs channel ID).
-
-OpenClaw resolves them **user-first**:
-
-- If the ID exists as a user (`GET /api/v4/users/<id>` succeeds), OpenClaw sends a **DM** by resolving the direct channel via `/api/v4/channels/direct`.
-- Otherwise the ID is treated as a **channel ID**.
-
-If you need deterministic behavior, always use the explicit prefixes (`user:<id>` / `channel:<id>`).
+Bare IDs (like `64ifufp...`) are ambiguous. OpenClaw resolves them **user-first**: if `GET /api/v4/users/<id>` succeeds it sends a DM, otherwise it treats the ID as a channel. Use `user:<id>` or `channel:<id>` to be explicit.
 </Warning>
 
 ## DM channel retry
 
-When OpenClaw sends to a Mattermost DM target and needs to resolve the direct channel first, it retries transient direct-channel creation failures by default.
-
-Use `channels.mattermost.dmChannelRetry` to tune that behavior globally for the Mattermost plugin, or `channels.mattermost.accounts.<id>.dmChannelRetry` for one account. Defaults:
+Sending to a DM target first creates the direct channel (`/api/v4/channels/direct`). Transient failures (429, 5xx, network errors, timeouts) are retried with exponential backoff; other 4xx errors are not. Tune with `channels.mattermost.dmChannelRetry` or `channels.mattermost.accounts.<id>.dmChannelRetry`. Defaults:
 
 ```json5
 {
@@ -308,17 +330,11 @@ Use `channels.mattermost.dmChannelRetry` to tune that behavior globally for the 
 }
 ```
 
-Notes:
-
-- This applies only to DM channel creation (`/api/v4/channels/direct`), not every Mattermost API call.
-- Retries use exponential backoff with jitter and apply to transient failures such as rate limits, 5xx responses, and network or timeout errors.
-- 4xx client errors other than `429` are treated as permanent and are not retried.
-
 ## Preview streaming
 
-Mattermost streams thinking, tool activity, and partial reply text into a **draft preview post** that finalizes in place when the final answer is safe to send. In `partial` mode the preview updates on the same post id instead of spamming the channel with per-chunk messages. In `block` mode the preview rotates between completed text and tool-activity blocks, so earlier blocks stay visible as their own posts instead of being overwritten by the next one. Media/error finals cancel pending preview edits and use normal delivery instead of flushing a throwaway preview post.
+Mattermost streams thinking, tool activity, and partial reply text into a **draft preview post** that is finalized in place with the answer. Media and error replies use normal delivery instead.
 
-Preview streaming is **on by default** in `partial` mode. Configure via `channels.mattermost.streaming.mode` (legacy scalar/boolean `streaming` values are migrated by `openclaw doctor --fix`):
+Preview streaming is **on by default** in `partial` mode. Configure via `channels.mattermost.streaming.mode` (`openclaw doctor --fix` migrates legacy scalar/boolean `streaming` values):
 
 ```json5
 {
@@ -334,14 +350,15 @@ Preview streaming is **on by default** in `partial` mode. Configure via `channel
   <Accordion title="Streaming modes">
     - `partial` (default): one preview post that is edited as the reply grows, then finalized with the complete answer.
     - `block` rotates the preview between completed text and tool-activity blocks, so each block stays visible as its own post instead of being overwritten in place. Parallel and consecutive tool updates share the current tool-activity post.
-    - `progress` shows a status preview while generating and only posts the final answer at completion.
+    - `progress` shows a status preview (thinking and tool activity, no partial answer text) while generating, then finalizes that preview with the answer.
     - `off` disables preview streaming. With `streaming.block.enabled: true`, completed assistant blocks are still delivered as normal block replies (separate posts) rather than a single coalesced final post.
 
   </Accordion>
   <Accordion title="Streaming behavior notes">
-    - If the stream cannot be finalized in place (for example the post was deleted mid-stream), OpenClaw falls back to sending a fresh final post so the reply is never lost.
-    - Clearing a plan removes an otherwise empty preview; a replacement plan gets a fresh preview even when its text is unchanged. At turn completion, failed deletions of old previews are attempted once more without deleting the finalized reply. If deletion still fails, the old preview may remain; verbose logs include the cleanup failure.
-    - Thinking-only payloads are suppressed from channel posts, including text that arrives as a `> Thinking` blockquote. Set `/reasoning on` to see thinking in other surfaces; the Mattermost final post keeps the answer only.
+    - If the preview cannot be finalized in place (for example it was deleted), OpenClaw sends a fresh final post.
+    - The preview is finalized in place only while it is still the newest post in its thread (or channel). If anything else was posted after it, such as a `message` tool send or another reply, OpenClaw sends the answer as a new post and deletes the preview, because edits neither move a post nor notify. System posts such as channel joins do not count.
+    - If an old preview cannot be deleted, it may remain; verbose logs show the failure.
+    - Thinking-only text, including `> Thinking` blockquotes, is never posted. The final post contains only the answer; use `/reasoning on` to see thinking on other surfaces.
     - See [Streaming](/concepts/streaming#preview-streaming-modes) for the channel-mapping matrix.
 
   </Accordion>
@@ -355,12 +372,11 @@ Use `message action=read` or the CLI to read posts from a channel that the confi
 openclaw message read --channel mattermost --target channel:<channelId> --limit 5 --json
 ```
 
-- Results follow Mattermost's ordered post list and include normalized `timestampMs` and `timestampUtc` fields.
-- `limit` defaults to 60 and is capped at Mattermost's maximum of 200. Use either `before=<postId>` or `after=<postId>` for pagination; the two cursors cannot be combined.
-- Direct operator calls rely on Mattermost's channel membership and `read_channel` permission. A provider 403 remains a normal, visible tool error.
-- Delegated reads of the current Mattermost conversation are allowed for the current account. Cross-channel delegated reads additionally require the destination channel ID under `channels.mattermost.groups`, a `"*"` groups entry, or `groupPolicy: "open"`. Cross-account and cross-channel DM reads fail closed.
-- History reads are disabled by default. Set `channels.mattermost.actions.messages: true` to enable them. Override the setting per account with `channels.mattermost.accounts.<id>.actions.messages`.
-- These access rules apply to both the bundled plugin and the official plugin installed through npm or ClawHub. Delegated reads require the calling run and plugin registration to remain active.
+- History reads are disabled by default. Enable with `channels.mattermost.actions.messages: true` (per account: `channels.mattermost.accounts.<id>.actions.messages`).
+- Results include `timestampMs` and `timestampUtc`.
+- `limit` defaults to 60, max 200. Paginate with `before=<postId>` or `after=<postId>`, not both.
+- Direct operator calls need the bot's channel membership and `read_channel` permission; a 403 surfaces as a tool error.
+- Agent reads of the current conversation are allowed. Reads of another channel also require its ID under `channels.mattermost.groups`, a `"*"` groups entry, or `groupPolicy: "open"`. Cross-account and cross-channel DM reads are denied.
 
 ## Reactions (message tool)
 
@@ -368,7 +384,7 @@ openclaw message read --channel mattermost --target channel:<channelId> --limit 
 - `messageId` is the Mattermost post id.
 - `emoji` accepts names like `thumbsup` or `:+1:` (colons are optional).
 - Set `remove=true` (boolean) to remove a reaction.
-- Reaction add/remove events are forwarded as system events to the routed agent session, subject to the same DM/group policy checks as messages.
+- Inbound reaction add/remove events reach the agent as system events, subject to the same DM/group policy as messages.
 
 Examples:
 
@@ -377,24 +393,13 @@ message action=react channel=mattermost target=channel:<channelId> messageId=<po
 message action=react channel=mattermost target=channel:<channelId> messageId=<postId> emoji=thumbsup remove=true
 ```
 
-Config:
-
-- `channels.mattermost.actions.reactions`: enable/disable reaction actions (default true).
-- Per-account override: `channels.mattermost.accounts.<id>.actions.reactions`.
+Enable or disable with `channels.mattermost.actions.reactions` (default `true`; per account: `channels.mattermost.accounts.<id>.actions.reactions`).
 
 ## Interactive buttons (message tool)
 
-Send messages with clickable buttons. When a user clicks a button, the agent receives the selection and can respond.
+Buttons come from the `presentation` payload (in agent replies and `message action=send`). Value buttons become Mattermost interactive buttons; URL buttons and select menus are shown as text. A click reaches the agent as the selection.
 
-Buttons come from the semantic `presentation` payload (in normal agent replies and in `message action=send`). OpenClaw renders value buttons as Mattermost interactive buttons, keeps URL buttons visible in the message text, and downgrades select menus to readable text.
-
-The options an `ask_user` question offers are also rendered as buttons, and tapping one answers
-that question directly. The question stays answerable by typing, and an option the Gateway does
-not index stays in the prose instead: the "Other…" choice, and any prompt that asks more than one
-question or whose question is multi-select, secret, or does not offer two to four distinct options.
-Every other typed presentation action (`command`, `callback`, `approval`) stays readable text on
-Mattermost rather than becoming a button: a click here reaches the agent as a message rather than
-running the action, so a control would do something other than what it says.
+Mattermost does not expose the built-in [`ask_user`](/tools/ask-user) tool; the agent asks in ordinary messages. Options in a runtime-authored question become buttons that answer it directly, when the prompt is one single-select, non-secret question with two to four distinct options. Anything else, including "Other…", stays as text and can be answered by typing. `command`, `callback`, and `approval` actions stay as text.
 
 ```text
 message action=send channel=mattermost target=channel:<channelId> presentation={"blocks":[{"type":"buttons","buttons":[{"label":"Yes","value":"yes"},{"label":"No","value":"no"}]}]}
@@ -406,7 +411,7 @@ Presentation button fields:
   Display label (alias: `text`).
 </ParamField>
 <ParamField path="value" type="string">
-  Value sent back on click, used as the action ID (aliases: `callback_data`, `callbackData`). Required for a clickable button unless `url` is set.
+  Value sent back on click (aliases: `callback_data`, `callbackData`). Any text works, including spaces, punctuation and non-ASCII characters. Required for a clickable button unless `url` is set.
 </ParamField>
 <ParamField path="url" type="string">
   Link button; rendered as `label: url` text in the message body instead of an interactive button.
@@ -443,27 +448,27 @@ When a user clicks a button:
 
 <AccordionGroup>
   <Accordion title="Implementation notes">
-    - Button callbacks use HMAC-SHA256 verification (automatic, no config needed).
-    - The whole attachment block is replaced on click, so all buttons are removed together - partial removal is not possible.
-    - Action IDs containing hyphens or underscores are sanitized automatically (Mattermost routing limitation).
-    - Clicks whose `action_id` does not match an action on the original post are rejected with `403` ("Unknown action").
+    - Button callbacks are verified with HMAC-SHA256 automatically.
+    - A click replaces the whole attachment block, so all buttons are removed together.
+    - Non-alphanumeric values get a derived alphanumeric action ID; the agent still receives the original value.
+    - Clicks whose `action_id` does not match an action on the post are rejected with `403` ("Unknown action").
 
   </Accordion>
   <Accordion title="Config and reachability">
-    - `channels.mattermost.capabilities`: array of capability strings. Add `"inlineButtons"` to enable the buttons tool description in the agent system prompt.
-    - `channels.mattermost.interactions.callbackBaseUrl`: optional external base URL for button callbacks (for example `https://gateway.example.com`). Use this when Mattermost cannot reach the gateway at its bind host directly.
-    - In multi-account setups, you can also set the same field under `channels.mattermost.accounts.<id>.interactions.callbackBaseUrl`.
-    - If `interactions.callbackBaseUrl` is omitted, OpenClaw derives the callback URL from `gateway.customBindHost` + `gateway.port` (default 18789), then falls back to `http://localhost:<port>`. The callback path is `/mattermost/interactions/<accountId>`.
-    - Reachability rule: the button callback URL must be reachable from the Mattermost server. `localhost` only works when Mattermost and OpenClaw run on the same host/network namespace.
-    - `channels.mattermost.interactions.allowedSourceIps`: source-IP allowlist for button callbacks. Without it, only loopback sources (`127.0.0.1`, `::1`) are accepted, so a remote Mattermost server must be allowlisted here or its clicks are rejected with `403`. Behind a reverse proxy, also set `gateway.trustedProxies` so the real client IP is derived from forwarded headers.
-    - If your callback target is private/tailnet/internal, add its host/domain to Mattermost `ServiceSettings.AllowedUntrustedInternalConnections`.
+    | Key | Default | Meaning |
+    | --- | --- | --- |
+    | `channels.mattermost.capabilities` | unset | Add `"inlineButtons"` to describe buttons in the agent system prompt. |
+    | `channels.mattermost.interactions.callbackBaseUrl` | `http://<gateway.customBindHost or localhost>:<gateway.port, default 18789>` | External base URL for button callbacks when Mattermost cannot reach the bind host. Per account: `accounts.<id>.interactions.callbackBaseUrl`. Path: `/mattermost/interactions/<accountId>`. |
+    | `channels.mattermost.interactions.allowedSourceIps` | loopback only (`127.0.0.1`, `::1`) | Source IPs allowed to send clicks; others get `403`. Behind a reverse proxy, also set `gateway.trustedProxies`. |
+
+    The callback URL must be reachable from the Mattermost server. For private/tailnet targets, add the host to Mattermost `ServiceSettings.AllowedUntrustedInternalConnections`.
 
   </Accordion>
 </AccordionGroup>
 
 ### Direct API integration (external scripts)
 
-External scripts and webhooks can post buttons directly via the Mattermost REST API instead of going through the agent's `message` tool. Prefer OpenClaw's `message` tool. For direct integrations, import `buildButtonAttachments` from `@openclaw/mattermost/api.js`; if posting raw JSON, follow these rules:
+Prefer the `message` tool. Scripts that post buttons through the Mattermost REST API should import `buildButtonAttachments` from `@openclaw/mattermost/api.js`. For raw JSON, follow these rules:
 
 **Payload structure:**
 
@@ -503,7 +508,7 @@ External scripts and webhooks can post buttons directly via the Mattermost REST 
 1. Attachments go in `props.attachments`, not top-level `attachments` (silently ignored).
 2. Every action needs `type: "button"` - without it, clicks are swallowed silently.
 3. Every action needs an `id` field - Mattermost ignores actions without IDs.
-4. Action `id` must be **alphanumeric only** (`[a-zA-Z0-9]`). Hyphens and underscores break Mattermost's server-side action routing (returns 404). Strip them before use.
+4. Action `id` must be **alphanumeric only** (`[a-zA-Z0-9]`). Any other character, including hyphens, underscores and non-ASCII text, breaks Mattermost's server-side action routing (returns 404). Keep the full value in `context` instead.
 5. `context.action_id` must match the button's `id`; the gateway rejects clicks whose `action_id` does not exist on the post.
 6. `context.action_id` is required - the interaction handler returns 400 without it.
 7. The callback source IP must be allowed (see `interactions.allowedSourceIps` above).
@@ -512,7 +517,7 @@ External scripts and webhooks can post buttons directly via the Mattermost REST 
 
 **HMAC token generation**
 
-The gateway verifies button clicks with HMAC-SHA256. External scripts must generate tokens that match the gateway's verification logic:
+External scripts must generate tokens that match the gateway's HMAC-SHA256 check:
 
 <Steps>
   <Step title="Derive the secret from the bot token">
@@ -522,7 +527,7 @@ The gateway verifies button clicks with HMAC-SHA256. External scripts must gener
     Build the context object with all fields **except** `_token`.
   </Step>
   <Step title="Serialize with sorted keys">
-    Serialize with **recursively sorted keys** and **no spaces** (the gateway canonicalizes nested objects too and produces compact JSON).
+    Serialize with **recursively sorted keys** and **no spaces** (the gateway sorts keys in nested objects too and produces compact JSON).
   </Step>
   <Step title="Sign the payload">
     `HMAC-SHA256(key=secret, data=serializedContext)`
@@ -554,16 +559,14 @@ context = {**ctx, "_token": token}
     - Python's `json.dumps` adds spaces by default (`{"key": "val"}`). Use `separators=(",", ":")` to match JavaScript's compact output (`{"key":"val"}`).
     - Always sign **all** context fields (minus `_token`). The gateway strips `_token` then signs everything remaining. Signing a subset causes silent verification failure.
     - Use `sort_keys=True` - the gateway sorts keys before signing, and Mattermost may reorder context fields when storing the payload.
-    - Derive the secret from the bot token (deterministic), not random bytes. The secret must be the same across the process that creates buttons and the gateway that verifies.
+    - Derive the secret from the bot token, not random bytes. The secret must be the same across the process that creates buttons and the gateway that verifies.
 
   </Accordion>
 </AccordionGroup>
 
 ## Directory adapter
 
-The Mattermost plugin includes a directory adapter that resolves channel and user names via the Mattermost API. This enables `#channel-name` and `@username` targets in `openclaw message send` and cron/webhook deliveries.
-
-No configuration is needed - the adapter uses the bot token from the account config.
+The plugin resolves `#channel-name` and `@username` targets through the Mattermost API using the account's bot token. No configuration needed.
 
 ## Multi-account
 
@@ -582,17 +585,16 @@ Mattermost supports multiple accounts under `channels.mattermost.accounts`:
 }
 ```
 
-Account values override top-level fields; `channels.mattermost.defaultAccount` picks which account is used when none is specified.
+Account values override top-level fields. `defaultAccount` and the other shared account keys follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 
 ## Troubleshooting
 
 <AccordionGroup>
   <Accordion title="No replies in channels">
-    Ensure the bot is in the channel and mention it (oncall), use a trigger prefix (onchar), or set `chatmode: "onmessage"`.
+    Add the bot to the channel and mention it (oncall), use a trigger prefix (onchar), or set `chatmode: "onmessage"`.
   </Accordion>
   <Accordion title="Auth or multi-account errors">
     - Check the bot token, base URL, and whether the account is enabled.
-    - Multi-account issues: env vars only apply to the `default` account.
     - Private/LAN Mattermost hosts need `network.dangerouslyAllowPrivateNetwork: true` (the SSRF guard blocks private IPs by default).
 
   </Accordion>
@@ -602,18 +604,18 @@ Account values override top-level fields; `channels.mattermost.defaultAccount` p
       - the callback is hitting the wrong gateway/account
       - Mattermost still has old commands pointing at a previous callback target
       - the gateway restarted without reactivating slash commands
-    - HTTP 429 under load: callbacks using an outgoing OAuth connection or a proxy that strips the `Authorization` header carry the command token only in the body. They share the bounded anonymous request pool and can be throttled when it is saturated. Preserve Mattermost's original `Authorization: Token` header through proxies so recognized command credentials receive separate capacity.
-    - If native slash commands stop working, check logs for `mattermost: failed to register slash commands` or `mattermost: native slash commands enabled but no commands could be registered`.
-    - If `callbackUrl` is omitted and logs warn that the callback resolved to a loopback URL like `http://localhost:18789/...`, that URL is probably only reachable when Mattermost runs on the same host/network namespace as OpenClaw. Set an explicit externally reachable `commands.callbackUrl` instead.
+    - HTTP 429 under load: callbacks without the `Authorization` header (outgoing OAuth connections, or proxies that strip it) share a limited anonymous pool. Preserve Mattermost's `Authorization: Token` header through proxies.
+    - Check logs for `mattermost: failed to register slash commands` or `mattermost: native slash commands enabled but no commands could be registered`.
+    - If logs warn that the callback resolved to a loopback URL like `http://localhost:18789/...`, set an externally reachable `commands.callbackUrl`.
 
   </Accordion>
   <Accordion title="Buttons issues">
     - Buttons appear as white boxes or not at all: the button data is malformed. Each presentation button needs a `label` and a `value` (buttons missing either are dropped).
     - Buttons render but clicks do nothing: verify the gateway is reachable from the Mattermost server, the Mattermost server IP is included in `channels.mattermost.interactions.allowedSourceIps` (only loopback is accepted without it), and `ServiceSettings.AllowedUntrustedInternalConnections` includes the callback host for private targets.
-    - Buttons return 404 on click: the button `id` likely contains hyphens or underscores. Mattermost's action router breaks on non-alphanumeric IDs. Use `[a-zA-Z0-9]` only.
+    - Buttons return 404 ("Page not found") on click: the action `id` contains a character outside `[a-zA-Z0-9]`, so Mattermost's action router never reaches OpenClaw. Buttons sent through OpenClaw and `buildButtonAttachments` get valid IDs; raw JSON integrations must use `[a-zA-Z0-9]` only.
     - Gateway logs `rejected callback source`: the click came from an IP outside `interactions.allowedSourceIps`. Allowlist the Mattermost server or your ingress, and set `gateway.trustedProxies` behind a reverse proxy.
     - Gateway logs `invalid _token`: HMAC mismatch. Check that you sign all context fields (not a subset), use sorted keys, and use compact JSON (no spaces). See the HMAC section above.
-    - Gateway logs `missing _token in context`: the `_token` field is not in the button's context. Ensure it is included when building the integration payload.
+    - Gateway logs `missing _token in context`: the `_token` field is not in the button's context. Include it when building the integration payload.
     - Gateway rejects the click with `Unknown action`: `context.action_id` does not match any action `id` on the post. Set both to the same sanitized value.
     - Agent does not offer buttons: add `capabilities: ["inlineButtons"]` to the Mattermost channel config.
 

@@ -21,35 +21,28 @@ export type QaMockRequestSnapshot = {
   toolOutputStructuredError?: true;
 };
 
+export type QaMockContinuationCheckpoint = Readonly<{
+  cursor: number;
+  sessionId: string;
+  toolOutputCallId: string;
+}>;
+
+export type QaMockContinuationHold = {
+  reached: Promise<QaMockContinuationCheckpoint>;
+  release(): void;
+  cancel(): void;
+};
+
 export type QaMockProviderServer = {
   baseUrl: string;
   sessionObserverUrl?: string;
   terminalRequesters?: QaTerminalRequesterSettlement;
+  holdNextContinuation?: (sessionId: string, signal: AbortSignal) => QaMockContinuationHold;
+  holdTelegramPolicyPreview?: (
+    marker: string,
+    signal: AbortSignal,
+  ) => { release(): void; cancel(): void };
   stop(): Promise<void>;
-};
-
-type QaProviderModelParamsInput = {
-  modelRef: string;
-  fastMode?: boolean;
-  thinkingDefault?: QaThinkingLevel;
-};
-
-type QaProviderGatewayModelsInput = {
-  providerBaseUrl: string;
-  primaryModel?: string;
-  alternateModel?: string;
-  liveProviderConfigs?: Record<string, ModelProviderConfig>;
-};
-
-type QaProviderDefaultImageInput = {
-  modelProviderIds: readonly string[];
-};
-
-type QaProviderTurnTimeoutInput = {
-  primaryModel: string;
-  alternateModel: string;
-  modelRef: string;
-  fallbackMs: number;
 };
 
 export type QaProviderDefinition = {
@@ -61,17 +54,21 @@ export type QaProviderDefinition = {
     serverLabel: string;
   };
   defaultModel(options?: { alternate?: boolean; preferredLiveModel?: string }): string;
-  defaultImageGenerationProviderIds: readonly string[];
-  defaultImageGenerationModel(input: QaProviderDefaultImageInput): string | null;
   usesFastModeByDefault(modelRef: string): boolean;
-  resolveModelParams(input: QaProviderModelParamsInput): Record<string, unknown>;
-  resolveTurnTimeoutMs(input: QaProviderTurnTimeoutInput): number;
-  buildGatewayModels(input: QaProviderGatewayModelsInput): {
+  resolveModelParams(input: {
+    modelRef: string;
+    fastMode?: boolean;
+    thinkingDefault?: QaThinkingLevel;
+  }): Record<string, unknown>;
+  resolveTurnTimeoutMs(input: { modelRef: string; fallbackMs: number }): number;
+  buildGatewayModels(input: {
+    providerBaseUrl: string;
+    primaryModel?: string;
+    alternateModel?: string;
+    liveProviderConfigs?: Record<string, ModelProviderConfig>;
+  }): {
     mode: "replace" | "merge";
     providers: Record<string, ModelProviderConfig>;
   } | null;
   mockAuthProviders?: readonly string[];
-  usesModelProviderPlugins: boolean;
-  scrubsLiveProviderEnv: boolean;
-  appliesLiveEnvAliases: boolean;
 };

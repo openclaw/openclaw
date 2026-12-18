@@ -4,7 +4,6 @@ import SwiftUI
 
 struct TalkOverlayView: View {
     var controller: TalkOverlayController
-    @State private var appState = AppStateStore.shared
     @State private var hoveringWindow = false
 
     var body: some View {
@@ -21,14 +20,14 @@ struct TalkOverlayView: View {
                 .padding(.trailing, TalkOverlayController.orbPadding)
                 .contentShape(Circle())
                 .opacity(isPaused ? 0.55 : 1)
-                .background(
+                .overlay(
                     TalkOrbInteractionView(
-                        onSingleClick: { TalkModeController.shared.togglePaused() },
-                        onDoubleClick: { TalkModeController.shared.stopSpeaking(reason: .userTap) },
-                        onDragStart: { TalkModeController.shared.setPaused(true) }))
+                        onSingleClick: { self.controller.actions()?.togglePaused() },
+                        onDoubleClick: { self.controller.actions()?.stopSpeaking() },
+                        onDragStart: { self.controller.actions()?.pauseForDrag() }))
                 .overlay(alignment: .topLeading) {
                     Button {
-                        TalkModeController.shared.exitTalkMode()
+                        self.controller.actions()?.exit()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 12, weight: .semibold))
@@ -46,6 +45,12 @@ struct TalkOverlayView: View {
                     .animation(.easeOut(duration: 0.12), value: self.hoveringWindow)
                 }
                 .onHover { self.hoveringWindow = $0 }
+
+            if let message = self.controller.model.failureMessage, !isPaused {
+                TalkFailureCaption(message: message)
+                    .padding(.top, TalkOverlayController.orbPadding + TalkOverlayController.orbSize + 8)
+                    .padding(.trailing, TalkOverlayController.orbPadding)
+            }
         }
         .frame(
             width: TalkOverlayController.overlaySize,
@@ -56,7 +61,23 @@ struct TalkOverlayView: View {
     private static let defaultSeamColor = Color(red: 79 / 255.0, green: 122 / 255.0, blue: 154 / 255.0)
 
     private var seamColor: Color {
-        ColorHexSupport.color(fromHex: self.appState.effectiveAccentHex) ?? Self.defaultSeamColor
+        ColorHexSupport.color(fromHex: self.controller.state()?.effectiveAccentHex) ?? Self.defaultSeamColor
+    }
+}
+
+private struct TalkFailureCaption: View {
+    let message: String
+
+    var body: some View {
+        Text(verbatim: self.message)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.white)
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: 220, alignment: .trailing)
     }
 }
 
@@ -65,18 +86,15 @@ private struct TalkOrbInteractionView: NSViewRepresentable {
     let onDoubleClick: () -> Void
     let onDragStart: () -> Void
 
-    func makeNSView(context: Context) -> NSView {
+    func makeNSView(context: Context) -> OrbInteractionNSView {
         let view = OrbInteractionNSView()
-        view.onSingleClick = self.onSingleClick
-        view.onDoubleClick = self.onDoubleClick
-        view.onDragStart = self.onDragStart
+        self.updateNSView(view, context: context)
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.clear.cgColor
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let view = nsView as? OrbInteractionNSView else { return }
+    func updateNSView(_ view: OrbInteractionNSView, context: Context) {
         view.onSingleClick = self.onSingleClick
         view.onDoubleClick = self.onDoubleClick
         view.onDragStart = self.onDragStart

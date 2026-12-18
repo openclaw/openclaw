@@ -1,19 +1,20 @@
-// Discord tests cover agent components.wildcard plugin behavior.
-import { beforeAll, describe, expect, it } from "vitest";
-
-let buildDiscordComponentCustomId: typeof import("../components.js").buildDiscordComponentCustomId;
-let buildDiscordModalCustomId: typeof import("../components.js").buildDiscordModalCustomId;
-let createDiscordComponentControls: typeof import("./agent-components.js").createDiscordComponentControls;
-let createDiscordComponentModal: typeof import("./agent-components.js").createDiscordComponentModal;
-
-beforeAll(async () => {
-  ({ buildDiscordComponentCustomId, buildDiscordModalCustomId } = await import("../components.js"));
-  ({ createDiscordComponentControls, createDiscordComponentModal } =
-    await import("./agent-components.js"));
-});
+import assert from "node:assert/strict";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { describe, expect, it } from "vitest";
+import { buildDiscordComponentCustomId, buildDiscordModalCustomId } from "../components.js";
+import { createDiscordComponentControls, createDiscordComponentModal } from "./agent-components.js";
 
 function createWildcardComponents() {
-  const context = { cfg: {}, accountId: "default" };
+  const context = {
+    cfg: {},
+    accountId: "default",
+    channelRuntime: {
+      inbound: createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }).channel.inbound,
+    },
+  };
   expect(createDiscordComponentControls).toHaveLength(6);
   return [
     ...createDiscordComponentControls.map((createControl) => createControl(context)),
@@ -36,6 +37,7 @@ describe("discord wildcard component registration ids", () => {
     const interactionModalId = buildDiscordModalCustomId("mdl_test");
 
     for (const component of components) {
+      assert(component.customIdParser);
       expect(component.customIdParser(component.customId).key).toBe("*");
       if (component.customId.includes("_modal_")) {
         expect(component.customIdParser(interactionModalId).key).toBe("*");

@@ -1,4 +1,4 @@
-// Default model and alias resolution for directive handling.
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import {
   buildModelAliasIndex,
   type ModelAliasIndex,
@@ -7,28 +7,19 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 
-/** Resolve default provider/model plus alias index for directive parsing. */
 export function resolveDefaultModel(params: { cfg: OpenClawConfig; agentId?: string }): {
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
 } {
   const manifestPlugins = getCurrentPluginMetadataSnapshot({
     config: params.cfg,
     allowWorkspaceScopedSnapshot: true,
   });
-  const mainModel = resolveDefaultModelForAgent({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    manifestPlugins,
-  });
-  const defaultProvider = mainModel.provider;
-  const defaultModel = mainModel.model;
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg,
-    defaultProvider,
-    agentId: params.agentId,
-    manifestPlugins,
-  });
+  const modelContext = { cfg: params.cfg, agentId: params.agentId, manifestPlugins };
+  const configured = resolveDefaultModelForAgent(modelContext);
+  const defaultProvider = configured?.provider ?? DEFAULT_PROVIDER;
+  const defaultModel = configured?.model;
+  const aliasIndex = buildModelAliasIndex({ ...modelContext, defaultProvider });
   return { defaultProvider, defaultModel, aliasIndex };
 }

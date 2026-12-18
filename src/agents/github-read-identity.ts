@@ -1,88 +1,137 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { resolveExecutablePath } from "../infra/executable-path.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { resolveExecutablePathAsync } from "../infra/executable-path.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
+import { createStaleWhileRevalidateCache } from "../infra/stale-while-revalidate-cache.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { runCommandBuffered } from "../process/exec.js";
-import { getOrCreatePromise } from "../shared/lazy-promise.js";
+import { withGitProcessOperation } from "../process/spawn-diagnostics.js";
+import type { GitHubCredentialReader } from "./github-credential-reader.js";
+import { resolveGitHubHost } from "./github-host-runtime.js";
 
 const GITHUB_IDENTITY_COMMAND_TIMEOUT_MS = 15_000;
 export const GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES = 32 * 1024;
 
-// Read/options only: host gh login/logout/switch detection can lag by 60 seconds,
-// matching credential verification. Publication and environment tokens stay live.
 const NATIVE_GITHUB_TOKEN_TTL_MS = 60_000;
-let nativeTokens = new Map<string, { token: string; expiresAt: number }>();
-const pendingNativeTokens = new Map<string, Promise<string | undefined>>();
+const nativeTokens = createStaleWhileRevalidateCache<string | undefined>({
+  maxEntries: 32,
+  ttlMs: NATIVE_GITHUB_TOKEN_TTL_MS,
+  cacheable: (token) => token !== undefined,
+});
+
+type NativeGitHubConfiguration = "configured" | "unconfigured" | "unknown";
+let nativeConfiguration:
+  | { host: string; state: NativeGitHubConfiguration; hostsStamp?: string }
+  | undefined;
+
+export function readNativeGitHubConfiguration(host: string): NativeGitHubConfiguration {
+  return nativeConfiguration?.host === host ? nativeConfiguration.state : "unknown";
+}
+
+export async function refreshNativeGitHubConfiguration(): Promise<void> {
+  const host = resolveGitHubHost();
+  const previous = nativeConfiguration;
+  const current: NonNullable<typeof nativeConfiguration> = {
+    host,
+    state: readNativeGitHubConfiguration(host),
+  };
+  nativeConfiguration = current;
+  current.hostsStamp = await readGitHubHostsStamp();
+  if (
+    previous?.host === host &&
+    previous.state !== "unknown" &&
+    current.hostsStamp !== undefined &&
+    previous.hostsStamp === current.hostsStamp
+  ) {
+    return;
+  }
+  let state: NativeGitHubConfiguration = "unknown";
+  try {
+    state = (await readNativeGitHubToken({}, true, host)) ? "configured" : "unconfigured";
+  } catch {}
+  if (nativeConfiguration === current) {
+    current.state = state;
+  }
+}
+
+export const githubIdentityChanges: { onChange?: () => void } = {};
 
 export function clearNativeGitHubTokenCache(): void {
-  // In-flight reads keep their old map and cannot repopulate the cleared cache.
-  nativeTokens = new Map();
-  pendingNativeTokens.clear();
+  nativeTokens.clear();
+  nativeConfiguration = undefined;
+  try {
+    githubIdentityChanges.onChange?.();
+  } catch {}
+}
+
+function ambientGitHubCredential(env: NodeJS.ProcessEnv, host = resolveGitHubHost()) {
+  const names =
+    host === "github.com"
+      ? (["GH_TOKEN", "GITHUB_TOKEN"] as const)
+      : (["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const);
+  const token = resolveEnvironmentValue(env, names[0]) || resolveEnvironmentValue(env, names[1]);
+  if (
+    token &&
+    host !== "github.com" &&
+    resolveEnvironmentValue(env, "GH_HOST")?.trim().toLowerCase() !== host
+  ) {
+    throw new GitHubIdentityError("unverified");
+  }
+  return { host, token };
 }
 
 export async function readCachedNativeGitHubToken(
   env: NodeJS.ProcessEnv,
   requireAbsentProof = false,
+  githubHost = resolveGitHubHost(),
+  display?: { onStale: () => void },
 ): Promise<string | undefined> {
   const effectiveEnv = mergeProcessEnv([process.env, env]);
-  const token =
-    resolveEnvironmentValue(effectiveEnv, "GH_TOKEN") ||
-    resolveEnvironmentValue(effectiveEnv, "GITHUB_TOKEN");
+  const { host, token } = ambientGitHubCredential(effectiveEnv, githubHost);
   if (token) {
     return normalizeGitHubToken(token);
   }
-  // Include the complete command context: operators can provide gh wrappers,
-  // and relative config/executable paths depend on the current directory.
-  const key = createHash("sha256")
-    .update(
-      JSON.stringify([
-        process.cwd(),
-        Object.entries(effectiveEnv).toSorted(([left], [right]) => left.localeCompare(right)),
-        requireAbsentProof,
-      ]),
-    )
-    .digest("hex");
-  const cache = nativeTokens;
-  const cached = cache.get(key);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.token;
-  }
-  cache.delete(key);
-  return getOrCreatePromise(
-    pendingNativeTokens,
-    key,
-    async () => {
-      const current = await readNativeGitHubToken(env, requireAbsentProof);
-      // Failures and anonymous absence proofs remain live, so unreadable native
-      // configuration cannot be hidden by a previously absent account.
-      if (current !== undefined) {
-        cache.set(key, { token: current, expiresAt: Date.now() + NATIVE_GITHUB_TOKEN_TTL_MS });
-        pruneMapToMaxSize(cache, 32);
-      }
-      return current;
-    },
-    { evictOnSettled: true },
+  const key = sha256Hex(
+    JSON.stringify([
+      host,
+      process.cwd(),
+      Object.entries(effectiveEnv).toSorted(([left], [right]) => left.localeCompare(right)),
+      requireAbsentProof,
+    ]),
   );
+  const { value, stale } = await nativeTokens.read(
+    key,
+    () => readNativeGitHubToken(env, requireAbsentProof, host),
+    { allowStale: display !== undefined },
+  );
+  if (stale) {
+    display?.onStale();
+  }
+  return value;
 }
 
-export async function runGitHubIdentityCommand(
+async function runGitHubIdentityCommand(
   argv: string[],
   env?: NodeJS.ProcessEnv,
   cwd?: string,
   timeoutMs = GITHUB_IDENTITY_COMMAND_TIMEOUT_MS,
 ) {
-  return await runCommandBuffered(argv, {
-    env: env ? { ...env } : {},
-    cwd,
-    timeoutMs,
-    maxOutputBytes: GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES,
-  });
+  return await withGitProcessOperation(
+    "github.identity",
+    () =>
+      runCommandBuffered(argv, {
+        env: env ? { ...env } : {},
+        cwd,
+        timeoutMs,
+        maxOutputBytes: GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES,
+      }),
+    "default",
+  );
 }
 
 export function normalizeGitHubToken(token: string): string {
@@ -94,24 +143,40 @@ export function normalizeGitHubToken(token: string): string {
   return normalized;
 }
 
-async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: string) {
+function resolveGitHubCliConfigDir(env: NodeJS.ProcessEnv, cwd: string): string | undefined {
   const value = (name: string) => resolveEnvironmentValue(env, name);
   const windows = process.platform === "win32";
   const nativePath = windows ? path.win32 : path.posix;
   const home = value(windows ? "USERPROFILE" : "HOME");
   const xdg = value("XDG_CONFIG_HOME");
   const appData = value("APPDATA");
-  // Match gh's external config contract, including Windows USERPROFILE rather
-  // than OpenClaw's own home overrides. Existing files remain indeterminate.
   const configured =
     value("GH_CONFIG_DIR") ||
     (xdg ? nativePath.join(xdg, "gh") : undefined) ||
     (windows && appData ? nativePath.join(appData, "GitHub CLI") : undefined) ||
     (home ? nativePath.join(home, ".config", "gh") : undefined);
-  if (!configured) {
+  return configured ? nativePath.resolve(cwd, configured) : undefined;
+}
+
+async function readGitHubHostsStamp(): Promise<string | undefined> {
+  const directory = resolveGitHubCliConfigDir(process.env, process.cwd());
+  if (!directory) {
+    return undefined;
+  }
+  try {
+    const stat = await fs.stat(path.join(directory, "hosts.yml"), { bigint: true });
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT") ? "absent" : undefined;
+  }
+}
+
+async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: string) {
+  const directory = resolveGitHubCliConfigDir(env, cwd);
+  if (!directory) {
     throw new GitHubIdentityError("unverified");
   }
-  const directory = nativePath.resolve(cwd, configured);
+  const nativePath = process.platform === "win32" ? path.win32 : path.posix;
   for (const file of [
     directory,
     nativePath.join(directory, "config.yml"),
@@ -136,20 +201,25 @@ async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: st
 export async function readNativeGitHubToken(
   env: NodeJS.ProcessEnv,
   requireAbsentProof = false,
+  githubHost = resolveGitHubHost(),
 ): Promise<string | undefined> {
-  // Match child-process overlay semantics: an explicit undefined must keep a
-  // preview or other owner's inherited credential scrubbed, including on Windows.
   const effectiveEnv = mergeProcessEnv([process.env, env]);
-  const token =
-    resolveEnvironmentValue(effectiveEnv, "GH_TOKEN") ||
-    resolveEnvironmentValue(effectiveEnv, "GITHUB_TOKEN");
+  const { token } = ambientGitHubCredential(effectiveEnv, githubHost);
   if (token) {
     return normalizeGitHubToken(token);
   }
+  const commandEnv = {
+    ...env,
+    GH_HOST: githubHost,
+    GH_TOKEN: undefined,
+    GITHUB_TOKEN: undefined,
+    GH_ENTERPRISE_TOKEN: undefined,
+    GITHUB_ENTERPRISE_TOKEN: undefined,
+  };
   const startedAt = performance.now();
   const result = await runGitHubIdentityCommand(
-    ["gh", "auth", "token", "--hostname", "github.com"],
-    env,
+    ["gh", "auth", "token", "--hostname", githubHost],
+    commandEnv,
   );
   try {
     if (result.code === 0) {
@@ -168,12 +238,10 @@ export async function readNativeGitHubToken(
       if (
         !hasErrnoCode(result.error, "ENOENT") ||
         !(await fs.stat(cwd)).isDirectory() ||
-        resolveExecutablePath("gh", { env: effectiveEnv, cwd, useCache: false })
+        (await resolveExecutablePathAsync("gh", { env: effectiveEnv, cwd, useCache: false }))
       ) {
         throw new GitHubIdentityError("unverified");
       }
-      // An absent optional CLI on a clean host permits public reads. This does
-      // not assert an empty OS keyring or fall back from a configured account.
       await assertNoNativeGitHubConfiguration(effectiveEnv, cwd);
       return undefined;
     } catch (error) {
@@ -187,11 +255,9 @@ export async function readNativeGitHubToken(
   if (remainingMs <= 0) {
     throw new GitHubIdentityError("unverified");
   }
-  // gh's JSON status includes an entry even for locked, rejected, or timed-out
-  // configured accounts. Only an empty host map proves anonymous admission.
   const observed = await runGitHubIdentityCommand(
-    ["gh", "auth", "status", "--active", "--hostname", "github.com", "--json", "hosts"],
-    env,
+    ["gh", "auth", "status", "--active", "--hostname", githubHost, "--json", "hosts"],
+    { ...commandEnv, GH_HOST: undefined },
     undefined,
     remainingMs,
   );
@@ -221,20 +287,23 @@ export async function readNativeGitHubToken(
 export type GitHubIdentityPreparation = {
   config: OpenClawConfig;
   sourceConfig?: OpenClawConfig;
+  readNativeCredential?: GitHubCredentialReader;
   agentId: string;
   env?: NodeJS.ProcessEnv;
 };
-/** Release admission after starting the operation, before its asynchronous result settles. */
 export type GitHubReadIdentityStarter = <T>(start: () => T) => Promise<Awaited<T>>;
 
 export type GitHubReadIdentityPreparation = GitHubIdentityPreparation & {
+  issuer?: "github.com";
+  allowAppInstallation?: boolean;
+  requestedRepository?: string;
+  allowStale?: boolean;
   getCurrentConfig: () => OpenClawConfig;
   assertActive: () => void;
   startActive?: GitHubReadIdentityStarter;
   refresh: () => Promise<void>;
 };
 
-/** The caller's owner admits the operation; selection is checked inside that admission. */
 export function startGitHubIdentityOperation<T>(
   operation: () => T,
   authority: { assertCurrent?: () => void; startCurrent?: GitHubReadIdentityStarter },
@@ -268,6 +337,8 @@ export type GitHubReadIdentitySelection = Readonly<{
   accountId: number;
 }>;
 type GitHubReadAuthority = {
+  revoke?: () => Promise<void>;
+  stale?: true;
   cacheScope: string;
   assertSelected: () => void;
   revalidate: () => Promise<void>;
@@ -286,6 +357,7 @@ export function createGitHubReadIdentity(
     assertSelected: () => void;
     startActive?: GitHubReadIdentityStarter;
     readToken: () => Promise<string | undefined>;
+    stale?: true;
   } & (
     | { token: string; selection: GitHubReadIdentitySelection }
     | { token: undefined; selection: Readonly<{ source: "anonymous" }> }
@@ -303,21 +375,44 @@ export function createGitHubReadIdentity(
     }, caller);
   };
   const authority: GitHubReadAuthority = {
+    ...(params.stale ? { stale: true } : {}),
     cacheScope:
       selection.source === "anonymous"
         ? "anonymous"
-        : createHash("sha256")
-            .update(
-              JSON.stringify([selection.source, selection.profileId, selection.accountId, token]),
-            )
-            .digest("hex"),
+        : sha256Hex(
+            JSON.stringify([selection.source, selection.profileId, selection.accountId, token]),
+          ),
     assertSelected,
     revalidate: () => start(() => undefined),
     start,
   };
-  // Durable selection excludes credentials; the in-process result cache still
-  // separates rotations, and later native sign-in closes anonymous authority.
   return params.token === undefined
     ? { ...authority, token: undefined, selection: Object.freeze(params.selection) }
     : { ...authority, token: params.token, selection: Object.freeze(params.selection) };
+}
+
+export async function readGitAuthor(env: NodeJS.ProcessEnv, cwd: string) {
+  const result = await runGitHubIdentityCommand(
+    ["git", "config", "--null", "--get-regexp", "^user\\.(name|email)$"],
+    { ...env, GIT_NO_LAZY_FETCH: "1" },
+    cwd,
+  );
+  const author: { name: string | null; email: string | null } = { name: null, email: null };
+  if (result.code !== 0) {
+    return author;
+  }
+  for (const entry of result.stdout.toString("utf8").split("\0")) {
+    const separator = entry.indexOf("\n");
+    if (separator < 0) {
+      continue;
+    }
+    const key = entry.slice(0, separator);
+    const value = readNonBlankString(entry.slice(separator + 1))?.trim() ?? null;
+    if (key === "user.name") {
+      author.name = value;
+    } else if (key === "user.email") {
+      author.email = value;
+    }
+  }
+  return author;
 }

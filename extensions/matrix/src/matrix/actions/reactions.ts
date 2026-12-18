@@ -59,8 +59,6 @@ export async function listMatrixEmojis(
         ) {
           continue;
         }
-        // Matrix reactions send the annotation key literally; MSC2545 supplies no
-        // universal custom-reaction key, so preserve its shortcode and expose the MXC URI.
         emojis.push({ name, identifier: name, url });
       }
     }
@@ -126,19 +124,11 @@ export async function removeMatrixReactions(
   opts: MatrixActionClientOpts & { emoji?: string } = {},
 ): Promise<{ removed: number }> {
   return await withResolvedRoomAction(roomId, opts, async (client, resolvedRoom) => {
-    // A message can have hundreds of newer reactions; the bot's own reaction may
-    // be on a later page, so fetch all pages before mutating any server state.
     const chunk = await listMatrixReactionEvents(client, resolvedRoom, messageId, 200, {
       allPages: true,
     });
     const userId = await client.getUserId();
-    if (!userId) {
-      return { removed: 0 };
-    }
     const toRemove = selectOwnMatrixReactionEventIds(chunk, userId, opts.emoji);
-    if (toRemove.length === 0) {
-      return { removed: 0 };
-    }
     await Promise.all(toRemove.map((id) => client.redactEvent(resolvedRoom, id)));
     return { removed: toRemove.length };
   });

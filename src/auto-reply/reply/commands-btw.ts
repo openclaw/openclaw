@@ -1,8 +1,11 @@
-/** Handles /btw side-question commands against the active session context. */
 import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
-import { runBtwSideQuestion } from "../../agents/btw.js";
-import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
+import { listReadOnlyCoreToolIds } from "../../agents/core-tool-facts.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import {
+  runSessionSideFork,
+  SideQuestionUnavailableError,
+} from "../../agents/session-side-fork.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
@@ -11,14 +14,18 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
+import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 
-const BTW_USAGE = "Usage: /btw [side question]";
+const BTW_USAGE = "Type your side question after /btw.";
 
-/** Command handler for /btw side questions. */
+const log = createSubsystemLogger("auto-reply/commands-btw");
+
 export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/btw", match: (body) => extractBtwQuestion(body) },
   async (params, question) => {
@@ -29,21 +36,29 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
     const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
 
     if (!targetSessionEntry?.sessionId) {
-      return commandReply("⚠️ /btw requires an active session with existing context.");
+      return commandReply("There’s no active session for this side question.");
     }
 
     const sessionAgentId = params.agentId;
     const agentDir = params.agentDir ?? resolveAgentDir(params.cfg, sessionAgentId);
 
-    if (toolPolicyRestrictsTools(params.ctx.ConversationToolPolicy)) {
-      return {
-        shouldContinue: false,
-        reply: {
-          text: "⚠️ /btw cannot enforce this conversation's tool policy. Ask in the main conversation or switch this session to the embedded runtime.",
-          btw: { question },
-          isError: true,
-        },
-      };
+    const rejectQuestion = (text: string) =>
+      commandReply({ text, btw: { question }, isError: true });
+    const model = params.model;
+    if (!model) {
+      return rejectQuestion(NO_MODEL_CONFIGURED_MESSAGE);
+    }
+
+    if (
+      inboundRequesterRestrictsTools({
+        ctx: params.ctx,
+        config: params.cfg,
+        sessionKey: params.sessionKey,
+      })
+    ) {
+      return rejectQuestion(
+        "Side questions can’t follow this chat’s tool restrictions. Ask your question in the chat without /btw.",
+      );
     }
 
     try {
@@ -91,26 +106,45 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
               },
             })
           : undefined;
-      let reply: Awaited<ReturnType<typeof runBtwSideQuestion>>;
+      let reply: Awaited<ReturnType<typeof runSessionSideFork>>;
+      const senderId = params.ctx.SenderId ?? params.command.senderId;
+      const groupChannel =
+        params.ctx.GroupChannel ?? params.ctx.GroupSubject ?? targetSessionEntry.groupChannel;
+      const groupSpace = params.ctx.GroupSpace ?? targetSessionEntry.space;
       try {
-        reply = await runBtwSideQuestion({
+        reply = await runSessionSideFork({
+          owner: "btw",
+          concurrentOwner: true,
+          prompt: { sideQuestion: question },
+          tools: [],
+          optionalTools: listReadOnlyCoreToolIds(),
+          requester: {
+            ...(params.command.channel
+              ? { messageChannel: params.command.channel, messageProvider: params.command.channel }
+              : {}),
+            ...(params.ctx.AccountId ? { agentAccountId: params.ctx.AccountId } : {}),
+            ...(groupId ? { groupId } : {}),
+            ...(groupChannel ? { groupChannel } : {}),
+            ...(groupSpace ? { groupSpace } : {}),
+            ...(senderId ? { senderId } : {}),
+            ...(params.ctx.SenderName ? { senderName: params.ctx.SenderName } : {}),
+            ...(params.ctx.SenderUsername ? { senderUsername: params.ctx.SenderUsername } : {}),
+            ...(params.ctx.SenderE164 ? { senderE164: params.ctx.SenderE164 } : {}),
+            senderIsOwner: params.command.senderIsOwner,
+          },
           cfg: params.cfg,
           agentId: sessionAgentId,
           agentDir,
           provider: params.provider,
-          model: params.model,
+          model,
           question,
           images,
           sessionEntry: targetSessionEntry,
           sessionStore: params.sessionStore,
           sessionKey: params.sessionKey,
           allowGatewaySubagentBinding: true,
-          ...(params.ctx.RuntimePolicySessionKey
-            ? { sandboxSessionKey: params.ctx.RuntimePolicySessionKey }
-            : {}),
+          sandboxSessionKey: params.runtimePolicySessionKey,
           storePath: params.storePath,
-          // BTW is intentionally a quick side question, so do not inherit slower
-          // session-level think/reasoning settings from the main run.
           resolvedThinkLevel: "off",
           resolvedReasoningLevel: "off",
           blockReplyChunking: params.blockReplyChunking,
@@ -130,24 +164,13 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
           ...(nativeChannelId ? { chatId: nativeChannelId } : {}),
           ...(messageActionTurnCapability ? { messageActionTurnCapability } : {}),
           ...(groupId ? { groupId } : {}),
-          ...(params.ctx.GroupChannel || params.ctx.GroupSubject || targetSessionEntry.groupChannel
-            ? {
-                groupChannel:
-                  params.ctx.GroupChannel ??
-                  params.ctx.GroupSubject ??
-                  targetSessionEntry.groupChannel,
-              }
-            : {}),
-          ...(params.ctx.GroupSpace || targetSessionEntry.space
-            ? { groupSpace: params.ctx.GroupSpace ?? targetSessionEntry.space }
-            : {}),
+          ...(groupChannel ? { groupChannel } : {}),
+          ...(groupSpace ? { groupSpace } : {}),
           ...(params.ctx.MemberRoleIds ? { memberRoleIds: params.ctx.MemberRoleIds } : {}),
           ...(targetSessionEntry.parentSessionKey
             ? { spawnedBy: targetSessionEntry.parentSessionKey }
             : {}),
-          ...(params.ctx.SenderId || params.command.senderId
-            ? { senderId: params.ctx.SenderId ?? params.command.senderId }
-            : {}),
+          ...(senderId ? { senderId } : {}),
           ...(params.ctx.SenderName ? { senderName: params.ctx.SenderName } : {}),
           ...(params.ctx.SenderUsername ? { senderUsername: params.ctx.SenderUsername } : {}),
           ...(params.ctx.SenderE164 ? { senderE164: params.ctx.SenderE164 } : {}),
@@ -158,20 +181,20 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
       } finally {
         revokeMessageActionTurnCapability(messageActionTurnCapability);
       }
-      return {
-        shouldContinue: false,
-        reply: reply ? { ...reply, btw: { question } } : reply,
-      };
+      return commandReply(
+        reply.deliveredAsBlocks
+          ? reply.undeliveredText
+            ? { text: reply.undeliveredText, btw: { question } }
+            : undefined
+          : { text: reply.text, btw: { question } },
+      );
     } catch (error) {
-      const message = error instanceof Error ? error.message.trim() : "";
-      return {
-        shouldContinue: false,
-        reply: {
-          text: `⚠️ /btw failed${message ? `: ${message}` : "."}`,
-          btw: { question },
-          isError: true,
-        },
-      };
+      log.warn(`Side question failed: ${formatErrorMessage(error)}`);
+      return rejectQuestion(
+        error instanceof SideQuestionUnavailableError
+          ? error.message
+          : "⚠️ Couldn't answer that side question. Try again, or ask it in the chat without /btw.",
+      );
     }
   },
 );

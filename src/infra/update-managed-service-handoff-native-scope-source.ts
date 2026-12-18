@@ -1,4 +1,3 @@
-// Embedded into the sealed handoff script; these helpers must not import runtime modules.
 export const MANAGED_HANDOFF_NATIVE_SCOPE_SOURCE = String.raw`
 async function inspectSystemdService(unit, deadline) {
   const result = await runServiceCommand(
@@ -14,16 +13,6 @@ async function inspectSystemdService(unit, deadline) {
   );
   if (result.code !== 0) return null;
   return parseSystemdProperties(result.stdout);
-}
-
-function procCgroupMembershipMatches(cgroupFile, controlGroup) {
-  if (!controlGroup) return false;
-  // v1/hybrid membership can span controllers. Only the systemd hierarchy
-  // or the unified v2 hierarchy proves placement, with an exact scope path.
-  return cgroupFile.split("\n").some((line) => {
-    const systemd = /^[1-9][0-9]*:name=systemd:(.*)$/.exec(line);
-    return line === "0::" + controlGroup || systemd?.[1] === controlGroup;
-  });
 }
 
 async function inspectTriageScope() {

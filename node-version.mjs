@@ -1,11 +1,41 @@
-// Zero-dependency Node release-version contract shared by source and packaged entry points.
+import { rewriteUpdateFlagArgv } from "./cli-root-options.mjs";
+
+// Zero-dependency runtime version contract shared by source and packaged entry points.
+export const MINIMUM_BUN_VERSION = { major: 1, minor: 4, patch: 4 };
+
 const NODE_RELEASE_VERSION_RE =
-  /^v?((?:0|[1-9]\d*))\.((?:0|[1-9]\d*))\.((?:0|[1-9]\d*))(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+  /^v?((?:0|[1-9]\d*))\.((?:0|[1-9]\d*))\.((?:0|[1-9]\d*))(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
 const NODE_RELEASE_FLOORS = [
   { major: 24, minor: 16, patch: 0 },
   { major: 26, minor: 1, patch: 0 },
 ];
+// These security patches are strongly recommended, not runtime admission floors.
+const NODE_SECURITY_RELEASE_FLOORS = [
+  { major: 24, minor: 24, patch: 0 },
+  { major: 26, minor: 15, patch: 1 },
+];
+const NODE_SECURITY_ADVISORIES = [
+  {
+    fixedIn: [{ major: 26, minor: 15, patch: 1 }],
+    risk: "JSON.parse can corrupt memory on malformed input (CVE-2026-143945), which can let a remote attacker crash the process or run code",
+  },
+  {
+    fixedIn: [
+      { major: 24, minor: 24, patch: 0 },
+      { major: 26, minor: 15, patch: 0 },
+    ],
+    risk: "it lacks the December 9, 2026 Node.js security fixes",
+  },
+  {
+    fixedIn: [
+      { major: 24, minor: 22, patch: 1 },
+      { major: 26, minor: 12, patch: 1 },
+    ],
+    risk: "TLS may trust certificates signed with keys compromised in the October 2026 eMudhra incident",
+  },
+];
+const NODE_27_ALPHA_JSON_PARSE_FIX = [0, 4, 0];
 const HIGHEST_RELEASE_FLOOR = NODE_RELEASE_FLOORS[NODE_RELEASE_FLOORS.length - 1];
 
 // Share numeric requirements and diagnostics with the runtime guard's release floors.
@@ -31,6 +61,65 @@ export function formatUnsupportedNodeVersionMessage(version) {
 
 export function formatUnsupportedNodeDiagnosticWarning(version) {
   return `Running on an unsupported Node (${version}); diagnostics may show truncated text`;
+}
+
+function isAffectedNode27Alpha(value) {
+  const match = /^v?27\.0\.0-alpha\.(\d+)\.(\d+)\.(\d+)(?:\+|$)/u.exec(value.trim());
+  if (!match) {
+    return false;
+  }
+  for (const [index, fixed] of NODE_27_ALPHA_JSON_PARSE_FIX.entries()) {
+    const part = Number(match[index + 1]);
+    if (part !== fixed) {
+      return part < fixed;
+    }
+  }
+  return false;
+}
+
+export function formatNodeSecurityWarning(value) {
+  const version = parseNodeReleaseVersion(value);
+  if (!version) {
+    return null;
+  }
+  const [node24, node26] = NODE_SECURITY_RELEASE_FLOORS.map(
+    ({ major, minor, patch }) => `${major}.${minor}.${patch}`,
+  );
+  if (isAffectedNode27Alpha(value)) {
+    return (
+      `Node.js ${value} is below the recommended security patch level: ${NODE_SECURITY_ADVISORIES[0].risk}. ` +
+      `Upgrade to Node 27.0.0-alpha.${NODE_27_ALPHA_JSON_PARSE_FIX.join(".")}+ or use Node ${node26}+. Restart all affected Node.js processes after upgrading.`
+    );
+  }
+  const minimum = NODE_SECURITY_RELEASE_FLOORS.find((floor) => floor.major === version.major);
+  if (
+    minimum ? isNodeVersionAtLeast(version, minimum) : version.major > HIGHEST_RELEASE_FLOOR.major
+  ) {
+    return null;
+  }
+  const risks = NODE_SECURITY_ADVISORIES.filter(({ fixedIn }) =>
+    fixedIn.some((fixed) => fixed.major === version.major && !isNodeVersionAtLeast(version, fixed)),
+  ).map(({ risk }) => risk);
+  return (
+    `Node.js ${value} is below the recommended security patch level` +
+    (risks.length > 0 ? `: ${risks.join("; ")}. ` : ". ") +
+    `Upgrade to Node ${node24}+ on the 24.x line or Node ${node26}+. Restart all affected Node.js processes after upgrading.`
+  );
+}
+
+// Bundled and package-root entry points share one warning in the admitted process.
+const securityWarningPrinted = Symbol.for("openclaw.nodeSecurityWarningPrinted");
+export function emitNodeSecurityWarning(
+  value,
+  write = (message) => {
+    process.stderr.write(`${message}\n`);
+  },
+) {
+  const warning = formatNodeSecurityWarning(value);
+  if (warning && !globalThis[securityWarningPrinted]) {
+    globalThis[securityWarningPrinted] = true;
+    write(`openclaw: SECURITY WARNING: ${warning}`);
+  }
 }
 
 const ROOT_BOOLEAN_OPTIONS = ["--dev", "--no-color"];
@@ -71,7 +160,7 @@ export function classifyUnsupportedNodeCommand(argv) {
   // On an unsupported runtime, a command may run only if it never opens a LIVE
   // OpenClaw database writable and never starts a Gateway or a repair agent.
   // Private-copy recovery is allowed; artifact-preserving readers never write the live file.
-  const args = argv.slice(2);
+  const args = rewriteUpdateFlagArgv(argv).slice(2);
   let index = 0;
   while (index < args.length) {
     const consumed = consumeOption(args, index, ROOT_BOOLEAN_OPTIONS, ROOT_VALUE_OPTIONS);
@@ -144,7 +233,7 @@ export function canRunOpenClawNodeDiagnostics(value, hasNodeSqlite) {
   );
 }
 
-/** Parses an anchored release SemVer, allowing a leading v and valid build metadata. */
+/** Parses release SemVer; future-major prereleases use their numeric core for admission. */
 export function parseNodeReleaseVersion(value) {
   if (typeof value !== "string") {
     return null;
@@ -158,7 +247,12 @@ export function parseNodeReleaseVersion(value) {
     minor: Number(match[2]),
     patch: Number(match[3]),
   };
-  return Object.values(version).every(Number.isSafeInteger) ? version : null;
+  // Existing lines retain their release floors; development builds of the next
+  // major must not be locked out of installation and updates.
+  return Object.values(version).every(Number.isSafeInteger) &&
+    (!match[4] || version.major > HIGHEST_RELEASE_FLOOR.major)
+    ? version
+    : null;
 }
 
 export function isNodeVersionAtLeast(version, minimum) {
@@ -174,7 +268,7 @@ export function isNodeVersionAtLeast(version, minimum) {
   return version.patch >= minimum.patch;
 }
 
-/** Checks OpenClaw's supported release lines. Older Node lines with lossy SQLite TEXT reads are unsupported. */
+/** Checks compatibility floors; recommended security patches are reported separately. */
 export function isSupportedOpenClawNodeVersion(value) {
   const version = parseNodeReleaseVersion(value);
   if (!version) {
@@ -196,6 +290,7 @@ function renderProcessNodeVersionCheck() {
   const version = { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) };
   if (!Object.values(version).every(Number.isSafeInteger)) return false;
   const floors = ${releaseFloors};
+  if (match[4] && version.major <= floors[floors.length - 1].major) return false;
   const minimum = floors.find((floor) => floor.major === version.major);
   const atLeast = (floor) =>
     version.major > floor.major ||

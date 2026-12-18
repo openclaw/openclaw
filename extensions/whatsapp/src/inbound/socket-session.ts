@@ -1,3 +1,4 @@
+import { generateMessageIDV2 } from "baileys";
 import type {
   AnyMessageContent,
   ConnectionState,
@@ -102,6 +103,18 @@ function isRetryableSendDisconnectError(error: unknown): boolean {
   return /closed|reset|timed\s*out|disconnect|no active socket/i.test(formatError(error));
 }
 
+const BAILEYS_MEDIA_UPLOAD_FAILED = "Media upload failed on all hosts";
+
+function markMediaUploadNotDispatched(error: unknown, earlierSendMayHaveRelayed: boolean): unknown {
+  return !earlierSendMayHaveRelayed &&
+    error instanceof Error &&
+    error.message === BAILEYS_MEDIA_UPLOAD_FAILED
+    ? new PlatformMessageNotDispatchedError(`WhatsApp ${BAILEYS_MEDIA_UPLOAD_FAILED}`, {
+        cause: error,
+      })
+    : error;
+}
+
 function shouldClearSocketRefAfterSendFailure(error: unknown): boolean {
   return /closed|reset|disconnect|no active socket/i.test(formatError(error));
 }
@@ -109,6 +122,7 @@ function shouldClearSocketRefAfterSendFailure(error: unknown): boolean {
 export async function createWhatsAppAttachedSocketSession(options: SocketSessionOptions) {
   const { sock } = options;
   const connectedAtMs = Date.now();
+  const hasSyncedHistory = sock.authState.creds.accountSyncCounter > 0;
   if (options.socketRef) {
     options.socketRef.current = sock;
   }
@@ -130,7 +144,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       sock,
       sendOperationTimeoutMs,
     ).sendPresenceUpdate(presence);
-    options.logVerbose(`Sent global '${presence}' presence on connect`);
   } catch (error) {
     options.logVerbose(`Failed to send '${presence}' presence on connect: ${String(error)}`);
   }
@@ -143,8 +156,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
   }
   const self: WhatsAppSelfIdentity = selfIdentity.identity;
 
-  // Captured replies may outlive this socket. Only adopt a successor whose
-  // authenticated identity overlaps, otherwise a reconnect could cross accounts.
   const getCurrentSock = (): WASocket | null => {
     if (!options.socketRef) {
       return sock;
@@ -200,8 +211,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     });
     const message = result?.message;
     rememberBaileysMessage(remoteJid, messageId, message);
-    // Baileys derives the participant for fromMe quotes from its own userJid.
-    // Retain only the facts needed to avoid the cache-miss fromMe=false fallback.
     cacheInboundMessageMeta(options.accountId, remoteJid, messageId, {
       fromMe: true,
       body: extractText(message ?? undefined),
@@ -209,8 +218,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
   };
 
   const trackLateAcceptedSend = (jid: string, promise: Promise<WAMessage | undefined>) => {
-    // The local send has failed terminally, but Baileys may still deliver it.
-    // Track a late message id only to suppress the resulting self-echo.
     void promise.then(
       (result) => {
         rememberOutboundMessage(jid, result);
@@ -219,25 +226,29 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     );
   };
 
+  const currentSocketOperations = (currentSock: WASocket, onProviderCall?: () => void) =>
+    createWhatsAppSocketOperationTimeoutAdapter(currentSock, sendOperationTimeoutMs, {
+      assertCurrent: () => {
+        if (getCurrentSock() !== currentSock) {
+          throw new Error(RECONNECT_IN_PROGRESS_ERROR);
+        }
+        onProviderCall?.();
+      },
+      onSendMessageTimeout: ({ jid, promise }) => trackLateAcceptedSend(jid, promise),
+    });
+
   let reachoutTimeLock: ReachoutTimelockState | undefined;
   let reachoutTimeLockFetch: Promise<ReachoutTimelockState | undefined> | undefined;
-  let reachoutTimeLockVersion = 0;
-  let verifiedSendReady:
-    | { jid: string; sock: WASocket; reachoutTimeLockVersion: number }
-    | undefined;
+  let verifiedSendReady: { jid: string; sock: WASocket } | undefined;
 
   const rememberReachoutTimeLock = (state: ReachoutTimelockState | undefined) => {
     reachoutTimeLock = state;
-    reachoutTimeLockVersion += 1;
     verifiedSendReady = undefined;
   };
 
   const fetchReachoutTimeLock = async (
     currentSock: WASocket,
   ): Promise<ReachoutTimelockState | undefined> => {
-    if (typeof currentSock.fetchAccountReachoutTimelock !== "function") {
-      return undefined;
-    }
     if (!reachoutTimeLockFetch) {
       reachoutTimeLockFetch = currentSock
         .fetchAccountReachoutTimelock()
@@ -258,26 +269,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     return await reachoutTimeLockFetch;
   };
 
-  const rememberVerifiedSendReady = (jid: string, currentSock: WASocket) => {
-    verifiedSendReady = {
-      jid,
-      sock: currentSock,
-      reachoutTimeLockVersion,
-    };
-  };
-
-  const consumeVerifiedSendReady = (jid: string, currentSock: WASocket): boolean => {
-    if (
-      verifiedSendReady?.jid !== jid ||
-      verifiedSendReady.sock !== currentSock ||
-      verifiedSendReady.reachoutTimeLockVersion !== reachoutTimeLockVersion
-    ) {
-      return false;
-    }
-    verifiedSendReady = undefined;
-    return true;
-  };
-
   const assertCanSendToJid = async (
     jid: string,
     currentSock: WASocket,
@@ -286,7 +277,12 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     if (!isDirectUserJid(jid)) {
       return;
     }
-    if (readinessOptions?.useVerifiedReady && consumeVerifiedSendReady(jid, currentSock)) {
+    if (
+      readinessOptions?.useVerifiedReady &&
+      verifiedSendReady?.jid === jid &&
+      verifiedSendReady.sock === currentSock
+    ) {
+      verifiedSendReady = undefined;
       return;
     }
     const state =
@@ -294,15 +290,12 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     const activeState = getActiveReachoutTimelock(state);
     if (activeState) {
       const error = new Error(formatReachoutTimelockError(activeState));
-      // Only the preflight proves no native write; retry checks may follow an ambiguous send.
       throw readinessOptions?.rememberReady
         ? new PlatformMessageNotDispatchedError(error.message, { cause: error })
         : error;
     }
     if (readinessOptions?.rememberReady && state) {
-      // The top-level direct send checks readiness before typing; consume this
-      // same socket/JID/version proof at the native send.
-      rememberVerifiedSendReady(jid, currentSock);
+      verifiedSendReady = { jid, sock: currentSock };
     }
   };
 
@@ -322,27 +315,28 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     content: AnyMessageContent,
     sendOptions?: MiscMessageGenerationOptions,
   ) => {
+    const trackedOptions: MiscMessageGenerationOptions = {
+      ...sendOptions,
+      messageId: sendOptions?.messageId || generateMessageIDV2(getCurrentSock()?.user?.id),
+    };
     let lastError: unknown = new Error(RECONNECT_IN_PROGRESS_ERROR);
+    let earlierSendMayHaveRelayed = false;
     for (let attempt = 1; ; attempt += 1) {
       const currentSock = getCurrentSock();
       if (currentSock) {
+        let reachedBaileys = false;
         try {
           await assertCanSendToJid(jid, currentSock, { useVerifiedReady: true });
-          const result = await createWhatsAppSocketOperationTimeoutAdapter(
-            currentSock,
-            sendOperationTimeoutMs,
-            {
-              onSendMessageTimeout: ({ jid: timedOutJid, promise }) => {
-                trackLateAcceptedSend(timedOutJid, promise);
-              },
-            },
-          ).sendMessage(jid, content, sendOptions);
+          const result = await currentSocketOperations(currentSock, () => {
+            reachedBaileys = true;
+          }).sendMessage(jid, content, trackedOptions);
           rememberOutboundMessage(jid, result);
           return result;
         } catch (error) {
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {
-            throw error;
+            throw markMediaUploadNotDispatched(error, earlierSendMayHaveRelayed);
           }
+          earlierSendMayHaveRelayed ||= reachedBaileys;
           lastError = error;
           if (
             shouldClearSocketRefAfterSendFailure(error) &&
@@ -377,10 +371,7 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       if (!currentSock) {
         throw new Error(RECONNECT_IN_PROGRESS_ERROR);
       }
-      return await createWhatsAppSocketOperationTimeoutAdapter(
-        currentSock,
-        sendOperationTimeoutMs,
-      ).sendPresenceUpdate(presenceLocal, jid);
+      return await currentSocketOperations(currentSock).sendPresenceUpdate(presenceLocal, jid);
     },
   };
 
@@ -436,6 +427,7 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
 
   return {
     connectedAtMs,
+    hasSyncedHistory,
     self,
     onClose,
     signalClose: (reason?: WebListenerCloseReason) => {

@@ -1,16 +1,8 @@
-// One-time migration of the retired standalone node pairing store.
-// Older gateways kept approved node surfaces (and a per-node token) in
-// <state>/nodes/{paired,pending}.json; the surface now lives on the paired
-// device record. Doctor folds rows into device records,
-// drops orphans that no longer map to a node-role device (they cannot pass
-// the WS handshake anyway), and archives the legacy files so the migration
-// never repeats. Pending rows are 5-minute transients and are not migrated;
-// connecting nodes re-request their surface.
-import fs from "node:fs/promises";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { preserveLegacyDesktopStreamOptOut } from "./device-pairing-node-desktop-migration.js";
 import { withPairedDeviceRecords, listApprovedPairedDeviceRoles } from "./device-pairing.js";
 import {
+  archiveLegacyPairingFile,
   coercePairingStateRecord,
   readJsonIfExists,
   resolvePairingPaths,
@@ -37,19 +29,6 @@ type LegacyNodePairingMigrationResult = {
   orphaned: number;
 };
 
-async function archiveLegacyFile(path: string): Promise<void> {
-  try {
-    await fs.rename(path, `${path}.migrated`);
-  } catch {
-    // Missing file or a racing second gateway process; nothing left to archive.
-  }
-}
-
-/**
- * Fold legacy nodes/paired.json rows into device-record node surfaces, then
- * archive the legacy files. Idempotent: after the first run the files carry a
- * `.migrated` suffix and the function returns null immediately.
- */
 export async function migrateLegacyNodePairingStore(params?: {
   baseDir?: string;
   cfg?: OpenClawConfig;
@@ -101,7 +80,7 @@ export async function migrateLegacyNodePairingStore(params?: {
     });
   }
 
-  await Promise.all([archiveLegacyFile(pairedPath), archiveLegacyFile(pendingPath)]);
+  await Promise.all([archiveLegacyPairingFile(pairedPath), archiveLegacyPairingFile(pendingPath)]);
   const result = { migrated, orphaned };
   params?.log?.info(
     `node pairing store migrated: folded ${migrated} node surface(s) into device records, dropped ${orphaned} orphan row(s)`,

@@ -1,8 +1,3 @@
-/**
- * Channel ingress sender gate helpers.
- *
- * Evaluates DM and group sender policies against normalized allowlists.
- */
 import {
   allowlistFailureReason,
   applyIdentifierAuthenticationPolicy,
@@ -23,8 +18,6 @@ function senderGate(params: {
   policy: ChannelIngressPolicyInput["dmPolicy"] | ChannelIngressPolicyInput["groupPolicy"];
   allowlistSource: NormalizedIngressAllowlist;
 }): AccessGraphGate {
-  // Sender gates always include redacted allowlist facts so diagnostics can explain an
-  // allow/block result without exposing raw sender ids.
   return {
     id: params.isGroup ? "sender:group" : "sender:dm",
     phase: "sender",
@@ -46,9 +39,6 @@ function senderGate(params: {
   };
 }
 
-/**
- * Evaluates direct-message sender policy against DM and pairing-store allowlists.
- */
 export function senderGateForDirect(params: {
   state: NormalizedIngressState;
   policy: ChannelIngressPolicyInput;
@@ -74,8 +64,6 @@ export function senderGateForDirect(params: {
     return decide(false, "dm_policy_disabled");
   }
   if (params.policy.dmPolicy === "open") {
-    // Open DM policy still requires either wildcard or an explicit normalized entry so
-    // configured allowlists keep their narrowing effect.
     if (dm.hasWildcard) {
       return decide(true, "dm_policy_open");
     }
@@ -88,7 +76,6 @@ export function senderGateForDirect(params: {
     return decide(true, "dm_policy_allowlisted");
   }
   if (params.policy.dmPolicy === "pairing" && pairingStore.match.matched) {
-    // Pairing-store matches are only valid for pairing policy, never for open/allowlist modes.
     return decide(true, "dm_policy_allowlisted", pairingStore);
   }
   if (params.policy.dmPolicy === "pairing" && params.state.event.mayPair) {
@@ -101,9 +88,6 @@ export function senderGateForDirect(params: {
   return decide(false, reasonCode);
 }
 
-/**
- * Evaluates group/channel sender policy after route sender allowlist overrides are applied.
- */
 export function senderGateForGroup(params: {
   state: NormalizedIngressState;
   policy: ChannelIngressPolicyInput;
@@ -132,9 +116,6 @@ export function senderGateForGroup(params: {
   return decide(false, allowlistFailureReason(group) ?? "group_policy_not_allowlisted");
 }
 
-/**
- * Applies event auth mode to sender gates for non-message callbacks.
- */
 export function applyEventAuthModeToSenderGate(params: {
   state: NormalizedIngressState;
   senderGate: AccessGraphGate;
@@ -142,8 +123,6 @@ export function applyEventAuthModeToSenderGate(params: {
   if (params.state.event.authMode === "inbound" || params.senderGate.allowed) {
     return params.senderGate;
   }
-  // Non-inbound events can be authorized by command/origin/route gates, so a failed sender
-  // gate becomes an ignored diagnostic instead of a dispatch block.
   const reasonCode = "sender_not_required";
   return {
     ...params.senderGate,

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -32,14 +31,11 @@ func (docChunkTranslator) TranslateRaw(_ context.Context, text, _, _ string) (st
 	}
 }
 
-func (docChunkTranslator) Close() {}
-
 type docLeafFallbackTranslator struct{}
 
 func (docLeafFallbackTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
 	replacer := strings.NewReplacer(
 		"Gateway refuses to start unless", "Gateway 只有在",
-		"`gateway.auth.mode: \"trusted-proxy\"`", "`gateway.auth.mode: \"trusted-proxy\"`",
 	)
 	return replacer.Replace(text), nil
 }
@@ -50,8 +46,6 @@ func (docLeafFallbackTranslator) TranslateRaw(_ context.Context, text, _, _ stri
 	}
 	return text, nil
 }
-
-func (docLeafFallbackTranslator) Close() {}
 
 type docFrontmatterTranslator struct{}
 
@@ -67,8 +61,6 @@ func (docFrontmatterTranslator) Translate(_ context.Context, text, _, _ string) 
 func (docFrontmatterTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
 	return "extra text outside tagged sections", nil
 }
-
-func (docFrontmatterTranslator) Close() {}
 
 type docFrontmatterFallbackTranslator struct{}
 
@@ -101,8 +93,6 @@ func (docFrontmatterFallbackTranslator) TranslateRaw(_ context.Context, text, _,
 	return text, nil
 }
 
-func (docFrontmatterFallbackTranslator) Close() {}
-
 type docWrappedLeafTranslator struct{}
 
 func (docWrappedLeafTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
@@ -121,8 +111,6 @@ func (docWrappedLeafTranslator) TranslateRaw(_ context.Context, text, _, _ strin
 	}, "\n"), nil
 }
 
-func (docWrappedLeafTranslator) Close() {}
-
 type docComponentLeafFallbackTranslator struct{}
 
 func (docComponentLeafFallbackTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
@@ -135,8 +123,6 @@ func (docComponentLeafFallbackTranslator) TranslateRaw(_ context.Context, text, 
 	}
 	return text, nil
 }
-
-func (docComponentLeafFallbackTranslator) Close() {}
 
 type docPromptBudgetTranslator struct {
 	rawInputs []string
@@ -155,8 +141,6 @@ func (t *docPromptBudgetTranslator) TranslateRaw(_ context.Context, text, _, _ s
 	return replacer.Replace(text), nil
 }
 
-func (t *docPromptBudgetTranslator) Close() {}
-
 type boundaryWrapperTranslator struct{}
 
 func (boundaryWrapperTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
@@ -170,8 +154,6 @@ func (boundaryWrapperTranslator) TranslateRaw(_ context.Context, text, _, _ stri
 	return strings.NewReplacer("First item", "Erster Eintrag", "Second item", "Zweiter Eintrag").Replace(text), nil
 }
 
-func (boundaryWrapperTranslator) Close() {}
-
 type oversizedBlockTranslator struct {
 	rawInputs []string
 }
@@ -184,8 +166,6 @@ func (t *oversizedBlockTranslator) TranslateRaw(_ context.Context, text, _, _ st
 	t.rawInputs = append(t.rawInputs, text)
 	return strings.ReplaceAll(text, "Line ", "Translated line "), nil
 }
-
-func (t *oversizedBlockTranslator) Close() {}
 
 type singletonFenceRetryTranslator struct {
 	rawInputs []string
@@ -202,8 +182,6 @@ func (t *singletonFenceRetryTranslator) TranslateRaw(_ context.Context, text, _,
 	}
 	return strings.ReplaceAll(text, "Line ", "Translated line "), nil
 }
-
-func (t *singletonFenceRetryTranslator) Close() {}
 
 type fencedLiteralMaskingTranslator struct {
 	rawInputs []string
@@ -226,8 +204,6 @@ func (t *fencedLiteralMaskingTranslator) TranslateRaw(_ context.Context, text, _
 	).Replace(text), nil
 }
 
-func (t *fencedLiteralMaskingTranslator) Close() {}
-
 type docSyntaxMaskingTranslator struct {
 	rawInputs []string
 }
@@ -243,8 +219,6 @@ func (t *docSyntaxMaskingTranslator) TranslateRaw(_ context.Context, text, _, _ 
 	return translated, nil
 }
 
-func (t *docSyntaxMaskingTranslator) Close() {}
-
 type accidentalListMarkerTranslator struct{}
 
 func (accidentalListMarkerTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
@@ -255,8 +229,6 @@ func (accidentalListMarkerTranslator) TranslateRaw(_ context.Context, text, _, _
 	return strings.ReplaceAll(text, "September begins the standard rate.", "1. September beginnt der Standardtarif."), nil
 }
 
-func (accidentalListMarkerTranslator) Close() {}
-
 type translatedOrdinalTranslator struct{}
 
 func (translatedOrdinalTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
@@ -266,8 +238,6 @@ func (translatedOrdinalTranslator) Translate(_ context.Context, text, _, _ strin
 func (translatedOrdinalTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
 	return strings.NewReplacer("1st failure", "1. Fehler", "2nd failure", "2. Fehler").Replace(text), nil
 }
-
-func (translatedOrdinalTranslator) Close() {}
 
 type duplicateFirstFencedPlaceholderTranslator struct {
 	rawCalls int
@@ -287,8 +257,6 @@ func (t *duplicateFirstFencedPlaceholderTranslator) TranslateRaw(_ context.Conte
 	}
 	return strings.ReplaceAll(text, "Human prose.", "Prosa humana."), nil
 }
-
-func (t *duplicateFirstFencedPlaceholderTranslator) Close() {}
 
 func TestParseTaggedDocumentRejectsMissingBodyCloseAtEOF(t *testing.T) {
 	t.Parallel()
@@ -513,19 +481,41 @@ func TestTranslateDocBodyChunkedFallsBackToMaskedTranslateForLeafValidationFailu
 	}
 }
 
+func requireTranslationError(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("expected translation error containing %q, got %v", want, err)
+	}
+}
+
+type docChunkCase struct {
+	name       string
+	source     string
+	translated string
+}
+
+func checkDocChunkCases(t *testing.T, tests []docChunkCase, wantErr string) {
+	t.Helper()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			err := validateDocChunkTranslation(test.source, test.translated)
+			if wantErr != "" {
+				requireTranslationError(t, err, wantErr)
+			} else if err != nil {
+				t.Fatalf("unexpected translation error: %v", err)
+			}
+		})
+	}
+}
+
 func TestValidateDocChunkTranslationRejectsProtocolTokenLeakage(t *testing.T) {
 	t.Parallel()
 
 	source := "Regular paragraph.\n\n"
 	translated := "<frontmatter>\ntitle: leaked\n</frontmatter>\n<body>\nRegular paragraph.\n</body>\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected protocol token leakage to be rejected")
-	}
-	if !strings.Contains(err.Error(), "protocol token leaked") {
-		t.Fatalf("expected protocol token leakage error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "protocol token leaked")
 }
 
 func TestValidateDocChunkTranslationRejectsInventedI18NPlaceholder(t *testing.T) {
@@ -534,13 +524,7 @@ func TestValidateDocChunkTranslationRejectsInventedI18NPlaceholder(t *testing.T)
 	source := "Input Markdown:\n\n```markdown\nHello **world**\n```\n"
 	translated := "输入 Markdown：\n\n__OC_I18N_900000__\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected invented i18n placeholder to be rejected")
-	}
-	if !strings.Contains(err.Error(), "protocol token leaked: __OC_I18N_") {
-		t.Fatalf("expected i18n placeholder leakage error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "protocol token leaked: __OC_I18N_")
 }
 
 func TestValidateDocChunkTranslationRejectsAdditionalI18NPlaceholder(t *testing.T) {
@@ -549,13 +533,7 @@ func TestValidateDocChunkTranslationRejectsAdditionalI18NPlaceholder(t *testing.
 	source := "```text\n__OC_I18N_900000__\n```\n"
 	translated := "```text\n__OC_I18N_900000__\n```\n__OC_I18N_900014__\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected additional i18n placeholder to be rejected")
-	}
-	if !strings.Contains(err.Error(), "protocol token leaked: __OC_I18N_") {
-		t.Fatalf("expected i18n placeholder leakage error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "protocol token leaked: __OC_I18N_")
 }
 
 func TestValidateDocChunkTranslationRejectsMalformedI18NPlaceholder(t *testing.T) {
@@ -573,15 +551,12 @@ func TestValidateDocBodyFencedLiteralsRejectsRestoredPlaceholderLeak(t *testing.
 	t.Parallel()
 
 	source := "Before.\n\n```ts\nconst value = \"<user-id>\";\n```\n\nAfter.\n"
-	translated := "До.\n\n__OC_I18N_900014__\n\nПосле.\n"
+	translated := "До.\n\n```ts\nconst value = \"<user-id>\";\n```\n\n__OC_I18N_900014__\n\nПосле.\n"
 
-	err := validateDocBodyFencedLiterals(source, translated)
-	if err == nil {
-		t.Fatal("expected restored placeholder leak to be rejected")
-	}
+	requireTranslationError(t, validateDocBodyFencedLiterals(source, translated), "i18n placeholder mismatch")
 }
 
-func TestFinalDocOutputRejectsI18NPlaceholderLeak(t *testing.T) {
+func TestSameI18NProtocolMarkersRejectsInventedMarkers(t *testing.T) {
 	t.Parallel()
 
 	if sameI18NProtocolMarkers("Regular prose.\n", "Обычный текст.\n__OC_I18N_900014__\n") {
@@ -598,13 +573,7 @@ func TestValidateDocChunkTranslationRejectsHeadingLoss(t *testing.T) {
 	source := "## Detailed behavior and rationale\n\nExplanation.\n"
 	translated := "详细说明。\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected heading loss to be rejected")
-	}
-	if !strings.Contains(err.Error(), "heading structure mismatch: source=[2] translated=[]") {
-		t.Fatalf("expected heading structure error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "heading structure mismatch: source=[2] translated=[]")
 }
 
 func TestValidateDocChunkTranslationAcceptsTranslatedHeadingText(t *testing.T) {
@@ -624,13 +593,7 @@ func TestValidateDocChunkTranslationRejectsAccidentalOrderedListFromTranslatedDa
 	source := "Catalog pricing uses the introductory rate through August 31, 2026, then the standard rate from\nSeptember 1. The regional endpoints use a premium.\n"
 	translated := "Die Katalogpreise verwenden den Einführungstarif bis zum 31. August 2026 und danach den Standardtarif ab\n1. September. Für die regionalen Endpunkte gilt ein Aufschlag.\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected an accidental ordered list from a translated date to be rejected")
-	}
-	if !strings.Contains(err.Error(), "list structure mismatch") {
-		t.Fatalf("expected list structure mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "list structure mismatch")
 }
 
 func TestValidateDocChunkTranslationAcceptsTranslatedDateWithoutListChange(t *testing.T) {
@@ -661,13 +624,7 @@ func TestValidateDocChunkTranslationRejectsChangedListNesting(t *testing.T) {
 	source := "- First\n  - Nested\n- Second\n"
 	translated := "- Erstens\n- Nicht mehr verschachtelt\n- Zweitens\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed list nesting to be rejected")
-	}
-	if !strings.Contains(err.Error(), "list structure mismatch") {
-		t.Fatalf("expected list structure mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "list structure mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsNestedListMovedToDifferentParentItem(t *testing.T) {
@@ -676,13 +633,7 @@ func TestValidateDocChunkTranslationRejectsNestedListMovedToDifferentParentItem(
 	source := "- First\n  - Nested under first\n- Second\n"
 	translated := "- Erstens\n- Zweitens\n  - Unter dem zweiten verschachtelt\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected a nested list moved to another parent item to be rejected")
-	}
-	if !strings.Contains(err.Error(), "list structure mismatch") {
-		t.Fatalf("expected list structure mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "list structure mismatch")
 }
 
 func TestValidateDocBodyRejectsListIndentationChangeInsideComponent(t *testing.T) {
@@ -691,13 +642,7 @@ func TestValidateDocBodyRejectsListIndentationChangeInsideComponent(t *testing.T
 	source := "<Accordion title=\"Gateway options\">\n- `autoApproveCidrs`: optional allowlist.\n- `sshVerify`: enabled by default.\n- `gateway.tools.deny`: extra deny rules.\n</Accordion>\n"
 	translated := "<Accordion title=\"Gateway options\">\n- `autoApproveCidrs`: optionale Zulassungsliste.\n  - `sshVerify`: standardmäßig aktiviert.\n  - `gateway.tools.deny`: zusätzliche Sperrregeln.\n</Accordion>\n"
 
-	err := validateDocBodyFencedLiterals(source, translated)
-	if err == nil {
-		t.Fatal("expected component-nested list indentation change to be rejected")
-	}
-	if !strings.Contains(err.Error(), "list marker structure mismatch") {
-		t.Fatalf("expected list marker structure error, got %v", err)
-	}
+	requireTranslationError(t, validateDocBodyFencedLiterals(source, translated), "list marker structure mismatch")
 }
 
 func TestExtractMarkdownListMarkerPrefixesIgnoresFencedExamples(t *testing.T) {
@@ -813,13 +758,7 @@ func TestValidateDocChunkTranslationRejectsTranslatedInlineCode(t *testing.T) {
 	source := "Run `--user <your uid>:<your gid>` by default.\n"
 	translated := "Ejecuta `--user <tu uid>:<tu gid>` de forma predeterminada.\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected translated inline code to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationAcceptsPreservedInlineCode(t *testing.T) {
@@ -878,9 +817,7 @@ func TestMaskMarkdownDocSyntaxPreservesCanonicalNestedBackticks(t *testing.T) {
 		"",
 	}, "\n")
 	state := NewPlaceholderState(source)
-	placeholders := []string{}
-	mapping := map[string]string{}
-	masked := maskMarkdownDocSyntax(source, state.Next, &placeholders, mapping)
+	masked := maskMarkdownDocSyntax(source, state)
 
 	wantLiterals := []string{"`command`", "`` label: `command` ``", "`callback`", "`value`", "`C:\\`"}
 	for _, literal := range wantLiterals {
@@ -894,7 +831,7 @@ func TestMaskMarkdownDocSyntaxPreservesCanonicalNestedBackticks(t *testing.T) {
 		}
 	}
 	maskedLiterals := []string{}
-	for _, value := range mapping {
+	for _, value := range state.mapping {
 		if strings.HasPrefix(value, "`") {
 			maskedLiterals = append(maskedLiterals, value)
 		}
@@ -902,7 +839,7 @@ func TestMaskMarkdownDocSyntaxPreservesCanonicalNestedBackticks(t *testing.T) {
 	if !sameStringMultiset(wantLiterals, maskedLiterals) {
 		t.Fatalf("masked inline literals = %v, want %v", maskedLiterals, wantLiterals)
 	}
-	if restored := unmaskMarkdown(masked, placeholders, mapping); restored != source {
+	if restored := unmaskMarkdown(masked, state.placeholders, state.mapping); restored != source {
 		t.Fatalf("inline-code round trip changed source:\n%s\nwant:\n%s", restored, source)
 	}
 }
@@ -920,9 +857,7 @@ func TestMaskMarkdownDocSyntaxProtectsProductLinksInsideRawHTML(t *testing.T) {
 		"",
 	}, "\n")
 	state := NewPlaceholderState(source)
-	placeholders := []string{}
-	mapping := map[string]string{}
-	masked := maskMarkdownDocSyntax(source, state.Next, &placeholders, mapping)
+	masked := maskMarkdownDocSyntax(source, state)
 
 	if strings.Contains(masked, "[Discord](/channels/discord)") {
 		t.Fatalf("expected protected link %q to be masked:\n%s", "Discord", masked)
@@ -936,7 +871,7 @@ func TestMaskMarkdownDocSyntaxProtectsProductLinksInsideRawHTML(t *testing.T) {
 	if !strings.Contains(masked, "[Render](/guides/pre-render)") {
 		t.Fatalf("expected contextual ordinary-word label to remain translatable:\n%s", masked)
 	}
-	if restored := unmaskMarkdown(masked, placeholders, mapping); restored != source {
+	if restored := unmaskMarkdown(masked, state.placeholders, state.mapping); restored != source {
 		t.Fatalf("protected-link round trip changed source:\n%s\nwant:\n%s", restored, source)
 	}
 }
@@ -946,9 +881,7 @@ func TestMaskMarkdownDocSyntaxKeepsProtectedLinkAssociationOpaque(t *testing.T) 
 
 	source := "Read [Slack](/channels/slack) and nearby Slack setup notes.\n"
 	state := NewPlaceholderState(source)
-	placeholders := []string{}
-	mapping := map[string]string{}
-	masked := maskMarkdownDocSyntax(source, state.Next, &placeholders, mapping)
+	masked := maskMarkdownDocSyntax(source, state)
 
 	if strings.Contains(masked, "[Slack]") || strings.Contains(masked, "/channels/slack") {
 		t.Fatalf("expected protected link label and destination to share one opaque placeholder:\n%s", masked)
@@ -956,10 +889,10 @@ func TestMaskMarkdownDocSyntaxKeepsProtectedLinkAssociationOpaque(t *testing.T) 
 	if !strings.Contains(masked, "nearby Slack setup notes") {
 		t.Fatalf("expected ordinary surrounding product prose to remain visible:\n%s", masked)
 	}
-	if len(placeholders) != 1 || mapping[placeholders[0]] != "[Slack](/channels/slack)" {
-		t.Fatalf("unexpected protected-link placeholder mapping: placeholders=%v mapping=%v", placeholders, mapping)
+	if len(state.placeholders) != 1 || state.mapping[state.placeholders[0]] != "[Slack](/channels/slack)" {
+		t.Fatalf("unexpected protected-link placeholder mapping: placeholders=%v mapping=%v", state.placeholders, state.mapping)
 	}
-	if restored := unmaskMarkdown(masked, placeholders, mapping); restored != source {
+	if restored := unmaskMarkdown(masked, state.placeholders, state.mapping); restored != source {
 		t.Fatalf("protected-link round trip changed source:\n%s\nwant:\n%s", restored, source)
 	}
 }
@@ -969,10 +902,7 @@ func TestValidateDocBodyRejectsTranslatedInlineCode(t *testing.T) {
 
 	source := "- **`callback`-typed actions** and legacy **`value`** fields render label-only.\n"
 	translated := "- **`कॉलबैक`-typed actions** and legacy **`मान`** fields render label-only.\n"
-	err := validateDocBodyFencedLiterals(source, translated)
-	if err == nil || !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected final-document inline-code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocBodyFencedLiterals(source, translated), "inline code mismatch")
 
 	preserved := "- **`callback`-प्रकार की कार्रवाइयाँ** और पुराने **`value`** फ़ील्ड केवल लेबल दिखाते हैं।\n"
 	if err := validateDocBodyFencedLiterals(source, preserved); err != nil {
@@ -986,13 +916,7 @@ func TestValidateDocChunkTranslationRejectsTranslatedMultiBacktickCode(t *testin
 	source := "Use ``<your `uid`>`` as the placeholder.\n"
 	translated := "Usa ``<tu `uid`>`` como marcador.\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected translated multi-backtick code to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedTripleBacktickCodeSpan(t *testing.T) {
@@ -1001,13 +925,7 @@ func TestValidateDocChunkTranslationRejectsChangedTripleBacktickCodeSpan(t *test
 	source := "Use ```foo``` as the value.\n"
 	translated := "Usa ```bar``` como valor.\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed triple-backtick code span to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedLineStartTripleBacktickCodeSpan(t *testing.T) {
@@ -1016,13 +934,7 @@ func TestValidateDocChunkTranslationRejectsChangedLineStartTripleBacktickCodeSpa
 	source := "```foo``` is the value.\n```\ncode\n```\n"
 	translated := "```bar``` es el valor.\n```\ncode\n```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed line-start triple-backtick code span to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedMultilineCodeSpan(t *testing.T) {
@@ -1031,13 +943,7 @@ func TestValidateDocChunkTranslationRejectsChangedMultilineCodeSpan(t *testing.T
 	source := "Use ``a\n<Widget path=\"x\">`` as the value.\n"
 	translated := "Usa ``a\n<Widget path=\"y\">`` como valor.\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed multiline code span to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedMultilineCodeIndent(t *testing.T) {
@@ -1046,13 +952,7 @@ func TestValidateDocChunkTranslationRejectsChangedMultilineCodeIndent(t *testing
 	source := "<Check>\n    Use ``a\n    b``.\n</Check>\n"
 	translated := "<Check>\n    Usa ``a\nb``.\n</Check>\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed multiline code indentation to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsCodeAfterUnmatchedBacktick(t *testing.T) {
@@ -1061,13 +961,7 @@ func TestValidateDocChunkTranslationRejectsCodeAfterUnmatchedBacktick(t *testing
 	source := "literal `\n\n<Check>\n`foo`\n</Check>\n"
 	translated := "literal `\n\n<Check>\n`bar`\n</Check>\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed component code after unmatched backtick to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedCapitalizedPlaceholder(t *testing.T) {
@@ -1076,23 +970,13 @@ func TestValidateDocChunkTranslationRejectsChangedCapitalizedPlaceholder(t *test
 	source := "Run `openclaw pairing approve sms <CODE>`.\n"
 	translated := "Ejecuta `openclaw pairing approve sms <TOKEN>`.\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed capitalized placeholder to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedCodeInsideMDXComponent(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "same line",
 			source:     "<Check>`package.json` has metadata</Check>\n",
@@ -1119,18 +1003,7 @@ func TestValidateDocChunkTranslationRejectsChangedCodeInsideMDXComponent(t *test
 			translated: "<Check>\n\n    Usa ``a\n    <Widget path=\"y\">``.\n\n</Check>\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateDocChunkTranslation(test.source, test.translated)
-			if err == nil {
-				t.Fatal("expected changed component-nested code to be rejected")
-			}
-			if !strings.Contains(err.Error(), "inline code mismatch") {
-				t.Fatalf("expected inline code mismatch, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsCodeAfterComponentFence(t *testing.T) {
@@ -1139,13 +1012,7 @@ func TestValidateDocChunkTranslationRejectsCodeAfterComponentFence(t *testing.T)
 	source := "<Check>\n    ```md\n    example\n    ```\n    Run `foo`.\n</Check>\n"
 	translated := "<Check>\n    ```md\n    ejemplo\n    ```\n    Ejecuta `bar`.\n</Check>\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed code after a component fence to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationAllowsTranslatedProseInIsolatedIndentedFence(t *testing.T) {
@@ -1188,10 +1055,7 @@ func TestValidateDocChunkTranslationAllowsDedentedCodeInIndentedFence(t *testing
 		t.Fatalf("expected translated component fence and preserved trailing inline code to validate, got %v", err)
 	}
 	changedTrailingCode := strings.Replace(translated, "`openclaw doctor`", "`openclaw fix`", 1)
-	err := validateDocChunkTranslation(source, changedTrailingCode)
-	if err == nil || !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected changed inline code after the fence to be rejected, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, changedTrailingCode), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedCodeInSplitComponentBody(t *testing.T) {
@@ -1200,13 +1064,7 @@ func TestValidateDocChunkTranslationRejectsChangedCodeInSplitComponentBody(t *te
 	source := "    - `pairing`\n"
 	translated := "    - `emparejamiento`\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed code in an isolated component-body chunk to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedCodeInsideMDXAttribute(t *testing.T) {
@@ -1215,13 +1073,7 @@ func TestValidateDocChunkTranslationRejectsChangedCodeInsideMDXAttribute(t *test
 	source := "<Accordion title=\"First recall returns `status=timeout`\">\nDetails.\n</Accordion>\n"
 	translated := "<Accordion title=\"La primera consulta devuelve `status=error`\">\nDetalles.\n</Accordion>\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed code inside an MDX attribute to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsAnglePlaceholderInsideMDXAttribute(t *testing.T) {
@@ -1230,13 +1082,7 @@ func TestValidateDocChunkTranslationRejectsAnglePlaceholderInsideMDXAttribute(t 
 	source := "<Accordion title=\"Run `--user <your uid>`\">\nDetails.\n</Accordion>\n"
 	translated := "<Accordion title=\"Ejecuta `--user <tu uid>`\">\nDetalles.\n</Accordion>\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed angle placeholder inside an MDX attribute to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsAttributeCodeWithoutTrailingNewline(t *testing.T) {
@@ -1245,13 +1091,7 @@ func TestValidateDocChunkTranslationRejectsAttributeCodeWithoutTrailingNewline(t
 	source := "<Accordion title=\"Run `foo`\">"
 	translated := "<Accordion title=\"Ejecuta `bar`\">"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed attribute code without trailing newline to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationAllowsTranslationInsideFencedExamples(t *testing.T) {
@@ -1282,13 +1122,7 @@ func TestValidateDocChunkTranslationRejectsTranslatedFencedPlaceholders(t *testi
 	source := "```text\nCommands: /goal edit <objective>, /goal pause\n```\n"
 	translated := "```text\n명령어: /goal edit <목적>, /goal pause\n```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected translated fenced placeholder to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-		t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced placeholder mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsTranslatedFencedProtocolMarkers(t *testing.T) {
@@ -1310,30 +1144,20 @@ func TestValidateDocChunkTranslationRejectsTranslatedFencedProtocolMarkers(t *te
 		"",
 		"    ```text",
 		"    [<sender>에게 답장 중 id:<stanzaId>]",
-		"    <인용된 본문 또는 미디어 자리표시자>",
+		"    <quoted body or media placeholder>",
 		"    [/답장 중]",
 		"    ```",
 		"",
 		"</Accordion>",
 	}, "\n")
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected translated fenced protocol markers to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced placeholder mismatch") && !strings.Contains(err.Error(), "fenced protocol marker mismatch") {
-		t.Fatalf("expected fenced literal mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced protocol marker mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsChangedFencedMarkersInContainers(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "blockquote",
 			source:     "> ```text\n> [Replying to <sender>]\n> [/Replying]\n> ```\n",
@@ -1358,11 +1182,7 @@ func TestValidateDocChunkTranslationRejectsChangedFencedMarkersInContainers(t *t
 func TestValidateDocChunkTranslationRejectsFencedProtocolMarkersWithoutPlaceholders(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "self closing marker",
 			source:     "```text\n[embed ref=\"cv_123\" title=\"Status\" /]\n```\n",
@@ -1399,18 +1219,7 @@ func TestValidateDocChunkTranslationRejectsFencedProtocolMarkersWithoutPlacehold
 			translated: "```text\n[Mensaje entre sesiones source=agente isUser=falso]\n```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateDocChunkTranslation(test.source, test.translated)
-			if err == nil {
-				t.Fatal("expected changed fenced protocol marker to be rejected")
-			}
-			if !strings.Contains(err.Error(), "fenced protocol marker mismatch") {
-				t.Fatalf("expected fenced protocol marker mismatch, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "fenced protocol marker mismatch")
 }
 
 func TestValidateDocChunkTranslationPreservesFencedDirectiveTokens(t *testing.T) {
@@ -1423,13 +1232,7 @@ func TestValidateDocChunkTranslationPreservesFencedDirectiveTokens(t *testing.T)
 	}
 
 	translatedDirective := "```text\n[[tts:texto]]Aquí está la versión hablada.[[/tts:texto]]\n[[audio_como_voz]]\n```\n"
-	err := validateDocChunkTranslation(source, translatedDirective)
-	if err == nil {
-		t.Fatal("expected changed fenced directive tokens to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced directive mismatch") {
-		t.Fatalf("expected fenced directive mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translatedDirective), "fenced directive mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsPlaceholderAfterContainerLikeFenceContent(t *testing.T) {
@@ -1438,23 +1241,13 @@ func TestValidateDocChunkTranslationRejectsPlaceholderAfterContainerLikeFenceCon
 	source := "```text\n- ```\n<objective>\n```\n"
 	translated := "```text\n- ```\n<objetivo>\n```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected placeholder after container-like fence content to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-		t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced placeholder mismatch")
 }
 
 func TestValidateDocChunkTranslationAllowsBracketedFencedHumanProse(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "placeholder prose",
 			source:     "```text\n[Send <file> now]\n```\n",
@@ -1466,24 +1259,13 @@ func TestValidateDocChunkTranslationAllowsBracketedFencedHumanProse(t *testing.T
 			translated: "```text\n[Advertencia: envía <file> ahora]\n```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if err := validateDocChunkTranslation(test.source, test.translated); err != nil {
-				t.Fatalf("expected ordinary bracketed prose with a preserved placeholder to translate, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "")
 }
 
 func TestValidateDocChunkTranslationAllowsFencedComparisonsToTranslate(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "spaced operators",
 			source:     "```text\nLatency < 5 ms and errors > 0 require attention.\n```\n",
@@ -1495,14 +1277,7 @@ func TestValidateDocChunkTranslationAllowsFencedComparisonsToTranslate(t *testin
 			translated: "```text\nLa latencia <5 ms y los reintentos>0 requieren atención.\n```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if err := validateDocChunkTranslation(test.source, test.translated); err != nil {
-				t.Fatalf("expected comparison prose to translate without placeholder classification, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "")
 }
 
 func TestValidateDocChunkTranslationFindsPlaceholderAfterFencedComparison(t *testing.T) {
@@ -1511,23 +1286,13 @@ func TestValidateDocChunkTranslationFindsPlaceholderAfterFencedComparison(t *tes
 	source := "```text\nLatency <5 ms; use <duration>.\n```\n"
 	translated := "```text\nLatencia <5 ms; usa <duración>.\n```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected placeholder after comparison to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-		t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced placeholder mismatch")
 }
 
 func TestValidateDocChunkTranslationPreservesEmbeddedSquareMarkers(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "usage tokens",
 			source:     "```text\nUsage: cmd [provider] [page]\n```\n",
@@ -1554,18 +1319,7 @@ func TestValidateDocChunkTranslationPreservesEmbeddedSquareMarkers(t *testing.T)
 			translated: "```toml\n[plugins.entradas.foo]\nenabled = true\n```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateDocChunkTranslation(test.source, test.translated)
-			if err == nil {
-				t.Fatal("expected changed embedded square marker to be rejected")
-			}
-			if !strings.Contains(err.Error(), "fenced protocol marker mismatch") {
-				t.Fatalf("expected fenced protocol marker mismatch, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "fenced protocol marker mismatch")
 }
 
 func TestValidateDocChunkTranslationKeepsIndentedFenceLikeContentOpen(t *testing.T) {
@@ -1574,23 +1328,13 @@ func TestValidateDocChunkTranslationKeepsIndentedFenceLikeContentOpen(t *testing
 	source := "```text\n    ```\n<objective>\n```\n"
 	translated := "```text\n    ```\n<objetivo>\n```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected placeholder after indented fence-like content to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-		t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced placeholder mismatch")
 }
 
 func TestValidateDocChunkTranslationPreservesEmbeddedAnglePlaceholders(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "url token",
 			source:     "```text\nhttps://api.telegram.org/bot<bot_token>/getUpdates\n```\n",
@@ -1607,18 +1351,7 @@ func TestValidateDocChunkTranslationPreservesEmbeddedAnglePlaceholders(t *testin
 			translated: "```text\nprovider <proveedor=identificador>\n```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateDocChunkTranslation(test.source, test.translated)
-			if err == nil {
-				t.Fatal("expected changed embedded angle placeholder to be rejected")
-			}
-			if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-				t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "fenced placeholder mismatch")
 }
 
 func TestValidateDocBodyFencedLiteralsRejectsFenceBalanceChange(t *testing.T) {
@@ -1627,13 +1360,7 @@ func TestValidateDocBodyFencedLiteralsRejectsFenceBalanceChange(t *testing.T) {
 	source := "```text\nLiteral output.\n```\n"
 	translated := "~~~text\nSalida literal.\n```\n"
 
-	err := validateDocBodyFencedLiterals(source, translated)
-	if err == nil {
-		t.Fatal("expected recombined fence balance change to be rejected")
-	}
-	if !strings.Contains(err.Error(), "code fence balance mismatch") {
-		t.Fatalf("expected code fence balance mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocBodyFencedLiterals(source, translated), "code fence balance mismatch")
 }
 
 func TestValidateDocBodyFencedLiteralsRejectsBalancedFenceCountChange(t *testing.T) {
@@ -1642,13 +1369,7 @@ func TestValidateDocBodyFencedLiteralsRejectsBalancedFenceCountChange(t *testing
 	source := "```json5\n{ session: { enabled: true } }\n```\n"
 	translated := "```json5\n{ session: {\n```\n```json5\nenabled: true } }\n```\n"
 
-	err := validateDocBodyFencedLiterals(source, translated)
-	if err == nil {
-		t.Fatal("expected recombined fence count change to be rejected")
-	}
-	if !strings.Contains(err.Error(), "code fence mismatch: source=2 translated=4") {
-		t.Fatalf("expected code fence mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocBodyFencedLiterals(source, translated), "code fence mismatch: source=2 translated=4")
 }
 
 func TestMergeSplitPureFencedDocTranslationsRejectsAdjacentFences(t *testing.T) {
@@ -1668,11 +1389,7 @@ func TestMergeSplitPureFencedDocTranslationsRejectsAdjacentFences(t *testing.T) 
 func TestValidateDocChunkTranslationAllowsFencedBracketLabelsToTranslate(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "markdown link",
 			source:     "```md\nSee [docs](https://example.com).\n```\n",
@@ -1699,14 +1416,7 @@ func TestValidateDocChunkTranslationAllowsFencedBracketLabelsToTranslate(t *test
 			translated: "```mermaid\nC1[/Sección sin respuestas/] --> C2[/Hecho/]\n```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if err := validateDocChunkTranslation(test.source, test.translated); err != nil {
-				t.Fatalf("expected user-visible bracket label to translate, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "")
 }
 
 func TestValidateDocChunkTranslationPreservesFencedMarkdownReferenceID(t *testing.T) {
@@ -1715,13 +1425,7 @@ func TestValidateDocChunkTranslationPreservesFencedMarkdownReferenceID(t *testin
 	source := "```md\nSee [docs][manual].\n```\n"
 	translated := "```md\nConsulta la [documentación][manual-es].\n```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed fenced Markdown reference ID to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced protocol marker mismatch") {
-		t.Fatalf("expected fenced protocol marker mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced protocol marker mismatch")
 }
 
 func TestValidateDocChunkTranslationPreservesFencedMarkdownReferenceDefinitionID(t *testing.T) {
@@ -1730,23 +1434,13 @@ func TestValidateDocChunkTranslationPreservesFencedMarkdownReferenceDefinitionID
 	source := "```md\nSee [docs][manual].\n\n[manual]: https://example.com\n```\n"
 	translated := "```md\nConsulta la [documentación][manual].\n\n[manual-es]: https://example.com\n```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed fenced Markdown reference definition ID to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced protocol marker mismatch") {
-		t.Fatalf("expected fenced protocol marker mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced protocol marker mismatch")
 }
 
 func TestValidateDocChunkTranslationPreservesFencedEnvelopeTokens(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "channel envelope",
 			source:     "```text\n[WhatsApp +1555 Mon 2026-01-05 16:26:34 PST] message text\n```\n",
@@ -1758,18 +1452,7 @@ func TestValidateDocChunkTranslationPreservesFencedEnvelopeTokens(t *testing.T) 
 			translated: "```text\nSistema: [2026-01-12 12:19:17 CET] Modelo cambiado.\n```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateDocChunkTranslation(test.source, test.translated)
-			if err == nil {
-				t.Fatal("expected changed fenced envelope token to be rejected")
-			}
-			if !strings.Contains(err.Error(), "fenced protocol marker mismatch") {
-				t.Fatalf("expected fenced protocol marker mismatch, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "fenced protocol marker mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsMarkerInListBlockquoteFence(t *testing.T) {
@@ -1778,13 +1461,7 @@ func TestValidateDocChunkTranslationRejectsMarkerInListBlockquoteFence(t *testin
 	source := "- > ```text\n  > <objective>\n  > ```\n"
 	translated := "- > ```text\n  > <objetivo>\n  > ```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed placeholder in list-blockquote fence to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-		t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced placeholder mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsUppercasePlaceholderAcrossFenceBlankLine(t *testing.T) {
@@ -1793,23 +1470,13 @@ func TestValidateDocChunkTranslationRejectsUppercasePlaceholderAcrossFenceBlankL
 	source := "```text\n<CODE-HERE>\n\nLiteral output.\n````\n"
 	translated := "```text\n<CODE-AQUI>\n\nSalida literal.\n````\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed uppercase fenced placeholder to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-		t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced placeholder mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsAlternativeFencedPlaceholderSyntax(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "alternatives",
 			source:     "```text\n--timeout <duration|off>\n```\n",
@@ -1826,18 +1493,7 @@ func TestValidateDocChunkTranslationRejectsAlternativeFencedPlaceholderSyntax(t 
 			translated: "```text\nnode <identificador|#>\n```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateDocChunkTranslation(test.source, test.translated)
-			if err == nil {
-				t.Fatal("expected changed fenced placeholder syntax to be rejected")
-			}
-			if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-				t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "fenced placeholder mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsReorderedFencedPlaceholders(t *testing.T) {
@@ -1846,23 +1502,13 @@ func TestValidateDocChunkTranslationRejectsReorderedFencedPlaceholders(t *testin
 	source := "```text\ncmd <source> <destination>\n```\n"
 	translated := "```text\ncmd <destination> <source>\n```\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected reordered fenced placeholders to be rejected")
-	}
-	if !strings.Contains(err.Error(), "fenced placeholder mismatch") {
-		t.Fatalf("expected fenced placeholder mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "fenced placeholder mismatch")
 }
 
 func TestValidateDocChunkTranslationStopsFencedLiteralsAtContainerBoundary(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "blockquote",
 			source:     "> ```text\n> <objective>\nOutside [Warning].\n",
@@ -1879,20 +1525,13 @@ func TestValidateDocChunkTranslationStopsFencedLiteralsAtContainerBoundary(t *te
 			translated: "- Ejemplo:\n    ```text\n    <objective>\nFuera [Advertencia].\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if err := validateDocChunkTranslation(test.source, test.translated); err != nil {
-				t.Fatalf("expected content after container boundary to remain translatable, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "")
 }
 
 func TestTranslateDocBodyChunkedPreservesMarkersAfterSplit(t *testing.T) {
 	body := strings.Join([]string{
 		"```text",
-		"Line 01",
+		"Human prose.",
 		"Line 02",
 		"Line 03",
 		"Line 04",
@@ -1908,7 +1547,13 @@ func TestTranslateDocBodyChunkedPreservesMarkersAfterSplit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected split translation to preserve masked protocol markers, got %v", err)
 	}
-	if !strings.Contains(translated, "[Notice kind=system]") || !strings.Contains(translated, "[/Notice]") {
+	if len(translator.rawInputs) < 2 {
+		t.Fatalf("expected multiple split translation calls, got %d", len(translator.rawInputs))
+	}
+	if !strings.Contains(translated, "Prosa humana.") {
+		t.Fatalf("expected translated prose after splitting:\n%s", translated)
+	}
+	if strings.Count(translated, "[Notice kind=system]") != 1 || strings.Count(translated, "[/Notice]") != 1 {
 		t.Fatalf("expected original protocol markers after split translation:\n%s", translated)
 	}
 	if strings.Contains(translated, "[Aviso kind=system]") {
@@ -1996,11 +1641,7 @@ func TestValidateDocChunkTranslationAcceptsLongerClosingFence(t *testing.T) {
 func TestValidateDocChunkTranslationAllowsTranslationInsideNestedFences(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		source     string
-		translated string
-	}{
+	tests := []docChunkCase{
 		{
 			name:       "blockquote",
 			source:     "> ```md\n> Use `foo` here.\n> ```\n",
@@ -2012,14 +1653,7 @@ func TestValidateDocChunkTranslationAllowsTranslationInsideNestedFences(t *testi
 			translated: "- ```md\n  Usa `bar` aquí.\n  ```\n",
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if err := validateDocChunkTranslation(test.source, test.translated); err != nil {
-				t.Fatalf("expected nested fenced example prose to remain exempt, got %v", err)
-			}
-		})
-	}
+	checkDocChunkCases(t, tests, "")
 }
 
 func TestValidateDocChunkTranslationChecksCodeAfterUnclosedNestedFence(t *testing.T) {
@@ -2028,13 +1662,7 @@ func TestValidateDocChunkTranslationChecksCodeAfterUnclosedNestedFence(t *testin
 	source := "> ```md\n> example\nOutside `foo`.\n"
 	translated := "> ```md\n> ejemplo\nFuera `bar`.\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected changed code after an unclosed nested fence to be rejected")
-	}
-	if !strings.Contains(err.Error(), "inline code mismatch") {
-		t.Fatalf("expected inline code mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "inline code mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsSetextHeadingLoss(t *testing.T) {
@@ -2043,13 +1671,7 @@ func TestValidateDocChunkTranslationRejectsSetextHeadingLoss(t *testing.T) {
 	source := "Detailed behavior and rationale\n---------------------------------\n\nExplanation.\n"
 	translated := "详细说明。\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected Setext heading loss to be rejected")
-	}
-	if !strings.Contains(err.Error(), "heading structure mismatch: source=[2] translated=[]") {
-		t.Fatalf("expected Setext heading structure error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "heading structure mismatch: source=[2] translated=[]")
 }
 
 func TestValidateDocChunkTranslationAcceptsTranslatedSetextHeading(t *testing.T) {
@@ -2080,13 +1702,7 @@ func TestValidateDocChunkTranslationRejectsNestedHeadingLoss(t *testing.T) {
 	source := "> ## Warning\n>\n> Keep this setting enabled.\n\n- ### Step\n  Run the command.\n"
 	translated := "> 警告\n>\n> 保持此设置启用。\n\n- 步骤\n  运行命令。\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected nested heading loss to be rejected")
-	}
-	if !strings.Contains(err.Error(), "heading structure mismatch: source=[2 3] translated=[]") {
-		t.Fatalf("expected nested heading structure error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "heading structure mismatch: source=[2 3] translated=[]")
 }
 
 func TestValidateDocChunkTranslationRejectsComponentNestedHeadingLoss(t *testing.T) {
@@ -2095,13 +1711,7 @@ func TestValidateDocChunkTranslationRejectsComponentNestedHeadingLoss(t *testing
 	source := "<Note>\n## Important\n\nKeep this setting enabled.\n</Note>\n"
 	translated := "<Note>\n重要\n\n保持此设置启用。\n</Note>\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected component-nested heading loss to be rejected")
-	}
-	if !strings.Contains(err.Error(), "heading structure mismatch: source=[2] translated=[]") {
-		t.Fatalf("expected component-nested heading structure error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "heading structure mismatch: source=[2] translated=[]")
 }
 
 func TestHeadingExtractionIgnoresComponentExamplesInsideCodeFences(t *testing.T) {
@@ -2119,13 +1729,7 @@ func TestValidateDocChunkTranslationRejectsTranscriptArtifact(t *testing.T) {
 	source := "Regular paragraph.\n\n"
 	translated := `Regular paragraph. assistant to=functions.read commentary {"path":"/home/runner/work/docs/docs/source/AGENTS.md"} code`
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected transcript artifact to be rejected")
-	}
-	if !strings.Contains(err.Error(), "agent transcript artifact") {
-		t.Fatalf("expected transcript artifact error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "agent transcript artifact")
 }
 
 func TestValidateDocChunkTranslationRejectsTopLevelBodyWrapperLeakEvenWhenSourceMentionsBodyTag(t *testing.T) {
@@ -2134,13 +1738,7 @@ func TestValidateDocChunkTranslationRejectsTopLevelBodyWrapperLeakEvenWhenSource
 	source := "Use `<body>` in examples, but keep prose outside wrappers.\n"
 	translated := "<body>\nTranslated paragraph.\n"
 
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil {
-		t.Fatal("expected top-level wrapper leakage to be rejected")
-	}
-	if !strings.Contains(err.Error(), "protocol token leaked") {
-		t.Fatalf("expected protocol token leakage error, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "protocol token leaked")
 }
 
 func TestTranslateDocBodyChunkedPreservesListStructureAcrossSanitizedChunkBoundary(t *testing.T) {
@@ -2324,8 +1922,8 @@ func TestTranslateDocBodyChunkedSplitsOversizedSingletonBlock(t *testing.T) {
 }
 
 func TestTranslateDocBodyChunkedSplitsSingletonBlockWhenPromptBudgetExceeded(t *testing.T) {
-	lineA := "Alpha chunk with { braces }\n"
-	lineB := "Beta chunk with | pipes |\n"
+	lineA := "Line Alpha chunk with { braces }\n"
+	lineB := "Line Beta chunk with | pipes |\n"
 	body := lineA + lineB + "\n"
 	budget := max(estimateDocPromptCost(lineA), estimateDocPromptCost(lineB)) + 1
 	if estimateDocPromptCost(body) <= budget {
@@ -2347,8 +1945,9 @@ func TestTranslateDocBodyChunkedSplitsSingletonBlockWhenPromptBudgetExceeded(t *
 			t.Fatalf("expected split chunk under prompt budget, got cost=%d budget=%d:\n%s", estimateDocPromptCost(input), budget, input)
 		}
 	}
-	if !strings.Contains(translated, "Alpha chunk") || !strings.Contains(translated, "Beta chunk") {
-		t.Fatalf("expected translated singleton parts to be reassembled:\n%s", translated)
+	want := "Translated line Alpha chunk with { braces }\nTranslated line Beta chunk with | pipes |\n\n"
+	if translated != want {
+		t.Fatalf("expected translated singleton parts to be reassembled\nwant:\n%s\ngot:\n%s", want, translated)
 	}
 }
 
@@ -2375,13 +1974,14 @@ func TestTranslateDocBodyChunkedSplitsOversizedFenceBeforeTrailingProse(t *testi
 	}
 	for _, input := range translator.rawInputs {
 		if strings.Contains(input, "Line 01") || strings.Contains(input, "Line 02") || strings.Contains(input, "Line 03") || strings.Contains(input, "Line 04") {
-			if !strings.Contains(input, "```md") || !strings.Contains(input, "```") {
+			if !strings.HasPrefix(input, "```md\n") || !strings.HasSuffix(strings.TrimSpace(input), "\n```") {
 				t.Fatalf("expected fenced split input to keep matched fence wrappers:\n%s", input)
 			}
 		}
 	}
-	if !strings.Contains(translated, "Translated line 01") || !strings.Contains(translated, "Trailing paragraph after the fence.") {
-		t.Fatalf("expected fence content and trailing prose to survive split:\n%s", translated)
+	want := "```md\nTranslated line 01\nTranslated line 02\nTranslated line 03\nTranslated line 04\n```\nTrailing paragraph after the fence.\n"
+	if translated != want {
+		t.Fatalf("expected fence content and trailing prose to survive split\nwant:\n%s\ngot:\n%s", want, translated)
 	}
 }
 
@@ -2464,7 +2064,7 @@ func TestTranslateDocBodyChunkedEscapesModelInventedListMarker(t *testing.T) {
 }
 
 func TestTranslateDocBodyChunkedRetriesSingletonFenceAfterValidationFailure(t *testing.T) {
-	body := strings.Join([]string{
+	fencedBody := strings.Join([]string{
 		"```md",
 		"Line 01",
 		"Line 02",
@@ -2477,29 +2077,38 @@ func TestTranslateDocBodyChunkedRetriesSingletonFenceAfterValidationFailure(t *t
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "4096")
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_PROMPT_BUDGET", "4096")
 
-	translator := &singletonFenceRetryTranslator{}
-	translated, err := translateDocBodyChunked(context.Background(), translator, "gateway/configuration-reference.md", body, "en", "zh-CN")
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
-	if len(translator.rawInputs) < 3 {
-		t.Fatalf("expected singleton fence retry to split after validation failure, saw %d input(s)", len(translator.rawInputs))
-	}
-	if !strings.Contains(translator.rawInputs[0], "Line 01") || !strings.Contains(translator.rawInputs[0], "Line 04") {
-		t.Fatalf("expected first raw attempt to include the original fenced block:\n%s", translator.rawInputs[0])
-	}
-	for _, input := range translator.rawInputs[1:] {
-		if strings.Contains(input, "Line 01") || strings.Contains(input, "Line 02") || strings.Contains(input, "Line 03") || strings.Contains(input, "Line 04") {
-			if !strings.Contains(input, "```md") || !strings.Contains(input, "```") {
-				t.Fatalf("expected split retry inputs to preserve fence wrappers:\n%s", input)
+	for _, tc := range []struct {
+		name     string
+		trailing string
+	}{
+		{name: "singleton"},
+		{name: "trailing blank block", trailing: "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fencedBody + tc.trailing
+			translator := &singletonFenceRetryTranslator{}
+			translated, err := translateDocBodyChunked(context.Background(), translator, "gateway/configuration-reference.md", body, "en", "zh-CN")
+			if err != nil {
+				t.Fatalf("translateDocBodyChunked returned error: %v", err)
 			}
-		}
-	}
-	if !strings.Contains(translated, "Translated line 01") || !strings.Contains(translated, "Translated line 04") {
-		t.Fatalf("expected singleton fence retry to reassemble translated output:\n%s", translated)
-	}
-	if sourceCount, translatedCount := summarizeDocChunkStructure(body).fenceCount, summarizeDocChunkStructure(translated).fenceCount; sourceCount != translatedCount {
-		t.Fatalf("expected singleton fence retry to preserve one fenced block, source=%d translated=%d:\n%s", sourceCount, translatedCount, translated)
+			if len(translator.rawInputs) < 3 {
+				t.Fatalf("expected singleton fence retry to split after validation failure, saw %d input(s)", len(translator.rawInputs))
+			}
+			if !strings.Contains(translator.rawInputs[0], "Line 01") || !strings.Contains(translator.rawInputs[0], "Line 04") {
+				t.Fatalf("expected first raw attempt to include the original fenced block:\n%s", translator.rawInputs[0])
+			}
+			for _, input := range translator.rawInputs[1:] {
+				if strings.Contains(input, "Line 01") || strings.Contains(input, "Line 02") || strings.Contains(input, "Line 03") || strings.Contains(input, "Line 04") {
+					if !strings.Contains(input, "```md") || !strings.Contains(input, "```") {
+						t.Fatalf("expected split retry inputs to preserve fence wrappers:\n%s", input)
+					}
+				}
+			}
+			want := "```md\nTranslated line 01\nTranslated line 02\nTranslated line 03\nTranslated line 04\n```\n" + tc.trailing
+			if translated != want {
+				t.Fatalf("expected one reassembled fence with all translated lines\nwant:\n%s\ngot:\n%s", want, translated)
+			}
+		})
 	}
 }
 
@@ -2552,16 +2161,11 @@ func TestTranslateDocBodyChunkedFallsBackForComponentLeafValidationFailure(t *te
 	}
 }
 
-func TestProcessFileDocUsesFieldLevelFrontmatterTranslation(t *testing.T) {
-	t.Parallel()
-
+func translateFlyFrontmatter(t *testing.T, translator docsTranslator) string {
+	t.Helper()
 	docsRoot := t.TempDir()
-	sourcePath := filepath.Join(docsRoot, "install")
-	if err := os.MkdirAll(sourcePath, 0o755); err != nil {
-		t.Fatalf("mkdir failed: %v", err)
-	}
-	sourceFile := filepath.Join(sourcePath, "fly.md")
-	source := strings.Join([]string{
+	sourceFile := filepath.Join(docsRoot, "install", "fly.md")
+	writeFile(t, sourceFile, strings.Join([]string{
 		"---",
 		"title: Fly.io",
 		"summary: \"Step-by-step Fly.io deployment for OpenClaw with persistent storage and HTTPS\"",
@@ -2570,26 +2174,15 @@ func TestProcessFileDocUsesFieldLevelFrontmatterTranslation(t *testing.T) {
 		"  - Setting up Fly volumes, secrets, and first-run config",
 		"---",
 		"",
-	}, "\n")
-	if err := os.WriteFile(sourceFile, []byte(source), 0o644); err != nil {
-		t.Fatalf("write failed: %v", err)
-	}
+	}, "\n"))
+	outputPath := processTestDoc(t, docsRoot, sourceFile, translator)
+	return readFixtureText(t, outputPath)
+}
 
-	skipped, outputPath, err := processFileDoc(context.Background(), docFrontmatterTranslator{}, docsRoot, sourceFile, "en", "zh-CN", true)
-	if err != nil {
-		t.Fatalf("processFileDoc returned error: %v", err)
-	}
-	if skipped {
-		t.Fatal("expected file to be processed")
-	}
-	if outputPath == "" {
-		t.Fatal("expected output path")
-	}
-	output, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("read output failed: %v", err)
-	}
-	text := string(output)
+func TestProcessFileDocUsesFieldLevelFrontmatterTranslation(t *testing.T) {
+	t.Parallel()
+
+	text := translateFlyFrontmatter(t, docFrontmatterTranslator{})
 	if !strings.Contains(text, "在 Fly.io 上逐步部署 OpenClaw，包含持久化存储和 HTTPS") {
 		t.Fatalf("expected translated summary in output:\n%s", text)
 	}
@@ -2604,38 +2197,7 @@ func TestProcessFileDocUsesFieldLevelFrontmatterTranslation(t *testing.T) {
 func TestProcessFileDocRejectsSuspiciousFrontmatterScalarExpansion(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	sourcePath := filepath.Join(docsRoot, "install")
-	if err := os.MkdirAll(sourcePath, 0o755); err != nil {
-		t.Fatalf("mkdir failed: %v", err)
-	}
-	sourceFile := filepath.Join(sourcePath, "fly.md")
-	source := strings.Join([]string{
-		"---",
-		"title: Fly.io",
-		"summary: \"Step-by-step Fly.io deployment for OpenClaw with persistent storage and HTTPS\"",
-		"read_when:",
-		"  - Deploying OpenClaw on Fly.io",
-		"  - Setting up Fly volumes, secrets, and first-run config",
-		"---",
-		"",
-	}, "\n")
-	if err := os.WriteFile(sourceFile, []byte(source), 0o644); err != nil {
-		t.Fatalf("write failed: %v", err)
-	}
-
-	skipped, outputPath, err := processFileDoc(context.Background(), docFrontmatterFallbackTranslator{}, docsRoot, sourceFile, "en", "zh-CN", true)
-	if err != nil {
-		t.Fatalf("processFileDoc returned error: %v", err)
-	}
-	if skipped {
-		t.Fatal("expected file to be processed")
-	}
-	output, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("read output failed: %v", err)
-	}
-	text := string(output)
+	text := translateFlyFrontmatter(t, docFrontmatterFallbackTranslator{})
 	if strings.Contains(text, "<frontmatter>") || strings.Contains(text, "<body>") {
 		t.Fatalf("expected suspicious frontmatter expansion to be rejected:\n%s", text)
 	}
@@ -2657,10 +2219,7 @@ func TestValidateDocChunkTranslationRejectsChangedCompositeLiteral(t *testing.T)
 		{"Use 1e-3.\n", "Use 1e -3.\n"},
 	}
 	for _, pair := range tests {
-		err := validateDocChunkTranslation(pair[0], pair[1])
-		if err == nil || !strings.Contains(err.Error(), "numeric value mismatch") {
-			t.Fatalf("expected composite-literal mismatch, got %v", err)
-		}
+		requireTranslationError(t, validateDocChunkTranslation(pair[0], pair[1]), "numeric value mismatch")
 	}
 }
 
@@ -2672,10 +2231,7 @@ func TestValidateDocBodyRejectsChangedCompositeLiteral(t *testing.T) {
 		{"Available 24/7.\n", "चौबीसों घंटे उपलब्ध।\n"},
 	}
 	for _, pair := range tests {
-		err := validateDocBodyFencedLiterals(pair[0], pair[1])
-		if err == nil || !strings.Contains(err.Error(), "numeric value mismatch") {
-			t.Fatalf("expected final-document numeric mismatch, got %v", err)
-		}
+		requireTranslationError(t, validateDocBodyFencedLiterals(pair[0], pair[1]), "numeric value mismatch")
 	}
 }
 
@@ -2719,10 +2275,7 @@ func TestValidateDocChunkTranslationRejectsDroppedDuplicateLink(t *testing.T) {
 
 	source := "Deploy on [Render](https://render.com), then open [account](https://render.com).\n"
 	translated := "Auf [Render](https://render.com) bereitstellen, dann das Konto öffnen.\n"
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil || !strings.Contains(err.Error(), "link destination mismatch") {
-		t.Fatalf("expected duplicate-link mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "link destination mismatch")
 }
 
 func TestValidateDocChunkTranslationRejectsMovedProtectedProductLinkLabel(t *testing.T) {
@@ -2766,10 +2319,7 @@ func TestValidateDocBodyRejectsMovedProtectedReferenceLinkLabel(t *testing.T) {
 
 	source := "Deploy on [Render][provider].\n\n[provider]: https://render.com\n"
 	translated := "Auf Render mit [OpenClaw][provider] bereitstellen.\n\n[provider]: https://render.com\n"
-	err := validateDocBodyFencedLiterals(source, translated)
-	if err == nil || !strings.Contains(err.Error(), "protected link label mismatch") {
-		t.Fatalf("expected protected reference-link label mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocBodyFencedLiterals(source, translated), "protected link label mismatch")
 }
 
 func TestContextualProtectedProductLinksRecognizeCanonicalDestinations(t *testing.T) {
@@ -2807,10 +2357,7 @@ func TestContextualProtectedProductLinksRecognizeCanonicalDestinations(t *testin
 func TestValidateDocBodyRejectsDroppedLinkMarkup(t *testing.T) {
 	t.Parallel()
 
-	err := validateDocBodyFencedLiterals("Read [guide](/setup).\n", "Lesen Sie guide](/setup).\n")
-	if err == nil || !strings.Contains(err.Error(), "link destination mismatch") {
-		t.Fatalf("expected final-document link mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocBodyFencedLiterals("Read [guide](/setup).\n", "Lesen Sie guide](/setup).\n"), "link destination mismatch")
 }
 
 func TestExtractMarkdownLinkDestinationsUsesParsedNodes(t *testing.T) {
@@ -2832,8 +2379,5 @@ func TestValidateDocChunkTranslationChecksLinkInsideMDX(t *testing.T) {
 
 	source := "<Card>\nRead [guide](/setup).\n</Card>\n"
 	translated := "<Card>\nLesen Sie guide](/setup).\n</Card>\n"
-	err := validateDocChunkTranslation(source, translated)
-	if err == nil || !strings.Contains(err.Error(), "link destination mismatch") {
-		t.Fatalf("expected MDX-contained link mismatch, got %v", err)
-	}
+	requireTranslationError(t, validateDocChunkTranslation(source, translated), "link destination mismatch")
 }

@@ -3,27 +3,35 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { readStoredOutboxStore, storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { readStoredOutboxStore, storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { createInitializationContext } from "./chat-application-context.test-support.ts";
+import { loadChatHistory } from "./chat-history.ts";
+import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
+import { row, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { createTestPageState } from "./chat-page-state.test-support.ts";
+import { resolveChatPaneFollowUpMode } from "./chat-pane-state.ts";
+import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
 import {
   flushChatQueueForEvent,
   moveQueuedChatMessage,
   resumeStoredChatOutboxes,
+  steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import {
-  listStoredChatOutboxes,
-  updateStoredChatComposerQueueItem,
-} from "./composer-persistence.ts";
+import { buildChatItems } from "./chat-thread-build.ts";
+import { createProps } from "./chat-thread.test-support.ts";
+import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
+import { applySessionMessagePayload } from "./session-message-apply.ts";
 
 type TestChatHost = ReturnType<typeof makeChatHost>;
 const requireRecord = createRequireRecord("object", "expected-label");
@@ -38,23 +46,101 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function row(key: string, overrides?: Partial<GatewaySessionRow>): GatewaySessionRow {
-  return {
-    key,
-    kind: "direct",
-    updatedAt: null,
-    ...overrides,
-  };
-}
-
-function idleChatHistory(sessionKey = "agent:main") {
-  return {
-    messages: [],
-    sessionInfo: row(sessionKey, { hasActiveRun: false, status: "done" }),
-  };
-}
-
 describe("chat submission handoff", () => {
+  it("keeps a setup-held original ahead of a steer through dispatch, custody, and persistence", async () => {
+    const originalRunId = "setup-run";
+    const original = {
+      id: "original-input",
+      runId: originalRunId,
+      acceptedAt: 10_000,
+      state: "queued" as const,
+      message: { role: "user", content: "Original request", timestamp: 10_000 },
+    };
+    const pendingInputs = { items: [original], total: 1 };
+    const dispatched = createDeferred();
+    const ack = createDeferred<unknown>();
+    const host = makeChatHost({
+      currentSessionId: "setup-session",
+      chatRunId: originalRunId,
+      requestHandlers: {
+        "chat.history": {
+          sessionId: "setup-session",
+          messages: [],
+          pendingInputs,
+          sessionInfo: row("agent:main", { hasActiveRun: true, status: "running" }),
+        },
+        "chat.send": () => {
+          dispatched.resolve();
+          return ack.promise;
+        },
+      },
+    });
+    const rows = () =>
+      buildChatItems(
+        createProps({
+          messages: host.chatMessages,
+          queue: host.chatQueue,
+          pendingInputs: getChatPendingInputs(host)?.page.items,
+          runId: host.chatRunId,
+          runWorking: true,
+        }),
+      ).flatMap((item) =>
+        item.kind === "group" ? item.messages.map(({ message }) => extractText(message)) : [],
+      );
+    await loadChatHistory(host);
+    expect(rows()).toEqual(["Original request"]);
+    const sending = handleSendChat(host, "Later steer", { followUpMode: "steer" });
+    await dispatched.promise;
+    const steer = expectDefined(host.chatQueue.at(-1), "steer submission");
+    ack.resolve({ runId: steer.sendRunId, status: "accepted" });
+    try {
+      expect(rows()).toEqual(["Original request", "Later steer"]);
+    } finally {
+      await sending;
+    }
+    applyChatPendingInputs(host, {
+      items: [
+        ...pendingInputs.items,
+        {
+          id: "steer-input",
+          runId: steer.sendRunId,
+          acceptedAt: 9_000,
+          state: "queued",
+          message: { role: "user", content: "Later steer", timestamp: 9_000 },
+        },
+      ],
+      total: 2,
+    });
+    expect(rows()).toEqual(["Original request", "Later steer"]);
+    for (const [index, input] of [
+      original,
+      {
+        ...original,
+        id: "steer-input",
+        runId: steer.sendRunId,
+        message: { role: "user", content: "Later steer", timestamp: 9_000 },
+      },
+    ].entries()) {
+      applySessionMessagePayload(
+        host,
+        {
+          message: {
+            ...input.message,
+            __openclaw: {
+              id: input.id,
+              seq: index + 1,
+              idempotencyKey: input.runId + ":user",
+              ...(index === 1 ? { steerTargetRunId: originalRunId } : {}),
+            },
+          },
+        },
+        true,
+        { kind: "history-delta" },
+      );
+      expect(rows()).toEqual(["Original request", "Later steer"]);
+    }
+  });
+
   it("queues identical messages from distinct user actions while coalescing re-entry", async () => {
     const sent = createDeferred<unknown>();
     const host = makeChatHost({
@@ -107,18 +193,94 @@ describe("chat submission handoff", () => {
     return submission;
   }
 
+  it("starts normally when history confirms idle during the input yield", async () => {
+    const idle = idleChatHistory();
+    idle.sessionInfo.sessionId = "idle-session";
+    const history = createDeferred<typeof idle>();
+    const host = makeChatHost({
+      chatMessage: "Start the next task",
+      settings: { chatFollowUpMode: "steer" },
+      requestHandlers: {
+        "chat.startup": () => history.promise,
+        "chat.history": () => Promise.reject(new Error("Refresh unavailable")),
+        "chat.send": { status: "started", messageSeq: 1 },
+      },
+    });
+    const loading = loadChatHistory(host, { startup: true, deferBranches: true });
+    await submitAcrossBrowserInput(host, async () => {
+      history.resolve(idle);
+      await loading;
+      await loadChatHistory(host, { deferBranches: true });
+    });
+    expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+  });
+
+  it("leaves inherited steering to the server when another view may have sent first", async () => {
+    const host = makeChatHost({
+      chatRunId: "active-run",
+      chatFollowUpMode: "steer",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, "Ordinary send");
+    expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+  });
+
+  it.each(["server", "reconnect", "startup"] as const)(
+    "keeps ordinary sends separate from explicit Steer during %s",
+    (source) => {
+      const host = createTestPageState(makeChatHost({ chatRunId: "active-run" }));
+      host.chatEffectiveQueueMode = "steer";
+      const config = createInitializationContext().runtimeConfig.state;
+      expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("steer");
+      if (source === "server") {
+        applyChatPendingInputs(host, {
+          queuedCount: 1,
+          total: 1,
+          items: [
+            {
+              id: "first",
+              runId: "first",
+              acceptedAt: 1,
+              state: "queued",
+              queued: true,
+              message: { role: "user", content: "First instruction" },
+            },
+          ],
+        });
+      } else if (source === "startup") {
+        host.chatRunId = null;
+        host.currentSessionId = null;
+        host.chatLoading = true;
+      } else {
+        host.chatQueue = [
+          {
+            id: "first",
+            text: "First instruction",
+            createdAt: 1,
+            sendAttempts: 1,
+            sendState: "waiting-reconnect",
+          },
+        ];
+      }
+      expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe(
+        source === "startup" ? undefined : "followup",
+      );
+      host.settings.chatFollowUpMode = "steer";
+      expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("steer");
+    },
+  );
+
   it.each([
-    { policy: "default", predecessor: false, submitting: true },
-    { policy: "queue", predecessor: false, submitting: false },
-    { policy: "default", predecessor: true, submitting: true },
-    { policy: "steer", predecessor: true, submitting: true },
-    { policy: "queue", predecessor: true, submitting: false },
+    { policy: "default", submitting: true },
+    { policy: "steer", submitting: true },
+    { policy: "queue", submitting: false },
   ] as const)(
-    "preserves active-run $policy admission during the input yield (older FIFO row: $predecessor)",
-    async ({ policy, predecessor, submitting }) => {
+    "preserves $policy input handoff but only Steer can pass an older offline message",
+    async ({ policy, submitting }) => {
       const host = makeChatHost({
         chatMessage: "follow up on the active run",
-        chatRunId: "active-run",
+        connected: false,
+        chatFollowUpMode: policy === "default" ? "steer" : undefined,
         settings: { chatFollowUpMode: policy === "default" ? undefined : policy },
         requestHandlers: {
           "chat.history": {
@@ -131,41 +293,34 @@ describe("chat submission handoff", () => {
           }),
         },
       });
-      if (predecessor) {
-        await handleSendChat(host, "older queued input", { followUpMode: "queue" });
-        expect(host.chatQueue).toEqual([
-          expect.objectContaining({ text: "older queued input", sendState: "waiting-idle" }),
-        ]);
-      }
-      const predecessorSnapshot = predecessor ? { ...host.chatQueue[0] } : undefined;
+      await handleSendChat(host, "older queued input");
+      host.connected = true;
+      host.chatRunId = "active-run";
+      const predecessor = expectDefined(host.chatQueue[0], "offline message");
       let handoffState: ChatQueueItem["sendState"];
       const accepted = await submitAcrossBrowserInput(host, (queued) => {
         expect(queued).toMatchObject({ sendState: "waiting-idle", sendAttempts: 0 });
         expect(queued.queueMode).toBe(policy === "steer" ? "steer" : undefined);
         handoffState = host.chatQueue.find((item) => item.id === queued.id)?.sendState;
-        expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
+        expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       });
 
       expect(accepted).toBe(true);
-      const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
-      expect(sends).toHaveLength(submitting ? 1 : 0);
-      if (submitting) {
-        const payload = requireRecord(sends[0]?.[1], "active-run default send");
-        expect(payload.message).toBe("follow up on the active run");
-        expect(payload.queueMode).toBe(policy === "steer" ? "steer" : undefined);
-      } else {
+      if (policy !== "steer") {
+        expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
         expect(host.chatQueue.map((item) => item.text)).toEqual([
-          ...(predecessor ? ["older queued input"] : []),
+          "older queued input",
           "follow up on the active run",
         ]);
-        expect(host.chatQueue.every((item) => item.sendState === "waiting-idle")).toBe(true);
+        await steerQueuedChatMessage(host, host.chatQueue[1]!.id);
       }
+      expect(findChatSendPayload(host)).toMatchObject({
+        message: "follow up on the active run",
+        queueMode: "steer",
+      });
+      expect(host.chatQueue).toMatchObject([{ id: predecessor.id, sendAttempts: 0 }]);
       expect(handoffState).toBe(submitting ? "submitting" : "waiting-idle");
-      if (predecessorSnapshot) {
-        expect(host.chatQueue.find((item) => item.id === predecessorSnapshot.id)).toEqual(
-          predecessorSnapshot,
-        );
-      }
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     },
   );
 
@@ -205,9 +360,12 @@ describe("chat submission handoff", () => {
     "retires an event-backed continuation after its %s changes during the browser input yield",
     async (change) => {
       const host = makeChatHost({ requestHandlers: {}, chatMessage: "old owner input" });
+      const originalTarget = storageTargetForComposer(host);
       const newReply = { messageId: "same-message", text: "new owner quote" };
       host.chatReplyTarget = { messageId: newReply.messageId, text: "old owner quote" };
-      const accepted = await submitAcrossBrowserInput(host, () => {
+      let admitted: ChatQueueItem | undefined;
+      const accepted = await submitAcrossBrowserInput(host, (queued) => {
+        admitted = queued;
         if (change === "client") {
           host.client = createTestGatewayClient(host.request);
         } else if (change === "epoch") {
@@ -229,13 +387,14 @@ describe("chat submission handoff", () => {
       expect(host.lastError).toBeNull();
       expect(host.chatMessage).toBe("new owner draft");
       expect(host.chatReplyTarget).toBe(newReply);
-      const stored = readStoredOutboxStore(
-        sessionStorage,
-        storageTargetForGateway(host.settings.gatewayUrl),
-      );
+      const stored = readStoredOutboxStore(sessionStorage, originalTarget);
+      expect(admitted).toMatchObject({ sessionKey: "agent:main", sendAttempts: 0 });
       expect(Object.values(stored.sessions).flatMap((scope) => scope.queue ?? [])).toEqual([
-        expect.objectContaining({ sessionKey: "agent:main", sendAttempts: 0 }),
+        admitted,
       ]);
+      if (change === "recovery owner") {
+        expect(listStoredChatOutboxes(host)).toEqual([]);
+      }
     },
   );
 
@@ -286,11 +445,10 @@ describe("chat submission handoff", () => {
       expect(queued.mentions).toEqual(originalMentions);
       replacement = { ...queued, mentions: replacementMentions };
       expect(
-        updateStoredChatComposerQueueItem(
+        updateStoredChatComposerQueueItems(
           host,
           host.sessionKey,
-          queued,
-          replacement,
+          [{ expected: queued, next: replacement }],
           queued.agentId,
         ),
       ).toBe(true);
@@ -345,9 +503,10 @@ describe("chat submission handoff", () => {
     },
   );
 
-  it.each(
-    ["started", "ok"].flatMap((ack) => [false, true].map((connected) => ({ ack, connected }))),
-  )(
+  it.each([
+    { ack: "started", connected: true },
+    { ack: "ok", connected: false },
+  ])(
     "does not reacquire a $ack send advanced by reconnect during the browser input yield (initially connected: $connected)",
     async ({ ack, connected }) => {
       const host = makeChatHost({

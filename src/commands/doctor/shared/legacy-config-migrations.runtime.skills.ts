@@ -1,14 +1,34 @@
+import { getRecord, type LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
 import {
-  defineLegacyConfigMigration,
-  getRecord,
-  type LegacyConfigMigrationSpec,
-} from "../../../config/legacy.shared.js";
+  materializeSkillWorkshopPlugin,
+  moveSkillWorkshopSettings,
+} from "../../../config/skill-workshop-plugin-migration.js";
 import { deleteRetiredPath } from "./legacy-config-record-shared.js";
 
 export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SKILLS: LegacyConfigMigrationSpec[] = [
-  defineLegacyConfigMigration({
+  {
+    id: "plugins.skill-workshop-policy-while-built-in",
+    legacyRules: [
+      {
+        path: ["plugins"],
+        message:
+          'Plugin policy written while Skill Workshop was built in needs migration so Skill Workshop keeps running. Run "openclaw doctor --fix".',
+        match: (_value, root) =>
+          materializeSkillWorkshopPlugin(structuredClone(root)).changes.length > 0,
+      },
+    ],
+    apply: (raw, changes) => {
+      const migrated = materializeSkillWorkshopPlugin(raw);
+      if (migrated.changes.length === 0) {
+        return;
+      }
+      Object.assign(raw, migrated.config);
+      changes.push(...migrated.changes);
+    },
+  },
+  {
     id: "skills.workshop.autonomous.enabled->mode",
-    describe: "Migrate Skill Workshop autonomy to its three-position mode.",
+
     legacyRules: [
       {
         path: ["skills", "workshop", "autonomous", "enabled"],
@@ -32,10 +52,23 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SKILLS: LegacyConfigMigrationSpec[
       }
       delete autonomous.enabled;
     },
-  }),
-  defineLegacyConfigMigration({
+  },
+  {
+    id: "skills.workshop.proposal-settings-retired",
+    legacyRules: ["approvalPolicy", "maxPending"].map((key) => ({
+      path: ["skills", "workshop", key],
+      message: `skills.workshop.${key} was removed with Skill Workshop proposals. Run "openclaw doctor --fix".`,
+    })),
+    apply: (raw, changes) => {
+      for (const key of ["approvalPolicy", "maxPending"]) {
+        if (deleteRetiredPath(raw, ["skills", "workshop", key])) {
+          changes.push(`Removed skills.workshop.${key}; Skill Workshop proposals were removed.`);
+        }
+      }
+    },
+  },
+  {
     id: "skills.workshop.allowSymlinkTargetWrites-retired",
-    describe: "Remove the retired Skill Workshop symlink write option.",
     legacyRules: [
       {
         path: ["skills", "workshop", "allowSymlinkTargetWrites"],
@@ -50,5 +83,18 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SKILLS: LegacyConfigMigrationSpec[
         );
       }
     },
-  }),
+  },
+  {
+    id: "skills.workshop->plugins.entries.skill-workshop.config",
+    legacyRules: [
+      {
+        path: ["skills", "workshop"],
+        message:
+          'skills.workshop moved to plugins.entries.skill-workshop.config. Run "openclaw doctor --fix".',
+      },
+    ],
+    apply: (raw, changes) => {
+      changes.push(...moveSkillWorkshopSettings(raw));
+    },
+  },
 ];

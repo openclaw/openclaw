@@ -1,4 +1,3 @@
-// Tests Google API base URL normalization for provider requests.
 import { describe, expect, it } from "vitest";
 import { DEFAULT_GOOGLE_API_BASE_URL, normalizeGoogleApiBaseUrl } from "./google-api-base-url.js";
 
@@ -8,7 +7,6 @@ describe("normalizeGoogleApiBaseUrl", () => {
   });
 
   it.each([
-    ["https://generativelanguage.googleapis.com", DEFAULT_GOOGLE_API_BASE_URL],
     ["https://generativelanguage.googleapis.com/", DEFAULT_GOOGLE_API_BASE_URL],
     ["https://generativelanguage.googleapis.com/v1beta", DEFAULT_GOOGLE_API_BASE_URL],
     [

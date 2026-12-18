@@ -1,3 +1,4 @@
+import { logDecisionToolPrefilter } from "../../../decisions/diagnostics.js";
 import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -10,28 +11,35 @@ import {
   type createTrajectoryRuntimeRecorder,
   toTrajectoryToolDefinitions,
 } from "../../../trajectory/runtime.js";
+import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
 import type { createCacheTrace } from "../../cache-trace.js";
-import { createAgentHarnessPromptToolPolicy } from "../../harness/prompt-tool-policy.js";
+import {
+  CODE_MODE_EXEC_TOOL_NAME,
+  CODE_MODE_WAIT_TOOL_NAME,
+} from "../../code-mode-control-tools.js";
+import {
+  collectPluginToolRoutes,
+  createAgentHarnessPromptToolPolicy,
+} from "../../harness/prompt-tool-policy.js";
+import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { toolPolicyNames, boundToolOperations } from "../../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchCatalogRef } from "../../tool-search.js";
 import { log } from "../logger.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import { summarizeSessionContext } from "./attempt-context-summary.js";
 import { resolvePromptSubmissionSkipReason } from "./attempt-prompt-submit.js";
-import type { ResolvedToolPromptFinalizer } from "./params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type NamedTool = { name: string };
-type PromptToolSession = Pick<AgentSession, "getActiveToolNames" | "setActiveToolsByName">;
-
 type PromptBuildToolPolicyBaseline = {
   activeToolNames: readonly string[];
   catalogEntries: readonly ToolSearchCatalogEntry[];
 };
 
-/** Retains the prompt hook's cap while replacing the host-owned tool generation. */
 export function createPromptBuildToolPolicy<
   TEffectiveTool extends NamedTool,
   TUncompactedTool extends NamedTool,
@@ -41,6 +49,7 @@ export function createPromptBuildToolPolicy<
     Parameters<typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>>[0],
     "baseline" | "toolsAllow"
   > & {
+    onToolsAllow?: (toolsAllow: string[] | undefined) => void;
     onApplied?: (
       surface: ReturnType<
         typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>
@@ -54,27 +63,49 @@ export function createPromptBuildToolPolicy<
   });
   let baseline = captureBaseline();
   let toolsAllow: string[] | undefined;
+  let decisionPruned = false;
   const current = {
     activeToolNames: [...baseline.activeToolNames],
     callableToolNames: [...baseline.activeToolNames],
+    getPluginToolRoutes: () => collectPluginToolRoutes([]),
     effectiveTools: params.effectiveTools,
     uncompactedEffectiveTools: params.uncompactedEffectiveTools,
     tools: params.tools,
   };
-  const apply = (nextToolsAllow: string[] | undefined) => {
-    toolsAllow = nextToolsAllow;
-    Object.assign(current, applyPromptBuildToolsAllow({ ...params, baseline, toolsAllow }));
+  const applyCurrent = () => {
+    Object.assign(
+      current,
+      applyPromptBuildToolsAllow({
+        ...params,
+        baseline,
+        toolsAllow: decisionPruned ? [] : toolsAllow,
+      }),
+    );
     params.onApplied?.(current);
     return current;
+  };
+  const apply = (nextToolsAllow: string[] | undefined, pruneForDecision = false) => {
+    const modelFacingToolsBefore = current.effectiveTools.length;
+    toolsAllow = nextToolsAllow;
+    decisionPruned = pruneForDecision;
+    params.onToolsAllow?.(nextToolsAllow);
+    const applied = applyCurrent();
+    if (decisionPruned) {
+      logDecisionToolPrefilter({
+        effect: "applied",
+        modelFacingToolsBefore,
+        modelFacingToolsAfter: applied.effectiveTools.length,
+      });
+    }
+    return applied;
   };
   return {
     current,
     apply,
+    hasBaselineTools: () => baseline.activeToolNames.length > 0,
     refresh: () => {
-      // A late hook must filter this generation, never restore retained callable
-      // entries from the catalog that the permission owner has just revoked.
       baseline = captureBaseline();
-      return apply(toolsAllow);
+      return applyCurrent();
     },
   };
 }
@@ -95,21 +126,12 @@ export function applyResolvedToolPromptFinalizer(params: {
   });
 }
 
-function sameToolNames(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((name, index) => name === right[index]);
-}
-
-/**
- * Applies a prompt-hook tool cap to the already-built turn surface. Filtering
- * the concrete host baseline makes the hook an intersection with every host
- * policy while allowing a later prompt build to apply a different cap.
- */
 export function applyPromptBuildToolsAllow<
   TEffectiveTool extends NamedTool,
   TUncompactedTool extends NamedTool,
   TTool extends NamedTool,
 >(params: {
-  session: PromptToolSession;
+  session: Pick<AgentSession, "getActiveToolNames" | "getToolDefinition" | "setActiveToolsByName">;
   toolsAllow?: string[];
   baseline: PromptBuildToolPolicyBaseline;
   effectiveTools: TEffectiveTool[];
@@ -118,48 +140,69 @@ export function applyPromptBuildToolsAllow<
   catalogRef?: ToolSearchCatalogRef;
   codeModeControlsEnabled: boolean;
   forceToolNames?: readonly string[];
+  diagnosticIdentity?: Parameters<
+    typeof createAgentHarnessPromptToolPolicy
+  >[0]["diagnosticIdentity"];
 }) {
   const policyInput = {
     toolsAllow: params.toolsAllow,
     forceToolNames: params.forceToolNames,
   };
+  const registeredTools = params.baseline.activeToolNames.flatMap((name) => {
+    const definition = params.session.getToolDefinition(name);
+    return definition ? [getToolDefinitionSource(definition) ?? definition] : [];
+  });
   const promptPolicy = createAgentHarnessPromptToolPolicy({
-    tools: params.effectiveTools,
+    diagnosticIdentity: params.diagnosticIdentity,
+    tools: registeredTools,
     catalogRef: params.catalogRef,
     catalogEntries: params.baseline.catalogEntries,
     codeModeControlsEnabled: params.codeModeControlsEnabled,
   }).apply(policyInput);
+  const directToolNames = promptPolicy.tools.map((tool) => tool.name);
+  const allowedToolNames = [...directToolNames];
+  if (
+    promptPolicy.tools.some((tool) => {
+      const name = normalizeToolPolicyName(tool.name);
+      return params.codeModeControlsEnabled
+        ? name === CODE_MODE_EXEC_TOOL_NAME || name === CODE_MODE_WAIT_TOOL_NAME
+        : TOOL_SEARCH_CONTROL_TOOL_NAMES.has(name);
+    })
+  ) {
+    allowedToolNames.push(
+      ...(params.catalogRef?.current?.entries ?? []).map((entry) => entry.name),
+    );
+  }
+  const allowedNames = new Set(allowedToolNames.map(normalizeToolPolicyName));
   const filterTools = <T extends NamedTool>(tools: T[]) =>
-    createAgentHarnessPromptToolPolicy({ tools, codeModeControlsEnabled: false }).apply(policyInput)
-      .tools;
+    createAgentHarnessPromptToolPolicy({ tools, codeModeControlsEnabled: false })
+      .apply(policyInput)
+      .tools.filter((tool) => allowedNames.has(normalizeToolPolicyName(tool.name)));
   const allowedUncompactedTools = filterTools(params.uncompactedEffectiveTools);
   const allowedTools = filterTools(params.tools);
-  const allowedActiveNames = new Set(
-    filterTools(params.baseline.activeToolNames.map((name) => ({ name }))).map((tool) =>
-      normalizeToolPolicyName(tool.name),
-    ),
+  const activeToolNames = [...params.baseline.activeToolNames];
+  const caps = new Map(
+    promptPolicy.tools
+      .filter(boundToolOperations)
+      .map((tool) => [tool.name, new Set(toolPolicyNames(tool))]),
   );
-  for (const tool of [...promptPolicy.tools, ...allowedUncompactedTools, ...allowedTools]) {
-    allowedActiveNames.add(normalizeToolPolicyName(tool.name));
-  }
-
-  const activeToolNames = params.baseline.activeToolNames.filter((name) =>
-    allowedActiveNames.has(normalizeToolPolicyName(name)),
-  );
-  if (!sameToolNames(params.session.getActiveToolNames(), activeToolNames)) {
-    params.session.setActiveToolsByName(activeToolNames);
+  if (caps.size) {
+    params.session.setActiveToolsByName(activeToolNames, directToolNames, caps);
+  } else {
+    params.session.setActiveToolsByName(activeToolNames, directToolNames);
   }
 
   return {
     activeToolNames,
     callableToolNames: promptPolicy.callableToolNames,
-    effectiveTools: promptPolicy.tools,
+    getPluginToolRoutes: () =>
+      collectPluginToolRoutes(promptPolicy.tools, params.catalogRef?.current?.entries),
+    effectiveTools: params.effectiveTools,
     uncompactedEffectiveTools: allowedUncompactedTools,
     tools: allowedTools,
   };
 }
 
-/** Records the fully assembled prompt boundary before preflight and submission. */
 type AttemptPromptObservabilityParams = Pick<
   EmbeddedRunAttemptParams,
   | "channelContext"
@@ -180,24 +223,18 @@ type AttemptPromptObservabilityParams = Pick<
   | "trigger"
   | "workspaceDir"
 >;
-type CacheTrace = Pick<NonNullable<ReturnType<typeof createCacheTrace>>, "recordStage"> | null;
-type PromptHookRunner = Pick<HookRunner, "hasHooks" | "runLlmInput"> | null;
-type TrajectoryRecorder = Pick<
-  NonNullable<ReturnType<typeof createTrajectoryRuntimeRecorder>>,
-  "recordEvent"
-> | null;
 type TrajectoryTool = Parameters<typeof toTrajectoryToolDefinitions>[0][number];
 
 export function observeEmbeddedAttemptPrompt(input: {
   attempt: AttemptPromptObservabilityParams;
-  cacheTrace: CacheTrace;
+  cacheTrace: Pick<NonNullable<ReturnType<typeof createCacheTrace>>, "recordStage"> | null;
   contextTokenBudget: number;
   diagnosticTrace: DiagnosticTraceContext;
   effectivePrompt: string;
   effectiveTools: readonly TrajectoryTool[];
   hookAgentId: string;
   hookMessagesForCurrentPrompt: AgentMessage[];
-  hookRunner: PromptHookRunner;
+  hookRunner: Pick<HookRunner, "hasHooks" | "runLlmInput"> | null;
   imageCount: number;
   isRawModelRun: boolean;
   llmBoundaryPromptForPrecheck: string;
@@ -211,7 +248,10 @@ export function observeEmbeddedAttemptPrompt(input: {
   systemPromptText?: string;
   toolSearchCompacted: boolean;
   tools: PluginHookLlmInputEvent["tools"];
-  trajectoryRecorder: TrajectoryRecorder;
+  trajectoryRecorder: Pick<
+    NonNullable<Awaited<ReturnType<typeof createTrajectoryRuntimeRecorder>>>,
+    "recordEvent"
+  > | null;
   transcriptLeafId: string | null;
   transport: AgentSession["agent"]["transport"];
   uncompactedEffectiveTools: readonly TrajectoryTool[];
@@ -332,7 +372,6 @@ export function observeEmbeddedAttemptPrompt(input: {
           model: attempt.modelId,
           systemPrompt: input.systemPromptForHook,
           prompt: input.llmBoundaryPromptForPrecheck,
-          /** Gives hooks an isolated message snapshot they cannot mutate in-session. */
           historyMessages: input.hookMessagesForCurrentPrompt.map((message) =>
             structuredClone(message),
           ),

@@ -5,8 +5,8 @@ import type {
   ControlUiSessionListSubscription,
 } from "openclaw/plugin-sdk/control-ui";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { workboardHost } from "../../host.ts";
 import { formatUiError } from "../format-error.ts";
-import { normalizeSessionKeyForUiComparison } from "../sessions/session-key.ts";
 import { workboardCardSessionKey } from "./card-state.ts";
 import { isReservedSessionKey, workboardSessionKeyMatches } from "./session-links.ts";
 import type { WorkboardCard } from "./types.ts";
@@ -25,8 +25,6 @@ export function workboardCardSessionTarget(
   session?: BoardGetParams,
 ): BoardGetParams | undefined {
   const key = session?.sessionKey ?? workboardCardSessionKey(card);
-  // Provisional links need a resolved key; reserved keys also need an explicit owner.
-  // The card's current assignee does not identify the original execution.
   if (
     !key ||
     key.toLowerCase().startsWith("subagent:workboard-") ||
@@ -42,7 +40,7 @@ function resolveSession(
   result: ControlUiSessionListResult,
 ): WorkboardSessionResolution {
   const exact = result.sessions.find(
-    (session) => normalizeSessionKeyForUiComparison(session.key) === key,
+    (session) => workboardHost().sessions.normalizeKey(session.key) === key,
   );
   if (exact) {
     return { key, status: "resolved", session: exact };
@@ -53,8 +51,6 @@ function resolveSession(
   if (candidates.length > 1) {
     return { key, status: "ambiguous", candidates };
   }
-  // Pending deletions can hide rows without changing pagination metadata.
-  // Neither that gap nor a partial page establishes a provisional link's owner.
   if (result.hasMore !== false || (result.totalCount ?? 0) > result.sessions.length) {
     return { key, status: "unknown", candidates };
   }
@@ -62,7 +58,6 @@ function resolveSession(
   return session ? { key, status: "resolved", session } : { key, status: "unavailable" };
 }
 
-/** One open card owns one bounded lookup; the sidebar is not a session directory. */
 export function createWorkboardSessionResolver(host: ControlUiHost, notify: () => void) {
   let key = "";
   let active = false;
@@ -75,7 +70,7 @@ export function createWorkboardSessionResolver(host: ControlUiHost, notify: () =
       return resolution;
     },
     sync(sessionKey: string | undefined, enabled: boolean) {
-      const nextKey = normalizeSessionKeyForUiComparison(sessionKey ?? "");
+      const nextKey = workboardHost().sessions.normalizeKey(sessionKey ?? "");
       if (disposed || (key === nextKey && active === enabled)) {
         return;
       }
@@ -97,7 +92,7 @@ export function createWorkboardSessionResolver(host: ControlUiHost, notify: () =
             configuredAgentsOnly: false,
             includeGlobal: false,
             includeUnknown: false,
-            includeDerivedTitles: false,
+            includeDerivedTitles: true,
             includeLastMessage: false,
           },
           ({ result, error }) => {

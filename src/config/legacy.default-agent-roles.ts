@@ -1,5 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries, tryResolveSoleAgentId } from "../agents/agent-scope-config.js";
+import { tryResolveSoleAgentId } from "../agents/agent-scope-config.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import { isChannelConfigMetadataKey } from "../channels/config-metadata.js";
 import { normalizeRouteBindingChannelId } from "../routing/binding-scope.js";
@@ -54,7 +54,6 @@ function listUnboundAmbientChannelIds(
     .filter((channelId) => !bindings.some((binding) => isChannelWideBinding(binding, channelId)));
 }
 
-/** Preserve a legacy workspace locator without assigning any runtime ownership. */
 function resolveLegacyAgentWorkspacePin(
   defaultWorkspace: unknown,
   entry: { workspace?: unknown },
@@ -74,8 +73,6 @@ export function resolveLegacyFirstAgentWorkspacePin(
   entries: readonly Record<string, unknown>[],
   options: { env?: NodeJS.ProcessEnv; homedir?: () => string } = {},
 ): string | undefined {
-  // Shipped markerless lists gave their first agent the shared workspace. Keep
-  // source array order here; integer-like keys reorder after conversion to entries.
   return agents.ownership === undefined &&
     entries.length > 1 &&
     entries.every((entry) => !Object.hasOwn(entry, "default") || entry.default === false)
@@ -148,13 +145,7 @@ export function materializeLegacyDefaultAgentRoles(
       insertedPaths.push(["agents", "defaults", key, "agentId"]);
       changed = true;
     };
-    materialize(
-      "heartbeat",
-      !listAgentEntries(cfg).some((entry) => entry.heartbeat) && defaults?.heartbeat === undefined,
-    );
     materialize("systemAgent", unset("systemAgent"));
-    // Auth transitions are pinned or refused by the roster write guard; fixed-store rows need
-    // their owner recorded immediately because a later restart loses the migration sidecar.
     materialize("authInheritance", agentId !== soleFallback && unset("authInheritance"));
     materialize(
       "sessionStore",

@@ -1,3 +1,4 @@
+import { createChangeListeners } from "../../../../../src/shared/listeners.js";
 import {
   appendChatMediaPlaybackParam,
   waitForChatMediaPlayback,
@@ -13,8 +14,8 @@ function finiteMediaTime(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** Keeps a refreshed ticket ready without interrupting active media playback. */
-export class ChatMediaSourceController {
+export class ChatMediaSourceOwner {
+  private syncQueued = false;
   private appliedSource = "";
   private appliedIdentity = "";
   private pendingSource = "";
@@ -28,10 +29,22 @@ export class ChatMediaSourceController {
     promise: Promise<void>;
   } | null = null;
   private playbackSource = "";
-  private playbackReadiness: "idle" | "preparing" | "ready" | "unavailable" = "idle";
+  private playbackReadiness: "idle" | "checking" | "preparing" | "ready" | "unavailable" = "idle";
 
-  get currentIdentity(): string {
-    return this.appliedIdentity;
+  private readonly listeners = createChangeListeners();
+
+  readonly subscribe = this.listeners.subscribe;
+
+  private setPlayback(
+    readiness: typeof this.playbackReadiness,
+    source = this.playbackSource,
+  ): void {
+    if (readiness === this.playbackReadiness && source === this.playbackSource) {
+      return;
+    }
+    this.playbackReadiness = readiness;
+    this.playbackSource = source;
+    this.listeners.publish();
   }
 
   get readySource(): string {
@@ -40,6 +53,17 @@ export class ChatMediaSourceController {
 
   get readiness() {
     return this.playbackReadiness;
+  }
+
+  queueSync(sync: () => void): void {
+    if (this.syncQueued) {
+      return;
+    }
+    this.syncQueued = true;
+    queueMicrotask(() => {
+      this.syncQueued = false;
+      sync();
+    });
   }
 
   sync(
@@ -67,8 +91,7 @@ export class ChatMediaSourceController {
     if (playback !== "transcode") {
       this.abortReadiness();
       this.sourceFailed = false;
-      this.playbackReadiness = "ready";
-      this.playbackSource = nextPlaybackSource;
+      this.setPlayback("ready", nextPlaybackSource);
       this.updateSource(media, nextPlaybackSource, nextIdentity);
       return null;
     }
@@ -84,27 +107,32 @@ export class ChatMediaSourceController {
     this.abortReadiness();
     const controller = new AbortController();
     const hasUsableSource = () => this.appliedIdentity === nextIdentity && !this.sourceFailed;
-    this.playbackSource = "";
-    this.playbackReadiness = hasUsableSource() ? "ready" : "preparing";
+    this.setPlayback(hasUsableSource() ? "ready" : "checking", "");
     const pending = waitForChatMediaPlayback({
       source: nextPlaybackSource,
       authToken: nextAuthToken || null,
       signal: controller.signal,
+      onPending: () => {
+        if (
+          this.readinessRequest?.controller === controller &&
+          this.playbackReadiness === "checking"
+        ) {
+          this.setPlayback("preparing");
+        }
+      },
     }).then((result) => {
       if (this.readinessRequest?.controller !== controller || result === "aborted") {
         return;
       }
       if (result !== "ready") {
         if (hasUsableSource()) {
-          this.playbackSource = this.appliedSource;
-          this.playbackReadiness = "ready";
+          this.setPlayback("ready", this.appliedSource);
         } else {
-          this.playbackReadiness = "unavailable";
+          this.setPlayback("unavailable");
         }
         return;
       }
-      this.playbackSource = nextPlaybackSource;
-      this.playbackReadiness = "ready";
+      this.setPlayback("ready", nextPlaybackSource);
       this.updateSource(media, nextPlaybackSource, nextIdentity);
     });
     this.readinessRequest = { key: readinessKey, controller, promise: pending };
@@ -114,17 +142,16 @@ export class ChatMediaSourceController {
   cancel(): void {
     this.abortReadiness();
     this.cancelPendingResume();
-    this.playbackSource = "";
-    this.playbackReadiness = "idle";
+    this.setPlayback("idle", "");
   }
 
-  updateSource(media: HTMLMediaElement, source: string, sourceIdentity = source): void {
+  updateSource(media: HTMLMediaElement, source: string, sourceIdentity: string): void {
     const nextSource = source.trim();
     const nextIdentity = sourceIdentity.trim();
     if (!nextSource || !nextIdentity) {
       return;
     }
-    this.playbackReadiness = "ready";
+    this.setPlayback("ready");
     if (this.appliedIdentity && nextIdentity !== this.appliedIdentity) {
       if (!media.paused) {
         media.pause();
@@ -153,18 +180,12 @@ export class ChatMediaSourceController {
       this.applySource(media, nextSource, nextIdentity, null);
       return;
     }
-    // A fresh ticket must not replace the active resource: assigning src resets
-    // playback even when the browser still has enough buffered data to continue.
     this.pendingSource = nextSource;
     this.pendingIdentity = nextIdentity;
   }
 
   handleEnded(media: HTMLMediaElement): boolean {
-    if (!this.pendingSource) {
-      return false;
-    }
-    this.applySource(media, this.pendingSource, this.pendingIdentity, null);
-    return true;
+    return this.applyPendingSource(media, false);
   }
 
   handleError(media: HTMLMediaElement): boolean {
@@ -172,19 +193,22 @@ export class ChatMediaSourceController {
       return true;
     }
     this.sourceFailed = true;
-    this.playbackSource = "";
-    this.playbackReadiness = "unavailable";
+    this.setPlayback("unavailable", "");
     return false;
   }
 
-  applyPendingSource(media: HTMLMediaElement): boolean {
+  applyPendingSource(media: HTMLMediaElement, restorePlayback = true): boolean {
     if (!this.pendingSource) {
       return false;
     }
-    this.applySource(media, this.pendingSource, this.pendingIdentity, {
-      currentTime: finiteMediaTime(media.currentTime),
-      paused: media.paused,
-    });
+    this.applySource(
+      media,
+      this.pendingSource,
+      this.pendingIdentity,
+      restorePlayback
+        ? { currentTime: finiteMediaTime(media.currentTime), paused: media.paused }
+        : null,
+    );
     return true;
   }
 
@@ -221,7 +245,7 @@ export class ChatMediaSourceController {
     this.pendingIdentity = "";
     this.restore = null;
     this.sourceFailed = false;
-    this.playbackSource = "";
+    this.setPlayback(this.playbackReadiness, "");
     media.removeAttribute("src");
     media.load();
   }

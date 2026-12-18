@@ -1,15 +1,11 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
+import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { modelKey } from "../shared/model-key.js";
+import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { resolveAgentEntry } from "./agent-scope-config.js";
-
-type ModelExtraParamSources = {
-  defaultParams?: Record<string, unknown>;
-  modelParams?: Record<string, unknown>;
-  agentModelParams?: Record<string, unknown>;
-  agentParams?: Record<string, unknown>;
-};
+import { configuredModelKey } from "./configured-provider-model.js";
 
 const FAST_MODE_CUTOFF_MODEL_PARAM_KEYS = new Set([
   "fastAutoOnSeconds",
@@ -18,9 +14,10 @@ const FAST_MODE_CUTOFF_MODEL_PARAM_KEYS = new Set([
   "fast_seconds",
 ]);
 
-// Native harnesses receive recognized values as typed run controls. Other value
-// shapes with the same keys remain authored provider request parameters.
 export function isAgentRuntimeModelParam(key: string, value: unknown): boolean {
+  if (key === "repetitionGuard" || key === "repetitionRecovery") {
+    return true;
+  }
   if (key === "thinking") {
     return (
       value === false ||
@@ -40,44 +37,55 @@ export function isAgentRuntimeModelParam(key: string, value: unknown): boolean {
   );
 }
 
-function legacyModelKey(provider: string, modelId: string): string | undefined {
-  const rawKey = `${provider.trim()}/${modelId.trim()}`;
-  const canonicalKey = modelKey(provider, modelId);
-  return rawKey === canonicalKey ? undefined : rawKey;
+function withoutRepetitionRecovery(params: Record<string, unknown> | undefined) {
+  if (!params || !Object.hasOwn(params, "repetitionRecovery")) {
+    return params;
+  }
+  const { repetitionRecovery: _, ...rest } = params;
+  return rest;
 }
 
-/** Resolves the config records merged into one model request. */
 export function resolveModelExtraParamSources(params: {
   config?: OpenClawConfig;
   provider: string;
   modelId?: string;
   agentId?: string;
-}): ModelExtraParamSources {
+}) {
   const defaultParams = params.config?.agents?.defaults?.params;
   const configuredModels = params.config?.agents?.defaults?.models;
-  const canonicalKey = params.modelId ? modelKey(params.provider, params.modelId) : undefined;
-  const legacyKey = params.modelId ? legacyModelKey(params.provider, params.modelId) : undefined;
-  const modelParams = canonicalKey
-    ? (configuredModels?.[canonicalKey]?.params ??
-      (legacyKey ? configuredModels?.[legacyKey]?.params : undefined))
+  const canonicalKey = params.modelId
+    ? configuredModelKey(params.config, params.provider, params.modelId)
     : undefined;
+  const rawKey = params.modelId ? `${params.provider.trim()}/${params.modelId.trim()}` : undefined;
+  const paramsForModel = (models: typeof configuredModels) =>
+    canonicalKey
+      ? (models?.[canonicalKey]?.params ??
+        (rawKey && rawKey !== canonicalKey ? models?.[rawKey]?.params : undefined))
+      : undefined;
+  const modelParams = paramsForModel(configuredModels);
   const agent =
     params.agentId && params.config ? resolveAgentEntry(params.config, params.agentId) : undefined;
-  const agentModelParams = canonicalKey
-    ? (agent?.models?.[canonicalKey]?.params ??
-      (legacyKey ? agent?.models?.[legacyKey]?.params : undefined))
-    : undefined;
-  return { defaultParams, modelParams, agentModelParams, agentParams: agent?.params };
+  const agentModelParams = paramsForModel(agent?.models);
+  const agentParams = agent?.params;
+  const continueAfterRepetition =
+    resolveAliasedParamValue([modelParams, agentModelParams], ["repetitionRecovery"]) ===
+    "continue-once";
+  return {
+    defaultParams: withoutRepetitionRecovery(defaultParams),
+    modelParams: withoutRepetitionRecovery(modelParams),
+    agentModelParams: withoutRepetitionRecovery(agentModelParams),
+    agentParams: withoutRepetitionRecovery(agentParams),
+    continueAfterRepetition,
+  };
 }
 
-/** Returns whether embedded OpenClaw would apply authored provider request parameters. */
 export function hasAuthoredProviderRequestParams(
   params: Parameters<typeof resolveModelExtraParamSources>[0],
 ): boolean {
   const sources = resolveModelExtraParamSources(params);
   if (
-    [sources.defaultParams, sources.agentParams].some(
-      (source) => source !== undefined && Object.keys(source).length > 0,
+    [sources.defaultParams, sources.agentParams].some((source) =>
+      Object.keys(source ?? {}).some((key) => key !== "repetitionGuard"),
     )
   ) {
     return true;
@@ -93,14 +101,9 @@ export function sanitizeExtraParamsRecord(
   if (!value) {
     return undefined;
   }
-  return Object.fromEntries(
-    Object.entries(value).filter(
-      ([key]) => key !== "__proto__" && key !== "prototype" && key !== "constructor",
-    ),
-  );
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !isBlockedObjectKey(key)));
 }
 
-/** Later sources win; each source's first own alias wins, including null and undefined. */
 export function resolveAliasedParamValue(
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
   keys: readonly string[],
@@ -119,4 +122,24 @@ export function resolveAliasedParamValue(
     }
   }
   return resolved;
+}
+
+export function resolveConfiguredCyberAccessProgram(
+  params: Parameters<typeof resolveModelExtraParamSources>[0],
+  fallback?: CyberAccessProgram,
+): CyberAccessProgram | undefined {
+  const { defaultParams, modelParams, agentModelParams, agentParams } =
+    resolveModelExtraParamSources(params);
+  const sources = [defaultParams, modelParams, agentModelParams, agentParams];
+  if (!sources.some((source) => source && Object.hasOwn(source, "accessPrograms"))) {
+    return fallback;
+  }
+  const programs = asOptionalRecord(resolveAliasedParamValue(sources, ["accessPrograms"]));
+  if (!programs || Object.keys(programs).some((key) => key !== "cyber")) {
+    return undefined;
+  }
+  const cyber = programs.cyber;
+  return cyber === "standard" || cyber === "daybreak_blue" || cyber === "daybreak_red"
+    ? cyber
+    : undefined;
 }

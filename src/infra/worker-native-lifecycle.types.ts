@@ -1,0 +1,104 @@
+import type { MessagePort, Worker, WorkerOptions, Transferable } from "node:worker_threads";
+import type { SpawnBrokerHost } from "../process/spawn-broker/host.js";
+import type {
+  BrokerResourceAttachment,
+  BrokerResourceResponse,
+} from "../process/spawn-broker/resource-protocol.js";
+import type { captureSqliteWorkerEnvironmentData } from "./bun-sqlite-library.js";
+import type { NativeWorkerFailure } from "./worker-native-error.js";
+
+export const NATIVE_WORKER_LIFETIMES_KEY = Symbol.for("openclaw.nativeWorkerLifetimes");
+
+export type { NativeWorkerEvents, RetainedNativeWorker } from "@openclaw/worker-runtime/lifecycle";
+
+export type NativeWorkerTaskPorts = { host: MessagePort; worker: MessagePort };
+
+export type NativeWorkerRuntime = {
+  handles: { delete(id: number): boolean };
+  failure?: Error;
+  service(): void;
+  post(message: NativeWorkerRequest, transfers?: Transferable[]): void;
+  refreshReference(): void;
+  resourceBroker(): Pick<SpawnBrokerHost, "captureNativeResource" | "sealNativeResources">;
+};
+
+type NativeWorkerOptions = Omit<WorkerOptions, "env" | "transferList"> & {
+  environment: NodeJS.ProcessEnv;
+  shareEnvironment: boolean;
+};
+
+export type NativeWorkerResourceDescriptor = Readonly<{
+  moduleUrl: string;
+  workerDataKey: string;
+  input?: unknown;
+  connect?: () => NativeWorkerResourceConnection;
+}>;
+
+export type NativeWorkerResourceConnection = {
+  port: MessagePort;
+  service(): void;
+  dispose(): void;
+  decodeCloseError?: (payload: unknown) => Error;
+};
+
+type NativeWorkerResourceRequest = {
+  workerDataKey: string;
+  attachment: BrokerResourceAttachment;
+};
+
+export type NativeWorkerResourceOwner = {
+  close(): Promise<void>;
+  encodeCloseError?: (error: unknown) => unknown;
+};
+
+export interface NativeWorkerResourcePort {
+  on(event: "message", listener: (value: unknown) => void): unknown;
+  on(event: "close", listener: () => void): unknown;
+  on(event: "messageerror", listener: (error: unknown) => void): unknown;
+  off(event: "message", listener: (value: unknown) => void): unknown;
+  postMessage(value: unknown): void;
+  close(): void;
+}
+
+export type NativeWorkerResourceModule = {
+  createNativeWorkerResource(
+    port: NativeWorkerResourcePort,
+    input: unknown,
+    ownerPort?: NativeWorkerResourcePort,
+  ): NativeWorkerResourceOwner;
+};
+
+export type NativeWorkerRequest =
+  | {
+      type: "create";
+      id: number;
+      filename: { kind: "url" | "path"; value: string };
+      environmentData: ReturnType<typeof captureSqliteWorkerEnvironmentData>;
+      options: NativeWorkerOptions;
+      transferList: Transferable[];
+      resource?: NativeWorkerResourceRequest;
+      taskPort?: MessagePort;
+    }
+  | { type: "post"; id: number; value: unknown; transferList: Transferable[] }
+  | { type: "resource-owner"; id: number; sequence: number; value: unknown }
+  | { type: "stop" | "release"; id: number }
+  | { type: "cpu"; id: number; requestId: number; previous?: NodeJS.CpuUsage }
+  | { type: "heap"; id: number; requestId: number };
+
+export type NativeWorkerReply =
+  | { type: "created"; id: number; threadId: number }
+  | { type: "message"; id: number; value: unknown }
+  | { type: "resource-message"; id: number; response: BrokerResourceResponse }
+  | { type: "error" | "messageerror" | "create-error"; id: number; error: NativeWorkerFailure }
+  | { type: "stopped"; id: number; code: number }
+  | { type: "execution-exit"; id: number; code: number }
+  | { type: "stop-error"; id: number; error: NativeWorkerFailure; resourceError?: false }
+  | { type: "stop-error"; id: number; error: unknown; resourceError: true }
+  | { type: "cpu"; id: number; requestId: number; value: NodeJS.CpuUsage }
+  | {
+      type: "heap";
+      id: number;
+      requestId: number;
+      value: Awaited<ReturnType<Worker["getHeapStatistics"]>>;
+    }
+  | { type: "request-error"; id: number; requestId: number; error: NativeWorkerFailure };

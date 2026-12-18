@@ -5,21 +5,29 @@ import {
   restorePreparedUserTurnOperationalMetaForRuntime,
   runAgentHarnessBeforeMessageWriteHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  copyInternalToolResultState,
+  isActiveTurnTainted,
+  messageTaintsTurn,
+  withAssistantTurnTaint,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
   appendSessionTranscriptMessagesByIdentity,
   publishSessionTranscriptUpdateByIdentity,
-  readVisibleSessionTranscriptMessageEntries,
+  withSessionTranscriptWrite,
   type SessionTranscriptTargetParams,
   type TranscriptEntryAnchor,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { appendInMemoryMessage, findInMemoryMessage } from "./attempt-transcript-memory.js";
 import {
   isCompatibleSingletonRewrite,
   isCompleteToolGroup,
   isSameUserTurn,
   projectReplayPayload,
+  readIdempotencyKey,
   userText,
   type AttemptTranscriptMessage as TranscriptMessage,
 } from "./attempt-transcript-replay.js";
@@ -28,7 +36,7 @@ import type { AttemptParamsLike } from "./attempt-types.js";
 type TranscriptRecorder = NonNullable<AttemptParamsLike["userTurnTranscriptRecorder"]>;
 type AppendResult =
   | {
-      anchor: TranscriptEntryAnchor;
+      anchor?: TranscriptEntryAnchor;
       appended: boolean;
       message: TranscriptMessage;
       messageId: string;
@@ -56,31 +64,6 @@ function readTurnTaintMetadata(message: AgentMessage): TurnTaintMetadata | undef
     : undefined;
 }
 
-function isActiveTurnTainted(messages: readonly AgentMessage[]): boolean {
-  for (const message of messages.toReversed()) {
-    if (message.role === "user") {
-      return false;
-    }
-    const metadata = readTurnTaintMetadata(message);
-    if (metadata?.turnTainted === true || metadata?.resultContentSource === "network") {
-      return true;
-    }
-  }
-  return false;
-}
-
-function withAssistantTurnTaint(
-  message: Extract<AgentMessage, { role: "assistant" }>,
-  tainted: boolean,
-) {
-  return tainted
-    ? ({
-        ...message,
-        __openclaw: { ...readTurnTaintMetadata(message), turnTainted: true },
-      } as typeof message)
-    : message;
-}
-
 export type AttemptTranscriptJournal = ReturnType<typeof createAttemptTranscriptJournal>;
 
 export function createAttemptTranscriptJournal(params: {
@@ -94,10 +77,10 @@ export function createAttemptTranscriptJournal(params: {
   const projectDisplay = (message: AgentMessage) =>
     projectAgentHarnessTranscriptMessageForDisplay({
       hidden: hiddenTurn || (message as { display?: boolean }).display === false,
+      inputProvenance: params.attempt.inputProvenance,
       message,
     });
   const messagesSnapshot = [...params.messages];
-  let turnTainted = isActiveTurnTainted(messagesSnapshot);
   const snapshotIdempotencyKeys = new Set(
     messagesSnapshot.flatMap((message) => {
       const key = readIdempotencyKey(message);
@@ -123,13 +106,25 @@ export function createAttemptTranscriptJournal(params: {
       }
     }
   };
-  // The host recorder owns prompt construction. Missing recorders fail closed
-  // before dispatch below; the journal never reconstructs a prompt string.
   const currentUser = params.attempt.userTurnTranscriptRecorder?.message;
   if (currentUser) {
     replaceTailUser(currentUser, projectDisplay(currentUser));
   }
-  const target = resolveTranscriptTarget(params.attempt);
+  let turnTainted =
+    params.attempt.isTurnTainted?.() === true || isActiveTurnTainted(messagesSnapshot);
+  const manager = params.attempt.sessionManager;
+  const owner =
+    manager && !manager.getSessionTarget()
+      ? { kind: "memory" as const, manager, sessionId: manager.getSessionId() }
+      : { kind: "durable" as const, target: resolveTranscriptTarget(params.attempt) };
+  const assertMemoryOwnerCurrent = () => {
+    if (
+      owner.kind === "memory" &&
+      (owner.manager.getSessionTarget() || owner.manager.getSessionId() !== owner.sessionId)
+    ) {
+      throw new Error("Copilot caller-owned transcript changed during attempt");
+    }
+  };
   const config = params.attempt.config;
   const seenEventIds = new Set<string>();
   const deferredUserWrites: PendingWrite[] = [];
@@ -164,7 +159,6 @@ export function createAttemptTranscriptJournal(params: {
     let receipt = sdkUserPersistenceReceipts.get(eventId);
     if (!receipt) {
       receipt = createDeferred<void>();
-      // Unclaimed SDK events still need observable failures without unhandled rejections.
       void receipt.promise.catch(() => undefined);
       sdkUserPersistenceReceipts.set(eventId, receipt);
       if (firstFailure) {
@@ -180,8 +174,6 @@ export function createAttemptTranscriptJournal(params: {
     if (firstFailure) {
       return;
     }
-    // The SDK checkpoint can advance before this queue. SQLite closes the window inside a
-    // complete group; a crash between groups leaves a structurally valid prefix.
     queue = queue.then(() => (firstFailure ? undefined : task())).catch(captureFailure);
   };
 
@@ -189,18 +181,19 @@ export function createAttemptTranscriptJournal(params: {
     write: PendingWrite,
     options: { singleton?: boolean } = {},
   ): TranscriptMessage | undefined => {
-    const message = structuredClone(write.message) as TranscriptMessage;
+    assertMemoryOwnerCurrent();
+    const message = write.message;
     const originalReplayPayload = projectReplayPayload(message);
     const hooked = runAgentHarnessBeforeMessageWriteHook({
       message: structuredClone(message) as TranscriptMessage,
-      agentId: target.agentId,
-      sessionKey: target.sessionKey,
-      // Tool-group narrative is replay state, not the dispatcher's terminal attachment reply.
+      agentId: owner.kind === "durable" ? owner.target.agentId : params.attempt.agentId,
+      sessionKey: owner.kind === "durable" ? owner.target.sessionKey : params.attempt.sessionKey,
       prepareAssistantTranscriptMessage:
         options.singleton && !hiddenTurn
           ? params.attempt.prepareAssistantTranscriptMessage
           : undefined,
     });
+    assertMemoryOwnerCurrent();
     if (!hooked) {
       return undefined;
     }
@@ -238,74 +231,105 @@ export function createAttemptTranscriptJournal(params: {
   };
 
   const append = async (write: PendingWrite): Promise<AppendResult> => {
-    const outcome = await appendSessionTranscriptMessageByIdentityStrict({
-      ...target,
-      ...(config ? { config } : {}),
-      ...(write.eventId ? { eventId: write.eventId } : {}),
-      idempotencyLookup: "scan",
-      message: write.message,
-      prepareMessageAfterIdempotencyCheck: () => prepare(write, { singleton: true }),
-    });
-    if (outcome.kind === "suppressed") {
-      write.recorder?.markBlocked();
-      return undefined;
-    }
-    if (outcome.kind === "rejected") {
-      throw new Error("Transcript session changed before singleton append");
+    let result: NonNullable<AppendResult>;
+    if (owner.kind === "memory") {
+      assertMemoryOwnerCurrent();
+      const previous = findInMemoryMessage(owner.manager, write.message);
+      const message = previous?.message ?? prepare(write, { singleton: true });
+      if (!message) {
+        write.recorder?.markBlocked();
+        return undefined;
+      }
+      assertMemoryOwnerCurrent();
+      result = previous ?? (await appendInMemoryMessage(owner.manager, message));
+      assertMemoryOwnerCurrent();
+    } else {
+      const outcome = await appendSessionTranscriptMessageByIdentityStrict({
+        ...owner.target,
+        ...(config ? { config } : {}),
+        ...(write.eventId ? { eventId: write.eventId } : {}),
+        idempotencyLookup: "scan",
+        message: write.message,
+        preparation: {
+          prepareMessage: async () => prepare(write, { singleton: true }),
+        },
+      });
+      if (outcome.kind === "suppressed") {
+        write.recorder?.markBlocked();
+        return undefined;
+      }
+      if (outcome.kind === "rejected") {
+        throw new Error("Transcript session changed before singleton append");
+      }
+      result = outcome.result as NonNullable<AppendResult>;
     }
     if (
-      !isDeepStrictEqual(
-        projectReplayPayload(write.message),
-        projectReplayPayload(outcome.result.message as TranscriptMessage),
-      )
+      !isDeepStrictEqual(projectReplayPayload(write.message), projectReplayPayload(result.message))
     ) {
       replayInvalid = true;
     }
-    if (outcome.result.message.role === "user") {
-      write.recorder?.markRuntimePersisted(outcome.result.message, outcome.result.anchor, {
-        appended: outcome.result.appended,
+    if (result.message.role === "user") {
+      write.recorder?.markRuntimePersisted(result.message, result.anchor, {
+        appended: result.appended,
       });
     }
-    return outcome.result as AppendResult;
+    return result;
   };
 
   const appendToolGroup = async (group: ToolGroup) => {
+    assertMemoryOwnerCurrent();
     const writes = [group.assistant, ...group.order.map((id) => group.results.get(id)!)];
     const keys = writes.map((write) => readIdempotencyKey(write.message));
-    const persistedKeys = new Set(
-      (await readVisibleSessionTranscriptMessageEntries(target)).flatMap((entry) =>
-        entry.idempotencyKey ? [entry.idempotencyKey] : [],
-      ),
-    );
+    const persistedKeys =
+      owner.kind === "memory"
+        ? new Set(
+            owner.manager.getEntries().flatMap((entry) => {
+              const key = entry.type === "message" ? readIdempotencyKey(entry.message) : undefined;
+              return key ? [key] : [];
+            }),
+          )
+        : (
+            await withSessionTranscriptWrite(owner.target, (transcript) =>
+              transcript.readMessageFacts({
+                idempotencyKeys: keys.filter((key) => key !== undefined),
+                activeBranchOnly: true,
+              }),
+            )
+          ).existingIdempotencyKeys;
     const persistedCount = keys.filter((key) => key && persistedKeys.has(key)).length;
     if (persistedCount > 0 && persistedCount < writes.length) {
-      // The pre-atomic journal was never shipped. Partial identity is corruption,
-      // not a runtime compatibility shape; recovery stays fail-closed.
       throw new Error("Copilot transcript found a partial persisted tool group");
     }
-    // Hooks must finish before BEGIN. This skips steady-state replay hooks; the
-    // transaction still revalidates all identities against cross-process races.
     const messages =
       persistedCount === writes.length
         ? writes.map((write) => write.message)
         : writes.map((write) => prepare(write));
-    // Hook omission belongs to policy, but the journal owns structure: one block or
-    // structurally destructive rewrite suppresses the complete assistant/result group.
     if (
       messages.some((message) => !message) ||
       !isCompleteToolGroup(messages as TranscriptMessage[], group.order)
     ) {
       return undefined;
     }
-    const results = await appendSessionTranscriptMessagesByIdentity({
-      ...target,
-      ...(config ? { config } : {}),
-      messages: writes.map((write, index) => ({
-        eventId: write.eventId!,
-        idempotencyLookup: "scan" as const,
-        message: messages[index]!,
-      })),
-    });
+    let results: Array<NonNullable<AppendResult>>;
+    if (owner.kind === "memory") {
+      assertMemoryOwnerCurrent();
+      const staged = await owner.manager.prepareTranscriptRewriteAsync();
+      results = [];
+      for (const message of messages) {
+        results.push(await appendInMemoryMessage(staged.sessionManager, message!));
+      }
+      await staged.commit(new Map());
+    } else {
+      results = await appendSessionTranscriptMessagesByIdentity({
+        ...owner.target,
+        ...(config ? { config } : {}),
+        messages: writes.map((write, index) => ({
+          eventId: write.eventId!,
+          idempotencyLookup: "scan" as const,
+          message: messages[index]!,
+        })),
+      });
+    }
     if (
       !isCompleteToolGroup(
         results.map((result) => result.message),
@@ -329,10 +353,12 @@ export function createAttemptTranscriptJournal(params: {
   };
 
   const publish = async (appended: boolean) => {
-    if (appended) {
-      await publishSessionTranscriptUpdateByIdentity({ ...target }).catch((error: unknown) => {
-        console.warn("[copilot-attempt] transcript update notification failed", error);
-      });
+    if (appended && owner.kind === "durable") {
+      await publishSessionTranscriptUpdateByIdentity({ ...owner.target }).catch(
+        (error: unknown) => {
+          console.warn("[copilot-attempt] transcript update notification failed", error);
+        },
+      );
     }
   };
 
@@ -359,8 +385,6 @@ export function createAttemptTranscriptJournal(params: {
   };
 
   const drainQueue = async () => {
-    // SDK events can append work while an earlier write is pending. Drain until
-    // the observed tail stays stable so finalization cannot outrun persistence.
     while (true) {
       const tail = queue;
       await tail;
@@ -373,8 +397,6 @@ export function createAttemptTranscriptJournal(params: {
   const barrier = async (boundary: string) => {
     await drainQueue();
     if (!firstFailure) {
-      // Give an already-delivered SDK event one microtask turn to reach the
-      // bridge, then re-drain without another yield before returning.
       await Promise.resolve();
       await drainQueue();
     }
@@ -390,7 +412,7 @@ export function createAttemptTranscriptJournal(params: {
     }
     if (firstFailure) {
       const error = new Error(
-        `[copilot-attempt] canonical transcript persistence failed: ${firstFailure.message}`,
+        `[copilot-attempt] saved transcript persistence failed: ${firstFailure.message}`,
         { cause: firstFailure },
       ) as Error & { code?: string };
       error.code = "transcript_persistence_failed";
@@ -404,8 +426,6 @@ export function createAttemptTranscriptJournal(params: {
         return await send();
       }
       const registration = createDeferred<void>();
-      // SDK events can precede the send response. Queue the gate before dispatch,
-      // then bind the returned id before releasing it; concurrent sends need no FIFO guessing.
       schedule(() => registration.promise);
       try {
         const messageId = await send();
@@ -568,7 +588,7 @@ export function createAttemptTranscriptJournal(params: {
       if (!claim(input.eventId)) {
         return;
       }
-      turnTainted ||= readTurnTaintMetadata(input.message)?.resultContentSource === "network";
+      turnTainted ||= messageTaintsTurn(input.message);
       schedule(async () => {
         const group = pendingTools;
         if (!group || !group.order.includes(input.message.toolCallId)) {
@@ -576,10 +596,10 @@ export function createAttemptTranscriptJournal(params: {
         }
         group.results.set(input.message.toolCallId, {
           eventId: input.eventId,
-          message: {
+          message: copyInternalToolResultState(input.message, {
             ...input.message,
             idempotencyKey: `copilot-sdk:${params.sdkSessionId}:${input.eventId}`,
-          } as TranscriptMessage,
+          }),
         });
         replayInvalid ||= input.replayIncomplete === true;
         if (!group.order.every((toolCallId) => group.results.has(toolCallId))) {
@@ -592,6 +612,12 @@ export function createAttemptTranscriptJournal(params: {
           ownAssistant(group.assistantKey, false);
         } else {
           for (const result of results) {
+            if (result.message.role === "toolResult" && result.appended) {
+              copyInternalToolResultState(
+                group.results.get(result.message.toolCallId)!.message,
+                result.message,
+              );
+            }
             appended = accept(result as AppendResult) || appended;
           }
           ownAssistant(group.assistantKey, true, results.at(-1)?.anchor);
@@ -642,7 +668,7 @@ function resolveTranscriptTarget(attempt: AttemptParamsLike): SessionTranscriptT
   const storePath = normalizeOptionalString(attempt.sessionTarget?.storePath);
   if (!sessionId || !sessionKey || !storePath) {
     const error = new Error(
-      "[copilot-attempt] canonical transcript persistence requires an exact runtime session target",
+      "[copilot-attempt] saved transcript persistence requires an exact runtime session target",
     ) as Error & { code?: string };
     error.code = "transcript_persistence_failed";
     throw error;
@@ -651,17 +677,10 @@ function resolveTranscriptTarget(attempt: AttemptParamsLike): SessionTranscriptT
   return { sessionId, sessionKey, storePath, ...(agentId ? { agentId } : {}) };
 }
 
-function readIdempotencyKey(message: AgentMessage): string | undefined {
-  const key = (message as { idempotencyKey?: unknown }).idempotencyKey;
-  return typeof key === "string" && key ? key : undefined;
-}
-
 function isCurrentJournalIdentity(
   key: string,
   params: { attempt: AttemptParamsLike; sdkSessionId: string },
 ): boolean {
-  // Old mirror keys can be content fingerprints and are not turn identity.
-  // Current journal keys use a run id or the SDK's unique event id.
   return (
     key === `${params.attempt.runId}:user` || key.startsWith(`copilot-sdk:${params.sdkSessionId}:`)
   );

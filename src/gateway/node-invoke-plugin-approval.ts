@@ -1,14 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getApprovalReviewerId } from "../infra/approval-decision-events.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
 import {
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalWarningText,
+  truncateExecApprovalCommand,
 } from "../infra/exec-approval-text-sanitize.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
-import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
-import { resolvePluginApprovalTimeoutMs } from "../infra/plugin-approvals.js";
+import {
+  PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
+  PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
+  type PluginApprovalRequestPayload,
+  resolvePluginApprovalTimeoutMs,
+} from "../infra/plugin-approvals.js";
+import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
 import type { OpenClawPluginNodeInvokePolicyContext } from "../plugins/types.js";
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
 import {
@@ -18,6 +24,7 @@ import {
   type NodeInvokePlacementGrantAuthorization,
 } from "./node-invoke-placement-grant.js";
 import type { NodeSession } from "./node-registry.js";
+import { captureApprovalAuditBinding } from "./server-methods/approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./server-methods/approval-request-delivery.js";
 import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
@@ -34,27 +41,6 @@ function normalizeRouteThreadId(value: unknown): string | number | null {
   return normalizeOptionalString(value) ?? null;
 }
 
-function resolveNodeInvokeTurnSourceFields(
-  turnSource:
-    | {
-        channel?: unknown;
-        to?: unknown;
-        accountId?: unknown;
-        threadId?: unknown;
-      }
-    | undefined,
-): Pick<
-  PluginApprovalRequestPayload,
-  "turnSourceChannel" | "turnSourceTo" | "turnSourceAccountId" | "turnSourceThreadId"
-> {
-  return {
-    turnSourceChannel: normalizeOptionalString(turnSource?.channel) ?? null,
-    turnSourceTo: normalizeOptionalString(turnSource?.to) ?? null,
-    turnSourceAccountId: normalizeOptionalString(turnSource?.accountId) ?? null,
-    turnSourceThreadId: normalizeRouteThreadId(turnSource?.threadId),
-  };
-}
-
 export function createPluginNodeInvokeApprovalRuntime(params: {
   context: GatewayRequestContext;
   client: GatewayClient | null;
@@ -65,47 +51,35 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
   nodeSession: NodeSession;
   risk: OpenClawPluginNodeInvokePolicyContext["risk"];
   standingGrantAuthorization: NodeInvokePlacementGrantAuthorization;
-  placementGrantAuthority?: {
-    agentId: string;
-    sessionKey: string;
-    runId: string;
-    assertCurrent: (request: {
-      pluginId: string;
-      command: string;
-      nodeId: string;
-      workspace: {
-        workspaceDir: string;
-        environmentId: string;
-        sessionId: string;
-        ownerEpoch: number;
-        sessionKey: string;
-      };
-    }) => void;
-  };
+  placementGrantAuthority?: NonNullable<
+    PluginRuntimeGatewayRequestScope["nodePlacementGrantAuthority"]
+  >;
   turnSource?: {
     channel?: unknown;
     to?: unknown;
     accountId?: unknown;
     threadId?: unknown;
   };
-  isCurrent: () => boolean;
 }): OpenClawPluginNodeInvokePolicyContext["approvals"] | undefined {
   const manager = params.context.pluginApprovalManager;
   if (!manager) {
     return undefined;
   }
+  const bindAudit = captureApprovalAuditBinding(params.callerIdentity);
   return {
     async request(input) {
       const timeoutMs = resolvePluginApprovalTimeoutMs(input.timeoutMs);
-      const turnSource = resolveNodeInvokeTurnSourceFields(params.turnSource);
+      const turnSource = {
+        turnSourceChannel: normalizeOptionalString(params.turnSource?.channel) ?? null,
+        turnSourceTo: normalizeOptionalString(params.turnSource?.to) ?? null,
+        turnSourceAccountId: normalizeOptionalString(params.turnSource?.accountId) ?? null,
+        turnSourceThreadId: normalizeRouteThreadId(params.turnSource?.threadId),
+      };
       const callerIdentity = params.callerIdentity;
       const invocationSessionKey =
         params.client?.internal?.pluginRuntimeOwnerId === params.pluginId
           ? params.client.internal.nodeInvokeApprovalSessionKey
           : undefined;
-      if (!params.isCurrent()) {
-        throw new Error("agent runtime approval authority is no longer active");
-      }
       const requestedDecisions =
         input.allowedDecisions === undefined
           ? undefined
@@ -132,7 +106,7 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
               }),
           }
         : undefined;
-      const placementGrantResolution = resolveNodeInvokePlacementGrant({
+      const placementGrantResolution = await resolveNodeInvokePlacementGrant({
         runtime: params.context.placementStandingGrants,
         requestedDecisions,
         owner: placementGrantOwner,
@@ -149,15 +123,14 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       const { allowedDecisions, binding: placementGrant } = placementGrantResolution;
       const request: PluginApprovalRequestPayload = {
         pluginId: params.pluginId,
-        // Internal node prompts truncate; RPC ingress rejects oversized prompts.
-        // Normalize before escaping so empty prompts still fail closed.
-        title: truncateUtf16Safe(
+        // Cut long text in the middle so the end of a path or command stays visible.
+        title: truncateExecApprovalCommand(
           sanitizeExecApprovalDisplayText(normalizeOptionalString(input.title) ?? ""),
-          80,
+          PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
         ),
-        description: truncateUtf16Safe(
+        description: truncateExecApprovalCommand(
           sanitizeExecApprovalWarningText(normalizeOptionalString(input.description) ?? ""),
-          256,
+          PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
         ),
         scope: input.scope ? sanitizeApprovalScope(input.scope) : null,
         severity: input.severity ?? "warning",
@@ -176,14 +149,17 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
           null,
         runId: callerIdentity?.operationalRunInstance.runId ?? scopedAuthority?.runId ?? null,
         placementGrant,
-        turnSourceChannel: turnSource.turnSourceChannel,
-        turnSourceTo: turnSource.turnSourceTo,
-        turnSourceAccountId: turnSource.turnSourceAccountId,
-        turnSourceThreadId: turnSource.turnSourceThreadId,
+        ...turnSource,
       };
       const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
       if (callerIdentity) {
         record.agentRuntimeDelegatedAuthority = callerIdentity.delegatedAuthority;
+        bindAudit?.(record, {
+          kind: "plugin",
+          pluginId: params.pluginId,
+          toolName: request.toolName,
+          toolCallId: callerIdentity.nodeInvokeToolCallId,
+        });
         if (callerIdentity.executionIdentity) {
           record.executionIdentityToken = callerIdentity.executionIdentity;
         }
@@ -203,36 +179,31 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
         record,
         respond,
         context: params.context,
-        // The carried connection is turn provenance, not the presenter. Keep
-        // a sole-reviewer operator eligible for this internally minted prompt.
         twoPhase: false,
         forwardRequest: params.context.forwardPluginApprovalRequest,
         getIosPushDelivery: () => params.context.pluginApprovalIosPushDelivery,
         source: "node-policy",
       });
-      let decision = manager.projectDecisionIfActive(record.id, await decisionPromise);
-      if (!params.isCurrent()) {
-        return { id: record.id, decision: null };
-      }
+      const decision = manager.projectDecisionIfActive(record.id, await decisionPromise);
       if (
         decision === "allow-once" &&
         !(await manager.consumeAllowOnce(record.id, `plugin.node.invoke:${record.id}`))
       ) {
         return { id: record.id, decision: null };
       }
-      decision = manager.projectDecisionIfActive(record.id, decision);
       if (
-        !retainResolvedNodeInvokePlacementGrant({
+        !(await retainResolvedNodeInvokePlacementGrant({
           runtime: params.context.placementStandingGrants,
           decision,
           binding: placementGrant,
           owner: placementGrantOwner,
           authorization: params.standingGrantAuthorization,
-        })
+        }))
       ) {
         return { id: record.id, decision: null };
       }
-      return { id: record.id, decision };
+      const reviewerId = decision ? getApprovalReviewerId(record) : undefined;
+      return { id: record.id, decision, ...(reviewerId ? { reviewerId } : {}) };
     },
   };
 }

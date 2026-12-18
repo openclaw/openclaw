@@ -1,24 +1,54 @@
+import type { SessionEntry } from "../config/sessions/types.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { redactToolPayloadText } from "../logging/redact.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
   buildSessionObserverPrompt,
+  type defaultCompleteModel,
+  type defaultPrepareModel,
   normalizeSessionObserverModelOutput,
-  SESSION_OBSERVER_MODEL_MAX_TOKENS,
+  sanitizeSessionObserverModelText,
   SESSION_OBSERVER_SYSTEM_PROMPT,
+  type SessionObserverDeps,
+  type SessionObserverState,
 } from "./session-observer-model.js";
-import type { SessionObserverDeps, SessionObserverState } from "./session-observer-model.js";
 
-const MODEL_TIMEOUT_MS = 10_000;
+const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
+const REJECTED_OUTPUT_MAX_CHARS = 160;
 
-type PrepareModel = NonNullable<SessionObserverDeps["prepareModel"]>;
-type CompleteModel = NonNullable<SessionObserverDeps["completeModel"]>;
+export class SessionObserverOwnerRefusal extends Error {
+  constructor(readonly reason: "agent-denied" | "role-policy") {
+    super(`session observer refused for the session owner (${reason})`);
+  }
+}
 
 export function createSessionObserverCompletion(params: {
   getConfig: SessionObserverDeps["getConfig"];
-  prepareModel: PrepareModel;
-  completeModel: CompleteModel;
-  setTimeoutFn: typeof setTimeout;
-  clearTimeoutFn: typeof clearTimeout;
+  prepareModel: typeof defaultPrepareModel;
+  completeModel: typeof defaultCompleteModel;
   isCurrent: (state: SessionObserverState) => boolean;
+  readEntry: (state: SessionObserverState) => Promise<SessionEntry | undefined>;
 }) {
+  const resolveOwnerAuthority = async (state: SessionObserverState) => {
+    const entry = await params.readEntry(state);
+    const owner = createActivitySummaryAuthority({
+      agentId: state.agentId,
+      getEntry: () => entry ?? {},
+      getConfig: params.getConfig,
+      assertCurrent: () => undefined,
+    });
+    try {
+      const prepared = await owner.prepare(entry);
+      const reason = prepared.refused?.reason;
+      if (reason === "agent-denied" || reason === "role-policy") {
+        throw new SessionObserverOwnerRefusal(reason);
+      }
+      return prepared.operatorAuthority;
+    } finally {
+      owner.release();
+    }
+  };
   const ensurePrepared = async (state: SessionObserverState) => {
     const modelRef = state.utilityModelRef;
     if (!modelRef) {
@@ -28,62 +58,92 @@ export function createSessionObserverCompletion(params: {
       cfg: params.getConfig(),
       agentId: state.agentId,
       modelRef,
+      sessionPrimary: state.sessionPrimary,
       useUtilityModel: true,
     }));
+    let reusable = false;
     try {
-      return await preparedPromise;
-    } catch (error) {
-      // Pending and successful preparation remain shared; settled failures do not.
-      if (state.preparedPromise === preparedPromise) {
+      const prepared = await preparedPromise;
+      reusable = !prepared.agentHarnessRuntimeOverride;
+      return prepared;
+    } finally {
+      if (!reusable && state.preparedPromise === preparedPromise) {
         state.preparedPromise = undefined;
       }
-      throw error;
     }
   };
 
   return async (state: SessionObserverState, notes: readonly string[]) => {
     const controller = new AbortController();
     state.activeController = controller;
-    const timeout = params.setTimeoutFn(() => controller.abort(), MODEL_TIMEOUT_MS);
-    const aborted = new Promise<never>((_resolve, reject) => {
-      controller.signal.addEventListener(
-        "abort",
-        () => reject(new Error("session observer model call timed out or was cancelled")),
-        { once: true },
-      );
-    });
+    const timeout = setTimeout(() => controller.abort(), SESSION_OBSERVER_MODEL_TIMEOUT_MS);
+    const ownedWork = new AsyncWorkScope();
     try {
       const execute = async () => {
+        const operatorAuthority = await (state.ownerAuthority ??= resolveOwnerAuthority(
+          state,
+        ).catch((error: unknown) => {
+          if (!(error instanceof SessionObserverOwnerRefusal)) {
+            state.ownerAuthority = undefined;
+          }
+          throw error;
+        }));
         const prepared = await ensurePrepared(state);
-        if (!params.isCurrent(state) || controller.signal.aborted) {
-          throw new Error("session observer state is no longer active");
-        }
+        clearTimeout(timeout);
+        let lastRejectedText = "";
         for (let attempt = 0; attempt < 2; attempt += 1) {
           if (!params.isCurrent(state) || controller.signal.aborted) {
             throw new Error("session observer state is no longer active");
           }
+          let parsed: ReturnType<typeof normalizeSessionObserverModelOutput> = null;
           const result = await params.completeModel({
             ...prepared,
+            ...(operatorAuthority ? { operatorAuthority } : {}),
+            purpose: "session-observer",
             config: params.getConfig(),
             systemPrompt: SESSION_OBSERVER_SYSTEM_PROMPT,
             prompt: buildSessionObserverPrompt(state, notes),
-            timeoutMs: MODEL_TIMEOUT_MS,
+            timeoutMs: SESSION_OBSERVER_MODEL_TIMEOUT_MS,
             abortSignal: controller.signal,
-            streamParams: {
-              maxTokens: SESSION_OBSERVER_MODEL_MAX_TOKENS,
-              temperature: 0.2,
+            answerTokenBudget: 300,
+            streamParams: { temperature: 0.2 },
+            streamParamsMode: "preferred",
+            classifyResult: ({ result: candidateResult }) => {
+              parsed = normalizeSessionObserverModelOutput(candidateResult.text);
+              return parsed
+                ? undefined
+                : {
+                    message: "session observer returned invalid JSON",
+                    code: "invalid_response",
+                    preserveResultOnExhaustion: true,
+                  };
             },
           });
-          const parsed = normalizeSessionObserverModelOutput(result.text);
+          parsed ??= normalizeSessionObserverModelOutput(result.text);
           if (parsed) {
             return parsed;
           }
+          lastRejectedText = result.text;
         }
-        throw new Error("session observer returned invalid JSON twice");
+        const prefix = sanitizeSessionObserverModelText(
+          redactToolPayloadText(lastRejectedText),
+          REJECTED_OUTPUT_MAX_CHARS,
+        );
+        throw new Error(
+          `session observer returned invalid JSON twice; last rejected output: ${prefix}`,
+        );
       };
-      return await Promise.race([execute(), aborted]);
+      return await racePromiseWithAbortSignal(
+        ownedWork.track(execute),
+        controller.signal,
+        () => new Error("session observer model call timed out or was cancelled"),
+      );
     } finally {
-      params.clearTimeoutFn(timeout);
+      clearTimeout(timeout);
+      await AsyncWorkScope.runWhenAllIdle(
+        () => [ownedWork],
+        () => ownedWork.drain(),
+      );
       if (state.activeController === controller) {
         state.activeController = undefined;
       }

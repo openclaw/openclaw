@@ -7,6 +7,8 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import type {
@@ -20,8 +22,9 @@ type DebugProxyCaptureDatabase = Pick<
   OpenClawStateKyselyDatabase,
   "capture_sessions" | "capture_events" | "capture_blobs"
 >;
-type NodeSqliteDatabase = Parameters<typeof getNodeSqliteKysely>[0];
+type NodeSqliteDatabase = EngineConnection;
 
+/** @deprecated Use AsyncDebugProxyCaptureReader and await its read operations. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export type DebugProxyCaptureReader = {
   getSessionEvents(sessionId: string, limit?: number): Array<Record<string, unknown>>;
   readBlob(blobId: string): string | null;
@@ -29,7 +32,6 @@ export type DebugProxyCaptureReader = {
 
 export function listDebugProxyCaptureSessions(db: NodeSqliteDatabase, limit = 50) {
   const kysely = getNodeSqliteKysely<DebugProxyCaptureDatabase>(db);
-  // Preserve the grouped scan that selects sessions with equal start times.
   const sessions = kysely
     .selectFrom("capture_sessions")
     .select(["id", "started_at", "ended_at", "mode", "source_process", "proxy_url"])
@@ -56,7 +58,6 @@ export function listDebugProxyCaptureSessions(db: NodeSqliteDatabase, limit = 50
     )
     .orderBy("s.started_at", "desc");
   const { compiled, bind } = compileSqliteQueryBindings(() => query);
-  // Native reads retain the store's failure ownership without evicting its borrowed DB.
   return db /* sqlite-allow-raw -- Execute Kysely SQL with native failure ownership. */
     .prepare(compiled.sql)
     .all(...bind(undefined)) as InferResult<typeof query>; // SAFETY: Native columns follow this generated projection.
@@ -91,7 +92,6 @@ export function queryDebugProxyCapturePreset(
   const locations = events.select(["host", "path"]);
   const count = kysely.fn.countAll<number>();
   let query: Compilable<CaptureQueryRow>;
-  // Aggregate in SQLite so diagnostics do not hydrate whole capture sessions.
   switch (preset) {
     case "double-sends":
       query = locations
@@ -100,7 +100,7 @@ export function queryDebugProxyCapturePreset(
         .groupBy(["host", "path", "method", "data_sha256"])
         .having(count, ">", 1)
         .orderBy("duplicateCount", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     case "retry-storms":
       query = locations
@@ -110,7 +110,7 @@ export function queryDebugProxyCapturePreset(
         .groupBy(["host", "path"])
         .having(count, ">", 1)
         .orderBy("errorCount", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     case "cache-busting":
       query = locations
@@ -125,7 +125,7 @@ export function queryDebugProxyCapturePreset(
         )
         .groupBy(["host", "path"])
         .orderBy("variantCount", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     case "ws-duplicate-frames":
       query = locations
@@ -135,7 +135,7 @@ export function queryDebugProxyCapturePreset(
         .groupBy(["host", "path", "data_sha256"])
         .having(count, ">", 1)
         .orderBy("duplicateFrames", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     case "missing-ack":
       query = events
@@ -159,7 +159,7 @@ export function queryDebugProxyCapturePreset(
         .where("kind", "=", "error")
         .groupBy(["host", "path"])
         .orderBy("errorCount", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     default:
       return [];
@@ -209,8 +209,6 @@ export function readDebugProxyCaptureSessionEvents(
   ).rows;
 }
 
-// Metadata is optional and user/tool supplied, so parse defensively for coverage
-// summaries instead of assuming every event has valid JSON.
 function parseMetaJson(metaJson: unknown): Record<string, unknown> | null {
   if (typeof metaJson !== "string" || metaJson.trim().length === 0) {
     return null;
@@ -244,7 +242,6 @@ export function summarizeDebugProxyCaptureSessionCoverage(
         parameter((value) => value),
       ),
   );
-  // Native iteration keeps corruption from evicting the borrowed shared database.
   const rows = db /* sqlite-allow-raw -- Execute Kysely SQL with native failure ownership. */
     .prepare(compiled.sql)
     .iterate(...bind(sessionId));
@@ -277,8 +274,6 @@ export function summarizeDebugProxyCaptureSessionCoverage(
       }
       if (host) {
         hosts.set(host, (hosts.get(host) ?? 0) + 1);
-        // Local model/provider endpoints are useful to surface separately when
-        // debugging why cloud-provider labels are absent.
         if (host.startsWith("127.0.0.1:") || host.startsWith("localhost:")) {
           localPeers.set(host, (localPeers.get(host) ?? 0) + 1);
         }
@@ -287,9 +282,7 @@ export function summarizeDebugProxyCaptureSessionCoverage(
   } catch (error) {
     try {
       rows.return?.();
-    } catch {
-      // Iterator cleanup must not replace the original read failure.
-    }
+    } catch {}
     throw error;
   }
   return {
@@ -319,10 +312,15 @@ export function readDebugProxyCaptureBlob(db: NodeSqliteDatabase, blobId: string
   return (row.encoding === "gzip" ? gunzipSync(data) : data).toString("utf8");
 }
 
-/** @deprecated Use createDebugProxyCaptureReaderAsync for worker-backed, noncreating reads. */
+/** @deprecated Use createDebugProxyCaptureReaderAsync for worker-backed, noncreating reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function createDebugProxyCaptureReader(params: {
   env: NodeJS.ProcessEnv;
 }): DebugProxyCaptureReader {
+  warnPluginSdkDeprecation({
+    family: "proxy-capture-reader",
+    method: "createDebugProxyCaptureReader",
+    replacement: "createDebugProxyCaptureReaderAsync()",
+  });
   return {
     getSessionEvents(sessionId, limit) {
       return (

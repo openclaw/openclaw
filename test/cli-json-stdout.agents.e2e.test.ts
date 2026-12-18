@@ -1,12 +1,15 @@
+import "../src/test-utils/prepare-compiled-subprocesses.js";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
+import { resolveNodeCompilerArgs } from "../scripts/lib/vitest-node-args.mts";
+import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
 describe("cli json stdout contract", () => {
-  // Command-level suites own the individual validation branches. Keep one
-  // built-process proof per agent command family and output finalizer here.
   it.each([
     {
       name: "add without an interactive terminal in human mode",
@@ -93,6 +96,45 @@ describe("cli json stdout contract", () => {
       },
       { prefix: "openclaw-agent-management-json-failure-e2e-" },
     );
+  });
+
+  it("prints the new agent ID after a delayed worker shutdown acknowledgement", async () => {
+    await withTempHome(async (home) => {
+      const preload = fileURLToPath(
+        new URL("./fixtures/cli/delay-hosted-worker-stop.cjs", import.meta.url),
+      );
+      const workspace = path.join(home, "desk");
+      await fs.mkdir(workspace);
+      const result = spawnSync(
+        resolveTestNodeExecPath(),
+        [
+          ...resolveNodeCompilerArgs(),
+          path.resolve("openclaw.mjs"),
+          "agents",
+          "add",
+          "desk",
+          "--workspace",
+          workspace,
+          "--non-interactive",
+          "--json",
+        ],
+        {
+          cwd: home,
+          env: {
+            PATH: process.env.PATH,
+            HOME: home,
+            USERPROFILE: home,
+            TMPDIR: home,
+            NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
+          },
+          encoding: "utf8",
+          timeout: 60_000,
+        },
+      );
+      expect(result.stderr).toContain("delayed hosted worker stop");
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).agentId).toBe("desk");
+    });
   });
 
   it("leaves existing config and IDENTITY.md untouched when set-identity rejects an agent", async () => {
@@ -186,10 +228,10 @@ describe("cli json stdout contract", () => {
         const existingConfig = `${JSON.stringify({
           agents: {
             ownership: "explicit",
-            list: [
-              { id: "main", workspace: path.join(tempHome, "main") },
-              { id: "ops", workspace: path.join(tempHome, "ops") },
-            ],
+            entries: {
+              main: { workspace: path.join(tempHome, "main") },
+              ops: { workspace: path.join(tempHome, "ops") },
+            },
           },
           bindings: [
             { type: "route", agentId: "ops", match: { channel: "telegram", accountId: "work" } },
@@ -208,7 +250,7 @@ describe("cli json stdout contract", () => {
         expect(result.stdout, result.stderr).not.toBe("");
         expect(JSON.parse(result.stdout)).toEqual(testCase.payload);
         if ("writesConfig" in testCase) {
-          await expect(fs.access(configPath)).resolves.toBeUndefined();
+          await fs.access(configPath);
         } else if ("conflict" in testCase) {
           await expect(fs.readFile(configPath, "utf8")).resolves.toBe(existingConfig);
         } else {

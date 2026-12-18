@@ -25,7 +25,6 @@ export function createRedactingStreamWriter(
         output += pending[cursor];
         cursor += 1;
       } else if (cursor + value.length > pending.length) {
-        // A longer possible match owns the tail until it completes or the stream ends.
         break;
       } else {
         output += "<redacted>";

@@ -21,8 +21,6 @@ import type { GroupToolPolicyConfig } from "./types.tools.js";
 export { resolveChannelGroups } from "./channel-groups.js";
 export { resolveToolsBySender } from "./tools-by-sender.js";
 
-type GroupPolicyChannel = ChannelId;
-
 export type ChannelGroupPolicy = {
   allowlistEnabled: boolean;
   allowed: boolean;
@@ -55,10 +53,9 @@ function resolveChannelGroupConfig(
   return groups[matchedKey];
 }
 
-/** Locate the authored map selected by the channel owner without changing its inheritance rules. */
 export function resolveChannelGroupsConfigPath(params: {
   cfg: OpenClawConfig;
-  channel: GroupPolicyChannel;
+  channel: ChannelId;
   accountId?: string | null;
   groups: Readonly<Record<string, unknown>> | undefined;
 }): string {
@@ -74,8 +71,6 @@ export function resolveChannelGroupsConfigPath(params: {
   const accountId = normalizeAccountId(params.accountId);
   const accountKey = resolveChannelAccountKey(accounts, accountId, params.channel);
   const account = accountKey ? accounts[accountKey] : undefined;
-  // Account merging preserves map references. Use the owner's selected map so
-  // empty-map inheritance and shallow replacement both retain their exact scope.
   if (!account || (params.groups !== undefined && params.groups !== account.groups)) {
     return rootPath;
   }
@@ -88,7 +83,7 @@ type ChannelGroupPolicyMode = "open" | "allowlist" | "disabled";
 
 function resolveChannelGroupPolicyMode(
   cfg: OpenClawConfig,
-  channel: GroupPolicyChannel,
+  channel: ChannelId,
   accountId?: string | null,
 ): ChannelGroupPolicyMode | undefined {
   const normalizedAccountId = normalizeAccountId(accountId);
@@ -111,11 +106,10 @@ function resolveChannelGroupPolicyMode(
 
 export function resolveChannelGroupPolicy(params: {
   cfg: OpenClawConfig;
-  channel: GroupPolicyChannel;
+  channel: ChannelId;
   groupId?: string | null;
   accountId?: string | null;
   groupIdCaseInsensitive?: boolean;
-  /** When true, sender-level filtering (groupAllowFrom) is configured upstream. */
   hasGroupAllowFrom?: boolean;
 }): ChannelGroupPolicy {
   const { cfg, channel } = params;
@@ -129,8 +123,6 @@ export function resolveChannelGroupPolicy(params: {
     : undefined;
   const defaultConfig = groups?.["*"];
   const allowAll = allowlistEnabled && Boolean(groups && Object.hasOwn(groups, "*"));
-  // When groupPolicy is "allowlist" with groupAllowFrom but no explicit groups,
-  // allow the group through — sender-level filtering handles access control.
   const senderFilterBypass =
     groupPolicy === "allowlist" && !hasGroups && Boolean(params.hasGroupAllowFrom);
   const allowed =
@@ -149,8 +141,6 @@ function buildSelectedGroupScope(
   groupConfig: ChannelGroupConfig | undefined,
   defaultConfig: ChannelGroupConfig | undefined,
 ): { tree: ScopeTree; path: ScopePath } {
-  // Flat lookup selects one whole entry, including an explicitly requested "*".
-  // Preserve its boolean/truthy fallback rules without changing native scope callers.
   const project = (node: ChannelGroupConfig): ScopeNode => ({
     requireMention: typeof node.requireMention === "boolean" ? node.requireMention : undefined,
     tools: node.tools || undefined,
@@ -167,7 +157,7 @@ function buildSelectedGroupScope(
 
 export function resolveChannelGroupRequireMention(params: {
   cfg: OpenClawConfig;
-  channel: GroupPolicyChannel;
+  channel: ChannelId;
   groupId?: string | null;
   accountId?: string | null;
   groupIdCaseInsensitive?: boolean;
@@ -187,7 +177,7 @@ export function resolveChannelGroupRequireMention(params: {
 export function resolveChannelGroupToolsPolicy(
   params: {
     cfg: OpenClawConfig;
-    channel: GroupPolicyChannel;
+    channel: ChannelId;
     groupId?: string | null;
     groupIdCandidates?: Array<string | null | undefined>;
     accountId?: string | null;
@@ -205,7 +195,6 @@ export function resolveChannelGroupToolsPolicy(
     if (!groupId) {
       continue;
     }
-    // Scoped ids can collapse to a parent group; try all exact matches before wildcard fallback.
     groupConfig = resolveChannelGroupConfig(groups, groupId, params.groupIdCaseInsensitive);
     if (groupConfig) {
       break;

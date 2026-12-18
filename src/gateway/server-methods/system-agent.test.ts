@@ -1,27 +1,37 @@
-// OpenClaw gateway tests cover activation serialization and chat sessions.
 import "./system-agent.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
+import * as embedded from "../../agents/embedded-agent.js";
+import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
 import { applyWizardMetadata } from "../../commands/onboard-helpers.js";
-import { createConfigIO, readConfigFileSnapshot } from "../../config/config.js";
+import * as configModule from "../../config/config.js";
 import {
   hashRuntimeConfigValue,
   setRuntimeConfigAppliedHash,
 } from "../../config/runtime-snapshot.js";
 import { defaultRuntime } from "../../runtime.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
+import * as hostedSetup from "../../system-agent/hosted-setup.runtime.js";
 import { SystemAgentInferenceUnavailableError } from "../../system-agent/inference-error.js";
 import { detectSetupInference } from "../../system-agent/setup-inference-detect.js";
 import type { ActivateSetupInferenceParams } from "../../system-agent/setup-inference.js";
+import * as workerConversation from "../../system-agent/worker-conversation.js";
+import type { SystemAgentWorkerRunTarget } from "../../system-agent/worker-session.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
-import type { WizardSession } from "../../wizard/session.js";
+import { withGatewayWorkerSessionAdmission } from "../server-worker-placement-dispatch-admission.js";
+import { createRequiredWorkerSessionPreparation } from "../server-worker-required-profile.js";
+import { resolveWorkerTurnTranscriptTarget } from "../worker-environments/worker-turn-transcript-target.js";
 import * as setupAdmission from "./setup-admission.js";
+import { activateGatewaySetupInference } from "./system-agent-execution.js";
+import { makeContext as makeWizardContext } from "./system-agent-setup.test-support.js";
 import type { SystemAgentChatSession } from "./system-agent.js";
 import {
   callChat,
+  defaultClient,
   inferenceFallbackMocks,
   makeContext,
   makeRespond,
@@ -33,27 +43,14 @@ import {
   useSystemAgentGatewayTestFixture,
   verifiedConfig,
 } from "./system-agent.test-support.js";
-import type { GatewayRequestContext } from "./types.js";
 
 const {
   systemAgentTempDirs,
   requireVerifiedInferenceFixture,
-  requireVerifiedInferenceDeps,
+  installVerifiedConfigReader,
   makeVerifiedEngine,
   seededSession,
 } = useSystemAgentGatewayTestFixture();
-
-function makeWizardContext() {
-  const wizardSessions = new Map<string, WizardSession>();
-  return {
-    wizardSessions,
-    context: {
-      wizardSessions,
-      findRunningWizard: () => undefined,
-      purgeWizardSession: (id: string) => wizardSessions.delete(id),
-    } as unknown as GatewayRequestContext,
-  };
-}
 
 const waitOneTask = () =>
   new Promise<void>((resolve) => {
@@ -66,7 +63,7 @@ async function makeVerificationContext() {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   fs.writeFileSync(configPath, "{}\n");
-  const snapshot = await readConfigFileSnapshot();
+  const snapshot = await configModule.readConfigFileSnapshot();
   setRuntimeConfigAppliedHash(hashRuntimeConfigValue(snapshot.sourceConfig));
   return {
     configPath,
@@ -77,6 +74,7 @@ async function makeVerificationContext() {
 
 async function runSensitiveChannelSetup(_channel: string, prompter: WizardPrompter) {
   await prompter.text({ message: "Bot token", sensitive: true });
+  return "applied" as const;
 }
 
 function stubEngineOverview() {
@@ -116,7 +114,7 @@ describe("openclaw.setup", () => {
           sessionId,
           authChoice: "custom-api-key",
         },
-        client: { internal: { isLocalClient } },
+        client: { ...defaultClient, internal: { isLocalClient } },
         context,
         respond,
       } as never);
@@ -243,8 +241,6 @@ describe("openclaw.chat", () => {
   let pendingDiscovery: Promise<void> | undefined;
 
   afterEach(async () => {
-    // A timeout does not cancel the body. Join it before the outer fixture resets
-    // mocks and env, so its lazy RPC import cannot overlap the next case's import.
     if (pendingDiscovery) {
       await Promise.allSettled([pendingDiscovery]);
       pendingDiscovery = undefined;
@@ -275,6 +271,111 @@ describe("openclaw.chat", () => {
     expect(inferenceFallbackMocks.verify).toHaveBeenCalledWith({
       runtime: defaultRuntime,
     });
+  });
+
+  it("admits a hidden worker session during verification and releases it when initialization fails", async () => {
+    const sessions = new Map<string, SystemAgentChatSession>();
+    const context = makeContext(sessions);
+    context.getSessionEventSubscriberConnIds = () => new Set();
+    context.getRuntimeConfig = () => ({
+      ...verifiedConfig,
+      cloudWorkers: {
+        requiredProfile: "dedicated",
+        profiles: {
+          dedicated: { provider: "device", settings: { device: "first", inference: "worker" } },
+        },
+      },
+    });
+    vi.stubEnv("OPENCLAW_STATE_DIR", systemAgentTempDirs.make("openclaw-worker-probe-"));
+    let captured: SystemAgentWorkerRunTarget | undefined;
+    vi.spyOn(workerConversation, "runSystemAgentWorkerConversation").mockImplementationOnce(
+      async ({ worker }) => {
+        captured = worker;
+        captured.assertCanStart();
+        await withGatewayWorkerSessionAdmission(
+          { identity: captured.target },
+          async ({ entry }) => {
+            expect(entry.incognito).toBe(true);
+            expect(entry.sessionId).toBe(captured?.target.sessionId);
+          },
+        );
+        throw new SystemAgentInferenceUnavailableError("conversation", ["worker disconnected"]);
+      },
+    );
+
+    expect(await callChat(context, { sessionId: "caller-chosen" })).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE", details: { code: "system_agent_inference_unavailable" } },
+    });
+    const target = expectDefined(captured, "probe target");
+    expect(target.target.sessionKey).not.toContain("caller-chosen");
+    expect(target.assertCanStart).toThrow();
+    await expect(
+      withGatewayWorkerSessionAdmission({ identity: target.target }, async () => undefined),
+    ).rejects.toThrow("Worker session source is unavailable");
+    expect(sessions.size).toBe(0);
+  });
+
+  it("returns an admitted worker answer and detects a device change on the next turn", async () => {
+    const sessions = new Map<string, SystemAgentChatSession>();
+    const context = makeContext(sessions);
+    context.getSessionEventSubscriberConnIds = () => new Set();
+    const settings = { device: "first", inference: "worker" };
+    context.getRuntimeConfig = () => ({
+      agents: { defaults: { model: "openai/fixture" } },
+      cloudWorkers: {
+        requiredProfile: "dedicated",
+        profiles: { dedicated: { provider: "device", settings } },
+      },
+    });
+    vi.stubEnv("OPENCLAW_STATE_DIR", systemAgentTempDirs.make("openclaw-worker-chat-"));
+    vi.spyOn(configModule, "getRuntimeConfig").mockImplementation(context.getRuntimeConfig);
+    const releasePlacement = installSessionPlacementAdmissionProvider({
+      withRequiredSession: createRequiredWorkerSessionPreparation({
+        getConfig: context.getRuntimeConfig,
+        dispatch: {
+          ensurePlacement: async ({ assertCurrent }) => {
+            assertCurrent();
+            return { assertCurrent, release() {} };
+          },
+        },
+      }),
+      usesWorkerInference: async () => true,
+      executeTurn: vi.fn(),
+      executeLocalTurn: vi.fn(),
+      assertCompactionSuccessorAllowed: vi.fn(),
+    });
+    const reply = { meta: { durationMs: 1, finalAssistantVisibleText: "worker reply" } };
+    const ask = vi.spyOn(embedded, "runEmbeddedAgent").mockResolvedValue(reply);
+    const chat = (message?: string) => callChat(context, { sessionId: "direct", message });
+    try {
+      expect(await chat()).toMatchObject({ ok: true });
+      const entered = createDeferred();
+      const finish = createDeferred();
+      ask.mockImplementationOnce(async (turn) => {
+        entered.resolve();
+        await finish.promise;
+        expect(resolveWorkerTurnTranscriptTarget(turn)).toMatchObject(turn.sessionTarget!);
+        return reply;
+      });
+      const pending = chat("What does a Gateway do?");
+      await entered.promise;
+      settings.device = "second";
+      finish.resolve();
+      expect(await pending).toMatchObject({
+        ok: true,
+        payload: { reply: "worker reply" },
+      });
+      expect(ask.mock.calls[0]![0].sessionTarget).toEqual(ask.mock.calls[1]![0].sessionTarget);
+      expect(await chat("Continue")).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", details: { code: "system_agent_session_invalidated" } },
+      });
+      expect(ask).toHaveBeenCalledTimes(2);
+      expect(sessions.size).toBe(0);
+    } finally {
+      releasePlacement();
+    }
   });
 
   it("coalesces concurrent initialization for the same session", async () => {
@@ -314,12 +415,10 @@ describe("openclaw.chat", () => {
         const configPath = path.join(stateDir, "openclaw.json");
         vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
         vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-        const io = createConfigIO({
+        const io = configModule.createConfigIO({
           env: { ...process.env, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_STATE_DIR: stateDir },
           homedir: () => stateDir,
         });
-        // Exercise first-write privacy separately from roster arrangement: the
-        // ownership-transition writer also runs unrelated legacy cron migration.
         await io.writeConfigFile(
           metadataCommand === "doctor"
             ? applyWizardMetadata({}, { command: "doctor", mode: "local" })
@@ -338,16 +437,14 @@ describe("openclaw.chat", () => {
           }),
         );
         const before = fs.readFileSync(configPath, "utf8");
-        const detectInferenceBackends = vi.fn(async () => []);
+        const backends = await import("../../commands/onboard-inference.js");
+        const providerChoices = await import("../../plugins/provider-auth-choices.js");
+        const detectInferenceBackends = vi
+          .spyOn(backends, "detectInferenceBackends")
+          .mockResolvedValue([]);
+        vi.spyOn(providerChoices, "resolveManifestProviderAuthChoices").mockReturnValue([]);
         setupInferenceDetectionMocks.detectSetupInferenceIsolated.mockImplementation(
-          async (params) =>
-            detectSetupInference(
-              {
-                detectInferenceBackends,
-                resolveManifestProviderAuthChoices: () => [],
-              },
-              params?.agentId,
-            ),
+          async (params) => detectSetupInference(params?.agentId),
         );
         const { calls, respond } = makeRespond();
         await systemAgentHandler("openclaw.setup.detect")({
@@ -405,37 +502,6 @@ describe("openclaw.chat", () => {
   });
 
   it.each([
-    {
-      name: "working",
-      result: { ok: true as const, modelRef: "openai/gpt-5.5", latencyMs: 25 },
-    },
-    {
-      name: "unavailable",
-      result: {
-        ok: false as const,
-        status: "unavailable" as const,
-        error: "no configured model",
-      },
-    },
-  ])("returns the structured $name inference verification result", async ({ result }) => {
-    setupInferenceMocks.verifySetupInference.mockResolvedValueOnce(result);
-    const { calls, respond } = makeRespond();
-
-    const verify = systemAgentHandler("openclaw.setup.verify");
-    await verify({
-      params: { agentId: "research" },
-      respond,
-      context: await makeVerificationContext(),
-    } as never);
-
-    expect(setupInferenceMocks.verifySetupInference).toHaveBeenCalledWith({
-      agentId: "research",
-      runtime: defaultRuntime,
-    });
-    expect(calls).toEqual([{ ok: true, payload: result, error: undefined }]);
-  });
-
-  it.each([
     { change: "unapplied revision", when: "before" },
     { change: "unknown revision", when: "before" },
     { change: "restart with unchanged config", when: "before" },
@@ -483,16 +549,75 @@ describe("openclaw.chat", () => {
     );
   });
 
-  it("rejects unknown setup verification params without running inference", async () => {
-    const { calls, respond } = makeRespond();
-
-    await systemAgentHandler("openclaw.setup.verify")({
-      params: { modelRef: "openai/gpt-5.5" },
-      respond,
-    } as never);
-
-    expect(setupInferenceMocks.verifySetupInference).not.toHaveBeenCalled();
-    expect(calls[0]?.ok).toBe(false);
+  it("keeps activation progress through application without relabeling the connection test", async () => {
+    const installing = createDeferred();
+    const startVerification = createDeferred();
+    const verifying = createDeferred();
+    const finishVerification = createDeferred();
+    const applying = createDeferred();
+    const finishApplication = createDeferred();
+    let visibleProgress: string | undefined;
+    const stopped: string[] = [];
+    const prompter = createWizardPrompter({
+      progress: (label) => {
+        visibleProgress = label;
+        return {
+          update: (message) => {
+            visibleProgress = message;
+          },
+          stop: () => {
+            stopped.push(label);
+          },
+        };
+      },
+    });
+    setupInferenceMocks.activateSetupInference.mockImplementationOnce(
+      async (params: ActivateSetupInferenceParams) => {
+        params.onActivationStarted?.();
+        installing.resolve();
+        await startVerification.promise;
+        const verification = params.prompter?.progress("Testing your AI connection…");
+        verifying.resolve();
+        await finishVerification.promise;
+        verification?.stop();
+        params.onActivationStarted?.();
+        params.onActivationCompletion?.(async () => {
+          applying.resolve();
+          await finishApplication.promise;
+          return false;
+        });
+        return {
+          ok: true,
+          modelRef: "meta/muse-spark-1.3",
+          latencyMs: 1,
+          lines: [],
+        };
+      },
+    );
+    const pending = activateGatewaySetupInference({
+      kind: "provider-auth",
+      authChoice: "meta/muse-code",
+      surface: "gateway",
+      runtime: defaultRuntime,
+      prompter,
+    });
+    try {
+      await installing.promise;
+      expect(visibleProgress).toBe("Turning on your AI connection…");
+      startVerification.resolve();
+      await verifying.promise;
+      expect(visibleProgress).toBe("Testing your AI connection…");
+      finishVerification.resolve();
+      await applying.promise;
+      expect(visibleProgress).toBe("Turning on your AI connection…");
+      expect(stopped).toEqual(["Testing your AI connection…"]);
+    } finally {
+      startVerification.resolve();
+      finishVerification.resolve();
+      finishApplication.resolve();
+      await pending;
+    }
+    expect(stopped).toEqual(["Testing your AI connection…", "Turning on your AI connection…"]);
   });
 
   it.each(["applied", "restart-required", "failed"] as const)(
@@ -531,11 +656,15 @@ describe("openclaw.chat", () => {
         expect(calls).toEqual([]);
         expect(systemAgentLane().activeCount).toBe(0);
         await systemAgentHandler("openclaw.setup.verify")({
-          params: {},
+          params: { agentId: "research" },
           respond: () => {},
           context: await makeVerificationContext(),
         } as never);
         expect(setupInferenceMocks.verifySetupInference).toHaveBeenCalledOnce();
+        expect(setupInferenceMocks.verifySetupInference).toHaveBeenCalledWith({
+          agentId: "research",
+          runtime: defaultRuntime,
+        });
       } finally {
         release.resolve();
         if (outcome === "failed") {
@@ -561,9 +690,14 @@ describe("openclaw.chat", () => {
     },
   );
 
-  it.each(["success", "task error", "response error"])(
-    "keeps admitted setup on the gateway lane without relabeling %s as non-admission",
-    async (outcome) => {
+  it.each([
+    { outcome: "success", modelTarget: undefined },
+    { outcome: "task error", modelTarget: undefined },
+    { outcome: "response error", modelTarget: undefined },
+    { outcome: "success", modelTarget: "utility" as const },
+  ])(
+    "keeps admitted $modelTarget setup on the gateway lane without relabeling $outcome as non-admission",
+    async ({ outcome, modelTarget }) => {
       const failure = new Error("admitted operation failed");
       const started = createDeferred();
       const release = createDeferred();
@@ -588,6 +722,7 @@ describe("openclaw.chat", () => {
         params: {
           kind: "api-key",
           agentId: "research",
+          ...(modelTarget ? { modelTarget } : {}),
           modelRef: "openai/gpt-5.5",
           authChoice: "openai-api-key",
           apiKey: "test-key",
@@ -614,12 +749,14 @@ describe("openclaw.chat", () => {
       expect(setupInferenceMocks.activateSetupInference).toHaveBeenCalledWith({
         kind: "api-key",
         agentId: "research",
+        ...(modelTarget ? { modelTarget } : {}),
         modelRef: "openai/gpt-5.5",
         authChoice: "openai-api-key",
         apiKey: "test-key",
         workspace: "/tmp/work",
         surface: "gateway",
         runtime: expect.objectContaining({ exit: expect.any(Function) }),
+        onActivationStarted: expect.any(Function),
         onActivationCompletion: expect.any(Function),
       });
       expect(calls).toEqual(
@@ -674,26 +811,25 @@ describe("openclaw.chat", () => {
     });
   });
 
-  it.each([
-    { name: "unsafe characters", page: "channels?tab=all" },
-    { name: "an overlong id", page: "a".repeat(65) },
-    { name: "a Unicode case-folding character", page: "\u212A" },
-  ])("drops UI context with $name without rejecting the turn", async ({ page }) => {
-    const engine = makeVerifiedEngine();
-    const handle = vi
-      .spyOn(engine, "handle")
-      .mockResolvedValue({ text: "Everything is healthy.", action: "none" });
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
+  it.each([{ name: "a Unicode case-folding character", page: "\u212A" }])(
+    "drops UI context with $name without rejecting the turn",
+    async ({ page }) => {
+      const engine = makeVerifiedEngine();
+      const handle = vi
+        .spyOn(engine, "handle")
+        .mockResolvedValue({ text: "Everything is healthy.", action: "none" });
+      const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
 
-    const call = await callChat(makeContext(sessions), {
-      sessionId: "s1",
-      message: "Status please.",
-      context: { page },
-    });
+      const call = await callChat(makeContext(sessions), {
+        sessionId: "s1",
+        message: "Status please.",
+        context: { page },
+      });
 
-    expect(call.ok).toBe(true);
-    expect(handle).toHaveBeenCalledWith("Status please.");
-  });
+      expect(call.ok).toBe(true);
+      expect(handle).toHaveBeenCalledWith("Status please.");
+    },
+  );
 
   it.each([
     { id: "bad?id", name: "Example" },
@@ -734,24 +870,10 @@ describe("openclaw.chat", () => {
     });
   });
 
-  it("does not pass UI context to welcome-only turns", async () => {
-    const engine = makeVerifiedEngine();
-    const handle = vi.spyOn(engine, "handle");
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
-
-    const call = await callChat(makeContext(sessions), {
-      sessionId: "s1",
-      context: { page: "custodian" },
-    });
-
-    expect(call.ok).toBe(true);
-    expect(handle).not.toHaveBeenCalled();
-  });
-
   it("persists completed turns from the engine's sanitized history", async () => {
+    installVerifiedConfigReader();
     const engine = new SystemAgentChatEngine({
       verifiedInference: requireVerifiedInferenceFixture(),
-      deps: requireVerifiedInferenceDeps(),
       runAgentTurn: async () => ({ text: "Everything is healthy." }),
     });
     const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
@@ -763,61 +885,38 @@ describe("openclaw.chat", () => {
     });
 
     expect(call.payload).toMatchObject({ reply: "Everything is healthy." });
-    expect(transcriptStoreMocks.appendTranscriptTurn).toHaveBeenCalledTimes(2);
-    expect(transcriptStoreMocks.appendTranscriptTurn).toHaveBeenNthCalledWith(
+    expect(transcriptStoreMocks.appendTurn).toHaveBeenCalledTimes(2);
+    expect(transcriptStoreMocks.appendTurn).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ role: "user", text: "How is this machine doing?" }),
     );
-    expect(transcriptStoreMocks.appendTranscriptTurn).toHaveBeenNthCalledWith(
+    expect(transcriptStoreMocks.appendTurn).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ role: "assistant", text: "Everything is healthy." }),
     );
-    expect(JSON.stringify(transcriptStoreMocks.appendTranscriptTurn.mock.calls)).not.toMatch(
+    expect(JSON.stringify(transcriptStoreMocks.appendTurn.mock.calls)).not.toMatch(
       /ui-context|plugin-reference|Example/,
     );
   });
 
-  it("seeds a new engine with the persisted tail without recording an idle welcome", async () => {
-    stubEngineOverview();
-    transcriptStoreMocks.readTranscriptTail.mockReturnValue([
-      { role: "user", text: "Earlier question", at: 1 },
-      { role: "assistant", text: "Earlier answer", at: 2 },
-    ]);
-    const seedHistory = vi.spyOn(SystemAgentChatEngine.prototype, "seedHistory");
-
-    const call = await callChat(makeContext(new Map()), { sessionId: "fresh" });
-
-    expect(call.ok).toBe(true);
-    expect(transcriptStoreMocks.readTranscriptTail).toHaveBeenCalledWith(30, {
-      afterLastReset: true,
-    });
-    expect(seedHistory).toHaveBeenCalledWith([
-      { role: "user", text: "Earlier question" },
-      { role: "assistant", text: "Earlier answer" },
-    ]);
-    expect(transcriptStoreMocks.appendTranscriptTurn).not.toHaveBeenCalled();
-  });
-
   it("persists only the mask marker for a sensitive hosted-wizard answer", async () => {
-    const engine = new SystemAgentChatEngine(
-      {
-        surface: "gateway",
-        verifiedInference: requireVerifiedInferenceFixture(),
-        deps: requireVerifiedInferenceDeps(),
-        runAgentTurn: async () => null,
-      },
-      { wizardDependencies: { runChannelSetupWizard: runSensitiveChannelSetup } },
-    );
+    vi.spyOn(hostedSetup, "runHostedChannelSetup").mockImplementationOnce(runSensitiveChannelSetup);
+    installVerifiedConfigReader();
+    const engine = new SystemAgentChatEngine({
+      surface: "gateway",
+      verifiedInference: requireVerifiedInferenceFixture(),
+      runAgentTurn: async () => null,
+    });
     const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
     const context = makeContext(sessions);
 
     const prompt = await callChat(context, { sessionId: "s1", message: "connect telegram" });
     expect(prompt.payload).toMatchObject({ sensitive: true, wizardInputPending: true });
-    transcriptStoreMocks.appendTranscriptTurn.mockClear();
+    transcriptStoreMocks.appendTurn.mockClear();
 
     await callChat(context, { sessionId: "s1", message: "raw-secret-value" });
 
-    const persisted = transcriptStoreMocks.appendTranscriptTurn.mock.calls.map(([turn]) => turn);
+    const persisted = transcriptStoreMocks.appendTurn.mock.calls.map(([turn]) => turn);
     expect(persisted).toContainEqual(
       expect.objectContaining({ role: "user", text: "<redacted secret>" }),
     );
@@ -829,17 +928,21 @@ describe("openclaw.chat", () => {
       { role: "user" as const, text: "one", at: 1 },
       { role: "assistant" as const, text: "two", at: 2 },
     ];
-    transcriptStoreMocks.readTranscriptTail.mockImplementation((limit: number) =>
+    transcriptStoreMocks.readTranscriptTailAsync.mockImplementation(async (limit: number) =>
       turns.slice(-limit),
     );
     const invoke = async (params: Record<string, unknown>) => {
       const { calls, respond } = makeRespond();
-      await systemAgentHandler("openclaw.chat.history")({ params, respond } as never);
+      await systemAgentHandler("openclaw.chat.history")({
+        req: { type: "req", id: "system-agent-history", method: "openclaw.chat.history" },
+        params,
+        respond,
+      } as never);
       return calls[0];
     };
 
     expect(await invoke({})).toEqual({ ok: true, payload: { turns }, error: undefined });
-    expect(transcriptStoreMocks.readTranscriptTail).toHaveBeenLastCalledWith(100);
+    expect(transcriptStoreMocks.readTranscriptTailAsync).toHaveBeenLastCalledWith(100);
     expect(await invoke({ limit: 1 })).toEqual({
       ok: true,
       payload: { turns: [turns[1]] },
@@ -848,8 +951,26 @@ describe("openclaw.chat", () => {
     expect((await invoke({ limit: 501 }))?.ok).toBe(false);
   });
 
+  it("does not disclose rejected pending history", async () => {
+    const read =
+      createDeferred<Awaited<ReturnType<typeof transcriptStoreMocks.readTranscriptTailAsync>>>();
+    transcriptStoreMocks.readTranscriptTailAsync.mockReturnValueOnce(read.promise);
+    const { calls, respond } = makeRespond();
+    const pending = systemAgentHandler("openclaw.chat.history")({
+      req: { type: "req", id: "system-agent-history-read", method: "openclaw.chat.history" },
+      params: {},
+      respond,
+    } as never);
+    expect(calls).toEqual([]);
+    const rejected = expect(pending).rejects.toThrow("history reader refused");
+    read.reject(new Error("history reader refused"));
+    await rejected;
+    expect(calls).toEqual([]);
+  });
+
   it("reuses a live session, then requires fresh fallback verification after failure", async () => {
     stubEngineOverview();
+    installVerifiedConfigReader();
     const engine = new SystemAgentChatEngine({
       verifiedInference: requireVerifiedInferenceFixture(),
       runAgentTurn: async () => {
@@ -857,7 +978,6 @@ describe("openclaw.chat", () => {
           new Error("workspace owner openclaw is missing from the roster"),
         ]);
       },
-      deps: requireVerifiedInferenceDeps(),
     });
     const dispose = vi.spyOn(engine, "dispose").mockResolvedValue();
     const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);

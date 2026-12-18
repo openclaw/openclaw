@@ -5,3 +5,7 @@ export function isLoopbackHostname(hostname: string): boolean {
     (/^127(?:\.\d{1,3}){3}$/.test(host) && host.split(".").every((octet) => Number(octet) <= 255))
   );
 }
+
+export function isLocalPortalHostname(hostname: string): boolean {
+  return isLoopbackHostname(hostname) || hostname.trim().toLowerCase().endsWith(".localhost");
+}

@@ -1,4 +1,3 @@
-/** Shared model registry fixtures with joined agent-database cleanup. */
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach } from "vitest";
@@ -26,7 +25,7 @@ export function installModelRegistryTestFixtures() {
     root: unknown;
     pluginRelativePath: string;
     pluginCatalog: unknown;
-  }): string {
+  }): Promise<string> {
     return writeModelsJsonWithPluginCatalogs({
       root: params.root,
       pluginCatalogs: [
@@ -38,16 +37,16 @@ export function installModelRegistryTestFixtures() {
     });
   }
 
-  function writeModelsJsonWithPluginCatalogs(params: {
+  async function writeModelsJsonWithPluginCatalogs(params: {
     root: unknown;
     pluginCatalogs: Array<{
       pluginRelativePath: string;
       pluginCatalog: unknown;
     }>;
-  }): string {
+  }): Promise<string> {
     const file = writeModelsJson(params.root);
     const dir = dirname(file);
-    replacePersistedPluginModelCatalogs({
+    await replacePersistedPluginModelCatalogs({
       agentDir: dir,
       pluginCatalogWrites: Object.fromEntries(
         params.pluginCatalogs.map((pluginCatalog) => [
@@ -69,8 +68,6 @@ export function pluginOwnerSnapshot(providerId: string, pluginId: string, enable
 export function pluginOwnerSnapshotEntries(
   entries: Array<{ providerId: string; pluginId: string; enabled?: boolean }>,
 ) {
-  // The registry only trusts generated provider catalogs that are still owned by
-  // an enabled plugin in the current metadata snapshot.
   return {
     index: {
       plugins: entries.map((entry) => ({

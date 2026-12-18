@@ -14,7 +14,6 @@ import type { ModelProviderCapability } from "./models-auth-status.types.js";
 
 export function resolveModelProviderCapabilities(params: {
   config: OpenClawConfig;
-  env?: NodeJS.ProcessEnv;
   metadataSnapshot: PluginMetadataSnapshot;
   workspaceDir: string;
 }): {
@@ -23,7 +22,7 @@ export function resolveModelProviderCapabilities(params: {
 } {
   const lookup = {
     ...params,
-    env: params.env ?? process.env,
+    env: process.env,
     includeUntrustedWorkspacePlugins: false,
   };
   const resolveProvider = (provider: string) => resolveProviderIdForAuth(provider, lookup);
@@ -39,13 +38,17 @@ export function resolveModelProviderCapabilities(params: {
   const loginOptions = listProviderLoginOptions(loginChoices);
   for (const choice of resolveManifestProviderAuthChoices(lookup)) {
     const provider = resolveProvider(choice.providerId);
-    // Setup descriptors also include tools and media-only services, not just model accounts.
     if (!modelProviders.has(provider) || !supportsSetupTextInference(choice.onboardingScopes)) {
       continue;
     }
     const current = capabilities.get(provider);
     const apiKeySupported = choice.methodId === "api-key";
     const quickApiKeySetup = apiKeySupported && supportsSetupManualSecret(choice);
+    const quickApiKeyGroupLabel =
+      current?.quickApiKeyGroupLabel ?? (quickApiKeySetup ? choice.groupLabel : undefined);
+    const quickApiKeyLabel =
+      current?.quickApiKeyLabel ?? (quickApiKeySetup ? choice.choiceLabel : undefined);
+    const groupId = current?.groupId ?? choice.groupId?.trim();
     const providerLoginOptions = loginOptions.filter(
       (option) => resolveProvider(option.brandId) === provider,
     );
@@ -53,6 +56,10 @@ export function resolveModelProviderCapabilities(params: {
       provider,
       apiKeySupported: current?.apiKeySupported === true || apiKeySupported,
       quickApiKeySetup: current?.quickApiKeySetup === true || quickApiKeySetup,
+      ...(quickApiKeyGroupLabel ? { quickApiKeyGroupLabel } : {}),
+      ...(quickApiKeyLabel ? { quickApiKeyLabel } : {}),
+      ...(groupId ? { groupId } : {}),
+      ...(current?.featured || choice.onboardingFeatured === true ? { featured: true } : {}),
       ...(providerLoginOptions.length > 0 ? { loginOptions: providerLoginOptions } : {}),
     });
   }

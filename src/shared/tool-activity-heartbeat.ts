@@ -1,23 +1,20 @@
 import { resolveGlobalSingleton } from "./global-singleton.js";
 import { notifyListeners } from "./listeners.js";
 
-const { runListeners, runLastActivityMs } = resolveGlobalSingleton(
+const { runListeners } = resolveGlobalSingleton(
   Symbol.for("openclaw.toolActivityHeartbeat"),
   () => ({
     runListeners: new Map<string, Set<() => void>>(),
-    runLastActivityMs: new Map<string, number>(),
   }),
   (state) => {
     for (const listeners of state.runListeners.values()) {
       notifyListeners(listeners, undefined);
     }
     state.runListeners.clear();
-    state.runLastActivityMs.clear();
   },
 );
 
 export function notifyToolActivity(runId: string): void {
-  runLastActivityMs.set(runId, Date.now());
   const listeners = runListeners.get(runId);
   if (!listeners) {
     return;
@@ -36,17 +33,12 @@ export function onToolActivity(runId: string, listener: () => void): () => void 
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) {
+    if (listeners.size === 0 && runListeners.get(runId) === listeners) {
       runListeners.delete(runId);
     }
   };
 }
 
-export function getLastToolActivityMs(runId: string): number {
-  return runLastActivityMs.get(runId) ?? 0;
-}
-
 export function clearToolActivityRun(runId: string): void {
   runListeners.delete(runId);
-  runLastActivityMs.delete(runId);
 }

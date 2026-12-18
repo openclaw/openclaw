@@ -1,19 +1,23 @@
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:https";
+import { createServer as createTcpServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Page } from "playwright";
+import { expect } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.ts";
 import {
   PROXY_FIXTURE_CERTIFICATE,
   PROXY_FIXTURE_KEY,
 } from "../../../src/test-helpers/proxy-tls-fixture.ts";
-import { getFreePort } from "../../../src/test-utils/ports.ts";
+import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 
 export const loginProvider = "browser-login-fixture";
 const loginCredential = "synthetic-browser-login-key";
@@ -32,15 +36,12 @@ export type ProviderBrowserLoginOptions = {
   cwd?: string;
   entrypoint?: string[];
   bootstrap?: ProviderBrowserLoginBootstrap;
+  firstRun?: boolean;
+  beforeModelListing?: () => Promise<void>;
+  agents?: OpenClawConfig["agents"];
 };
 
-const bootstrapSource: ProviderBrowserLoginBootstrap = async ({
-  startCandidate,
-  seedConversation,
-}) => {
-  await startCandidate();
-  await seedConversation();
-};
+export const localModelName = "Local fixture model";
 
 export async function startProviderBrowserLoginFixture(options: ProviderBrowserLoginOptions = {}) {
   const instance = await createOpenClawTestInstance({
@@ -63,64 +64,67 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
   const authorizations: Array<{ state: string; redirect: string }> = [];
   const codes = new Map<string, string>();
   const requests: string[] = [];
+  const loginAgents: string[] = [];
+  let edgeReservation: Awaited<ReturnType<typeof reserveTestPortListener>> | undefined;
   const provider = createServer(
     { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
     (request, response) => {
       void (async () => {
-        const url = new URL(request.url ?? "/", "https://provider.fixture");
-        requests.push(url.pathname);
-        if (url.pathname === "/authorize") {
-          const state = url.searchParams.get("state");
-          const redirect = url.searchParams.get("redirect_uri");
-          if (!state || !redirect || new URL(redirect).origin !== loginOrigin) {
-            response.writeHead(400).end("Unexpected callback origin");
-            return;
+        try {
+          const url = new URL(request.url ?? "/", "https://provider.fixture");
+          requests.push(url.pathname);
+          const json = (value: unknown) => {
+            response.setHeader("Content-Type", "application/json");
+            response.end(JSON.stringify(value));
+          };
+          if (url.pathname === "/authorize") {
+            const state = url.searchParams.get("state");
+            const redirect = url.searchParams.get("redirect_uri");
+            if (!state || !redirect || new URL(redirect).origin !== loginOrigin) {
+              return response.writeHead(400).end("Unexpected callback origin");
+            }
+            authorizations.push({ state, redirect });
+            loginAgents.push(url.searchParams.get("agent") ?? "");
+            response.setHeader("Content-Type", "text/html; charset=utf-8");
+            return response.end(
+              `<!doctype html><title>Fixture provider</title><h1>Authorize fixture account</h1><form action="/complete"><input type="hidden" name="state" value="${state}"><button>Approve sign-in</button></form>`,
+            );
           }
-          authorizations.push({ state, redirect });
-          response.setHeader("Content-Type", "text/html; charset=utf-8");
-          response.end(
-            `<!doctype html><title>Fixture provider</title><h1>Authorize fixture account</h1><form action="/complete"><input type="hidden" name="state" value="${state}"><button>Approve sign-in</button></form>`,
-          );
-          return;
-        }
-        if (url.pathname === "/complete") {
-          const state = url.searchParams.get("state");
-          const authorization = authorizations.find((entry) => entry.state === state);
-          if (!authorization) {
-            response.writeHead(400).end();
-            return;
+          if (url.pathname === "/complete") {
+            const state = url.searchParams.get("state");
+            const authorization = authorizations.find((entry) => entry.state === state);
+            if (!authorization) {
+              return response.writeHead(400).end();
+            }
+            const code = `fixture-code-${authorizations.length}`;
+            codes.set(code, authorization.state);
+            const callback = new URL(authorization.redirect);
+            callback.searchParams.set("state", authorization.state);
+            callback.searchParams.set("code", code);
+            return response.writeHead(302, { Location: callback.href }).end();
           }
-          const code = `fixture-code-${authorizations.length}`;
-          codes.set(code, authorization.state);
-          const callback = new URL(authorization.redirect);
-          callback.searchParams.set("state", authorization.state);
-          callback.searchParams.set("code", code);
-          response.writeHead(302, { Location: callback.href }).end();
-          return;
-        }
-        if (url.pathname === "/token") {
-          let body = "";
-          for await (const chunk of request) {
-            body += chunk.toString();
+          if (url.pathname === "/token") {
+            let body = "";
+            for await (const chunk of request) {
+              body += chunk.toString();
+            }
+            const { code, state } = JSON.parse(body);
+            if (
+              typeof code !== "string" ||
+              typeof state !== "string" ||
+              codes.get(code) !== state
+            ) {
+              return response.writeHead(401).end();
+            }
+            codes.delete(code);
+            return json({ key: loginCredential });
           }
-          const { code, state } = JSON.parse(body);
-          if (typeof code !== "string" || typeof state !== "string" || codes.get(code) !== state) {
-            response.writeHead(401).end();
-            return;
+          if (request.headers.authorization !== `Bearer ${loginCredential}`) {
+            return response.writeHead(401).end();
           }
-          codes.delete(code);
-          response.setHeader("Content-Type", "application/json");
-          response.end(JSON.stringify({ key: loginCredential }));
-          return;
-        }
-        if (request.headers.authorization !== `Bearer ${loginCredential}`) {
-          response.writeHead(401).end();
-          return;
-        }
-        response.setHeader("Content-Type", "application/json");
-        if (url.pathname === "/models") {
-          response.end(
-            JSON.stringify([
+          if (url.pathname === "/models") {
+            await options.beforeModelListing?.();
+            json([
               {
                 id: "ready",
                 name: "Signed-in fixture model",
@@ -130,46 +134,41 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
                 maxTokens: 4096,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               },
-            ]),
-          );
-        } else if (url.pathname === "/chat/completions") {
-          response.setHeader("Content-Type", "text/event-stream");
-          response.end(
-            [
-              {
-                id: "fixture-reply",
-                object: "chat.completion.chunk",
-                created: 1,
-                model: "ready",
-                choices: [
-                  {
-                    index: 0,
-                    delta: { role: "assistant", content: "Signed-in fixture reply" },
-                    finish_reason: null,
-                  },
-                ],
-              },
-              {
-                id: "fixture-reply",
-                object: "chat.completion.chunk",
-                created: 1,
-                model: "ready",
-                choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-              },
-            ]
-              .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
-              .join("") + "data: [DONE]\n\n",
-          );
-        } else {
-          response.writeHead(404).end();
+            ]);
+          } else if (url.pathname === "/chat/completions") {
+            response.setHeader("Content-Type", "text/event-stream");
+            response.end(
+              [
+                {
+                  delta: { role: "assistant", content: "Signed-in fixture reply" },
+                  finish_reason: null,
+                },
+                { delta: {}, finish_reason: "stop" },
+              ]
+                .map(
+                  (choice) =>
+                    `data: ${JSON.stringify({
+                      id: "fixture-reply",
+                      object: "chat.completion.chunk",
+                      created: 1,
+                      model: "ready",
+                      choices: [{ index: 0, ...choice }],
+                    })}\n\n`,
+                )
+                .join("") + "data: [DONE]\n\n",
+            );
+          } else {
+            response.setHeader("Content-Type", "application/json");
+            response.writeHead(404).end();
+          }
+        } catch (error) {
+          console.error("Provider browser login fixture failed", error);
+          if (!response.headersSent) {
+            response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+          }
+          response.end("Provider browser login fixture failed");
         }
-      })().catch((error: unknown) => {
-        console.error("Provider browser login fixture failed", error);
-        if (!response.headersSent) {
-          response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
-        }
-        response.end("Provider browser login fixture failed");
-      });
+      })();
     },
   );
   const close = async () => {
@@ -184,11 +183,18 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
         }
       },
       () => instance.cleanup(),
+      () => (edgeReservation?.listener.listening ? edgeReservation.releaseListener() : undefined),
+      () => edgeReservation?.claim.release(),
     );
   };
   try {
     await fs.mkdir(root);
-    const edgePort = await getFreePort();
+    const reservation = await reserveTestPortListener({
+      offsets: [0],
+      createListener: createTcpServer,
+    });
+    edgeReservation = reservation;
+    const edgePort = reservation.claim.port;
     await fs.writeFile(certPath, PROXY_FIXTURE_CERTIFICATE);
     await fs.writeFile(keyPath, PROXY_FIXTURE_KEY, { mode: 0o600 });
     const shim = fileURLToPath(
@@ -236,12 +242,39 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
         agents: {
           ownership: "explicit",
           entries: { main: {} },
-          defaults: {
-            model: `${loginProvider}/ready`,
-            modelPolicy: { allow: [`${loginProvider}/*`] },
-          },
+          defaults: options.firstRun
+            ? {}
+            : {
+                model: `${loginProvider}/ready`,
+                modelPolicy: { allow: [`${loginProvider}/*`] },
+              },
+          ...options.agents,
         },
-        models: { catalogRefresh: { enabled: false } },
+        models: {
+          catalogRefresh: { enabled: false },
+          ...(options.firstRun
+            ? {
+                providers: {
+                  "local-fixture": {
+                    baseUrl: providerOrigin,
+                    api: "openai-completions",
+                    apiKey: "local-fixture-key",
+                    models: [
+                      {
+                        id: "local",
+                        name: localModelName,
+                        reasoning: false,
+                        input: ["text"],
+                        contextWindow: 32768,
+                        maxTokens: 4096,
+                        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                      },
+                    ],
+                  },
+                },
+              }
+            : {}),
+        },
         cron: { enabled: false },
         logging: { file: path.join(root, "gateway-file.log") },
         plugins: {
@@ -251,45 +284,67 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
           slots: { memory: "none" },
         },
       });
+      if (reservation.listener.listening) {
+        await reservation.releaseListener();
+      }
       await instance.startGateway();
       await fs.access(edgeReceipt);
     };
-    await (options.bootstrap ?? bootstrapSource)({
-      instance,
-      startCandidate,
-      seedConversation: async () => {
-        for (const [method, params] of [
-          [
-            "sessions.create",
-            { key: loginSessionKey, agentId: "main", label: "Existing fixture conversation" },
-          ],
-          ["chat.inject", { sessionKey: loginSessionKey, message: loginHistoryMarker }],
-        ] as const) {
-          const result = await instance.cli([
-            "gateway",
-            "call",
-            method,
-            "--json",
-            "--params",
-            JSON.stringify(params),
-          ]);
-          if (result.code !== 0) {
-            throw new Error(`${method} failed: ${result.stderr}`);
-          }
+    const seedConversation = async () => {
+      const call = async (method: string, params: Record<string, unknown>) => {
+        const result = await instance.cli([
+          "gateway",
+          "call",
+          method,
+          "--json",
+          "--params",
+          JSON.stringify(params),
+        ]);
+        if (result.code !== 0) {
+          throw new Error(`${method} failed: ${result.stderr}`);
         }
-      },
-    });
+      };
+      await call("sessions.create", {
+        key: loginSessionKey,
+        agentId: "main",
+        label: "Existing fixture conversation",
+      });
+      await call("chat.inject", { sessionKey: loginSessionKey, message: loginHistoryMarker });
+    };
+    if (options.bootstrap) {
+      await options.bootstrap({ instance, startCandidate, seedConversation });
+    } else {
+      await startCandidate();
+      await seedConversation();
+    }
     return {
       instance,
       baseUrl: `${loginOrigin}/`,
       edgePort,
-      authorizations,
       requests,
-      edgeReceipt,
+      loginAgents,
       close,
     };
   } catch (error) {
     await close();
     throw error;
   }
+}
+
+export async function connectPairedGateway(
+  page: Page,
+  instance: OpenClawTestInstance,
+): Promise<void> {
+  const secret = page.getByLabel("Gateway secret", { exact: true });
+  await secret.waitFor();
+  await secret.fill(instance.gatewayToken);
+  await page.locator(".login-gate__connect").click();
+  await page.locator('[data-kind="pairing-required"]').waitFor();
+  const devices = await instance.cli(["devices", "list", "--json"]);
+  expect(devices.code, devices.stderr).toBe(0);
+  const pending = JSON.parse(devices.stdout).pending;
+  expect(pending).toHaveLength(1);
+  const approved = await instance.cli(["devices", "approve", pending[0].requestId]);
+  expect(approved.code, approved.stderr).toBe(0);
+  await waitForControlUiGatewayReady(page);
 }

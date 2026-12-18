@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
@@ -18,18 +19,10 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -43,7 +36,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAudioRecord
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.util.ReflectionHelpers
-import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -65,8 +57,8 @@ class GatewayBootstrapRefreshTest {
       shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
       val prefs = SecurePrefs(app, app.getSharedPreferences("talk-refresh-${UUID.randomUUID()}", Context.MODE_PRIVATE))
       prefs.setManualTls(false)
-      val configRequest = CompletableDeferred<Pair<WebSocket, String>>()
-      val refreshedNode = CompletableDeferred<Triple<WebSocket, String, JsonObject>>()
+      val configRequest = CompletableDeferred<GatewayWireRequest>()
+      val refreshedNode = CompletableDeferred<GatewayWireRequest>()
       val closedSession = CompletableDeferred<JsonObject>()
       val captureStarted = CompletableDeferred<AudioRecord>()
       val finishCaptureRead = CountDownLatch(1)
@@ -75,19 +67,21 @@ class GatewayBootstrapRefreshTest {
       val refreshing = AtomicBoolean()
       val talkConfig = """{"config":{"clientHints":{"realtime":{"gatewayRelaySupported":true}}}}"""
       val gateway =
-        ConsumedBootstrapGateway(sharedToken = "test-token", interceptRequest = { frame, socket ->
-          val id = frame.getValue("id").jsonPrimitive.content
-          when (frame["method"]?.jsonPrimitive?.content) {
+        ConsumedBootstrapGateway(sharedToken = "test-token", interceptRequest = { request ->
+          when (request.method) {
             "connect" -> {
-              val params = frame.getValue("params").jsonObject
-              when (params.getValue("role").jsonPrimitive.content) {
+              when (
+                request.params
+                  .getValue("role")
+                  .jsonPrimitive.content
+              ) {
                 "operator" -> {
                   operatorConnects.incrementAndGet() > 1
                 }
 
                 "node" -> {
                   if (refreshing.get()) {
-                    refreshedNode.complete(Triple(socket, id, params))
+                    refreshedNode.complete(request)
                     true
                   } else {
                     false
@@ -102,20 +96,18 @@ class GatewayBootstrapRefreshTest {
 
             "talk.config" -> {
               // Startup and the explicit refresh can invalidate the first read concurrently.
-              if (!configRequest.complete(socket to id)) {
-                socket.send("""{"type":"res","id":"$id","ok":true,"payload":$talkConfig}""")
-              }
+              if (!configRequest.complete(request)) request.reply(talkConfig)
               true
             }
 
             "talk.session.create" -> {
               creates.incrementAndGet()
-              socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"relaySessionId":"permission-talk"}}""")
+              request.reply("""{"relaySessionId":"permission-talk"}""")
               true
             }
 
             "talk.session.close" -> {
-              closedSession.complete(frame.getValue("params").jsonObject)
+              closedSession.complete(request.params)
               false
             }
 
@@ -140,7 +132,7 @@ class GatewayBootstrapRefreshTest {
       }
       val runtime = createRuntime(app, prefs)
       try {
-        val endpoint = GatewayEndpoint.manual("127.0.0.1", gateway.server.port)
+        val endpoint = gateway.endpoint
         runtime.connect(endpoint, NodeRuntime.GatewayConnectAuth("test-token", null, null))
         withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.statusText == "Connected" } }
         withTimeout(5_000) { runtime.gatewayConnectionHandoff.first { !it.pending } }
@@ -159,11 +151,12 @@ class GatewayBootstrapRefreshTest {
         // ActivityResult starts Talk before MainActivity refreshes the changed permission surface.
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         runtime.setTalkModeEnabled(true)
-        val (configSocket, configId) = withTimeout(5_000) { configRequest.await() }
+        val heldConfig = withTimeout(5_000) { configRequest.await() }
         refreshing.set(true)
         runtime.refreshNodePermissionSurface()
         assertTrue("A node permission grant must preserve the in-flight operator request", originalLease.isCurrent())
-        val (nodeSocket, nodeId, nodeParams) = withTimeout(5_000) { refreshedNode.await() }
+        val nodeRequest = withTimeout(5_000) { refreshedNode.await() }
+        val nodeParams = nodeRequest.params
         assertEquals(
           "true",
           nodeParams
@@ -174,7 +167,7 @@ class GatewayBootstrapRefreshTest {
         )
         assertFalse(runtime.nodeConnected.value)
 
-        configSocket.send("""{"type":"res","id":"$configId","ok":true,"payload":$talkConfig}""")
+        heldConfig.reply(talkConfig)
         withTimeout(5_000) { runtime.talkModeListening.first { it } }
         val recorder = withTimeout(5_000) { captureStarted.await() }
         assertNull(runtime.talkFailureNotice.value)
@@ -188,7 +181,7 @@ class GatewayBootstrapRefreshTest {
         val talkMode = ReflectionHelpers.getField<Lazy<TalkModeManager>>(runtime, "talkMode\$delegate").value
         withTimeout(5_000) { talkMode.audioRetirement.await() }
         assertEquals(AudioRecord.STATE_UNINITIALIZED, recorder.state)
-        nodeSocket.send(gateway.hello(nodeId, "node"))
+        nodeRequest.reply(gateway.hello("node"))
         withTimeout(5_000) { runtime.nodeConnected.first { it } }
         assertFalse(runtime.talkModeEnabled.value)
         assertFalse(runtime.talkModeListening.value)
@@ -201,8 +194,7 @@ class GatewayBootstrapRefreshTest {
           closeNodeRuntimeTestFixture(runtime)
         } finally {
           ShadowAudioRecord.clearSource()
-          gateway.server.shutdown()
-          gateway.nodeConnects.close()
+          gateway.close()
         }
       }
     }
@@ -229,7 +221,7 @@ class GatewayBootstrapRefreshTest {
           setCameraEnabled(false)
         }
       val gateway = ConsumedBootstrapGateway()
-      val endpoint = GatewayEndpoint.manual("127.0.0.1", gateway.server.port)
+      val endpoint = gateway.endpoint
       // Start without cold-start auto-connect, then use the normal setup admission boundary.
       var runtime = createRuntime(app, prefs)
       try {
@@ -268,7 +260,7 @@ class GatewayBootstrapRefreshTest {
             callback.onAvailable(network)
           }
         }
-        delayedHello.first.send(gateway.hello(delayedHello.second, "node", bootstrap = true))
+        delayedHello.reply(gateway.hello("node", bootstrap = true))
 
         val refreshed = withTimeout(5_000) { gateway.nodeConnects.receive() }
         assertEquals("node-token", refreshed.auth()["token"]?.jsonPrimitive?.content)
@@ -290,8 +282,7 @@ class GatewayBootstrapRefreshTest {
         try {
           closeNodeRuntimeTestFixture(runtime)
         } finally {
-          gateway.server.shutdown()
-          gateway.nodeConnects.close()
+          gateway.close()
         }
       }
     }
@@ -316,80 +307,62 @@ class GatewayBootstrapRefreshTest {
 
   private class ConsumedBootstrapGateway(
     private val sharedToken: String? = null,
-    private val interceptRequest: (JsonObject, WebSocket) -> Boolean = { _, _ -> false },
+    private val interceptRequest: (GatewayWireRequest) -> Boolean = { false },
   ) {
     val nodeConnects = Channel<JsonObject>(Channel.UNLIMITED)
-    val consumedBootstrap = CompletableDeferred<Pair<WebSocket, String>>()
+    val consumedBootstrap = CompletableDeferred<GatewayWireRequest>()
     private val bootstrapConsumed = AtomicBoolean()
-    val server =
-      MockWebServer().apply {
-        dispatcher =
-          object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-              if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
-                return MockResponse().setResponseCode(404)
-              }
-              return MockResponse().withWebSocketUpgrade(
-                object : WebSocketListener() {
-                  override fun onOpen(
-                    webSocket: WebSocket,
-                    response: Response,
-                  ) {
-                    webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"refresh-test","ts":1700000000123}}""")
-                  }
+    private val server = GatewayWireTestServer(prepareResponse = ::response)
+    val endpoint get() = server.endpoint
 
-                  override fun onMessage(
-                    webSocket: WebSocket,
-                    text: String,
-                  ) {
-                    val frame = Json.parseToJsonElement(text).jsonObject
-                    val id = frame["id"]?.jsonPrimitive?.content ?: return
-                    if (interceptRequest(frame, webSocket)) return
-                    if (frame["method"]?.jsonPrimitive?.content != "connect") {
-                      webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{}}""")
-                      return
-                    }
-                    val params = frame.getValue("params").jsonObject
-                    val role = params.getValue("role").jsonPrimitive.content
-                    val auth = params["auth"]?.jsonObject
-                    if (role == "node") nodeConnects.trySend(params)
-                    if (auth?.get("bootstrapToken")?.jsonPrimitive?.content == "setup-token") {
-                      if (bootstrapConsumed.compareAndSet(false, true)) {
-                        consumedBootstrap.complete(webSocket to id)
-                      } else {
-                        webSocket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"UNAUTHORIZED","message":"bootstrap token invalid or expired","details":{"code":"AUTH_BOOTSTRAP_TOKEN_INVALID"}}}""")
-                      }
-                      return
-                    }
-                    val token = auth?.get("token")?.jsonPrimitive?.content
-                    if (token != "$role-token" && (sharedToken == null || token != sharedToken)) {
-                      webSocket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"UNAUTHORIZED","message":"device token mismatch","details":{"code":"AUTH_DEVICE_TOKEN_MISMATCH"}}}""")
-                      return
-                    }
-                    webSocket.send(hello(id, role))
-                  }
-
-                  override fun onClosing(
-                    webSocket: WebSocket,
-                    code: Int,
-                    reason: String,
-                  ) {
-                    webSocket.close(code, reason)
-                  }
-                },
-              )
-            }
+    private fun response(request: GatewayWireRequest): suspend () -> Unit {
+      if (interceptRequest(request)) return {}
+      if (request.method != "connect") {
+        val payload =
+          if (request.method == "agents.list") {
+            """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+          } else {
+            "{}"
           }
-        start(InetAddress.getByName("127.0.0.1"), 0)
+        return { request.reply(payload) }
       }
+      val params = request.params
+      val role = params.getValue("role").jsonPrimitive.content
+      val auth = params["auth"]?.jsonObject
+      if (role == "node") nodeConnects.trySend(params)
+      if (auth?.get("bootstrapToken")?.jsonPrimitive?.content == "setup-token") {
+        if (bootstrapConsumed.compareAndSet(false, true)) {
+          consumedBootstrap.complete(request)
+        } else {
+          request.reject(
+            ErrorShape("UNAUTHORIZED", "bootstrap token invalid or expired", GatewayErrorDetails("AUTH_BOOTSTRAP_TOKEN_INVALID", false, null)),
+          )
+        }
+        return {}
+      }
+      val token = auth?.get("token")?.jsonPrimitive?.content
+      if (token != "$role-token" && (sharedToken == null || token != sharedToken)) {
+        request.reject(ErrorShape("UNAUTHORIZED", "device token mismatch", GatewayErrorDetails("AUTH_DEVICE_TOKEN_MISMATCH", false, null)))
+        return {}
+      }
+      request.reply(hello(role))
+      return {}
+    }
 
     fun hello(
-      id: String,
       role: String,
       bootstrap: Boolean = false,
     ): String {
       val handoff = if (bootstrap) ""","deviceTokens":[{"deviceToken":"operator-token","role":"operator","scopes":["operator.read","operator.write"]}]""" else ""
-      return """{"type":"res","id":"$id","ok":true,"payload":{"auth":{"deviceToken":"$role-token","role":"$role","scopes":[]$handoff},"features":{"methods":[]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}}"""
+      return """{"auth":{"deviceToken":"$role-token","role":"$role","scopes":[]$handoff},"features":{"methods":["agents.list"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
+    }
+
+    suspend fun close() {
+      try {
+        server.close()
+      } finally {
+        nodeConnects.close()
+      }
     }
   }
 }

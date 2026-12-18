@@ -19,36 +19,34 @@ import {
   CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS,
 } from "./native-hook-relay.js";
 import type { CodexServerNotification, CodexDynamicToolCallParams } from "./protocol.js";
-import type { CodexAttemptResources } from "./run-attempt-resources.js";
+import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { createCodexUserInputBridge } from "./user-input-bridge.js";
+import type { createWorkspaceSandboxWarning } from "./workspace-sandbox-warning.js";
 
 const CODEX_NATIVE_HOOK_RELAY_RENEW_INTERVAL_MS = 60_000;
 
 class CodexAttemptState {
+  workspaceSandboxWarning?: ReturnType<typeof createWorkspaceSandboxWarning>;
   latestStartupErrorNotification?: CodexServerNotification;
   rateLimitsRevisionBeforeLastTurnStart?: number;
   completed = false;
   abortCleanup = Promise.resolve();
+  nativeCancellationConfirmed = false;
   pluginRuntimeRefreshStop?: Promise<void>;
-  // Only completed native cleanup can advance this state to confirmed.
-  permissionChangeRestart?: "requested" | "confirmed";
   localCompletionRequested = false;
   terminalTurnNotificationQueued = false;
-  // App-server collapses user interrupts and replacements to "interrupted";
-  // this marker remains the user-interrupt hint until Codex exposes abortReason.
   sawCodexInterruptMarker = false;
-  timeout?: AgentHarnessAttemptTimeout;
-  // Only the correlated completed-answer deadline fills this slot.
+  timeout?: AgentHarnessAttemptTimeout & { pendingStage: string };
   settlementWarning?: AttemptSettlementWarning;
-  // Finalization fills this slot while its transcript mirror is pending.
   pendingSettlementStage?: string;
+  readRetainedNativeCommands?: () => ReadonlyMap<string, string>;
   clientClosedPromptError?: string;
   clientClosedDiagnostic?: string;
   clientClosedAbort = false;
   shouldDelayNativeHookRelayUnregister = false;
   lifecycleStarted = false;
   lifecycleTerminalEmitted = false;
-  nativeHookRelayLastRenewedAt = 0;
+  nativeHookRelayLastRenewedAt?: number;
   activeAppServerTurnRequests = 0;
   activeLocalProjections = 0;
   projectionClosed = false;
@@ -61,7 +59,7 @@ class CodexAttemptState {
   currentTurnHadNonTerminalDynamicToolResult = false;
 }
 
-export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
+export function createCodexAttemptTurnState(resources: StartedCodexAttemptResources) {
   const {
     prompt,
     state: resourceState,
@@ -75,8 +73,6 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
   const { promise: completion, resolve: resolveCompletion } = createDeferred<void>();
   const settlementExpired = createDeferred<void>();
   const pendingOpenClawDynamicToolCompletionIds = new Set<string>();
-  // One execution promise per call id prevents duplicate delivery from
-  // repeating non-idempotent computer input while the attempt remains active.
   const openClawDynamicToolExecutions = createAgentHarnessToolExecutionRegistry<
     Pick<CodexDynamicToolCallParams, "threadId" | "turnId" | "callId">,
     CodexDynamicToolRuntimeResponse
@@ -96,7 +92,7 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
   };
   const interruptTurn = async (
     turnId: string,
-    completionOptions?: { locallyCompleted?: boolean; timeoutMs?: number },
+    completionOptions?: { locallyCompleted?: boolean },
   ) => {
     if (completionOptions?.locallyCompleted) {
       state.localCompletionRequested = true;
@@ -104,10 +100,11 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
     const completed = await interruptCodexTurnAndWaitBestEffort(resourceState.client, {
       threadId: resourceState.thread.threadId,
       turnId,
-      timeoutMs: completionOptions?.timeoutMs,
     });
     if (!completed) {
       await closeCodexStartupClientBestEffort(resourceState.client);
+    } else if (turnId) {
+      state.nativeCancellationConfirmed = true;
     }
     return completed;
   };
@@ -120,23 +117,20 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
     ) {
       return;
     }
+    const relay = resourceState.nativeHookRelay;
+    const ttlMs = resolveCodexNativeHookRelayTtlMs({
+      explicitTtlMs: undefined,
+      attemptTimeoutMs: params.timeoutMs,
+      startupTimeoutMs,
+      turnStartTimeoutMs: params.timeoutMs,
+    });
     const now = Date.now();
-    const renewsRecently =
-      now - state.nativeHookRelayLastRenewedAt < CODEX_NATIVE_HOOK_RELAY_RENEW_INTERVAL_MS;
-    const expiresSoon =
-      now >= resourceState.nativeHookRelay.expiresAtMs - CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS;
-    if (renewsRecently && !expiresSoon) {
+    const lastRefresh = state.nativeHookRelayLastRenewedAt ?? relay.expiresAtMs - ttlMs;
+    const expiresSoon = now >= relay.expiresAtMs - CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS;
+    if (now - lastRefresh < CODEX_NATIVE_HOOK_RELAY_RENEW_INTERVAL_MS && !expiresSoon) {
       return;
     }
-    const relay = resourceState.nativeHookRelay;
-    relay.renew(
-      resolveCodexNativeHookRelayTtlMs({
-        explicitTtlMs: undefined,
-        attemptTimeoutMs: params.timeoutMs,
-        startupTimeoutMs,
-        turnStartTimeoutMs: params.timeoutMs,
-      }),
-    );
+    relay.renew(ttlMs);
     pendingNativeHookRenewal = relay.drain();
     void pendingNativeHookRenewal.then(
       () => {
@@ -172,6 +166,7 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
   };
   const deadlines = createAgentHarnessAttemptDeadlineController({
     startedAtMs: connection.attemptStartedAt,
+    startedAtMonotonicMs: connection.attemptStartedAtMonotonicMs,
     timeoutMs: params.timeoutMs,
     settlementTimeoutMs: TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
     signal: runAbortController.signal,
@@ -181,7 +176,13 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
         state.pendingSettlementStage ??
         projectorRef.current?.settlement.pendingStage ??
         "notification_queue";
-      if (timeout.kind === "settlement" && projectorRef.current?.recoverCompletedAnswer()) {
+      if (
+        timeout.kind === "settlement" &&
+        projectorRef.current?.recoverCompletedAnswer(
+          prompt.context.attemptTools.toolBridge.telemetry,
+          { readRetainedNativeCommands: state.readRetainedNativeCommands },
+        )
+      ) {
         state.settlementWarning = {
           pendingStage,
           elapsedMs: timeout.elapsedMs,
@@ -201,7 +202,7 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
         settlementExpired.resolve();
         return;
       }
-      state.timeout = timeout;
+      state.timeout = { ...timeout, pendingStage };
       projectorRef.current?.markTimedOut();
       const error = new Error(
         timeout.kind === "execution"

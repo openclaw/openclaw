@@ -1,27 +1,15 @@
 import { asNullableRecord as asObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 
-/**
- * Selects whether canonical DM fields live at the top level or under `dm`.
- */
 export type ChannelDmAllowFromMode = "topOnly" | "topOrNested" | "nestedOnly";
 
-/**
- * Supported direct-message policy values for channel account config.
- */
 export type ChannelDmPolicy = "pairing" | "allowlist" | "open" | "disabled";
 
-/**
- * Normalized DM access view consumed by channel setup and reply gates.
- */
 export type ChannelDmAccess = {
   dmPolicy?: ChannelDmPolicy;
   allowFrom?: Array<string | number>;
 };
 
-/**
- * Mutable config record used while migrating channel account DM fields.
- */
 export type DmAccessRecord = Record<string, unknown>;
 
 type DmFieldKind = "policy" | "allowFrom";
@@ -33,17 +21,11 @@ type DmFieldPaths = {
   legacyPath: DmFieldPath;
 };
 
-/**
- * Result returned by compatibility helpers after optional DM config mutation.
- */
 export type CompatMutationResult = {
   entry: DmAccessRecord;
   changed: boolean;
 };
 
-/**
- * Narrows a raw string to a supported channel DM policy.
- */
 export function normalizeChannelDmPolicy(value: string | undefined): ChannelDmPolicy | undefined {
   return value === "pairing" || value === "allowlist" || value === "open" || value === "disabled"
     ? value
@@ -53,8 +35,6 @@ export function normalizeChannelDmPolicy(value: string | undefined): ChannelDmPo
 function resolveDmFieldPaths(mode: ChannelDmAllowFromMode, kind: DmFieldKind): DmFieldPaths {
   const topKey = kind === "policy" ? "dmPolicy" : "allowFrom";
   const nestedKey = kind === "policy" ? "policy" : "allowFrom";
-  // Some channels kept DM access under `dm.*`, while newer config uses top
-  // fields. Resolve both names here so read/write/migration logic stays paired.
   if (mode === "nestedOnly") {
     return {
       canonicalPath: ["dm", nestedKey],
@@ -138,9 +118,6 @@ function readCanonicalOrLegacy(
   return readPath(entry, paths.canonicalPath) ?? readPath(entry, paths.legacyPath);
 }
 
-/**
- * Resolves the effective DM policy from account, parent account, and default policy.
- */
 export function resolveChannelDmPolicy(params: {
   account?: DmAccessRecord | null;
   parent?: DmAccessRecord | null;
@@ -155,24 +132,29 @@ export function resolveChannelDmPolicy(params: {
   return typeof value === "string" ? normalizeChannelDmPolicy(value) : undefined;
 }
 
-/**
- * Resolves the effective DM allowlist from account or parent account config.
- */
 export function resolveChannelDmAllowFrom(params: {
   account?: DmAccessRecord | null;
   parent?: DmAccessRecord | null;
   mode?: ChannelDmAllowFromMode;
+  dmAllowFromKey?: string;
 }): Array<string | number> | undefined {
   const mode = params.mode ?? "topOnly";
+  if (params.dmAllowFromKey && mode !== "nestedOnly") {
+    const key = params.dmAllowFromKey;
+    const entries = params.account?.[key] ?? params.parent?.[key];
+    if (typeof entries === "string") {
+      return normalizeStringEntries(entries.split(","));
+    }
+    return Array.isArray(entries)
+      ? entries.filter((entry) => typeof entry === "string" || typeof entry === "number")
+      : undefined;
+  }
   const value =
     readCanonicalOrLegacy(params.account, mode, "allowFrom") ??
     readCanonicalOrLegacy(params.parent, mode, "allowFrom");
   return Array.isArray(value) ? (value as Array<string | number>) : undefined;
 }
 
-/**
- * Resolves policy and allowlist together for channel access checks.
- */
 export function resolveChannelDmAccess(params: {
   account?: DmAccessRecord | null;
   parent?: DmAccessRecord | null;
@@ -185,9 +167,6 @@ export function resolveChannelDmAccess(params: {
   };
 }
 
-/**
- * Writes a canonical DM allowlist and removes the matching legacy alias.
- */
 export function setCanonicalDmAllowFrom(params: {
   entry: DmAccessRecord;
   mode: ChannelDmAllowFromMode;
@@ -206,9 +185,6 @@ export function setCanonicalDmAllowFrom(params: {
   params.changes?.push(`- ${formatPath(params.pathPrefix, paths.canonicalPath)}: ${params.reason}`);
 }
 
-/**
- * Migrates legacy `dm.*` aliases into the canonical DM access fields.
- */
 export function normalizeLegacyDmAliases(params: {
   entry: DmAccessRecord;
   pathPrefix: string;
@@ -222,8 +198,6 @@ export function normalizeLegacyDmAliases(params: {
   const dm = { ...rawDm };
   let updated = { ...params.entry };
   let changed = false;
-  // Canonical values win; equal aliases are removed so Doctor repairs are idempotent.
-  // Some channels still use nested allowlists and opt out of their promotion.
   for (const [topKey, legacyKey] of [
     ["dmPolicy", "policy"],
     ["allowFrom", "allowFrom"],
@@ -268,9 +242,6 @@ function hasWildcard(list?: Array<string | number>) {
   return list?.some((value) => String(value).trim() === "*") ?? false;
 }
 
-/**
- * Ensures `dmPolicy="open"` has the wildcard allowlist required by access gates.
- */
 export function ensureOpenDmPolicyAllowFromWildcard(params: {
   entry: DmAccessRecord;
   mode: ChannelDmAllowFromMode;
@@ -288,8 +259,6 @@ export function ensureOpenDmPolicyAllowFromWildcard(params: {
   const policyPaths = resolveDmFieldPaths(params.mode, "policy");
   const canonicalPolicy = readPath(params.entry, policyPaths.canonicalPath);
   const legacyPolicy = readPath(params.entry, policyPaths.legacyPath);
-  // Open policy may have arrived through the legacy nested path; move it before
-  // adding the wildcard so all repair output points at canonical config.
   if (canonicalPolicy === undefined && legacyPolicy === "open") {
     writePath(params.entry, policyPaths.canonicalPath, "open");
     deletePath(params.entry, policyPaths.legacyPath);
@@ -307,29 +276,26 @@ export function ensureOpenDmPolicyAllowFromWildcard(params: {
       ? (legacyAllowFrom as Array<string | number>)
       : undefined;
 
-  if (hasWildcard(sourceAllowFrom)) {
-    if (canonicalAllowFrom === undefined && sourceAllowFrom) {
-      setCanonicalDmAllowFrom({
-        entry: params.entry,
-        mode: params.mode,
-        allowFrom: sourceAllowFrom,
-        pathPrefix: params.pathPrefix,
-        changes: params.changes,
-        reason: `moved wildcard allowlist from ${formatPath(params.pathPrefix, allowPaths.legacyPath)}`,
-      });
+  let allowFrom: Array<string | number>;
+  const sourceHasWildcard = hasWildcard(sourceAllowFrom);
+  if (sourceHasWildcard) {
+    if (canonicalAllowFrom !== undefined || !sourceAllowFrom) {
+      return;
     }
-    return;
+    allowFrom = sourceAllowFrom;
+  } else {
+    allowFrom = [...(sourceAllowFrom ?? []), "*"];
   }
-
-  const nextAllowFrom = [...(sourceAllowFrom ?? []), "*"];
   setCanonicalDmAllowFrom({
     entry: params.entry,
     mode: params.mode,
-    allowFrom: nextAllowFrom,
+    allowFrom,
     pathPrefix: params.pathPrefix,
     changes: params.changes,
-    reason: Array.isArray(sourceAllowFrom)
-      ? 'added "*" (required by dmPolicy="open")'
-      : 'set to ["*"] (required by dmPolicy="open")',
+    reason: sourceHasWildcard
+      ? `moved wildcard allowlist from ${formatPath(params.pathPrefix, allowPaths.legacyPath)}`
+      : Array.isArray(sourceAllowFrom)
+        ? 'added "*" (required by dmPolicy="open")'
+        : 'set to ["*"] (required by dmPolicy="open")',
   });
 }

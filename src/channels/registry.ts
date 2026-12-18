@@ -1,4 +1,3 @@
-// Public channel registry facade for channel ids, metadata, and setup copy.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import "./ids.js";
 import type { ChannelId } from "./plugins/channel-id.types.js";
@@ -11,9 +10,6 @@ export { findChatChannelMeta } from "./chat-meta.js";
 export { CHAT_CHANNEL_ORDER, normalizeChatChannelId } from "./ids.js";
 export { normalizeAnyChannelId } from "./registry-normalize.js";
 
-/**
- * Lists registered channel plugin ids without importing their runtime implementations.
- */
 export function listRegisteredChannelPluginIds(): ChannelId[] {
   return listRegisteredChannelPluginEntries().flatMap((entry) => {
     const id = normalizeOptionalString(entry.plugin.id);
@@ -21,25 +17,16 @@ export function listRegisteredChannelPluginIds(): ChannelId[] {
   });
 }
 
-/**
- * Returns lightweight channel metadata used by message formatting and capability checks.
- */
 export function getRegisteredChannelPluginMeta(
   id: string,
 ): Pick<ChannelMeta, "aliases" | "markdownCapable"> | null {
   return findRegisteredChannelPluginEntryById(id)?.plugin.meta ?? null;
 }
 
-/**
- * Formats a concise channel primer line for setup/status flows.
- */
 export function formatChannelPrimerLine(meta: ChannelMeta): string {
   return `${meta.label}: ${meta.blurb}`;
 }
 
-/**
- * Formats a docs-aware channel selection line for interactive setup prompts.
- */
 export function formatChannelSelectionLine(
   meta: ChannelMeta,
   docsLink: (path: string, label?: string) => string,

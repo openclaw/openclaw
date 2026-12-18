@@ -1,23 +1,25 @@
 import { setWorkboardCards } from "./card-state.ts";
 import {
+  getWorkboardRuntime,
   getWorkboardState,
+  notifyWorkboard,
   resetWorkboardConnectionState,
   stopWorkboardLiveRefresh,
+  subscribeWorkboard,
 } from "./runtime.ts";
 import type { WorkboardUiState } from "./types.ts";
 
 export type WorkboardCapability = {
   readonly state: WorkboardUiState;
   readonly boardsReady: boolean;
-  notify: () => void;
+  notify: (deletedBoardId?: string) => void;
   setBoardsReady: (ready: boolean) => void;
   clearCatalog: () => void;
-  subscribe: (listener: () => void) => () => void;
+  subscribe: (listener: (deletedBoardId?: string) => void) => () => void;
   dispose: () => void;
 };
 
 export function createWorkboardCapability(): WorkboardCapability {
-  const listeners = new Set<() => void>();
   let disposed = false;
   let boardsReady = false;
   const capability: WorkboardCapability = {
@@ -27,13 +29,11 @@ export function createWorkboardCapability(): WorkboardCapability {
     get boardsReady() {
       return boardsReady;
     },
-    notify() {
+    notify(deletedBoardId) {
       if (disposed) {
         return;
       }
-      for (const listener of listeners) {
-        listener();
-      }
+      notifyWorkboard(capability, deletedBoardId);
     },
     setBoardsReady(ready) {
       boardsReady = ready;
@@ -51,14 +51,13 @@ export function createWorkboardCapability(): WorkboardCapability {
       }
     },
     subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+      return subscribeWorkboard(capability, listener);
     },
     dispose() {
       disposed = true;
       stopWorkboardLiveRefresh(capability);
       resetWorkboardConnectionState(capability);
-      listeners.clear();
+      getWorkboardRuntime(capability).listeners?.clear();
     },
   };
   return capability;

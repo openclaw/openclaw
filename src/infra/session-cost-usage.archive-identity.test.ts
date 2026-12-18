@@ -3,11 +3,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import {
-  encodeSessionArchiveContent,
-  readSessionArchiveContentSync,
-} from "../config/sessions/archive-compression.js";
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { encodeSessionArchiveContent } from "../config/sessions/archive-compression.js";
 import {
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
@@ -19,17 +23,23 @@ import {
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
-import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
-import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
-import type { AssistantMessage } from "../llm/types.js";
+import { readSessionColdTranscript as readCold } from "../config/sessions/session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance as maintainCold } from "../config/sessions/session-cold-storage.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { UNKNOWN_USAGE_CREATOR_KEY } from "../shared/usage-aggregates.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
-import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import {
+  ensureSessionUsageTables,
+  type UsageTablesDatabase,
+} from "../state/openclaw-agent-session-usage-schema.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
+import { withoutMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -37,54 +47,89 @@ import {
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
-import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
+import { loadUsageOverviewSqlFromCache } from "./session-cost-usage-cache-runtime.js";
+import { createUsageCacheWrite } from "./session-cost-usage-cache.fixtures.test-support.js";
+import { writeSessionCostUsageRollupsInDatabase } from "./session-cost-usage-cache.kernel.js";
+import { readSessionCostUsageRollupRows as readRollups } from "./session-cost-usage-cache.test-support.js";
 import {
-  listUsageCountedTranscriptStats,
-  resolveUsageCostTranscriptFile,
-} from "./session-cost-usage-collection.js";
+  listUsageCountedTranscriptStats as listTranscripts,
+  resolveUsageCostTranscriptFile as resolveTranscript,
+} from "./session-cost-usage-collection.test-support.js";
+import { createUsageRollupEntry } from "./session-cost-usage-fixtures.test-support.js";
+import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
+import { readUsageOverviewBatch } from "./session-cost-usage-overview-batch.js";
+import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
-import { decodeUsageCostRollupEnvelope } from "./session-cost-usage-rollup-codec.js";
+import { QUARTER_MS } from "./session-cost-usage-quarters.js";
+import {
+  decodeUsageCostRollupFacts,
+  encodeUsageCostRollup,
+} from "./session-cost-usage-rollup-codec.js";
+import {
+  appendSessionUsageRollupContribution,
+  createSessionUsageRollupData,
+} from "./session-cost-usage-rollup.js";
 import {
   discoverAllSessions,
   loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
-  loadSessionCostSummariesFromCache,
-  loadSessionCostSummary,
+  loadSessionCostSummariesFromCache as cachedSessions,
+  loadSessionCostSummary as sessionSummary,
   loadSessionLogs,
-  loadSessionUsageTimeSeries,
+  loadSessionUsageTimeSeries as timeSeries,
+  resolveUsageSessionSource,
 } from "./session-cost-usage.js";
+
+const usageRange = (agentId: string, scopedConfig = config) => ({
+  agentId,
+  config: scopedConfig,
+  startMs: 0,
+  endMs: Date.now() + 86_400_000,
+});
+const expectTotal = async (agentId: string, tokens: number, scopedConfig = config) =>
+  expect(await loadCostUsageSummary(usageRange(agentId, scopedConfig))).toMatchObject({
+    totals: { totalTokens: tokens },
+  });
+const expectDiscovery = async (agentId: string, sessionId: string, sessionFile: string) =>
+  expect(await discoverAllSessions({ agentId })).toEqual([
+    expect.objectContaining({ sessionId, sessionFile }),
+  ]);
+const expectFreshTotal = async (summary: Promise<unknown>, totalTokens: number) =>
+  expect(await summary).toMatchObject({
+    totals: { totalTokens },
+    cacheStatus: { status: "fresh" },
+  });
+async function withWork(run: (work: AsyncWorkScope) => Promise<void>) {
+  const work = new AsyncWorkScope();
+  try {
+    await run(work);
+  } finally {
+    await work.drain();
+  }
+}
 
 const archiveTime = Date.UTC(2026, 7, 26, 12);
 const archiveStamp = "2026-08-26T12-00-00.000Z";
 const generation = "0123456789abcdef0123456789abcdef";
 const config = { plugins: { enabled: false } };
-const encodings = ["plain", "zstd"] as const;
-type Encoding = (typeof encodings)[number];
 
-function assistant(tokens: number): AssistantMessage {
-  return {
-    role: "assistant",
+function assistant(tokens: number) {
+  const usage = createUsageFixture(tokens - 1, 1, tokens);
+  return makeAgentAssistantMessage({
     content: [{ type: "text", text: `answer with ${tokens} tokens` }],
-    api: "openai-responses",
     provider: "fixture",
     model: "usage-fixture",
-    stopReason: "stop",
     timestamp: archiveTime,
     usage: {
-      input: tokens - 1,
-      output: 1,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: tokens,
+      ...usage,
       cost: {
+        ...usage.cost,
         input: (tokens - 1) / 1000,
         output: 0.001,
-        cacheRead: 0,
-        cacheWrite: 0,
         total: tokens / 1000,
       },
     },
-  };
+  });
 }
 
 function transcript(tokens = 17): SessionManager {
@@ -98,221 +143,261 @@ function transcript(tokens = 17): SessionManager {
   return manager;
 }
 
-function serialize(manager: SessionManager): string {
-  return (
-    [manager.getHeader(), ...manager.getEntries()]
-      .map((entry) => JSON.stringify(entry))
-      .join("\n") + "\n"
-  );
-}
-
-async function writeArchive(params: {
-  state: OpenClawTestState;
-  manager: SessionManager;
-  encoding: Encoding;
-  reason?: "reset" | "deleted";
-  agentId?: string;
-  mtime?: number;
-  generated?: boolean;
-}): Promise<string> {
-  const content = serialize(params.manager);
-  const encoded =
-    params.encoding === "zstd"
-      ? encodeSessionArchiveContent(content)
-      : { bytes: Buffer.from(content), suffix: "" };
-  expect(encoded.suffix).toBe(params.encoding === "zstd" ? ".zst" : "");
-  const directory = params.state.sessionsDir(params.agentId);
-  await fs.mkdir(directory, { recursive: true });
-  const fileName = `${params.manager.getSessionId()}.jsonl.${params.reason ?? "reset"}.${archiveStamp}${params.generated ? `.${generation}` : ""}${encoded.suffix}`;
-  const filePath = path.join(directory, fileName);
-  await fs.writeFile(filePath, encoded.bytes);
-  const mtime = new Date(params.mtime ?? archiveTime);
-  await fs.utimes(filePath, mtime, mtime);
-  expect(readSessionArchiveContentSync(filePath)).toBe(content);
-  return filePath;
-}
-
-async function cachedTotal(agentId: string) {
-  return await loadCostUsageSummaryFromCache({
-    agentId,
-    config,
-    startMs: 0,
-    endMs: Date.now() + 86_400_000,
-    requestRefresh: false,
-  });
-}
+const serialize = (manager: SessionManager) =>
+  [manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") +
+  "\n";
 
 describe("usage archive identity", () => {
   let state: OpenClawTestState;
+  const main = { agentId: "main", config };
+
+  async function writeArchive(
+    manager: SessionManager,
+    {
+      reason = "reset",
+      agentId,
+      mtime = archiveTime,
+      generated = false,
+    }: {
+      reason?: "reset" | "deleted";
+      agentId?: string;
+      mtime?: number;
+      generated?: boolean;
+    } = {},
+  ) {
+    const encoded = encodeSessionArchiveContent(serialize(manager));
+    const directory = state.sessionsDir(agentId);
+    await fs.mkdir(directory, { recursive: true });
+    const suffix = `${reason}.${archiveStamp}${generated ? `.${generation}` : ""}${encoded.suffix}`;
+    const filePath = path.join(directory, `${manager.getSessionId()}.jsonl.${suffix}`);
+    await fs.writeFile(filePath, encoded.bytes);
+    await fs.utimes(filePath, new Date(mtime), new Date(mtime));
+    return filePath;
+  }
 
   beforeEach(async () => {
     state = await createOpenClawTestState({ label: "usage-archive-identity" });
     await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await state.cleanup();
+    try {
+      await state.cleanup();
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
   });
 
-  it("lists legacy usage without creating the optional archive identity table", async () => {
+  const scopeFor = (
+    sessionId: string,
+    storePath = path.join(state.sessionsDir(), "sessions.json"),
+  ) => ({
+    agentId: "main",
+    sessionId,
+    sessionKey: `agent:main:${sessionId}`,
+    storePath,
+  });
+  const seed = async (
+    scope: ReturnType<typeof scopeFor>,
+    tokens: number,
+    touchSessionEntry?: boolean,
+    updatedAt = archiveTime,
+  ) => {
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt });
+    await persistSessionTranscriptTurn(scope, {
+      messages: [{ message: assistant(tokens) }],
+      touchSessionEntry,
+    });
+  };
+  const usageLookup = (sessionFile: string) => ({ ...main, sessionFile });
+  const archiveFixture = async (options: Parameters<typeof writeArchive>[1] = {}) => {
     const manager = transcript();
-    const sessionFile = await writeArchive({ state, manager, encoding: "plain" });
-    const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-    db.exec("DROP TABLE session_transcript_archives");
-    expect(tableExists(db, "session_transcript_archives")).toBe(false);
+    const sessionFile = await writeArchive(manager, options);
+    return { manager, sessionFile, sessionId: manager.getSessionId() };
+  };
 
-    expect(await listUsageCountedTranscriptStats("main")).toEqual([
-      expect.objectContaining({
-        sessionId: manager.getSessionId(),
-        filePath: sessionFile,
-        sourcePath: sessionFile,
-        kind: "jsonl",
-        size: Buffer.byteLength(serialize(manager)),
-        mtimeMs: archiveTime,
+  it("uses explicit usage artifacts and validates canonical targets in the worker", async () => {
+    const root = state.statePath();
+    const sessionsDir = state.sessionsDir();
+    const sessionId = "session";
+    const storePath = path.join(root, "sessions.json");
+    const marker = `sqlite:main:${sessionId}:${storePath}`;
+    const stale = `sqlite:main:stale:${storePath}`;
+    const foreign = `sqlite:other:${sessionId}:${storePath}`;
+    const artifact = path.join(root, `${sessionId}.jsonl`);
+    const resolve = async (params: Partial<Parameters<typeof resolveUsageSessionSource>[0]>) =>
+      (await resolveUsageSessionSource({ agentId: "main", sessionId, ...params }))?.sessionFile;
+    await fs.writeFile(artifact, "explicit artifact");
+    const historicalInput = {
+      sessionEntry: { sessionFile: marker, sessionId, updatedAt: 1 },
+      sessionFile: artifact,
+    };
+    {
+      using observation = observeMainThreadFs();
+      expect(await resolve(historicalInput)).toBe(artifact);
+      const archived = `${artifact}.reset.2026-10-01T00-00-00.000Z`;
+      await fs.rename(artifact, archived);
+      expect(await resolve(historicalInput)).toBe(archived);
+      expect(await loadSessionLogs({ agentId: "main", sessionId, sessionFile: artifact })).toEqual(
+        [],
+      );
+      expect(observation.calls().existsSync ?? 0).toBe(0);
+      expect(observation.calls().readdirSync ?? 0).toBe(0);
+      await fs.rename(archived, artifact);
+    }
+    expect(await resolve({ ...historicalInput, sessionFile: foreign })).toBeUndefined();
+    expect(await resolve({ sessionFile: stale })).toBeUndefined();
+    expect(await resolve({ sessionFile: marker })).toBe(marker);
+    const historicalPath = { sessionEntry: { sessionFile: artifact, sessionId, updatedAt: 1 } };
+    expect(await resolve({ sessionId, ...historicalPath })).toBe(
+      path.join(sessionsDir, `${sessionId}.jsonl`),
+    );
+    const sessionTarget = { agentId: "main", sessionId, sessionKey: "agent:main:cost", storePath };
+    const mismatchedTarget = { ...sessionTarget, sessionKey: "agent:main:other-cost" };
+    await upsertSessionEntryCore(mismatchedTarget, {
+      sessionId: "other-session",
+      updatedAt: 1,
+      usageFamilyKey: mismatchedTarget.sessionKey,
+      usageFamilySessionIds: ["previous-session", "other-session"],
+    });
+    await withoutMainThreadSql(async () => {
+      for (const params of [
+        { sessionTarget: { ...sessionTarget, sessionKey: "agent:other:cost" } },
+        { sessionTarget: mismatchedTarget },
+        { sessionId: "other-session", sessionTarget },
+        { agentId: "other", sessionTarget },
+        { sessionFile: marker, sessionTarget: { ...sessionTarget, sessionKey: " " } },
+      ]) {
+        expect(await resolve(params)).toBeUndefined();
+      }
+      expect(await resolve({ sessionId: "   ", sessionFile: artifact, sessionTarget })).toBe(
+        `sqlite:main:${sessionId}:${fsSync.realpathSync(path.join(root, "openclaw-agent.sqlite"))}`,
+      );
+      expect(
+        await resolveUsageSessionSource({
+          agentId: "main",
+          sessionId: "other-session",
+          sessionTarget: { ...mismatchedTarget, sessionId: "other-session" },
+        }),
+      ).toMatchObject({
+        entry: {
+          usageFamilyKey: mismatchedTarget.sessionKey,
+          usageFamilySessionIds: ["previous-session", "other-session"],
+        },
+      });
+    });
+    const unreadable = path.join(root, "unreadable.sqlite");
+    await fs.writeFile(unreadable, "not a SQLite database");
+    await expect(
+      resolve({
+        sessionFile: artifact,
+        sessionTarget: { ...sessionTarget, storePath: unreadable },
       }),
-    ]);
-    expect(tableExists(db, "session_transcript_archives")).toBe(false);
+    ).rejects.toThrow();
+    expect(await fs.readFile(unreadable, "utf8")).toBe("not a SQLite database");
+    const cancelled = new Error("usage request closed");
+    await withWork(async (work) => {
+      const resolving = work.track(() => resolve({ sessionTarget }));
+      work.beginClose(cancelled);
+      await expect(resolving).rejects.toBe(cancelled);
+    });
   });
 
-  it.each(["shared.sqlite", "my-store.json", "shared-link.sqlite"])(
-    "keeps %s usage with its logical agent before and after archival",
-    async (storeName) => {
-      const storePath = state.statePath("custom", storeName);
-      if (storeName === "shared-link.sqlite") {
-        const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-        await fs.mkdir(path.dirname(storePath), { recursive: true });
-        await fs.symlink(database.path, storePath);
-      }
-      const scopedConfig = {
-        ...config,
-        session: { store: storePath },
-      };
-      await state.writeConfig(scopedConfig);
-      const fixtures = [
-        { agentId: "main", sessionId: "main-usage", tokens: 17 },
-        { agentId: "ops", sessionId: "ops-usage", tokens: 29 },
-      ];
-      for (const fixture of fixtures) {
-        const scope = {
-          ...fixture,
-          sessionKey: `agent:${fixture.agentId}:usage`,
-          storePath,
-        };
-        await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: archiveTime });
-        await persistSessionTranscriptTurn(scope, {
-          messages: [{ message: assistant(fixture.tokens) }],
-        });
-      }
-      for (const archived of [false, true]) {
-        if (archived) {
-          for (const { agentId } of fixtures) {
-            const sessionKey = `agent:${agentId}:usage`;
-            await deleteSessionEntryLifecycle({
-              agentId,
-              storePath,
-              archiveTranscript: true,
-              target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
-            });
-          }
-        }
-        for (const { agentId, sessionId, tokens } of fixtures) {
-          const files = await listUsageCountedTranscriptStats(agentId);
-          expect(files).toEqual([
-            expect.objectContaining({ sessionId, kind: archived ? "jsonl" : "sqlite" }),
-          ]);
-          if (!archived) {
-            expect(parseSqliteSessionFileMarker(files[0]?.filePath)).toMatchObject({ agentId });
-          }
-          expect(
-            await loadCostUsageSummary({
-              agentId,
-              config: scopedConfig,
-              startMs: 0,
-              endMs: Date.now(),
-            }),
-          ).toMatchObject({ totals: { totalTokens: tokens } });
-        }
-      }
-      const legacy = transcript(11);
-      const legacyPath = path.join(
-        path.dirname(storePath),
-        `${legacy.getSessionId()}.jsonl.reset.${archiveStamp}`,
-      );
-      await fs.writeFile(legacyPath, serialize(legacy));
-      for (const { agentId, sessionId, tokens } of fixtures) {
-        const files = await listUsageCountedTranscriptStats(agentId);
-        expect(files).toHaveLength(2);
-        expect(new Set(files.map((file) => file.sessionId))).toEqual(
-          new Set([sessionId, legacy.getSessionId()]),
-        );
-        expect(
-          await loadCostUsageSummary({
+  it("keeps symlinked shared-store usage with its logical agent before and after archival", async () => {
+    const storePath = state.statePath("custom", "shared-link.sqlite");
+    const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    await fs.symlink(database.path, storePath);
+    const scopedConfig = { ...config, session: { store: storePath } };
+    await state.writeConfig(scopedConfig);
+    setRuntimeConfigSnapshot(scopedConfig);
+    const fixtures = [
+      { agentId: "main", sessionId: "main-usage", tokens: 17 },
+      { agentId: "ops", sessionId: `usage-${"x".repeat(300)}`, tokens: 29 },
+    ].map(({ agentId, sessionId, tokens }) => ({
+      agentId,
+      sessionId,
+      tokens,
+      sessionKey: `agent:${agentId}:usage`,
+      storePath,
+    }));
+    for (const fixture of fixtures) {
+      await seed(fixture, fixture.tokens);
+    }
+    for (const archived of [false, true]) {
+      if (archived) {
+        for (const { agentId, sessionKey } of fixtures) {
+          await deleteSessionEntryLifecycle({
             agentId,
-            config: scopedConfig,
-            startMs: 0,
-            endMs: Date.now(),
-          }),
-        ).toMatchObject({ totals: { totalTokens: tokens + 11 } });
+            storePath,
+            archiveTranscript: true,
+            target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+          });
+        }
       }
-    },
-  );
+      for (const { agentId, sessionId, tokens } of fixtures) {
+        const files = await listTranscripts(agentId);
+        expect(files).toEqual([
+          expect.objectContaining({ sessionId, kind: archived ? "jsonl" : "sqlite" }),
+        ]);
+        if (!archived) {
+          expect(parseSqliteSessionFileMarker(files[0]?.filePath)).toMatchObject({ agentId });
+        }
+        await expectTotal(agentId, tokens, scopedConfig);
+      }
+    }
+    const legacy = transcript(11);
+    const legacyPath = path.join(
+      path.dirname(storePath),
+      `${legacy.getSessionId()}.jsonl.reset.${archiveStamp}`,
+    );
+    await fs.writeFile(legacyPath, serialize(legacy));
+    for (const { agentId, sessionId, tokens } of fixtures) {
+      const files = await listTranscripts(agentId);
+      expect(files).toHaveLength(2);
+      expect(new Set(files.map((file) => file.sessionId))).toEqual(
+        new Set([sessionId, legacy.getSessionId()]),
+      );
+      await expectTotal(agentId, tokens + 11, scopedConfig);
+    }
+  });
 
-  it.each(["default", "runtime", "request"] as const)(
-    "refreshes retained rollups in the %s-configured store",
-    async (source) => {
-      const storePath =
-        source === "default"
-          ? path.join(state.sessionsDir(), "sessions.json")
-          : state.statePath("custom.sqlite");
-      const scopedConfig = { ...config, session: { store: storePath } };
-      if (source !== "request") {
-        await state.writeConfig(scopedConfig);
-      }
-      const scope = {
-        agentId: "main",
-        sessionId: "refresh-usage",
-        sessionKey: "agent:main:refresh-usage",
-        storePath,
-      };
-      await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: archiveTime });
-      await persistSessionTranscriptTurn(scope, { messages: [{ message: assistant(17) }] });
-      const params = { agentId: "main", config: scopedConfig, startMs: 0, endMs: Date.now() };
-      expect(
-        await loadCostUsageSummaryFromCache({ ...params, refreshMode: "sync-when-empty" }),
-      ).toMatchObject({ totals: { totalTokens: 17 }, cacheStatus: { status: "fresh" } });
-      await persistSessionTranscriptTurn(scope, { messages: [{ message: assistant(29) }] });
-      const work = new AsyncWorkScope();
-      try {
-        await work.track(() =>
-          loadCostUsageSummaryFromCache({ ...params, refreshMode: "background" }),
-        );
-        await work.runWhenIdle(() => undefined);
-        expect(
-          await loadCostUsageSummaryFromCache({ ...params, requestRefresh: false }),
-        ).toMatchObject({ totals: { totalTokens: 46 }, cacheStatus: { status: "fresh" } });
-        expect(readSessionCostUsageRollupRows("main")).toHaveLength(1);
-      } finally {
-        await work.drain();
-      }
-    },
-  );
+  it("refreshes retained rollups in a request-configured store", async () => {
+    const storePath = state.statePath("custom.sqlite");
+    const scopedConfig = { ...config, session: { store: storePath } };
+    const scope = scopeFor("refresh-usage", storePath);
+    await seed(scope, 17);
+    const params = { agentId: "main", config: scopedConfig, startMs: 0, endMs: Date.now() };
+    await expectFreshTotal(loadCostUsageSummary(params), 17);
+    await persistSessionTranscriptTurn(scope, { messages: [{ message: assistant(29) }] });
+    await withWork(async (work) => {
+      await work.track(() => loadCostUsageSummaryFromCache(params));
+      await work.runWhenIdle(() => undefined);
+      await expectFreshTotal(
+        loadCostUsageSummaryFromCache({ ...params, requestRefresh: false }),
+        46,
+      );
+      expect(readRollups("main")).toHaveLength(1);
+    });
+  });
 
-  it("keeps cold usage inventory cheap, restores for scanning, and reports a missing archive", async () => {
-    const scope = {
-      agentId: "main",
-      sessionId: "cold-usage",
-      sessionKey: "agent:main:cold-usage",
-      storePath: path.join(state.sessionsDir(), "sessions.json"),
-    };
+  it("refreshes cold usage without restoring transcripts and reports a missing archive", async () => {
+    const scope = scopeFor("cold-usage");
     const coldConfig = {
       ...config,
-      agents: { list: [{ id: scope.agentId }] },
+      agents: { entries: { [scope.agentId]: {} } },
       session: {
         store: scope.storePath,
         maintenance: { coldStorage: { enabled: true, afterDays: 30 } },
       },
     };
+    const archiveOne = async () =>
+      expect(await maintainCold({ config: coldConfig })).toMatchObject({
+        archivedTranscripts: 1,
+        externalizedTranscripts: 0,
+      });
     const ageTranscript = async (target: typeof scope) => {
       await replaceSessionEntry(target, {
         ...expectDefined(loadSessionEntry(target), "usage fixture session"),
@@ -333,365 +418,780 @@ describe("usage archive identity", () => {
         { agentId: "main", env: state.env },
       );
     };
-    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: archiveTime });
-    await persistSessionTranscriptTurn(scope, {
-      messages: [{ message: assistant(17) }],
-      touchSessionEntry: false,
-    });
+    await seed(scope, 17, false);
     const hotScope = { ...scope, sessionId: "hot-usage", sessionKey: "agent:main:hot-usage" };
-    await upsertSessionEntryCore(hotScope, {
-      sessionId: hotScope.sessionId,
-      updatedAt: Date.now(),
-    });
-    await persistSessionTranscriptTurn(hotScope, { messages: [{ message: assistant(19) }] });
+    await seed(hotScope, 19, undefined, Date.now());
     await replaceSessionEntry(scope, { sessionId: "current-usage", updatedAt: Date.now() });
     await ageTranscript(scope);
-    await loadSessionCostSummary({
-      agentId: "main",
-      config,
-      sessionFile: formatSqliteSessionFileMarker(hotScope),
-    });
-    const before = (await listUsageCountedTranscriptStats("main")).find(
-      (file) => file.sessionId === scope.sessionId,
-    )!;
-    expect(await runSessionColdStorageMaintenance({ config: coldConfig })).toMatchObject({
-      archivedTranscripts: 1,
-      externalizedTranscripts: 0,
-    });
-    expect(
-      (await listUsageCountedTranscriptStats("main")).find(
-        (file) => file.sessionId === scope.sessionId,
-      ),
-    ).toEqual(before);
+    await sessionSummary(usageLookup(formatSqliteSessionFileMarker(hotScope)));
+    const inventoryFor = async (sessionId: string) =>
+      (await listTranscripts("main")).find((file) => file.sessionId === sessionId);
+    const before = (await inventoryFor(scope.sessionId))!;
+    await archiveOne();
+    expect(await inventoryFor(scope.sessionId)).toEqual(before);
     const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-    expect(readSessionColdTranscript(database.db, scope.sessionId)).toBeDefined();
+    expect(readCold(database.db, scope.sessionId)).toBeDefined();
     const sessions = [
       before.filePath,
       formatSqliteSessionFileMarker(hotScope),
       formatSqliteSessionFileMarker(hotScope),
       formatSqliteSessionFileMarker({ ...scope, sessionId: "absent" }),
     ].map((sessionFile) => ({ sessionFile }));
-    expect(
-      await loadSessionCostSummariesFromCache({
-        agentId: "main",
-        config,
-        sessions,
-        requestRefresh: false,
-      }),
-    ).toMatchObject({
+    expect(await cachedSessions({ ...main, sessions, requestRefresh: false })).toMatchObject({
       summaries: [null, { totalTokens: 19 }, { totalTokens: 19 }, null],
       cacheStatus: { cachedFiles: 2, pendingFiles: 2 },
     });
-    expect(readSessionColdTranscript(database.db, scope.sessionId)).toBeDefined();
+    expect(readCold(database.db, scope.sessionId)).toBeDefined();
+    await expectTotal("main", 36);
+    expect(readCold(database.db, scope.sessionId)).toBeDefined();
+    const discovered = expectDefined(
+      (await discoverAllSessions(main)).find((session) => session.sessionId === scope.sessionId),
+      "cold usage discovery",
+    );
     expect(
-      await loadCostUsageSummary({
-        agentId: "main",
-        config,
-        startMs: 0,
-        endMs: Date.now() + 86_400_000,
+      await cachedSessions({ ...main, sessions: [discovered], requestRefresh: false }),
+    ).toMatchObject({
+      summaries: [{ totalTokens: 17, totalCost: 0.017 }],
+      cacheStatus: { status: "fresh" },
+    });
+    expect(
+      await cachedSessions({
+        ...main,
+        sessions: [{ sessionFile: before.filePath }],
+        startMs: archiveTime - 1,
+        endMs: archiveTime + 1,
+        requestRefresh: false,
       }),
-    ).toMatchObject({ totals: { totalTokens: 36 } });
-    expect(readSessionColdTranscript(database.db, scope.sessionId)).toBeUndefined();
-    const rollups = readSessionCostUsageRollupRows("main");
-    const missingScope = {
-      ...scope,
-      sessionKey: "agent:main:missing-usage",
-      sessionId: "missing-usage",
-    };
-    await upsertSessionEntryCore(missingScope, {
-      sessionId: missingScope.sessionId,
-      updatedAt: archiveTime,
+    ).toMatchObject({
+      summaries: [{ totalTokens: 17, totalCost: 0.017 }],
+      cacheStatus: { status: "fresh" },
     });
-    await persistSessionTranscriptTurn(missingScope, {
-      messages: [{ message: assistant(19) }],
-      touchSessionEntry: false,
-    });
+    const kysely = getNodeSqliteKysely<DB>(database.db);
+    const header = executeSqliteQuerySync(
+      database.db,
+      kysely
+        .selectFrom("transcript_events")
+        .select("event_json")
+        .where("session_id", "=", scope.sessionId)
+        .where("seq", "=", 0),
+    ).rows[0]?.event_json;
+    expect(header).toEqual(expect.stringContaining('"type":"session"'));
+    executeSqliteQuerySync(
+      database.db,
+      kysely
+        .updateTable("transcript_events")
+        .set({
+          event_json: JSON.stringify({ ...JSON.parse(header!), inheritedThrough: ["parent-turn"] }),
+        })
+        .where("session_id", "=", scope.sessionId)
+        .where("seq", "=", 0),
+    );
+    executeSqliteQuerySync(
+      database.db,
+      kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
+    );
+    const rollups = readRollups("main");
+    await refreshCostUsageCacheForAgent(main);
+    expect(readRollups("main")).toEqual(rollups);
+    expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
+    expect(readCold(database.db, scope.sessionId)).toBeDefined();
+    executeSqliteQuerySync(
+      database.db,
+      kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
+    );
+    const coldArchive = resolveSessionColdArchivePath(
+      database.path,
+      expectDefined(readCold(database.db, scope.sessionId), "cold fork archive").archive_name,
+    );
+    await fs.rename(coldArchive, `${coldArchive}.away`);
+    try {
+      await refreshCostUsageCacheForAgent({
+        ...main,
+        sessionFiles: [before.filePath],
+        forkRecount: [before.filePath],
+        waitForRefresh: true,
+      });
+    } finally {
+      await fs.rename(`${coldArchive}.away`, coldArchive);
+    }
+    expect(readRollups("main")).toEqual(rollups);
+    expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
+    const missingScope = scopeFor("missing-usage", scope.storePath);
+    await seed(missingScope, 19, false);
     await ageTranscript(missingScope);
     const missingFile = expectDefined(
-      (await listUsageCountedTranscriptStats("main")).find(
-        (file) => file.sessionId === missingScope.sessionId,
-      ),
+      await inventoryFor(missingScope.sessionId),
       "missing archive inventory",
     );
-    expect(await runSessionColdStorageMaintenance({ config: coldConfig })).toMatchObject({
-      archivedTranscripts: 1,
-      externalizedTranscripts: 0,
-    });
-    const archive = expectDefined(
-      readSessionColdTranscript(database.db, missingScope.sessionId),
-      "cold archive",
-    );
+    await archiveOne();
+    const archive = expectDefined(readCold(database.db, missingScope.sessionId), "cold archive");
     await fs.unlink(resolveSessionColdArchivePath(database.path, archive.archive_name));
+    await expect(refreshCostUsageCacheForAgent(main)).rejects.toThrow(/missing|unreadable/);
+    expect(readRollups("main")).toEqual(rollups);
     await expect(
       loadSessionLogs({ agentId: "main", sessionFile: missingFile.filePath }),
     ).rejects.toThrow(/missing|unreadable/);
-    expect(readSessionCostUsageRollupRows("main")).toEqual(rollups);
-    expect(readSessionColdTranscript(database.db, missingScope.sessionId)).toBeDefined();
+    expect(readRollups("main")).toEqual(rollups);
+    expect(readCold(database.db, missingScope.sessionId)).toBeDefined();
   });
 
-  for (const encoding of encodings) {
-    for (const reason of ["reset", "deleted"] as const) {
-      it.for(["main", "worker"])(
-        `discovers and reads ${encoding} ${reason} archives for %s`,
-        async (agentId, { signal }) => {
-          const manager = transcript();
-          const sessionId = manager.getSessionId();
-          const sessionFile = await writeArchive({
-            state,
-            manager,
-            encoding,
-            reason,
-            agentId,
-            generated: true,
-          });
-          const sourceStats = await fs.stat(sessionFile);
-          const sessions = await discoverAllSessions({ agentId });
-          expect(sessions).toEqual([
-            {
-              sessionId,
-              sessionFile,
-              mtime: sourceStats.mtimeMs,
-            },
-          ]);
+  it("discovers and reads compressed deleted archives for a non-main agent", async ({ signal }) => {
+    const agentId = "worker";
+    const { sessionId, sessionFile } = await archiveFixture({
+      reason: "deleted",
+      agentId,
+      generated: true,
+    });
+    const sourceStats = await fs.stat(sessionFile);
+    const sessions = await discoverAllSessions({ agentId });
+    expect(sessions).toEqual([{ sessionId, sessionFile, mtime: sourceStats.mtimeMs }]);
 
-          const listed = await listUsageCountedTranscriptStats(agentId);
-          const resolved = expectDefined(
-            await resolveUsageCostTranscriptFile(sessionFile),
-            "resolved archive",
-          );
-          expect(listed).toHaveLength(1);
-          expect(resolved).toEqual(listed[0]);
-          expect(resolved).toMatchObject({
-            size: Buffer.byteLength(serialize(manager)),
-            mtimeMs: sourceStats.mtimeMs,
-          });
-          expect(await fs.readFile(resolved.filePath, "utf8")).toBe(serialize(manager));
-          expect(resolved.filePath === sessionFile).toBe(encoding === "plain");
+    const resolved = expectDefined(await resolveTranscript(sessionFile), "resolved archive");
+    expect(resolved).toMatchObject({ size: sourceStats.size, mtimeMs: sourceStats.mtimeMs });
+    expect(resolved.filePath).not.toBe(sessionFile);
 
-          const cacheLookup = { agentId, config, sessions: [{ sessionId, sessionFile }] };
-          expect(readSessionCostUsageRollupRows(agentId)).toEqual([]);
-          const work = new AsyncWorkScope();
-          try {
-            expect(
-              await racePromiseWithAbortSignal(
-                work.track(() => loadSessionCostSummariesFromCache(cacheLookup)),
-                signal,
-              ),
-            ).toMatchObject({
-              summaries: [null],
-              cacheStatus: { status: "refreshing", cachedFiles: 0, pendingFiles: 1 },
-            });
-            await racePromiseWithAbortSignal(
-              work.runWhenIdle(() => undefined),
-              signal,
-            );
-            expect(readSessionCostUsageRollupRows(agentId)).toHaveLength(1);
-          } finally {
-            await work.drain();
-          }
-          expect(
-            await loadSessionCostSummariesFromCache({ ...cacheLookup, requestRefresh: false }),
-          ).toMatchObject({
-            summaries: [{ sessionId, sessionFile, totalTokens: 17 }],
-            cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0 },
-          });
-
-          const lookup = {
-            agentId,
-            sessionId: expectDefined(sessions[0], "discovered archive").sessionId,
-            config,
-          };
-          const summary = await loadSessionCostSummary(lookup);
-          expect(summary).toMatchObject({ sessionFile, totalTokens: 17 });
-          expect(await loadSessionLogs(lookup)).toEqual([
-            expect.objectContaining({ role: "user", content: "retained archive prompt" }),
-            expect.objectContaining({ role: "assistant", tokens: 17 }),
-          ]);
-          expect(await loadSessionUsageTimeSeries(lookup)).toMatchObject({
-            sessionId,
-            points: [expect.objectContaining({ totalTokens: 17, cumulativeTokens: 17 })],
-          });
-          const firstRows = readSessionCostUsageRollupRows(agentId);
-          expect(firstRows.map((row) => row.key)).toEqual([resolved.filePath]);
-          expect(await loadSessionCostSummary(lookup)).toEqual(summary);
-          expect(readSessionCostUsageRollupRows(agentId)).toEqual(firstRows);
-          expect(await cachedTotal(agentId)).toMatchObject({
-            totals: { totalTokens: 17 },
-            cacheStatus: { status: "fresh" },
-          });
-        },
-      );
-    }
-
-    it(`excludes a ${encoding} archive copy of SQLite only in its owning agent`, async () => {
-      const manager = transcript(100);
-      const sessionId = manager.getSessionId();
-      const sessionKey = "agent:main:main";
-      const storePath = path.join(state.sessionsDir(), "sessions.json");
-      await upsertSessionEntryCore(
-        { sessionKey, storePath },
-        { sessionId, updatedAt: archiveTime },
-      );
-      await persistSessionTranscriptTurn(
-        { agentId: "main", sessionId, sessionKey, storePath },
-        { messages: [{ message: assistant(17) }], touchSessionEntry: false },
-      );
-      const mainArchive = await writeArchive({ state, manager, encoding });
-      const workerArchive = await writeArchive({ state, manager, encoding, agentId: "worker" });
-      const readFile = vi.spyOn(fsSync, "readFileSync");
-      try {
-        await listUsageCountedTranscriptStats("main");
-        expect(readFile.mock.calls.filter(([file]) => file === mainArchive)).toEqual([]);
-      } finally {
-        readFile.mockRestore();
-      }
-
-      const sessions = await discoverAllSessions({ agentId: "main" });
-      expect.soft(sessions).toHaveLength(1);
-      expect.soft(sessions[0]).toMatchObject({
-        sessionId,
-        sessionFile: expect.stringContaining(`sqlite:main:${sessionId}:`),
-      });
+    const cacheLookup = { agentId, config, sessions: [{ sessionId, sessionFile }] };
+    expect(readRollups(agentId)).toEqual([]);
+    await withWork(async (work) => {
       expect(
-        await loadCostUsageSummary({
-          agentId: "main",
-          config,
-          startMs: 0,
-          endMs: Date.now() + 86_400_000,
-        }),
-      ).toMatchObject({ totals: { totalTokens: 17 } });
-      expect(await discoverAllSessions({ agentId: "worker" })).toEqual([
-        expect.objectContaining({ sessionId, sessionFile: workerArchive }),
-      ]);
-      expect(
-        await loadCostUsageSummary({
-          agentId: "worker",
-          config,
-          startMs: 0,
-          endMs: Date.now() + 86_400_000,
-        }),
-      ).toMatchObject({ totals: { totalTokens: 100 } });
-    });
-
-    it(`keeps newest-archive and primary precedence with ${encoding} archives`, async () => {
-      const manager = transcript();
-      const sessionId = manager.getSessionId();
-      await writeArchive({ state, manager, encoding, reason: "reset" });
-      const newestArchive = await writeArchive({
-        state,
-        manager,
-        encoding,
-        reason: "deleted",
-        mtime: archiveTime + 1000,
+        await racePromiseWithAbortSignal(
+          work.track(() => cachedSessions(cacheLookup)),
+          signal,
+        ),
+      ).toMatchObject({
+        summaries: [null],
+        cacheStatus: { status: "refreshing", cachedFiles: 0, pendingFiles: 1 },
       });
-      expect(await discoverAllSessions({ agentId: "main" })).toEqual([
-        expect.objectContaining({ sessionId, sessionFile: newestArchive }),
-      ]);
-      const primary = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
-      await fs.writeFile(primary, serialize(manager));
-      await fs.utimes(primary, new Date(archiveTime - 1000), new Date(archiveTime - 1000));
-      expect(await discoverAllSessions({ agentId: "main" })).toEqual([
-        expect.objectContaining({ sessionId, sessionFile: primary }),
-      ]);
+      await racePromiseWithAbortSignal(
+        work.runWhenIdle(() => undefined),
+        signal,
+      );
+      expect(readRollups(agentId)).toHaveLength(1);
     });
-  }
-
-  it("resolves registered archive identity from a configured custom store", async () => {
-    const storePath = path.join(state.root, "custom", "shared.sqlite");
-    const sessionId = `usage-${"x".repeat(300)}`;
-    const sessionKey = "agent:main:usage-custom-archive";
-    await state.writeConfig({ ...config, session: { store: storePath } });
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey, storePath },
-      { sessionId, updatedAt: archiveTime },
-    );
-    await persistSessionTranscriptTurn(
-      { agentId: "main", sessionId, sessionKey, storePath },
-      { messages: [{ message: assistant(17) }], touchSessionEntry: false },
-    );
-    const deleted = await deleteSessionEntryLifecycle({
-      agentId: "main",
-      archiveTranscript: true,
-      storePath,
-      target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+    expect(await cachedSessions({ ...cacheLookup, requestRefresh: false })).toMatchObject({
+      summaries: [{ sessionId, sessionFile, totalTokens: 17 }],
+      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0 },
     });
 
-    await expect(listUsageCountedTranscriptStats("main")).resolves.toEqual([
+    const lookup = { agentId, sessionId, config };
+    expect(await sessionSummary(lookup)).toMatchObject({ sessionFile, totalTokens: 17 });
+    expect(await loadSessionLogs(lookup)).toEqual([
+      expect.objectContaining({ role: "user", content: "retained archive prompt" }),
+      expect.objectContaining({ role: "assistant", tokens: 17 }),
+    ]);
+    expect(await timeSeries(lookup)).toMatchObject({
+      sessionId,
+      points: [expect.objectContaining({ totalTokens: 17, cumulativeTokens: 17 })],
+    });
+    expect(readRollups(agentId).map((row) => row.key)).toEqual([resolved.filePath]);
+  });
+
+  it("excludes a compressed archive copy of SQLite only in its owning agent", async () => {
+    const manager = transcript(100);
+    const sessionId = manager.getSessionId();
+    await seed({ ...scopeFor(sessionId), sessionKey: "agent:main:main" }, 17, false);
+    const mainArchive = await writeArchive(manager);
+    const workerArchive = await writeArchive(manager, { agentId: "worker" });
+    const readFile = vi.spyOn(fsSync, "readFileSync");
+    await listTranscripts("main");
+    expect(readFile.mock.calls.filter(([file]) => file === mainArchive)).toEqual([]);
+    readFile.mockRestore();
+
+    const sessions = await discoverAllSessions({ agentId: "main" });
+    expect.soft(sessions).toEqual([
       expect.objectContaining({
         sessionId,
-        sourcePath: deleted.archivedTranscripts[0]?.archivedPath,
+        sessionFile: expect.stringContaining(`sqlite:main:${sessionId}:`),
       }),
     ]);
+    const lookup = usageLookup(expectDefined(sessions[0], "SQLite session").sessionFile);
+    expect(await sessionSummary(lookup)).toMatchObject({ totalTokens: 17 });
+    expect(await timeSeries(lookup)).toMatchObject({
+      points: [{ input: 16, output: 1, totalTokens: 17 }],
+    });
+    expect(await loadSessionLogs(lookup)).toEqual([
+      expect.objectContaining({ role: "assistant", tokens: 17, cost: 0.017 }),
+    ]);
+    await expectTotal("main", 17);
+    await expectDiscovery("worker", sessionId, workerArchive);
+    await expectTotal("worker", 100);
   });
 
-  it("replaces compressed read bytes without changing the durable session identity", async () => {
+  it("keeps the first billing path order when timeline timestamps tie", async () => {
+    const scope = scopeFor("rewound-usage");
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: archiveTime });
+    const timestamp = new Date(archiveTime).toISOString();
+    await replaceTranscriptEvents(scope, [
+      { type: "message", id: "root", parentId: null, timestamp, message: assistant(1) },
+      { type: "message", id: "old", parentId: "root", timestamp, message: assistant(2) },
+      {
+        type: "leaf",
+        id: "rewind",
+        parentId: "old",
+        targetId: "root",
+        timestamp,
+        billsDisplaced: true,
+      },
+      { type: "message", id: "new", parentId: "root", timestamp, message: assistant(4) },
+      { type: "message", id: "tip", parentId: "new", timestamp, message: assistant(3) },
+    ]);
+
+    expect(
+      await timeSeries({
+        ...usageLookup(formatSqliteSessionFileMarker(scope)),
+        maxPoints: 2,
+      }),
+    ).toMatchObject({
+      points: [
+        { totalTokens: 5, cumulativeTokens: 5 },
+        { totalTokens: 5, cumulativeTokens: 10 },
+      ],
+    });
+  });
+
+  it("keeps a normalized registered archive distinct from a primary with the same basename", async () => {
+    const manager = transcript(29);
+    const sessionId = manager.getSessionId();
+    const scope = scopeFor("./" + sessionId);
+    await seed(scope, 17);
+    await deleteSessionEntryLifecycle({
+      agentId: scope.agentId,
+      storePath: scope.storePath,
+      archiveTranscript: true,
+      target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+    });
+    const archive = expectDefined((await listTranscripts("main"))[0], "registered archive");
+    expect(archive.sessionId).toBe(scope.sessionId);
+    expect(path.basename(archive.sourcePath).startsWith(sessionId + ".jsonl.deleted.")).toBe(true);
+    const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
+    await fs.writeFile(primary, serialize(manager));
+    await expectTotal("main", 46);
+    const archived = { sessionFile: archive.sourcePath, sessionId: scope.sessionId };
+    const live = { sessionFile: primary, sessionId };
+    for (const target of [archived, live]) {
+      await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [target.sessionFile] });
+      expect(
+        await cachedSessions({ ...main, sessions: [archived, live], requestRefresh: false }),
+      ).toMatchObject({
+        summaries: [{ totalTokens: 17 }, { totalTokens: 29 }],
+        cacheStatus: { status: "fresh", cachedFiles: 2, pendingFiles: 0 },
+      });
+      expect(
+        readRollups("main")
+          .map((row) => row.key)
+          .toSorted(),
+      ).toEqual([archive.sourcePath, primary].toSorted());
+    }
+  });
+
+  it("counts a live transcript and its compressed replacements once across refreshes", async () => {
+    const { manager, sessionFile, sessionId } = await archiveFixture();
+    const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
+    manager.appendMessage(assistant(29));
+    await fs.writeFile(primary, serialize(manager));
+    const keys = () => readRollups("main").map((row) => row.key);
+    await expectTotal("main", 46);
+    for (const sessionFiles of [[primary, sessionFile], [sessionFile, primary], [sessionFile]]) {
+      await refreshCostUsageCacheForAgent({ ...main, sessionFiles });
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens: 46 } });
+    }
+    expect(keys()).toEqual([primary]);
+    await fs.unlink(primary);
+    for (const [pass, total] of [17, 46, 46].entries()) {
+      if (pass === 1) {
+        await writeArchive(manager, { mtime: archiveTime + 2000 });
+      }
+      await refreshCostUsageCacheForAgent(main);
+      await expectTotal("main", total);
+      expect(keys()).toEqual([primary]);
+      await expectDiscovery("main", sessionId, sessionFile);
+    }
+  });
+
+  it("never accepts decoded cache files as targeted usage sources", async () => {
+    const { manager, sessionFile } = await archiveFixture();
+    for (const root of ["first", "second"]) {
+      const cache = state.statePath(root, "session-archive-read-cache");
+      await fs.mkdir(cache, { recursive: true });
+      const file = resolveSessionArchiveReadPath(sessionFile, await fs.stat(sessionFile), cache);
+      await fs.writeFile(file, serialize(manager));
+      await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [file] });
+      expect(readRollups("main")).toEqual([]);
+    }
+  });
+
+  it("keeps real transcripts in a configured store named like the archive cache", async () => {
+    const directory = state.statePath("session-archive-read-cache");
+    const storePath = path.join(directory, "sessions.json");
+    const file = path.join(directory, "chat.jsonl");
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(file, serialize(transcript()));
+    await fs.writeFile(
+      resolveSessionArchiveReadPath(file + ".zst", { size: 12, mtimeMs: 34 }, directory),
+      serialize(transcript(99)),
+    );
+    const scoped = { ...config, session: { store: storePath } };
+    await expectTotal("main", 17, scoped);
+    await refreshCostUsageCacheForAgent({ ...main, config: scoped, sessionFiles: [file] });
+    expect(readRollups("main").map((row) => row.key)).toEqual([file]);
+  });
+
+  it.each(["legacy", "in-place", "renamed"])(
+    "recovers the latest rollup across a cache move (%s)",
+    async (replacement) => {
+      const updated = replacement !== "legacy";
+      const { manager, sessionFile, sessionId } = await archiveFixture();
+      const key = resolveSessionArchiveReadPath(
+        sessionFile,
+        await fs.stat(sessionFile),
+        state.statePath("old", "session-archive-read-cache"),
+      );
+      const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+      ensureSessionUsageTables(db);
+      const pricingFingerprint = await resolveUsageCostPricingFingerprint(config, state.agentDir());
+      const rollup = createSessionUsageRollupData();
+      appendSessionUsageRollupContribution(rollup, {
+        timestamp: archiveTime,
+        role: "assistant",
+        provider: "test",
+        model: "fixture",
+        toolNames: [],
+        toolResultCounts: { total: 0, errors: 0 },
+        usageTotals: { ...rollup.untimestamped.totals, totalTokens: 17, totalCost: 0.017 },
+      });
+      const encoded = encodeUsageCostRollup(
+        createUsageRollupEntry(rollup, { pricingFingerprint, scannedAt: archiveTime }),
+      );
+      writeSessionCostUsageRollupsInDatabase(db, [
+        createUsageCacheWrite(key, encoded.valueJson, archiveTime, encoded.blob),
+      ]);
+      const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+      const keys = () =>
+        executeSqliteQuerySync(db, kysely.selectFrom("session_usage_sources").select("rollup_key"))
+          .rows;
+      expect(keys()).toEqual([]);
+      expect(readRollups("main").map((row) => row.key)).toEqual([key]);
+      if (updated) {
+        manager.appendMessage(assistant(29));
+        expect(await writeArchive(manager, { mtime: archiveTime + 2000 })).toBe(sessionFile);
+        await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [sessionFile] });
+        expect(
+          await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+        ).toMatchObject({ totals: { totalTokens: 46 } });
+      }
+      const damaged = replacement === "renamed" ? sessionFile + ".replacement" : sessionFile;
+      await fs.writeFile(damaged, "not a zstd frame");
+      if (damaged !== sessionFile) {
+        await fs.rename(damaged, sessionFile);
+      }
+      await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [sessionFile] });
+      expect(keys()).toEqual([
+        { rollup_key: path.join(state.sessionsDir(), sessionId + ".jsonl") },
+      ]);
+      const totalTokens = updated ? 46 : 17;
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens, totalCost: totalTokens / 1000 } });
+    },
+  );
+
+  it("refreshes in-range charges when a restored transcript predates the page", async () => {
+    const { manager, sessionId } = await archiveFixture();
+    await expectTotal("main", 17);
+    manager.appendMessage(assistant(29));
+    const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
+    await fs.writeFile(primary, serialize(manager));
+    const restored = new Date(archiveTime - QUARTER_MS);
+    await fs.utimes(primary, restored, restored);
+    const creators = [UNKNOWN_USAGE_CREATOR_KEY];
+    expect(await overview(["unmatched"])).toMatchObject({ staleSessionFiles: [] });
+    await withWork(async (work) => {
+      expect(await work.track(() => overview(creators))).toMatchObject({
+        staleSessionFiles: [primary],
+      });
+      await work.runWhenIdle(() => undefined);
+    });
+    for (const filter of [creators, undefined]) {
+      const result = await overview(filter);
+      if ("refusal" in result || !result.aggregate) {
+        throw new Error("Expected in-range usage after refreshing the restored primary");
+      }
+      expect(result.staleSessionFiles).toEqual([]);
+      expect(result.report.tableTotals.tokens).toBe(0);
+      expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: 46 }]);
+    }
+    expect(await overview(["unmatched"])).not.toHaveProperty("aggregate");
+  });
+
+  it.each([true, false])(
+    "excludes charges after restoring an old empty primary (archive kept: %s)",
+    async (keepArchive) => {
+      const { manager, sessionId, sessionFile } = await archiveFixture();
+      await expectTotal("main", 17);
+      if (!keepArchive) {
+        await fs.unlink(sessionFile);
+      }
+      const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
+      await fs.writeFile(primary, JSON.stringify(manager.getHeader()) + "\n");
+      const restored = new Date(archiveTime - QUARTER_MS);
+      await fs.utimes(primary, restored, restored);
+      await withWork(async (work) => {
+        const result = await work.track(overview);
+        expect(result).toMatchObject({
+          staleSessionFiles: [primary],
+          report: { tableTotals: { tokens: 0 } },
+        });
+        expect(result).not.toHaveProperty("aggregate");
+        await work.runWhenIdle(() => undefined);
+      });
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({
+        totals: { totalTokens: 0 },
+      });
+    },
+  );
+
+  it.each([
+    "readable",
+    "corrupt",
+    "live",
+    "targeted-corrupt",
+    "targeted-live",
+    "targeted-primary",
+    "targeted-missing-primary",
+    "overview",
+    "overview-legacy",
+    "overview-legacy-filtered",
+    "overview-legacy-corrupt",
+    "older-restored",
+    "overview-sqlite",
+  ])("migrates previous-root usage only after recovery (%s)", async (scenario) => {
+    const damaged = scenario === "overview-legacy-corrupt";
+    const { manager, sessionFile, sessionId } = await archiveFixture(
+      damaged ? { mtime: archiveTime + 4000 } : {},
+    );
+    await expectTotal("main", 17);
+    const original = expectDefined(readRollups("main")[0], "seed rollup").key;
+    const legacy = resolveSessionArchiveReadPath(
+      sessionFile,
+      await fs.stat(sessionFile),
+      state.statePath("old", "session-archive-read-cache"),
+    );
+    const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    const sql = getNodeSqliteKysely<UsageTablesDatabase>(db);
+    const sources = () =>
+      executeSqliteQuerySync(db, sql.selectFrom("session_usage_sources").select("rollup_key")).rows;
+    const moveSource = (originalKey: string, legacyKey: string) => {
+      for (const [from, to] of [
+        [originalKey, legacyKey],
+        [
+          usageCostPartitionKey(originalKey, "2026-08-01"),
+          usageCostPartitionKey(legacyKey, "2026-08-01"),
+        ],
+      ] as const) {
+        executeSqliteQuerySync(
+          db,
+          sql.updateTable("cache_entries").set({ key: to }).where("key", "=", from),
+        );
+      }
+      executeSqliteQuerySync(
+        db,
+        sql
+          .updateTable("session_usage_sources")
+          .set({ rollup_key: legacyKey })
+          .where("rollup_key", "=", originalKey),
+      );
+    };
+    moveSource(original, legacy);
+    expect(sources()).toEqual([{ rollup_key: legacy }]);
+    if (scenario === "older-restored") {
+      await fs.writeFile(primary, JSON.stringify(manager.getHeader()) + "\n");
+      const restored = new Date(archiveTime - QUARTER_MS);
+      await fs.utimes(primary, restored, restored);
+      await withWork(async (work) => {
+        const result = await work.track(overview);
+        expect(result).toMatchObject({ staleSessionFiles: [primary] });
+        expect(result).not.toHaveProperty("aggregate");
+        await work.runWhenIdle(() => undefined);
+      });
+      expect(sources()).toEqual([{ rollup_key: primary }]);
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens: 0 } });
+      return;
+    }
+    if (scenario === "readable") {
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens: 17, totalCost: 0.017 } });
+      expect(sources()).toEqual([{ rollup_key: legacy }]);
+    }
+    const sqlite = scenario === "overview-sqlite";
+    const olderKeys = scenario.startsWith("overview-legacy");
+    const withLive =
+      scenario === "live" ||
+      scenario === "targeted-live" ||
+      scenario === "targeted-primary" ||
+      scenario === "targeted-missing-primary" ||
+      scenario === "overview";
+    let selected = primary;
+    if (scenario === "corrupt" || scenario === "targeted-corrupt") {
+      await fs.writeFile(sessionFile, "not a zstd frame");
+    } else if (withLive || sqlite || olderKeys) {
+      if (sqlite) {
+        await seed(scopeFor(sessionId), 46);
+        selected = expectDefined(
+          (await discoverAllSessions({ agentId: "main" }))[0],
+          "SQLite session",
+        ).sessionFile;
+        expect(selected).toContain(`sqlite:main:${sessionId}:`);
+      } else {
+        manager.appendMessage(assistant(29));
+        if (olderKeys) {
+          selected = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 2000 });
+        } else {
+          await fs.writeFile(primary, serialize(manager));
+          await fs.utimes(primary, new Date(archiveTime), new Date(archiveTime));
+        }
+      }
+      if (scenario !== "live") {
+        // Seed a second checkpoint before exposing the older archive again.
+        const hidden = sessionFile + ".hidden";
+        await fs.rename(sessionFile, hidden);
+        try {
+          await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [selected] });
+        } finally {
+          await fs.rename(hidden, sessionFile);
+        }
+        let secondKey = sqlite ? selected : primary;
+        if (olderKeys) {
+          secondKey = resolveSessionArchiveReadPath(
+            selected,
+            await fs.stat(selected),
+            state.statePath("old", "session-archive-read-cache"),
+          );
+          moveSource(primary, secondKey);
+          if (damaged) {
+            // The selected archive was cached first, then its older sibling was refreshed.
+            await fs.writeFile(sessionFile, "not a zstd frame");
+            selected = sessionFile;
+          }
+        }
+        expect(
+          sources()
+            .map((row) => row.rollup_key)
+            .toSorted(),
+        ).toEqual([legacy, secondKey].toSorted());
+      }
+    }
+    if (scenario.startsWith("overview")) {
+      const expected = damaged ? 17 : 46;
+      const creatorKeys =
+        scenario === "overview-legacy-filtered" ? [UNKNOWN_USAGE_CREATOR_KEY] : undefined;
+      const expectOverview = (result: Awaited<ReturnType<typeof overview>>, stale: string[]) => {
+        if ("refusal" in result || !result.aggregate) {
+          throw new Error("Expected a usage aggregate");
+        }
+        // Unowned file sessions count toward the aggregate but have no live table row.
+        expect(result.report.tableTotals.tokens).toBe(sqlite ? expected : 0);
+        expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: expected }]);
+        expect(result.staleSessionFiles).toEqual(stale);
+      };
+      await withWork(async (work) => {
+        expectOverview(await work.track(() => overview(creatorKeys)), sqlite ? [] : [selected]);
+        await work.runWhenIdle(() => undefined);
+      });
+      if (!sqlite) {
+        expect(sources()).toEqual([{ rollup_key: primary }]);
+      }
+      expectOverview(await overview(creatorKeys), []);
+      return;
+    }
+    const removedPrimary = scenario === "targeted-missing-primary";
+    if (removedPrimary) {
+      await fs.unlink(primary);
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens: 17, totalCost: 0.017 } });
+      expect(sources()).toHaveLength(2);
+      await fs.writeFile(sessionFile, "not a zstd frame");
+      await withWork(async (work) => {
+        const initial = await work.track(overview);
+        if ("refusal" in initial || !initial.aggregate) {
+          throw new Error("Expected the selected archive's previous usage");
+        }
+        expect(readUsageOverviewBatch(initial.aggregate)).toMatchObject([{ totalTokens: 17 }]);
+        expect(initial.staleSessionFiles).toEqual([sessionFile]);
+        await work.runWhenIdle(() => undefined);
+      });
+    }
+    const totalTokens = withLive && !removedPrimary ? 46 : 17;
+    for (let pass = 0; pass < 2; pass++) {
+      await refreshCostUsageCacheForAgent({
+        ...main,
+        ...(scenario.startsWith("targeted-")
+          ? { sessionFiles: [scenario === "targeted-primary" ? primary : sessionFile] }
+          : { startMs: Date.now() }),
+      });
+      expect(sources()).toEqual([{ rollup_key: primary }]);
+      expect(readRollups("main").map((row) => row.key)).toEqual([primary]);
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens, totalCost: totalTokens / 1000 } });
+    }
+  });
+
+  const overview = (creatorKeys?: string[]) =>
+    loadUsageOverviewSqlFromCache({
+      ...main,
+      ...(creatorKeys ? { creatorKeys } : {}),
+      startMs: archiveTime,
+      endMs: archiveTime + QUARTER_MS - 1,
+      dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+      grouping: "instance",
+      page: { size: 50, sort: "recent", ascending: false, selected: [] },
+    });
+
+  it("keeps newest-archive and primary precedence with compressed archives", async () => {
     const manager = transcript();
     const sessionId = manager.getSessionId();
-    const sessionFile = await writeArchive({ state, manager, encoding: "zstd" });
-    const lookup = { agentId: "main", sessionId, sessionFile, config };
-    expect(await loadSessionCostSummary(lookup)).toMatchObject({ totalTokens: 17 });
-    const original = expectDefined(
-      await resolveUsageCostTranscriptFile(sessionFile),
-      "original archive",
-    );
-    const originalRows = readSessionCostUsageRollupRows("main");
-    expect(originalRows.map((row) => row.key)).toEqual([original.filePath]);
-
+    const olderArchive = await writeArchive(manager);
     manager.appendMessage(assistant(29));
+    const newestArchive = await writeArchive(manager, {
+      reason: "deleted",
+      mtime: archiveTime + 1000,
+    });
+    await expectDiscovery("main", sessionId, newestArchive);
+    await expectTotal("main", 46);
+    await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [olderArchive] });
     expect(
-      await writeArchive({ state, manager, encoding: "zstd", mtime: archiveTime + 2000 }),
-    ).toBe(sessionFile);
-    const replacement = expectDefined(
-      await resolveUsageCostTranscriptFile(sessionFile),
-      "replacement archive",
-    );
-    expect(replacement.filePath).not.toBe(original.filePath);
-    expect(await discoverAllSessions({ agentId: "main" })).toEqual([
-      expect.objectContaining({ sessionId, sessionFile, mtime: archiveTime + 2000 }),
-    ]);
-    expect(await refreshCostUsageCacheForAgent({ agentId: "main", config })).toBe("refreshed");
-    expect(await loadSessionCostSummary(lookup)).toMatchObject({ sessionFile, totalTokens: 46 });
-    expect(await cachedTotal("main")).toMatchObject({
-      totals: { totalTokens: 46 },
-      cacheStatus: { status: "fresh" },
+      await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+    ).toMatchObject({ totals: { totalTokens: 46, totalCost: 0.046 } });
+    expect(
+      await cachedSessions({
+        ...main,
+        sessions: [{ sessionId, sessionFile: olderArchive }],
+        requestRefresh: false,
+      }),
+    ).toMatchObject({
+      summaries: [{ totalTokens: 46, totalCost: 0.046 }],
+      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0 },
     });
-    const rows = readSessionCostUsageRollupRows("main");
-    expect(rows.map((row) => row.key)).toEqual([replacement.filePath]);
-    const fingerprint = await resolveUsageCostPricingFingerprint(config, state.agentDir());
-    const rollup = expectDefined(
-      rows.find((row) => row.key === replacement.filePath),
-      "replacement archive rollup",
-    );
-    expect(decodeUsageCostRollupEnvelope(rollup.valueJson, fingerprint)?.checkpoint).toMatchObject({
-      kind: "jsonl",
-      parsedOffset: Buffer.byteLength(serialize(manager)),
-      observedSize: Buffer.byteLength(serialize(manager)),
-      observedMtimeMs: archiveTime + 2000,
-    });
-    expect(await loadSessionUsageTimeSeries(lookup)).toMatchObject({
+    const lookup = { ...usageLookup(olderArchive), sessionId };
+    expect(await sessionSummary(lookup)).toMatchObject({ totalTokens: 46 });
+    expect(await timeSeries(lookup)).toMatchObject({
       points: [
         expect.objectContaining({ totalTokens: 17 }),
         expect.objectContaining({ totalTokens: 29, cumulativeTokens: 46 }),
       ],
     });
     expect(await loadSessionLogs(lookup)).toHaveLength(3);
-    expect(await loadSessionCostSummary(lookup)).toMatchObject({ totalTokens: 46 });
-    expect(readSessionCostUsageRollupRows("main")).toEqual(rows);
+    const primary = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
+    await fs.writeFile(primary, serialize(manager));
+    await fs.utimes(primary, new Date(archiveTime - 1000), new Date(archiveTime - 1000));
+    await expectDiscovery("main", sessionId, primary);
+    expect(await listTranscripts("main", { minMtimeMs: archiveTime })).toEqual([]);
+    const alias = [state.sessionsDir(), ".", path.basename(primary)].join(path.sep);
+    await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [alias], waitForRefresh: true });
+    expect(await sessionSummary(usageLookup(alias))).toMatchObject({
+      sessionFile: alias,
+      totalTokens: 46,
+    });
+    const restored = await overview();
+    if ("refusal" in restored || !restored.aggregate) {
+      throw new Error("Expected in-range usage from the restored primary");
+    }
+    expect(restored.staleSessionFiles).toEqual([]);
+    expect(readUsageOverviewBatch(restored.aggregate)).toMatchObject([{ totalTokens: 46 }]);
+    await refreshCostUsageCacheForAgent({
+      ...main,
+      sessionFiles: [newestArchive],
+      waitForRefresh: true,
+    });
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
   });
+  it("replaces compressed read bytes without changing the durable session identity", async () => {
+    const { manager, sessionId, sessionFile } = await archiveFixture();
+    const lookup = { ...usageLookup(sessionFile), sessionId };
+    expect(await sessionSummary(lookup)).toMatchObject({ totalTokens: 17 });
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
+    const original = expectDefined(await resolveTranscript(sessionFile), "original archive");
+    expect(readRollups("main").map((row) => row.key)).toEqual([original.filePath]);
 
-  it("preserves rollups when a compressed source becomes unreadable", async () => {
-    const manager = transcript();
-    const sessionFile = await writeArchive({ state, manager, encoding: "zstd" });
-    await loadSessionCostSummary({ agentId: "main", sessionFile, config });
-    const rows = readSessionCostUsageRollupRows("main");
-    expect(rows).toHaveLength(1);
-    await fs.writeFile(sessionFile, "not a zstd frame");
-
-    await expect(resolveUsageCostTranscriptFile(sessionFile)).resolves.toBeUndefined();
-    expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
-      { sessionId: manager.getSessionId(), sessionFile },
+    manager.appendMessage(assistant(29));
+    expect(await writeArchive(manager, { mtime: archiveTime + 2000 })).toBe(sessionFile);
+    const replacement = expectDefined(await resolveTranscript(sessionFile), "replacement archive");
+    expect(replacement.filePath).toBe(original.filePath);
+    expect(replacement.size).not.toBe(original.size);
+    expect(replacement.mtimeMs).not.toBe(original.mtimeMs);
+    expect(await discoverAllSessions({ agentId: "main" })).toEqual([
+      expect.objectContaining({ sessionId, sessionFile, mtime: archiveTime + 2000 }),
     ]);
-    await expect(refreshCostUsageCacheForAgent({ agentId: "main", config })).rejects.toThrow();
-    expect(readSessionCostUsageRollupRows("main")).toEqual(rows);
+    await withWork(async (work) => {
+      expect(await work.track(overview)).toMatchObject({ staleSessionFiles: [sessionFile] });
+      await work.runWhenIdle(() => undefined);
+    });
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
+    expect(await refreshCostUsageCacheForAgent(main)).toBe("refreshed");
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
+    expect(await sessionSummary(lookup)).toMatchObject({ sessionFile, totalTokens: 46 });
+    await expectFreshTotal(
+      loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      46,
+    );
+    const rows = readRollups("main");
+    expect(rows.map((row) => row.key)).toEqual([replacement.filePath]);
+    const fingerprint = await resolveUsageCostPricingFingerprint(config, state.agentDir());
+    const rollup = expectDefined(rows[0], "replacement archive rollup");
+    const { size } = await fs.stat(sessionFile);
+    expect(
+      decodeUsageCostRollupFacts(rollup.valueJson, rollup.updatedAt, fingerprint)?.checkpoint,
+    ).toMatchObject({
+      kind: "jsonl",
+      parsedOffset: size,
+      observedSize: size,
+      observedMtimeMs: archiveTime + 2000,
+    });
+    expect(await timeSeries(lookup)).toMatchObject({
+      points: [
+        expect.objectContaining({ totalTokens: 17 }),
+        expect.objectContaining({ totalTokens: 29, cumulativeTokens: 46 }),
+      ],
+    });
+    expect(await loadSessionLogs(lookup)).toHaveLength(3);
+    expect(await sessionSummary(lookup)).toMatchObject({ totalTokens: 46 });
+    expect(readRollups("main")).toEqual(rows);
   });
+
+  it.each(["full", "targeted"])(
+    "preserves unreadable archive rollups in a %s refresh",
+    async (kind) => {
+      const { manager, sessionFile } = await archiveFixture();
+      await sessionSummary(usageLookup(sessionFile));
+      const rows = readRollups("main");
+      expect(rows).toHaveLength(1);
+      await fs.writeFile(sessionFile, "not a zstd frame");
+
+      const damaged = expectDefined(await resolveTranscript(sessionFile), "damaged archive");
+      expect(damaged.filePath).toBe(rows[0]!.key);
+      expect(damaged.size).toBe(Buffer.byteLength("not a zstd frame"));
+      expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
+        { sessionId: manager.getSessionId(), sessionFile },
+      ]);
+      await expect(
+        refreshCostUsageCacheForAgent(
+          kind === "targeted" ? { ...main, sessionFiles: [sessionFile] } : main,
+        ),
+      ).resolves.toBe("refreshed");
+      const carried = readRollups("main");
+      expect(carried.map((row) => row.key)).toEqual([
+        (await resolveTranscript(sessionFile))?.filePath,
+      ]);
+      expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
+    },
+  );
 });

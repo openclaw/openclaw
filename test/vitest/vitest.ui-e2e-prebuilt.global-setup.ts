@@ -23,6 +23,7 @@ import type {
 declare module "vitest" {
   export interface ProvidedContext {
     controlUiE2ePrebuiltAssets?: ControlUiE2ePrebuiltAssets;
+    controlUiE2eBuildRoot?: string;
     controlUiE2ePrebuiltGeneration: string;
   }
 }
@@ -30,7 +31,7 @@ declare module "vitest" {
 export function assertPrebuiltUiE2eRuntime(repoRoot: string): string {
   const fail = (reason: string): never => {
     throw new Error(
-      `Prebuilt UI E2E requires a completed OPENCLAW_BUILD_PRIVATE_QA=1 pnpm build:ci-artifacts on a clean checkout (${reason}). Use vitest.ui-e2e.config.ts for ordinary local tests.`,
+      `Prebuilt UI E2E requires a completed OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build on a clean checkout (${reason}). Use vitest.ui-e2e.config.ts for ordinary local tests.`,
     );
   };
   const env: NodeJS.ProcessEnv = { ...process.env, OPENCLAW_BUILD_PRIVATE_QA: "1" };
@@ -90,7 +91,7 @@ export function assertPrebuiltUiE2eRuntime(repoRoot: string): string {
     deps.runtimePostBuildStampPath,
     path.join(distRoot, "build-info.json"),
     path.join(uiRoot, "index.html"),
-    path.join(uiRoot, "asset-manifest.json"),
+    path.join(uiRoot, "sw.js"),
   ]) {
     digest.update(fs.readFileSync(file));
   }
@@ -102,8 +103,6 @@ export default function setup(project: TestProject) {
   if (root.getProvidedContext().controlUiE2ePrebuiltGeneration !== undefined) {
     return undefined;
   }
-  // CI's successful artifact step owns preparation. Never repair outputs while
-  // parallel Gateway readers are live; the normal local config remains serial.
   const before = assertPrebuiltUiE2eRuntime(root.config.root);
   const distRoot = path.join(root.config.root, "dist");
   const { buildId, version }: ControlUiE2eBuildIdentity = normalizeControlUiBuildInfo(
@@ -120,7 +119,6 @@ export default function setup(project: TestProject) {
         throw new Error("Prebuilt UI E2E runtime generation changed during the run");
       }
     } catch (error) {
-      // Vitest logs teardown errors without failing an otherwise successful CLI.
       process.exitCode = 1;
       throw error;
     }

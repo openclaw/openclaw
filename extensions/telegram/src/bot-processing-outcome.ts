@@ -1,9 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export type TelegramMessageProcessingResult =
   | { kind: "completed" }
   | { kind: "skipped" }
+  | {
+      kind: "dropped";
+      reason: Parameters<NonNullable<ChannelIngressMonitorLifecycle["onDropped"]>>[0];
+    }
   | { kind: "failed-retryable"; error: unknown };
 
 type TelegramUpdateProcessingFrame = {
@@ -14,7 +20,6 @@ type TelegramSpooledReplayLifecycle = Omit<
   ChannelIngressMonitorLifecycle,
   "admission" | "onFailed" | "onCancelled" | "onAdoptionFinalizing"
 > & {
-  /** Clears pre-adoption stall while durable adoption finalization is held. */
   onAdoptionFinalizing?: () => void;
 };
 
@@ -27,9 +32,11 @@ export type TelegramSpooledReplayDeferredParticipant = {
   key: string;
   abortSignal: AbortSignal;
   task: Promise<TelegramMessageProcessingResult>;
+  readLaneBacklogUpdates: () => Promise<readonly unknown[]>;
   isSettled: () => boolean;
+  heartbeat: () => void;
+  heartbeatIntervalMs?: number;
   wasOwnerAbortedWhilePending: () => boolean;
-  /** Defers external timeout settlement while durable adoption decides ownership. */
   beginSettlementHold: () => TelegramSpooledReplaySettlementHold | undefined;
   settle: (result: TelegramMessageProcessingResult) => void;
 };
@@ -41,6 +48,19 @@ export type TelegramSpooledReplaySettlementHold = {
 const telegramUpdateProcessingFrames = new AsyncLocalStorage<TelegramUpdateProcessingFrame>();
 const telegramSpooledReplayFrames = new AsyncLocalStorage<TelegramSpooledReplayFrame>();
 const telegramSpooledReplayUpdates = new WeakSet<object>();
+const telegramUpdateReceivedAtMs = new WeakMap<object, number>();
+
+export function recordTelegramUpdateReceivedAt(update: object, receivedAtMs: number): void {
+  telegramUpdateReceivedAtMs.set(update, receivedAtMs);
+}
+
+export function resolveTelegramUpdateReceivedAtSeconds(update: unknown): number {
+  const receivedAtMs =
+    typeof update === "object" && update !== null
+      ? telegramUpdateReceivedAtMs.get(update)
+      : undefined;
+  return Math.floor((receivedAtMs ?? Date.now()) / 1000);
+}
 
 export class TelegramSpooledReplayProcessingError extends Error {
   override readonly cause: unknown;
@@ -56,13 +76,11 @@ export async function runWithTelegramUpdateProcessingFrame<T>(
   fn: () => Promise<T>,
 ): Promise<{ value: T; result?: TelegramMessageProcessingResult }> {
   const inheritedFrame = telegramUpdateProcessingFrames.getStore();
-  // Durable ingress owns the outer frame; bot middleware must update that same fact.
   const frame = inheritedFrame ?? {};
   const value = inheritedFrame ? await fn() : await telegramUpdateProcessingFrames.run(frame, fn);
   return frame.result ? { value, result: frame.result } : { value };
 }
 
-/** Records a default only when a handler has not already chosen its terminal disposition. */
 export function ensureTelegramMessageProcessingResult(
   result: TelegramMessageProcessingResult,
 ): void {
@@ -84,11 +102,25 @@ export function recordTelegramMessageProcessingResult(
   }
 }
 
+export function resolveTelegramSpooledReplayHeartbeatIntervalMs(
+  participants: readonly Pick<TelegramSpooledReplayDeferredParticipant, "heartbeatIntervalMs">[],
+): number | undefined {
+  const intervals = participants
+    .map((participant) => participant.heartbeatIntervalMs)
+    .filter(
+      (interval): interval is number =>
+        typeof interval === "number" && Number.isFinite(interval) && interval > 0,
+    );
+  return intervals.length > 0 ? Math.min(...intervals) : undefined;
+}
+
 export function createTelegramSpooledReplayParticipant(
   key: string,
+  livenessSources?: readonly TelegramSpooledReplayDeferredParticipant[],
 ): TelegramSpooledReplayDeferredParticipant {
   const abortController = new AbortController();
-  const ownerAbortSignal = telegramSpooledReplayFrames.getStore()?.lifecycle?.abortSignal;
+  const ownerLifecycle = telegramSpooledReplayFrames.getStore()?.lifecycle;
+  const ownerAbortSignal = ownerLifecycle?.abortSignal;
   const abortSignal = ownerAbortSignal
     ? AbortSignal.any([abortController.signal, ownerAbortSignal])
     : abortController.signal;
@@ -96,14 +128,10 @@ export function createTelegramSpooledReplayParticipant(
   let ownerAbortedWhilePending = ownerAbortSignal?.aborted === true;
   let settlementHeld = false;
   let pendingSettlement: TelegramMessageProcessingResult | undefined;
-  let resolveTask: (result: TelegramMessageProcessingResult) => void = () => {};
-  const task = new Promise<TelegramMessageProcessingResult>((resolve) => {
-    resolveTask = resolve;
-  });
+  const { promise: task, resolve: resolveTask } = createDeferred<TelegramMessageProcessingResult>();
   const onOwnerAbort = () => {
     if (!settled) {
       ownerAbortedWhilePending = true;
-      // An adoption hold owns its eventual commit or rollback outcome.
       if (!settlementHeld) {
         settleNow({
           kind: "failed-retryable",
@@ -119,7 +147,7 @@ export function createTelegramSpooledReplayParticipant(
     }
     settled = true;
     ownerAbortSignal?.removeEventListener("abort", onOwnerAbort);
-    if (result.kind !== "completed") {
+    if (result.kind === "failed-retryable" || result.kind === "skipped") {
       abortController.abort(result.kind === "failed-retryable" ? result.error : result.kind);
     }
     resolveTask(result);
@@ -129,20 +157,37 @@ export function createTelegramSpooledReplayParticipant(
   }
   return {
     key,
-    // Buffered work outlives the ALS frame, so its signal must retain the
-    // claim owner's pre-adoption cancellation boundary.
     abortSignal,
     task,
+    readLaneBacklogUpdates: async () => {
+      const rows = (await ownerLifecycle?.readLaneBacklog?.()) ?? [];
+      return rows.flatMap(({ payload }) =>
+        isRecord(payload) && "update" in payload ? [payload.update] : [],
+      );
+    },
     isSettled: () => settled,
+    heartbeat: () => {
+      if (settled) {
+        return;
+      }
+      if (livenessSources) {
+        for (const source of livenessSources) {
+          source.heartbeat();
+        }
+      } else {
+        ownerLifecycle?.onDeferredHeartbeat?.();
+      }
+    },
+    heartbeatIntervalMs: resolveTelegramSpooledReplayHeartbeatIntervalMs(
+      livenessSources ?? [{ heartbeatIntervalMs: ownerLifecycle?.deferredHeartbeatIntervalMs }],
+    ),
     wasOwnerAbortedWhilePending: () => ownerAbortedWhilePending,
     beginSettlementHold: () => {
       if (settled || settlementHeld) {
         return undefined;
       }
       settlementHeld = true;
-      // Timeout settlement must wait for durable adoption finalization: pause
-      // the drain stall watchdog while the hold is active.
-      telegramSpooledReplayFrames.getStore()?.lifecycle?.onAdoptionFinalizing?.();
+      ownerLifecycle?.onAdoptionFinalizing?.();
       let released = false;
       return {
         release: (mode) => {
@@ -205,7 +250,6 @@ export async function runWithTelegramSpooledReplayUpdate<T>(
   }
 }
 
-/** Drain lifecycle for the active spooled-replay ALS frame, if any. */
 export function getTelegramSpooledReplayLifecycle(): TelegramSpooledReplayLifecycle | undefined {
   return telegramSpooledReplayFrames.getStore()?.lifecycle;
 }

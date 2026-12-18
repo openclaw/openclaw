@@ -1,12 +1,8 @@
 #!/bin/bash
 
-# VibeTunnel Logging Utility
-# Simplifies access to VibeTunnel logs using macOS unified logging system
-
 set -euo pipefail
 
 SUBSYSTEM="ai.openclaw"
-DEFAULT_LEVEL="info"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -32,7 +28,7 @@ handle_sudo_error() {
 STREAM_MODE=false
 TIME_RANGE="5m"
 CATEGORY=""
-LOG_LEVEL="$DEFAULT_LEVEL"
+LOG_LEVEL="info"
 SEARCH_TEXT=""
 OUTPUT_FILE=""
 ERRORS_ONLY=false
@@ -130,7 +126,7 @@ list_categories() {
     echo -e "\n${YELLOW}Note: Only categories with recent activity are shown${NC}"
 }
 
-# Escape user input embedded in macOS log predicate string literals.
+
 escape_predicate_literal() {
     local value="$1"
     value="${value//\\/\\\\}"
@@ -221,7 +217,6 @@ if [[ -n "$SEARCH_TEXT" ]]; then
     PREDICATE="$PREDICATE AND eventMessage CONTAINS[c] \"$ESCAPED_SEARCH_TEXT\""
 fi
 
-# Build the command as argv array to avoid shell eval injection
 LOG_CMD=(sudo log)
 if [[ "$STREAM_MODE" == true ]]; then
     LOG_CMD+=(stream --predicate "$PREDICATE" --level "$LOG_LEVEL" --info)
@@ -279,7 +274,7 @@ if [[ "$STYLE_JSON" == true ]]; then
         TAIL_ARGS=(-n +1)
     fi
 
-    # macOS appends a documented "finished" metadata record after NDJSON events.
+
     if "${LOG_CMD[@]}" | sed '$d' | tail "${TAIL_ARGS[@]}" | \
         awk 'BEGIN { printf "[" } NR > 1 { printf "," } { printf "%s", $0 } END { print "]" }' > "$STAGED_OUTPUT"; then
         if [[ -n "$OUTPUT_FILE" ]]; then
@@ -293,7 +288,7 @@ if [[ "$STYLE_JSON" == true ]]; then
     exit 0
 fi
 
-# First check if sudo works without password for the log command.
+
 if sudo -n /usr/bin/log show --last 1s 2>&1 | grep -q "password"; then
     handle_sudo_error
 fi

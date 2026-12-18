@@ -1,10 +1,9 @@
-// Owns persistent replay key codecs and per-operation database admission capture.
-import { createHash } from "node:crypto";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { resolveNonNegativeIntegerOption } from "../../packages/normalization-core/src/number-coercion.js";
 import { wrapPluginStateError } from "../plugin-state/plugin-state-store.database.js";
 import {
-  createCorePluginStateKeyedStore,
-  createPluginStateKeyedStore,
+  createCorePluginStateKeyedStoreV2,
+  createPluginStateKeyedStoreV2,
 } from "../plugin-state/plugin-state-store.js";
 import type { PluginStateKeyedStore } from "../plugin-state/plugin-state-store.types.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -28,12 +27,8 @@ export function resolveScopedKey(namespace: string, key: string): string {
   return `${namespace}:${key}`;
 }
 
-function shortHash(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 32);
-}
-
 export function resolveEntryKey(key: string): string {
-  return `k.${shortHash(key)}`;
+  return `k.${sha256HexPrefixCore(key, 32)}`;
 }
 
 export function createPersistentDedupeImportEntry(params: {
@@ -59,7 +54,7 @@ function normalizeNamespacePrefix(value: string | undefined): string {
 }
 
 function resolveStateNamespace(prefix: string, namespace: string): string {
-  return `${prefix}.${shortHash(namespace)}`;
+  return `${prefix}.${sha256HexPrefixCore(namespace, 32)}`;
 }
 
 export function resolvePersistentDedupePluginStateNamespace(options: {
@@ -87,7 +82,7 @@ function resolveStateMaxEntries(options: PersistentDedupeOptions): number {
 
 export type CapturedPersistentStore = {
   namespace: string;
-  get: () => Required<PluginStateKeyedStore<PersistentDedupeEntry>>;
+  get: () => PluginStateKeyedStore<PersistentDedupeEntry, 2>;
 };
 
 export function createPersistentStoreResolver(options: PersistentDedupeOptions) {
@@ -115,19 +110,19 @@ export function createPersistentStoreResolver(options: PersistentDedupeOptions) 
       return {
         namespace: storeOptions.namespace,
         get: () => {
-          // Each worker call captures matching admission synchronously after this check.
           context.admission.assertCurrent();
           return (store ??=
             pluginId !== undefined
-              ? createPluginStateKeyedStore<PersistentDedupeEntry>(pluginId, storeOptions)
-              : createCorePluginStateKeyedStore<PersistentDedupeEntry>({
-                  ...storeOptions,
-                  ownerId: LEGACY_PATH_OWNER_ID,
-                }));
+              ? createPluginStateKeyedStoreV2<PersistentDedupeEntry>(pluginId, storeOptions, {
+                  assertCurrent: () => context.admission.assertCurrent(),
+                })
+              : createCorePluginStateKeyedStoreV2<PersistentDedupeEntry>(
+                  { ...storeOptions, ownerId: LEGACY_PATH_OWNER_ID },
+                  { assertCurrent: () => context.admission.assertCurrent() },
+                ));
         },
       };
     } catch (error) {
-      // Memory-only hits do not require a usable database, as before the worker cutover.
       const failure = wrapPluginStateError(
         error,
         "lookup",

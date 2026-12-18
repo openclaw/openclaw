@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { notifyListeners, registerListener } from "../shared/listeners.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import type {
@@ -15,13 +15,14 @@ type PreparedModelRuntimePublicationEvent =
   | { phase: "invalidated"; modelFactsChanged?: false; replacement?: Promise<void> }
   | { phase: "published"; modelFactsChanged?: false }
   | { phase: "failed"; error: Error }
-  // Publication owners alone can prove that model facts stayed unchanged.
+  | { phase: "catalog-status"; modelFactsChanged: false }
+  | { phase: "catalog-observation"; modelFactsChanged: false; agentId: string }
   | {
       phase: "catalog-published";
       modelFactsChanged?: boolean;
       refreshStatusChanged?: boolean;
     }
-  | { phase: "catalog-failed"; error: Error; modelFactsChanged?: boolean };
+  | { phase: "catalog-failed"; modelFactsChanged?: boolean };
 
 type CatalogPublication = {
   catalog: ModelCatalogSnapshot | undefined;
@@ -30,9 +31,9 @@ type CatalogPublicationChange = {
   previous: CatalogPublication;
   current: CatalogPublication;
   staticCatalog: ModelCatalogSnapshot;
+  readinessChanged?: boolean;
 };
 
-/** Reports model changes only after the catalog owner commits its complete publication. */
 export function notifyPreparedModelCatalogPublication(
   change: CatalogPublicationChange | undefined,
   refreshStatusChanged = false,
@@ -41,126 +42,150 @@ export function notifyPreparedModelCatalogPublication(
     phase: "catalog-published",
     modelFactsChanged:
       change !== undefined &&
-      (change.previous.catalog ?? change.staticCatalog) !==
-        (change.current.catalog ?? change.staticCatalog),
+      (change.readinessChanged === true ||
+        (change.previous.catalog ?? change.staticCatalog) !==
+          (change.current.catalog ?? change.staticCatalog)),
     ...(refreshStatusChanged ? { refreshStatusChanged: true } : {}),
   });
 }
 
 const publicationListeners = new Set<(event: PreparedModelRuntimePublicationEvent) => void>();
+let modelFactsRevision = 0;
 
-/** Completes catalog attempts without withdrawing their prepared turn runtime. */
+export const getPreparedModelFactsRevision = () => modelFactsRevision;
+
+type PendingCatalogProviders = Partial<
+  Record<PreparedModelCatalogAcquisitionKind | "replay", readonly string[]>
+>;
+
+function createPendingProvidersReader(pending: PendingCatalogProviders) {
+  return () => {
+    const { provider, native, replay } = pending;
+    return provider?.length || native?.length || replay?.length
+      ? [...new Set([...(provider ?? []), ...(native ?? []), ...(replay ?? [])])]
+      : undefined;
+  };
+}
+
+function withCatalogRefreshStatus(
+  failed: PreparedModelCatalogAttempt["failedProviders"],
+  readPendingProviders: () => readonly string[] | undefined,
+  catalog: ModelCatalogSnapshot,
+) {
+  const nativeOutcomes = Object.values(catalog.nativeProviderOutcomes ?? {}).flat();
+  const readRefreshFailures = (): ModelCatalogSnapshot["refreshFailures"] => {
+    const failures = (["provider", "native"] as const).flatMap((acquisition) => {
+      const providers = new Set(failed[acquisition]);
+      const outcomes = acquisition === "native" ? nativeOutcomes : catalog.providerOutcomes;
+      for (const outcome of outcomes ?? []) {
+        if (outcome.status === "unavailable") {
+          providers.add(outcome.provider);
+        }
+      }
+      return [...providers].map((provider) =>
+        provider === undefined ? { acquisition } : { acquisition, provider },
+      );
+    });
+    return failures.length ? failures : undefined;
+  };
+  if (failed.native.size > 0 || nativeOutcomes.some((outcome) => outcome.status !== "ready")) {
+    catalog.authoritative = false;
+  }
+  Object.defineProperty(catalog, "pendingProviders", {
+    enumerable: true,
+    configurable: true,
+    get: readPendingProviders,
+  });
+  Object.defineProperty(catalog, "refreshFailures", {
+    enumerable: true,
+    configurable: true,
+    get: readRefreshFailures,
+  });
+  Object.defineProperty(catalog, "refreshFailed", {
+    enumerable: true,
+    configurable: true,
+    get: () => (readRefreshFailures()?.length ? true : undefined),
+  });
+  return catalog;
+}
+
 export function createCatalogAttemptReporter(
   owner: Pick<PreparedModelRuntimeOwner, "catalogAttempt">,
   source: PreparedModelCatalogAttempt["source"],
   isCurrent: () => boolean,
-  beforeProviderFailure: () => void,
-): {
-  setPending: (
-    providers: readonly string[] | undefined,
-    kind?: PreparedModelCatalogAcquisitionKind,
-  ) => void;
-  published: (
-    providers?: readonly string[],
-    kind?: PreparedModelCatalogAcquisitionKind,
-    publication?: () => CatalogPublicationChange,
-  ) => void;
-  failed: (
-    error: unknown,
-    providers?: readonly string[],
-    kind?: PreparedModelCatalogAcquisitionKind,
-  ) => void;
-  withRefreshStatus: (catalog: ModelCatalogSnapshot) => ModelCatalogSnapshot;
-} {
-  // Compatible reloads share live status; replacement sources start without the old error.
+) {
   const attempt: PreparedModelCatalogAttempt =
     owner.catalogAttempt && isDeepStrictEqual(owner.catalogAttempt.source, source)
       ? owner.catalogAttempt
       : { source, failedProviders: { provider: new Set(), native: new Set() } };
-  const pendingProviders: Record<
-    PreparedModelCatalogAcquisitionKind,
-    readonly string[] | undefined
-  > = {
-    provider: undefined,
-    native: undefined,
-  };
-  const pendingCount = () =>
-    (pendingProviders.provider?.length ?? 0) + (pendingProviders.native?.length ?? 0);
+  const pendingProviders: PendingCatalogProviders = {};
+  const readPendingProviders = createPendingProvidersReader(pendingProviders);
   const failed = (
     error: unknown,
     providers?: readonly string[],
     kind: PreparedModelCatalogAcquisitionKind = "provider",
+    publishedNativeCatalog?: ModelCatalogSnapshot,
   ) => {
     if (isCurrent() && !(error instanceof PreparedModelRuntimePublicationSupersededError)) {
       const pending = pendingProviders[kind];
       const scope = providers ?? pending ?? [];
       const failedScope = scope.length ? scope : [undefined];
-      // Empty scopes are admitted work too. Only idle, already-recorded failures are duplicates.
+      const readinessChanged =
+        publishedNativeCatalog !== undefined && publishedNativeCatalog.authoritative !== false;
       if (
         pending === undefined &&
+        !readinessChanged &&
         failedScope.every((provider) => attempt.failedProviders[kind].has(provider))
       ) {
         return;
-      }
-      if (kind === "provider") {
-        beforeProviderFailure();
       }
       for (const provider of failedScope) {
         attempt.failedProviders[kind].add(provider);
       }
       pendingProviders[kind] = undefined;
       owner.catalogAttempt = attempt;
+      if (readinessChanged) {
+        publishedNativeCatalog.authoritative = false;
+      }
       notifyPreparedModelRuntimePublication({
         phase: "catalog-failed",
-        error: toStringifiedError(error),
-        modelFactsChanged: false,
+        modelFactsChanged: readinessChanged,
       });
     }
   };
-  const hasFailedProviders = () =>
-    attempt.failedProviders.provider.size > 0 || attempt.failedProviders.native.size > 0;
+  const failedProviderCount = () =>
+    attempt.failedProviders.provider.size + attempt.failedProviders.native.size;
   return {
-    setPending: (providers, kind = "provider") => {
+    setPending: (
+      providers: readonly string[] | undefined,
+      kind: keyof PendingCatalogProviders = "provider",
+    ) => {
+      const previous = readPendingProviders();
       pendingProviders[kind] = providers;
-    },
-    withRefreshStatus: (catalog) => {
-      const nativeOutcomes = Object.values(catalog.nativeProviderOutcomes ?? {}).flat();
-      // Auth rejection leaves inventory incomplete without making its refresh fail.
-      // Provider renewal does not retry a failed native inventory.
-      if (
-        attempt.failedProviders.native.size > 0 ||
-        nativeOutcomes.some((outcome) => outcome.status !== "ready")
-      ) {
-        catalog.authoritative = false;
+      owner.catalogAttempt = attempt;
+      if (!isDeepStrictEqual(previous, readPendingProviders())) {
+        if (kind === "replay" && !providers) {
+          notifyPreparedModelCatalogPublication(undefined, true);
+        } else {
+          notifyPreparedModelRuntimePublication({
+            phase: "catalog-status",
+            modelFactsChanged: false,
+          });
+        }
       }
-      Object.defineProperty(catalog, "pendingProviders", {
-        enumerable: true,
-        configurable: true,
-        get: () =>
-          pendingCount()
-            ? [
-                ...new Set([
-                  ...(pendingProviders.provider ?? []),
-                  ...(pendingProviders.native ?? []),
-                ]),
-              ]
-            : undefined,
-      });
-      // Keep the status live on retained inventory without copying an error into its successor.
-      Object.defineProperty(catalog, "refreshFailed", {
-        enumerable: true,
-        configurable: true,
-        get: () =>
-          hasFailedProviders() ||
-          nativeOutcomes.some((outcome) => outcome.status === "unavailable") ||
-          catalog.providerOutcomes?.some((outcome) => outcome.status === "unavailable") ||
-          undefined,
-      });
-      return catalog;
     },
-    published: (providers, kind, publication) => {
-      const previouslyFailed = hasFailedProviders();
-      const previouslyPendingCount = pendingCount();
+    withRefreshStatus: withCatalogRefreshStatus.bind(
+      undefined,
+      attempt.failedProviders,
+      readPendingProviders,
+    ),
+    published: (
+      providers?: readonly string[],
+      kind?: PreparedModelCatalogAcquisitionKind,
+      publication?: () => CatalogPublicationChange,
+    ) => {
+      const previousFailureCount = failedProviderCount();
+      const previouslyPending = readPendingProviders();
       const acquisitionKind = kind ?? "provider";
       const remaining = providers
         ? pendingProviders[acquisitionKind]?.filter((provider) => !providers.includes(provider))
@@ -174,35 +199,30 @@ export function createCatalogAttemptReporter(
         attempt.failedProviders[acquisitionKind].clear();
       }
       owner.catalogAttempt = attempt;
+      const change = publication?.();
       notifyPreparedModelCatalogPublication(
-        publication?.(),
-        previouslyPendingCount !== pendingCount() || previouslyFailed !== hasFailedProviders(),
+        change,
+        !isDeepStrictEqual(previouslyPending, readPendingProviders()) ||
+          previousFailureCount !== failedProviderCount(),
       );
     },
     failed,
   };
 }
 
-/** Observes committed prepared model/auth generations without starting discovery. */
 export function registerPreparedModelRuntimePublicationListener(
   listener: (event: PreparedModelRuntimePublicationEvent) => void,
 ): () => void {
-  publicationListeners.add(listener);
-  return () => publicationListeners.delete(listener);
+  return registerListener(publicationListeners, listener);
 }
 
 export function notifyPreparedModelRuntimePublication(
   event: PreparedModelRuntimePublicationEvent,
 ): void {
-  for (const listener of publicationListeners) {
-    try {
-      listener(event);
-    } catch (error) {
-      log.warn(`prepared model runtime publication listener failed: ${String(error)}`);
-    }
+  if (event.phase === "failed" || event.modelFactsChanged !== false) {
+    modelFactsRevision++;
   }
-}
-
-export function resetPreparedModelRuntimePublicationListenersForTest(): void {
-  publicationListeners.clear();
+  notifyListeners(publicationListeners, event, (error) => {
+    log.warn(`prepared model runtime publication listener failed: ${String(error)}`);
+  });
 }

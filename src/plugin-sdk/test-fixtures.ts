@@ -1,4 +1,4 @@
-// Focused public test helpers for generic fixtures shared by plugin tests.
+export { resetHeartbeatEventsForTest } from "../infra/heartbeat-events.js";
 
 export {
   createCliRuntimeCapture,
@@ -30,6 +30,12 @@ export { countLines, hasBalancedFences } from "../test-utils/chunk-test-helpers.
 export { expectGeneratedTokenPersistedToGatewayAuth } from "../test-utils/auth-token-assertions.js";
 export { typedCases } from "../test-utils/typed-cases.js";
 export { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+export { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+export {
+  fixtureReceiptClientSource,
+  openFixtureReceiptChannel,
+} from "../../test/helpers/fixture-receipts.js";
+export type { FixtureReceiptChannel } from "../../test/helpers/fixture-receipts.js";
 export { createRequireRecord } from "../../test/helpers/record.js";
 export type { RecordRequirementKind, RecordRequirementMessage } from "../../test/helpers/record.js";
 export {
@@ -44,10 +50,8 @@ export {
   BUNDLED_PLUGIN_ROOT_DIR,
   BUNDLED_PLUGIN_TEST_GLOB,
   bundledDistPluginFile,
-  bundledDistPluginFileAt,
   bundledDistPluginRoot,
   bundledDistPluginRootAt,
-  bundledPluginDirPrefix,
   bundledPluginFile,
   bundledPluginFileAt,
   bundledPluginRoot,
@@ -62,7 +66,6 @@ export async function findSourceImportBackedges(
   entry: string,
   forbidden: readonly string[],
 ): Promise<string[]> {
-  // Ordinary fixture imports must not load the compiler or read repository configuration.
   const inspector = await import("../../test/helpers/source-import-closure.js");
   return inspector.findSourceImportBackedges(entry, forbidden);
 }

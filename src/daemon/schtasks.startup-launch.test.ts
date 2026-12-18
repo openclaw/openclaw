@@ -1,19 +1,30 @@
-// Startup launcher spawn admission is independent of Scheduled Task takeover.
 import type { SpawnSyncOptions } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getWindowsCmdExePath,
   getWindowsPowerShellExePath,
 } from "../infra/windows-install-roots.js";
 import "./test-helpers/schtasks-base-mocks.js";
-import { resolveTaskScriptPath } from "./schtasks-layout.js";
-import { launchFallbackTaskScript } from "./schtasks-runtime.js";
+import { installScheduledTask } from "./schtasks-install.js";
+import { resolveStartupEntryPath, resolveTaskScriptPath } from "./schtasks-layout.js";
+import {
+  launchFallbackTaskScript,
+  resolveFallbackRuntime,
+  restartStartupEntry,
+  SCHEDULED_TASK_FALLBACK_TIMEOUT_MS,
+  stopStartupEntry,
+} from "./schtasks-runtime.js";
+import { parseScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
 import {
   createSpawnChild,
+  inspectPortUsageMock,
   makeSpawnSyncResult,
   resetSchtasksBaseMocks,
+  schtasksRegistration,
+  schtasksResponses,
   withWindowsEnv,
   writeGatewayScript,
   type SpawnSyncResult,
@@ -33,6 +44,7 @@ vi.mock("node:child_process", async (original) => ({
 }));
 beforeEach(() => {
   resetSchtasksBaseMocks();
+  vi.stubEnv("BOUNDARY_PARENT_ONLY", "synthetic");
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   childUnref.mockReset();
   spawn.mockReset().mockImplementation(() => createSpawnChild(childUnref));
@@ -43,149 +55,392 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+async function writeCmdScript(env: Record<string, string | undefined>) {
+  const scriptPath = resolveTaskScriptPath(env);
+  await fs.mkdir(path.dirname(scriptPath), { recursive: true });
+  await fs.writeFile(scriptPath, "@echo off\r\nrem no parsed command\r\n", "utf8");
+  return scriptPath;
+}
 describe("Windows Startup launcher", () => {
-  it("rejects asynchronous direct executable spawn failures without detaching", async () => {
-    await withWindowsEnv("openclaw-win-startup-", async ({ env }) => {
-      await writeGatewayScript(env);
-      const error = Object.assign(new Error("spawn direct ENOENT"), { code: "ENOENT" });
-      spawn.mockImplementationOnce(() => createSpawnChild(childUnref, error));
-
-      await expect(launchFallbackTaskScript(env)).rejects.toThrow("spawn direct ENOENT");
-      expect(childUnref).not.toHaveBeenCalled();
-    });
-  });
-
-  it("rejects asynchronous cmd fallback spawn failures without detaching", async () => {
-    await withWindowsEnv("openclaw-win-startup-", async ({ env }) => {
-      const scriptPath = resolveTaskScriptPath(env);
-      await fs.mkdir(path.dirname(scriptPath), { recursive: true });
-      await fs.writeFile(scriptPath, "@echo off\r\nrem no parsed command\r\n", "utf8");
-      const error = Object.assign(new Error("spawn cmd ENOENT"), { code: "ENOENT" });
-      spawn.mockImplementationOnce(() => createSpawnChild(childUnref, error));
-
-      await expect(launchFallbackTaskScript(env)).rejects.toThrow("spawn cmd ENOENT");
-      expect(childUnref).not.toHaveBeenCalled();
-    });
-  });
-
-  it("rejects a missing cmd fallback script before starting cmd", async () => {
-    await withWindowsEnv("openclaw-win-startup-", async ({ env }) => {
-      await expect(launchFallbackTaskScript(env)).rejects.toThrow(/ENOENT|no such file/i);
-      expect(spawn).not.toHaveBeenCalled();
-    });
-  });
-
-  it("rejects an ACL-denied cmd fallback script before starting cmd", async () => {
-    await withWindowsEnv("openclaw-win-startup-", async ({ env }) => {
-      const scriptPath = resolveTaskScriptPath(env);
-      await fs.mkdir(path.dirname(scriptPath), { recursive: true });
-      await fs.writeFile(scriptPath, "@echo off\r\n", "utf8");
-      const denied = Object.assign(new Error("open fallback script EACCES"), { code: "EACCES" });
-      vi.spyOn(fs, "open").mockRejectedValueOnce(denied);
-
-      await expect(launchFallbackTaskScript(env, null)).rejects.toThrow(
-        "open fallback script EACCES",
-      );
-      expect(spawn).not.toHaveBeenCalled();
-      expect(childUnref).not.toHaveBeenCalled();
-    });
-  });
-
-  it("rejects denied cmd script access even when Node opens it with backup privileges", async () => {
-    await withWindowsEnv("openclaw-win-startup-", async ({ env, tmpDir }) => {
-      env.OPENCLAW_STATE_DIR = path.join(tmpDir, "state & %USERPROFILE%");
-      const scriptPath = resolveTaskScriptPath(env);
-      await fs.mkdir(path.dirname(scriptPath), { recursive: true });
-      await fs.writeFile(scriptPath, "@echo off\r\n", "utf8");
-      spawnSync.mockReturnValueOnce(makeSpawnSyncResult({ status: 1 }));
-
-      await expect(launchFallbackTaskScript(env, null)).rejects.toMatchObject({ code: "EACCES" });
-      expect(spawnSync).toHaveBeenCalledWith(
-        getWindowsPowerShellExePath(),
-        expect.arrayContaining(["-EncodedCommand"]),
+  it.each(["cmd", "bat"])("launches an installed .%s wrapper through cmd.exe", async (ext) => {
+    await withWindowsEnv("openclaw-win-wrapper-", async ({ env, tmpDir }) => {
+      const wrapper = path.join(tmpDir, `openclaw wrapper.${ext}`);
+      spawn.mockImplementation((command: string) => {
+        if (/\.(?:cmd|bat)$/iu.test(command)) {
+          throw Object.assign(new Error("spawn EINVAL"), { code: "EINVAL" });
+        }
+        return createSpawnChild(childUnref);
+      });
+      await expect(
+        launchFallbackTaskScript(env, {
+          programArguments: [wrapper, "node", "run", "--display-name", "Headless node"],
+          environment: { OPENCLAW_SERVICE_KIND: "node" },
+        }),
+      ).resolves.toBeUndefined();
+      expect(spawn).toHaveBeenCalledWith(
+        getWindowsCmdExePath(),
+        ["/d", "/s", "/c", `""${wrapper}" "node" "run" "--display-name" "Headless node""`],
         expect.objectContaining({
-          env: expect.objectContaining({ OPENCLAW_TASK_SCRIPT: scriptPath }),
-          stdio: "ignore",
-          windowsHide: true,
+          windowsVerbatimArguments: true,
+          shell: false,
+          env: expect.objectContaining({ BOUNDARY_PARENT_ONLY: "synthetic" }),
         }),
       );
-      expect(spawn).not.toHaveBeenCalled();
-      expect(childUnref).not.toHaveBeenCalled();
+      expect(childUnref).toHaveBeenCalledOnce();
     });
   });
 
-  it("detaches the direct executable only after it starts", async () => {
-    vi.stubEnv("BOUNDARY_PARENT_ONLY", "synthetic");
-    await withWindowsEnv("openclaw-win-startup-", async ({ env }) => {
-      await writeGatewayScript(env);
+  it.each(["spawn", "access"])("rejects %s failure without detaching", async (failure) => {
+    await withWindowsEnv("openclaw-win-startup-", async ({ env, tmpDir }) => {
+      env.OPENCLAW_STATE_DIR = path.join(tmpDir, "state & %USERPROFILE%");
+      const scriptPath = await writeCmdScript(env);
+      const error = Object.assign(new Error("spawn cmd ENOENT"), { code: "ENOENT" });
+      if (failure === "access") {
+        spawnSync.mockReturnValueOnce(makeSpawnSyncResult({ status: 1 }));
+      } else {
+        spawn.mockImplementationOnce(() => createSpawnChild(childUnref, error));
+      }
+      await expect(
+        launchFallbackTaskScript(env, failure === "access" ? null : undefined),
+      ).rejects.toMatchObject(
+        failure === "access" ? { code: "EACCES" } : { code: "ENOENT", message: "spawn cmd ENOENT" },
+      );
+      expect(childUnref).not.toHaveBeenCalled();
+      if (failure === "access") {
+        expect(spawnSync.mock.calls[0]?.[2]?.env).not.toHaveProperty("BOUNDARY_PARENT_ONLY");
+        expect(spawn).not.toHaveBeenCalled();
+        expect(spawnSync).toHaveBeenCalledWith(
+          getWindowsPowerShellExePath(),
+          expect.arrayContaining(["-EncodedCommand"]),
+          expect.objectContaining({
+            env: expect.objectContaining({ OPENCLAW_TASK_SCRIPT: scriptPath }),
+            stdio: "ignore",
+            windowsHide: true,
+          }),
+        );
+      }
+    });
+  });
 
-      await expect(launchFallbackTaskScript(env)).resolves.toBeUndefined();
-      expect(spawn).toHaveBeenCalledWith(
-        "C:\\Program Files\\nodejs\\node.exe",
-        expect.arrayContaining(["gateway", "--port", "18789"]),
+  it.each(["supervisor", "cmd"])("detaches the %s launcher only after admission", async (kind) => {
+    await withWindowsEnv("openclaw-win-startup-", async ({ env, tmpDir }) => {
+      env.OPENCLAW_STATE_DIR = path.join(tmpDir, "state & %USERPROFILE% !");
+      const scriptPath = resolveTaskScriptPath(env);
+      if (kind === "cmd") {
+        await writeCmdScript(env);
+      }
+      await expect(
+        launchFallbackTaskScript(
+          env,
+          kind === "supervisor"
+            ? {
+                programArguments: ["C:\\Program Files\\nodejs\\node.exe", "gateway.js"],
+                environment: { OPENCLAW_SERVICE_KIND: "gateway" },
+              }
+            : undefined,
+        ),
+      ).resolves.toBeUndefined();
+      expect(spawn.mock.calls.at(-1)).toEqual([
+        kind === "cmd" ? getWindowsCmdExePath() : "C:\\Program Files\\nodejs\\node.exe",
+        kind === "cmd"
+          ? ["/d", "/s", "/v:off", "/c", '""%OPENCLAW_TASK_SCRIPT%""']
+          : ["gateway.js", "--task-supervisor"],
         expect.objectContaining({
           detached: true,
           stdio: "ignore",
           windowsHide: true,
+          ...(kind === "cmd" ? { windowsVerbatimArguments: true } : {}),
           env: expect.objectContaining({
             BOUNDARY_PARENT_ONLY: "synthetic",
-            OPENCLAW_GATEWAY_PORT: "18789",
+            ...(kind === "cmd" ? { OPENCLAW_TASK_SCRIPT: scriptPath } : {}),
           }),
         }),
-      );
+      ]);
+      if (kind === "cmd") {
+        expect(spawnSync).toHaveBeenCalledOnce();
+        expect(spawnSync.mock.calls[0]?.[2]?.env).toMatchObject({
+          OPENCLAW_TASK_SCRIPT: scriptPath,
+        });
+        expect(spawnSync.mock.calls[0]?.[2]?.env).not.toHaveProperty("BOUNDARY_PARENT_ONLY");
+      }
       expect(childUnref).toHaveBeenCalledOnce();
     });
   });
 
-  it("keeps Gateway fallback execution inside the task supervisor", async () => {
-    await withWindowsEnv("openclaw-win-startup-", async ({ env }) => {
-      await expect(
-        launchFallbackTaskScript(env, {
-          programArguments: ["C:\\Program Files\\nodejs\\node.exe", "gateway.js"],
-          environment: { OPENCLAW_SERVICE_KIND: "gateway" },
-        }),
-      ).resolves.toBeUndefined();
+  it.each(["generated", "customized", "customized pair"] as const)(
+    "preserves a %s Windows login item on reinstall",
+    async (kind) => {
+      await withWindowsEnv("openclaw-win-legacy-", async ({ env }) => {
+        await writeGatewayScript(env);
+        const cmd = resolveStartupEntryPath(env, "cmd");
+        const scriptPath = resolveTaskScriptPath(env);
+        const entry = [
+          "@echo off",
+          "rem OpenClaw Gateway (v2026.4.21)",
+          `start "" /min cmd.exe /d /c ${scriptPath}`,
+          ...(kind === "generated" ? [] : ["rem Operator-owned startup action"]),
+          "",
+        ].join("\r\n");
+        await fs.mkdir(path.dirname(cmd), { recursive: true });
+        await fs.writeFile(cmd, entry);
+        const hidden = resolveStartupEntryPath(env, "vbs");
+        const existingVbs = "' operator-owned login item\r\n";
+        if (kind === "customized pair") {
+          await fs.writeFile(hidden, existingVbs);
+        }
+        schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+        spawnSync.mockImplementation((_exe, args) =>
+          args?.includes("-EncodedCommand")
+            ? makeSpawnSyncResult({ status: 1, stdout: "-2147024894" })
+            : makeSpawnSyncResult({
+                stdout: JSON.stringify([{ ProcessId: 1, Name: "other.exe" }]),
+              }),
+        );
+        inspectPortUsageMock.mockResolvedValue({
+          port: 18789,
+          status: "free",
+          listeners: [],
+          hints: [],
+        });
+        schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+        await installScheduledTask({
+          env,
+          stdout: new PassThrough(),
+          programArguments: ["C:\\node.exe", "gateway", "--port", "18789"],
+          environment: {
+            OPENCLAW_SERVICE_KIND: "gateway",
+            OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: "1",
+          },
+        });
+        expect(await fs.readFile(cmd, "utf8")).toBe(entry);
+        if (kind === "generated") {
+          await expect(fs.access(hidden)).rejects.toMatchObject({ code: "ENOENT" });
+        } else if (kind === "customized") {
+          expect(await fs.readFile(hidden, "utf16le")).toContain(scriptPath);
+        } else {
+          expect(await fs.readFile(hidden, "utf8")).toBe(existingVbs);
+        }
+      });
+    },
+  );
 
-      expect(spawn).toHaveBeenCalledWith(
-        "C:\\Program Files\\nodejs\\node.exe",
-        ["gateway.js", "--task-supervisor"],
-        expect.objectContaining({ detached: true, stdio: "ignore", windowsHide: true }),
-      );
-    });
-  });
+  it.each(["stop", "restart", "reinstall", "takeover", "stopped", "rejected", "queued", "pending"])(
+    "%s stops only the old Startup supervisor tree",
+    async (action) => {
+      await withWindowsEnv("openclaw-win-supervisor-stop-", async ({ env }) => {
+        const command = '"C:\\node.exe" "C:\\openclaw\\dist\\index.js" gateway --port 18789';
+        const scriptPath = resolveTaskScriptPath(env);
+        await fs.mkdir(path.dirname(scriptPath), { recursive: true });
+        await fs.writeFile(
+          scriptPath,
+          [
+            "@echo off",
+            'set "OPENCLAW_SERVICE_KIND=gateway"',
+            'set "OPENCLAW_GATEWAY_PORT=18789"',
+            command,
+            "",
+          ].join("\r\n"),
+        );
+        const processes = [
+          {
+            ProcessId: 6161,
+            CommandLine: command.replace("openclaw", "other") + " --task-supervisor",
+          },
+          { ProcessId: 4242, CommandLine: command + " --task-supervisor-child=305419896" },
+          { ProcessId: 5151, CommandLine: command + " --task-supervisor" },
+        ];
+        const alive = new Set(processes.map(({ ProcessId }) => ProcessId));
+        let queued = false;
+        let now = performance.now();
+        const unsettled = action === "pending";
+        spawnSync.mockImplementation((executable, args) => {
+          if (args?.some((arg) => arg.includes("Win32_Process"))) {
+            return makeSpawnSyncResult({
+              stdout: JSON.stringify(processes.filter(({ ProcessId }) => alive.has(ProcessId))),
+            });
+          }
+          if (args?.includes("-EncodedCommand")) {
+            if (schtasksRegistration.response?.code === 0) {
+              const enabled = parseScheduledTaskXmlEnabled(schtasksRegistration.response.stdout);
+              if (queued && (enabled || unsettled)) {
+                now += SCHEDULED_TASK_FALLBACK_TIMEOUT_MS;
+                return makeSpawnSyncResult({ stdout: JSON.stringify({ state: 2, enabled }) });
+              }
+              return makeSpawnSyncResult({
+                stdout: JSON.stringify({ state: enabled ? 4 : 1, enabled }),
+              });
+            }
+            return makeSpawnSyncResult({ status: 1, stdout: "-2147024894" });
+          }
+          if (executable.endsWith("taskkill.exe")) {
+            const pid = Number(args?.[(args?.indexOf("/PID") ?? -1) + 1]);
+            alive.delete(pid);
+            if (pid === 5151 && args?.includes("/T")) {
+              alive.delete(4242);
+            }
+          }
+          return makeSpawnSyncResult();
+        });
+        await expect(resolveFallbackRuntime(env)).resolves.toMatchObject({ pid: 4242 });
+        await expect(resolveFallbackRuntime(env, undefined, "control")).resolves.toMatchObject({
+          pid: 4242,
+        });
 
-  it("detaches the cmd fallback only after it starts", async () => {
-    vi.stubEnv("BOUNDARY_PARENT_ONLY", "synthetic");
-    await withWindowsEnv("openclaw-win-startup-", async ({ env, tmpDir }) => {
-      env.OPENCLAW_STATE_DIR = path.join(tmpDir, "state & %USERPROFILE% !");
-      const scriptPath = resolveTaskScriptPath(env);
-      await fs.mkdir(path.dirname(scriptPath), { recursive: true });
-      await fs.writeFile(scriptPath, "@echo off\r\nrem no parsed command\r\n", "utf8");
+        const stopped = action === "stopped";
+        const rollback = action === "rejected" || action === "queued";
+        const startReplacement = () => {
+          processes.push({ ProcessId: 7272, CommandLine: command + " --task-supervisor" });
+          alive.add(7272);
+        };
+        if (rollback || unsettled) {
+          let runs = 0;
+          schtasksRegistration.onCommand = ([operation], response) => {
+            if (operation !== "/Run" || ++runs !== 2) {
+              return;
+            }
+            if (action === "rejected") {
+              response.code = 1;
+              response.stderr = "Restart rejected";
+            } else {
+              queued = true;
+              vi.spyOn(performance, "now").mockImplementation(() => now);
+            }
+          };
+          spawn.mockImplementationOnce(() => {
+            expect(schtasksRegistration.response?.code).toBe(1);
+            startReplacement();
+            return createSpawnChild(childUnref);
+          });
+        }
+        if (stopped) {
+          alive.delete(4242);
+          alive.delete(5151);
+          schtasksRegistration.onCommand = ([operation]) => {
+            if (operation === "/Run") {
+              startReplacement();
+              delete schtasksRegistration.onCommand;
+            }
+          };
+        }
+        if (action !== "stop" && action !== "restart") {
+          const port = action === "reinstall" || action === "takeover" ? "18790" : "18789";
+          const startup = resolveStartupEntryPath(env);
+          await fs.mkdir(path.dirname(startup), { recursive: true });
+          await fs.writeFile(startup, "@echo off\r\n");
+          schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+          if (action === "reinstall") {
+            schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+          }
+          inspectPortUsageMock.mockResolvedValue({
+            port: Number(port),
+            status: "free",
+            listeners: [],
+            hints: [],
+          });
+          const installation = installScheduledTask({
+            env,
+            stdout: new PassThrough(),
+            programArguments: [
+              "C:\\node.exe",
+              "C:\\openclaw\\dist\\index.js",
+              "gateway",
+              "--port",
+              port,
+            ],
+            environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_GATEWAY_PORT: port },
+          });
+          if (unsettled) {
+            await expect(installation).rejects.toThrow("could not be restored");
+            expect(schtasksRegistration.response.code).toBe(0);
+          } else if (rollback) {
+            await expect(installation).rejects.toThrow(
+              action === "rejected" ? "Restart rejected" : "did not produce running evidence",
+            );
+            expect(schtasksRegistration.response.code).toBe(1);
+          } else {
+            await installation;
+          }
+          if (action === "reinstall" || rollback || unsettled) {
+            if (!unsettled) {
+              expect(spawn.mock.calls[0]?.[1]).toContain(port);
+            }
+            await fs.access(startup);
+          } else {
+            await expect(fs.access(startup)).rejects.toMatchObject({ code: "ENOENT" });
+          }
+        } else {
+          await (action === "stop" ? stopStartupEntry : restartStartupEntry)(
+            env,
+            new PassThrough(),
+          );
+        }
 
-      await expect(launchFallbackTaskScript(env)).resolves.toBeUndefined();
-      const [command, args, options] = spawn.mock.calls.at(-1) as [
-        string,
-        string[],
-        {
-          detached: boolean;
-          env: NodeJS.ProcessEnv;
-          stdio: string;
-          windowsHide: boolean;
-          windowsVerbatimArguments: boolean;
-        },
-      ];
-      expect(command).toBe(getWindowsCmdExePath());
-      expect(args).toEqual(["/d", "/s", "/v:off", "/c", '""%OPENCLAW_TASK_SCRIPT%""']);
-      expect(options.env.OPENCLAW_TASK_SCRIPT).toBe(scriptPath);
-      expect(options.env.BOUNDARY_PARENT_ONLY).toBe("synthetic");
-      expect(spawnSync).toHaveBeenCalledOnce();
-      expect(spawnSync.mock.calls[0]?.[2]?.env).toMatchObject({ OPENCLAW_TASK_SCRIPT: scriptPath });
-      expect(spawnSync.mock.calls[0]?.[2]?.env).not.toHaveProperty("BOUNDARY_PARENT_ONLY");
-      expect(options.detached).toBe(true);
-      expect(options.stdio).toBe("ignore");
-      expect(options.windowsHide).toBe(true);
-      expect(options.windowsVerbatimArguments).toBe(true);
-      expect(childUnref).toHaveBeenCalledOnce();
-    });
-  });
+        expect(alive).toEqual(new Set(stopped || rollback ? [6161, 7272] : [6161]));
+        expect(spawn).toHaveBeenCalledTimes(
+          action === "restart" || action === "reinstall" || rollback ? 1 : 0,
+        );
+      });
+    },
+  );
+
+  it.each(["cmd", "vbs"] as const)(
+    "restores the prior .%s Startup entry and task script on a rejected spawn",
+    async (extension) => {
+      await withWindowsEnv("openclaw-win-reinstall-", async ({ env }) => {
+        schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+        spawnSync.mockImplementation((_exe, args) =>
+          args?.includes("-EncodedCommand")
+            ? makeSpawnSyncResult({ status: 1, stdout: "-2147024894" })
+            : makeSpawnSyncResult({
+                stdout: JSON.stringify([{ ProcessId: 1, Name: "other.exe" }]),
+              }),
+        );
+        inspectPortUsageMock.mockResolvedValue({
+          port: 18790,
+          status: "free",
+          listeners: [],
+          hints: [],
+        });
+        const install = (port: string, hidden: boolean) => {
+          schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+          return installScheduledTask({
+            env,
+            stdout: new PassThrough(),
+            programArguments: [
+              "C:\\node.exe",
+              "C:\\openclaw\\dist\\index.js",
+              "gateway",
+              "--port",
+              port,
+            ],
+            environment: {
+              OPENCLAW_SERVICE_KIND: "gateway",
+              OPENCLAW_GATEWAY_PORT: port,
+              OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: hidden ? "1" : "0",
+            },
+          });
+        };
+        const { scriptPath } = await install("18789", extension === "vbs");
+        const entry = resolveStartupEntryPath(env, extension);
+        if (extension === "vbs") {
+          await fs.writeFile(
+            entry,
+            Buffer.from(
+              `\uFEFFWScript.Quit CreateObject("WScript.Shell").Run("""${scriptPath}""", 0, True)\r\n`,
+              "utf16le",
+            ),
+          );
+        }
+        const originalEntry = await fs.readFile(entry);
+        const original = await fs.readFile(scriptPath);
+        spawn.mockImplementationOnce(() =>
+          createSpawnChild(childUnref, new Error("spawn UNKNOWN")),
+        );
+        await expect(install("18790", true)).rejects.toThrow("spawn UNKNOWN");
+        expect(await fs.readFile(scriptPath)).toEqual(original);
+        expect(await fs.readdir(path.dirname(entry))).toEqual([path.basename(entry)]);
+        expect(await fs.readFile(entry)).toEqual(originalEntry);
+      });
+    },
+  );
 });

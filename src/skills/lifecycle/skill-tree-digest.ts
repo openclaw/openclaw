@@ -11,7 +11,6 @@ type SkillTreeEntry = {
   type: "directory" | "file";
 };
 
-/** Digests every installed skill file except OpenClaw's own provenance metadata. */
 export async function digestClawHubSkillTree(skillDir: string): Promise<string> {
   const scoped = await root(skillDir);
   const collected: SkillTreeEntry[] = [];
@@ -32,8 +31,6 @@ export async function digestClawHubSkillTree(skillDir: string): Promise<string> 
     if (stat.nlink > 1) {
       throw new Error(`Skill tree contains hard-linked file ${JSON.stringify(portablePath)}.`);
     }
-    // Bound nonempty files to their initial size so appends cannot prolong hashing.
-    // Empty files retain readFile's EOF behavior.
     const end = stat.size > 0 ? stat.size - 1 : undefined;
     collected.push({
       path: portablePath,
@@ -44,7 +41,6 @@ export async function digestClawHubSkillTree(skillDir: string): Promise<string> 
   return `sha256:${sha256Hex(JSON.stringify(collected))}`;
 }
 
-/** File fingerprints captured before a ClawHub update or removal. */
 export type ClawHubSkillFileState = {
   slug: string;
   skillFilePath: string;
@@ -55,14 +51,13 @@ export type ClawHubSkillFileState = {
 export async function checkClawHubSkillPlanAtPath(
   plan: ClawHubSkillFileState,
   skillDir: string,
-  readFile: typeof fs.readFile = fs.readFile,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const stat = await fs.lstat(skillDir);
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       return { ok: false, error: `Skill ${JSON.stringify(plan.slug)} changed during update.` };
     }
-    const content = await readFile(path.join(skillDir, plan.skillFilePath));
+    const content = await fs.readFile(path.join(skillDir, plan.skillFilePath));
     if (
       sha256Hex(content) !== plan.skillFileSha256 ||
       (await digestClawHubSkillTree(skillDir)) !== plan.fileTreeSha256

@@ -6,7 +6,6 @@ const SERVICE_MANAGER_ENV_KEYS = new Set([
   "TERM",
   "COLORTERM",
   "NO_COLOR",
-  // Linux bus/account routing, unit lookup and native client operation controls.
   "DBUS_SESSION_BUS_ADDRESS",
   "DBUS_SYSTEM_BUS_ADDRESS",
   "XDG_RUNTIME_DIR",
@@ -23,7 +22,6 @@ const SERVICE_MANAGER_ENV_KEYS = new Set([
   "SYSTEMD_BUS_TIMEOUT",
 ]);
 
-/** Native controls receive OS context; service definitions and payloads keep their own env. */
 export function resolveServiceManagerEnv(
   source: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
@@ -41,15 +39,13 @@ export function resolveTaskUser(env: GatewayServiceEnv): string | null {
   if (!username) {
     return null;
   }
-  if (username.includes("\\")) {
-    return username;
-  }
   const domain = env.USERDOMAIN;
-  if (normalizeLowercaseStringOrEmpty(domain) === "workgroup") {
+  if (
+    username.includes("\\") ||
+    !domain ||
+    normalizeLowercaseStringOrEmpty(domain) === "workgroup"
+  ) {
     return username;
   }
-  if (domain) {
-    return `${domain}\\${username}`;
-  }
-  return username;
+  return `${domain}\\${username}`;
 }

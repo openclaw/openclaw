@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { readJson } from "../fixtures/common.mjs";
 import { childOf, retainedSnapshots, sqliteFamily } from "./fixture-files.mjs";
 import {
   resolveWorkerCellExport,
   resolveWorkerCellFunctionBinding,
 } from "./worker-cell-package.mjs";
 
-// These chunks belong to the integrity-pinned published 2026.9.4 package.
 const BASELINE_CHUNKS = {
   "project-registry-D_ymI9b-.mjs":
     "89ba1a94f0238ff7e5c9ca7d4b42bc2dcb7c666c042c67a3fb79a44a832713f5",
@@ -33,10 +33,6 @@ const STAGES = new Set([
 function digest(file) {
   assert(fs.lstatSync(file).isFile(), `Expected a regular fixture file: ${file}`);
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-}
-
-function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
 function writeJson(file, value) {
@@ -277,7 +273,6 @@ async function seed(ctx, packageRoot) {
   );
   const options = { path: ctx.databasePath, env: process.env };
   try {
-    // The published list owner bootstraps its own schema without probing Git.
     const initial = listProjectRegistry(cfg, options);
     assert.equal(
       initial.length,

@@ -3,15 +3,12 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentActivityItem } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import {
+  formatSubagentProgressReference,
   projectAgentActivityItem,
   resolveCompletedActivityWrappers,
 } from "../agents/agent-activity-presentation.js";
-import { isProcessPollResultDetails } from "../agents/bash-tools.process-schema.js";
-import {
-  inferToolMetaFromArgsCore,
-  isCommandBearingToolCall,
-  resolveToolDisplay,
-} from "../agents/tool-display.js";
+import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
+import { isCommandBearingToolCall, resolveToolDisplay } from "../agents/tool-display.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { ToolCallIdentity } from "../chat/tool-call-grouping.js";
 import {
@@ -29,11 +26,9 @@ import { emitAgentEvent, type AgentApprovalEventData } from "./agent-events.js";
 
 type AgentItemEventStatus = NonNullable<AgentActivityItem["status"]>;
 
-/** Live producers retain a known status and may attach additional telemetry. */
 export type AgentItemEventData = AgentActivityItem &
   Record<string, unknown> & { status: AgentItemEventStatus };
 
-/** Incremental command output payload associated with an item/tool call. */
 export type AgentCommandOutputEventFields = {
   itemId: string;
   phase: "delta" | "end";
@@ -48,8 +43,7 @@ export type AgentCommandOutputEventFields = {
 };
 export type AgentCommandOutputEventData = Record<string, unknown> & AgentCommandOutputEventFields;
 
-/** Patch summary payload emitted after an agent applies file changes. */
-export type AgentPatchSummaryEventData = Record<string, unknown> & {
+type AgentPatchSummaryEventData = Record<string, unknown> & {
   itemId: string;
   phase: "end";
   title: string;
@@ -71,6 +65,7 @@ type AgentActivityEventDataByStream = {
 type ToolActivityInput = {
   toolCallId: string;
   name: string;
+  presentationName?: string;
   phase: "start" | "update" | "result";
   args?: unknown;
   result?: unknown;
@@ -86,9 +81,24 @@ export function projectAgentToolActivity(
 ): AgentItemEventData;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem {
-  const meta = tool.meta ?? inferToolMetaFromArgsCore(tool.name, tool.args);
-  const label = resolveToolDisplay({ name: tool.name }).label;
+  const input = { name: tool.name, args: tool.args };
+  const unwrapped = unwrapToolCallForDisplay(input);
+  const call =
+    unwrapped === input && tool.presentationName
+      ? { name: tool.presentationName, args: tool.args }
+      : unwrapped;
+  const display = resolveToolDisplay(call);
   const details = asOptionalRecord(asOptionalRecord(tool.result)?.details);
+  const meta =
+    [
+      display.progress ? display.progress.detail : (tool.meta ?? display.detail),
+      call.name === "sessions_spawn"
+        ? formatSubagentProgressReference(normalizeOptionalString(details?.childSessionKey))
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
+  const label = display.progress?.label ?? display.label;
   const approval =
     tool.phase === "result" &&
     (details?.status === "approval-pending" || details?.status === "approval-unavailable");
@@ -108,17 +118,15 @@ export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivity
                 : tool.isError === false
                   ? "completed"
                   : undefined));
-  return projectAgentActivityItem(
+  const activity: AgentActivityItem = projectAgentActivityItem(
     {
       itemId: `tool:${tool.toolCallId}`,
       toolCallId: tool.toolCallId,
       name: tool.name,
       kind: "tool",
       phase: tool.phase === "result" ? "end" : tool.phase,
-      title: meta ? `${label} ${meta}` : label,
-      ...(status
-        ? { status }
-        : { summary: "Outcome unknown", title: `${label} — outcome unknown` }),
+      title: label,
+      ...(status ? { status } : { summary: "Outcome unknown" }),
       ...(approval
         ? {
             approvalId: normalizeOptionalString(details?.approvalId),
@@ -131,10 +139,24 @@ export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivity
         : {}),
       ...(skipped ? { summary: "Skipped" } : {}),
       ...(meta ? { meta } : {}),
-      commandBearing: isCommandBearingToolCall(tool.name, tool.args),
+      commandBearing: isCommandBearingToolCall(call.name, call.args),
       ...(tool.hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
     },
     { args: tool.args, result: tool.result, nativeOperation: tool.nativeOperation },
+  );
+  return { ...activity, name: call.name };
+}
+
+function isProcessPollResultDetails(value: unknown): boolean {
+  const details = asOptionalRecord(value);
+  return Boolean(
+    details &&
+    typeof details.sessionId === "string" &&
+    (details.status === "running" || details.status === "completed") &&
+    (typeof details.aggregated === "string" ||
+      (details.persistedDetailsTruncated === true &&
+        Array.isArray(details.originalDetailKeys) &&
+        details.originalDetailKeys.includes("aggregated"))),
   );
 }
 
@@ -172,8 +194,6 @@ export function projectAgentHistoryActivity(
       record &&
       (isToolResultContentType(record.role) || record.role === "tool" || record.role === "function")
     ) {
-      // Result envelopes mirror their payload as a content block. The envelope
-      // owns details and error state; it is one outcome, not two operations.
       blocks.splice(0, blocks.length, record);
     }
     return {
@@ -234,13 +254,10 @@ export function projectAgentHistoryActivity(
   for (const entry of entries) {
     entry.blocks = entry.blocks.filter(({ block, key }) => {
       const group = groups.get(key)!;
-      // Transcript repair placeholders lose compact authority to an actual result.
-      // The raw row remains available, with an explicit empty activity descriptor.
       return !(group.calls <= 1 && group.results === 1 && isSyntheticMissingToolResult(block));
     });
     for (const [index, block] of entry.blocks.entries()) {
       const group = groups.get(block.key)!;
-      // Legacy/imported rows may reuse IDs. Never propagate an ambiguous outcome.
       if (group.calls > 1 || group.results + (group.results === 1 ? 0 : group.synthetic) > 1) {
         block.key = "history:" + entry.messageId + ":" + index;
       }
@@ -259,16 +276,19 @@ export function projectAgentHistoryActivity(
       if (isToolCallContentType(block.type)) {
         const name =
           normalizeOptionalString(block.name) ?? normalizeOptionalString(block.toolName) ?? "Tool";
-        // A transcript call is not live authority. Its result may be absent or
-        // outside this page; only live events can establish running activity.
+        const args = executedArgs ?? block.arguments ?? block.args ?? block.input;
         facts.set(key, {
           toolCallId,
           callId,
           runId,
           parentToolCallId,
           name,
+          presentationName: unwrapToolCallForDisplay({
+            name,
+            args,
+          }).name,
           phase: "result",
-          args: executedArgs,
+          args,
         });
       }
     }
@@ -293,7 +313,8 @@ export function projectAgentHistoryActivity(
         normalizeOptionalString(block.toolName) ??
         normalizeOptionalString(block.name) ??
         "Tool";
-      const failed = isError === true || isToolResultError(block);
+      const synthetic = isSyntheticMissingToolResult(block);
+      const failed = !synthetic && (isError === true || isToolResultError(block));
       const details = asOptionalRecord(block.details);
       const exitReasonLost =
         (name === "exec" || name === "bash" || name === "process") &&
@@ -315,25 +336,30 @@ export function projectAgentHistoryActivity(
         name,
         phase: "result",
         args: executedArgs ?? call?.args,
-        result: block,
-        isError: failed ? true : poll ? false : isError,
-        // The existing persistence cap can remove the distinction between a
-        // requested stop and a failed command. Do not invent that outcome.
+        result: synthetic ? undefined : block,
+        isError: synthetic ? undefined : failed ? true : poll ? false : isError,
         ...(!failed && exitReasonLost ? { status: "unknown" as const } : {}),
         ...(poll ? { nativeOperation: "process.poll" } : {}),
       });
     }
   }
-  const prepared = [...facts].map(([key, fact]) => ({
-    key,
-    callId: fact.callId,
-    runId: fact.runId,
-    parentToolCallId: fact.parentToolCallId,
-    activity: projectAgentToolActivity({
+  const prepared = [...facts].map(([key, fact]) => {
+    const activity = projectAgentToolActivity({
       ...fact,
       ...(fact.name === "collab.wait" ? { nativeOperation: "wait" as const } : {}),
-    }),
-  }));
+    });
+    if (fact.result === undefined) {
+      activity.unpairedCall = true;
+      delete activity.summary;
+    }
+    return {
+      key,
+      callId: fact.callId,
+      runId: fact.runId,
+      parentToolCallId: fact.parentToolCallId,
+      activity,
+    };
+  });
   const wrappers = resolveCompletedActivityWrappers(prepared);
   const preparedByKey = new Map(prepared.map((call) => [call.key, call]));
   return entries.flatMap(({ messageId, blocks, hasTools }) => {
@@ -364,7 +390,6 @@ type AgentActivityEventParams = {
   };
 }[keyof AgentActivityEventDataByStream];
 
-/** Emits a typed activity event on the shared agent event bus. */
 export function emitAgentActivityEvent(params: AgentActivityEventParams): void {
   emitAgentEvent({
     runId: params.runId,

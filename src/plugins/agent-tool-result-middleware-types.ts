@@ -1,4 +1,3 @@
-// Defines plugin middleware contracts for agent tool results.
 import type { AgentToolResult } from "../../packages/agent-core/src/types.js";
 import type { PluginToolMatcher } from "./hook-types.js";
 
@@ -36,7 +35,6 @@ export type AgentToolResultMiddleware = (
 
 export type AgentToolResultMiddlewareOptions = {
   matcher?: PluginToolMatcher;
-  /** Defaults to the plugin's contracts.agentToolResultMiddleware declaration. */
   runtimes?: AgentToolResultMiddlewareRuntime[];
 };
 

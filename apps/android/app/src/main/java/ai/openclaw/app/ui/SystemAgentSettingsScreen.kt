@@ -115,7 +115,7 @@ internal fun SystemAgentSettingsScreen(
         }
 
         else -> {
-          SystemAgentAccessGate(state = state)
+          SystemAgentAccessGate(access = state.access)
         }
       }
     }
@@ -123,9 +123,9 @@ internal fun SystemAgentSettingsScreen(
 }
 
 @Composable
-private fun SystemAgentAccessGate(state: SystemAgentChatState) {
+private fun SystemAgentAccessGate(access: SystemAgentChatAccess) {
   val title =
-    when (state.access) {
+    when (access) {
       SystemAgentChatAccess.Disconnected -> nativeString("Gateway Required")
       SystemAgentChatAccess.MissingAdminScope -> nativeString("Full Access Required")
       SystemAgentChatAccess.CheckingGateway -> nativeString("Checking Gateway")
@@ -133,7 +133,7 @@ private fun SystemAgentAccessGate(state: SystemAgentChatState) {
       SystemAgentChatAccess.Ready -> ""
     }
   val detail =
-    when (state.access) {
+    when (access) {
       SystemAgentChatAccess.Disconnected -> nativeString("Connect this phone to a Gateway before opening OpenClaw.")
       SystemAgentChatAccess.MissingAdminScope -> nativeString("Reconnect with operator.admin access to review and change Gateway settings.")
       SystemAgentChatAccess.CheckingGateway -> nativeString("Checking whether this Gateway supports the OpenClaw settings assistant.")
@@ -147,7 +147,7 @@ private fun SystemAgentAccessGate(state: SystemAgentChatState) {
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Icon(
-        imageVector = if (state.access == SystemAgentChatAccess.Disconnected) Icons.Default.Lock else ClawIcons.OpenClaw,
+        imageVector = if (access == SystemAgentChatAccess.Disconnected) Icons.Default.Lock else ClawIcons.OpenClaw,
         contentDescription = null,
         tint = ClawTheme.colors.warning,
         modifier = Modifier.size(42.dp),
@@ -200,10 +200,17 @@ private fun SystemAgentConversation(
       // Separate keys keep a retiring question from resizing its immutable message.
       // Reversed item order keeps each question visually below its reply.
       state.messages.asReversed().forEach { message ->
-        message.question?.takeIf { message.id !in state.dismissedQuestionIds && message.id !in state.retiredQuestionIds }?.let { question ->
+        val approval = message.question?.takeIf { it.id == "operation-approval" }
+        message.question?.takeIf { message.id !in state.retiredQuestionIds || approval != null }?.let { question ->
           add(SystemAgentConversationRow.Question(message.id, question))
         }
-        add(SystemAgentConversationRow.Message(message))
+        val text =
+          when {
+            approval == null -> message.text
+            message.text == approval.question -> ""
+            else -> message.text.removeSuffix("\n\n${approval.question}")
+          }
+        if (text.isNotEmpty()) add(SystemAgentConversationRow.Message(message.copy(text = text)))
       }
     }
   // Preserve a visible message when its preceding transient anchor retires.
@@ -247,7 +254,7 @@ private fun SystemAgentConversation(
           is SystemAgentConversationRow.Question -> {
             SystemAgentQuestionCard(
               question = row.question,
-              enabled = !state.sending && state.errorText == null,
+              enabled = !state.sending && state.errorText == null && row.messageId !in state.retiredQuestionIds,
               onAnswer = { option -> onAnswer(row.messageId, option.label) },
               onSkip = { onSkip(row.messageId) },
             )

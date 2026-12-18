@@ -42,7 +42,6 @@ type BrowserActResponse = {
   aborted?: BrowserBatchAbort;
   blockedByDialog?: boolean;
   browserState?: unknown;
-  /** Download info when a click/batch/evaluate action triggers a browser download. */
   downloads?: BrowserDownloadResult[];
 };
 
@@ -56,11 +55,14 @@ type BrowserActionOptions = {
 
 type BrowserTimedActionOptions = BrowserActionOptions & { timeoutMs?: number };
 
-function resolveBrowserOperationRequestTimeoutMs(timeoutMs: unknown): number {
+export function resolveBrowserOperationRequestTimeoutMs(timeoutMs: unknown): number {
   const operationTimeoutMs =
     clampPositiveTimerTimeoutMs(timeoutMs) ?? DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS;
-  // Let the browser operation report its own timeout/error before the client watchdog fires.
   return addTimerTimeoutGraceMs(operationTimeoutMs, BROWSER_ACTION_TRANSPORT_SLACK_MS) ?? 1;
+}
+
+function projectBrowserOptions<Options extends object>(opts: Options, fields: (keyof Options)[]) {
+  return Object.fromEntries(fields.map((key) => [key, opts[key]]));
 }
 
 export async function browserNavigate(
@@ -79,101 +81,51 @@ export async function browserNavigate(
   );
 }
 
-export async function browserArmDialog(
-  baseUrl: BrowserClientTarget,
-  opts: BrowserTimedActionOptions & {
-    accept: boolean;
-    promptText?: string;
-    dialogId?: string;
-  },
-): Promise<BrowserActionOk> {
-  return await postBrowserJson(
-    baseUrl,
-    "/hooks/dialog",
-    {
-      accept: opts.accept,
-      promptText: opts.promptText,
-      dialogId: opts.dialogId,
-      targetId: opts.targetId,
-      timeoutMs: opts.timeoutMs,
-    },
-    browserClientTimeout(
+function createBrowserOperation<Options extends BrowserTimedActionOptions, Result>(
+  path: string,
+  fields: (keyof Options)[],
+  timeoutScope: "local" | "all",
+) {
+  return async (baseUrl: BrowserClientTarget, opts: Options): Promise<Result> =>
+    await postBrowserJson(
       baseUrl,
-      undefined,
-      resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
-    ),
-    opts,
-  );
+      path,
+      projectBrowserOptions(opts, fields),
+      timeoutScope === "local"
+        ? browserClientTimeout(
+            baseUrl,
+            undefined,
+            resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
+          )
+        : resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
+      opts,
+    );
 }
 
-export async function browserArmFileChooser(
-  baseUrl: BrowserClientTarget,
-  opts: BrowserTimedActionOptions & {
+export const browserArmDialog = createBrowserOperation<
+  BrowserTimedActionOptions & { accept: boolean; promptText?: string; dialogId?: string },
+  BrowserActionOk
+>("/hooks/dialog", ["accept", "promptText", "dialogId", "targetId", "timeoutMs"], "local");
+
+export const browserArmFileChooser = createBrowserOperation<
+  BrowserTimedActionOptions & {
     paths: string[];
     ref?: string;
     inputRef?: string;
     element?: string;
   },
-): Promise<BrowserActionOk> {
-  return await postBrowserJson(
-    baseUrl,
-    "/hooks/file-chooser",
-    {
-      paths: opts.paths,
-      ref: opts.ref,
-      inputRef: opts.inputRef,
-      element: opts.element,
-      targetId: opts.targetId,
-      timeoutMs: opts.timeoutMs,
-    },
-    browserClientTimeout(
-      baseUrl,
-      undefined,
-      resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
-    ),
-    opts,
-  );
-}
+  BrowserActionOk
+>("/hooks/file-chooser", ["paths", "ref", "inputRef", "element", "targetId", "timeoutMs"], "all");
 
-export async function browserWaitForDownload(
-  baseUrl: BrowserClientTarget,
-  opts: BrowserTimedActionOptions & {
-    path?: string;
-  },
-): Promise<BrowserDownloadActionResult> {
-  return await postBrowserJson(
-    baseUrl,
-    "/wait/download",
-    {
-      targetId: opts.targetId,
-      path: opts.path,
-      timeoutMs: opts.timeoutMs,
-    },
-    resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
-    opts,
-  );
-}
+export const browserWaitForDownload = createBrowserOperation<
+  BrowserTimedActionOptions & { path?: string },
+  BrowserDownloadActionResult
+>("/wait/download", ["targetId", "path", "timeoutMs"], "all");
 
-export async function browserDownload(
-  baseUrl: BrowserClientTarget,
-  opts: BrowserTimedActionOptions & {
-    ref: string;
-    path: string;
-  },
-): Promise<BrowserDownloadActionResult> {
-  return await postBrowserJson(
-    baseUrl,
-    "/download",
-    {
-      targetId: opts.targetId,
-      ref: opts.ref,
-      path: opts.path,
-      timeoutMs: opts.timeoutMs,
-    },
-    resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
-    opts,
-  );
-}
+export const browserDownload = createBrowserOperation<
+  BrowserTimedActionOptions & { ref: string; path: string },
+  BrowserDownloadActionResult
+>("/download", ["targetId", "ref", "path", "timeoutMs"], "all");
 
 export async function browserAct(
   baseUrl: BrowserClientTarget,
@@ -205,12 +157,7 @@ export async function browserScreenshotAction(
     baseUrl,
     "/screenshot",
     {
-      targetId: opts.targetId,
-      fullPage: opts.fullPage,
-      ref: opts.ref,
-      element: opts.element,
-      type: opts.type,
-      labels: opts.labels,
+      ...projectBrowserOptions(opts, ["targetId", "fullPage", "ref", "element", "type", "labels"]),
       timeoutMs: effectiveTimeoutMs,
     },
     effectiveTimeoutMs,
@@ -279,7 +226,6 @@ export async function browserErrors(
   );
 }
 
-/** Read bounded visible text without executing page-supplied code. */
 export async function browserPageText(
   baseUrl: BrowserClientTarget,
   opts: BrowserActionOptions & {

@@ -11,6 +11,7 @@ GUEST_PROFILE=""
 GUEST_PROFILE_PS=""
 GUEST_ARCH=""
 WINGET_EXPECTED_HASH=""
+VC_RUNTIME_CHECK='if exist "%WINDIR%\System32\vcruntime140.dll" (exit /b 0) else (exit /b 1)'
 WINDOWS_REBOOT_REQUIRED=0
 WINDOWS_REBOOT_STARTED=0
 SNAPSHOT=""
@@ -50,7 +51,7 @@ Options:
   -h, --help                  Show this help.
 
 prepare assumes Parallels Desktop is installed/activated and a Windows 11 VM already exists.
-It installs only reusable OpenClaw prerequisites: WSL platform/package, Git, and Node/npm.
+It installs reusable OpenClaw prerequisites: WSL platform/package, Git, Node/npm, and Visual C++ runtime.
 It refuses to create the baseline when the guest contains an OpenClaw CLI, app package, process,
 tray state, or WSL distro.
 EOF
@@ -94,7 +95,7 @@ require_host_tools() {
 }
 
 fetch_host_metadata() {
-  # Keep host metadata lookups bounded like the guest download paths below.
+
   local attempt output
   for attempt in 1 2 3; do
     if output="$(curl -fsSL --connect-timeout 10 --max-time 120 "$@")"; then
@@ -120,7 +121,7 @@ vm_state() {
 ensure_vm_running() {
   local state deadline=$((SECONDS + 120))
   state="$(vm_state)"
-  # snapshot-switch can return before Parallels finishes restoring the disk state.
+
   while [[ "$state" == "restoring" ]]; do
     [[ "$SECONDS" -lt "$deadline" ]] || die "snapshot restore did not finish within 120 seconds"
     sleep 1
@@ -195,8 +196,8 @@ run_windows_installer() {
   local exit_code=0
   run_bounded 1800 prlctl exec "$VM_NAME" powershell.exe \
     -NoProfile -ExecutionPolicy Bypass -Command "$guest_script" || exit_code=$?
-  # Parallels collapses native Windows exit codes above 255 to 255. Normalize the two
-  # installer success-with-reboot codes in the guest so every other failure stays fatal.
+
+
   case "$exit_code" in
     0) return 0 ;;
     105) WINDOWS_REBOOT_STARTED=1; return 0 ;;
@@ -328,8 +329,8 @@ create_snapshot() {
   fi
   local restart_after=0
   if [[ "$(vm_state)" != "stopped" ]]; then
-    # Reusable snapshots must not retain CPU/runtime state, which can become incompatible after
-    # a Parallels or host update. Preserve the caller's running state after the disk snapshot.
+
+
     ensure_vm_running
     say "Powering off VM before reusable snapshot"
     run_bounded 180 prlctl stop "$VM_NAME" --acpi >/dev/null || die "could not power off VM within 180 seconds"
@@ -432,17 +433,14 @@ feature_state() {
 }
 
 ensure_wsl_features() {
-  local changed=0
-  if [[ "$(feature_state Microsoft-Windows-Subsystem-Linux)" != "Enabled" ]]; then
-    say "Enabling Microsoft-Windows-Subsystem-Linux"
-    run_windows_installer dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
-    changed=1
-  fi
-  if [[ "$(feature_state VirtualMachinePlatform)" != "Enabled" ]]; then
-    say "Enabling VirtualMachinePlatform"
-    run_windows_installer dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart
-    changed=1
-  fi
+  local changed=0 feature
+  for feature in Microsoft-Windows-Subsystem-Linux VirtualMachinePlatform; do
+    if [[ "$(feature_state "$feature")" != "Enabled" ]]; then
+      say "Enabling $feature"
+      run_windows_installer dism.exe /online /enable-feature "/featurename:$feature" /all /norestart
+      changed=1
+    fi
+  done
   if [[ "$changed" == "1" ]]; then
     restart_guest
     WINDOWS_REBOOT_REQUIRED=0
@@ -505,8 +503,8 @@ ensure_wsl_package() {
   [[ "$signature" == "Valid" ]] || die "WSL MSI signature was not valid Microsoft code: $signature"
   run_windows_installer msiexec.exe /i 'C:\ProgramData\OpenClawPrerequisiteInstallers\WSL.msi' /qn /norestart '/L*v' 'C:\Windows\Temp\openclaw-wsl-install.log'
   finish_installer_reboot
-  # Parallels can return from the MSI client before the Windows Installer service
-  # finishes publishing wsl.exe. Match the bounded readiness check used by Git and Node.
+
+
   wait_for_check WSL 'wsl.exe --version'
   ensure_wsl_default_version
   guest_system_ps "Remove-Item -LiteralPath '${wsl_msi}','C:/Windows/Temp/openclaw-wsl-install.log' -Force -ErrorAction SilentlyContinue"
@@ -571,8 +569,8 @@ stage_installer() {
   local source_base64
   source_base64="$(python3 -c 'import base64, sys; print(base64.b64encode(sys.argv[1].encode()).decode())' "$source_path")"
   reset_secure_stage_dir
-  # Winget verifies its manifest hash, but the download directory stays user-writable. Recheck the
-  # expected signer and hash after copying into an ACL-restricted directory before SYSTEM execution.
+
+
   guest_system_ps "
     \$source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${source_base64}'))
     \$stageDir = '${SECURE_STAGE_DIR}'
@@ -649,6 +647,21 @@ ensure_node() {
   guest_node_supported || die "installed Node.js does not satisfy the OpenClaw runtime requirement"
 }
 
+ensure_vc_runtime() {
+  if guest_user_cmd "$VC_RUNTIME_CHECK" >/dev/null 2>&1; then
+    return
+  fi
+  winget_download "Microsoft.VCRedist.2015+.${GUEST_ARCH}"
+  local installer
+  installer="$(downloaded_installer 'Microsoft Visual C++*Machine*.exe')"
+  [[ -n "$installer" ]] || die "winget did not download the Visual C++ runtime installer"
+  installer="$(stage_installer "$installer" VCRedist 'Microsoft Corporation' "$WINGET_EXPECTED_HASH")"
+  say "Installing Visual C++ runtime for native addons"
+  run_windows_installer "$installer" /install /quiet /norestart
+  finish_installer_reboot
+  wait_for_check 'Visual C++ runtime' "$VC_RUNTIME_CHECK"
+}
+
 cleanup_installers() {
   guest_user_ps "if (Test-Path -LiteralPath '${GUEST_PROFILE_PS}/Downloads/OpenClawPrereqs') { Remove-Item -LiteralPath '${GUEST_PROFILE_PS}/Downloads/OpenClawPrereqs' -Recurse -Force }"
   guest_system_ps "if (Test-Path -LiteralPath '${SECURE_STAGE_DIR}') { Remove-Item -LiteralPath '${SECURE_STAGE_DIR}' -Recurse -Force }"
@@ -658,6 +671,7 @@ verify_baseline() {
   set_guest_paths
   guest_user_cmd 'git --version && node --version && npm --version'
   guest_node_supported || die "baseline Node.js is unsupported; rerun prepare with --baseline-snapshot <new-name> to upgrade it"
+  guest_user_cmd "$VC_RUNTIME_CHECK" || die "Visual C++ runtime is missing; rerun prepare with --baseline-snapshot <new-name>"
   guest_user_cmd 'wsl.exe --version' || die "MSI-backed WSL is unavailable"
   guest_user_cmd 'wsl.exe --status' || die "WSL status failed"
   guest_system_ps "if (-not (Get-CimInstance Win32_ComputerSystem).HypervisorPresent) { throw 'Windows hypervisor is not active; WSL 2 workloads cannot start' }"
@@ -686,11 +700,12 @@ prepare() {
   ensure_wsl_package
   ensure_git
   ensure_node
+  ensure_vc_runtime
   cleanup_installers
   restart_guest
   ensure_wsl_default_version
   verify_baseline
-  create_snapshot "$BASELINE_SNAPSHOT" "E2E-ready OpenClaw Windows baseline with WSL 2, Git, Node/npm, and no OpenClaw product state."
+  create_snapshot "$BASELINE_SNAPSHOT" "E2E-ready OpenClaw Windows baseline with WSL 2, Git, Node/npm, Visual C++ runtime, and no OpenClaw product state."
   say "Baseline ready: $BASELINE_SNAPSHOT"
 }
 

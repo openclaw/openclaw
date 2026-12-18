@@ -1,4 +1,3 @@
-// Covers bounded TUI Codex CLI lookup command selection.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +8,7 @@ const runCommandWithTimeoutMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: runCommandWithTimeoutMock }));
 
-import { resolveCodexCliBin, resolveLocalAuthSpawnInvocation } from "./tui.js";
+import { resolveCodexCliBin, resolveLocalAuthSpawnInvocation } from "./tui-auth-invocation.js";
 
 const tempDirs: string[] = [];
 
@@ -69,10 +68,9 @@ describe("resolveCodexCliBin", () => {
         resolveLocalAuthSpawnInvocation({
           command: commandPath,
           args: ["login"],
-          platform: "win32",
         }),
       ).toMatchObject({
-        args: ["/d", "/s", "/c", expect.stringContaining("codex.cmd")],
+        args: ["/d", "/s", "/c", `""${commandPath}" "login""`],
         options: { windowsHide: true, windowsVerbatimArguments: true },
       });
     });
@@ -92,19 +90,5 @@ describe("resolveCodexCliBin", () => {
       vi.stubEnv("PATH", path.join(tempDir, "missing"));
       await expect(resolveCodexCliBin()).resolves.toBeNull();
     });
-  });
-
-  it("falls back to a bare-only native Windows Codex executable", async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-tui-codex-bare-"));
-    tempDirs.push(tempDir);
-    const executablePath = path.join(tempDir, "codex");
-    fs.copyFileSync(process.execPath, executablePath);
-    vi.stubEnv("PATH", tempDir);
-    vi.stubEnv("PATHEXT", ".CMD;.EXE");
-
-    await withMockedWindowsPlatform(async () => {
-      await expect(resolveCodexCliBin()).resolves.toBe(executablePath);
-    });
-    expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
   });
 });

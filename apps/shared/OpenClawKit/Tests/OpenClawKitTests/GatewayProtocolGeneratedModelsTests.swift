@@ -139,6 +139,7 @@ struct GatewayProtocolGeneratedModelsTests {
     }
 
     @Test(arguments: [
+        (#"{"kind":"panel","panel":"plugin","open":true,"pluginId":"collab","panelId":"document","dock":"right"}"#, "plugin"),
         (#"{"kind":"panel","panel":"terminal","open":true,"terminalSessionId":"terminal-1"}"#, "terminal"),
         (#"{"kind":"panel","panel":"browser","open":false}"#, "browser"),
         (#"{"kind":"panel","panel":"desktop","open":true,"environmentId":"worker:preview","dock":"right"}"#, "desktop"),
@@ -154,6 +155,7 @@ struct GatewayProtocolGeneratedModelsTests {
             return
         }
         switch panel {
+        case .plugin: #expect(expectedVariant == "plugin")
         case .terminal: #expect(expectedVariant == "terminal")
         case .browser: #expect(expectedVariant == "browser")
         case .desktop: #expect(expectedVariant == "desktop")
@@ -166,6 +168,9 @@ struct GatewayProtocolGeneratedModelsTests {
     }
 
     @Test(arguments: [
+        #"{"kind":"panel","panel":"plugin","open":true,"panelId":"document"}"#,
+        #"{"kind":"panel","panel":"plugin","open":true,"pluginId":"collab"}"#,
+        #"{"kind":"panel","panel":"plugin","open":true,"pluginId":"collab","panelId":"document","portalId":"portal-1"}"#,
         #"{"kind":"panel","panel":"portal","open":true,"portalId":"portal-1","environmentId":"worker:preview"}"#,
         #"{"kind":"panel","panel":"desktop","open":true,"portalId":"portal-1"}"#,
         #"{"kind":"panel","panel":"portal","open":true,"environmentId":null}"#,
@@ -358,7 +363,7 @@ struct GatewayProtocolGeneratedModelsTests {
             #"{"requestId":"request-1","status":"failed","code":"push_rejected","message":"Failed.","nextAction":"Check access."}"#,
             "failed"),
         (
-            #"{"requestId":"request-1","status":"needs_confirmation","message":"Confirm publication.","publisher":{"source":"personal","accountId":42,"login":"octocat"},"effect":{"kind":"push","status":"observed","headCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+            #"{"requestId":"request-1","status":"needs_confirmation","message":"Confirm publication.","publisher":{"source":"personal","accountId":42,"login":"octocat"}}"#,
             "needs_confirmation"),
     ])
     func `GitHub publication results round trip as a typed union`(

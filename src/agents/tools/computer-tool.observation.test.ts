@@ -1,15 +1,11 @@
 import { createHash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionState } from "../../logging/diagnostic-session-state.js";
 import { getImageMetadata } from "../../media/image-ops.js";
 import { createSolidPngBuffer } from "../../plugin-sdk/test-helpers/image-fixtures.js";
 import type { ComputerActResult } from "../../plugins/computer-use-contract.js";
-import {
-  detectToolCallLoop,
-  recordToolCall,
-  recordToolCallOutcome,
-} from "../tool-loop-detection.js";
+import { extractToolErrorMessage } from "../embedded-agent-tool-results.js";
 import type { ComputerToolTransport } from "./computer-tool-shared.js";
 import {
   createVisionComputerTool,
@@ -117,43 +113,135 @@ function createObservedTool(
 describe("computer targeted action observations", () => {
   beforeEach(resetComputerToolMocks);
 
-  it.each([false, true])(
-    "detects unchanged window reads without discarding fresh refs (changing=%s)",
-    async (changing) => {
-      let revision = 1;
-      const fixture = createObservedTool({
-        followUp: () => {
-          const result = observationResult(++revision);
-          if (changing) {
-            result.observation!.elements![0]!.label = `Save ${revision}`;
-          }
-          return result;
-        },
-      });
-      const state: SessionState = { lastActivity: 0, state: "processing", queueDepth: 0 };
-      const params = { action: "get_window_state", windowRef: "window-1" };
-      const config = { enabled: true };
-      for (let index = 1; index <= 20; index++) {
-        const id = `read-${index}`;
-        recordToolCall(state, "computer", params, id, config);
-        const result = await fixture.tool.execute(id, params);
-        expect(JSON.stringify(result.content)).toContain(`observation-${index}`);
-        expect(JSON.stringify(result.content)).toContain(`element-${index}`);
-        recordToolCallOutcome(state, {
-          toolName: "computer",
-          toolParams: params,
-          toolCallId: id,
-          result,
-        });
+  it("keeps window screenshots by default and supports text-only reads for batches", async () => {
+    const computerUse = v2Descriptor(["get_window_state", "run_steps", "bring_to_front"]);
+    let reads = 0;
+    const invoke = vi.fn<ComputerToolTransport["invoke"]>(async ({ commandParams }) => {
+      const result = observationResult(++reads);
+      if (commandParams.includeScreenshot === false || commandParams.action === "run_steps") {
+        delete result.observation!.base64;
       }
-      expect(detectToolCallLoop(state, "computer", params, config)).toMatchObject({
-        stuck: true,
-        level: changing ? "warning" : "critical",
-      });
-      await expect(fixture.click(1)).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
-      expect(fixture.counts().mutations).toBe(0);
-    },
-  );
+      return result;
+    });
+    const tool = createVisionComputerTool({
+      transport: {
+        computerUse,
+        resolveNode: async () => ({ nodeId: "desk", computerUse }),
+        invoke,
+      },
+    });
+    const windowRef = "editor";
+    const observationId = "observation-1";
+    const initial = await tool.execute("read", {
+      action: "get_window_state",
+      windowRef,
+      includeScreenshot: false,
+    });
+    expect(initial.content.some((b) => b.type === "image")).toBe(false);
+    const steps = [{ type: " title ", elementRef: "element-1" }, { click: "element-1" }];
+    await expect(
+      tool.execute("bad", {
+        action: "run_steps",
+        windowRef,
+        observationId,
+        steps: [{ type: "no target" }],
+      }),
+    ).rejects.toThrow("run_steps");
+    await expect(
+      tool.execute("misplaced", {
+        action: "run_steps",
+        windowRef,
+        observationId,
+        elementRef: "element-1",
+        steps,
+      }),
+    ).rejects.toThrow("run_steps");
+    invoke.mockResolvedValueOnce({
+      ...observationResult(2),
+      ok: false,
+      details: { displayText: "private receipt", failedStep: 2, recovery: "Check the window." },
+    });
+    const stopped = await tool.execute("batch", {
+      action: "run_steps",
+      windowRef,
+      observationId,
+      steps,
+    });
+    expect(extractToolErrorMessage(stopped)).toBe("Step 2 failed. Check the window.");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls[1]?.[0].commandParams).toMatchObject({
+      windowRef,
+      observationId,
+      steps,
+    });
+    await expect(
+      tool.execute("stale", { action: "run_steps", windowRef, observationId, steps }),
+    ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    invoke
+      .mockResolvedValueOnce({ ok: false, details: { failedStep: 1 } })
+      .mockRejectedValueOnce(new Error("window closed"));
+    const failed = await tool.execute("closed", {
+      action: "run_steps",
+      windowRef,
+      observationId: "observation-2",
+      steps,
+    });
+    expect(failed.details).toMatchObject({ ok: false, result: { details: { failedStep: 1 } } });
+    expect(extractToolErrorMessage(failed)).toBe(
+      "Batch failed. Check the window before continuing.",
+    );
+    const image = await tool.execute("pixels", { action: "get_window_state", windowRef });
+    expect(image.content.some((b) => b.type === "image")).toBe(true);
+  });
+
+  it("invalidates old frames and targeted refs before taking control", async () => {
+    const computerUse = v2Descriptor(["screenshot", "get_window_state", "left_click"]);
+    const invoke = vi.fn<ComputerToolTransport["invoke"]>(async (request) => {
+      if (request.command === "screen.snapshot") {
+        return {
+          format: "png",
+          width: 1,
+          height: 1,
+          base64: TINY_PNG_BASE64,
+          displayFrameId: "frame",
+        };
+      }
+      return request.commandParams.action === "get_window_state"
+        ? observationResult(1)
+        : { ok: true };
+    });
+    const tool = createVisionComputerTool({
+      contextEpoch: { value: 0 },
+      transport: {
+        computerUse,
+        resolveNode: async () => ({ nodeId: "desktop-1", computerUse }),
+        invoke,
+      },
+    });
+    await tool.execute("window", { action: "get_window_state", windowRef: "window-1" });
+    const before = await tool.execute("before", { action: "screenshot" });
+    await tool.execute("takeover", { action: "take_control" });
+    if (!isRecord(before.details)) {
+      throw new Error("Expected screenshot details");
+    }
+    invoke.mockClear();
+    await expect(
+      tool.execute("old-frame", {
+        action: "left_click",
+        frameId: before.details.frameId,
+        coordinate: [0, 0],
+      }),
+    ).rejects.toThrow("frameId does not match");
+    await expect(
+      tool.execute("old-element", {
+        action: "left_click",
+        windowRef: "window-1",
+        elementRef: "element-1",
+        observationId: "observation-1",
+      }),
+    ).rejects.toThrow("fresh observation");
+    expect(invoke).not.toHaveBeenCalled();
+  });
 
   it("returns fresh refs and preserves input evidence without an extra model observation turn", async () => {
     const fixture = createObservedTool();
@@ -189,11 +277,11 @@ describe("computer targeted action observations", () => {
     const requests = fixture.invoke.mock.calls.map(([request]) => request);
     const mutationRequest = expectDefined(requests[1], "first input request");
     const observationRequest = expectDefined(requests[2], "automatic observation request");
-    const mutationKey = `computer.act:v1:${createHash("sha256")
-      .update(JSON.stringify(["run-1", "click-1", "computer.act"]))
+    const mutationKey = `computer.act:v2:${createHash("sha256")
+      .update(JSON.stringify(["run-1", "", "click-1", "computer.act"]))
       .digest("hex")}`;
     expect(mutationRequest.idempotencyKey).toBe(mutationKey);
-    expect(observationRequest.idempotencyKey).toMatch(/^computer\.observation:v1:/);
+    expect(observationRequest.idempotencyKey).toMatch(/^computer\.observation:v2:/);
     expect(new Set(requests.map((request) => request.idempotencyKey)).size).toBe(5);
     expect(observationRequest.commandParams).toEqual({
       action: "get_window_state",

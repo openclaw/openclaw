@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -12,6 +13,8 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { WORKER_PUBLIC_INGRESS_PATH } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
 import {
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
@@ -25,7 +28,9 @@ import {
 import { createWorkerComputerTool } from "../../worker/computer-runtime.js";
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
 import { WorkerConnection } from "../../worker/worker-connection.js";
+import { createWorkerGatewayToolProxies } from "../../worker/worker-gateway-tools.js";
 import { GatewayConnectionWork } from "../server-connection-work.js";
+import { gatewayTestTextTransport } from "../server/connection-transport.test-support.js";
 import {
   attachWorkerWsMessageHandler,
   type WorkerConnectionService,
@@ -78,10 +83,7 @@ describe("worker computer connection lifetime", () => {
     async (boundary) => {
       const h = createHarness();
       const service = createWorkerComputerService(h.options);
-      const computer = await service.prepare(h.claim);
-      if (!computer) {
-        throw new Error("Expected session computer");
-      }
+      const computer = expectDefined(await service.prepare(h.claim), "Expected session computer");
       computer.bind(h.run, h.workerSource);
       const identity = {
         ...connectionIdentity(h),
@@ -92,13 +94,10 @@ describe("worker computer connection lifetime", () => {
         execute: service.execute,
         validate: () => ({ ok: true }),
       });
-      const entered = createDeferred();
-      const resume = createDeferred();
+      const gate = createEnteredGate();
       const disconnected = createDeferred();
-      const durableEntered = createDeferred();
-      const durableResume = createDeferred();
+      const durableGate = createEnteredGate();
       const durableDone = createDeferred();
-      let durableSignal: AbortSignal | undefined;
       let pendingComputer: ReturnType<typeof rpc> | undefined;
       let freshComputer: Promise<unknown> | undefined;
       let computerRequests = 0;
@@ -111,12 +110,38 @@ describe("worker computer connection lifetime", () => {
           computerRequests += 1;
           return (pendingComputer = rpc(who, request, signal));
         },
-        executeSessionTool: async (_who, _tool, _request, signal) => {
-          durableSignal = signal;
-          durableEntered.resolve();
-          await durableResume.promise;
+        getToolSurface: async () => ({
+          ok: true,
+          result: {
+            generation: "surface",
+            presentation: createToolSurfacePresentationForTest(),
+            tools: [
+              {
+                id: "send",
+                execution: "gateway",
+                replay: true,
+                timeout: { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000 },
+                definition: {
+                  name: "sessions_send",
+                  label: "Send",
+                  description: "Send a message to another session.",
+                  parameters: { type: "object" },
+                },
+              },
+            ],
+            policy: {
+              workspaceOnly: true,
+              readOnly: false,
+              applyPatchEnabled: false,
+              applyPatchWorkspaceOnly: true,
+              imageSanitization: {},
+            },
+          },
+        }),
+        invokeGatewayTool: async () => {
+          await durableGate.hold();
           durableDone.resolve();
-          return { ok: true, result: { resultJson: "{}" } };
+          return { ok: true, result: { content: [] } };
         },
       };
       const connectionWork = new GatewayConnectionWork();
@@ -131,6 +156,7 @@ describe("worker computer connection lifetime", () => {
         let closed = false;
         const cleanup = attachWorkerWsMessageHandler({
           socket,
+          transport: gatewayTestTextTransport(socket),
           connectionWork,
           connId: "fixture-connection",
           service: serverService,
@@ -154,7 +180,7 @@ describe("worker computer connection lifetime", () => {
           advanceHandshakePhase: vi.fn(),
           setCloseCause: vi.fn(),
           setLastFrameMeta: vi.fn(),
-          logGateway: { warn: vi.fn() },
+          logGateway: { warn: vi.fn(), debug: vi.fn(), isEnabled: () => false },
           logWsControl: { warn: vi.fn() },
         });
         socket.once("close", () => {
@@ -202,16 +228,18 @@ describe("worker computer connection lifetime", () => {
         requestComputer: (request) => connection.requestComputer(request),
         registerRunCleanup: (close) => cleanups.push(close),
       });
+      const type = (id: string, text: string) => tool.execute(id, { action: "type", text });
       try {
-        await connection.start();
-        const durable = connection
-          .requestSessionsSend({
-            toolCallId: "durable-send",
-            sessionKey: "agent:main:child",
-            message: "continue",
-          })
+        const hello = await connection.start();
+        const surface = expectDefined(
+          hello.toolSurface,
+          "Expected the admitted Gateway tool surface",
+        );
+        const send = createWorkerGatewayToolProxies(surface, connection)[0]!;
+        const durable = send
+          .execute("durable-send", { sessionKey: "agent:main:child", message: "continue" })
           .catch((error: unknown) => error);
-        await durableEntered.promise;
+        await durableGate.entered;
         if (boundary === "ordinary-close") {
           const readComputerEffects = () => ({
             computerRequests,
@@ -222,7 +250,7 @@ describe("worker computer connection lifetime", () => {
               )
               .filter((input) => input.operation === "act"),
           });
-          await tool.execute("before-close", { action: "type", text: "allowed before close" });
+          await type("before-close", "allowed before close");
           const beforeClose = readComputerEffects();
           expect(beforeClose).toMatchObject({
             computerRequests: 2,
@@ -232,18 +260,18 @@ describe("worker computer connection lifetime", () => {
             ],
           });
           expect(server.clients.size).toBe(1);
-          const workerSocket = [...server.clients][0];
-          if (!workerSocket) {
-            throw new Error("Expected the admitted worker socket");
-          }
+          const workerSocket = expectDefined(
+            [...server.clients][0],
+            "Expected the admitted worker socket",
+          );
           const received = createDeferred<string>();
           workerSocket.once("message", (data) => received.resolve(rawDataToString(data)));
           connectionWork.beginClose();
           expect(getGatewaySuspendAdmissionPhase()).toBe("accepting");
           expect(isGatewayRestartDraining()).toBe(false);
-          freshComputer = tool
-            .execute("after-close", { action: "type", text: "must not type after close" })
-            .catch((error: unknown) => error);
+          freshComputer = type("after-close", "must not type after close").catch(
+            (error: unknown) => error,
+          );
           const frame: unknown = JSON.parse(await received.promise);
           expect(frame).toMatchObject({
             type: "req",
@@ -253,8 +281,6 @@ describe("worker computer connection lifetime", () => {
               paramsJson: expect.stringContaining("must not type after close"),
             },
           });
-          // Receipt alone does not settle async dispatch. A control round trip proves
-          // the socket stays live while the pre-close request still holds the drain.
           const draining = connectionWork.drain();
           const drained = vi.fn();
           void draining.then(drained, drained);
@@ -262,27 +288,21 @@ describe("worker computer connection lifetime", () => {
           workerSocket.ping("held-durable");
           await pong;
           expect(drained).not.toHaveBeenCalled();
-          durableResume.resolve();
+          durableGate.release();
           await durableDone.promise;
           await draining;
-          expect(await durable).toMatchObject({ ok: true });
-          expect(durableSignal).toBeUndefined();
+          expect(await durable).toMatchObject({ content: [] });
           expect(workerSocket.readyState).toBe(WebSocket.OPEN);
           expect(h.options.placements.validateTurnClaim(h.claim)).toBe(true);
           expect(validateAgentRunDelegatedAuthority(h.authority)).toBe(true);
           expect(readComputerEffects()).toEqual(beforeClose);
           return;
         }
-        const pause = async () => {
-          entered.resolve();
-          await resume.promise;
-        };
+
         if (boundary === "completed") {
-          await tool.execute("completed", { action: "type", text: "allowed" });
+          await type("completed", "allowed");
           expect(h.nativeExecutionIds).toHaveLength(2);
-          // No computer request remains pending. Socket closure must still release
-          // the captured execution, and shutdown must join its eventual close ACK.
-          h.state.afterDispatch = pause;
+          h.state.afterDispatch = gate.wait;
           for (const socket of server.clients) {
             socket.close(1000);
           }
@@ -295,33 +315,28 @@ describe("worker computer connection lifetime", () => {
           });
         } else {
           if (boundary === "policy") {
-            h.state.beforePolicy = pause;
+            h.state.beforePolicy = gate.wait;
           } else {
-            h.state.beforeDispatch = pause;
+            h.state.beforeDispatch = gate.wait;
           }
-          const failed = tool
-            .execute("deadline", { action: "type", text: "must not type" })
-            .catch((error: unknown) => error);
-          await entered.promise;
+          const failed = type("deadline", "must not type").catch((error: unknown) => error);
+          await gate.entered;
           expect(await failed).toMatchObject({ message: "worker computer response timed out" });
           await disconnected.promise;
         }
         expect(h.options.placements.validateTurnClaim(h.claim)).toBe(true);
         expect(validateAgentRunDelegatedAuthority(h.authority)).toBe(true);
         if (boundary !== "completed") {
-          resume.resolve();
+          gate.release();
           await pendingComputer;
         }
         h.state.beforePolicy = undefined;
         h.state.beforeDispatch = undefined;
         await connection.waitForReady();
-        const retained = await tool
-          .execute("retained", { action: "type", text: "still forbidden" })
-          .catch((error: unknown) => error);
-        durableResume.resolve();
+        const retained = await type("retained", "still forbidden").catch((error: unknown) => error);
+        durableGate.release();
         await durableDone.promise;
-        expect(await durable).toMatchObject({ ok: true });
-        expect(durableSignal).toBeUndefined();
+        expect(await durable).toMatchObject({ content: [] });
         expect(retained).toBeInstanceOf(Error);
         if (boundary !== "completed") {
           await service.close();
@@ -338,12 +353,12 @@ describe("worker computer connection lifetime", () => {
           await Promise.resolve();
           await Promise.resolve();
           expect(stopped).not.toHaveBeenCalled();
-          resume.resolve();
+          gate.release();
           await stopping;
         }
       } finally {
-        resume.resolve();
-        durableResume.resolve();
+        gate.release();
+        durableGate.release();
         await Promise.allSettled(cleanups.map((close) => close("test finished")));
         await service.close();
         await connection.stop();

@@ -1,15 +1,13 @@
-// Gateway BOOT.md runner.
-// Runs per-workspace boot checks in a run-owned temporary session.
 import crypto from "node:crypto";
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import {
-  INTERNAL_RUNTIME_CONTEXT_BEGIN,
-  INTERNAL_RUNTIME_CONTEXT_END,
-  OPENCLAW_RUNTIME_CONTEXT_NOTICE,
   escapeInternalRuntimeContextDelimiters,
+  type RuntimeContextFragment,
 } from "../agents/internal-runtime-context.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { agentCommandFromSystem } from "../commands/agent.js";
@@ -21,6 +19,7 @@ import {
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { applySessionEntryLifecycleMutation } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { type RuntimeEnv, defaultRuntime } from "../runtime.js";
@@ -36,51 +35,69 @@ function generateBootSessionId(): string {
 const log = createSubsystemLogger("gateway/boot");
 const BOOT_FILENAME = "BOOT.md";
 
-/** Result of attempting to run a workspace BOOT.md check. */
-type BootRunResult =
-  | { status: "skipped"; reason: "missing" | "empty" }
-  | { status: "ran" }
-  | { status: "failed"; reason: string };
-
 function buildBootPrompt(content: string) {
-  // The shared runtime-context stripper removes delimited boot-prompt echoes
-  // from final replies and message-tool sends.
   const safeContent = escapeInternalRuntimeContextDelimiters(content);
-  return [
-    "You are running a boot check. Follow BOOT.md instructions exactly.",
-    "",
-    INTERNAL_RUNTIME_CONTEXT_BEGIN,
-    OPENCLAW_RUNTIME_CONTEXT_NOTICE,
-    "",
-    "BOOT.md:",
-    safeContent,
-    INTERNAL_RUNTIME_CONTEXT_END,
-    "",
-    "If BOOT.md asks you to send a message, use the message tool (action=send with channel + target).",
-    "Use the `target` field (not `to`) for message tool destinations.",
-    `After sending with the message tool, reply with ONLY: ${SILENT_REPLY_TOKEN}.`,
-    `If nothing needs attention, reply with ONLY: ${SILENT_REPLY_TOKEN}.`,
-  ].join("\n");
+  const runtimeContextFragments: RuntimeContextFragment[] = [
+    {
+      kind: "runtime-instruction",
+      text: "You are running a boot check. Follow BOOT.md instructions exactly.",
+    },
+    { kind: "runtime-instruction", text: `BOOT.md:\n${safeContent}` },
+    {
+      kind: "runtime-instruction",
+      text: [
+        "If BOOT.md asks you to send a message, use the message tool (action=send with channel + target).",
+        "Use the `target` field (not `to`) for message tool destinations.",
+        `After sending with the message tool, reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
+        `If nothing needs attention, reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
+        `${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
+      ].join("\n"),
+    },
+  ];
+  return {
+    message: "Run the workspace boot check now.",
+    runtimeContextFragments,
+    echoContext: runtimeContextFragments.map((fragment) => fragment.text).join("\n\n"),
+  };
 }
 
 const MAX_BOOT_FILE_BYTES = 16 * 1024 * 1024;
 
 async function loadBootFile(
   workspaceDir: string,
+  sandboxed: boolean,
 ): Promise<{ content: string; status: "ok" } | { status: "missing" | "empty" }> {
   const bootPath = path.join(workspaceDir, BOOT_FILENAME);
 
-  // Resolve symlinks so BOOT.md can be a readable symlink to a regular file
-  // while keeping directory/permission/size-limit failures surfaced to the
-  // operator. ENOENT from either resolution or the bounded open keeps the
-  // established readFile contract: treat disappearance as missing.
   let buffer: Buffer;
   try {
-    const resolvedPath = await fs.realpath(bootPath);
-    ({ buffer } = await readRegularFile({
-      filePath: resolvedPath,
-      maxBytes: MAX_BOOT_FILE_BYTES,
-    }));
+    if (sandboxed) {
+      const opened = await openRootFile({
+        absolutePath: bootPath,
+        rootPath: workspaceDir,
+        boundaryLabel: "workspace root",
+        symlinks: "follow-within-root",
+        rejectHardlinks: false,
+      });
+      if (!opened.ok) {
+        throw opened.error instanceof Error
+          ? opened.error
+          : new Error(`${BOOT_FILENAME} could not be opened (${opened.reason})`, {
+              cause: opened.error,
+            });
+      }
+      try {
+        buffer = await readFileDescriptorBounded(opened.fd, MAX_BOOT_FILE_BYTES);
+      } finally {
+        syncFs.closeSync(opened.fd);
+      }
+    } else {
+      const resolvedPath = await fs.realpath(bootPath);
+      ({ buffer } = await readRegularFile({
+        filePath: resolvedPath,
+        maxBytes: MAX_BOOT_FILE_BYTES,
+      }));
+    }
   } catch (err) {
     const anyErr = err as { code?: string };
     if (anyErr.code === "ENOENT") {
@@ -97,15 +114,31 @@ export async function runBootOnce(params: {
   deps: CliDeps;
   workspaceDir: string;
   agentId?: string;
-}): Promise<BootRunResult> {
+}): Promise<
+  | { status: "skipped"; reason: "missing" | "empty" }
+  | { status: "ran" }
+  | { status: "failed"; reason: string }
+> {
   const bootRuntime: RuntimeEnv = {
     log: () => {},
     error: (message) => log.error(String(message)),
     exit: defaultRuntime.exit,
   };
+  const mainSessionKey = params.agentId
+    ? resolveAgentMainSessionKey({ cfg: params.cfg, agentId: params.agentId })
+    : resolveMainSessionKey(params.cfg);
+  const sessionId = generateBootSessionId();
+  const agentId = resolveAgentIdFromSessionKey(mainSessionKey);
+  const sessionKey = `agent:${agentId}:boot:${sessionId}`;
+  const { sandboxed } = resolvePreparedSandboxRuntimeStatus({
+    cfg: params.cfg,
+    agentId,
+    sessionKey,
+    preparedSessionEntry: null,
+  });
   let result: Awaited<ReturnType<typeof loadBootFile>>;
   try {
-    result = await loadBootFile(params.workspaceDir);
+    result = await loadBootFile(params.workspaceDir, sandboxed);
   } catch (err) {
     const message = formatErrorMessage(err);
     log.error(`boot: failed to read ${BOOT_FILENAME}: ${message}`);
@@ -116,25 +149,17 @@ export async function runBootOnce(params: {
     return { status: "skipped", reason: result.status };
   }
 
-  const mainSessionKey = params.agentId
-    ? resolveAgentMainSessionKey({ cfg: params.cfg, agentId: params.agentId })
-    : resolveMainSessionKey(params.cfg);
-  const message = buildBootPrompt(result.content);
-  const sessionId = generateBootSessionId();
-  const agentId = resolveAgentIdFromSessionKey(mainSessionKey);
-  // A run-owned key avoids rebinding a retained boot session, which would reject
-  // admission or discard its collaboration state when the session ID rotates.
-  const sessionKey = `agent:${agentId}:boot:${sessionId}`;
+  const bootPrompt = buildBootPrompt(result.content);
   const storePath = resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
   let ownedSessionId = sessionId;
   let agentFailure: string | undefined;
   let cleanupFailure: string | undefined;
-  // Message tools use this exact run key to suppress unwrapped BOOT.md echoes.
-  setBootEchoContextForSession(sessionKey, message);
+  setBootEchoContextForSession(sessionKey, bootPrompt.echoContext);
   try {
     await agentCommandFromSystem(
       {
-        message,
+        message: bootPrompt.message,
+        runtimeContextFragments: bootPrompt.runtimeContextFragments,
         sessionKey,
         sessionId,
         deliver: false,
@@ -143,7 +168,6 @@ export async function runBootOnce(params: {
           ownedSessionId = nextSessionId;
         },
       },
-      { boundary: "gateway.boot" },
       bootRuntime,
       params.deps,
     );
@@ -156,7 +180,6 @@ export async function runBootOnce(params: {
       await applySessionEntryLifecycleMutation({
         agentId,
         storePath,
-        // Follow committed run rotations, but preserve an operator's replacement.
         removals: [
           { sessionKey, expectedSessionId: ownedSessionId, archiveRemovedTranscript: false },
         ],

@@ -1,9 +1,9 @@
-// Gateway control-plane audit helpers.
-// Extracts stable actor identity and compact changed-path summaries for audit logs.
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readStringValue,
+} from "@openclaw/normalization-core/string-coerce";
 import type { GatewayClient } from "./server-methods/types.js";
 
-/** Stable actor fields included in control-plane audit and rate-limit logs. */
 export type ControlPlaneActor = {
   actor: string;
   deviceId: string;
@@ -11,7 +11,6 @@ export type ControlPlaneActor = {
   connId: string;
 };
 
-/** Extracts audit identity from a possibly missing or partially connected client. */
 export function resolveControlPlaneActor(client: GatewayClient | null): ControlPlaneActor {
   return {
     actor: normalizeOptionalString(client?.connect?.client?.id) ?? "unknown-actor",
@@ -21,12 +20,24 @@ export function resolveControlPlaneActor(client: GatewayClient | null): ControlP
   };
 }
 
-/** Formats actor identity as compact key/value text for structured gateway logs. */
 export function formatControlPlaneActor(actor: ControlPlaneActor): string {
   return `actor=${actor.actor} device=${actor.deviceId} ip=${actor.clientIp} conn=${actor.connId}`;
 }
 
-/** Summarizes changed config/state paths without letting audit logs grow unbounded. */
+export function formatStopRequest(
+  method: "chat.abort" | "sessions.abort",
+  client: GatewayClient | null,
+  params: Record<string, unknown>,
+): string {
+  const flags = ["discardPendingInput", "clearQueued"].filter((flag) => params[flag] === true);
+  return (
+    `${method} requested: ${formatControlPlaneActor(resolveControlPlaneActor(client))} ` +
+    `session=${readStringValue(params.sessionKey ?? params.key) ?? "none"} ` +
+    `runId=${readStringValue(params.runId) ?? "none"}` +
+    flags.map((flag) => ` ${flag}`).join("")
+  );
+}
+
 export function summarizeChangedPaths(paths: string[], maxPaths = 8): string {
   if (paths.length === 0) {
     return "<none>";

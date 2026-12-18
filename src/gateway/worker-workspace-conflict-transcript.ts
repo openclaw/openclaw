@@ -4,13 +4,16 @@ import {
   readLatestSessionTranscriptReport,
   type SessionTranscriptWriteScope,
 } from "../config/sessions/session-accessor.js";
+import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import { boundedWorkerError } from "./worker-environments/worker-error.js";
 import {
   formatWorkspaceConflictSummary,
   projectWorkspaceResultConflict,
   WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
   WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
+  WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
   WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE,
   type WorkerWorkspaceConflictReport,
   type WorkspaceResultConflictLookup,
@@ -19,6 +22,7 @@ import {
 export function createWorkerWorkspaceConflictTranscriptHandlers(
   target: SessionTranscriptWriteScope,
   assertCurrent: () => void,
+  sessionEntryCurrent?: SessionEntryCurrentCheck,
 ) {
   async function withWorkerTranscript<T>(
     run: () => Promise<Result<T, unknown>>,
@@ -131,6 +135,39 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
         "Recovered cloud workspace conflict",
       );
     },
+    reportNote: async (note: string, omissionId?: string) => {
+      await withWorkerTranscript(async () => {
+        const content = omissionId
+          ? redactSensitiveText(note, { mode: "tools" })
+          : boundedWorkerError(note, 768);
+        const customType = WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE;
+        const matches = (previous?: { content: unknown; details?: unknown }) =>
+          previous?.content === content && (!omissionId || previous.details === omissionId);
+        if (omissionId) {
+          const previous = await readLatestSessionTranscriptReport(target, [customType]);
+          if (!previous.ok || matches(previous.value)) {
+            return previous.ok ? ok(undefined) : previous;
+          }
+        }
+        return appendSessionTranscriptReport(
+          target,
+          {
+            kind: "custom",
+            customTypes: [customType],
+            selectReport: (latest) =>
+              matches(latest)
+                ? undefined
+                : {
+                    customType,
+                    content,
+                    display: true,
+                    ...(omissionId ? { details: omissionId, excludeFromContext: true } : {}),
+                  },
+          },
+          { sessionEntryCurrent },
+        );
+      }, "Cloud workspace history note");
+    },
     reportFailure: async (failure: string) => {
       await withWorkerTranscript(
         () =>
@@ -139,7 +176,7 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
             customTypes: [WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE],
             selectReport: (latestRecovery) => {
               const error = boundedWorkerError(failure, 768);
-              const content = `Cloud workspace recovery attempt failed: ${error}. OpenClaw preserved the result and will retry.`;
+              const content = `Cloud workspace recovery attempt failed: ${error}`;
               if (latestRecovery?.content !== content) {
                 return {
                   customType: WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE,

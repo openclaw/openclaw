@@ -1,0 +1,127 @@
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import {
+  prepareSessionEntryPatch,
+  type SessionEntry,
+} from "openclaw/plugin-sdk/session-store-runtime";
+import { readCodexAppServerWarningMessage } from "./client-notifications.js";
+import { readCodexNotificationScope } from "./notification-correlation.js";
+import { isJsonObject, type CodexServerNotification } from "./protocol.js";
+
+const MAX_WARNING_RECEIPTS = 256;
+const ULTRAFAST_REQUIREMENT_WARNING_PREFIX =
+  "Ignoring unknown `features` requirement `ultrafast_mode` from ";
+
+type WarningSession = {
+  agentId: string;
+  sessionKey?: string;
+  sessionId: string;
+  storePath?: string;
+  expectedLifecycleRevision?: string;
+};
+
+function readWarningReceipts(entry: SessionEntry): string[] {
+  const state = entry.pluginExtensions?.codex?.warningReceipts;
+  if (
+    !isJsonObject(state) ||
+    state.version !== 1 ||
+    state.sessionId !== entry.sessionId ||
+    state.lifecycleRevision !== (entry.lifecycleRevision ?? null) ||
+    !Array.isArray(state.hashes)
+  ) {
+    return [];
+  }
+  return state.hashes
+    .slice(0, MAX_WARNING_RECEIPTS)
+    .filter((value): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
+}
+
+export async function projectCodexSessionWarning(params: {
+  session: WarningSession;
+  threadId: string;
+  notification: CodexServerNotification;
+  assertCurrent: () => void;
+  project: () => Promise<boolean>;
+}): Promise<void> {
+  const { notification, session } = params;
+  const body = isJsonObject(notification.params) ? notification.params : undefined;
+  const scope = readCodexNotificationScope(body);
+  const message = body ? readCodexAppServerWarningMessage(body) : "";
+  if (
+    (notification.method !== "warning" && notification.method !== "configWarning") ||
+    !body ||
+    !message.startsWith(ULTRAFAST_REQUIREMENT_WARNING_PREFIX) ||
+    message.length === ULTRAFAST_REQUIREMENT_WARNING_PREFIX.length ||
+    !session.sessionKey ||
+    (scope.threadId && scope.threadId !== params.threadId)
+  ) {
+    params.assertCurrent();
+    await params.project();
+    return;
+  }
+  const hash = sha256Hex(JSON.stringify([message, body.path ?? null, body.range ?? null]));
+  let foundSession = false;
+  let projectionAttempted = false;
+  const project = async () => {
+    params.assertCurrent();
+    projectionAttempted = true;
+    return await params.project();
+  };
+  try {
+    await prepareSessionEntryPatch({
+      agentId: session.agentId,
+      sessionKey: session.sessionKey,
+      storePath: session.storePath,
+      preserveActivity: true,
+      requireWriteSuccess: true,
+      skipMaintenance: true,
+      prepare: async (entry) => {
+        foundSession = true;
+        params.assertCurrent();
+        if (
+          entry.sessionId !== session.sessionId ||
+          (session.expectedLifecycleRevision !== undefined &&
+            entry.lifecycleRevision !== session.expectedLifecycleRevision)
+        ) {
+          return null;
+        }
+        const hashes = readWarningReceipts(entry);
+        if (hashes.includes(hash)) {
+          return null;
+        }
+        if (!(await project())) {
+          return null;
+        }
+        params.assertCurrent();
+        if (hashes.length >= MAX_WARNING_RECEIPTS) {
+          return null;
+        }
+        return {
+          pluginExtensions: {
+            ...entry.pluginExtensions,
+            codex: {
+              ...entry.pluginExtensions?.codex,
+              warningReceipts: {
+                version: 1,
+                sessionId: entry.sessionId,
+                lifecycleRevision: entry.lifecycleRevision ?? null,
+                hashes: [...hashes, hash],
+              },
+            },
+          },
+        };
+      },
+    });
+  } catch (error) {
+    if (projectionAttempted) {
+      throw error;
+    }
+    params.assertCurrent();
+    embeddedAgentLog.debug("Codex warning receipt store unavailable", { error });
+    await project();
+    return;
+  }
+  if (!foundSession) {
+    await project();
+  }
+}

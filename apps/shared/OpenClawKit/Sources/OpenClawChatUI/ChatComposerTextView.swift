@@ -17,13 +17,13 @@ struct ChatComposerKeyCommandContext: Equatable {
     let caretOnFirstLine: Bool
 
     static func resolve(text: String, selectedRange: NSRange) -> Self {
-        let utf16Length = (text as NSString).length
-        guard selectedRange.location != NSNotFound,
-              selectedRange.length == 0,
-              selectedRange.location <= utf16Length
+        let contents = text as NSString
+        guard selectedRange.length == 0,
+              selectedRange.location >= 0,
+              selectedRange.location <= contents.length
         else { return Self(caretOnFirstLine: false) }
-        let prefix = (text as NSString).substring(to: selectedRange.location)
-        return Self(caretOnFirstLine: !prefix.contains("\n") && !prefix.contains("\r"))
+        let line = contents.lineRange(for: selectedRange)
+        return Self(caretOnFirstLine: line.location == 0)
     }
 }
 
@@ -241,10 +241,12 @@ final class ChatComposerNSTextView: NSTextView {
             y: origin.y,
             width: max(0, self.bounds.width - origin.x * 2 - padding * 2),
             height: self.bounds.height - origin.y)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
         (self.placeholder as NSString).draw(
             with: rect,
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor],
+            options: [.usesFontLeading],
+            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: style],
             context: nil)
     }
 
@@ -289,10 +291,7 @@ final class ChatComposerNSTextView: NSTextView {
     }
 
     override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        if !self.handleAttachmentPaste(from: pboard, matching: type) {
-            return super.readSelection(from: pboard, type: type)
-        }
-        return true
+        self.handleAttachmentPaste(from: pboard, matching: type) || super.readSelection(from: pboard, type: type)
     }
 
     override func paste(_ sender: Any?) {
@@ -309,29 +308,21 @@ final class ChatComposerNSTextView: NSTextView {
         from pasteboard: NSPasteboard,
         matching preferredType: NSPasteboard.PasteboardType?) -> Bool
     {
-        // Finder may also advertise an image preview. Prefer the original file
-        // URL so every file uses the view model's admission and owner pinning.
-        let urls = ChatComposerPasteSupport.fileURLs(from: pasteboard, matching: preferredType)
+        // Finder offers the original file URL even when AppKit picks a filename, text, or image representation.
+        let fileType = pasteboard.types?.contains(.fileURL) == true ? .fileURL : preferredType
+        let urls = ChatComposerPasteSupport.fileURLs(from: pasteboard, matching: fileType)
         if !urls.isEmpty {
             self.onPasteFiles?(urls)
             return true
         }
         let attachments = ChatComposerPasteSupport.imageAttachments(from: pasteboard, matching: preferredType)
-        if !attachments.isEmpty {
-            self.deliver(attachments)
-            return true
-        }
-
-        return false
-    }
-
-    private func deliver(_ attachments: [ChatComposerPasteSupport.ImageAttachment]) {
         for attachment in attachments {
             self.onPasteImageAttachment?(
                 attachment.data,
                 attachment.fileName,
                 attachment.mimeType)
         }
+        return !attachments.isEmpty
     }
 }
 
@@ -346,12 +337,14 @@ enum ChatComposerPasteSupport {
         from pasteboard: NSPasteboard,
         matching preferredType: NSPasteboard.PasteboardType? = nil) -> [ImageAttachment]
     {
-        let dataAttachments = self.imageAttachmentsFromRawData(in: pasteboard, matching: preferredType)
+        let dataAttachments = (pasteboard.pasteboardItems ?? []).enumerated().compactMap { index, item in
+            self.imageAttachment(from: item, index: index, matching: preferredType)
+        }
         if !dataAttachments.isEmpty {
             return dataAttachments
         }
 
-        if let preferredType, !self.matchesImageType(preferredType) {
+        if let preferredType, !self.preferredImagePasteboardTypes.contains(where: { $0.type == preferredType }) {
             return []
         }
 
@@ -372,16 +365,6 @@ enum ChatComposerPasteSupport {
             return []
         }
         return urls.filter(\.isFileURL)
-    }
-
-    private static func imageAttachmentsFromRawData(
-        in pasteboard: NSPasteboard,
-        matching preferredType: NSPasteboard.PasteboardType?) -> [ImageAttachment]
-    {
-        let items = pasteboard.pasteboardItems ?? []
-        return items.enumerated().compactMap { index, item in
-            self.imageAttachment(from: item, index: index, matching: preferredType)
-        }
     }
 
     private static func imageAttachment(from image: NSImage, index: Int) -> ImageAttachment? {
@@ -441,12 +424,8 @@ enum ChatComposerPasteSupport {
         return preferredType == candidate
     }
 
-    private static func matchesImageType(_ preferredType: NSPasteboard.PasteboardType) -> Bool {
-        self.preferredImagePasteboardTypes.contains { $0.type == preferredType }
-    }
-
     private static func defaultFileName(index: Int, ext: String) -> String {
-        "pasted-image-\(index + 1).\(ext)"
+        "\(OpenClawChatGeneratedAttachmentName.pasted(index: index)).\(ext)"
     }
 }
 #endif

@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/** Reads official external plugin/channel/provider catalogs into manifest-like metadata. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -33,7 +32,6 @@ export type {
   OfficialExternalProviderAuthChoice,
   OfficialExternalWebSearchProvider,
   OfficialExternalPluginCatalogEntry,
-  OfficialExternalPluginCatalogFeed,
   HostedOfficialExternalPluginCatalogLoadResult,
 } from "./official-external-plugin-catalog.types.js";
 
@@ -52,54 +50,56 @@ type OfficialExternalProviderContract =
 function getFeedEntryInstallCandidates(
   entry: OfficialExternalPluginCatalogEntry,
 ): OfficialExternalPluginCatalogInstallCandidate[] {
-  const state = normalizeOptionalString(entry.state);
-  if (state !== "available") {
-    return [];
-  }
-  const publisherTrust = normalizeOptionalString(entry.publisher?.trust);
-  if (publisherTrust !== "official") {
-    return [];
-  }
-  return getFeedEntryInstallCandidateRecords(entry);
+  return normalizeOptionalString(entry.state) === "available" &&
+    normalizeOptionalString(entry.publisher?.trust) === "official"
+    ? getFeedEntryInstallCandidateRecords(entry)
+    : [];
 }
 
 const BUNDLED_CATALOG_SOURCE_REFS = new Set(
   Object.keys(DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_PROFILE_CONFIG.sources ?? {}),
 );
 
-function* bundledOfficialExternalPluginCatalogEntries(): Generator<OfficialExternalPluginCatalogEntry> {
+function prepareBundledOfficialExternalPluginCatalog() {
   const seen = new Set<string>();
+  const entries: OfficialExternalPluginCatalogEntry[] = [];
+  const byId = new Map<string, OfficialExternalPluginCatalogEntry>();
+  const byPackage = new Map<string, OfficialExternalPluginCatalogEntry>();
+  const canonicalIds = new Set<string>();
   for (const entry of BUNDLED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_ENTRIES) {
-    const install = isRecord(entry.install) ? entry.install : undefined;
-    const candidates = install?.candidates;
     if (
-      Array.isArray(candidates) &&
-      candidates.some((candidate) => {
-        if (!isRecord(candidate)) {
-          return false;
-        }
-        return !hasKnownCatalogSourceRef(candidate, BUNDLED_CATALOG_SOURCE_REFS);
-      })
+      getFeedEntryInstallCandidateRecords(entry).some(
+        (candidate) => !hasKnownCatalogSourceRef(candidate, BUNDLED_CATALOG_SOURCE_REFS),
+      )
     ) {
       continue;
     }
     const key = resolveOfficialExternalPluginCatalogEntryKey(entry);
     if (key && !seen.has(key)) {
       seen.add(key);
-      yield entry;
+      entries.push(entry);
+      for (const id of resolveOfficialExternalPluginLookupIds(entry)) {
+        if (!byId.has(id)) {
+          byId.set(id, entry);
+        }
+      }
+      const packageName = normalizeOptionalString(entry.name);
+      if (packageName && !byPackage.has(packageName)) {
+        byPackage.set(packageName, entry);
+      }
+      const canonicalId = resolveOfficialExternalPluginId(entry)?.toLowerCase();
+      if (canonicalId) {
+        canonicalIds.add(canonicalId);
+      }
     }
   }
+  return { entries, byId, byPackage, canonicalIds };
 }
 
-function findBundledOfficialExternalPluginCatalogEntry(
-  matches: (entry: OfficialExternalPluginCatalogEntry) => boolean,
-): OfficialExternalPluginCatalogEntry | undefined {
-  for (const entry of bundledOfficialExternalPluginCatalogEntries()) {
-    if (matches(entry)) {
-      return entry;
-    }
-  }
-  return undefined;
+let bundledCatalog: ReturnType<typeof prepareBundledOfficialExternalPluginCatalog> | undefined;
+
+function getBundledOfficialExternalPluginCatalog() {
+  return (bundledCatalog ??= prepareBundledOfficialExternalPluginCatalog());
 }
 
 function formatFeedInstallCandidateSpec(
@@ -170,25 +170,18 @@ function resolveFeedEntryInstallCandidate(params: {
     : null;
 }
 
-/** Source-specific catalog pins stay attached to the artifact they authenticate. */
 export function resolveOfficialExternalPluginInstallSources(
   entry: OfficialExternalPluginCatalogEntry,
-  params?: {
-    catalogConfig?: OfficialExternalPluginCatalogProfileConfig;
-    resolvedInstall?: PluginPackageInstall | null;
-  },
+  params?: { resolvedInstall?: PluginPackageInstall | null },
 ): PluginInstallSource[] {
   const install =
     params?.resolvedInstall === undefined
-      ? resolveOfficialExternalPluginInstall(entry, params)
+      ? resolveOfficialExternalPluginInstall(entry)
       : params.resolvedInstall;
   if (!install) {
     return [];
   }
-  const candidates = resolveFeedEntryInstallSources({
-    entry,
-    catalogConfig: params?.catalogConfig,
-  });
+  const candidates = resolveFeedEntryInstallSources({ entry });
   return candidates.length > 0 ? candidates : resolvePluginInstallSources(install);
 }
 
@@ -205,7 +198,6 @@ function normalizeNpmExpectedIntegrity(value: unknown): string | undefined {
   return integrity;
 }
 
-/** Returns legacy plugin ids used only for trusted update migrations. */
 export function resolveOfficialExternalPluginLegacyIds(
   entry: OfficialExternalPluginCatalogEntry,
 ): string[] {
@@ -214,7 +206,6 @@ export function resolveOfficialExternalPluginLegacyIds(
   );
 }
 
-/** Returns former npm package names accepted only for trusted update migrations. */
 export function resolveOfficialExternalPluginLegacyNpmPackageNames(
   entry: OfficialExternalPluginCatalogEntry,
 ): string[] {
@@ -223,7 +214,6 @@ export function resolveOfficialExternalPluginLegacyNpmPackageNames(
   );
 }
 
-/** Returns the host-owned setup migration selected for an external channel cutover. */
 export function resolveOfficialExternalChannelCompatibilityMigration(
   channelId: string,
 ): string | undefined {
@@ -266,8 +256,6 @@ export function resolveOfficialExternalPluginInstall(
 ): PluginPackageInstall | null {
   const state = normalizeOptionalString(entry.state);
   const publisherTrust = normalizeOptionalString(entry.publisher?.trust);
-  // Legacy schema-v1 entries inherit the feed's trust. Hosted schema-v2 parsing strips install
-  // authority from incomplete entries; also fail closed if an unversioned entry declares one field.
   if ((state || publisherTrust) && (state !== "available" || publisherTrust !== "official")) {
     return null;
   }
@@ -319,27 +307,22 @@ export async function loadConfiguredHostedOfficialExternalPluginCatalogEntries(
 }
 
 export function listOfficialExternalPluginCatalogEntries(): OfficialExternalPluginCatalogEntry[] {
-  return [...bundledOfficialExternalPluginCatalogEntries()];
+  return [...getBundledOfficialExternalPluginCatalog().entries];
 }
 
-/** Returns whether an id is the canonical id of an official external plugin. */
 export function isOfficialExternalPluginId(pluginId: string): boolean {
   const normalized = normalizeOptionalString(pluginId)?.toLowerCase();
   if (!normalized) {
     return false;
   }
-  return (
-    findBundledOfficialExternalPluginCatalogEntry(
-      (entry) => resolveOfficialExternalPluginId(entry)?.toLowerCase() === normalized,
-    ) !== undefined
-  );
+  return getBundledOfficialExternalPluginCatalog().canonicalIds.has(normalized);
 }
 
 function resolveOfficialExternalPluginOwners(
   matches: (manifest: OfficialExternalPluginCatalogManifest) => boolean | undefined,
 ): string[] {
   const pluginIds = new Set<string>();
-  for (const entry of bundledOfficialExternalPluginCatalogEntries()) {
+  for (const entry of getBundledOfficialExternalPluginCatalog().entries) {
     const pluginId = resolveOfficialExternalPluginId(entry);
     const manifest = getOfficialExternalPluginCatalogManifest(entry);
     if (pluginId && manifest && matches(manifest)) {
@@ -357,7 +340,6 @@ function normalizedProviderIdSet(providerIds: readonly string[]): Set<string> {
   );
 }
 
-/** Resolves official external plugin owners for configured capability provider ids. */
 export function resolveOfficialExternalProviderContractPluginIds(params: {
   contract: OfficialExternalProviderContract;
   providerIds: ReadonlySet<string>;
@@ -374,14 +356,12 @@ export function resolveOfficialExternalProviderContractPluginIds(params: {
   );
 }
 
-/** Resolves official web provider owners from matching documented environment credentials. */
 export function resolveOfficialExternalWebProviderContractPluginIdsForEnv(params: {
-  contract: OfficialExternalProviderContract;
   env: NodeJS.ProcessEnv;
 }): string[] {
   return resolveOfficialExternalPluginOwners((manifest) => {
     const contractProviderIds = normalizedProviderIdSet(
-      manifest.contracts?.[params.contract] ?? [],
+      manifest.contracts?.webFetchProviders ?? [],
     );
     return (
       contractProviderIds.size > 0 &&
@@ -397,7 +377,6 @@ export function resolveOfficialExternalWebProviderContractPluginIdsForEnv(params
   });
 }
 
-/** Resolves official external plugin owners for configured model provider ids. */
 export function resolveOfficialExternalProviderPluginIds(params: {
   providerIds: ReadonlySet<string>;
 }): string[] {
@@ -415,7 +394,6 @@ export function resolveOfficialExternalProviderPluginIds(params: {
   );
 }
 
-/** Resolves official external provider owners with configured environment credentials. */
 export function resolveOfficialExternalProviderPluginIdsForEnv(env: NodeJS.ProcessEnv): string[] {
   return resolveOfficialExternalPluginOwners((manifest) =>
     manifest.providers?.some((provider) =>
@@ -459,7 +437,6 @@ function findOfficialExternalChannelManifest(channelId: string) {
   return getOfficialExternalPluginCatalogManifest(entry ?? {});
 }
 
-/** Returns a validated host fallback secret contract for one external channel. */
 export function getOfficialExternalChannelSecretContract(
   channelId: string,
 ): OfficialExternalChannelSecretContract | undefined {
@@ -496,7 +473,6 @@ export function getOfficialExternalChannelSecretContract(
     : undefined;
 }
 
-/** Returns trusted host validation clauses for one official external channel. */
 export function getOfficialExternalChannelHostSchemaAllOf(
   channelId: string,
 ): readonly Record<string, unknown>[] {
@@ -522,9 +498,7 @@ export function getOfficialExternalPluginCatalogEntry(
   if (!normalized) {
     return undefined;
   }
-  return findBundledOfficialExternalPluginCatalogEntry((entry) =>
-    resolveOfficialExternalPluginLookupIds(entry).includes(normalized),
-  );
+  return getBundledOfficialExternalPluginCatalog().byId.get(normalized);
 }
 
 export function getOfficialExternalPluginCatalogEntryForPackage(
@@ -534,24 +508,22 @@ export function getOfficialExternalPluginCatalogEntryForPackage(
   if (!normalized) {
     return undefined;
   }
-  return findBundledOfficialExternalPluginCatalogEntry(
-    (entry) => normalizeOptionalString(entry.name) === normalized,
-  );
+  return getBundledOfficialExternalPluginCatalog().byPackage.get(normalized);
 }
 
-/** Source discovery alone does not make an external package part of the core distribution. */
 export function isExternallyDistributedPlugin(plugin: {
   pluginId: string;
   packageName?: string;
   packageBuild?: { bundledDist?: boolean };
 }): boolean {
-  // Staged publication metadata must not transfer bundled repair ownership.
   if (plugin.packageBuild?.bundledDist === true) {
     return false;
   }
   const entry = getOfficialExternalPluginCatalogEntryForPackage(plugin.packageName);
   return (
     plugin.packageBuild?.bundledDist === false ||
-    (entry !== undefined && resolveOfficialExternalPluginId(entry) === plugin.pluginId)
+    (entry !== undefined &&
+      resolveOfficialExternalPluginId(entry) === plugin.pluginId &&
+      getOfficialExternalPluginCatalogManifest(entry)?.build?.bundledDist !== true)
   );
 }

@@ -105,7 +105,7 @@ struct DashboardNotificationsBridgeTests {
         let url = try #require(URL(string: "about:blank"))
         let controller = DashboardWindowController(
             url: url,
-            auth: DashboardWindowAuth(gatewayUrl: nil, token: nil, password: nil),
+            auth: DashboardWindowAuth.unauthenticated,
             websiteDataStore: .nonPersistent(),
             windowAutosaveName: "DashboardNotificationDocument-\(UUID().uuidString)",
             requestBrowserProfileImportOffer: { _ in false })
@@ -137,35 +137,39 @@ struct DashboardNotificationsBridgeTests {
     }
 
     @Test func `permission and test send outcome remain independent bridge facts`() {
-        let failed = DashboardWindowController.notificationsSnapshot(
+        let failed = DashboardNotificationsSnapshot(
             permission: "granted",
-            testOutcome: .error("Open System Settings and try again."))
-        let refreshed = DashboardWindowController.notificationsSnapshot(
+            test: .error(.failed))
+        let refreshed = DashboardNotificationsSnapshot(
             permission: "granted",
-            testOutcome: .error("Open System Settings and try again."))
+            test: .error(.failed))
 
         #expect(failed.permission == "granted")
-        #expect(failed.test == .error("Open System Settings and try again."))
+        #expect(failed.test == .error(.failed))
         #expect(refreshed == failed)
     }
 
     @Test func `bridge exposes pending and queued test send states`() {
-        #expect(DashboardWindowController.notificationsSnapshot(
+        #expect(DashboardNotificationsSnapshot(
             permission: "granted",
-            testOutcome: .pending).test == .pending)
-        #expect(DashboardWindowController.notificationsSnapshot(
+            test: .pending).test == .pending)
+        #expect(DashboardNotificationsSnapshot(
             permission: "granted",
-            testOutcome: .sent).test == .sent)
+            test: .sent).test == .sent)
     }
 
     @Test func `bridge encodes closed wire states and error-only messages`() throws {
         let pending = try self.testSnapshotJSON(.pending)
-        let error = try self.testSnapshotJSON(.error("Open System Settings and try again."))
+        let error = try self.testSnapshotJSON(.error(.failed))
 
         #expect(pending["state"] as? String == "pending")
         #expect(pending["message"] == nil)
         #expect(error["state"] as? String == "error")
-        #expect(error["message"] as? String == "Open System Settings and try again.")
+        #expect(error["message"] as? String == "Couldn’t send the test notification. Try again.")
+        let denied = try self.testSnapshotJSON(.error(.permissionDenied))
+        #expect(denied["state"] as? String == "error")
+        #expect(denied["message"] as? String ==
+            "Notifications are blocked. Allow OpenClaw in System Settings > Notifications, then try again.")
     }
 
     private func testSnapshotJSON(_ snapshot: TestNotificationOutcome) throws -> [String: Any] {

@@ -1,11 +1,10 @@
-// Msteams tests cover sdk plugin behavior.
 import type { ClientOptions, RequestContext } from "@microsoft/teams.common";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startMSTeamsQaBotFrameworkServer } from "./qa/bot-framework-server.js";
 import { sendMSTeamsActivityWithReference } from "./sdk-proactive.js";
 import { createMSTeamsTokenProvider, loadMSTeamsSdkWithAuth } from "./sdk.js";
-import type { MSTeamsCredentials, MSTeamsFederatedCredentials } from "./token.js";
+import type { MSTeamsCredentials } from "./token-config.js";
 
 const secretCredentials: MSTeamsCredentials = {
   type: "secret",
@@ -13,6 +12,12 @@ const secretCredentials: MSTeamsCredentials = {
   appPassword: "test-secret",
   tenantId: "test-tenant",
 };
+
+function federatedCredentials(
+  options: Partial<Extract<MSTeamsCredentials, { type: "federated" }>> = {},
+): MSTeamsCredentials {
+  return { type: "federated", appId: "test-app-id", tenantId: "test-tenant", ...options };
+}
 
 const privateQaRuntimeSymbol = Symbol.for("openclaw.msteams.privateQaRuntime");
 const privateQaBotToken = [
@@ -233,10 +238,7 @@ describe("createMSTeamsApp", () => {
       expect(active).toBe(revokeAt === "never");
       expect(outbound).toEqual([
         {
-          activity: expect.objectContaining({
-            type: "message",
-            text: "qa outbound",
-          }),
+          activity: expect.objectContaining({ type: "message", text: "qa outbound" }),
           activityId: result.id,
           conversationId: "19:qa-primary@thread.tacv2",
           threadId: "thread-root",
@@ -250,7 +252,7 @@ describe("createMSTeamsApp", () => {
   });
 
   it("creates app with federated certificate credentials", async () => {
-    const creds: MSTeamsFederatedCredentials = {
+    const creds: MSTeamsCredentials = {
       type: "federated",
       appId: "test-app-id",
       tenantId: "test-tenant",
@@ -265,22 +267,12 @@ describe("createMSTeamsApp", () => {
   it.each([
     {
       label: "certificate",
-      credentials: {
-        type: "federated" as const,
-        appId: "test-app-id",
-        tenantId: "test-tenant",
-        certificatePath: "/path/to/cert.pem",
-      },
+      credentials: federatedCredentials({ certificatePath: "/path/to/cert.pem" }),
       expected: { clientId: "test-app-id", token: expect.any(Function) },
     },
     {
       label: "managed identity",
-      credentials: {
-        type: "federated" as const,
-        appId: "test-app-id",
-        tenantId: "test-tenant",
-        useManagedIdentity: true,
-      },
+      credentials: federatedCredentials({ useManagedIdentity: true }),
       expected: {
         clientId: "test-app-id",
         managedIdentityClientId: "system",
@@ -301,14 +293,9 @@ describe("createMSTeamsApp", () => {
     const certificatePath = "/private/msteams-race-sensitive-certificate.pem";
     readSecretFile.mockRejectedValue(new Error(`ENOENT: no such file, open '${certificatePath}'`));
 
-    const creds: MSTeamsFederatedCredentials = {
-      type: "federated",
-      appId: "test-app-id",
-      tenantId: "test-tenant",
-      certificatePath,
-    };
-
-    const error = await createMSTeamsApp(creds).catch((caught: unknown) => caught);
+    const error = await createMSTeamsApp(federatedCredentials({ certificatePath })).catch(
+      (caught: unknown) => caught,
+    );
     expect(error).toBeInstanceOf(Error);
     if (error instanceof Error) {
       expect(error.message).toContain("Failed to read certificate file");
@@ -317,7 +304,7 @@ describe("createMSTeamsApp", () => {
   });
 
   it("creates app with user-assigned managed identity", async () => {
-    const creds: MSTeamsFederatedCredentials = {
+    const creds: MSTeamsCredentials = {
       type: "federated",
       appId: "test-app-id",
       tenantId: "test-tenant",
@@ -330,13 +317,7 @@ describe("createMSTeamsApp", () => {
   });
 
   it("throws when federated credentials lack certificate and managed identity", async () => {
-    const creds: MSTeamsFederatedCredentials = {
-      type: "federated",
-      appId: "test-app-id",
-      tenantId: "test-tenant",
-    };
-
-    await expect(createMSTeamsApp(creds)).rejects.toThrow(
+    await expect(createMSTeamsApp(federatedCredentials())).rejects.toThrow(
       "Federated credentials require either a certificate path or managed identity",
     );
   });
@@ -389,8 +370,6 @@ describe("createMSTeamsApp", () => {
       api?: { serviceUrl?: string };
       cloud?: { botScope?: string; graphScope?: string };
     };
-    // @microsoft/teams.apps still gives app-level sends its public serviceUrl
-    // default. OpenClaw proactive sends use stored reference serviceUrls instead.
     expect(internals.api?.serviceUrl).toBe("https://smba.trafficmanager.net/teams");
     expect(internals.cloud?.botScope).toBe("https://api.botframework.azure.cn/.default");
     expect(internals.cloud?.graphScope).toBe("https://microsoftgraph.chinacloudapi.cn/.default");
@@ -407,9 +386,7 @@ describe("createMSTeamsApp", () => {
 
   it("rejects configured serviceUrls outside the Bot Framework allowlist", async () => {
     await expect(
-      createMSTeamsApp(secretCredentials, {
-        serviceUrl: "https://attacker.example.com/teams/",
-      }),
+      createMSTeamsApp(secretCredentials, { serviceUrl: "https://attacker.example.com/teams/" }),
     ).rejects.toThrow(/Blocked Microsoft Teams serviceUrl host: attacker\.example\.com/);
   });
 
@@ -498,11 +475,36 @@ describe("createMSTeamsTokenProvider", () => {
     },
   );
 
+  it.each([
+    { cloud: "Public" as const, graphOrigin: "https://graph.microsoft.com" },
+    {
+      cloud: "USGov" as const,
+      serviceUrl: "https://smba.infra.gov.teams.microsoft.us/teams",
+      graphOrigin: "https://graph.microsoft.us",
+    },
+    {
+      cloud: "USGovDoD" as const,
+      serviceUrl: "https://smba.infra.dod.teams.microsoft.us/teams",
+      graphOrigin: "https://dod-graph.microsoft.us",
+    },
+  ])("sends $cloud Graph tokens to the Graph host they are issued for", async (params) => {
+    const app = await createMSTeamsApp(secretCredentials, {
+      cloud: params.cloud,
+      serviceUrl: params.serviceUrl,
+    });
+    const getAppToken = vi
+      .spyOn(app.tokenProvider, "getAppToken")
+      .mockResolvedValue("access-token");
+    const provider = createMSTeamsTokenProvider(app);
+
+    await provider.getAccessToken("https://graph.microsoft.com");
+    expect(getAppToken.mock.calls[0]?.[0]).toBe(`${params.graphOrigin}/.default`);
+    expect(provider.graphOrigin).toBe(params.graphOrigin);
+  });
+
   it("returns empty string when token is null", async () => {
     const app = {
-      tokenProvider: {
-        getAppToken: async () => null,
-      },
+      tokenProvider: { getAppToken: async () => null },
     };
     const provider = createMSTeamsTokenProvider(app);
 

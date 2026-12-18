@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { WorkboardChange } from "@openclaw/workboard-contract";
+import type {
+  WorkboardBoardSummary,
+  WorkboardChange,
+  WorkboardListResult,
+} from "@openclaw/workboard-contract";
 import type {
   WorkboardCardStore,
   WorkboardKeyedStore,
@@ -8,32 +12,58 @@ import type {
 } from "./persistence-types.js";
 
 export class WorkboardStoreRuntime {
+  protected boardList: Promise<{ boards: WorkboardBoardSummary[] }> | undefined;
+  protected readonly cardLists = new Map<
+    string | undefined,
+    Promise<
+      WorkboardListResult & {
+        boards: WorkboardBoardSummary[];
+        revision: WorkboardChange & { boardId?: string; sessionKey?: string };
+      }
+    >
+  >();
   private readonly operationScope = new AsyncLocalStorage<{ active: boolean }>();
   private readonly operations = new Set<Promise<unknown>>();
   private mutationQueue: Promise<unknown> = Promise.resolve();
   private closePromise: Promise<void> | undefined;
   private sealed = false;
-  private readonly epoch = randomUUID();
+  protected cardsRevision: WorkboardChange = { epoch: randomUUID(), revision: 1 };
+  private sessionBoardRevision: WorkboardChange = { epoch: this.cardsRevision.epoch, revision: 1 };
+  private writeToken: string | undefined;
   private revision = 0;
-  private mutationRevision = 0;
-  private externalDataVersion: number | undefined;
-  private readonly listeners = new Set<(change: WorkboardChange) => void>();
+  onChange: ((change: WorkboardChange) => void) | undefined;
   private readonly initialization: Promise<void>;
 
   constructor(
-    private readonly readDataVersion?: () => number | Promise<number>,
     private readonly closePersistence?: () => void | Promise<void>,
-    ready?: Promise<number>,
+    ready?: Promise<void>,
     private readonly runWithWriteAuthority?: WorkboardWriteAuthority,
+    private readonly readWriteToken?: () => string | undefined,
   ) {
-    this.initialization = Promise.resolve(ready ?? readDataVersion?.()).then((version) => {
-      this.externalDataVersion = version;
-    });
+    this.initialization = ready ?? Promise.resolve();
     void this.initialization.catch(() => {});
   }
 
   ready(): Promise<void> {
     return this.runOperation(() => undefined);
+  }
+
+  get sessionsRevision(): WorkboardChange {
+    this.refreshWriteReceipt();
+    return this.sessionBoardRevision;
+  }
+
+  protected refreshWriteReceipt(): string | undefined {
+    if (!this.readWriteToken) {
+      return "local";
+    }
+    const current = this.readWriteToken();
+    if (current === undefined || current !== this.writeToken) {
+      this.writeToken = current;
+      this.invalidateCards();
+      this.invalidateSessionBoards();
+    }
+    return current;
   }
 
   async runOperation<T>(run: () => T | Promise<T>): Promise<T> {
@@ -49,7 +79,6 @@ export class WorkboardStoreRuntime {
     try {
       return await operation;
     } finally {
-      // Detached callbacks must not reuse admission after this operation settles.
       context.active = false;
       this.operations.delete(operation);
     }
@@ -59,11 +88,11 @@ export class WorkboardStoreRuntime {
     this.sealed = true;
     this.closePromise ??= Promise.resolve()
       .then(async () => {
-        // Admitted operations can still add nested work. Callers own failures;
-        // join the entire set before closing this generation's connection.
         while (this.operations.size > 0) {
           await Promise.allSettled(this.operations);
         }
+        this.cardLists.clear();
+        this.boardList = undefined;
         this.operationScope.disable();
         await this.closePersistence?.();
       })
@@ -76,19 +105,24 @@ export class WorkboardStoreRuntime {
 
   protected track<T>(
     store: WorkboardKeyedStore<T>,
-    { notifyChanges = true }: { notifyChanges?: boolean } = {},
+    {
+      notifyChanges = true,
+      sessions = false,
+    }: { notifyChanges?: boolean; sessions?: boolean } = {},
   ): WorkboardKeyedStore<T> {
     return {
       register: (key, value) =>
         this.trackMutation(
           () => store.register(key, value),
           () => notifyChanges,
+          sessions,
         ),
       lookup: (key) => this.runOperation(() => store.lookup(key)),
       delete: (key) =>
         this.trackMutation(
           () => store.delete(key),
           (deleted) => deleted && notifyChanges,
+          sessions,
         ),
       entries: () => this.runOperation(() => store.entries()),
     };
@@ -104,11 +138,12 @@ export class WorkboardStoreRuntime {
         this.trackMutation(() => store.registerIfUpdatedAt(key, value, expectedUpdatedAt)),
       deleteIfUpdatedAt: (key, expectedUpdatedAt) =>
         this.trackMutation(() => store.deleteIfUpdatedAt(key, expectedUpdatedAt)),
-      claimIfOwnerAvailable: (key, value, expectedUpdatedAt, ownerId, now) =>
+      claimIfOwnerAvailable: (key, value, expectedUpdatedAt, ownerSlot) =>
         this.trackMutation(
-          () => store.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerId, now),
+          () => store.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerSlot),
           (result) => result === "updated",
         ),
+      findCardIdsByPrefix: (prefix) => this.runOperation(() => store.findCardIdsByPrefix(prefix)),
       listCardStatuses: (ids) => this.runOperation(() => store.listCardStatuses(ids)),
       listBoardAggregates: () => this.runOperation(() => store.listBoardAggregates()),
       listStatsAggregates: (boardId) => this.runOperation(() => store.listStatsAggregates(boardId)),
@@ -116,41 +151,40 @@ export class WorkboardStoreRuntime {
     };
   }
 
-  private trackMutation<T>(
+  protected trackMutation<T>(
     run: () => Promise<T>,
     changed: (result: T) => boolean = Boolean,
+    sessions = false,
   ): Promise<T> {
     return this.runOperation(async () => {
-      const result = await run();
-      if (changed(result)) {
-        this.mutationRevision += 1;
+      try {
+        const result = await run();
+        if (changed(result)) {
+          this.invalidateCards();
+          if (sessions) {
+            this.invalidateSessionBoards();
+          }
+        }
+        return result;
+      } catch (error) {
+        this.invalidateCards();
+        if (sessions) {
+          this.invalidateSessionBoards();
+        }
+        throw error;
       }
-      return result;
     });
   }
 
-  subscribeChanges(listener: (change: WorkboardChange) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+  invalidateSessionBoards(): void {
+    this.sessionBoardRevision = {
+      ...this.sessionBoardRevision,
+      revision: this.sessionBoardRevision.revision + 1,
+    };
   }
 
   announceChangeEpoch(): void {
     this.emit();
-  }
-
-  reconcileExternalChanges(): Promise<boolean> {
-    return this.runOperation(async () => {
-      if (!this.readDataVersion) {
-        return false;
-      }
-      const current = await this.readDataVersion();
-      if (current === this.externalDataVersion) {
-        return false;
-      }
-      this.externalDataVersion = current;
-      this.emit();
-      return true;
-    });
   }
 
   protected async enqueueMutation<T>(
@@ -158,8 +192,8 @@ export class WorkboardStoreRuntime {
     assertCurrent?: () => void,
   ): Promise<T> {
     return await this.runOperation(async () => {
-      const runAndNotify = async () =>
-        await this.withMutationAuthority(async () => await this.runMutation(run), assertCurrent);
+      const runAndNotify = () =>
+        this.withMutationAuthority(() => this.runMutation(run), assertCurrent);
       const result = this.mutationQueue.then(runAndNotify, runAndNotify);
       this.mutationQueue = result.then(
         () => undefined,
@@ -183,24 +217,32 @@ export class WorkboardStoreRuntime {
   }
 
   private async runMutation<T>(run: () => Promise<T>): Promise<T> {
-    const initialRevision = this.mutationRevision;
+    const initialRevision = this.cardsRevision.revision;
     try {
       return await run();
     } finally {
-      if (this.mutationRevision !== initialRevision) {
+      if (this.cardsRevision.revision !== initialRevision) {
         this.emit();
       }
     }
   }
 
+  private invalidateCards(): void {
+    this.cardLists.clear();
+    this.boardList = undefined;
+    this.cardsRevision = { ...this.cardsRevision, revision: this.cardsRevision.revision + 1 };
+  }
+
   private emit(): void {
-    const change = { epoch: this.epoch, revision: ++this.revision };
-    for (const listener of this.listeners) {
-      try {
-        listener(change);
-      } catch {
-        // Persistence already succeeded. Observers cannot turn it into a reported failure.
-      }
-    }
+    this.refreshWriteReceipt();
+    const change = {
+      epoch: this.cardsRevision.epoch,
+      revision: ++this.revision,
+      cardsRevision: this.cardsRevision.revision,
+      sessionsRevision: this.sessionBoardRevision.revision,
+    };
+    try {
+      this.onChange?.(change);
+    } catch {}
   }
 }

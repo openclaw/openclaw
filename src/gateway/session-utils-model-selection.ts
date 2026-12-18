@@ -1,16 +1,67 @@
-import { readSessionRuntimeOwnership } from "../agents/harness/session-runtime-ownership.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import {
+  readSessionRuntimeOwnership,
+  readSessionRuntimeOwnershipAsync,
+} from "../agents/harness/session-runtime-ownership.js";
+import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
-import { resolveSessionModelRefCore } from "../agents/session-model-ref.js";
+import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
+import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
+import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import {
   resolveStoredModelOverrideCore,
   type StoredModelOverride,
 } from "../sessions/stored-model-overrides.js";
+import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import type {
   GatewaySessionModelSource,
   SessionListRowContext,
 } from "./session-utils-contracts.js";
+
+function resolveSessionChannelModelRef(
+  params: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    entry: SessionEntry | undefined;
+    defaultProvider: string;
+    allowPluginNormalization?: boolean;
+  } & ModelManifestNormalizationContext,
+) {
+  const { cfg, entry } = params;
+  if (
+    !cfg.channels?.modelByChannel ||
+    !entry ||
+    entry.modelOverride?.trim() ||
+    entry.providerOverride?.trim() ||
+    isModelSelectionLocked(entry)
+  ) {
+    return undefined;
+  }
+  const origin = sessionDeliveryOrigin(entry);
+  const channelModel = resolveChannelModelOverride({
+    cfg,
+    channel: sessionDeliveryChannel(entry),
+    groupId: entry.groupId,
+    groupChatType: entry.chatType,
+    groupChannel: entry.groupChannel,
+    groupSubject: entry.subject,
+    parentSessionKey: entry.parentSessionKey,
+    directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
+  });
+  return channelModel
+    ? resolveModelRefWithConfiguredAliases({
+        cfg,
+        agentId: params.agentId,
+        raw: channelModel.model,
+        defaultProvider: params.defaultProvider,
+        allowPluginNormalization: params.allowPluginNormalization,
+        manifestPlugins: params.manifestPlugins,
+      })?.ref
+    : undefined;
+}
 
 export function resolveSessionSelectedModelRef(
   params: {
@@ -20,48 +71,70 @@ export function resolveSessionSelectedModelRef(
     sessionKey?: string;
     rowContext?: Pick<SessionListRowContext, "configuredDefaultModelByAgent">;
     allowPluginNormalization?: boolean;
+    preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
   } & ModelManifestNormalizationContext,
-): ReturnType<typeof resolveSessionModelRefCore> & {
-  storedOverrideSource: StoredModelOverride["source"] | null;
-} {
-  // Native ownership remains session-specific even when configured defaults are shared.
-  const ownership = readSessionRuntimeOwnership({
-    config: params.cfg,
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    sessionEntry: params.source.entry,
-  });
+):
+  | (NonNullable<ReturnType<typeof resolveSessionConfiguredDefault>> & {
+      storedOverrideSource: StoredModelOverride["source"] | null;
+    })
+  | undefined {
+  const ownership =
+    params.preparedRuntimeOwnership === undefined
+      ? readSessionRuntimeOwnership({
+          config: params.cfg,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionEntry: params.source.entry,
+        })
+      : params.preparedRuntimeOwnership;
   if (ownership?.modelRef) {
     return { ...ownership.modelRef, storedOverrideSource: null };
   }
-  const defaultKey = JSON.stringify([
-    normalizeAgentId(params.agentId),
-    params.allowPluginNormalization !== false,
-  ]);
-  let configuredDefault = params.rowContext?.configuredDefaultModelByAgent.get(defaultKey);
-  if (!configuredDefault) {
-    configuredDefault = resolveSessionModelRefCore(params.cfg, undefined, params.agentId, {
-      allowPluginNormalization: params.allowPluginNormalization,
-      manifestPlugins: params.manifestPlugins,
-    });
-    params.rowContext?.configuredDefaultModelByAgent.set(defaultKey, configuredDefault);
-  }
+  const configuredDefault = resolveSessionConfiguredDefault(params.cfg, params.agentId, {
+    allowPluginNormalization: params.allowPluginNormalization,
+    manifestPlugins: params.manifestPlugins,
+    configuredDefaultModelByAgent: params.rowContext?.configuredDefaultModelByAgent,
+  });
   const storedOverride = resolveStoredModelOverrideCore({
-    // A prepared miss is authoritative; the presentation store can contain another owner's alias.
     loadSessionEntry: params.source.readSourceEntry,
     sessionEntry: params.source.entry,
     sessionKey: params.sessionKey,
     parentSessionKey: params.source.entry?.parentSessionKey,
-    defaultProvider: configuredDefault.provider,
+    defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
     allowPluginNormalization: params.allowPluginNormalization,
     manifestPlugins: params.manifestPlugins,
   });
   if (!storedOverride) {
-    return { ...configuredDefault, storedOverrideSource: null };
+    const selected =
+      resolveSessionChannelModelRef({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        entry: params.source.entry,
+        defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
+        allowPluginNormalization: params.allowPluginNormalization,
+        manifestPlugins: params.manifestPlugins,
+      }) ?? configuredDefault;
+    return selected && { ...selected, storedOverrideSource: null };
   }
   return {
-    provider: storedOverride.provider ?? configuredDefault.provider,
+    provider: storedOverride.provider ?? configuredDefault?.provider ?? DEFAULT_PROVIDER,
     model: storedOverride.model,
     storedOverrideSource: storedOverride.source,
   };
+}
+
+export async function resolveSessionSelectedModelRefAsync(
+  params: Omit<Parameters<typeof resolveSessionSelectedModelRef>[0], "preparedRuntimeOwnership"> & {
+    assertCurrent?: () => void;
+  },
+): Promise<ReturnType<typeof resolveSessionSelectedModelRef>> {
+  const ownership = await readSessionRuntimeOwnershipAsync({
+    config: params.cfg,
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    sessionEntry: params.source.entry,
+    assertCurrent: params.assertCurrent,
+  });
+  params.assertCurrent?.();
+  return resolveSessionSelectedModelRef({ ...params, preparedRuntimeOwnership: ownership ?? null });
 }

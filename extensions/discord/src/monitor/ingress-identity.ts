@@ -42,7 +42,7 @@ function normalizeDiscordNameSubject(value: string): string | null {
   const nameSlug = normalizeDiscordAllowList([value], DISCORD_ALLOW_LIST_PREFIXES)
     ?.names.values()
     .next().value;
-  return typeof nameSlug === "string" && nameSlug ? nameSlug : null;
+  return nameSlug || null;
 }
 
 export const discordIngressIdentity = defineStableChannelIngressIdentity({
@@ -57,7 +57,6 @@ export const discordIngressIdentity = defineStableChannelIngressIdentity({
   },
   key: "discordUserId",
   kind: DISCORD_USER_ID_KIND,
-  // Discord binds author/user.id on events delivered over the authenticated bot-token session.
   authentication: "verified",
   normalizeEntry: normalizeDiscordIdEntry,
   normalizeSubject: (value) => value.trim() || null,

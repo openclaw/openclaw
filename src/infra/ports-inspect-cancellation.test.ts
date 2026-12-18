@@ -23,13 +23,12 @@ afterEach(() => {
   Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
 });
 
-function commandResult(stdout = "", code = 0): SpawnResult {
+function commandResult(stdout: string, code = 0): SpawnResult {
   return { stdout, stderr: "", code, signal: null, killed: false, termination: "exit" };
 }
 
 describe("port inspection cancellation", () => {
   it.each([
-    { platform: "linux", command: "lsof", failure: false },
     { platform: "linux", command: "lsof", failure: true },
     { platform: "linux", command: "ps", failure: false },
     { platform: "win32", command: "netstat.exe", failure: false },

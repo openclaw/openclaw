@@ -1,4 +1,3 @@
-/** Owns cancellable refreshes and input that must not outlive its browser document. */
 export class BrowserPanelPendingInput {
   private refreshTimer: number | undefined;
   private wheelTimer: number | undefined;
@@ -23,11 +22,17 @@ export class BrowserPanelPendingInput {
     this.lastInspectAt = 0;
   }
 
-  scheduleRefresh(delayMs: number, refresh: () => void): void {
-    clearTimeout(this.refreshTimer);
+  scheduleRefresh(delayMs: number, refresh: () => void, ready: () => boolean = () => true): void {
+    if (this.refreshTimer !== undefined) {
+      return;
+    }
     this.refreshTimer = window.setTimeout(() => {
       this.refreshTimer = undefined;
-      refresh();
+      if (ready()) {
+        refresh();
+      } else {
+        this.scheduleRefresh(delayMs, refresh, ready);
+      }
     }, delayMs);
   }
 

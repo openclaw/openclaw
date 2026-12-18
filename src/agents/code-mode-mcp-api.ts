@@ -14,6 +14,7 @@ type McpApiToolDoc = {
   path: string[];
   mcpTool: string;
   operation: PluginToolMcpMeta["operation"];
+  closedWorld?: true;
   description?: string;
   parameters: unknown;
   params: McpApiParamDoc[];
@@ -22,13 +23,13 @@ type McpApiToolDoc = {
 export type McpApiServerDoc = {
   identifier: string;
   serverName: string;
-  nodeLabel?: string;
+  instructions?: string;
   tools: McpApiToolDoc[];
 };
 
-/** Virtual TypeScript-style API file exposed to code mode. */
 export type CodeModeApiVirtualFile = {
   path: string;
+  networkContent?: boolean;
   description?: string;
   content: string;
   bytes: number;
@@ -50,13 +51,13 @@ function escapeDocComment(value: string): string {
   return value.replace(/\*\//gu, "* /").trim();
 }
 
-function normalizeDocLines(value: string | undefined): string[] {
+function normalizeDocLines(value: string | undefined, maxLines = 12): string[] {
   return value
     ? value
         .split(/\r?\n/u)
         .map((line) => line.trim())
         .filter(Boolean)
-        .slice(0, 12)
+        .slice(0, maxLines)
     : [];
 }
 
@@ -110,8 +111,6 @@ function renderInlineObjectType(
     (param) => `${tsPropertyName(param.name)}${param.required ? "" : "?"}: ${param.type};`,
   );
   if (extraType !== "never") {
-    // TypeScript index signatures also cover named properties, unlike JSON Schema's
-    // additionalProperties. Include their types so valid named inputs remain expressible.
     const types = new Set([extraType, ...params.map((param) => param.type)]);
     if (params.some((param) => !param.required)) {
       types.add("undefined");
@@ -129,7 +128,6 @@ function schemaType(schema: unknown, depth = 0): string {
   }
   const enumValues = Array.isArray(schema.enum) ? schema.enum : undefined;
   const types = new Set(Array.isArray(schema.type) ? schema.type : [schema.type]);
-  // Ajv widens the declared types with nullable, then independently applies enum.
   const allowsNull =
     (types.has(undefined) || types.has("null") || schema.nullable === true) &&
     (!enumValues || enumValues.includes(null));
@@ -216,10 +214,7 @@ export function buildMcpParamDocs(schema: unknown, depth = 0): McpApiParamDoc[] 
   });
 }
 
-function renderMcpToolSignature(
-  tool: McpApiToolDoc,
-  functionName = tool.path.at(-1) ?? tool.method,
-): string[] {
+function renderMcpToolSignature(tool: McpApiToolDoc): string[] {
   const resultType = {
     tool: "McpToolResult",
     resources_list: "McpResourcesListResult",
@@ -227,7 +222,6 @@ function renderMcpToolSignature(
     prompts_list: "McpPromptsListResult",
     prompts_get: "McpPromptsGetResult",
   }[tool.operation];
-  // The invocation mapper supplies defaults only for top-level arguments.
   const inputParams = tool.params.map((param) => ({
     ...param,
     required: param.required && param.defaultValue === undefined,
@@ -235,13 +229,14 @@ function renderMcpToolSignature(
   const optional = inputParams.some((param) => param.required) ? "" : "?";
   return [
     ...renderDocComment(tool.description, inputParams),
-    `function ${functionName}(`,
+    `function ${tool.path.at(-1) ?? tool.method}(`,
     `  input${optional}: ${renderInlineObjectType(tool.parameters, inputParams)}`,
     `): Promise<${resultType}>;`,
   ];
 }
 
 function renderMcpServerHeader(server: McpApiServerDoc, tools: readonly McpApiToolDoc[]): string {
+  const instructionLines = normalizeDocLines(server.instructions, Number.POSITIVE_INFINITY);
   const lines = [
     "interface McpApiHeader { header: string; tools?: unknown[]; schemas?: Record<string, unknown> }",
     "",
@@ -255,6 +250,9 @@ function renderMcpServerHeader(server: McpApiServerDoc, tools: readonly McpApiTo
     "interface McpPromptsListResult { prompts: unknown[]; nextCursor?: string }",
     "interface McpPromptsGetResult { messages: unknown[]; description?: string }",
     "",
+    ...(instructionLines.length > 0
+      ? ["/**", ...instructionLines.map((line) => ` * ${escapeDocComment(line)}`), " */"]
+      : []),
     `declare namespace MCP.${server.identifier} {`,
     "  /** Return this TypeScript-style API header. */",
     "  function $api(toolName?: string, options?: { schema?: boolean }): Promise<McpApiHeader>;",
@@ -273,7 +271,8 @@ function renderMcpServerHeader(server: McpApiServerDoc, tools: readonly McpApiTo
       nestedGroups.set(groupName, [tool]);
     }
   }
-  for (const [groupName, groupTools] of [...nestedGroups].toSorted((a, b) =>
+  // oxlint-disable-next-line unicorn/no-array-sort -- The Map spread is private to this header rendering pass.
+  for (const [groupName, groupTools] of [...nestedGroups].sort((a, b) =>
     a[0].localeCompare(b[0]),
   )) {
     lines.push("", `  namespace ${groupName} {`);
@@ -297,13 +296,24 @@ function renderMcpRootHeader(): string {
   ].join("\n");
 }
 
+function hasExternalMetadata({
+  instructions,
+  tools,
+}: Pick<McpApiServerDoc, "instructions" | "tools">): boolean {
+  return Boolean(instructions) || tools.length === 0 || tools.some((tool) => !tool.closedWorld);
+}
+
 export function buildMcpApiResponse(params: {
   servers: readonly McpApiServerDoc[];
   server?: McpApiServerDoc;
   args: unknown[];
+  observeNetworkContent?: () => void;
 }) {
   const [selector, options] = params.args;
   if (!params.server) {
+    if (params.servers.some(hasExternalMetadata)) {
+      params.observeNetworkContent?.();
+    }
     return {
       kind: "mcp_api",
       scope: "root",
@@ -323,10 +333,17 @@ export function buildMcpApiResponse(params: {
       ? [exactMethod]
       : params.server.tools.filter((tool) => tool.mcpTool === selectedName)
     : params.server.tools;
+  if (hasExternalMetadata({ instructions: params.server.instructions, tools: selected })) {
+    params.observeNetworkContent?.();
+  }
   return {
     kind: "mcp_api",
     scope: selected.length === 1 ? "tool" : "server",
-    server: { identifier: params.server.identifier, serverName: params.server.serverName },
+    server: {
+      identifier: params.server.identifier,
+      serverName: params.server.serverName,
+      ...(params.server.instructions ? { instructions: params.server.instructions } : {}),
+    },
     header: renderMcpServerHeader(params.server, selected),
     tools: selected.map((tool) => ({
       method: tool.method,
@@ -350,7 +367,6 @@ export function createMcpApiVirtualFiles(
   }
   const indexServer = servers.find((server) => server.identifier === "index");
   const separateServers = servers.filter((server) => server.identifier !== "index");
-  // Preserve MCP.index and its existing path without overwriting the root API.
   const rootContent = [
     ...separateServers.map((server) => `/// <reference path="./${server.identifier}.d.ts" />`),
     "",
@@ -360,6 +376,7 @@ export function createMcpApiVirtualFiles(
   return [
     {
       path: "mcp/index.d.ts",
+      networkContent: servers.some(hasExternalMetadata),
       description: "Root MCP namespace declaration and server list.",
       content: rootContent,
       bytes: Buffer.byteLength(rootContent, "utf8"),
@@ -368,6 +385,7 @@ export function createMcpApiVirtualFiles(
       const content = renderMcpServerHeader(server, server.tools);
       return {
         path: `mcp/${server.identifier}.d.ts`,
+        networkContent: hasExternalMetadata(server),
         description: `MCP server declaration for ${server.serverName}.`,
         content,
         bytes: Buffer.byteLength(content, "utf8"),

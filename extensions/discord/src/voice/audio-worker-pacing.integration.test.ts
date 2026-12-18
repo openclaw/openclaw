@@ -4,7 +4,7 @@ import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import {
   startDiscordPacingReceiver,
   type DiscordPacingFact,
@@ -35,7 +35,6 @@ function launch(
 }
 async function measure(workerOwned: boolean) {
   const { port1, port2 } = new MessageChannel();
-  // The first word remains the production close fence; the second records starvation.
   const state = new SharedArrayBuffer(8);
   const shared = new Int32Array(state);
   const ready = createDeferred<void>();
@@ -70,9 +69,7 @@ async function measure(workerOwned: boolean) {
         await ready.promise;
         Atomics.store(shared, 1, 1);
         const until = performance.now() + 500;
-        while (performance.now() < until) {
-          /* deliberate main-thread starvation */
-        }
+        while (performance.now() < until) {}
         Atomics.store(shared, 1, 0);
         await consumed.promise;
         return { samples, acknowledged: await acknowledged.promise };
@@ -86,16 +83,14 @@ async function measure(workerOwned: boolean) {
   }
 }
 
-describe("Discord worker packet preparation under Gateway starvation", () => {
-  it("keeps continuous source audio flowing over the direct port while main is blocked", async () => {
-    const before = await measure(false);
-    const after = await measure(true);
-    for (const result of [before, after]) {
-      expect(result.acknowledged).toHaveLength(SOURCE_FRAMES);
-      expect(result.samples).toHaveLength(result.acknowledged.length);
-    }
-    expect(before.samples.some((fact) => fact.mainBlocked)).toBe(false);
-    expect(after.samples.some((fact) => fact.mainBlocked)).toBe(true);
-    expect(after.acknowledged.some((fact) => fact.mainBlocked)).toBe(true);
-  }, 20_000);
-});
+it("keeps continuous source audio flowing over the direct port while main is blocked", async () => {
+  const before = await measure(false);
+  const after = await measure(true);
+  for (const result of [before, after]) {
+    expect(result.acknowledged).toHaveLength(SOURCE_FRAMES);
+    expect(result.samples).toHaveLength(result.acknowledged.length);
+  }
+  expect(before.samples.some((fact) => fact.mainBlocked)).toBe(false);
+  expect(after.samples.some((fact) => fact.mainBlocked)).toBe(true);
+  expect(after.acknowledged.some((fact) => fact.mainBlocked)).toBe(true);
+}, 20_000);

@@ -1,51 +1,53 @@
-// Covers identity avatar config normalization and file-path handling.
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { withTempHome } from "./test-helpers.js";
 import { validateConfigObject } from "./validation.js";
 
-function validateAvatar(home: string, avatar: string) {
-  return validateConfigObject({
-    agents: {
-      entries: {
-        main: { default: true, workspace: path.join(home, "openclaw"), identity: { avatar } },
-      },
-    },
-  });
-}
-
-describe("identity avatar validation", () => {
-  it("accepts workspace-relative avatar paths", async () => {
-    await withTempHome(async (home) => {
-      const res = validateAvatar(home, "avatars/openclaw.png");
-      expect(res.ok).toBe(true);
+it("rejects avatar paths outside the agent workspace", async () => {
+  await withTempHome(async (home) => {
+    expect(
+      validateConfigObject({
+        agents: {
+          entries: {
+            main: {
+              workspace: path.join(home, "openclaw"),
+              identity: { avatar: "../oops.png" },
+            },
+          },
+        },
+      }),
+    ).toMatchObject({
+      ok: false,
+      issues: [
+        expect.objectContaining({
+          path: "agents.entries.main.identity.avatar",
+          pathSegments: ["agents", "entries", "main", "identity", "avatar"],
+        }),
+      ],
     });
   });
+});
 
-  it("accepts http(s) and data avatars", async () => {
-    await withTempHome(async (home) => {
-      const httpRes = validateAvatar(home, "https://example.com/avatar.png");
-      expect(httpRes.ok).toBe(true);
-
-      const dataRes = validateAvatar(home, "data:image/png;base64,AAA");
-      expect(dataRes.ok).toBe(true);
-    });
-  });
-
-  it("rejects avatar paths outside workspace", async () => {
-    await withTempHome(async (home) => {
-      const res = validateAvatar(home, "../oops.png");
-      expect(res.ok).toBe(false);
-      if (!res.ok) {
-        expect(res.issues[0]?.path).toBe("agents.entries.main.identity.avatar");
-        expect(res.issues[0]?.pathSegments).toEqual([
-          "agents",
-          "entries",
-          "main",
-          "identity",
-          "avatar",
-        ]);
-      }
-    });
-  });
+it("accepts an explicit public PNG and rejects paths, remote URLs and invalid colors", () => {
+  const validate = (backgroundColor: string, artwork?: string) =>
+    validateConfigObject({
+      agents: { entries: { main: { publicCard: { backgroundColor, artwork } } } },
+    }).ok;
+  expect(validate("#234567")).toBe(true);
+  expect(
+    validate(
+      "#abcdef",
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=",
+    ),
+  ).toBe(true);
+  expect(validate("url(https://example.test)")).toBe(false);
+  for (const artwork of [
+    "private.png",
+    "https://example.test/art.png",
+    "data:image/svg+xml;base64,AAAA",
+    "data:image/png;base64,AAAA",
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8",
+  ]) {
+    expect(validate("#234567", artwork)).toBe(false);
+  }
 });

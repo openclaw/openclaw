@@ -63,17 +63,14 @@ export function resolveTranscriptsTool(
     return undefined;
   }
   const caller = resolveTranscriptCaller(options ?? {});
-  if (!caller) {
-    return undefined;
-  }
   return createTranscriptsTool({
     agentId,
-    agentChannel: options?.gatewayCallerLocal
-      ? undefined
-      : (options?.gatewayCallerChannel ?? options?.agentChannel),
-    agentAccountId: options?.gatewayCallerAccountId ?? options?.agentAccountId,
-    caller: caller.caller,
-    ...(caller.assertCallerActive ? { assertCallerActive: caller.assertCallerActive } : {}),
+    ...(caller
+      ? {
+          caller: caller.caller,
+          ...(caller.assertCallerActive ? { assertCallerActive: caller.assertCallerActive } : {}),
+        }
+      : { callerUnavailable: true }),
     config,
   });
 }

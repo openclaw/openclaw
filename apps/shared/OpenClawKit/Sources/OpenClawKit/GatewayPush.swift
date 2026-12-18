@@ -1,19 +1,27 @@
 import OpenClawProtocol
 
 public enum GatewayServerCapability: String, CaseIterable, Sendable {
+    case gatewayHTTPAuthorization = "gateway-http-authorization-v1"
+    case iosAgentFinished = "ios-agent-finished-v1"
+    case chatInputCustody = "chat-input-custody-v1"
     case chatSendRoutingContract = "chat-send-routing-contract"
     case sessionScopedChatMetadata = "session-scoped-chat-metadata"
+    case sessionScopedStreamDeltas = "session-scoped-stream-deltas"
+    case skillPluginCatalogNames = "skill-plugin-catalog-names"
     case publishedModelCatalog = "published-model-catalog"
+    case personalSessionPins = "personal-session-pins"
+    case sessionArchiveUndo = "session-archive-undo-v1"
     case sessionUnreadAckContract = "session-unread-ack-contract"
     case sessionSettingsContract = "session-settings-contract"
     case sessionSettingsCAS = "session-settings-cas-v1"
     case progressCardAgentScope = "progress-card-agent-scope-v1"
     case systemAgentSetupModelRef = "openclaw-setup-model-ref"
+    case nodePermissionErrors = "node-permission-errors"
+    case talkChatSettings = "talk-chat-settings"
+    case talkSessionCloseDisposition = "talk-session-close-disposition"
 }
 
 extension HelloOk {
-    /// nil when the hello carries no method catalog: gates must treat that as
-    /// unknown, not "advertises nothing", so pre-catalog gateways keep working.
     public func advertisedServerMethods() -> Set<String>? {
         guard let values = features["methods"]?.value as? [AnyCodable] else { return nil }
         return Set(values.compactMap { $0.value as? String })
@@ -24,23 +32,15 @@ extension HelloOk {
         return values.contains { ($0.value as? String) == capability.rawValue }
     }
 
-    /// The hello grant is authoritative for this socket. Persisted device-token
-    /// scopes may be broader after reconnect or narrower after a downgrade.
     public func advertisedOperatorScopes() -> Set<String>? {
         guard let values = auth["scopes"]?.value as? [AnyCodable] else { return nil }
         return Set(values.compactMap { $0.value as? String })
     }
 }
 
-/// Server-push messages from the gateway websocket.
-///
-/// This is the in-process replacement for the legacy `NotificationCenter` fan-out.
 public enum GatewayPush: Sendable {
-    /// A full snapshot that arrives on connect (or reconnect).
     case snapshot(HelloOk)
-    /// A server event with live text reconstructed before in-process delivery.
     case event(EventFrame)
-    /// A detected sequence gap (`expected...received`) for event frames.
     case seqGap(expected: Int, received: Int)
 
     public var isTerminalChatEvent: Bool {

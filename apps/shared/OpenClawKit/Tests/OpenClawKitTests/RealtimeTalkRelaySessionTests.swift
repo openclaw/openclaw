@@ -3,21 +3,38 @@ import OpenClawProtocol
 import Testing
 @testable import OpenClawKit
 
+private func relayCreationResult(sessionID: String) -> TalkSessionCreateResult {
+    TalkSessionCreateResult(
+        sessionid: sessionID,
+        mode: AnyCodable("realtime"),
+        transport: AnyCodable("gateway-relay"),
+        brain: AnyCodable("agent-consult"),
+        relaysessionid: "relay-1")
+}
+
 @MainActor
 struct RealtimeTalkRelaySessionTests {
-    @Test(arguments: [false, true])
+    @Test func `realtime recovery has a bounded retry budget that resets after a stable session`() {
+        #expect(RealtimeTalkRecovery.restartAttempt(
+            previousRapidRestarts: 1,
+            activeDuration: 5) == 2)
+        #expect(RealtimeTalkRecovery.restartAttempt(
+            previousRapidRestarts: 2,
+            activeDuration: 31) == 1)
+        #expect(RealtimeTalkRecovery.restartDelayNanoseconds(attempt: 1) == 500_000_000)
+        #expect(RealtimeTalkRecovery.restartDelayNanoseconds(attempt: 2) == 2_000_000_000)
+        #expect(RealtimeTalkRecovery.restartDelayNanoseconds(attempt: 3) == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
     func `voice selection is opt in and replacement carries its change id`(
-        supportsVoiceSelection: Bool) async throws
+        supportsVoiceSelection: Bool,
+        warmingCatalog: Bool) async throws
     {
         let requests = RealtimeRelayStartupRequestLog()
         let events = AsyncStream<EventFrame>.makeStream()
         defer { events.continuation.finish() }
-        let result = TalkSessionCreateResult(
-            sessionid: "relay-1",
-            mode: AnyCodable("realtime"),
-            transport: AnyCodable("gateway-relay"),
-            brain: AnyCodable("agent-consult"),
-            relaysessionid: "relay-1")
+        let result = relayCreationResult(sessionID: "relay-1")
         let resultData = try JSONEncoder().encode(result)
         let options: RealtimeTalkRelaySession.Options = supportsVoiceSelection
             ? .init(
@@ -28,7 +45,7 @@ struct RealtimeTalkRelaySessionTests {
                 supportsVoiceSelection: true,
                 voiceChangeId: "change-1")
             : .init(sessionKey: "chat-1", provider: nil, model: nil, voice: nil)
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in events.stream },
                 request: { method, params, _ in
@@ -41,15 +58,24 @@ struct RealtimeTalkRelaySessionTests {
                         return resultData
                     }
                     if method == "talk.catalog" {
+                        if warmingCatalog,
+                           await requests.snapshot().filter({ $0.method == "talk.catalog" }).count == 1
+                        {
+                            throw GatewayResponseError(
+                                method: method,
+                                code: "UNAVAILABLE",
+                                message: "Talk catalog is warming",
+                                details: [
+                                    "reason": AnyCodable("talk-catalog-warming"),
+                                    "retryable": AnyCodable(true),
+                                    "retryAfterMs": AnyCodable(250),
+                                ])
+                        }
                         return try realtimeRelayCatalogData()
                     }
                     return Data("{\"ok\":true}".utf8)
                 }),
-            options: options,
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+            options: options)
         defer { session.stop() }
         #expect(session.voiceSessionId == nil)
         #expect(!session.isReady)
@@ -58,6 +84,7 @@ struct RealtimeTalkRelaySessionTests {
 
         #expect(session.voiceSessionId == "relay-1")
         #expect(session.isReady)
+        #expect(await requests.snapshot().filter { $0.method == "talk.catalog" }.count == (warmingCatalog ? 2 : 1))
         let create = try #require(await requests.snapshot().first?.params)
         #expect(create["sessionKey"]?.stringValue == "chat-1")
         #expect(create["voiceChangeId"]?.stringValue == (supportsVoiceSelection ? "change-1" : nil))
@@ -78,7 +105,7 @@ struct RealtimeTalkRelaySessionTests {
         let requests = RealtimeRelayStartupRequestLog()
         let waiterEntered = RealtimeRelayTestSignal<Void>()
         var completedWaiters = 0
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
                 request: { method, params, _ in
@@ -89,11 +116,7 @@ struct RealtimeTalkRelaySessionTests {
                     if closeFails { throw URLError(.networkConnectionLost) }
                     return Data("{\"ok\":true}".utf8)
                 }),
-            options: .init(sessionKey: "chat-1", provider: nil, model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+            options: .init(sessionKey: "chat-1", provider: nil, model: nil, voice: nil))
         session._test_setRelaySessionId("relay-1")
         session.stop()
         let waiters = (0..<2).map { _ in
@@ -139,13 +162,8 @@ struct RealtimeTalkRelaySessionTests {
 
     @Test func `transcript callback carries typed partial and final values`() async {
         var transcripts: [RealtimeTalkTranscript] = []
-        let session = RealtimeTalkRelaySession(
-            transport: unusedRealtimeRelayTransport(),
+        let session = makeTestRelaySession(
             options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in },
             onTranscript: { transcripts.append($0) })
         session._test_setRelaySessionId("relay-1")
 
@@ -173,14 +191,10 @@ struct RealtimeTalkRelaySessionTests {
     @Test func `close after classified error does not replace issue`() async {
         var issues: [RealtimeTalkRelayIssue] = []
         var statuses: [String] = []
-        let session = RealtimeTalkRelaySession(
-            transport: unusedRealtimeRelayTransport(),
+        let session = makeTestRelaySession(
             options: .init(sessionKey: "main", provider: "openai", model: "gpt-realtime-2", voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
             onStatus: { statuses.append($0) },
-            onIssue: { issues.append($0) },
-            onSpeakingChanged: { _ in })
+            onIssue: { issues.append($0) })
         session._test_setRelaySessionId("relay-1")
 
         await session._test_handleGatewayEvent(EventFrame(
@@ -214,13 +228,7 @@ struct RealtimeTalkRelaySessionTests {
     }
 
     @Test func `provider failure revokes ready before the close event`() async {
-        let session = RealtimeTalkRelaySession(
-            transport: unusedRealtimeRelayTransport(),
-            options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+        let session = makeTestRelaySession(options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil))
         defer { session.stop() }
         session._test_setRelaySessionId("relay-1")
         for type in ["ready", "error"] {
@@ -234,12 +242,7 @@ struct RealtimeTalkRelaySessionTests {
 
     @Test func `gateway-owned model is omitted and pre-ready failure closes created session`() async throws {
         let requests = RealtimeRelayStartupRequestLog()
-        let result = TalkSessionCreateResult(
-            sessionid: "talk-session",
-            mode: AnyCodable("realtime"),
-            transport: AnyCodable("gateway-relay"),
-            brain: AnyCodable("agent-consult"),
-            relaysessionid: "relay-1")
+        let result = relayCreationResult(sessionID: "talk-session")
         let resultData = try JSONEncoder().encode(result)
         let failureEvent = EventFrame(
             type: "event",
@@ -269,13 +272,7 @@ struct RealtimeTalkRelaySessionTests {
                 return Data("{\"ok\":true}".utf8)
             })
         let audioCapture = TestRealtimeTalkAudioCapture()
-        let session = RealtimeTalkRelaySession(
-            transport: transport,
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: audioCapture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+        let session = makeTestRelaySession(transport: transport, audioCapture: audioCapture)
 
         do {
             try await session.start()
@@ -302,12 +299,7 @@ struct RealtimeTalkRelaySessionTests {
         let startupCompleted = RealtimeRelayTestSignal<Result<Void, any Error>>()
         let audioCapture = TestRealtimeTalkAudioCapture()
         var endedEventStream = false
-        let result = TalkSessionCreateResult(
-            sessionid: "talk-session",
-            mode: AnyCodable("realtime"),
-            transport: AnyCodable("gateway-relay"),
-            brain: AnyCodable("agent-consult"),
-            relaysessionid: "relay-1")
+        let result = relayCreationResult(sessionID: "talk-session")
         let resultData = try JSONEncoder().encode(result)
         let transport = RealtimeTalkRelayTransport(
             subscribeServerEvents: { _ in eventChannel.stream },
@@ -334,17 +326,13 @@ struct RealtimeTalkRelaySessionTests {
                 return true
             })
         var issues: [RealtimeTalkRelayIssue] = []
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: transport,
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
             audioCapture: audioCapture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
             onIssue: {
                 issues.append($0)
                 issueObserved.continuation.yield(())
-            },
-            onSpeakingChanged: { _ in })
+            })
         let start = Task { @MainActor in
             do {
                 try await session.start()
@@ -398,14 +386,9 @@ struct RealtimeTalkRelaySessionTests {
         let audioCapture = TestRealtimeTalkAudioCapture()
         let issueNotification = AsyncStream.makeStream(
             of: RealtimeTalkRelayIssue.self, bufferingPolicy: .bufferingNewest(1))
-        let result = TalkSessionCreateResult(
-            sessionid: "talk-session",
-            mode: AnyCodable("realtime"),
-            transport: AnyCodable("gateway-relay"),
-            brain: AnyCodable("agent-consult"),
-            relaysessionid: "relay-1")
+        let result = relayCreationResult(sessionID: "talk-session")
         let resultData = try JSONEncoder().encode(result)
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in await events.stream() },
                 request: { method, params, _ in
@@ -418,10 +401,7 @@ struct RealtimeTalkRelaySessionTests {
                 }),
             options: .init(sessionKey: "main", provider: "openai", model: "gpt-realtime-2", voice: nil),
             audioCapture: audioCapture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onIssue: { issueNotification.continuation.yield($0) },
-            onSpeakingChanged: { _ in })
+            onIssue: { issueNotification.continuation.yield($0) })
         let start = Task { @MainActor in try await session.start() }
         do {
             try await barrier.waitUntilEntered()
@@ -464,14 +444,11 @@ struct RealtimeTalkRelaySessionTests {
         var statuses: [String] = []
         var terminations: [RealtimeTalkRelayTermination] = []
         let audioCapture = TestRealtimeTalkAudioCapture()
-        let session = RealtimeTalkRelaySession(
-            transport: unusedRealtimeRelayTransport(),
+        let session = makeTestRelaySession(
             options: .init(sessionKey: "main", provider: "openai", model: "gpt-realtime-2", voice: nil),
             audioCapture: audioCapture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
             onStatus: { statuses.append($0) },
-            onTermination: { terminations.append($0) },
-            onSpeakingChanged: { _ in })
+            onTermination: { terminations.append($0) })
         session._test_setRelaySessionId("relay-1")
 
         await session._test_handleGatewayEvent(EventFrame(
@@ -506,14 +483,10 @@ struct RealtimeTalkRelaySessionTests {
     @Test func `ready then event stream end publishes typed termination`() async {
         var terminations: [RealtimeTalkRelayTermination] = []
         let audioCapture = TestRealtimeTalkAudioCapture()
-        let session = RealtimeTalkRelaySession(
-            transport: unusedRealtimeRelayTransport(),
+        let session = makeTestRelaySession(
             options: .init(sessionKey: "main", provider: "openai", model: "gpt-realtime-2", voice: nil),
             audioCapture: audioCapture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onTermination: { terminations.append($0) },
-            onSpeakingChanged: { _ in })
+            onTermination: { terminations.append($0) })
         session._test_setRelaySessionId("relay-1")
 
         await session._test_handleGatewayEvent(EventFrame(
@@ -533,13 +506,8 @@ struct RealtimeTalkRelaySessionTests {
     }
 
     @Test func `closed relay does not wait for startup ready`() async {
-        let session = RealtimeTalkRelaySession(
-            transport: unusedRealtimeRelayTransport(),
-            options: .init(sessionKey: "main", provider: "openai", model: "gpt-realtime-2", voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+        let session = makeTestRelaySession(
+            options: .init(sessionKey: "main", provider: "openai", model: "gpt-realtime-2", voice: nil))
 
         session.stop()
 
@@ -560,11 +528,8 @@ struct RealtimeTalkRelaySessionTests {
                 await requests.record(method: method, params: params)
                 throw URLError(.badServerResponse)
             })
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: transport,
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
             onStatus: { statuses.append($0) },
             onSpeakingChanged: { speakingStates.append($0) })
         let start = Task { @MainActor in try await session.start() }
@@ -584,12 +549,7 @@ struct RealtimeTalkRelaySessionTests {
         let requests = RealtimeRelayStartupRequestLog()
         var statuses: [String] = []
         var speakingStates: [Bool] = []
-        let result = TalkSessionCreateResult(
-            sessionid: "talk-session",
-            mode: AnyCodable("realtime"),
-            transport: AnyCodable("gateway-relay"),
-            brain: AnyCodable("agent-consult"),
-            relaysessionid: "relay-1")
+        let result = relayCreationResult(sessionID: "talk-session")
         let resultData = try JSONEncoder().encode(result)
         let transport = RealtimeTalkRelayTransport(
             subscribeServerEvents: { _ in
@@ -608,11 +568,8 @@ struct RealtimeTalkRelaySessionTests {
                 }
                 return Data("{}".utf8)
             })
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: transport,
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
             onStatus: { statuses.append($0) },
             onSpeakingChanged: { speakingStates.append($0) })
         let start = Task { @MainActor in try await session.start() }
@@ -658,13 +615,7 @@ struct RealtimeTalkRelaySessionTests {
                 }
                 return true
             })
-        let session = RealtimeTalkRelaySession(
-            transport: transport,
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { statuses.append($0) },
-            onSpeakingChanged: { _ in })
+        let session = makeTestRelaySession(transport: transport, onStatus: { statuses.append($0) })
         session._test_setRelaySessionId("relay-1")
         let handling = Task { @MainActor in
             await session._test_handleGatewayEvent(EventFrame(
@@ -724,14 +675,9 @@ struct RealtimeTalkRelaySessionTests {
         let route = RealtimeRelayRouteFlag()
         let requests = RealtimeRelayStartupRequestLog()
         let audioCapture = TestRealtimeTalkAudioCapture()
-        let result = TalkSessionCreateResult(
-            sessionid: "relay-1",
-            mode: AnyCodable("realtime"),
-            transport: AnyCodable("gateway-relay"),
-            brain: AnyCodable("agent-consult"),
-            relaysessionid: "relay-1")
+        let result = relayCreationResult(sessionID: "relay-1")
         let resultData = try JSONEncoder().encode(result)
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in
                     if !routeLostDuringCreate { await route.expire() }
@@ -747,11 +693,7 @@ struct RealtimeTalkRelaySessionTests {
                     throw CancellationError()
                 },
                 isCurrent: { await route.value() }),
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: audioCapture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+            audioCapture: audioCapture)
 
         do {
             try await session.start()
@@ -779,5 +721,47 @@ struct RealtimeTalkRelaySessionTests {
         }
         let expectedMethods = routeLostDuringCreate ? ["talk.session.create", "talk.session.close"] : []
         #expect(await requests.snapshot().map(\.method) == expectedMethods)
+    }
+}
+
+extension RealtimeTalkRelaySessionTests {
+    @Test func `cancelling the start task closes a relay created before cancellation`() async throws {
+        let barrier = RealtimeRelayStartupBarrier()
+        let requests = RealtimeRelayStartupRequestLog()
+        let events = AsyncStream<EventFrame>.makeStream()
+        defer { events.continuation.finish() }
+        let result = relayCreationResult(sessionID: "talk-session")
+        let resultData = try JSONEncoder().encode(result)
+        let session = makeTestRelaySession(
+            transport: RealtimeTalkRelayTransport(
+                subscribeServerEvents: { _ in events.stream },
+                request: { method, params, _ in
+                    await requests.record(method: method, params: params)
+                    if method == "talk.catalog" {
+                        await barrier.suspend()
+                    }
+                    if method == "talk.session.create" {
+                        return resultData
+                    }
+                    return Data("{\"ok\":true}".utf8)
+                }),
+            options: .init(sessionKey: "main", provider: "openai", model: "gpt-realtime-2", voice: nil))
+        let start = Task { @MainActor in try await session.start() }
+        defer {
+            session.stop()
+            start.cancel()
+        }
+        try await barrier.waitUntilEntered()
+        #expect(session.voiceSessionId == "relay-1")
+        start.cancel()
+        await barrier.release()
+        _ = try? await start.value
+
+        let recorded = await requests.snapshot()
+        #expect(recorded.map(\.method) == ["talk.session.create", "talk.catalog", "talk.session.close"])
+        #expect(recorded.last?.params?["sessionId"]?.stringValue == "relay-1")
+        #expect(session.voiceSessionId == nil)
+        #expect(!session.isReady)
+        try? await session.stopAndWait()
     }
 }

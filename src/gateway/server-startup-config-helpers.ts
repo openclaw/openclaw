@@ -1,4 +1,3 @@
-// Shared validation, auth-surface, and config-load helpers for Gateway startup.
 import { isDeepStrictEqual } from "node:util";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import {
@@ -14,13 +13,8 @@ import {
   type ReadConfigFileSnapshotWithPluginMetadataResult,
   readConfigFileSnapshotWithPluginMetadata,
 } from "../config/io.js";
+import { logConfigWarningsOnce } from "../config/io.warnings.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
-import {
-  inheritLegacyDefaultAgentId,
-  retainLegacyDefaultAgentId,
-  tryGetLegacyDefaultAgentId,
-} from "../config/legacy.default-agent-owner.js";
-import { materializeLegacyDefaultAgentRoles } from "../config/legacy.default-agent-roles.js";
 import { isNixMode, resolveIsConfigReadOnly } from "../config/paths.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/recovery-policy.js";
@@ -32,6 +26,7 @@ import {
 import { applyConfigOverrides } from "../config/runtime-overrides.js";
 import type { GatewayAuthConfig, GatewayTailscaleConfig } from "../config/types.gateway.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
   GATEWAY_AUTH_SURFACE_PATHS,
@@ -61,7 +56,6 @@ export type GatewayStartupConfigSnapshotLoadResult = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 };
 
-/** Throw a formatted startup error when the loaded config snapshot is invalid. */
 function assertValidGatewayStartupConfigSnapshot(
   snapshot: ConfigFileSnapshot,
   options: { includeDoctorHint?: boolean } = {},
@@ -75,7 +69,7 @@ function assertValidGatewayStartupConfigSnapshot(
       : "Unknown validation issue.";
   if (isConfigReadFailure(snapshot)) {
     throw createConfigReadError(
-      snapshot.path,
+      snapshot,
       `${issues}\nResolve the read error shown above, then retry.`,
     );
   }
@@ -90,19 +84,6 @@ function assertValidGatewayStartupConfigSnapshot(
   });
 }
 
-function withRuntimeConfig(
-  snapshot: ConfigFileSnapshot,
-  runtimeConfig: OpenClawConfig,
-): ConfigFileSnapshot {
-  copyConfigResolutionFacts(snapshot.sourceConfig, runtimeConfig);
-  return {
-    ...snapshot,
-    runtimeConfig,
-    config: runtimeConfig,
-  };
-}
-
-/** Load and validate the config snapshot, applying runtime-only plugin auto-enable changes. */
 export async function loadGatewayStartupConfigSnapshot(params: {
   minimalTestGateway: boolean;
   ambientEnvTriggers: AmbientEnvTriggerPolicy;
@@ -130,20 +111,29 @@ export async function loadGatewayStartupConfigSnapshot(params: {
   if (configSnapshot.exists) {
     assertValidGatewayStartupConfigSnapshot(configSnapshot, { includeDoctorHint: true });
   }
+  logConfigWarningsOnce({
+    configPath: configSnapshot.path,
+    warnings: configSnapshot.warnings,
+    logger: params.log,
+  });
 
   const autoEnable = params.minimalTestGateway
     ? { config: configSnapshot.config, changes: [] as string[] }
-    : await measure("config.snapshot.auto-enable", () =>
-        applyPluginAutoEnable({
-          config: configSnapshot.sourceConfig,
-          env: process.env,
-          ambientEnvTriggers: params.ambientEnvTriggers,
-          ...(pluginMetadataSnapshot?.manifestRegistry
-            ? { manifestRegistry: pluginMetadataSnapshot.manifestRegistry }
-            : {}),
-          discovery: pluginMetadataSnapshot?.discovery,
-        }),
-      );
+    : await measure("config.snapshot.auto-enable", () => {
+        const applyAutoEnable = () =>
+          applyPluginAutoEnable({
+            config: configSnapshot.sourceConfig,
+            env: process.env,
+            ambientEnvTriggers: params.ambientEnvTriggers,
+            ...(pluginMetadataSnapshot?.manifestRegistry
+              ? { manifestRegistry: pluginMetadataSnapshot.manifestRegistry }
+              : {}),
+            discovery: pluginMetadataSnapshot?.discovery,
+          });
+        return pluginMetadataSnapshot
+          ? withPluginMetadataSnapshotScope(pluginMetadataSnapshot, applyAutoEnable)
+          : applyAutoEnable();
+      });
   if (autoEnable.changes.length === 0) {
     return {
       snapshot: configSnapshot,
@@ -154,17 +144,13 @@ export async function loadGatewayStartupConfigSnapshot(params: {
   params.log.info(
     `gateway: auto-enabled plugins for this runtime without writing config:\n${autoEnable.changes.map((entry) => `- ${entry}`).join("\n")}`,
   );
-  const autoEnabledRuntimeConfig = mergeActivationSectionsIntoRuntimeConfig({
+  const runtimeConfig = mergeActivationSectionsIntoRuntimeConfig({
     runtimeConfig: configSnapshot.runtimeConfig,
     activationConfig: autoEnable.config,
   });
-  const legacyDefaultAgentId = tryGetLegacyDefaultAgentId(configSnapshot.sourceConfig);
-  const runtimeConfig = legacyDefaultAgentId
-    ? materializeLegacyDefaultAgentRoles(autoEnabledRuntimeConfig, legacyDefaultAgentId).config
-    : autoEnabledRuntimeConfig;
-  retainLegacyDefaultAgentId(runtimeConfig, legacyDefaultAgentId);
+  copyConfigResolutionFacts(configSnapshot.sourceConfig, runtimeConfig);
   return {
-    snapshot: withRuntimeConfig(configSnapshot, runtimeConfig),
+    snapshot: { ...configSnapshot, runtimeConfig, config: runtimeConfig },
     ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
   };
 }
@@ -218,9 +204,7 @@ export function logGatewayAuthSurfaceDiagnostics(
       continue;
     }
     const stateLabel = state.active ? "active" : "inactive";
-    const inactiveDetails =
-      !state.active && inactiveWarnings.get(path) ? inactiveWarnings.get(path) : undefined;
-    const details = inactiveDetails ?? state.reason;
+    const details = (!state.active && inactiveWarnings.get(path)) || state.reason;
     logSecrets.info(`[SECRETS_GATEWAY_AUTH_SURFACE] ${path} is ${stateLabel}. ${details}`);
   }
 }
@@ -251,7 +235,6 @@ export function applyGatewayAuthOverridesForStartupPreflight(
   return next;
 }
 
-/** Prepare the effective Gateway startup config after auth, overrides, and secrets activation. */
 export async function prepareGatewayStartupConfig(params: {
   configSnapshot: ConfigFileSnapshot;
   authOverride?: GatewayAuthConfig;
@@ -294,8 +277,6 @@ export async function prepareGatewayStartupConfig(params: {
     { omitErrorMessage: true },
   );
   const activateStartupSecrets = async (config: OpenClawConfig) => {
-    // Reuse the preflight snapshot only if generated startup auth did not
-    // change the secret-relevant source config.
     if (
       preflightPrepared &&
       isDeepStrictEqual(
@@ -306,11 +287,13 @@ export async function prepareGatewayStartupConfig(params: {
       return await params.activateRuntimeSecrets.activatePreparedSnapshot(preflightPrepared, {
         reason: "startup",
         activate: true,
+        runtimeSourceConfig: params.configSnapshot.sourceConfig,
       });
     }
     return await params.activateRuntimeSecrets(config, {
       reason: "startup",
       activate: true,
+      runtimeSourceConfig: params.configSnapshot.sourceConfig,
     });
   };
   const preflightAuthOverride = await measure("config.auth.preflight-override", () => {
@@ -352,7 +335,5 @@ export async function prepareGatewayStartupConfig(params: {
       { omitErrorMessage: true },
     )
   ).config;
-  const config = inheritLegacyDefaultAgentId(params.configSnapshot.config, activatedConfig);
-  copyConfigResolutionFacts(activatedConfig, config);
-  return { ...authBootstrap, cfg: config };
+  return { ...authBootstrap, cfg: activatedConfig };
 }

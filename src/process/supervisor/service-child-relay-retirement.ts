@@ -1,10 +1,100 @@
 import type { ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { toErrorObject } from "../../infra/errors.js";
-import type { ServiceChildRelayRetirement } from "./service-child-protocol.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { BrokerChild } from "../spawn-broker/child.js";
+import { sendServiceChildMessage } from "./service-child-protocol.js";
 import type { ProcessCleanupResult } from "./types.js";
 
-/** The relay reaps its anchor before the host releases the retained relay handle. */
+export function retainServiceChildNativeCustody(params: {
+  child: ChildProcess;
+  generation: string;
+  nextSequence: () => number;
+  onLost: (message: string) => void;
+}) {
+  const closed = createDeferredCore();
+  let confirmed = false;
+  let exited = false;
+  let disconnected = false;
+  const finish = () => {
+    if (exited && disconnected && !confirmed) {
+      params.onLost("custody owner exited without kernel descendant extinction");
+    }
+  };
+  params.child.once("exit", () => {
+    exited = true;
+    finish();
+  });
+  params.child.once("disconnect", () => {
+    disconnected = true;
+    finish();
+  });
+  return {
+    confirm() {
+      confirmed = true;
+      closed.resolve();
+    },
+    get confirmed() {
+      return confirmed;
+    },
+    wait: (cleanup: Promise<void>) => Promise.race([closed.promise, cleanup]),
+    force: () =>
+      sendServiceChildMessage(params.child, {
+        type: "cancel",
+        generation: params.generation,
+        sequence: params.nextSequence(),
+        signal: "SIGKILL",
+      }),
+  };
+}
+
+export function retireAnchor(
+  owner: ChildProcess,
+  anchorPid: number | undefined,
+  state: "starting" | "active" | "closing" | "closed" | "identity-lost",
+  skip: boolean,
+  control: { destroy(): unknown } | null,
+  loseIdentity: (message: string) => void,
+): void {
+  const pid = owner.pid;
+  if (skip || !pid || pid !== anchorPid || owner.exitCode !== null || owner.signalCode !== null) {
+    return;
+  }
+  if (state !== "starting" && state !== "active") {
+    return;
+  }
+  loseIdentity("anchor did not answer forced cancellation");
+  control?.destroy();
+  owner.stdout?.destroy();
+  owner.stderr?.destroy();
+  if (!(owner instanceof BrokerChild)) {
+    try {
+      process.kill(-pid, "SIGKILL");
+      return;
+    } catch {}
+  }
+  owner.kill("SIGKILL");
+}
+
+export function stopServiceChildOwner(
+  child: ChildProcess,
+  retainDescendantCustody: boolean,
+  cancelAdmitted?: () => void,
+): void {
+  if (cancelAdmitted) {
+    cancelAdmitted();
+    return;
+  }
+  if (retainDescendantCustody) {
+    if (child.connected) {
+      child.disconnect();
+    }
+  } else {
+    child.kill("SIGKILL");
+  }
+}
+
 export function createServiceChildRelayRetirement(params: {
   child: ChildProcess;
   generation: string;
@@ -17,7 +107,6 @@ export function createServiceChildRelayRetirement(params: {
   let sequence: number | undefined;
   let signaledAt: number | undefined;
   let signalError: Error | undefined;
-  let anchorExited = false;
   let relaySignaled = false;
   let exit: { code: number | null; signal: NodeJS.Signals | null; at: number } | undefined;
   const recordError = (error: unknown) => {
@@ -25,14 +114,14 @@ export function createServiceChildRelayRetirement(params: {
     signalError = signalError
       ? new AggregateError([signalError, failure], "service child retirement signals failed")
       : failure;
+    materializeErrorStack(signalError);
   };
   const reconcile = () => {
     if (!requested || exit || !params.canRetire()) {
       return;
     }
-    anchorExited ||= params.anchorGone();
     signaledAt ??= performance.now();
-    if (anchorExited) {
+    if (params.anchorGone()) {
       if (relaySignaled) {
         return;
       }
@@ -71,19 +160,12 @@ export function createServiceChildRelayRetirement(params: {
       reconcile();
     },
     reconcile,
-    receive: (message: ServiceChildRelayRetirement) => {
-      if (
-        sequence === undefined ||
-        message.generation !== params.generation ||
-        message.sequence !== sequence
-      ) {
-        return;
+    recordSignalError(error: Error): boolean {
+      if (signaledAt === undefined) {
+        return false;
       }
-      if (message.signalError) {
-        recordError(new Error(message.signalError));
-      }
-      anchorExited ||= message.anchorExited;
-      reconcile();
+      recordError(error);
+      return true;
     },
     observeExit: (code: number | null, signal: NodeJS.Signals | null) => {
       exit = { code, signal, at: performance.now() };
@@ -101,4 +183,22 @@ export function createServiceChildRelayRetirement(params: {
         : undefined;
     },
   };
+}
+
+export async function joinStartupFailureCleanup(
+  startupError: unknown,
+  acknowledgement: Promise<void> | undefined,
+  cleanup: Promise<void>,
+): Promise<unknown> {
+  await acknowledgement?.catch(() => {});
+  const cleanupError = await cleanup.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  return cleanupError === undefined || cleanupError === startupError
+    ? startupError
+    : new AggregateError(
+        [startupError, cleanupError],
+        toErrorObject(startupError, "service child startup failed").message,
+      );
 }

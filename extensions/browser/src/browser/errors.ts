@@ -1,21 +1,13 @@
-/**
- * Browser domain errors.
- *
- * Provides HTTP-mappable error classes and stable blocked-policy messages used
- * by route handlers, clients, and Gateway proxy code.
- */
-/** Stable message for blocked CDP endpoint configuration. */
+export const PASSKEY_DISMISSAL_MESSAGE = "The operation either timed out or was not allowed.";
+
 const BROWSER_ENDPOINT_BLOCKED_MESSAGE = "browser endpoint blocked by policy";
-/** Stable message for blocked page navigation targets. */
 const BROWSER_NAVIGATION_BLOCKED_MESSAGE = "browser navigation blocked by policy";
 
-/** Stable machine-readable browser error reasons. */
 export const BROWSER_ERROR_REASONS = {
   noDisplayForHeadedProfile: "no_display_for_headed_profile",
   navigationBlocked: "navigation_blocked",
 } as const;
 
-/** Stable machine-readable codes returned by browser action routes. */
 export const BROWSER_ACT_ERROR_CODES = {
   kindRequired: "ACT_KIND_REQUIRED",
   invalidRequest: "ACT_INVALID_REQUEST",
@@ -67,7 +59,8 @@ export type BrowserErrorPayload = WithBrowserErrorMetadata<{
   unrecognizedCode?: true;
 }>;
 
-/** Base browser error carrying an HTTP status code. */
+export class BrowserControlUnavailableError extends Error {}
+
 export class BrowserError extends Error {
   status: number;
 
@@ -78,73 +71,60 @@ export class BrowserError extends Error {
   }
 }
 
-/** A browser interaction failed without establishing a service outage. */
 export class BrowserActionError extends BrowserError {
   readonly code = BROWSER_ACT_ERROR_CODES.operationFailed;
 }
 
-/**
- * Raised when a browser CDP endpoint (the cdpUrl itself) fails the
- * configured SSRF policy. Distinct from a blocked navigation target so
- * callers see "fix your browser endpoint config" rather than "fix your
- * navigation URL".
- */
 export class BrowserCdpEndpointBlockedError extends BrowserError {
   constructor(options?: ErrorOptions) {
     super(BROWSER_ENDPOINT_BLOCKED_MESSAGE, 400, options);
   }
 }
 
-/** Validation failure for browser route or config input. */
 export class BrowserValidationError extends BrowserError {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, 400, options);
+  constructor(message: string) {
+    super(message, 400);
   }
 }
 
-/** Raised when one tab reference matches multiple tabs. */
 export class BrowserTargetAmbiguousError extends BrowserError {
-  constructor(message = "ambiguous browser tab reference", options?: ErrorOptions) {
-    super(message, 409, options);
+  constructor() {
+    super("ambiguous browser tab reference", 409);
   }
 }
 
-/** Raised when a requested browser tab cannot be resolved. */
 export class BrowserTabNotFoundError extends BrowserError {
-  constructor(inputOrMessage?: string | { input?: string }, options?: ErrorOptions) {
-    const input =
-      typeof inputOrMessage === "object" ? inputOrMessage.input?.trim() : inputOrMessage?.trim();
+  constructor(options?: { input?: string }) {
+    const input = options?.input?.trim();
     const message = input
       ? /^\d+$/.test(input)
         ? `tab not found: browser tab "${input}" not found. Numeric values are not tab targets; use a stable tab id like "t1", a label, or a raw targetId. For positional selection, use "openclaw browser tab select ${input}".`
         : `tab not found: browser tab "${input}" not found. Use action=tabs and pass suggestedTargetId, tabId, label, or raw targetId.`
       : "tab not found";
-    super(message, 404, options);
+    super(message, 404);
   }
 }
 
-/** Raised when a requested browser profile does not exist. */
 export class BrowserProfileNotFoundError extends BrowserError {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, 404, options);
+  constructor(message: string) {
+    super(message, 404);
   }
 }
 
-/** Raised when a browser config mutation conflicts with existing state. */
 export class BrowserConflictError extends BrowserError {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, 409, options);
+  constructor(message: string) {
+    super(message, 409);
   }
 }
 
-/** Raised when a browser profile cannot be reset by the current driver. */
+export const BROWSER_TAB_CRASHED_MESSAGE = "This tab crashed. Open the page again in a new tab.";
+
 export class BrowserResetUnsupportedError extends BrowserError {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, 400, options);
+  constructor(message: string) {
+    super(message, 400);
   }
 }
 
-/** Raised when a profile is configured but not currently reachable. */
 export class BrowserProfileUnavailableError extends BrowserError {
   readonly metadata?: BrowserNoDisplayErrorMetadata;
 
@@ -157,14 +137,12 @@ export class BrowserProfileUnavailableError extends BrowserError {
   }
 }
 
-/** Raised when browser resource allocation, such as CDP ports, is exhausted. */
 export class BrowserResourceExhaustedError extends BrowserError {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, 507, options);
+  constructor(message: string) {
+    super(message, 507);
   }
 }
 
-/** Map browser-domain errors to HTTP response details. */
 export function toBrowserErrorResponse(err: unknown): BrowserErrorResponse | null {
   if (err instanceof BrowserActionError) {
     return { status: err.status, message: err.message, code: err.code };
@@ -179,15 +157,16 @@ export function toBrowserErrorResponse(err: unknown): BrowserErrorResponse | nul
   if (err instanceof BrowserError) {
     return { status: err.status, message: err.message };
   }
+  if (
+    err instanceof Error &&
+    /^(?:[a-z][\w.]*: )?Target crashed[ \t]*(?:\r?\n|$)/.test(err.message)
+  ) {
+    return { status: 409, message: BROWSER_TAB_CRASHED_MESSAGE };
+  }
   if (err instanceof Error && err.name === "BlockedBrowserTargetError") {
     return { status: 409, message: err.message, reason: BROWSER_ERROR_REASONS.navigationBlocked };
   }
   if (err instanceof Error && err.name === "SsrFBlockedError") {
-    // SsrFBlockedError from this point is from a navigation-target check
-    // (assertBrowserNavigationAllowed / resolvePinnedHostnameWithPolicy on a
-    // requested URL). CDP endpoint blocks are rethrown as
-    // BrowserCdpEndpointBlockedError by assertCdpEndpointAllowed and handled
-    // by the BrowserError branch above.
     return {
       status: 400,
       message: BROWSER_NAVIGATION_BLOCKED_MESSAGE,
@@ -224,7 +203,6 @@ function parseNoDisplayDetails(value: unknown): BrowserNoDisplayErrorDetails | n
   };
 }
 
-/** Parse only the closed browser error metadata contract from a route payload. */
 export function parseBrowserErrorPayload(value: unknown): BrowserErrorPayload | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;

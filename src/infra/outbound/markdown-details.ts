@@ -31,8 +31,6 @@ function appendNode(target: DetailsNode[], node: DetailsNode): void {
 function trimMarkdownBlankLines(value: string): string {
   const body = value.replace(/^(?:[ \t]*\r?\n)+/, "");
   let end = body.length;
-  // Scan backward: an unanchored repeated suffix regex retries internal blank
-  // lines quadratically and blocks unrelated sessions on the same event loop.
   for (let cursor = end; cursor > 0;) {
     while (body[cursor - 1] === " " || body[cursor - 1] === "\t") {
       cursor -= 1;
@@ -58,14 +56,11 @@ function resolveMarkdownContainerLayout(rendered: string): MarkdownContainerLayo
   }
   const quotePrefix = /^[ \t]{0,3}(?:>\s?)+/.exec(currentLine)?.[0] ?? "";
   const remainder = currentLine.slice(quotePrefix.length);
-  if (quotePrefix && !remainder) {
-    return { blankPrefix: quotePrefix.trimEnd(), continuationPrefix: quotePrefix };
-  }
   const listMarker = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+$/.exec(remainder)?.[0];
-  if (listMarker) {
+  if (listMarker || (quotePrefix && !remainder)) {
     return {
       blankPrefix: quotePrefix.trimEnd(),
-      continuationPrefix: quotePrefix + " ".repeat(listMarker.length),
+      continuationPrefix: quotePrefix + (listMarker ? " ".repeat(listMarker.length) : ""),
     };
   }
   return null;
@@ -74,32 +69,28 @@ function resolveMarkdownContainerLayout(rendered: string): MarkdownContainerLayo
 function renderInMarkdownContainer(block: string, layout: MarkdownContainerLayout): string {
   return block
     .split("\n")
-    .map((line, index) => {
-      if (index === 0) {
-        return line;
-      }
-      return line ? layout.continuationPrefix + line : layout.blankPrefix;
-    })
+    .map((line, index) =>
+      index === 0 ? line : line ? layout.continuationPrefix + line : layout.blankPrefix,
+    )
     .join("\n");
 }
 
 function stripMarkdownContainerLayout(block: string, layout: MarkdownContainerLayout): string {
   return block
     .split("\n")
-    .map((line) => {
-      if (line === layout.blankPrefix) {
-        return "";
-      }
-      return line.startsWith(layout.continuationPrefix)
-        ? line.slice(layout.continuationPrefix.length)
-        : line;
-    })
+    .map((line) =>
+      line === layout.blankPrefix
+        ? ""
+        : line.startsWith(layout.continuationPrefix)
+          ? line.slice(layout.continuationPrefix.length)
+          : line,
+    )
     .join("\n");
 }
 
 function collectDetailsText(nodes: readonly DetailsNode[]): string {
   let text = "";
-  const pending = [...nodes].toReversed();
+  const pending = nodes.toReversed();
   while (pending.length > 0) {
     const node = pending.pop();
     if (typeof node === "string") {
@@ -112,7 +103,6 @@ function collectDetailsText(nodes: readonly DetailsNode[]): string {
 }
 
 function renderDetailsNodes(nodes: readonly DetailsNode[], depth = 0): string {
-  // Render nodes at the limit; only their children fall back to plain text.
   if (depth > MAX_DETAILS_RENDER_DEPTH) {
     return collectDetailsText(nodes);
   }
@@ -161,7 +151,6 @@ function renderDetailsNodes(nodes: readonly DetailsNode[], depth = 0): string {
   return rendered;
 }
 
-/** Flattens model-authored details blocks for transports without native disclosure widgets. */
 export function flattenMarkdownDetails(text: string): string {
   if (!/<\s*\/?\s*(?:details|summary)(?=\s|>)/i.test(text)) {
     return text;
@@ -169,12 +158,10 @@ export function flattenMarkdownDetails(text: string): string {
 
   const root: DetailsNode[] = [];
   const stack: Array<Extract<DetailsNode, { type: "details" | "summary" }>> = [];
-  // CommonMark code ownership protects fenced, inline, and indented examples,
-  // including indentation relative to list containers.
   const codeRegions = findCodeRegions(text);
   let cursor = 0;
   for (const match of text.matchAll(DETAILS_TAG_RE)) {
-    const start = match.index ?? 0;
+    const start = match.index;
     if (isEscapedMarkdownCharacter(text, start) || isInsideCode(start, codeRegions)) {
       continue;
     }
@@ -183,10 +170,7 @@ export function flattenMarkdownDetails(text: string): string {
     appendNode(target, text.slice(cursor, start));
     cursor = start + match[0].length;
 
-    const type = match[2]?.toLowerCase();
-    if (type !== "details" && type !== "summary") {
-      continue;
-    }
+    const type = match[2]?.toLowerCase() === "summary" ? "summary" : "details";
     if (match[1]) {
       if (
         type === "details" &&

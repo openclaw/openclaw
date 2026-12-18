@@ -1,21 +1,26 @@
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
-import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type {
+  captureToolAuthoredSourceReply,
+  EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import type {
   CodexDynamicToolCallResponse,
   CodexDynamicToolDiagnosticTerminalReason,
   CodexDynamicToolDiagnosticTerminalType,
 } from "./protocol.js";
 
-/** OpenClaw-only dynamic-tool facts that never cross into the Codex protocol. */
 export type CodexDynamicToolRuntimeResponse = CodexDynamicToolCallResponse & {
   asyncStarted?: boolean;
   diagnosticTerminalReason?: CodexDynamicToolDiagnosticTerminalReason;
   diagnosticTerminalType?: CodexDynamicToolDiagnosticTerminalType;
   executionStarted?: boolean;
   executedArguments?: Record<string, unknown>;
+  unknownTool?: true;
   replaySafe?: boolean;
   sideEffectEvidence?: boolean;
   terminate?: boolean;
+  finalSourceReplyDelivered?: true;
+  toolAuthoredSourceReply?: ReturnType<typeof captureToolAuthoredSourceReply>;
   transcriptDetails?: unknown;
   terminalResolution?: ReturnType<NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]>>;
 };
@@ -25,6 +30,7 @@ export function createFailedDynamicToolResponse(
   options?: {
     executedArguments?: Record<string, unknown>;
     executionStarted?: boolean;
+    unknownTool?: true;
     sideEffectEvidence?: boolean;
     terminalReason?: CodexDynamicToolDiagnosticTerminalReason;
   },
@@ -34,8 +40,9 @@ export function createFailedDynamicToolResponse(
     success: false,
     diagnosticTerminalReason: options?.terminalReason ?? "failed",
     diagnosticTerminalType: "error",
-    executionStarted: options?.executionStarted,
+    executionStarted: options?.unknownTool ? false : options?.executionStarted,
     executedArguments: options?.executedArguments,
+    ...(options?.unknownTool ? { unknownTool: true as const } : {}),
     sideEffectEvidence: options?.sideEffectEvidence === true || undefined,
   };
 }

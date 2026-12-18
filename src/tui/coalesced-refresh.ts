@@ -1,6 +1,5 @@
 type CoalescedRefreshWork = (requestRerun: () => void) => Promise<boolean | void>;
 
-/** Keeps refresh bursts to one active lookup plus one latest-state rerun. */
 export function createTuiRefreshCoalescer(refresh: CoalescedRefreshWork, afterDrain?: () => void) {
   let active: Promise<void> | undefined;
   let rerunRequested = false;
@@ -13,7 +12,7 @@ export function createTuiRefreshCoalescer(refresh: CoalescedRefreshWork, afterDr
     async run(): Promise<void> {
       if (active) {
         requestRerun();
-        return await active;
+        return active;
       }
       const current = (async () => {
         do {
@@ -28,9 +27,7 @@ export function createTuiRefreshCoalescer(refresh: CoalescedRefreshWork, afterDr
       try {
         await current;
       } finally {
-        if (active === current) {
-          active = undefined;
-        }
+        active = undefined;
       }
     },
   };

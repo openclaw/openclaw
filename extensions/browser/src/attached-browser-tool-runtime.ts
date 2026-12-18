@@ -1,15 +1,10 @@
-/**
- * Attach-only Browser tool runtime for a caller-owned loopback Chrome process.
- *
- * The bridge owns only authenticated Browser HTTP ingress. Chrome remains owned
- * by the caller and survives bridge disposal.
- */
 import { randomBytes } from "node:crypto";
 import { chmod, copyFile } from "node:fs/promises";
 import path from "node:path";
+import type { AnyAgentTool } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { createBrowserTool } from "./browser-tool.js";
-import type { AnyAgentTool } from "./browser-tool.runtime.js";
 import { startBrowserBridgeServer, stopBrowserBridgeServer } from "./browser/bridge-server.js";
 import { resolveBrowserConfig } from "./browser/config.js";
 import { closePlaywrightBrowserConnection } from "./browser/pw-session.js";
@@ -29,28 +24,8 @@ export type CreateAttachedBrowserToolRuntimeParams = {
   workspaceDir: string;
 };
 
-async function persistAttachedScreenshot(params: {
-  sourcePath: string;
-  workspaceDir: string;
-  type: "png" | "jpeg";
-}): Promise<string> {
-  const extension = params.type === "jpeg" ? "jpg" : "png";
-  const fileName = `screenshot-${randomBytes(8).toString("hex")}.${extension}`;
-  const result = await writeExternalFileWithinRoot({
-    rootDir: params.workspaceDir,
-    path: path.join(".artifacts", "cloud-worker-browser", fileName),
-    fallbackFileName: fileName,
-    write: async (stagedPath) => {
-      await copyFile(params.sourcePath, stagedPath);
-      await chmod(stagedPath, 0o600);
-    },
-  });
-  return result.path;
-}
-
 function normalizeAttachedCdpUrl(raw: string): string {
   const parsed = URL.parse(raw);
-  const port = Number(parsed?.port);
   if (
     !parsed ||
     parsed.protocol !== "http:" ||
@@ -58,9 +33,7 @@ function normalizeAttachedCdpUrl(raw: string): string {
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.port === "" ||
-    !Number.isInteger(port) ||
-    port < 1 ||
-    port > 65_535 ||
+    Number(parsed.port) < 1 ||
     parsed.pathname !== "/" ||
     parsed.search !== "" ||
     parsed.hash !== ""
@@ -70,28 +43,27 @@ function normalizeAttachedCdpUrl(raw: string): string {
   return parsed.toString().replace(/\/$/u, "");
 }
 
-/** Create a normal Browser agent tool pinned to one raw, attach-only CDP profile. */
 export async function createAttachedBrowserToolRuntime(
   params: CreateAttachedBrowserToolRuntimeParams,
 ): Promise<AttachedBrowserToolRuntime> {
   const cdpUrl = normalizeAttachedCdpUrl(params.cdpUrl);
-  const resolved = resolveBrowserConfig({
-    enabled: true,
-    attachOnly: true,
-    cdpUrl,
-    defaultProfile: ATTACHED_PROFILE_NAME,
-    profiles: {
-      [ATTACHED_PROFILE_NAME]: {
-        driver: "openclaw",
-        attachOnly: true,
-        cdpUrl,
+  const config: OpenClawConfig = {
+    browser: {
+      enabled: true,
+      attachOnly: true,
+      cdpUrl,
+      defaultProfile: ATTACHED_PROFILE_NAME,
+      profiles: {
+        [ATTACHED_PROFILE_NAME]: {
+          driver: "openclaw",
+          attachOnly: true,
+          cdpUrl,
+        },
       },
     },
-  });
+  };
+  const resolved = resolveBrowserConfig(config.browser, config);
 
-  // Config resolution adds normal host profiles. This runtime is deliberately
-  // closed: exposing any of them would reintroduce MCP, extension, or managed
-  // browser fallback paths into an attach-only worker turn.
   resolved.profiles = {
     [ATTACHED_PROFILE_NAME]: {
       driver: "openclaw",
@@ -117,22 +89,33 @@ export async function createAttachedBrowserToolRuntime(
     }
   };
   try {
-    const tool = createBrowserTool({
-      sandboxBridgeUrl: bridge.baseUrl,
-      allowHostControl: false,
-      ...(params.agentSessionKey !== undefined ? { agentSessionKey: params.agentSessionKey } : {}),
-      ...(params.agentDir !== undefined ? { agentDir: params.agentDir } : {}),
-      ...(params.workspaceDir !== undefined ? { workspaceDir: params.workspaceDir } : {}),
-      // Worker transcript frames are bounded and inference is Gateway-proxied.
-      // Persist proof in the managed workspace, then return only a bounded receipt.
-      screenshotResultMode: "path",
-      persistScreenshot: async ({ sourcePath, type }) =>
-        await persistAttachedScreenshot({
-          sourcePath,
-          workspaceDir: params.workspaceDir,
-          type,
-        }),
-    });
+    const tool = createBrowserTool(
+      {
+        sandboxBridgeUrl: bridge.baseUrl,
+        allowHostControl: false,
+        ...(params.agentSessionKey !== undefined
+          ? { agentSessionKey: params.agentSessionKey }
+          : {}),
+        ...(params.agentDir !== undefined ? { agentDir: params.agentDir } : {}),
+        workspaceDir: params.workspaceDir,
+        screenshotResultMode: "path",
+        persistScreenshot: async ({ sourcePath }) => {
+          const { workspaceDir } = params;
+          const fileName = `screenshot-${randomBytes(8).toString("hex")}${path.extname(sourcePath)}`;
+          const result = await writeExternalFileWithinRoot({
+            rootDir: workspaceDir,
+            path: path.join(".artifacts", "cloud-worker-browser", fileName),
+            fallbackFileName: fileName,
+            write: async (stagedPath) => {
+              await copyFile(sourcePath, stagedPath);
+              await chmod(stagedPath, 0o600);
+            },
+          });
+          return result.path;
+        },
+      },
+      () => config,
+    );
     return {
       tool,
       dispose,

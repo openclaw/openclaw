@@ -8,12 +8,10 @@ import {
   LEGACY_WARM_LEASE_MAX_ENTRIES,
   projectCrabboxLegacyWarmLeases,
   WARM_IMAGE_MAX_ENTRIES,
+  type WarmAllocationRecord,
+  type WarmImageRecord,
+  type WarmProfileRecord,
 } from "./src/crabbox-worker-warm-image-records.js";
-import type {
-  WarmAllocationRecord,
-  WarmImageRecord,
-  WarmProfileRecord,
-} from "./src/crabbox-worker-warm-image-store.js";
 
 type LegacyWarmImageRecord = Omit<
   WarmImageRecord,
@@ -146,7 +144,6 @@ function migrateImage({
   operation: _operation,
   ...image
 }: LegacyWarmImageRecord): WarmImageRecord {
-  // Historical use includes background forks; it cannot establish actual demand.
   return { ...image, lastDemandAtMs: null, preparationKey: null, cacheKey: null, purpose: null };
 }
 
@@ -167,6 +164,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
     id: "crabbox-warm-profile-v3",
     label: "Crabbox warm profiles",
     doctorOnly: true,
+    collectBackupResources: () => [],
     async detectLegacyState({ context }) {
       const images = await context
         .openPluginStateKeyedStore<unknown>({
@@ -252,11 +250,23 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
           continue;
         }
         try {
-          // The maintenance owner excludes the Gateway; compare again so a changed row
-          // cannot lose a paid capture or retirement obligation during publication.
-          const changed = await store.update?.(key, (current) =>
-            JSON.stringify(current) === JSON.stringify(value) ? migrated : undefined,
-          );
+          let changed = false;
+          if (store.observe && store.compareAndApply) {
+            const serialized = JSON.stringify(value);
+            let observation = await store.observe(key);
+            while (JSON.stringify(observation.value) === serialized) {
+              const result = await store.compareAndApply(key, observation.comparison, {
+                operation: "update",
+                action: "set",
+                value: migrated,
+              });
+              if (result.status !== "conflict") {
+                changed = result.status === "applied";
+                break;
+              }
+              observation = result.current;
+            }
+          }
           if (changed) {
             changes.push(
               `Migrated Crabbox warm profile ${key}, preserving resource obligations without inventing preparation, cache identity, purpose or demand.`,

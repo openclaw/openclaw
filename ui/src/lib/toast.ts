@@ -1,314 +1,501 @@
-import { html, nothing, type TemplateResult } from "lit";
-import { state } from "lit/decorators.js";
-import { styleMap } from "lit/directives/style-map.js";
-import { icons } from "../components/icons.ts";
-import { t } from "../i18n/index.ts";
-import { OpenClawLightDomContentsElement } from "../lit/openclaw-element.ts";
-import { formatUiExternalText } from "./format-error.ts";
+import type { AgentIdentity } from "./identity-avatar-view.ts";
+import { acquireNativeOverlayCutouts } from "./native-overlay-occlusion.ts";
+import { listen } from "./reactive/listener.ts";
 
 type ToastDismissReason = "action" | "dismiss" | "disconnected" | "replaced" | "timeout";
 
+export type ToastSeverity = "success" | "info" | "warning" | "error" | "progress";
+
 export type ToastOptions = {
-  /** A template lets a message name a destination the operator can actually open,
-   * instead of spelling out a settings path the toast then makes them find. */
-  message: string | TemplateResult;
-  /** Positions a compact toast at the top center of the owning surface. */
+  message: string | Node;
+  dedupeKey?: string;
+  description?: string;
   anchor?: Element;
-  anchorTopOffset?: number;
-  /** Bottom placement suits settings feedback without covering the page heading. */
-  placement?: "top" | "bottom";
-  icon?: TemplateResult;
+  placement?: ToastPlacement;
+  severity: ToastSeverity | undefined;
+  avatar?: AgentIdentity;
   actionLabel?: string;
-  onAction?: () => void;
+  actionHref?: string;
+  actionPrimary?: boolean;
+  onAction?: (event?: MouseEvent) => void;
   onDismiss?: (reason: ToastDismissReason) => void;
-  durationMs?: number;
-  /** Wait behind the active toast instead of replacing it. */
-  fifo?: boolean;
+  durationMs?: number | null;
+  dismissible?: boolean;
+  signal?: AbortSignal;
 };
 
-const DEFAULT_TOAST_DURATION_MS = 6_000;
-const TOAST_EXIT_FALLBACK_MS = 450;
+export type ToastPlacement = "top-center" | "top-right";
+export type ToastLane = ToastPlacement | "anchored";
+export const TOAST_LANES = ["top-center", "top-right"] as const satisfies ToastPlacement[];
 
-function resolveToastAnchorRect(anchor: Element | undefined) {
+export type ToastEntry = {
+  readonly id: number;
+  readonly options: ToastOptions;
+  readonly lane: ToastLane;
+  readonly depth?: number;
+  readonly active: boolean;
+};
+
+export const TOAST_VISIBLE_LIMIT = 3;
+const TOAST_DURATION_MS: Record<ToastSeverity | "neutral", number> = {
+  neutral: 6_000,
+  success: 6_000,
+  info: 6_000,
+  progress: 6_000,
+  warning: 8_000,
+  error: 10_000,
+};
+const TOAST_EXIT_MS = 200;
+const ANCHORED_EXIT_FALLBACK_MS = 450;
+
+export function resolveToastAnchorRect(anchor: Element | undefined) {
   const rect = anchor?.isConnected ? anchor.getBoundingClientRect() : null;
   return rect && rect.width > 0 ? rect : null;
 }
 
 function activeModalToastLayer() {
-  return [...(document.openClawModalLayers ?? [])].findLast((candidate) => candidate.isConnected);
+  const owner = [...(document.openClawModalLayers ?? [])]
+    .findLast((candidate) => candidate.isConnected)
+    ?.closest("openclaw-modal-dialog");
+  const container = owner?.getOverlayContainer();
+  return owner && container ? { owner, container } : undefined;
 }
 
 function restingToastLayer() {
+  const connected = [...toastContainers].filter(([element]) => element.isConnected);
   return (
-    document.querySelector(".shell-nav[aria-modal='true']") ?? document.querySelector(".shell")
+    connected.findLast(
+      ([element, role]) => role === "drawer" && element.ariaModal === "true",
+    )?.[0] ?? connected.findLast(([, role]) => role === "shell")?.[0]
   );
 }
 
-// Outcomes reported during startup (a restored post-update result, for example)
-// race the shell that owns the host element. Hold the latest one instead of
-// dropping it, so no caller's message disappears because it arrived too early.
-let queuedToast: ToastOptions | null = null;
+const toastContainers = new Map<HTMLElement, "shell" | "drawer">();
+const connectedHosts = new Set<OpenClawToastHost>();
 
-class OpenClawToastHost extends OpenClawLightDomContentsElement {
-  @state() private toast: ToastOptions | null = null;
-  @state() private active = false;
-  private readonly toastQueue: ToastOptions[] = [];
-  private dismissTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
-  private exitTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
-  private exitReason: ToastDismissReason | null = null;
-  private remainingMs = 0;
-  private deadline = 0;
-  private hovered = false;
+export function registerToastContainer(element: HTMLElement, role: "shell" | "drawer") {
+  toastContainers.set(element, role);
+  return () => toastContainers.delete(element);
+}
 
-  private syncPlacement() {
-    this.dataset.toastPlacement = this.parentElement?.matches(".shell") ? "shell" : "overlay";
+const queuedToasts: ToastOptions[] = [];
+
+type LiveToast = {
+  id: number;
+  options: ToastOptions;
+  lane: ToastLane;
+  remainingMs: number;
+  deadline: number;
+  timer?: ReturnType<typeof globalThis.setTimeout>;
+  exitTimer?: ReturnType<typeof globalThis.setTimeout>;
+  stopAbort?: () => void;
+  leaving: boolean;
+};
+
+let nextToastId = 1;
+
+function toastLane(options: ToastOptions): ToastLane {
+  return resolveToastAnchorRect(options.anchor) ? "anchored" : (options.placement ?? "top-center");
+}
+
+class ToastOwner {
+  constructor(private readonly host: OpenClawToastHost) {}
+  private live: LiveToast[] = [];
+  private readonly hovered = new Set<ToastLane>();
+  private readonly focused = new Set<ToastLane>();
+  private readonly lanes = new Map<ToastLane, HTMLElement>();
+  private touchOpen: ToastLane | undefined;
+  private stopTouchClose: (() => void) | undefined;
+  private publishPending = false;
+  private homeLayer: HTMLElement | undefined;
+  private stopPlacementSync: (() => void) | undefined;
+  private stopModalWatch: (() => void) | undefined;
+  private stopModalHandoff: (() => void) | undefined;
+  private releaseCutouts: (() => void) | undefined;
+
+  laneElement(lane: ToastLane, element: HTMLElement | undefined) {
+    if (element) {
+      this.lanes.set(lane, element);
+    } else {
+      this.lanes.delete(lane);
+    }
   }
 
-  override connectedCallback() {
-    super.connectedCallback();
-    this.syncPlacement();
-    // Moving the light-DOM host can drop focus without a focusout event.
-    this.hovered = this.querySelector(".app-toast")?.matches(":hover") ?? false;
-    this.syncDismissTimer();
-    const pending = queuedToast;
-    queuedToast = null;
-    if (pending) {
+  hover(lane: ToastLane, hovered: boolean) {
+    this.setHeld(this.hovered, lane, hovered);
+  }
+
+  focus(lane: ToastLane, focused: boolean) {
+    this.setHeld(this.focused, lane, focused);
+  }
+
+  touch(lane: ToastLane) {
+    if (this.touchOpen === lane) {
+      return;
+    }
+    this.closeTouch();
+    this.touchOpen = lane;
+    this.stopTouchClose = listen(this.host.ownerDocument, "pointerdown", (event) => {
+      const element = this.lanes.get(lane);
+      if (!(event.target instanceof Node && element?.contains(event.target))) {
+        this.closeTouch();
+        this.publish();
+      }
+    });
+    this.publish();
+  }
+
+  private closeTouch() {
+    this.stopTouchClose?.();
+    this.stopTouchClose = undefined;
+    this.touchOpen = undefined;
+  }
+
+  private setHeld(set: Set<ToastLane>, lane: ToastLane, held: boolean) {
+    if (set.has(lane) === held) {
+      return;
+    }
+    if (held) {
+      set.add(lane);
+    } else {
+      set.delete(lane);
+    }
+    this.publish();
+  }
+
+  private laneHasFocus(lane: ToastLane) {
+    const element = this.lanes.get(lane);
+    const root = element?.getRootNode();
+    const active = root instanceof ShadowRoot ? root.activeElement : document.activeElement;
+    return Boolean(element?.isConnected && active && element.contains(active));
+  }
+
+  private isOpen(lane: ToastLane) {
+    return this.hovered.has(lane) || this.focused.has(lane) || this.touchOpen === lane;
+  }
+
+  connect() {
+    connectedHosts.add(this.host);
+    this.stopModalWatch ??= listen(this.host.ownerDocument, "overlay-after-show", (event) => {
+      const overlay = event.composedPath()[0];
+      if (
+        this.live.length > 0 &&
+        overlay instanceof HTMLElement &&
+        overlay.localName === "openclaw-modal-dialog"
+      ) {
+        this.moveToActiveModal();
+      }
+    });
+    this.stopPlacementSync?.();
+    this.stopPlacementSync = undefined;
+    const inModal = Boolean(this.host.closest("openclaw-modal-dialog"));
+    if (!inModal) {
+      const parent = this.host.parentElement;
+      this.homeLayer =
+        parent !== this.host.ownerDocument.body &&
+        parent !== this.host.ownerDocument.documentElement
+          ? (parent ?? undefined)
+          : undefined;
+    }
+    const homeLayer = this.homeLayer;
+    if (inModal && homeLayer) {
+      const syncPlacement = () =>
+        this.host.style.setProperty(
+          "--app-toast-shell-top",
+          getComputedStyle(homeLayer).getPropertyValue("--app-toast-shell-top"),
+        );
+      syncPlacement();
+      this.stopPlacementSync = listen(window, "resize", syncPlacement);
+    } else {
+      this.host.style.removeProperty("--app-toast-shell-top");
+    }
+    this.host.popover = "manual";
+    this.host.dataset.toastPlacement = this.homeLayer?.matches(".shell") ? "shell" : "overlay";
+    this.syncPresentation();
+    this.focused.clear();
+    for (const [lane, element] of this.lanes) {
+      if (element.matches(":hover")) {
+        this.hovered.add(lane);
+      } else {
+        this.hovered.delete(lane);
+      }
+    }
+    this.publish();
+    for (const pending of queuedToasts.splice(0)) {
       this.show(pending);
     }
   }
 
-  override disconnectedCallback() {
-    super.disconnectedCallback();
-    // append() relocations reconnect before reactions run. Keep the notification
-    // and its deadline; only a real removal dismisses or returns it from a modal.
-    if (this.isConnected) {
+  disconnect() {
+    if (this.host.isConnected) {
       return;
     }
-    const target = activeModalToastLayer() ?? restingToastLayer();
-    if (this.parentElement?.localName === "openclaw-modal-dialog" && target) {
-      target.append(this);
-    } else {
-      this.dismiss("disconnected");
+    this.stopPlacementSync?.();
+    this.stopPlacementSync = undefined;
+    this.stopModalWatch?.();
+    this.stopModalWatch = undefined;
+    this.stopModalHandoff?.();
+    this.stopModalHandoff = undefined;
+    connectedHosts.delete(this.host);
+    this.releaseCutouts?.();
+    this.releaseCutouts = undefined;
+    if (this.host.closest("openclaw-modal-dialog") && this.restorePresentationLayer()) {
+      return;
     }
+    this.homeLayer = undefined;
+    this.hovered.clear();
+    this.focused.clear();
+    this.closeTouch();
+    for (const toast of this.live.slice()) {
+      this.finish(toast, "disconnected");
+    }
+  }
+
+  restorePresentationLayer(): boolean {
+    if (this.moveToActiveModal()) {
+      return true;
+    }
+    const target =
+      restingToastLayer() ?? (this.homeLayer?.isConnected ? this.homeLayer : undefined);
+    if (!target) {
+      return false;
+    }
+    target.append(this.host);
+    return true;
+  }
+
+  moveToActiveModal(): boolean {
+    const modal = activeModalToastLayer();
+    if (!modal) {
+      return false;
+    }
+    if (this.host.parentElement !== modal.container) {
+      this.stopModalHandoff?.();
+      this.stopModalHandoff = listen(modal.owner, "overlay-after-hide", (event) => {
+        if (event.target === modal.owner) {
+          this.stopModalHandoff?.();
+          this.stopModalHandoff = undefined;
+          queueMicrotask(() => this.restorePresentationLayer());
+        }
+      });
+      modal.container.append(this.host);
+    }
+    return true;
   }
 
   show(options: ToastOptions) {
-    if (options.fifo && this.toast) {
-      this.toastQueue.push(options);
+    if (options.signal?.aborted) {
       return;
     }
-    this.finishDismiss(this.exitReason ?? "replaced");
-    this.toast = options;
-    this.active = true;
-    this.exitReason = null;
-    this.remainingMs = options.durationMs ?? DEFAULT_TOAST_DURATION_MS;
-    this.syncDismissTimer();
-  }
-
-  override updated() {
-    // Lit can retain a focused child on replacement, or remove the action that
-    // held focus. Reconcile after rendering rather than inheriting stale focus.
-    if (!this.toast) {
-      this.hovered = false;
+    const lane = toastLane(options);
+    for (const toast of this.live) {
+      if (
+        !toast.leaving &&
+        toast.lane === lane &&
+        (lane === "anchored" ||
+          (options.dedupeKey !== undefined
+            ? toast.options.dedupeKey === options.dedupeKey
+            : toast.options.dedupeKey === undefined &&
+              typeof options.message === "string" &&
+              toast.options.message === options.message))
+      ) {
+        if (
+          options.dedupeKey &&
+          options.durationMs === null &&
+          toast.options.durationMs === null &&
+          toast.options.signal === options.signal
+        ) {
+          toast.options = options;
+          this.publish();
+          return;
+        }
+        this.finish(toast, "replaced");
+      }
     }
-    this.syncDismissTimer();
+    const id = nextToastId++;
+    this.live.unshift({
+      id,
+      options,
+      lane,
+      remainingMs: options.durationMs ?? TOAST_DURATION_MS[options.severity ?? "neutral"],
+      deadline: 0,
+      leaving: false,
+      stopAbort:
+        options.signal &&
+        listen(options.signal, "abort", () => this.dismiss(id, "dismiss"), { once: true }),
+    });
+    this.publish();
   }
 
-  private syncDismissTimer(focused?: boolean) {
-    if (!this.toast || !this.active || !this.isConnected) {
+  dismiss(id: number, reason: ToastDismissReason) {
+    const toast = this.live.find((candidate) => candidate.id === id);
+    if (!toast || toast.leaving) {
       return;
     }
-    const root = this.getRootNode();
-    const active =
-      root instanceof ShadowRoot ? root.activeElement : this.ownerDocument.activeElement;
-    const hasFocus = focused ?? this.contains(active);
-    if (this.hovered || hasFocus) {
-      if (this.dismissTimer !== null) {
-        this.remainingMs = Math.max(0, this.deadline - performance.now());
-        globalThis.clearTimeout(this.dismissTimer);
-        this.dismissTimer = null;
-      }
-    } else if (this.dismissTimer === null) {
-      this.deadline = performance.now() + this.remainingMs;
-      this.dismissTimer = globalThis.setTimeout(() => this.dismiss("timeout"), this.remainingMs);
-    }
-  }
-
-  private clearDismissTimer() {
-    if (this.dismissTimer !== null) {
-      globalThis.clearTimeout(this.dismissTimer);
-      this.dismissTimer = null;
-    }
-    if (this.exitTimer !== null) {
-      globalThis.clearTimeout(this.exitTimer);
-      this.exitTimer = null;
-    }
-  }
-
-  private finishDismiss(reason: ToastDismissReason) {
-    const toast = this.toast;
-    this.clearDismissTimer();
-    this.active = false;
-    this.exitReason = null;
-    this.toast = null;
-    toast?.onDismiss?.(reason);
-    if (reason === "disconnected") {
-      this.hovered = false;
-      const queued = this.toastQueue.splice(0);
-      for (const pending of queued) {
-        pending.onDismiss?.("disconnected");
-      }
-    } else if (reason !== "replaced") {
-      const next = this.toastQueue.shift();
-      if (next) {
-        this.show(next);
-      }
-    }
-  }
-
-  private dismiss(reason: ToastDismissReason) {
-    const toast = this.toast;
-    if (!toast) {
-      return;
-    }
-    this.clearDismissTimer();
+    this.pause(toast);
     if (
       (reason !== "dismiss" && reason !== "timeout") ||
-      !this.isConnected ||
-      globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
-      !resolveToastAnchorRect(toast.anchor)
+      !this.host.isConnected ||
+      globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches
     ) {
-      this.finishDismiss(reason);
+      this.finish(toast, reason);
       return;
     }
-    this.active = false;
-    this.exitReason = reason;
-    this.exitTimer = globalThis.setTimeout(() => {
-      if (this.toast === toast) {
-        this.finishDismiss(reason);
-      }
-    }, TOAST_EXIT_FALLBACK_MS);
+    toast.leaving = true;
+    toast.exitTimer = globalThis.setTimeout(
+      () => this.finish(toast, reason),
+      toast.lane === "anchored" ? ANCHORED_EXIT_FALLBACK_MS : TOAST_EXIT_MS,
+    );
+    this.publish();
   }
 
-  override render() {
-    const toast = this.toast;
-    if (!toast) {
-      return nothing;
+  dismissAll(reason: ToastDismissReason) {
+    for (const toast of this.live.slice()) {
+      this.finish(toast, reason);
     }
-    const anchorRect = resolveToastAnchorRect(toast.anchor);
-    return html`
-      <div
-        class="app-toast ${anchorRect ? "app-toast--anchored" : toast.placement === "bottom" ? "app-toast--bottom" : ""}"
-        data-active=${this.active ? "true" : "false"}
-        style=${styleMap(
-          anchorRect
-            ? {
-                "--app-toast-anchor-center": `${anchorRect.left + anchorRect.width / 2}px`,
-                "--app-toast-anchor-top": `${anchorRect.top + (toast.anchorTopOffset ?? 0)}px`,
-                "--app-toast-anchor-width": `${anchorRect.width}px`,
-              }
-            : {},
-        )}
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        @pointerenter=${() => {
-          this.hovered = true;
-          this.syncDismissTimer();
-        }}
-        @pointerleave=${() => {
-          this.hovered = false;
-          this.syncDismissTimer();
-        }}
-        @focusin=${() => this.syncDismissTimer(true)}
-        @focusout=${(event: FocusEvent) => {
-          // relatedTarget keeps transfers between Undo, links, and Dismiss paused.
-          this.syncDismissTimer(
-            event.relatedTarget instanceof Node && this.contains(event.relatedTarget),
-          );
-        }}
-        @transitionend=${(event: TransitionEvent) => {
-          if (
-            event.target === event.currentTarget &&
-            event.propertyName === "opacity" &&
-            !this.active &&
-            this.exitReason
-          ) {
-            this.finishDismiss(this.exitReason);
-          }
-        }}
-      >
-        ${
-          toast.icon
-            ? html`<span class="app-toast__icon" aria-hidden="true">${toast.icon}</span>`
-            : nothing
-        }
-        <span class="app-toast__message"
-          >${
-            typeof toast.message === "string" ? formatUiExternalText(toast.message) : toast.message
-          }</span
-        >
-        ${
-          toast.actionLabel && toast.onAction
-            ? html`
-                <button
-                  type="button"
-                  class="app-toast__action"
-                  @click=${() => {
-                    this.dismiss("action");
-                    toast.onAction?.();
-                  }}
-                >
-                  ${toast.actionLabel}
-                </button>
-              `
-            : nothing
-        }
-        <button
-          type="button"
-          class="app-toast__dismiss"
-          aria-label=${t("common.dismiss")}
-          @click=${() => this.dismiss("dismiss")}
-        >
-          ${icons.x}
-        </button>
-      </div>
-    `;
   }
+
+  transitionEnd(id: number) {
+    const toast = this.live.find((candidate) => candidate.id === id);
+    if (toast?.leaving) {
+      this.finish(toast, "dismiss");
+    }
+  }
+
+  private finish(toast: LiveToast, reason: ToastDismissReason) {
+    if (!this.live.includes(toast)) {
+      return;
+    }
+    this.pause(toast);
+    globalThis.clearTimeout(toast.exitTimer);
+    toast.stopAbort?.();
+    this.live = this.live.filter((candidate) => candidate !== toast);
+    if (!this.live.some((candidate) => candidate.lane === toast.lane)) {
+      this.hovered.delete(toast.lane);
+      this.focused.delete(toast.lane);
+      if (this.touchOpen === toast.lane) {
+        this.closeTouch();
+      }
+    }
+    toast.options.onDismiss?.(reason);
+    this.publish();
+  }
+
+  private pause(toast: LiveToast) {
+    if (toast.timer !== undefined) {
+      toast.remainingMs = Math.max(0, toast.deadline - performance.now());
+      globalThis.clearTimeout(toast.timer);
+      toast.timer = undefined;
+    }
+  }
+
+  private syncTimers() {
+    if (!this.host.isConnected) {
+      return;
+    }
+    const depth = new Map<ToastLane, number>();
+    for (const toast of this.live) {
+      if (toast.leaving) {
+        continue;
+      }
+      const index = depth.get(toast.lane) ?? 0;
+      depth.set(toast.lane, index + 1);
+      if (
+        toast.options.durationMs === null ||
+        this.isOpen(toast.lane) ||
+        index >= TOAST_VISIBLE_LIMIT
+      ) {
+        this.pause(toast);
+      } else if (toast.timer === undefined) {
+        toast.deadline = performance.now() + toast.remainingMs;
+        toast.timer = globalThis.setTimeout(() => {
+          toast.timer = undefined;
+          this.dismiss(toast.id, "timeout");
+        }, toast.remainingMs);
+      }
+    }
+  }
+
+  private publish() {
+    const depth = new Map<ToastLane, number>();
+    this.host.toasts = this.live.map((toast) => {
+      if (toast.leaving) {
+        return { id: toast.id, options: toast.options, lane: toast.lane, active: false };
+      }
+      const index = depth.get(toast.lane) ?? 0;
+      depth.set(toast.lane, index + 1);
+      return { id: toast.id, options: toast.options, lane: toast.lane, depth: index, active: true };
+    });
+    this.host.open = TOAST_LANES.filter((lane) => this.isOpen(lane));
+    this.syncTimers();
+  }
+
+  private syncPresentation() {
+    if (!this.host.isConnected) {
+      return;
+    }
+    if (this.host.toasts.length > 0) {
+      this.host.showPopover();
+      this.releaseCutouts ??= acquireNativeOverlayCutouts(() => [
+        ...this.host.getElementsByClassName("app-toast"),
+        ...this.host.getElementsByClassName("app-toast__dismiss"),
+      ]);
+    } else {
+      this.host.hidePopover();
+      this.releaseCutouts?.();
+      this.releaseCutouts = undefined;
+    }
+  }
+
+  afterPropertyChange() {
+    if (this.publishPending) {
+      return;
+    }
+    this.publishPending = true;
+    queueMicrotask(() => {
+      void this.host.updateComplete.then(() => {
+        this.publishPending = false;
+        this.syncPresentation();
+        const lost = [...this.focused].filter((lane) => !this.laneHasFocus(lane));
+        if (lost.length > 0) {
+          for (const lane of lost) {
+            this.focused.delete(lane);
+          }
+          this.publish();
+        }
+      });
+    });
+  }
+}
+
+export type ToastProperties = { toasts: readonly ToastEntry[]; open: readonly ToastPlacement[] };
+export type ToastMethods = { show(options: ToastOptions): void };
+type OpenClawToastHost = HTMLElement &
+  ToastProperties &
+  ToastMethods & {
+    readonly updateComplete: Promise<boolean>;
+  };
+const owners = new WeakMap<OpenClawToastHost, ToastOwner>();
+export function toastOwnerFor(host: OpenClawToastHost) {
+  let owner = owners.get(host);
+  if (!owner) {
+    owner = new ToastOwner(host);
+    owners.set(host, owner);
+  }
+  return owner;
 }
 
 export function showToast(options: ToastOptions): boolean {
   if (typeof document === "undefined") {
     return false;
   }
-  const host = document.querySelector<OpenClawToastHost>("openclaw-toast-host");
+  const host = [...connectedHosts].find((candidate) => candidate.isConnected);
   if (!host) {
-    queuedToast = options;
+    queuedToasts.push(options);
     return false;
   }
-  const modal = activeModalToastLayer();
-  if (modal && host.parentElement !== modal) {
-    modal.append(host);
-    const handoff = (event: Event) => {
-      if (event.target !== modal) {
-        return;
-      }
-      modal.removeEventListener("wa-after-hide", handoff);
-      queueMicrotask(() => (activeModalToastLayer() ?? restingToastLayer())?.append(host));
-    };
-    modal.addEventListener("wa-after-hide", handoff);
-  }
-  host.show(options);
+  const owner = toastOwnerFor(host);
+  owner.moveToActiveModal();
+  owner.show(options);
   return true;
-}
-
-// Guarded so DOM-free (node) consumers of send-failure surfacing can load this module.
-if (typeof customElements !== "undefined" && !customElements.get("openclaw-toast-host")) {
-  customElements.define("openclaw-toast-host", OpenClawToastHost);
-}
-
-declare global {
-  interface HTMLElementTagNameMap {
-    "openclaw-toast-host": OpenClawToastHost;
-  }
 }

@@ -13,8 +13,6 @@ const AVATAR_PROBE_SIZE = 40;
 const AVATAR_PROBE_MAX_BYTES = 256 * 1024;
 const AVATAR_PROBE_TIMEOUT_MS = 8000;
 const AVATAR_SIZE = 48;
-// The 5,000-PR history query can take about a minute; preserve healthy pagination
-// headroom while bounding a stalled GitHub CLI process.
 const GH_COMMAND_TIMEOUT_MS = 120_000;
 const CLAWTRIBUTORS_START = "<!-- clawtributors:start -->";
 const CLAWTRIBUTORS_END = "<!-- clawtributors:end -->";
@@ -67,7 +65,6 @@ for (const login of ensureLogins) {
 const linesByLogin = new Map<string, number>();
 const firstCommitByLogin = new Map<string, string>();
 
-// %x1f = unit separator to avoid collisions with author names containing "|"
 const log = run("git log --reverse --format=%aN%x1f%aE%x1f%aI --numstat");
 
 let currentName: string | null = null;
@@ -83,7 +80,6 @@ for (const line of log.split("\n")) {
     currentName = name?.trim() ?? null;
     currentEmail = email?.trim().toLowerCase() ?? null;
 
-    // Track first commit date per login (log is --reverse so first seen = earliest)
     if (currentName && date) {
       const login = resolveLogin(currentName, currentEmail);
       if (login) {
@@ -105,7 +101,6 @@ for (const line of log.split("\n")) {
     continue;
   }
 
-  // Skip docs paths so bulk-generated i18n scaffolds don't inflate rankings
   const filePath = expectDefined(parts[2], "git numstat file path");
   if (filePath.startsWith("docs/")) {
     continue;
@@ -156,7 +151,6 @@ for (const login of prRaw.split("\n")) {
   prsByLogin.set(trimmed, (prsByLogin.get(trimmed) ?? 0) + 1);
 }
 
-// Repo epoch for tenure calculation (root commit date)
 const rootCommit = run("git rev-list --max-parents=0 HEAD").split("\n")[0];
 const repoEpochStr = run(`git log --format=%aI -1 ${rootCommit}`);
 const repoEpoch = new Date(repoEpochStr.slice(0, 10)).getTime();
@@ -164,12 +158,6 @@ const nowDate = new Date().toISOString().slice(0, 10);
 const now = new Date(nowDate).getTime();
 const repoAgeDays = Math.max(1, (now - repoEpoch) / 86_400_000);
 
-// Composite score:
-//   base  = commits*2 + merged_PRs*10 + sqrt(code_LOC)
-//   tenure = 1.0 + (days_since_first_commit / repo_age)^2 * 0.5
-//   score  = base * tenure
-// Squared curve: only true early contributors get meaningful boost.
-// Day-1 = 1.5x, halfway through repo life = 1.125x, recent = ~1.0x.
 function computeTenure(firstDate: string): number {
   const daysIn = firstDate
     ? Math.max(0, (now - new Date(firstDate.slice(0, 10)).getTime()) / 86_400_000)
@@ -203,7 +191,6 @@ for (const seed of seedEntries) {
   }
   const loginKey = login?.toLowerCase();
   const userByLogin = loginKey ? apiByLogin.get(loginKey) : undefined;
-  // Avatar account IDs survive renames and cannot be claimed by a handle squatter.
   const user = accountId
     ? userByLogin?.id === accountId
       ? userByLogin
@@ -275,14 +262,14 @@ for (const item of contributors) {
       login: user.login,
       display: pickDisplay(baseName, user.login),
       html_url: user.html_url,
-      avatar_url: normalizeAvatar(user.avatar_url),
+      avatar_url: user.avatar_url,
       ...contributionStats(key),
     });
   } else {
     existing.login = user.login;
     existing.display = pickDisplay(baseName, user.login, existing.display);
     existing.html_url = user.html_url;
-    existing.avatar_url = normalizeAvatar(user.avatar_url);
+    existing.avatar_url = user.avatar_url;
     const stats = contributionStats(key, existing.firstCommitDate);
     existing.lines = Math.max(existing.lines, stats.lines);
     existing.commits = Math.max(existing.commits, stats.commits);
@@ -296,17 +283,14 @@ for (const login of linesByLogin.keys()) {
   if (entriesByKey.has(login)) {
     continue;
   }
-  let user = apiByLogin.get(login);
-  if (!user) {
-    user = fetchUser(login) || undefined;
-  }
+  const user = apiByLogin.get(login) ?? fetchUser(login);
   if (user) {
     entriesByKey.set(login, {
       key: login,
       login: user.login,
       display: displayName[user.login.toLowerCase()] ?? user.login,
       html_url: user.html_url,
-      avatar_url: normalizeAvatar(user.avatar_url),
+      avatar_url: user.avatar_url,
       ...contributionStats(login),
     });
   }
@@ -326,9 +310,6 @@ const markdownLines: string[] = [];
 for (let i = 0; i < visibleEntries.length; i += PER_LINE) {
   const chunk = visibleEntries.slice(i, i + PER_LINE);
   const parts = chunk.map((entry) => {
-    // Fixed 48px tiles: GitHub's avatar resizer sometimes ignores `s=48`
-    // (default identicons come back 420px) and never upscales tiny source
-    // avatars, so markdown images render off-grid without explicit sizing.
     const alt = escapeHtmlAttribute(entry.display);
     const image = `<img src="${entry.avatar_url}" width="48" height="48" alt="${alt}">`;
     return entry.html_url ? `<a href="${entry.html_url}">${image}</a>` : image;
@@ -338,7 +319,11 @@ for (let i = 0; i < visibleEntries.length; i += PER_LINE) {
 
 const block = `${CLAWTRIBUTORS_START}\n${markdownLines.join("\n")}\n${CLAWTRIBUTORS_END}`;
 const hiddenBlock = buildHiddenReadmeBlock(entries, visibleEntries);
-const hiddenRange = findHiddenReadmeRange(currentReadme);
+const hiddenRange = findMarkerRange(
+  currentReadme,
+  CLAWTRIBUTORS_HIDDEN_START,
+  CLAWTRIBUTORS_HIDDEN_END,
+);
 const readmeWithoutMeta = hiddenRange
   ? `${currentReadme.slice(0, hiddenRange.start)}${currentReadme.slice(hiddenRange.end)}`
   : currentReadme;
@@ -389,19 +374,13 @@ function runGh(args: string[]): string {
 }
 
 function parsePaginatedJson(rawLocal: string): unknown[] {
-  const items: unknown[] = [];
-  for (const line of rawLocal.split("\n")) {
-    if (!line.trim()) {
-      continue;
-    }
-    const parsed = JSON.parse(line);
-    if (Array.isArray(parsed)) {
-      items.push(...parsed);
-    } else {
-      items.push(parsed);
-    }
-  }
-  return items;
+  return rawLocal
+    .split("\n")
+    .filter((line) => line.trim())
+    .flatMap((line): unknown[] => {
+      const parsed: unknown = JSON.parse(line);
+      return Array.isArray(parsed) ? parsed : [parsed];
+    });
 }
 
 function normalizeMap(map: Record<string, string>): Record<string, string> {
@@ -420,25 +399,17 @@ function parseCount(value: string): number {
   return /^\d+$/.test(value) ? Number(value) : 0;
 }
 
-function isValidLogin(login: string): boolean {
-  if (!/^[A-Za-z0-9-]{1,39}$/.test(login)) {
-    return false;
-  }
-  if (login.startsWith("-") || login.endsWith("-")) {
-    return false;
-  }
-  if (login.includes("--")) {
-    return false;
-  }
-  return true;
-}
-
 function normalizeLogin(login: string | null): string | null {
   if (!login) {
     return null;
   }
   const trimmed = login.trim();
-  return isValidLogin(trimmed) ? trimmed : null;
+  return /^[A-Za-z0-9-]{1,39}$/.test(trimmed) &&
+    !trimmed.startsWith("-") &&
+    !trimmed.endsWith("-") &&
+    !trimmed.includes("--")
+    ? trimmed
+    : null;
 }
 
 function normalizeAvatar(url: string): string {
@@ -808,14 +779,14 @@ function parseReadmeEntries(
 }
 
 function parseHiddenReadmeLogins(content: string): string[] {
-  const rangeLocal = findHiddenReadmeRange(content);
+  const rangeLocal = findMarkerRange(content, CLAWTRIBUTORS_HIDDEN_START, CLAWTRIBUTORS_HIDDEN_END);
   if (!rangeLocal) {
     return [];
   }
   const blockLocal = content.slice(rangeLocal.start, rangeLocal.end);
   return blockLocal
     .split("\n")
-    .map((line) => normalizeLogin(line.trim())?.toLowerCase() ?? null)
+    .map((line) => normalizeLogin(line)?.toLowerCase() ?? null)
     .filter((login): login is string => Boolean(login));
 }
 
@@ -838,35 +809,25 @@ function buildHiddenReadmeBlock(entriesLocal: Entry[], visibleEntriesLocal: Entr
 }
 
 function findClawtributorsRange(content: string): { start: number; end: number } | null {
-  const markerStart = content.indexOf(CLAWTRIBUTORS_START);
-  const markerEnd = content.indexOf(CLAWTRIBUTORS_END, markerStart);
-  if (markerStart !== -1 && markerEnd !== -1) {
-    return {
-      start: markerStart,
-      end: markerEnd + CLAWTRIBUTORS_END.length,
-    };
-  }
-
-  const legacyStart = content.indexOf('<p align="left">');
-  const legacyEnd = content.indexOf("</p>", legacyStart);
-  if (legacyStart === -1 || legacyEnd === -1) {
-    return null;
-  }
-  return {
-    start: legacyStart,
-    end: legacyEnd + "</p>".length,
-  };
+  return (
+    findMarkerRange(content, CLAWTRIBUTORS_START, CLAWTRIBUTORS_END) ??
+    findMarkerRange(content, '<p align="left">', "</p>")
+  );
 }
 
-function findHiddenReadmeRange(content: string): { start: number; end: number } | null {
-  const markerStart = content.indexOf(CLAWTRIBUTORS_HIDDEN_START);
-  const markerEnd = content.indexOf(CLAWTRIBUTORS_HIDDEN_END, markerStart);
+function findMarkerRange(
+  content: string,
+  start: string,
+  end: string,
+): { start: number; end: number } | null {
+  const markerStart = content.indexOf(start);
+  const markerEnd = content.indexOf(end, markerStart);
   if (markerStart === -1 || markerEnd === -1) {
     return null;
   }
   return {
     start: markerStart,
-    end: markerEnd + CLAWTRIBUTORS_HIDDEN_END.length,
+    end: markerEnd + end.length,
   };
 }
 
@@ -887,15 +848,5 @@ function pickDisplay(
   login: string,
   existing?: string,
 ): string {
-  const key = login.toLowerCase();
-  if (displayName[key]) {
-    return displayName[key];
-  }
-  if (existing) {
-    return existing;
-  }
-  if (baseName) {
-    return baseName;
-  }
-  return login;
+  return displayName[login.toLowerCase()] || existing || baseName || login;
 }

@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-// Canonical shared-SQLite store for managed outgoing image metadata.
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -8,12 +7,13 @@ import {
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { captureChannelReadAuthority } from "../shared/channel-read-authority.js";
 import { createKeyedFifoLeaseRegistry } from "../shared/keyed-fifo-lease.js";
+import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import type { ManagedImageRecordMutation } from "./managed-image-record-store.kernel.js";
 import type {
   ManagedImageRecord,
   ManagedImageRecordAttachment,
-  ManagedImageRecordMutation,
   ManagedImageRecordEntry,
 } from "./managed-image-record-store.types.js";
 
@@ -43,11 +43,13 @@ export async function readManagedImageRecord(
   stateDir?: string,
   context = captureManagedImageContext(stateDir),
 ): Promise<ManagedImageRecord | null> {
-  const { executeOpenClawStateWorker } = await import("../state/openclaw-state-worker-store.js");
-  return await executeOpenClawStateWorker(context, {
-    type: "managedImages.read",
-    input: { attachmentId },
-  });
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "managedImages.read", input: { attachmentId } },
+    { context, current: true },
+  );
+  context.admission.assertCurrent();
+  return reply?.record ?? null;
 }
 
 export async function listManagedImageRecordEntries(params: {
@@ -56,20 +58,24 @@ export async function listManagedImageRecordEntries(params: {
 }): Promise<ManagedImageRecordEntry[]> {
   const context = captureManagedImageContext(params.stateDir);
   const sessionKey = params.sessionKey;
-  const { executeOpenClawStateWorker } = await import("../state/openclaw-state-worker-store.js");
-  return await executeOpenClawStateWorker(context, {
-    type: "managedImages.entries",
-    input: { sessionKey },
-  });
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "managedImages.entries", input: { sessionKey } },
+    { context, current: true },
+  );
+  context.admission.assertCurrent();
+  return reply?.entries ?? [];
 }
 
 export async function listManagedImageOriginalMediaIds(stateDir?: string): Promise<string[]> {
   const context = captureManagedImageContext(stateDir);
-  const { executeOpenClawStateWorker } = await import("../state/openclaw-state-worker-store.js");
-  return await executeOpenClawStateWorker(context, {
-    type: "managedImages.originalMediaIds",
-    input: undefined,
-  });
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "managedImages.originalMediaIds", input: undefined },
+    { context, current: true },
+  );
+  context.admission.assertCurrent();
+  return reply?.mediaIds ?? [];
 }
 
 function mutateManagedImageRecords(
@@ -123,20 +129,17 @@ function mutateManagedImageRecords(
           ) {
             throw error;
           }
-          // A lost ordinary reply cannot revoke the exact mutation's native commit.
           applied = committed.facts.result;
         }
         result = applied && result;
       }
       return result;
     } finally {
-      // The broker joins native settlement before the next attachment or cleanup may enter.
       lease?.release();
     }
   });
 }
 
-/** The file owner records this commit before separately fencing result disclosure. */
 export async function insertManagedImageRecord(
   record: ManagedImageRecord,
   stateDir?: string,
@@ -149,7 +152,6 @@ export async function insertManagedImageRecord(
   );
 }
 
-/** Reserve every referenced record before yielding; each promotion keeps its own transaction. */
 export async function attachManagedImageRecordsToMessage(params: {
   attachments: readonly Pick<ManagedImageRecordAttachment, "attachmentId" | "sessionKey">[];
   messageId: string;
@@ -168,28 +170,23 @@ export async function attachManagedImageRecordsToMessage(params: {
   return result;
 }
 
-export async function claimManagedImageRecordCleanupIfCurrent(
-  planned: ManagedImageRecord,
-  stateDir?: string,
-  context = captureManagedImageContext(stateDir),
-): Promise<boolean> {
-  const result = await mutateManagedImageRecords(
-    [{ type: "managedImages.claimCleanup", input: planned }],
-    context,
-  );
-  context.admission.assertCurrent();
-  return result;
+function createManagedImageCleanup(
+  type: "managedImages.claimCleanup" | "managedImages.deleteClaimed",
+) {
+  return async (
+    planned: ManagedImageRecord,
+    stateDir?: string,
+    context = captureManagedImageContext(stateDir),
+  ): Promise<boolean> => {
+    const result = await mutateManagedImageRecords([{ type, input: planned }], context);
+    context.admission.assertCurrent();
+    return result;
+  };
 }
 
-export async function deleteClaimedManagedImageRecord(
-  planned: ManagedImageRecord,
-  stateDir?: string,
-  context = captureManagedImageContext(stateDir),
-): Promise<boolean> {
-  const result = await mutateManagedImageRecords(
-    [{ type: "managedImages.deleteClaimed", input: planned }],
-    context,
-  );
-  context.admission.assertCurrent();
-  return result;
-}
+export const claimManagedImageRecordCleanupIfCurrent = createManagedImageCleanup(
+  "managedImages.claimCleanup",
+);
+export const deleteClaimedManagedImageRecord = createManagedImageCleanup(
+  "managedImages.deleteClaimed",
+);

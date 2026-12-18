@@ -1,4 +1,3 @@
-// Builds the root Commander program, context, help, hooks, and command registry.
 import process from "node:process";
 import { registerCoreCliCommands } from "./command-registry-core.js";
 import { createProgramContext, type ProgramContext } from "./context.js";
@@ -13,11 +12,8 @@ export function buildProgram(
 ) {
   const program = new OpenClawCommand();
   program.enablePositionalOptions();
-  // Preserve Commander-computed exit codes while still aborting parse flow.
-  // Without this, unknown nested commands can print an error
-  // but still report success when exits are intercepted.
   program.exitOverride((err) => {
-    process.exitCode = typeof err.exitCode === "number" ? err.exitCode : 1;
+    process.exitCode = err.exitCode;
     throw err;
   });
   const ctx = createProgramContext(prepared);

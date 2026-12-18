@@ -16,7 +16,6 @@ type SessionListRead = {
   lifecycleRevision?: string;
 };
 
-// Result rows carry identity, without retaining the owner's materialized metadata graph.
 const reads = new WeakMap<object, SessionListRead>();
 
 export function bindSessionListRowRead(
@@ -40,7 +39,6 @@ export function bindSessionListRowRead(
   });
 }
 
-/** Explicit tool enrichment reads the selected physical owner, never a wire-provided path. */
 export async function readSessionListRowTitleFields(row: object, requireOwner: boolean) {
   const selected = reads.get(row);
   if (!selected) {
@@ -64,7 +62,6 @@ export async function readSessionListRowTitleFields(row: object, requireOwner: b
   });
 }
 
-/** Finalize buffered enrichment inside one current owner read, without a later await. */
 export async function withCurrentSessionListRows<T>(
   rows: readonly object[],
   consume: (visible: readonly boolean[]) => T,
@@ -75,7 +72,6 @@ export async function withCurrentSessionListRows<T>(
   }
   const captured = rows.map((row) => reads.get(row));
   if (!requireOwner && captured.every((read) => !read)) {
-    // A remote client consumes independently authorized RPC responses, not a local owner view.
     return consume(rows.map(() => true));
   }
   const selected = captured.map((read) => {
@@ -122,7 +118,7 @@ export async function withCurrentSessionListRows<T>(
         }
         return (
           !presentation.authorizeDescription(query) &&
-          presentation.sharing.entryFilter?.(record.key, record.entry) !== false
+          presentation.sharing.canReadTarget(presentation.target(query)!)
         );
       });
       return consume(visible);

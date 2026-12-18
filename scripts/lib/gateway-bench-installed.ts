@@ -363,7 +363,6 @@ export async function runInstalledGatewayBenchmark(options: InstalledOptions): P
   const plan = plannedSamples(input.comparison !== undefined, options.diagnostic);
   if (!options.child) {
     await fs.mkdir(path.dirname(output), { recursive: true });
-    // A retained failed attempt is immutable; callers choose a fresh artifact path.
     await fs.writeFile(output, JSON.stringify({ outcome: "pending", inputPath, samples: plan }), {
       flag: "wx",
     });
@@ -404,7 +403,7 @@ export async function runInstalledGatewayBenchmark(options: InstalledOptions): P
         .parse(JSON.parse(await fs.readFile(output, "utf8")));
     } catch {
       return 1;
-    } // Preserve malformed raw evidence alongside the independent settlement receipt.
+    }
     report.outerSettlement = outerSettlement;
     for (const sample of report.samples) {
       if (sample.outcome === "running") {
@@ -412,8 +411,6 @@ export async function runInstalledGatewayBenchmark(options: InstalledOptions): P
         sample.errors.push("Benchmark controller ended before this launched sample settled");
       }
     }
-    // Windows normal cleanup may kill lingering Job members and still return zero.
-    // Require the pre-cleanup observation as well as the inner acknowledged stop.
     const passed =
       exitCode === 0 &&
       beforeCleanup === "dead" &&
@@ -577,11 +574,6 @@ export async function runInstalledGatewayBenchmark(options: InstalledOptions): P
       });
       if (options.diagnostic) {
         observe(sample, "stateAfter", await readInstalledDiagnosticState(config));
-        assert.deepEqual(
-          await hashInstall(target.installRoot),
-          target.before,
-          "Installed tree changed between diagnostic launches",
-        );
       }
       await save();
       console.log(

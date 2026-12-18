@@ -1,204 +1,253 @@
 ---
-summary: "Canonical credential eligibility and resolution semantics for auth profiles"
+summary: "Credential eligibility and resolution rules for auth profiles"
 title: "Auth credential semantics"
 read_when:
   - Working on auth profile resolution or credential routing
   - Debugging model auth failures or profile order
 ---
 
-These semantics keep selection-time and runtime auth behavior aligned. They are shared by:
+These rules decide which credential a model request uses and whether a saved
+profile is usable. Profile ordering, runtime credential resolution,
+`openclaw models status --probe`, and `openclaw doctor` auth checks all apply the
+same rules.
 
-- `resolveAuthProfileOrder` (profile ordering)
-- `resolveApiKeyForProfile` (runtime credential resolution)
-- `openclaw models status --probe`
-- `openclaw doctor` auth checks (`doctor-auth`)
+For where credentials are stored and how OAuth sign-in and refresh work, see
+[OAuth and auth storage](/concepts/oauth). For SecretRef inputs, see
+[Secrets management](/gateway/secrets).
 
-## Stable probe reason codes
+## Account status in Models
 
-Probe results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the probe never reached a model call:
+In **Settings → Models**, access-token expiry is separate from sign-in health.
+**Access token expires in…** and **Access token expired** describe the
+short-lived token, not the saved sign-in. **Ready** requires a ready catalog
+result; without it, an account that reports only access-token expiry shows
+**Credentials configured**.
 
-| `reasonCode`             | Meaning                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.               |
-| `missing_credential`     | No inline credential or SecretRef is configured.                             |
-| `expired`                | Token `expires` is in the past.                                              |
-| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                         |
-| `unresolved_ref`         | Configured SecretRef could not be resolved.                                  |
-| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input). |
-| `no_model`               | Credentials exist but no probeable model candidate resolved.                 |
+| Status                   | Meaning                                                                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| **Sign in again**        | The OAuth credential is missing.                                                                                                          |
+| **Sign-in unavailable**  | A refresh is pending or its outcome is unknown. It does not mean another login is required.                                               |
+| **Credentials rejected** | The provider rejected authentication. Takes precedence over expiry. It does not say which credential failed, so it prescribes no sign-in. |
+
+Static token expiry keeps its warning. Externally managed credentials stay
+labeled as externally managed. Provider quota exhaustion and rate limits are
+usage or connection results, not sign-out instructions.
+
+<a id="stable-probe-reason-codes" />
+
+## Stable check reason codes
+
+Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the check never reached a model call:
+
+| `reasonCode`             | Meaning                                                                             |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.                      |
+| `missing_credential`     | No inline credential or SecretRef is configured.                                    |
+| `expired`                | Token or OAuth refresh grant has expired, or an OAuth refresh is still in progress. |
+| `refresh_failed`         | An OAuth refresh failed terminally; only a fresh sign-in recovers.                  |
+| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                                |
+| `unresolved_ref`         | Configured SecretRef could not be resolved.                                         |
+| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input).        |
+| `no_model`               | Credentials exist but no model candidate that can be tested resolved.               |
 
 Eligibility checks report `ok` as the reason code for usable credentials.
 
+For script compatibility, the first line of a check error is always:
+
+`Auth profile credentials are missing or expired.`
+
+Detail and the reason code follow on later lines in the form `↳ Auth reason [code]: ...`.
+
 ## Token credentials
 
-Token credentials (`type: "token"`) support inline `token` and/or `tokenRef`.
+Token credentials (`type: "token"`) support inline `token`, `tokenRef`, or both.
 
-### Eligibility rules
-
-1. A token profile is ineligible when both `token` and `tokenRef` are absent (`missing_credential`).
-2. `expires` is optional. When present it must be a finite number of Unix epoch milliseconds greater than `0` and no larger than the maximum JavaScript `Date` timestamp (8640000000000000).
-3. If `expires` is invalid (wrong type, `NaN`, `0`, negative, non-finite, or beyond that maximum), the profile is ineligible with `invalid_expires`.
-4. If `expires` is in the past, the profile is ineligible with `expired`.
-5. `tokenRef` does not bypass `expires` validation.
-
-### Resolution rules
-
-1. Resolver semantics match eligibility semantics for `expires`.
-2. For eligible profiles, token material may be resolved from the inline value or `tokenRef`.
-3. Unresolvable refs produce `unresolved_ref` in `models status --probe` output.
+- A token profile with neither `token` nor `tokenRef` is ineligible (`missing_credential`).
+- `expires` is optional. When present it must be a finite number of Unix epoch milliseconds greater than `0` and no larger than the maximum JavaScript `Date` timestamp (8640000000000000).
+- An invalid `expires` (wrong type, `NaN`, `0`, negative, non-finite, or beyond that maximum) makes the profile ineligible with `invalid_expires`.
+- An `expires` in the past makes the profile ineligible with `expired`.
+- `tokenRef` does not bypass `expires` validation. Runtime resolution applies the same `expires` rules.
+- Eligible profiles resolve token material from the inline value or `tokenRef`. Unresolvable refs report `unresolved_ref` in `models status --probe`.
 
 ## Manual API keys
 
 Saving a manual API key in Models waits for the Gateway to apply any changed
-provider binding before refreshing model authentication. Replacing a key whose
-binding is unchanged needs only the authentication refresh. If the Gateway cannot
-confirm application, the key remains saved and the response includes a restart
-warning. This preserves the configured reload policy, including disabled reloads.
-Removing a key still rejects a binding or credential that changed concurrently.
+provider binding before refreshing model authentication. If the Gateway cannot
+confirm the change, the key stays saved and the response includes a restart
+warning. The configured reload policy, including disabled reloads, is kept.
+Removing a key is rejected if its binding or credential changed concurrently.
+
+A provider `apiKey` value that names an existing compatible API-key or token
+profile is a profile binding, not a literal key. Chat requests and model
+discovery resolve the binding the same way, including provider and base-URL
+compatibility checks. Values that do not name a stored profile are literal keys.
+
+## Which credential a request uses
+
+By default, model, image, video, and other provider requests use the first
+available credential in this order:
+
+1. A profile selected for the session or request, such as `model@profile`.
+2. A saved profile named by `models.providers.<id>.apiKey` (a profile binding).
+3. `models.providers.<id>.apiKey` when that provider also sets `auth: "api-key"`.
+4. Saved auth profiles for the provider, in its auth order: the stored
+   `models auth order` override, then `auth.order.<provider>`, then the default order.
+5. The provider's environment variable, such as `OPENROUTER_API_KEY`, from the
+   Gateway process environment or `env.vars`.
+6. `models.providers.<id>.apiKey` without `auth: "api-key"`.
+
+Some provider paths check the environment variable first. For non-Azure endpoints,
+OpenAI image generation with an explicit `models.providers.openai.apiKey` uses
+`OPENAI_API_KEY` before profile bindings and the configured key when that variable
+is set, so update or unset it when rotating that key. For
+[Azure image endpoints](/providers/openai/azure), the configured
+`models.providers.openai.apiKey` takes precedence over `OPENAI_API_KEY`.
+
+A saved profile therefore wins over an environment variable for the same
+provider. Putting a new key in an environment variable or `env.vars` does not
+replace an old saved key: requests still try the saved key first, so a stale
+saved key keeps failing. To rotate a key, update the saved profile as described
+in [Replace an API key](/cli/models#replace-an-api-key). To use the environment
+key instead, remove the saved profile with `openclaw models auth logout <profileId>`.
+
+With the Gateway running, `openclaw models auth list --provider <id>` notes when a
+saved profile hides an environment key. Media generation failures with HTTP 401
+or 403 name the credential source they used, such as
+`auth source: profile openrouter:default`.
+Plugin tools with their own key settings, such as web search, document their own
+key lookup.
+
+## Explicit auth order filtering
+
+- When `auth.order.<provider>` or the stored auth-order override is set, `models status --probe` checks only profile ids in the resolved order. The stored override wins over `auth.order` config.
+- A stored profile omitted from the explicit order is never tried. Checks report it with `reasonCode: excluded_by_auth_order` and the detail `Excluded by auth.order for this provider.`
+- A compatible saved profile bound by `models.providers.<provider>.apiKey` takes precedence over the order. Named and provider-wide checks include that binding; a named check tests only the requested profile.
+- A valid session pin is tried first even when it is omitted from the order. The ordered same-provider profiles are then retry candidates. A cooldown or disabled window applies only to the affected profile.
+- Saving an API key can activate a profile listed ahead of a subscription profile (a new key, or a replacement for a disabled or cooling-down key). If that moves a configured model to metered API-key access, `models.authSetApiKey` returns the change in `billingRouteWarnings`, separate from `warning` (provider settings may not be applied yet). A move caused by the save's config change, such as binding a provider connection to the key, is logged with other config-write billing lines but not returned.
+- Setting or clearing an agent's stored auth order reports affected billing routes for any agent in the `models.authOrderSet` response's `billingRouteWarnings`.
 
 ## Setup replacements
 
-Setup replacement credentials are saved under separate profile IDs with an
-internal `setup` descriptor in the existing credential payload. They cannot
-enter normal rotation, resolve through an explicit profile pin, or be copied to
-another agent. Only the owning setup operation can test the selected credential.
-After one successful tool-free turn, setup asks whether to activate it. Declining
-or failing the test keeps the saved credential inactive and preserves the current
-connection. Model Setup offers the same saved sign-in for a fresh test without
-another login. Gateway activation waits for config application; a required restart
-keeps the replacement inactive until setup is retried. Ordinary login remains
-immediate. The descriptor retains the selected model and connection settings for retry after
-restart, without caching a verification result. This adds no database schema or
-migration; older runtimes do not enforce the inactive state. Before downgrading,
-remove saved inactive replacements or restore the state from before setup.
+When setup replaces a credential, it saves the new one under a separate, inactive
+profile ID. An inactive replacement never enters normal rotation, cannot be
+pinned, and is never copied to another agent. After one successful tool-free
+test turn, setup asks whether to activate it. Declining, or a failed test, keeps
+the current connection. Models can test the same saved sign-in again without
+another login. If activation needs a Gateway restart, the replacement stays
+inactive until setup is retried. Ordinary login is still immediate.
 
-Noninteractive setup saves replacement credentials and prints a
-`openclaw models auth activate <profileId> --agent <id>` command to test and activate
-the saved sign-in. Model Setup offers the same operation. Interactive setup defaults
-to activation after a successful test. Reusing an existing credential
-and first-run noninteractive setup retain their existing behavior.
+Noninteractive setup saves the replacement and prints
+`openclaw models auth activate <profileId> --agent <id>` to test and activate it.
+Interactive setup activates by default after a successful test.
+
+Older runtimes do not enforce the inactive state. Before downgrading, remove
+saved inactive replacements or restore the state from before setup.
 
 ## Agent copy portability
 
-Agent auth inheritance is read-through. When an agent has no local profile, it resolves profiles from the shared auth store at runtime without copying secret material into its own credential store (`agents/<agentId>/agent/openclaw-agent.sqlite`). The shared store lives in `state/openclaw.sqlite` after `openclaw doctor --fix` performs the one-time relocation. Until then, doctor reports the legacy `agents/main/agent/openclaw-agent.sqlite` owner and leaves that agent undeletable.
+Agents read credentials through the shared auth store. An agent without its own
+profile uses the shared profile at runtime; secrets are not copied into its
+store (`agents/<agentId>/agent/openclaw-agent.sqlite`). The shared store is
+`state/openclaw.sqlite` after `openclaw doctor --fix` relocates it. Until then,
+Doctor reports the legacy `agents/main/agent/openclaw-agent.sqlite` owner and
+that agent cannot be deleted.
 
-Auth usage and cooldown updates wait for write admission on their actual agent
-database owner, including the legacy shared store. Relocated shared-state auth
-uses its own coordinator. Queued updates retain their selected state root and
-shared owner, then read the current profile after admission. Runtime snapshots
-publish after the durable commit and before the next admitted writer; removing
-a profile while its health update waits does not recreate its health state.
-Cold agent opens validate integrity asynchronously and recheck ownership before
-writing.
-OAuth upserts recheck the current local or inherited credential after admission,
-before applying the existing generation-replacement rules.
+When `agents.defaults.authInheritance.agentId` names another agent, Doctor
+relocates that agent's credentials if `main` has none. If both stores contain
+credentials, Doctor changes neither and warns: keep shared credentials in one
+store, then rerun `openclaw doctor --fix`. Agent-private credentials stay local.
 
-Inline API-key failure bookkeeping reads and updates the selected agent's auth
-state through its existing SQLite worker. It preserves credential bytes and
-other profiles' health state. Runtime snapshot publication reads canonical local
-and shared rows off-thread, then retains the current host's resolved secrets and
-external profile overlays. A publication failure does not replay a committed
-health update. The synchronous SDK store APIs retain their existing contracts.
+When `main` is no longer in the agent roster and
+`agents.defaults.authInheritance.agentId` still names `main`,
+`openclaw models auth login --agent main --provider <id>` signs in to the shared
+store. Every agent without its own profile for that provider uses the new
+sign-in. This changes no agent's model, rejects `--set-default`, and keeps
+agent-private credentials. Other unknown agent IDs are rejected.
 
-Gateway model metadata refreshes when credentials, profile ordering or ownership,
-or model availability changes, including cooldown and blocked-state transitions.
-Usage timestamps, success history, and failure counters remain recorded without
-invalidating chat metadata or broadcasting a change to connected clients.
+Explicit copy flows, such as `openclaw agents add`, follow this policy:
 
-Gateway model-auth status reads share provider preparation across clients for the
-same agent and published config/auth generation. Credential warning and expiry
-boundaries also invalidate preparation; explicit refresh bypasses it. Each reply
-still computes current expiry durations, reads auxiliary usage from its existing
-cache, and applies the requesting client's profile-identity visibility.
-File-backed external CLI bootstrap health stays with its reader's freshness
-lifecycle because external login can change without a Gateway publication.
+| Profile type | Copied by default | Notes                                                                                                                                              |
+| ------------ | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api_key`    | Yes               | Not copied with `copyToAgents: false`.                                                                                                             |
+| `token`      | Yes               | Not copied with `copyToAgents: false`.                                                                                                             |
+| `oauth`      | No                | Refresh tokens can be single-use. A provider may set `copyToAgents: true` when copying is safe; it applies only to inline access/refresh material. |
 
-Repeated model resolution reuses persisted auth rows while the owning database's
-write generation and file identity remain unchanged. Committed auth writes and
-runtime snapshot reloads invalidate those rows immediately. Database, WAL, and
-journal identities are probed at most once per 100 ms on warm cache hits; the
-first read at or after that interval detects changes from other processes.
-Hits do not extend this freshness window. Cache misses still check identity
-before and after reading rows. Scoped overlays, migration refusals,
-and personal-account selection still run on each request. Isolated agent scopes
-and private database snapshots do not share this cache. Gateway cache misses reuse
-a read-only child whose lifetime ends at shutdown; each read reacquires its source
-admission and closes its SQLite handles before returning.
-Detached connection, cron, heartbeat, and hook callbacks retain that Gateway's
-read-only worker scope without inheriting startup or request authority. Shutdown
-refuses late callbacks before they can create another reader.
-Usage bookkeeping invalidates later cache reuse while admitted reads can finish
-their snapshots. Credential, selection, ownership, and lifecycle changes still
-invalidate in-flight preparation.
-Model selection retries that stale read once after its readers finish cleanup,
-preserving the selected agent and any explicit profile pin. If an in-process OAuth
-refresh invalidated the read, selection first observes that owner's durable
-settlement, including inherited credentials and fenced peers. This wait uses the
-existing refresh timeout and neither reads credentials nor starts another refresh.
-Reconnects release waits for the replaced claim; readers of still-fenced peers
-continue to wait for the owner's cleanup.
-Pending refresh profiles remain candidates for model id/mode selection; the OAuth
-owner still settles the refresh before credentials can be used. A caller timeout
-does not retire its durable settlement from observation, and a waiting model read
-cannot cancel it. Canceling a model request ends only its settlement wait; the
-refresh owner and other waiting requests continue independently. Continued changes,
-admission refusals, and cleanup failures remain errors.
+OAuth accounts that store `dpop` (an RFC 9449 device key bound to the refresh
+token) are never copied, even with `copyToAgents: true`. The optional
+`refreshExpiresAt` is the refresh grant's end time in epoch milliseconds; after
+it, the account is ineligible and you must sign in again.
 
-Credential lookups through `resolveApiKeyForProvider` and
-`resolveApiKeyForProfile` also accept an optional abort signal. Cancellation
-ends the caller's wait for queued admission, a profile lock, or refresh. Queued
-tasks recheck cancellation before claiming credentials. Started lock acquisition
-retains its cleanup owner, and claimed refreshes keep their independent durable
-settlement.
-Canceled callers cannot start a later queued refresh or return its credentials.
-Callers that omit the signal retain the existing wait behavior.
+Profiles that are not copied stay available from the shared store unless the
+target agent signs in and creates its own local profile.
 
-Workers certify committed SQLite visibility before rows enter the cache. Reads
-with unpublished or trailing WAL frames return normally without being retained.
+`openclaw agent exec` keeps reading portable `api_key` and `token` profiles from
+the shared store while it runs with temporary state, without saving copies. The
+configured agent's local profiles still win. Shared OAuth profiles are excluded,
+even with `copyToAgents: true`. `--auth-env-only` disables stored credentials.
 
-Explicit copy flows, such as `openclaw agents add`, use this portability policy:
+<a id="provider-boundary-oauth-outcomes" />
 
-- `api_key` and `token` profiles are portable unless `copyToAgents: false`.
-- `oauth` profiles are not portable by default because refresh tokens can be single-use or rotation-sensitive.
-- Provider-owned OAuth flows may opt in with `copyToAgents: true` only when copying refresh material across agents is known safe; the opt-in only applies when the profile carries inline access/refresh material.
+## OAuth refresh failures
 
-Non-portable profiles remain available through the shared read-through base unless the target agent signs in separately and creates its own local profile.
+A refresh failure keeps or ends the stored sign-in depending on whether the
+provider documents that its refresh grant can be reused:
 
-During OAuth refresh, the current credential generation is replaced by an inert
-durable marker. Pending markers remain ineligible by default and are ordered only
-by runtime paths that immediately pass them to the settlement-aware resolver.
-Failed markers are terminal and require the operator to authenticate again.
+| Provider                                                                         | Lost response, timeout, or HTTP 429/5xx                                                                                                       |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Google (managed Meet, Vertex `authorized_user` ADC), Microsoft (Teams delegated) | Sign-in kept; a later refresh retries.                                                                                                        |
+| xAI                                                                              | 429/5xx and transient OAuth `error` codes such as `temporarily_unavailable` keep the sign-in. A lost or unreadable response requires sign-in. |
+| OpenAI, Anthropic, GitHub, X, MCP, Chutes, MiniMax, Radius, Twitch               | Sign-in required.                                                                                                                             |
 
-Agent-local peers never receive copied rotated refresh material. A peer removes
-its marker and inherits the shared credential only after verifying that the
-shared credential belongs to the same account. If that identity cannot be
-verified, the peer remains terminally fenced instead of inheriting another
-account.
+Final OAuth errors such as `invalid_grant` and `invalid_client` always require
+sign-in. xAI also treats `invalid_request` and `access_denied` as final. For
+other providers, a 4xx carrying them requires sign-in, and a Google or Microsoft
+429/5xx carrying them keeps the sign-in. Invalid returned credentials (such as a
+missing `access_token`) and explicit token rejection require sign-in, except for
+Vertex ADC, which reports an invalid returned token as retryable. A
+transient failure puts the profile in a cooldown that starts at 30 seconds and
+grows to at most five minutes.
 
-## Plugin SDK OAuth validation
+<a id="recovering-an-interrupted-rotating-refresh" />
 
-`resolveApiKeyForProfile`, exported from `openclaw/plugin-sdk/agent-runtime`,
-accepts an optional `validateOAuthCredential` callback. The resolver calls it
-before returning an OAuth credential and before persisting or adopting a
-refreshed credential. The callback also applies when a legacy
-`provider:default` profile falls back to a replacement OAuth profile.
+An interrupted refresh is not released by a restart or timeout, because the
+provider may already have used the old grant. When a refresh error asks for
+sign-in, sign in through the credential's owner:
 
-Throwing from the callback rejects that credential. A rejected fallback is not
-returned or refreshed, and the original selected-profile refresh failure remains
-the operator-facing error. Rejecting an active refresh or settlement generation
-fails closed and can leave that generation and its peers terminally fenced, so
-the operator must authenticate again. Callers that omit the callback retain the
-existing resolution and fallback behavior.
+- System or agent model profiles: select **Sign in again** on the account in
+  **Models** (shown for `refresh_failed`), or run
+  `openclaw models auth login --provider <id>` for the affected agent or profile.
+  Personal model accounts reconnect from **Settings → Profile → Connected accounts**.
+- Shared MCP OAuth: ask the agent to connect `<name>` in a direct chat, or run
+  `openclaw mcp login <name>`. Saved tokens stay until the new sign-in completes.
+  Per-requester MCP users use their own sign-in flow.
+- GitHub accounts: reconnect the affected shared or personal connection through
+  its account setup.
+- Twitch: reauthorize the bot account and replace its access and refresh grant
+  together, including after a 429/5xx or lost response. Do not clear plugin state
+  to replay the old refresh token. A saved completed rotation retries only
+  identity validation, not the token exchange.
 
-`openclaw agent exec` preserves the original shared-store root when switching to temporary run state. Its bounded credential scope reads portable `api_key` and `token` profiles from that shared store without persisting copies; the configured agent's local profiles still win. Shared OAuth profiles are excluded from this temporary scope, even with `copyToAgents: true`, so the run does not acquire another refresh owner. `--auth-env-only` disables stored credential access entirely.
+Vertex ADC stays under its external owner. Never copy another person's grant or
+edit SQLite rows by hand.
 
-Auth writes that explicitly select a state directory, including isolated QA staging, use that directory's shared store for ownership and OAuth deduplication. Their runtime publication and rollback retain the same owner; another process-local state root is not an inherited base. An unrelated outer database may be older, newer, or unreadable without blocking an isolated write, but an unreadable or newer database in the selected target still fails closed. Writes without an explicit state directory retain the normal ambient state and agent-directory configuration.
+OAuth re-authentication keeps the existing profile id only when the provider can
+prove the new credential belongs to the same account. A different or ambiguous
+account gets a new profile id, so session pins never cross accounts. Pins to an
+unavailable profile stay strict and emit a session warning. To recover, select a
+configured account with `model@profile`, or reconnect the intended account with
+`openclaw models auth login --provider <provider> --profile-id <selected-profile-id>`.
 
 ## Personal model accounts
 
-Accounts connected from **Settings → Profile → Connected accounts** have an identity-scoped owner in the shared state database. Their credentials and usage state never enter shared or agent-local auth stores, external CLI mirrors, or global runtime snapshots. A runtime loads at most the one personal credential selected by its session. Unlinked personal accounts remain usable by existing session pins, not by automatic selection for new sessions.
+Accounts connected from **Settings → Profile → Connected accounts** belong to one
+person. Their credentials never enter shared or agent-local auth stores, and a
+run loads only the personal account selected by its session. Unlinked personal
+accounts stay usable by existing session pins but are not selected for new
+sessions.
 
-Personal pins keep the existing same-provider failover policy: ordered shared accounts can be tried after a pinned account fails. They do not make another person's personal account a fallback. Reconnecting can replace only the connecting person's own credential; shared credentials referenced by an administrator-created link are not personal property. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
+A pinned personal account can fail over to ordered shared accounts for the same
+provider, never to another person's personal account. Reconnecting replaces only
+your own credential. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 
 ## Config-only auth routes
 
@@ -206,135 +255,90 @@ Personal pins keep the existing same-provider failover policy: ordered shared ac
 
 Do not write `type: "aws-sdk"` into the credential store; stored credentials are only `api_key`, `token`, or `oauth`. If a legacy `auth-profiles.json` has such a marker, `openclaw doctor --fix` moves it to `auth.profiles` and removes the marker from the store.
 
-When a selected stored profile is removed, credential-scoped model discovery reports `selected_auth_profile_unavailable` before consulting dynamic model metadata. Restore the credential or select another configured profile; registering the model does not repair missing authentication. Config-only AWS SDK profiles remain valid without a stored credential. Chat admission and agent commands retain an explicit same-provider selection when its credential disappears so authentication can report recovery. Stale automatic selections and selections for incompatible providers are still cleared.
-
-OAuth re-authentication preserves an existing profile id only when the provider's account-identity matcher proves that the new credential belongs to the same account. A different or ambiguous account keeps the provider's new profile id, so explicit session pins do not cross account boundaries. Unavailable pins remain strict and emit a session-scoped warning. For a credential already removed before re-login, deliberately select a configured account with `model@profile`, or reconnect the intended account with `openclaw models auth login --provider <provider> --profile-id <selected-profile-id>`. No session rows or stored credentials are rewritten during upgrade.
-
-## Explicit auth order filtering
-
-- When `auth.order.<provider>` or the auth-store order override is set for a provider, `models status --probe` only probes profile ids that remain in the resolved auth order for that provider. The stored override wins over `auth.order` config.
-- A stored profile for that provider that is omitted from the explicit order is not silently tried later. Probe output reports it with `reasonCode: excluded_by_auth_order` and the detail `Excluded by auth.order for this provider.`
-- A valid session user pin is an explicit per-session exception: OpenClaw tries that profile first even when it is omitted from the provider order, then uses the ordered same-provider profiles as retry candidates. A cooldown or disabled window applies only to the affected profile; it does not suppress its eligible siblings.
-
-Prepared agent requests use their selected plugin metadata, configuration, workspace, and environment for auth profile eligibility, ordering, and environment credential evidence. An empty selected plugin set remains authoritative; another request’s plugin aliases cannot add profiles or change the credential owner.
-
 ## Model catalog discovery
 
-Stored-profile selection for model discovery follows the canonical auth order and
-eligibility rules. A cooldown limited to one model does not suppress account-wide
-catalog discovery. Configured subscription modes remain attached to direct
-credentials, and successful OAuth preparation supplies the resolved current token
-to its catalog consumer rather than the captured store's older token.
+Model discovery selects stored profiles with the same auth order and eligibility
+rules. A cooldown on one model does not stop account-wide discovery.
 
-Environment-backed profiles keep usable values from the discovery environment,
-including cold command and worker paths. When that material is missing, only the
-selected profile's activated snapshot may supply it; otherwise discovery reports
-`unavailable` before catalog HTTP. Reference names are never sent as credentials
-or replaced with another profile's credential. On a Gateway, restore the secret
-and run `openclaw secrets reload` before retrying discovery.
+- When a selected stored profile is removed, discovery reports `selected_auth_profile_unavailable`. Restore the credential or select another profile; registering the model does not fix missing authentication. Chat and agent commands keep an explicit same-provider selection so the error can show recovery steps.
+- A configured SecretRef with a matching credential in the active runtime snapshot keeps discovered models available. Unresolved references do not.
+- An environment-backed profile whose value is missing reports `unavailable` before any catalog request. On a Gateway, restore the secret and run `openclaw secrets reload` before retrying.
+- When every eligible OAuth candidate fails, discovery reports `unavailable` with the attempted profiles instead of treating the provider as unconfigured. A usable fallback credential still supplies its own result.
 
-When every eligible OAuth candidate fails preparation, discovery reports
-`unavailable` with the attempted profile identities instead of treating the
-provider as unconfigured. Compatible prior inventory remains available. A usable
-fallback credential still supplies its own catalog result.
-
-When a catalog deadline expires, late provider results are discarded before
-finalization. An already-started hook or OAuth refresh may finish, including
-persisting a rotated credential, but cannot publish to the expired catalog run.
-
-API-key-oriented and full-auth catalog callbacks retain their existing source
-priorities. Plugins must keep credential bytes and their authentication mode from
-the same selection. Catalog failure and recovery preserve the
+Catalog failure and recovery follow the
 [model inventory contract](/concepts/models#selection-source-and-fallback-strictness);
-they do not change message-execution profile rotation or session pins.
+they do not change profile rotation or session pins.
 
-## Probe target resolution
+<a id="probe-target-resolution" />
 
-- Probe targets can come from auth profiles, environment credentials, or `models.json` (result `source`: `profile`, `env`, `models.json`).
-- If a provider has credentials but OpenClaw cannot resolve a probeable model candidate for it, `models status --probe` reports `status: no_model` with `reasonCode: no_model`.
+## Check target resolution
+
+- Check targets can come from auth profiles, environment credentials, or `models.json` (result `source`: `profile`, `env`, `models.json`).
+- If a provider has credentials but OpenClaw cannot resolve a model candidate that can be tested for it, `models status --probe` reports `status: no_model` with `reasonCode: no_model`.
 
 ## External CLI credential discovery
 
-- Supported external CLI credentials are discovered only when the provider, runtime, or auth profile is in scope for the current operation, or when a stored local profile for that external source already exists.
-- Auth-store callers choose an explicit external-CLI discovery mode: `none` for persisted/plugin auth only, `existing` for refreshing already stored external CLI profiles, or `scoped` for a concrete provider/profile set.
-- Read-only/status paths pass `allowKeychainPrompt: false`; they use file-backed external CLI credentials only and do not read or reuse macOS Keychain results.
-- `/models` reuses external login evidence already prepared with its catalog, so those providers remain visible without a second OpenClaw login. Opening the default menu does not repeat external CLI discovery; explicit auth order and route compatibility still apply.
+- External CLI credentials are discovered only when the provider, runtime, or auth profile is in scope for the current operation, or when a stored local profile for that source already exists.
+- Auth-store callers choose an external-CLI discovery mode: `none` (persisted and plugin auth only), `existing` (refresh stored external CLI profiles), or `scoped` (a concrete provider or profile set).
+- Read-only and status paths pass `allowKeychainPrompt: false`: they use file-backed external CLI credentials only and never read macOS Keychain.
+- `/models` reuses external login evidence prepared with its catalog, so those providers stay visible without a second OpenClaw login.
 
-Codex owns its native login. Ordinary status and model reads do not import its
-credentials into OpenClaw profiles. To retain a configured CLI-backed
-`openai:default` profile, explicitly import the current Codex login with
-`openclaw models auth login --provider openai --method device-code`. When that
-OAuth profile is declared in `auth.profiles`, the source is the current native
-Codex home, and no other managed OpenAI OAuth profile exists, import preserves
-the profile ID and its existing model and session pins. The configured model
-and native credential file stay unchanged. An explicitly isolated agent home
-continues to use the imported OpenClaw profile through its isolated runtime.
+Codex owns its native login. Status and model reads do not import its
+credentials. A configured `openai:default` OAuth profile needs an explicit import:
+`openclaw models auth login --provider openai --method oauth` (add
+`--agent <id>` for a specific agent). When that profile is declared in
+`auth.profiles`, the source is the current native Codex home, and no other
+managed OpenAI OAuth profile exists, import keeps the profile ID and its model
+and session pins. Otherwise import creates an account-scoped profile ID; use the
+reported profile explicitly.
 
-Since 2026.9.5, native Codex login no longer supplies the runtime-only
-`openai:default` profile. If that OAuth profile is still declared but absent from
-an agent's canonical credential store, `openclaw doctor --fix`, Doctor lint, and
-Gateway startup warn with the import command above. The warning does not copy
-credentials or block the update. Missing-profile errors identify local store
-absence without reporting a provider HTTP 401; the error records a local lookup
-failure, not a provider rejection.
-For multiple agents, add `--agent <id>` to the login command to select the
-affected agent.
+Since 2026.9.5, native Codex login no longer supplies a runtime-only
+`openai:default` profile. If the declared `openai:default` profile is missing from an agent's store,
+`openclaw doctor --fix`, Doctor lint, and Gateway startup warn with the import
+command. The warning does not copy credentials or block the update. The
+missing-profile error is a local lookup failure, not a provider HTTP 401.
 
-Fresh imports keep account-scoped profile IDs. A matching existing account and
-user reuse their stored profile. Import from another home, missing account/user
-identity, or an existing managed account does not claim the legacy pin. Use the
-reported imported profile explicitly in those cases. Source changes and
-conflicting profiles detected before persistence stop only the selected import.
+<a id="oauth-secretref-policy-guard" />
 
-## OAuth SecretRef Policy Guard
+## OAuth and SecretRefs
 
-SecretRef input is for static credentials only. OAuth credentials are runtime-mutable (refresh flows persist rotated tokens), so SecretRef-backed OAuth material would split mutable state across stores.
+SecretRefs are for static credentials only. A `type: "oauth"` credential rejects
+SecretRefs in any credential field, and an `auth.profiles.<id>.mode: "oauth"`
+profile rejects SecretRef `keyRef`/`tokenRef` input. Violations are hard errors
+at startup, reload, and profile resolution. See the
+[SecretRef credential surface](/reference/secretref-credential-surface).
 
-- If a profile credential is `type: "oauth"`, SecretRef objects are rejected for any credential material field on that profile.
-- If `auth.profiles.<id>.mode` is `"oauth"`, SecretRef-backed `keyRef`/`tokenRef` input for that profile is rejected.
-- Violations are hard failures (thrown errors) in startup/reload secret preparation and profile resolution paths.
+<a id="legacy-compatible-messaging" />
 
-## Legacy-Compatible Messaging
+## Legacy auth files
 
-When an empty SQLite auth store has a retired `auth-profiles.json` beside it,
-runtime inspects provider metadata without importing or resolving its credentials.
-`AUTH_PROFILE_MIGRATION_REQUIRED` blocks only those providers, including their auth
-aliases; unrelated provider auth remains available. Unreadable or unrecognized
-legacy data retains the owner-wide refusal. A populated SQLite store retains its
-warning-only behavior. Recorded refusals remain until the lifecycle explicitly
-clears them; changing or removing a legacy file does not release them. Doctor lists the affected providers, and
-`openclaw doctor --fix` performs the supported verified import and archive.
+When an agent's SQLite auth store is empty and a retired `auth-profiles.json` is
+beside it, providers named in that file fail with
+`AUTH_PROFILE_MIGRATION_REQUIRED`; unrelated providers keep working. Unreadable
+or unrecognized legacy data blocks the whole agent. The refusal stays until
+`openclaw doctor --fix` imports and archives the file; editing or removing the
+file does not clear it. See [Storage](/concepts/oauth#storage-where-tokens-live).
 
-Session readers retain their local and shared auth-store owners and check each
-owner's current refusal before returning credentials. A shared-provider refusal
-does not replace an unrelated local credential with environment or config auth,
-and unresolved local SecretRefs still fail closed. Only recognized credential
-entries can narrow a legacy refusal; metadata-only objects and unknown layouts
-remain owner-wide.
+## Client identities and paired tokens
 
-Credential writes check migration readiness owner-wide for their destination
-database only. A shared-store refusal does not block refreshing an unrelated
-agent-local OAuth credential; a refusal on the write destination still blocks it.
+Client private identities and paired device tokens live in the local
+`client/credentials.sqlite`, also when the Gateway uses PostgreSQL. They are
+separate from model auth profiles. The Gateway stays the authority for pairing
+and revocation; a local cache does not grant access.
 
-Session migration guards use the same pinned runtime config as model discovery
-and the requested model's endpoint to resolve endpoint-dependent provider aliases.
-Prepared session views retain canonical profiles from both owners and validate
-their SecretRefs; migration metadata does not filter these profiles. The
-endpoint-aware request guards decide admission. Each selected credential also
-retains its physical source owner through merges and async resolution. A refusal
-held by that owner continues to fence matching credentials imported by another
-process until an explicit lifecycle clear/reload. The other owner's credentials
-remain independent. This provenance is runtime-only and is never stored in SQLite.
-If the requested provider needs
-an endpoint to identify its credential realm and that context is missing, any
-pending migration refusal blocks it. An explicitly configured unrelated endpoint
-remains usable.
+If the shared SQLite main file is missing but its WAL, shared-memory file, or
+rollback journal remains, credential startup requires recovery: restore the
+matching main database and sidecars. Automatic rollback restores the pre-upgrade
+credentials; clients paired between upgrade and rollback must pair again. See
+[credential migration and recovery](/reference/database-schemas/versioning#local-client-credentials).
 
-For script compatibility, probe errors keep this first line unchanged:
+<a id="plugin-sdk-oauth-validation" />
+<a id="long-running-custom-transport-requests" />
 
-`Auth profile credentials are missing or expired.`
+## Plugin SDK
 
-Human-friendly detail and the stable reason code follow on subsequent lines in the form `↳ Auth reason [code]: ...`.
+- `resolveApiKeyForProfile` accepts a `validateOAuthCredential` callback: see [agent runtime helpers](/plugins/sdk-runtime/agent).
+- Custom transports can renew credentials per request with `requestAuth`: see [per-request credentials in custom transports](/plugins/sdk-provider-plugins#per-request-credentials-in-custom-transports).
 
 ## Related
 

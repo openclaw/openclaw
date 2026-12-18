@@ -9,7 +9,7 @@ title: "OpenAI"
 ---
 
 OpenClaw uses one provider id, `openai`, for both direct API-key auth and
-ChatGPT/Codex subscription auth. `openai/*` is the canonical model route.
+ChatGPT/Codex subscription auth. `openai/*` is the standard model route.
 For embedded agent turns with runtime policy unset or `auto`, OpenAI's route
 facts decide whether OpenClaw may select the bundled Codex app-server runtime
 implicitly. The `openai/*` prefix alone does not select a runtime.
@@ -27,8 +27,7 @@ implicitly. The `openai/*` prefix alone does not select a runtime.
 OpenAI explicitly supports subscription OAuth usage in external tools and
 workflows like OpenClaw.
 
-This page is an index. OpenAI is documented on nine pages, one per reader
-job. Open the page that matches your task.
+OpenAI is documented on nine pages:
 
 | Page                                                            | Read it when                                                                                                                           |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -44,9 +43,8 @@ job. Open the page that matches your task.
 
 ## Where each section moved
 
-Every anchor the single-page version published still resolves here, so an
-existing link such as `/providers/openai#implicit-agent-runtime` keeps
-working. Each entry points at the page that now holds the content.
+Links to sections of the former single page resolve here and point to the
+page that holds the content.
 
 **[OpenAI setup](/providers/openai/setup)**
 
@@ -68,13 +66,12 @@ working. Each entry points at the page that now holds the content.
 - <a id="verify-the-model-is-available" />[Verify the model is available](/providers/openai/setup#verify-the-model-is-available)
 - <a id="codex-subscription" />[Codex subscription](/providers/openai/setup#codex-subscription)
 - <a id="run-codex-oauth" />[Run Codex OAuth](/providers/openai/setup#run-codex-oauth)
-- <a id="use-the-canonical-openai-model-route" />[Use the canonical OpenAI model route](/providers/openai/setup#use-the-canonical-openai-model-route)
+- <a id="use-the-canonical-openai-model-route" />[Use the standard OpenAI model route](/providers/openai/setup#use-the-canonical-openai-model-route)
 - <a id="verify-codex-auth-is-available" />[Verify Codex auth is available](/providers/openai/setup#verify-codex-auth-is-available)
 
 **[OpenAI models](/providers/openai/models)**
 
-- <a id="quick-choice" />[Quick choice](/providers/openai/models#quick-choice)
-- <a id="retired-subscription-model-references" />[Retired subscription model references](/providers/openai/models#retired-subscription-model-references)
+- <a id="quick-choice" /><a id="retired-subscription-model-references" />[Quick choice](/providers/openai/models#quick-choice)
 - <a id="gpt-6-astra" />[GPT-6 Astra](/providers/openai/models#gpt-6-astra)
 - <a id="async-tools%2C-steering%2C-and-reasoning-changes" /><a id="async-tools-steering-and-reasoning-changes" />[Async tools, steering, and reasoning changes](/providers/openai/models#async-tools-steering-and-reasoning-changes)
 - <a id="gpt-5.6-limited-preview" /><a id="gpt-5-6-limited-preview" />[GPT-5.6 limited preview](/providers/openai/models#gpt-5-6-limited-preview)
@@ -126,14 +123,14 @@ working. Each entry points at the page that now holds the content.
 - <a id="transport-websocket-vs-sse" />[Transport (WebSocket vs SSE)](/providers/openai/advanced#transport-websocket-vs-sse)
 - <a id="fast-mode" />[Fast mode](/providers/openai/advanced#fast-mode)
 - <a id="openai-api-fast-mode-with-service-tier" />[OpenAI API Fast mode with service_tier](/providers/openai/advanced#openai-api-fast-mode-with-service-tier)
-- <a id="server-side-compaction-responses-api" />[Server-side compaction (Responses API)](/providers/openai/advanced#server-side-compaction-responses-api)
-- <a id="enable-explicitly" />[Enable explicitly](/providers/openai/advanced#enable-explicitly)
-- <a id="custom-threshold" />[Custom threshold](/providers/openai/advanced#custom-threshold)
-- <a id="disable" />[Disable](/providers/openai/advanced#disable)
+- <a id="saved-item-conflicts-responses-api" />[Saved item conflicts (Responses API)](/providers/openai/advanced#saved-item-conflicts-responses-api)
 - <a id="strict-agentic-gpt-mode" />[Strict-agentic GPT mode](/providers/openai/advanced#strict-agentic-gpt-mode)
 - <a id="native-vs-openai-compatible-routes" />[Native vs OpenAI-compatible routes](/providers/openai/advanced#native-vs-openai-compatible-routes)
 
 ## Related
+
+For hosted execution, file handling, and connected tools in chat, see the
+[Agents API guide](/plugins/agentsapi).
 
 <CardGroup cols={2}>
   <Card title="Model selection" href="/concepts/model-providers" icon="layers">
@@ -149,3 +146,62 @@ working. Each entry points at the page that now holds the content.
     Auth details and credential reuse rules.
   </Card>
 </CardGroup>
+
+## Decision models
+
+The bundled `openai` plugin supports the beta
+[OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions)
+through OpenClaw's [Decision model role](/concepts/decision-models).
+Configure `OPENAI_API_KEY` or an `openai` API-key auth profile, then select
+`openai/gpt-6-luna` in the Decision picker or set:
+
+```json5
+{
+  agents: { defaults: { decisionModel: "openai/gpt-6-luna" } },
+}
+```
+
+The account and model must have Decisions API access, and Decisions require a
+Platform API key: ChatGPT/Codex subscription profiles and Sign in with ChatGPT
+grants are excluded. An explicit `@profile` selection stays locked and never
+falls through to another account.
+
+The endpoint is a model-level `baseUrl`, then the provider URL, then
+`OPENAI_BASE_URL`, then the Platform default. A custom endpoint must implement
+the native `POST /decisions` contract, and you must declare its models under
+`models.providers.openai.models`. ChatGPT backend URLs are rejected.
+
+| Limit or input      | Value                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| Questions per batch | 400 with `contractVersion: 2` (V1: 256); larger batches return `unsupported-input`        |
+| Choice alternatives | Up to 255                                                                                 |
+| State               | Tagged text, JSON, or one inline PNG, JPEG, or WebP image up to 4 MiB, with optional text |
+| Reasoning           | Omit or `auto`; explicit `on`/`off` are unsupported                                       |
+
+Boolean, Choice, and Score questions work with image evidence; remote image URLs
+are not fetched. Score levels use zero-based rubric positions. A per-question
+refusal becomes an error answer with `providerCode: "refusal"`, while other
+answers remain; malformed answers return `invalid-response`. Probabilities,
+scores, confidence, and token usage are preserved; cost stays unknown unless
+reported.
+
+Selecting a Decision model does not change the primary chat model or enable
+automatic Decision assistance. Evaluations send the supplied evidence to OpenAI
+and use Platform billing.
+
+### Harness and authentication
+
+Both the OpenClaw and Codex harnesses expose the shared `decision_evaluate` tool
+when a Decision model is configured, subject to tool policy. Requests go to
+`POST /v1/decisions`.
+
+| Primary-model harness | Primary-model auth | Decision auth and behavior                                                                                                      |
+| --------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| OpenClaw              | Platform API key   | The shared tool resolves a compatible OpenAI API key.                                                                           |
+| OpenClaw              | ChatGPT OAuth      | The shared tool requires a separate OpenAI API-key profile or `OPENAI_API_KEY`.                                                 |
+| Codex                 | Platform API key   | The shared tool resolves an OpenClaw OpenAI API key independently of Codex's native credentials.                                |
+| Codex                 | ChatGPT OAuth      | Native Codex login remains available for chat. The shared tool requires an OpenClaw OpenAI API-key profile or `OPENAI_API_KEY`. |
+
+With only OAuth credentials, an evaluation returns `credentials-unavailable`
+without an API request. Add the API key through the normal OpenAI auth setup;
+the primary model and Codex login are unaffected.

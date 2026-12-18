@@ -15,8 +15,6 @@ import {
 import { DiscordRealtimeOutput } from "./realtime-output.runtime.js";
 import type { DiscordRealtimePlayer } from "./realtime-player.runtime.js";
 
-/** A transferred endpoint is owned by one already-admitted provider generation.
- * No socket, response policy, credential, or speaker admission crosses this port. */
 export class DiscordContinuousOutput {
   private readonly outputs = new Set<DiscordRealtimeOutput>();
   private generating?: DiscordRealtimeOutput;
@@ -49,7 +47,8 @@ export class DiscordContinuousOutput {
           return;
         }
         if (message.type === "audio") {
-          this.append(Buffer.from(message.audio));
+          const { audio } = message;
+          this.append(Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength));
         } else if (message.type === "clear") {
           this.clear();
         }
@@ -104,7 +103,6 @@ export class DiscordContinuousOutput {
           );
         },
         onStart: () => {
-          // Capture ownership when the output is created, never from a delayed start callback.
           const current = Atomics.compareExchange(
             this.params.clock,
             DISCORD_CONTINUOUS_EXACT_SPEECH,

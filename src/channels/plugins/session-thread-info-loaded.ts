@@ -13,20 +13,14 @@ function resolveLoadedSessionConversationThreadInfo(
   if (!raw) {
     return null;
   }
-  const rawId = raw.rawId.trim();
-  if (!rawId) {
-    return null;
-  }
   const messaging = getLoadedChannelPluginForRead(raw.channel)?.messaging;
   const resolved = messaging?.resolveSessionConversation?.({
     kind: raw.kind,
-    rawId,
+    rawId: raw.rawId,
   });
   if (!resolved?.id?.trim()) {
     return null;
   }
-  // Loaded-plugin read paths avoid bundled fallback/materialization; if the
-  // channel hook has no thread id, preserve the original session key.
   const id = resolved.id.trim();
   const threadId = normalizeOptionalString(resolved.threadId);
   return {
@@ -35,9 +29,6 @@ function resolveLoadedSessionConversationThreadInfo(
   };
 }
 
-/**
- * Resolves thread suffix metadata using loaded plugin hooks or generic parsing.
- */
 export function resolveLoadedSessionThreadInfo(
   sessionKey: string | undefined | null,
 ): ParsedThreadSessionSuffix {

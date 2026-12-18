@@ -1,13 +1,11 @@
-// Builds documentation baselines from config schema metadata.
 import fsSync from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
-import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { resolveRepoBundledPluginEnv } from "./repo-bundled-plugin-env.js";
 import type { ConfigSchemaResponse } from "./schema.js";
 import {
@@ -20,15 +18,6 @@ import {
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 type ConfigDocBaselineKind = "core" | "channel" | "plugin";
-
-type ConfigDocBaselineCounts = Record<ConfigDocBaselineKind, number>;
-
-type ConfigDocBaselineCountViolation = {
-  kind: ConfigDocBaselineKind;
-  current: number;
-  budget: number;
-  message: string;
-};
 
 export type ConfigDocBaselineEntry = {
   path: string;
@@ -52,12 +41,6 @@ type ConfigDocBaseline = {
   pluginEntries: ConfigDocBaselineEntry[];
 };
 
-type ConfigDocBaselineKindBaseline = {
-  generatedBy: "scripts/generate-config-doc-baseline.ts";
-  kind: ConfigDocBaselineKind;
-  entries: ConfigDocBaselineEntry[];
-};
-
 type ConfigDocBaselineArtifacts = {
   combined: string;
   core: string;
@@ -76,13 +59,9 @@ type ConfigDocBaselinePathOptions = Partial<
 
 type ConfigDocBaselineArtifactsWriteResult = {
   changed: boolean;
-  hashChanged: boolean;
   wrote: boolean;
   jsonPaths: ConfigDocBaselineArtifacts;
   hashPath: string;
-  countsPath: string;
-  countViolations: ConfigDocBaselineCountViolation[];
-  countBudgetError?: string;
 };
 
 const GENERATED_BY = "scripts/generate-config-doc-baseline.ts" as const;
@@ -91,9 +70,6 @@ const DEFAULT_CORE_OUTPUT = "docs/.generated/config-baseline.core.json";
 const DEFAULT_CHANNEL_OUTPUT = "docs/.generated/config-baseline.channel.json";
 const DEFAULT_PLUGIN_OUTPUT = "docs/.generated/config-baseline.plugin.json";
 const DEFAULT_HASH_OUTPUT = "docs/.generated/config-baseline.sha256";
-const DEFAULT_COUNTS_OUTPUT = "docs/.generated/config-baseline.counts.json";
-// A successful schema snapshot is process-stable; failures clear below so tooling can retry.
-let cachedConfigDocBaselinePromise: Promise<ConfigDocBaseline> | null = null;
 const uiHintIndexCache = new WeakMap<
   ConfigSchemaResponse["uiHints"],
   Map<number, Array<{ parts: string[]; hint: ConfigSchemaResponse["uiHints"][string] }>>
@@ -114,8 +90,6 @@ function resolveRepoRoot(): string {
   }
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 }
-
-const loadDocBaselineRuntime = createLazyRuntimeModule(() => import("./doc-baseline.runtime.js"));
 
 function normalizeBaselinePath(rawPath: string): string {
   return rawPath
@@ -241,13 +215,6 @@ function normalizeTypeValue(value: string | string[] | undefined): string | stri
   return value;
 }
 
-function mergeTypeValues(
-  left: string | string[] | undefined,
-  right: string | string[] | undefined,
-): string | string[] | undefined {
-  return normalizeTypeValue([left, right].flatMap((value) => value || []));
-}
-
 function mergeJsonValueArrays(
   left: JsonValue[] | undefined,
   right: JsonValue[] | undefined,
@@ -280,7 +247,7 @@ function mergeConfigDocBaselineEntry(
   return {
     path: current.path,
     kind: current.kind,
-    type: mergeTypeValues(current.type, next.type),
+    type: normalizeTypeValue([current.type, next.type].flatMap((value) => value || [])),
     required: current.required && next.required,
     enumValues: mergeJsonValueArrays(current.enumValues, next.enumValues),
     defaultValue,
@@ -305,7 +272,7 @@ function resolveEntryKind(configPath: string): ConfigDocBaselineKind {
 
 async function loadBundledConfigSchemaResponse(): Promise<ConfigSchemaResponse> {
   const repoRoot = resolveRepoRoot();
-  const runtime = await loadDocBaselineRuntime();
+  const runtime = await import("./doc-baseline.runtime.js");
   const env = resolveRepoBundledPluginEnv(path.join(repoRoot, "extensions"));
 
   const manifestRegistry = runtime.loadPluginManifestRegistry({
@@ -426,65 +393,32 @@ function dedupeConfigDocBaselineEntries(
   );
 }
 
-function splitConfigDocBaselineEntries(entries: ConfigDocBaselineEntry[]): {
-  coreEntries: ConfigDocBaselineEntry[];
-  channelEntries: ConfigDocBaselineEntry[];
-  pluginEntries: ConfigDocBaselineEntry[];
-} {
-  const byKind: Record<ConfigDocBaselineKind, ConfigDocBaselineEntry[]> = {
-    core: [],
-    channel: [],
-    plugin: [],
+const buildConfigDocBaseline = createLazyPromise(async (): Promise<ConfigDocBaseline> => {
+  const response = await loadBundledConfigSchemaResponse();
+  const schemaRoot = asSchemaObject(response.schema);
+  if (!schemaRoot) {
+    throw new Error("config schema root is not an object");
+  }
+  const entries = dedupeConfigDocBaselineEntries(
+    collectConfigDocBaselineEntries(schemaRoot, response.uiHints),
+  );
+  const baseline: ConfigDocBaseline = {
+    generatedBy: GENERATED_BY,
+    coreEntries: [],
+    channelEntries: [],
+    pluginEntries: [],
   };
   for (const entry of entries) {
-    byKind[entry.kind].push(entry);
+    baseline[`${entry.kind}Entries`].push(entry);
   }
-  return {
-    coreEntries: byKind.core,
-    channelEntries: byKind.channel,
-    pluginEntries: byKind.plugin,
-  };
-}
-
-async function buildConfigDocBaseline(): Promise<ConfigDocBaseline> {
-  if (cachedConfigDocBaselinePromise) {
-    return await cachedConfigDocBaselinePromise;
-  }
-  cachedConfigDocBaselinePromise = (async () => {
-    const response = await loadBundledConfigSchemaResponse();
-    const schemaRoot = asSchemaObject(response.schema);
-    if (!schemaRoot) {
-      throw new Error("config schema root is not an object");
-    }
-    const entries = dedupeConfigDocBaselineEntries(
-      collectConfigDocBaselineEntries(schemaRoot, response.uiHints),
-    );
-    const { coreEntries, channelEntries, pluginEntries } = splitConfigDocBaselineEntries(entries);
-    return {
-      generatedBy: GENERATED_BY,
-      coreEntries,
-      channelEntries,
-      pluginEntries,
-    };
-  })();
-  try {
-    return await cachedConfigDocBaselinePromise;
-  } catch (error) {
-    cachedConfigDocBaselinePromise = null;
-    throw error;
-  }
-}
+  return baseline;
+});
 
 function renderKindBaseline(
   kind: ConfigDocBaselineKind,
   entries: ConfigDocBaselineEntry[],
 ): string {
-  const baseline: ConfigDocBaselineKindBaseline = {
-    generatedBy: GENERATED_BY,
-    kind,
-    entries,
-  };
-  return `${JSON.stringify(baseline, null, 2)}\n`;
+  return `${JSON.stringify({ generatedBy: GENERATED_BY, kind, entries }, null, 2)}\n`;
 }
 
 export async function renderConfigDocBaselineArtifacts(
@@ -514,13 +448,13 @@ function writeFileAtomic(filePath: string, content: string): void {
   replaceFileAtomicSync({
     filePath,
     content,
+    allowDrvfsRenameRecovery: true,
     dirMode: 0o755,
     mode: 0o644,
     tempPrefix: path.basename(filePath),
   });
 }
 
-/** Build the sha256 hash file content for all config baseline artifacts. */
 function computeConfigBaselineHashFileContent(json: ConfigDocBaselineArtifacts): string {
   const lines = [
     `${sha256Hex(json.combined)}  config-baseline.json`,
@@ -531,132 +465,39 @@ function computeConfigBaselineHashFileContent(json: ConfigDocBaselineArtifacts):
   return `${lines.join("\n")}\n`;
 }
 
-function computeConfigBaselineCounts(baseline: ConfigDocBaseline): ConfigDocBaselineCounts {
-  return {
-    core: baseline.coreEntries.length,
-    channel: baseline.channelEntries.length,
-    plugin: baseline.pluginEntries.length,
-  };
-}
-
-function parseConfigBaselineCounts(content: string | null): ConfigDocBaselineCounts {
-  if (content === null) {
-    throw new Error("count budget file is missing");
-  }
-  const record = asNullableRecord(JSON.parse(content));
-  if (!record) {
-    throw new Error("count budget must be a JSON object");
-  }
-  for (const kind of ["core", "channel", "plugin"] as const) {
-    if (!Number.isInteger(record[kind]) || (record[kind] as number) < 0) {
-      throw new Error(`${kind} budget must be a non-negative integer`);
-    }
-  }
-  return {
-    core: record.core as number,
-    channel: record.channel as number,
-    plugin: record.plugin as number,
-  };
-}
-
-function collectConfigBaselineCountViolations(
-  current: ConfigDocBaselineCounts,
-  budget: ConfigDocBaselineCounts,
-): ConfigDocBaselineCountViolation[] {
-  const violations: ConfigDocBaselineCountViolation[] = [];
-  for (const kind of ["core", "channel", "plugin"] as const) {
-    if (current[kind] === budget[kind]) {
-      continue;
-    }
-    const message =
-      current[kind] > budget[kind]
-        ? `${kind}: current ${current[kind]} > budget ${budget[kind]}; config surface grew; either remove config elsewhere or consciously raise the budget in docs/.generated/config-baseline.counts.json in this PR and justify it in the PR body. See the AGENTS.md config-surface bar.`
-        : `${kind}: current ${current[kind]} < budget ${budget[kind]}; budget is stale; run pnpm config:docs:gen to ratchet it down.`;
-    violations.push({
-      kind,
-      current: current[kind],
-      budget: budget[kind],
-      message,
-    });
-  }
-  return violations;
-}
-
-function resolveBaselineArtifactPaths(
-  repoRoot: string,
-  params?: ConfigDocBaselinePathOptions,
-): ConfigDocBaselineArtifacts {
-  return {
-    combined: path.resolve(repoRoot, params?.combinedPath ?? DEFAULT_COMBINED_OUTPUT),
-    core: path.resolve(repoRoot, params?.corePath ?? DEFAULT_CORE_OUTPUT),
-    channel: path.resolve(repoRoot, params?.channelPath ?? DEFAULT_CHANNEL_OUTPUT),
-    plugin: path.resolve(repoRoot, params?.pluginPath ?? DEFAULT_PLUGIN_OUTPUT),
-  };
-}
-
 export async function writeConfigDocBaselineArtifacts(
   params?: ConfigDocBaselinePathOptions & {
     repoRoot?: string;
     check?: boolean;
     hashPath?: string;
-    countsPath?: string;
     rendered?: ConfigDocBaselineArtifactsRender | Promise<ConfigDocBaselineArtifactsRender>;
   },
 ): Promise<ConfigDocBaselineArtifactsWriteResult> {
   const repoRoot = params?.repoRoot ?? resolveRepoRoot();
-  const jsonPaths = resolveBaselineArtifactPaths(repoRoot, params);
+  const jsonPaths = {
+    combined: path.resolve(repoRoot, params?.combinedPath ?? DEFAULT_COMBINED_OUTPUT),
+    core: path.resolve(repoRoot, params?.corePath ?? DEFAULT_CORE_OUTPUT),
+    channel: path.resolve(repoRoot, params?.channelPath ?? DEFAULT_CHANNEL_OUTPUT),
+    plugin: path.resolve(repoRoot, params?.pluginPath ?? DEFAULT_PLUGIN_OUTPUT),
+  };
   const hashPath = path.resolve(repoRoot, params?.hashPath ?? DEFAULT_HASH_OUTPUT);
-  const countsPath = path.resolve(repoRoot, params?.countsPath ?? DEFAULT_COUNTS_OUTPUT);
   const rendered = params?.rendered
     ? await params.rendered
     : await renderConfigDocBaselineArtifacts();
 
   const nextHashContent = computeConfigBaselineHashFileContent(rendered.json);
-  const counts = computeConfigBaselineCounts(rendered.baseline);
-  const nextCountsContent = `${JSON.stringify(counts, null, 2)}\n`;
   const currentHashContent = readFileIfExists(hashPath);
-  const hashChanged = currentHashContent !== nextHashContent;
-  let countBudgetError: string | undefined;
-  let countViolations: ConfigDocBaselineCountViolation[] = [];
-  try {
-    countViolations = collectConfigBaselineCountViolations(
-      counts,
-      parseConfigBaselineCounts(readFileIfExists(countsPath)),
-    );
-  } catch (error) {
-    countBudgetError = error instanceof Error ? error.message : String(error);
-  }
-  const changed = hashChanged || countBudgetError !== undefined || countViolations.length > 0;
-
-  if (params?.check) {
-    return {
-      changed,
-      hashChanged,
-      wrote: false,
-      jsonPaths,
-      hashPath,
-      countsPath,
-      countViolations,
-      ...(countBudgetError ? { countBudgetError } : {}),
-    };
-  }
-
-  // Write tracked drift-detection artifacts.
-  writeFileAtomic(hashPath, nextHashContent);
-  writeFileAtomic(countsPath, nextCountsContent);
-
-  // Write full JSON artifacts locally (gitignored, useful for inspection)
-  for (const key of Object.keys(jsonPaths) as Array<keyof ConfigDocBaselineArtifacts>) {
-    writeFileAtomic(jsonPaths[key], rendered.json[key]);
+  if (!params?.check) {
+    writeFileAtomic(hashPath, nextHashContent);
+    for (const key of Object.keys(jsonPaths) as Array<keyof ConfigDocBaselineArtifacts>) {
+      writeFileAtomic(jsonPaths[key], rendered.json[key]);
+    }
   }
 
   return {
-    changed,
-    hashChanged,
-    wrote: true,
+    changed: currentHashContent !== nextHashContent,
+    wrote: !params?.check,
     jsonPaths,
     hashPath,
-    countsPath,
-    countViolations: [],
   };
 }

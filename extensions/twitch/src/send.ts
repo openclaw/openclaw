@@ -3,20 +3,9 @@ import {
   type MessageReceipt,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { stripMarkdown } from "openclaw/plugin-sdk/text-chunking";
 import type { TwitchClientManager } from "./twitch-client.js";
 import type { TwitchAccountConfig } from "./types.js";
-import { stripMarkdownForTwitch } from "./utils/markdown.js";
-
-/**
- * Result from sending a message to Twitch.
- */
-interface SendMessageResult {
-  outcome?: "not_sent";
-  /** The message ID (generated for tracking) */
-  messageId: string;
-  /** Receipt for visible sends; empty when no Twitch message was sent */
-  receipt: MessageReceipt;
-}
 
 function createTwitchSendReceipt(messageId?: string, channel?: string): MessageReceipt {
   return createMessageReceiptFromOutboundResults({
@@ -25,7 +14,6 @@ function createTwitchSendReceipt(messageId?: string, channel?: string): MessageR
   });
 }
 
-// Callers retain their account and manager lifecycle; strip Markdown once before chunking.
 export async function sendMessageTwitchInternal(params: {
   channel: string;
   text: string;
@@ -33,11 +21,16 @@ export async function sendMessageTwitchInternal(params: {
   account: TwitchAccountConfig;
   accountId: string;
   clientManager: TwitchClientManager | undefined;
-}): Promise<SendMessageResult> {
-  const cleanedText = stripMarkdownForTwitch(params.text);
+}) {
+  const cleanedText = stripMarkdown(params.text, { linkStyle: "label-and-url" })
+    .replace(/\r/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n/g, " ")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
   if (!cleanedText) {
     return {
-      outcome: "not_sent",
+      outcome: "not_sent" as const,
       messageId: "",
       receipt: createTwitchSendReceipt(),
     };
@@ -56,7 +49,6 @@ export async function sendMessageTwitchInternal(params: {
     params.accountId,
   );
   if (!result.ok) {
-    // The public boundary keeps the formatted message and omits the raw SDK cause.
     throw new Error(result.error);
   }
   const { messageId } = result;

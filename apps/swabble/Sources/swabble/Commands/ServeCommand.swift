@@ -27,7 +27,7 @@ struct ServeCommand: CLICommand {
         var cfg: SwabbleConfig
         do {
             cfg = try ConfigLoader.load(at: self.configURL)
-        } catch {
+        } catch ConfigError.missingConfig {
             cfg = SwabbleConfig()
             try ConfigLoader.save(cfg, at: self.configURL)
         }
@@ -37,22 +37,35 @@ struct ServeCommand: CLICommand {
 
         let logger = Logger(level: LogLevel(configValue: cfg.logging.level) ?? .info)
         logger.info("swabble serve starting (wake: \(cfg.wake.enabled ? cfg.wake.word : "disabled"))")
+        let inputDeviceUID = Self.inputDeviceUID(
+            index: cfg.audio.deviceIndex,
+            devices: AudioInputDevices.list(),
+            logger: logger)
         let pipeline = SpeechPipeline()
-        do {
-            let stream = try await pipeline.start(
-                localeIdentifier: cfg.speech.localeIdentifier,
-                etiquette: cfg.speech.etiquetteReplacements)
-            try await Self.consumeTranscripts(stream, config: cfg, logger: logger)
-        } catch {
-            logger.error("serve error: \(error)")
-            throw error
+        let stream = try await pipeline.start(
+            localeIdentifier: cfg.speech.localeIdentifier,
+            etiquette: cfg.speech.etiquetteReplacements,
+            inputDeviceUID: inputDeviceUID)
+        try await Self.consumeTranscripts(stream, config: cfg)
+    }
+
+    /// The device to capture from, or `nil` for the system default.
+    static func inputDeviceUID(index: Int, devices: [AudioInputDevice], logger: Logger) -> String? {
+        switch AudioInputDevices.selection(index: index, in: devices) {
+        case .systemDefault:
+            return nil
+        case let .device(device):
+            logger.info("microphone: [\(index)] \(device.name)")
+            return device.uid
+        case let .unavailable(index):
+            logger.log(.warn, "microphone index \(index) is not available; using the system default")
+            return nil
         }
     }
 
     static func consumeTranscripts(
         _ stream: AsyncStream<SpeechSegment>,
-        config cfg: SwabbleConfig,
-        logger: Logger) async throws
+        config cfg: SwabbleConfig) async throws
     {
         let executor = HookExecutor(config: cfg)
         let triggers = [cfg.wake.word] + cfg.wake.aliases
@@ -67,11 +80,6 @@ struct ServeCommand: CLICommand {
             }
             if cfg.transcripts.enabled {
                 await TranscriptsStore.shared.append(text: stripped)
-            }
-            if seg.isFinal {
-                logger.info("final: \(stripped)")
-            } else {
-                logger.debug("partial: \(stripped)")
             }
         }
     }

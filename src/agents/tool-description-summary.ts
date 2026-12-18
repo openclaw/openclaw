@@ -1,8 +1,3 @@
-/**
- * Tool description summary helpers.
- *
- * Produces compact one-line summaries for verbose tool descriptions in inventory/list views.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
@@ -10,21 +5,18 @@ function normalizeSummaryWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-function truncateSummary(value: string, maxLen = 120): string {
+function truncateSummary(value: string, maxLen = 120, minWordBoundary = 48): string {
   if (value.length <= maxLen) {
     return value;
   }
   const sliced = truncateUtf16Safe(value, maxLen - 3);
   const boundary = sliced.lastIndexOf(" ");
-  const trimmed = (boundary >= 48 ? sliced.slice(0, boundary) : sliced).trimEnd();
+  const trimmed = (boundary >= minWordBoundary ? sliced.slice(0, boundary) : sliced).trimEnd();
   return `${trimmed}...`;
 }
 
 function isToolDocBlockStart(line: string): boolean {
   const normalized = line.trim().toUpperCase();
-  if (!normalized) {
-    return false;
-  }
   if (
     normalized === "ACTIONS:" ||
     normalized === "JOB SCHEMA (FOR ADD ACTION):" ||
@@ -53,7 +45,6 @@ function isExcludedDescriptionLine(line: string): boolean {
   );
 }
 
-/** Build a short one-line summary from a tool description. */
 export function summarizeToolDescriptionText(params: {
   rawDescription?: string | null;
   displaySummary?: string | null;
@@ -69,7 +60,6 @@ export function summarizeToolDescriptionText(params: {
     return "Tool";
   }
 
-  // Prefer paragraph openings before falling back to later lines.
   for (const paragraph of raw.split(/\n\s*\n/g)) {
     const first = paragraph.trim().split("\n", 1)[0]?.trim() ?? "";
     if (!first || isExcludedDescriptionLine(first)) {
@@ -85,11 +75,9 @@ export function summarizeToolDescriptionText(params: {
   return firstLine ? truncateSummary(normalizeSummaryWhitespace(firstLine), params.maxLen) : "Tool";
 }
 
-/** Build a longer verbose description while excluding schema/action blocks. */
 export function describeToolForVerbose(params: {
   rawDescription?: string | null;
   fallback: string;
-  maxLen?: number;
 }): string {
   const raw = normalizeOptionalString(params.rawDescription) ?? "";
   if (!raw) {
@@ -103,7 +91,6 @@ export function describeToolForVerbose(params: {
     if (!trimmed) {
       if (kept.length > 0 && kept.at(-1) !== "") {
         kept.push("");
-        // A paragraph gap contributes a separator even before the next line arrives.
         keptLength += 1;
       }
       continue;
@@ -113,7 +100,7 @@ export function describeToolForVerbose(params: {
     }
     keptLength += trimmed.length + (kept.length > 0 ? 1 : 0);
     kept.push(trimmed);
-    if (keptLength >= (params.maxLen ?? 320)) {
+    if (keptLength >= 320) {
       break;
     }
   }
@@ -122,11 +109,5 @@ export function describeToolForVerbose(params: {
   if (!normalized) {
     return params.fallback;
   }
-  const maxLen = params.maxLen ?? 320;
-  if (normalized.length <= maxLen) {
-    return normalized;
-  }
-  const sliced = truncateUtf16Safe(normalized, maxLen - 3);
-  const boundary = sliced.lastIndexOf(" ");
-  return `${(boundary >= Math.floor(maxLen / 2) ? sliced.slice(0, boundary) : sliced).trimEnd()}...`;
+  return truncateSummary(normalized, 320, 160);
 }

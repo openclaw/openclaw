@@ -117,6 +117,30 @@ enum RemoteGatewayAuthIssue: Equatable {
                 + "run /pair approve, then check the connection again."
         }
     }
+
+    private static let remoteSignInFailed = "OpenClaw can't sign in to the remote Gateway:"
+    private static let remotePasswordSecretRefHint =
+        "gateway.remote.password is a SecretRef, which the Mac app can't resolve. " +
+        "Start the app with OPENCLAW_GATEWAY_PASSWORD set to keep the reference, " +
+        "or enter the password under Change connection."
+
+    /// The app reads remote credentials only as strings, so a password SecretRef is sent as no
+    /// password and the Gateway's rejection would not name the cause.
+    static func remotePasswordSecretRefMessage(
+        _ error: Error, root: [String: Any], env: [String: String]) -> String?
+    {
+        guard let authError = error as? GatewayConnectAuthError, let detail = authError.detail,
+              [.authPasswordMissing, .authVerifiedUserRequired].contains(detail),
+              ConnectionModeResolver.resolve(root: root).mode == .remote,
+              let remote = (root["gateway"] as? [String: Any])?["remote"] as? [String: Any],
+              let ref = remote["password"] as? [String: Any], ref["source"] is String, ref["id"] is String,
+              GatewayEndpointStore.resolveGatewayCredential(.password, isRemote: true, root: root, env: env) == nil,
+              GatewayEndpointStore.resolveGatewayCredential(.token, isRemote: true, root: root, env: env) == nil
+        else { return nil }
+        // A verified-identity rejection may need a trusted proxy instead of a password; keep that guidance.
+        let lead = detail == .authVerifiedUserRequired ? authError.localizedDescription : self.remoteSignInFailed
+        return lead + " " + self.remotePasswordSecretRefHint
+    }
 }
 
 enum RemoteGatewayProbeResult: Equatable {
@@ -206,7 +230,7 @@ enum RemoteGatewayProbe {
             timeoutMs: self.gatewayProbeTimeoutMs)
     }
 
-    private static func probeGateway(
+    static func probeGateway(
         connection: GatewayConnection,
         timeoutMs: Double) async -> RemoteGatewayProbeResult
     {
@@ -227,6 +251,11 @@ enum RemoteGatewayProbe {
             if let issue = GatewayCompatibilityIssue(error: error) {
                 return .failed(issue.message)
             }
+            if let message = RemoteGatewayAuthIssue.remotePasswordSecretRefMessage(
+                error, root: OpenClawConfigFile.loadDict(), env: ProcessInfo.processInfo.environment)
+            {
+                return .failed(message)
+            }
             if let authIssue = RemoteGatewayAuthIssue(error: error) {
                 return .authIssue(authIssue)
             }
@@ -234,16 +263,7 @@ enum RemoteGatewayProbe {
         }
     }
 
-    #if SWIFT_PACKAGE
-    static func _testProbeGateway(
-        connection: GatewayConnection,
-        timeoutMs: Double) async -> RemoteGatewayProbeResult
-    {
-        await self.probeGateway(connection: connection, timeoutMs: timeoutMs)
-    }
-    #endif
-
-    private static func sshCheckCommand(
+    static func sshCheckCommand(
         target: String,
         identity: String,
         hostKeyPolicy: CommandResolver.SSHHostKeyPolicy) -> [String]?
@@ -260,15 +280,6 @@ enum RemoteGatewayProbe {
             remoteCommand: ["echo", "ok"])
         return ["/usr/bin/ssh"] + args
     }
-
-    #if SWIFT_PACKAGE
-    static func _testSSHCheckCommand(
-        target: String,
-        hostKeyPolicy: CommandResolver.SSHHostKeyPolicy) -> [String]?
-    {
-        self.sshCheckCommand(target: target, identity: "", hostKeyPolicy: hostKeyPolicy)
-    }
-    #endif
 
     private static func formatSSHFailure(_ response: Response, target: String) -> String {
         let payload = response.payload.flatMap { String(data: $0, encoding: .utf8) }

@@ -5,7 +5,7 @@ import type { BoardTab } from "./types.ts";
 export type BoardFace = SessionBoardFace;
 type BoardVisibleChatDock = Exclude<BoardTab["chatDock"], "hidden">;
 
-export type BoardSessionView = {
+type BoardSessionView = {
   activeTabId?: string;
   reopenDockByTab?: Record<string, BoardVisibleChatDock>;
 };
@@ -19,11 +19,10 @@ export function normalizeBoardSessionViews(value: unknown): BoardSessionViews {
     return {};
   }
   const normalized: BoardSessionViews = {};
-  for (const [sessionKey, rawView] of Object.entries(value)) {
-    if (!sessionKey.trim() || !isRecord(rawView)) {
+  for (const [sessionKey, view] of Object.entries(value)) {
+    if (!sessionKey.trim() || !isRecord(view)) {
       continue;
     }
-    const view = rawView;
     const activeTabId = typeof view.activeTabId === "string" ? view.activeTabId.trim() : "";
     const reopenDockByTab: Record<string, BoardVisibleChatDock> = {};
     if (isRecord(view.reopenDockByTab)) {

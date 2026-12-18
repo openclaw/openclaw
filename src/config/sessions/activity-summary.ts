@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { SessionEntry } from "./types.js";
 
-export const ACTIVITY_SUMMARY_FORMAT_REVISION = 2;
+export const ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION = 2;
+export const ACTIVITY_SUMMARY_FORMAT_REVISION = 3;
 
 const ActivitySummarySchema = z.object({
   version: z.literal(1),
@@ -19,7 +20,6 @@ const ActivitySummarySchema = z.object({
 });
 export type SessionActivitySummary = z.infer<typeof ActivitySummarySchema>;
 
-/** Unknown versions remain reconstructible cache misses, including after downgrade. */
 export function readSessionActivitySummary(
   entry: SessionEntry | undefined,
 ): SessionActivitySummary | undefined {

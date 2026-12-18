@@ -1,10 +1,6 @@
 #!/usr/bin/env -S node --import tsx
-// Regenerates ui/config/control-ui-boot-modules.json: the measured module set
-// shared shell and route-specific boot flows load lazily. Builds without the
-// previous boot groups, then captures ready routes against the mocked Gateway.
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -18,11 +14,17 @@ import {
   resolvePlaywrightChromiumExecutablePath,
 } from "../src/test-helpers/control-ui-e2e.ts";
 import controlUiViteConfig from "../vite.config.ts";
+import { deferControlUiBootSpeculation } from "./control-ui-boot-capture.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const manifestPath = path.join(repoRoot, "ui", "config", "control-ui-boot-modules.json");
 const SETTLE_MS = 3_000;
 const READY_TIMEOUT_MS = 60_000;
+const deferredEntries = new Set([
+  "ui/src/app/app-shell-idle.runtime.ts",
+  "ui/src/components/lobster-pet.tsx",
+  "ui/src/pages/chat/components/chat-details-observers.tsx",
+]);
 
 const mime: Record<string, string> = {
   ".html": "text/html",
@@ -47,7 +49,12 @@ function serveDist(distDir: string): Promise<{ baseUrl: string; close: () => Pro
       filePath = path.join(distDir, "index.html");
     }
     res.setHeader("Content-Type", mime[path.extname(filePath)] ?? "application/octet-stream");
-    res.end(fs.readFileSync(filePath));
+    const source = fs.readFileSync(filePath);
+    res.end(
+      filePath.endsWith("index.html")
+        ? source.toString("utf8").replaceAll('"./assets/', '"/assets/')
+        : source,
+    );
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
@@ -84,23 +91,54 @@ async function collectBootChunkPaths(
     executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
   });
   try {
-    const page = await browser.newPage();
     const chunkPaths = new Set<string>();
-    page.on("request", (request) => {
-      const { pathname } = new URL(request.url());
-      if (pathname.startsWith("/assets/") && pathname.endsWith(".js")) {
-        chunkPaths.add(pathname);
+    for (const warm of [false, true]) {
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      try {
+        await context.addInitScript(deferControlUiBootSpeculation);
+        const page = await context.newPage();
+        const protocol = await context.newCDPSession(page);
+        await protocol.send("Emulation.setDataSaverOverride", { dataSaverEnabled: true });
+        page.on("request", (request) => {
+          const { pathname } = new URL(request.url());
+          if (pathname.startsWith("/assets/") && pathname.endsWith(".js")) {
+            chunkPaths.add(pathname);
+          }
+        });
+        await installMockGateway(page, {
+          serverBuildId: readDistBuildId(distDir),
+          awaitInitialRoster: false,
+        });
+        const waitForRoute = async () => {
+          await page
+            .locator(
+              route === "chat"
+                ? ".agent-chat__composer-combobox textarea"
+                : ".new-session-page__message",
+            )
+            .waitFor({ timeout: READY_TIMEOUT_MS });
+          await page.waitForTimeout(SETTLE_MS);
+        };
+        await page.goto(`${baseUrl}/${route}${warm ? "#token=synthetic-boot-capture" : ""}`, {
+          waitUntil: "commit",
+        });
+        await waitForRoute();
+        if (warm) {
+          await page.waitForFunction(
+            () =>
+              Object.keys(localStorage).some((key) =>
+                key.startsWith("openclaw.control.bootRecord.v1:"),
+              ),
+            undefined,
+            { timeout: READY_TIMEOUT_MS },
+          );
+          await page.reload();
+          await waitForRoute();
+        }
+      } finally {
+        await context.close();
       }
-    });
-    await installMockGateway(page, { serverBuildId: readDistBuildId(distDir) });
-    await page.goto(`${baseUrl}/${route}`, { waitUntil: "commit" });
-    // Route readiness proves the capture did not stall on an error surface.
-    await page
-      .locator(
-        route === "chat" ? ".agent-chat__composer-combobox textarea" : ".new-session-page__message",
-      )
-      .waitFor({ timeout: READY_TIMEOUT_MS });
-    await page.waitForTimeout(SETTLE_MS);
+    }
     return chunkPaths;
   } finally {
     await browser.close();
@@ -112,8 +150,6 @@ function manifestKeysForChunks(chunkPaths: Iterable<string>, distDir: string): s
   for (const chunkPath of chunkPaths) {
     const mapPath = path.join(distDir, `${chunkPath}.map`);
     if (!fs.existsSync(mapPath)) {
-      // Facade chunks for dynamic entries can omit maps; their modules are
-      // covered by the chunks that carry the actual code.
       continue;
     }
     const map = JSON.parse(fs.readFileSync(mapPath, "utf8")) as { sources?: string[] };
@@ -124,12 +160,66 @@ function manifestKeysForChunks(chunkPaths: Iterable<string>, distDir: string): s
   return [...keys].toSorted();
 }
 
+type BootCaptureGraph = {
+  entryModules: string[];
+  dynamicEntries: Map<string, string>;
+  moduleChunks: Map<string, string>;
+  imports: Map<string, { static: readonly string[]; dynamic: readonly string[] }>;
+};
+
+function routeModuleKeys(
+  graph: BootCaptureGraph,
+  chunks: ReadonlySet<string>,
+  roots: readonly string[],
+): Set<string> {
+  const facades = new Set(graph.dynamicEntries.values());
+  const seen = new Set<string>();
+  const pending = [...roots];
+  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const imports = graph.imports.get(id);
+    pending.push(...(imports?.static ?? []));
+    for (const target of imports?.dynamic ?? []) {
+      const chunk = graph.moduleChunks.get(target);
+      if (!facades.has(target) && chunk !== undefined && chunks.has(chunk)) {
+        pending.push(target);
+      }
+    }
+  }
+  return new Set(
+    [...seen].filter((id) => !/[?&]inline(?:[=&]|$)/u.test(id)).map(controlUiBootManifestKey),
+  );
+}
+
+function partitionBootKeys(routes: Record<"new" | "chat", Set<string>>) {
+  const shared = new Set([...routes.new].filter((key) => routes.chat.has(key)));
+  const sorted = (keys: Iterable<string>) =>
+    [...keys].toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  return {
+    shared: sorted(shared),
+    new: sorted([...routes.new].filter((key) => !shared.has(key))),
+    chat: sorted([...routes.chat].filter((key) => !shared.has(key))),
+  };
+}
+
 async function main(): Promise<void> {
-  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-control-ui-boot-"));
+  const artifactRoot = path.join(repoRoot, ".artifacts");
+  fs.mkdirSync(artifactRoot, { recursive: true });
+  const distDir = fs.mkdtempSync(path.join(artifactRoot, "control-ui-boot-"));
   try {
     const config = controlUiViteConfig({ outDir: distDir });
+    const graph: BootCaptureGraph = {
+      entryModules: [],
+      dynamicEntries: new Map(),
+      moduleChunks: new Map(),
+      imports: new Map(),
+    };
     await build({
       ...config,
+      base: "/",
       configFile: false,
       root: path.join(repoRoot, "ui"),
       plugins: [
@@ -137,42 +227,70 @@ async function main(): Promise<void> {
         {
           name: "control-ui-measure-boot-dependencies",
           outputOptions(options) {
-            // Old JavaScript and CSS boot groups would keep stale modules in fetched chunks,
-            // feeding them back into every regenerated manifest.
             return {
               ...options,
               codeSplitting: createControlUiCodeSplitting({ includeBootGroups: false }),
             };
+          },
+          generateBundle(_options, bundle) {
+            for (const id of this.getModuleIds()) {
+              const info = this.getModuleInfo(id);
+              graph.imports.set(id, {
+                static: info?.importedIds ?? [],
+                dynamic: info?.dynamicallyImportedIds ?? [],
+              });
+            }
+            for (const chunk of Object.values(bundle)) {
+              if (chunk.type !== "chunk") {
+                continue;
+              }
+              for (const id of chunk.moduleIds) {
+                graph.moduleChunks.set(id, `/${chunk.fileName}`);
+              }
+              if (chunk.isEntry && chunk.facadeModuleId) {
+                graph.entryModules.push(chunk.facadeModuleId);
+              }
+              if (chunk.isDynamicEntry && chunk.facadeModuleId) {
+                graph.dynamicEntries.set(`/${chunk.fileName}`, chunk.facadeModuleId);
+              }
+            }
           },
         },
       ],
     });
     const server = await serveDist(distDir);
     try {
-      const routes = {} as Record<"new" | "chat", Set<string>>;
+      const routes = { new: new Set<string>(), chat: new Set<string>() };
+      const routeEntries = { new: new Set<string>(), chat: new Set<string>() };
       for (const route of ["new", "chat"] as const) {
         const chunks = await collectBootChunkPaths(server.baseUrl, distDir, route);
-        routes[route] = new Set(manifestKeysForChunks(chunks, distDir));
+        const requestedEntries = [...chunks]
+          .flatMap((chunk) => graph.dynamicEntries.get(chunk) ?? [])
+          .filter((id) => !deferredEntries.has(controlUiBootManifestKey(id)));
+        routeEntries[route] = new Set(requestedEntries.map(controlUiBootManifestKey));
+        const needed = routeModuleKeys(graph, chunks, [...graph.entryModules, ...requestedEntries]);
+        const fetched = manifestKeysForChunks(chunks, distDir);
+        routes[route] = new Set([
+          ...fetched.filter((key) => needed.has(key)),
+          ...[...needed].filter((key) => key.endsWith(".css")),
+        ]);
         if (routes[route].size < 100) {
           throw new Error(
             `Boot capture looks truncated: ${route} recorded only ${routes[route].size} modules`,
           );
         }
         console.log(
-          `control-ui-boot-manifest: ${route}: ${chunks.size} chunks, ${routes[route].size} modules`,
+          `control-ui-boot-manifest: ${route}: ${chunks.size} chunks, ${routes[route].size} of ${fetched.length} fetched modules reachable, ${routeEntries[route].size} dynamic entries`,
         );
       }
-      const shared = new Set([...routes.new].filter((key) => routes.chat.has(key)));
-      const sorted = (keys: Iterable<string>) =>
-        [...keys].toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+      const modules = partitionBootKeys(routes);
       const manifest = {
-        shared: sorted(shared),
-        new: sorted([...routes.new].filter((key) => !shared.has(key))),
-        chat: sorted([...routes.chat].filter((key) => !shared.has(key))),
+        ...modules,
+        entries: partitionBootKeys(routeEntries),
       };
       fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 1)}\n`);
       console.log(
-        `control-ui-boot-manifest: ${Object.entries(manifest)
+        `control-ui-boot-manifest: ${Object.entries(modules)
           .map(([name, keys]) => `${name}: ${keys.length}`)
           .join(", ")} -> ${path.relative(repoRoot, manifestPath)}`,
       );

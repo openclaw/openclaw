@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 
-import fs from "node:fs/promises";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
-import { z } from "zod";
+import * as ts from "typescript/ast";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   collectFileViolations,
@@ -14,73 +12,29 @@ import {
   unwrapExpression,
 } from "./lib/ts-guard-utils.mts";
 
-const legacyReaderNames = new Set([
-  "loadSessionStore",
-  "readSessionEntries",
-  "readSessionEntry",
-  "readSessionStoreReadOnly",
-  "readSessionStoreSnapshot",
-  "resolveSessionStoreEntry",
-  "resolveSessionStoreEntryCore",
-]);
-const legacyWholeStoreAccessNames = new Set([
-  ...legacyReaderNames,
-  "saveSessionStore",
-  "updateSessionStore",
-]);
+const legacyReaderNames = new Set(["resolveSessionStoreEntryCore"]);
 const legacyWriterNames = new Set([
-  "applySessionStoreEntryPatch",
   "recordSessionMetaFromInbound",
-  "saveSessionStore",
   "updateLastRoute",
-  "updateSessionStore",
   "updateSessionStoreEntry",
 ]);
 const legacyTranscriptWriterNames = new Set([
   "appendSessionTranscriptMessage",
   "emitSessionTranscriptUpdate",
 ]);
-const sessionCreateLifecycleWriterNames = new Set([
-  "applySessionStoreEntryPatch",
-  "saveSessionStore",
-  "updateSessionStore",
-  "updateSessionStoreEntry",
-  "ensureSessionTranscriptFile",
-]);
-const legacyManualCompactTrimNames = new Set([
-  "archiveFileOnDisk",
-  "readRecentSessionTranscriptLines",
-]);
 const legacyLifecycleCleanupNames = new Set([
   "archiveRemovedSessionTranscripts",
   "cleanupArchivedSessionTranscripts",
 ]);
 const sessionStoreRuntimeFileBackedCompatNames = new Set([
-  "loadSessionStore",
-  "readSessionEntries",
-  "readSessionEntry",
   "readLatestAssistantTextFromSessionTranscript",
-  "readSessionStoreReadOnly",
   "resolveAndPersistSessionFile",
   "resolveSessionFilePath",
-  "resolveSessionStoreEntry",
-  "saveSessionStore",
-  "updateSessionStore",
 ]);
 const embeddedAgentSessionFileRuntimeNames = new Set(["resolveSessionFilePath"]);
 const materializingSessionEntryAccessorNames = new Set([
   "listSessionEntriesCore",
   "loadSessionEntry",
-]);
-
-// Shipped beta.5 official plugins import these deprecated helpers during
-// doctor migrations. Remove this ratchet with the compatibility bridge once
-// beta.5 is outside the supported upgrade window; do not add runtime callers.
-const allowedSessionStoreRuntimeFileBackedCompatExports = new Set([
-  "loadSessionStore",
-  "resolveSessionFilePath",
-  "resolveSessionStoreEntry",
-  "updateSessionStore",
 ]);
 
 const gatewaySessionServerMethodFiles = [
@@ -104,17 +58,14 @@ const migratedSessionAccessorFiles = new Set([
   "src/acp/runtime/session-meta.ts",
   "src/agents/subagents/spawn/acp-spawn.ts",
   "src/agents/auth-profiles/session-override.ts",
-  "src/agents/embedded-agent-runner/compaction-successor-transcript.ts",
   "src/agents/embedded-agent-runner/run/attempt.ts",
   "src/agents/embedded-agent-runner/tool-result-truncation.ts",
   "src/agents/embedded-agent-runner/transcript-rewrite.ts",
-  "src/agents/embedded-agent-runner/transcript-runtime-state.ts",
   "src/agents/live-model-switch.ts",
   "src/agents/subagents/registry/subagent-control.ts",
   "src/agents/subagents/registry/subagent-registry-helpers.ts",
   "src/auto-reply/reply/abort.ts",
   "src/auto-reply/reply/agent-runner-helpers.ts",
-  "src/auto-reply/reply/agent-runner.ts",
   "src/auto-reply/reply/commands-subagents/action-info.ts",
   "src/auto-reply/reply/followup-runner.ts",
   "src/auto-reply/reply/queue/drain.ts",
@@ -129,7 +80,6 @@ const migratedSessionAccessorFiles = new Set([
   "src/config/sessions/delivery-info.ts",
   "src/config/sessions/goals.ts",
   "src/cron/isolated-agent/delivery-target.ts",
-  "src/cron/service/timer.ts",
   "src/gateway/session-history-state.ts",
   "src/gateway/sessions-history-http.ts",
   "src/gateway/session-utils.ts",
@@ -142,7 +92,7 @@ const migratedSessionAccessorFiles = new Set([
   ...gatewaySessionServerMethodFiles,
   "src/gateway/server-session-events.ts",
   "src/gateway/session-reset-service.ts",
-  "src/infra/outbound/message-action-tts.ts",
+  "src/infra/outbound/message-action-send.ts",
   "src/agents/tools/embedded-gateway-stub.ts",
   "src/agents/tools/session-status-tool.ts",
   "src/agents/tools/sessions-list-tool.ts",
@@ -154,11 +104,8 @@ const migratedSessionAccessorFiles = new Set([
 const migratedBundledPluginSessionAccessorFiles = new Set([
   "extensions/codex/src/conversation-binding.ts",
   "extensions/discord/src/monitor/native-command-model-picker-ui.ts",
-  "extensions/discord/src/monitor/native-command-model-picker-apply.ts",
   "extensions/discord/src/monitor/thread-session-close.ts",
   "extensions/feishu/src/reasoning-preview.ts",
-  "extensions/memory-core/src/dreaming-phases.ts",
-  "extensions/memory-core/src/dreaming-narrative.ts",
   "extensions/mattermost/src/mattermost/model-picker.ts",
   "extensions/matrix/src/matrix/monitor/handler.ts",
   "extensions/matrix/src/session-route.ts",
@@ -185,9 +132,6 @@ const migratedSessionAccessorWriteFiles = new Set([
   "src/agents/embedded-agent-subscribe.handlers.compaction.runtime.ts",
   "src/agents/embedded-agent-runner/run/attempt.ts",
   "src/agents/live-model-switch.ts",
-  "src/agents/main-session-recovery/main-session-restart-recovery-checkpoint.ts",
-  "src/agents/main-session-recovery/main-session-restart-recovery-marking.ts",
-  "src/agents/main-session-recovery/main-session-restart-recovery-store.ts",
   "src/agents/session-suspension.ts",
   "src/auto-reply/reply/abort.ts",
   "src/agents/subagents/registry/subagent-control.ts",
@@ -197,14 +141,11 @@ const migratedSessionAccessorWriteFiles = new Set([
   "src/auto-reply/reply/agent-runner-cli-dispatch.ts",
   "src/auto-reply/reply/agent-runner-execution.ts",
   "src/auto-reply/reply/agent-runner-memory.ts",
-  "src/auto-reply/reply/agent-runner.ts",
   "src/auto-reply/reply/body.ts",
   "src/auto-reply/reply/commands-acp/lifecycle.ts",
   "src/auto-reply/reply/commands-reset.ts",
   "src/auto-reply/reply/commands-session-store.ts",
   "src/auto-reply/reply/directive-handling.impl.ts",
-  "src/auto-reply/reply/directive-handling.persist.ts",
-  "src/auto-reply/reply/dispatch-from-config.runtime.ts",
   "src/auto-reply/reply/followup-runner.ts",
   "src/auto-reply/reply/get-reply.ts",
   "src/auto-reply/reply/model-selection.ts",
@@ -228,21 +169,15 @@ const migratedSessionAccessorWriteFiles = new Set([
 const migratedTranscriptWriterFiles = new Set([
   "src/agents/command/attempt-execution.ts",
   "src/agents/embedded-agent-runner/context-engine-maintenance.ts",
-  "src/auto-reply/reply/session-fork.runtime.ts",
   "src/config/sessions/transcript.ts",
   "src/gateway/server-methods/chat.ts",
   "src/gateway/server-methods/chat-transcript-inject.ts",
   "src/sessions/user-turn-transcript.ts",
 ]);
 
-const migratedSessionCompactManualTrimFiles = new Set([
-  "src/gateway/server-methods/sessions-compact.ts",
-]);
-
 const migratedSessionLifecycleCleanupFiles = new Set([
   "src/config/sessions/cleanup-service.ts",
   "src/cron/session-reaper.ts",
-  "src/infra/heartbeat-runner.ts",
 ]);
 
 export const readOnlyGatewaySessionAccessorFiles = new Set([
@@ -283,22 +218,8 @@ const legacyMemoryHostSessionCorpusNames = new Set([
 ]);
 
 type BoundaryViolation = { line: number; reason: string };
-const sessionAccessorDebtCountsSchema = z.record(z.string(), z.record(z.string(), z.number()));
-type SessionAccessorDebtCounts = z.infer<typeof sessionAccessorDebtCountsSchema>;
-
 function normalizeRelativePath(filePath: string) {
   return filePath.replaceAll(path.sep, "/");
-}
-
-function legacyNamesForFile(fileName: string) {
-  const normalized = normalizeRelativePath(fileName);
-  if (
-    fileName === "source.ts" ||
-    [...migratedBundledPluginSessionAccessorFiles].some((filePath) => normalized.endsWith(filePath))
-  ) {
-    return legacyWholeStoreAccessNames;
-  }
-  return legacyReaderNames;
 }
 
 function propertyAccessName(expression: ts.Expression) {
@@ -316,90 +237,136 @@ function propertyAccessName(expression: ts.Expression) {
 }
 
 function bindingName(node: ts.BindingElement) {
-  if (node.propertyName && ts.isIdentifier(node.propertyName)) {
-    return node.propertyName.text;
-  }
-  if (node.name && ts.isIdentifier(node.name)) {
-    return node.name.text;
-  }
-  return null;
+  const name =
+    node.propertyName && ts.isIdentifier(node.propertyName) ? node.propertyName : node.name;
+  return name && ts.isIdentifier(name) ? name.text : null;
 }
 
-function findNamedBoundaryViolations(
-  sourceFile: ts.SourceFile,
-  legacyNames: ReadonlySet<string>,
-  subject: string,
-) {
-  const violations: BoundaryViolation[] = [];
-  const addViolation = (node: ts.Node, action: string, name: string) => {
-    violations.push({
-      line: toLine(sourceFile, node),
-      reason: `${action} ${subject} "${name}"`,
-    });
-  };
+type NamedReference = {
+  node: ts.Node;
+  action: string;
+  name: string;
+  declaration?: ts.ImportDeclaration;
+  specifier?: ts.ImportSpecifier;
+  property?: ts.PropertyAccessExpression;
+};
+type CallFact = { node: ts.CallExpression; name: string | null; direct: boolean };
+type SessionAccessorSyntaxFacts = {
+  sourceFile: ts.SourceFile;
+  references: NamedReference[];
+  calls: CallFact[];
+  embeddedAgentCalls: ts.CallExpression[];
+  createHandlerCalls: CallFact[];
+};
 
-  const visit = (node: ts.Node) => {
+export function collectSessionAccessorSyntaxFacts(
+  sourceFile: ts.SourceFile,
+): SessionAccessorSyntaxFacts {
+  const references: NamedReference[] = [];
+  const calls: CallFact[] = [];
+  const embeddedAgentCalls: ts.CallExpression[] = [];
+  const createHandlerCalls: CallFact[] = [];
+  const visit = (node: ts.Node, insideEmbeddedAgentCall = false, insideCreateHandler = false) => {
+    const inCreateHandler =
+      insideCreateHandler ||
+      (ts.isPropertyAssignment(node) &&
+        ts.isStringLiteralLikeNode(node.name) &&
+        node.name.text === "sessions.create");
+    let inEmbeddedAgentCall = insideEmbeddedAgentCall;
     if (ts.isImportDeclaration(node)) {
-      const namedBindings = node.importClause?.namedBindings;
-      if (namedBindings && ts.isNamedImports(namedBindings)) {
-        for (const specifier of namedBindings.elements) {
-          const importedName = specifier.propertyName?.text ?? specifier.name.text;
-          if (legacyNames.has(importedName)) {
-            addViolation(specifier, "imports", importedName);
-          }
+      const bindings = node.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const specifier of bindings.elements) {
+          references.push({
+            node: specifier,
+            action: "imports",
+            name: specifier.propertyName?.text ?? specifier.name.text,
+            declaration: node,
+            specifier,
+          });
         }
       }
     }
-
     if (ts.isBindingElement(node)) {
       const name = bindingName(node);
-      if (name && legacyNames.has(name)) {
-        addViolation(node, "aliases", name);
+      if (name) {
+        references.push({ node, action: "aliases", name });
       }
     }
-
-    if (ts.isPropertyAccessExpression(node) && legacyNames.has(node.name.text)) {
-      addViolation(node.name, "references", node.name.text);
+    if (ts.isPropertyAccessExpression(node)) {
+      references.push({
+        node: node.name,
+        action: "references",
+        name: node.name.text,
+        property: node,
+      });
     }
-
-    if (
-      ts.isElementAccessExpression(node) &&
-      ts.isStringLiteral(node.argumentExpression) &&
-      legacyNames.has(node.argumentExpression.text)
-    ) {
-      addViolation(node.argumentExpression, "references", node.argumentExpression.text);
+    if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
+      references.push({
+        node: node.argumentExpression,
+        action: "references",
+        name: node.argumentExpression.text,
+      });
     }
-
     if (ts.isCallExpression(node)) {
-      const calleeName = propertyAccessName(node.expression);
-      if (
-        calleeName &&
-        legacyNames.has(calleeName) &&
-        ts.isIdentifier(unwrapExpression(node.expression))
-      ) {
-        addViolation(node.expression, "calls", calleeName);
+      const name = propertyAccessName(node.expression);
+      const direct = ts.isIdentifier(unwrapExpression(node.expression));
+      const call = { node, name, direct };
+      calls.push(call);
+      if (inCreateHandler) {
+        createHandlerCalls.push(call);
+      }
+      if (name && direct) {
+        references.push({ node: node.expression, action: "calls", name });
+      }
+      if (name === "runEmbeddedAgent") {
+        if (!insideEmbeddedAgentCall) {
+          embeddedAgentCalls.push(node);
+        }
+        inEmbeddedAgentCall = true;
       }
     }
-
-    node.forEachChild(visit);
+    node.forEachChild((child) => visit(child, inEmbeddedAgentCall, inCreateHandler));
   };
-
   visit(sourceFile);
-  return violations;
+  return { sourceFile, references, calls, embeddedAgentCalls, createHandlerCalls };
 }
 
-function findNamedSessionStoreViolations(
-  sourceFile: ts.SourceFile,
+function findNamedBoundaryViolations(
+  facts: SessionAccessorSyntaxFacts,
   legacyNames: ReadonlySet<string>,
-  legacyKind: string,
+  subject: string,
+  allowed?: {
+    import?: (declaration: ts.ImportDeclaration, specifier: ts.ImportSpecifier) => boolean;
+    reference?: (node: ts.PropertyAccessExpression) => boolean;
+  },
 ) {
-  return findNamedBoundaryViolations(sourceFile, legacyNames, `legacy session store ${legacyKind}`);
+  return facts.references
+    .filter(
+      (reference) =>
+        legacyNames.has(reference.name) &&
+        !(
+          reference.declaration &&
+          reference.specifier &&
+          allowed?.import?.(reference.declaration, reference.specifier)
+        ) &&
+        !(reference.property && allowed?.reference?.(reference.property)),
+    )
+    .map(({ node, action, name }) => ({
+      line: toLine(facts.sourceFile, node),
+      reason: `${action} ${subject} "${name}"`,
+    }));
+}
+
+function namedBoundaryRule(legacyNames: ReadonlySet<string>, subject: string) {
+  return (_content: string, _fileName: string, facts: SessionAccessorSyntaxFacts) =>
+    findNamedBoundaryViolations(facts, legacyNames, subject);
 }
 
 export function collectSessionStoreRuntimeFileBackedCompatExports(
   _content: string,
   _fileName: string,
-  sourceFile: ts.SourceFile,
+  facts: SessionAccessorSyntaxFacts,
 ) {
   const exports = new Map<string, { line: number; sourceName: string }>();
 
@@ -408,12 +375,12 @@ export function collectSessionStoreRuntimeFileBackedCompatExports(
       return;
     }
     exports.set(exportedName, {
-      line: toLine(sourceFile, node),
+      line: toLine(facts.sourceFile, node),
       sourceName,
     });
   };
 
-  for (const statement of sourceFile.statements) {
+  for (const statement of facts.sourceFile.statements) {
     const isExported =
       (ts.isVariableStatement(statement) || ts.isFunctionDeclaration(statement)) &&
       statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
@@ -450,60 +417,53 @@ export function collectSessionStoreRuntimeFileBackedCompatExports(
 export function findSessionStoreRuntimeFileBackedCompatExportViolations(
   content: string,
   fileName: string,
-  sourceFile: ts.SourceFile,
+  facts: SessionAccessorSyntaxFacts,
 ) {
-  const exports = collectSessionStoreRuntimeFileBackedCompatExports(content, fileName, sourceFile);
-  const violations: BoundaryViolation[] = [];
-  for (const [exportedName, exported] of exports) {
-    if (
-      exportedName !== exported.sourceName ||
-      !allowedSessionStoreRuntimeFileBackedCompatExports.has(exportedName)
-    ) {
-      violations.push({
-        line: exported.line,
-        reason: `exports unratcheted file-backed SDK session helper "${exported.sourceName}"`,
-      });
-    }
-  }
-  return violations;
+  const exports = collectSessionStoreRuntimeFileBackedCompatExports(content, fileName, facts);
+  return Array.from(exports.values(), (exported) => ({
+    line: exported.line,
+    reason: `exports retired file-backed SDK session helper "${exported.sourceName}"`,
+  }));
 }
 
 export function findSessionAccessorBoundaryViolations(
   _content: string,
   fileName: string,
-  sourceFile: ts.SourceFile,
+  facts: SessionAccessorSyntaxFacts,
 ) {
-  const legacyNames = legacyNamesForFile(fileName);
-  const legacyKind = legacyNames === legacyWholeStoreAccessNames ? "access" : "reader";
-  return findNamedSessionStoreViolations(sourceFile, legacyNames, legacyKind);
-}
-
-export function findReadOnlySessionAccessorViolations(
-  _content: string,
-  _fileName: string,
-  sourceFile: ts.SourceFile,
-) {
+  const legacyKind =
+    fileName === "source.ts" ||
+    [...migratedBundledPluginSessionAccessorFiles].some((filePath) =>
+      normalizeRelativePath(fileName).endsWith(filePath),
+    )
+      ? "access"
+      : "reader";
   return findNamedBoundaryViolations(
-    sourceFile,
-    materializingSessionEntryAccessorNames,
-    "materializing session entry accessor",
+    facts,
+    legacyReaderNames,
+    `legacy session store ${legacyKind}`,
   );
 }
+
+export const findReadOnlySessionAccessorViolations = namedBoundaryRule(
+  materializingSessionEntryAccessorNames,
+  "materializing session entry accessor",
+);
 
 export function findEmbeddedAgentSessionTargetViolations(
   _content: string,
   _fileName: string,
-  sourceFile: ts.SourceFile,
+  facts: SessionAccessorSyntaxFacts,
 ) {
   const violations = findNamedBoundaryViolations(
-    sourceFile,
+    facts,
     embeddedAgentSessionFileRuntimeNames,
     "legacy embedded-agent session file resolver",
   );
 
   const recordDeprecatedSessionFile = (name: ts.Node) => {
     violations.push({
-      line: toLine(sourceFile, name),
+      line: toLine(facts.sourceFile, name),
       reason:
         'passes deprecated embedded-agent runtime identity field "sessionFile"; use sessionTarget',
     });
@@ -512,154 +472,73 @@ export function findEmbeddedAgentSessionTargetViolations(
   const visitRunOptions = (options: ts.ObjectLiteralExpression) => {
     for (const property of options.properties) {
       if (
-        ts.isPropertyAssignment(property) &&
+        (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
         getPropertyNameText(property.name) === "sessionFile"
       ) {
         recordDeprecatedSessionFile(property.name);
-      } else if (
-        ts.isShorthandPropertyAssignment(property) &&
-        ts.isIdentifier(property.name) &&
-        property.name.text === "sessionFile"
-      ) {
-        recordDeprecatedSessionFile(property.name);
       }
     }
   };
 
-  const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && propertyAccessName(node.expression) === "runEmbeddedAgent") {
-      const firstArgument = node.arguments[0];
-      const options = firstArgument ? unwrapExpression(firstArgument) : undefined;
-      if (options && ts.isObjectLiteralExpression(options)) {
-        visitRunOptions(options);
-      }
-      return;
+  for (const call of facts.embeddedAgentCalls) {
+    const firstArgument = call.arguments[0];
+    const options = firstArgument ? unwrapExpression(firstArgument) : undefined;
+    if (options && ts.isObjectLiteralExpression(options)) {
+      visitRunOptions(options);
     }
-    node.forEachChild(visit);
-  };
-
-  visit(sourceFile);
+  }
   return violations;
 }
 
 export function findSessionAccessorWriteBoundaryViolations(
   _content: string,
-  _fileName: string,
-  sourceFile: ts.SourceFile,
+  fileName: string,
+  facts: SessionAccessorSyntaxFacts,
 ) {
-  return findNamedSessionStoreViolations(sourceFile, legacyWriterNames, "writer");
+  return findNamedBoundaryViolations(facts, legacyWriterNames, "legacy session store writer", {
+    import: (declaration, specifier) =>
+      ts.isStringLiteral(declaration.moduleSpecifier) &&
+      declaration.moduleSpecifier.text === "../../plugin-sdk/session-store-runtime.js" &&
+      !specifier.propertyName &&
+      ((specifier.name.text === "updateLastRoute" &&
+        (fileName === "src/plugins/runtime/runtime-channel.ts" ||
+          fileName.endsWith("/src/plugins/runtime/runtime-channel.ts"))) ||
+        (specifier.name.text === "updateSessionStoreEntry" &&
+          (fileName === "src/plugins/runtime/runtime-agent.ts" ||
+            fileName.endsWith("/src/plugins/runtime/runtime-agent.ts")))),
+    reference: (node) =>
+      (fileName === "src/plugins/registry-runtime-channel.ts" ||
+        fileName.endsWith("/src/plugins/registry-runtime-channel.ts")) &&
+      node.name.text === "updateLastRoute" &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "session" &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === "channel",
+  });
 }
 
-export function findTranscriptWriterBoundaryViolations(
-  _content: string,
-  _fileName: string,
-  sourceFile: ts.SourceFile,
-) {
-  return findNamedBoundaryViolations(
-    sourceFile,
-    legacyTranscriptWriterNames,
-    "legacy transcript writer",
-  );
-}
+export const findTranscriptWriterBoundaryViolations = namedBoundaryRule(
+  legacyTranscriptWriterNames,
+  "legacy transcript writer",
+);
 
 export function findGatewaySessionCreateLifecycleViolations(
   _content: string,
   _fileName: string,
-  sourceFile: ts.SourceFile,
+  facts: SessionAccessorSyntaxFacts,
 ) {
-  const violations: BoundaryViolation[] = [];
-
-  const visitCreateHandler = (node: ts.Node) => {
-    if (ts.isCallExpression(node)) {
-      const calleeName = propertyAccessName(node.expression);
-      if (calleeName && sessionCreateLifecycleWriterNames.has(calleeName)) {
-        violations.push({
-          line: toLine(sourceFile, node.expression),
-          reason: `calls legacy sessions.create lifecycle writer "${calleeName}"`,
-        });
-      }
-    }
-    node.forEachChild(visitCreateHandler);
-  };
-
-  const visit = (node: ts.Node) => {
-    if (
-      ts.isPropertyAssignment(node) &&
-      ts.isStringLiteralLikeNode(node.name) &&
-      node.name.text === "sessions.create"
-    ) {
-      visitCreateHandler(node.initializer);
-      return;
-    }
-    node.forEachChild(visit);
-  };
-
-  visit(sourceFile);
-  return violations;
+  return facts.createHandlerCalls
+    .filter(({ name }) => name === "updateSessionStoreEntry")
+    .map(({ node, name }) => ({
+      line: toLine(facts.sourceFile, node.expression),
+      reason: `calls legacy sessions.create lifecycle writer "${name}"`,
+    }));
 }
 
-export function findSessionCompactManualTrimBoundaryViolations(
-  _content: string,
-  _fileName: string,
-  sourceFile: ts.SourceFile,
-) {
-  return findNamedSessionStoreViolations(
-    sourceFile,
-    legacyManualCompactTrimNames,
-    "manual compact trim",
-  );
-}
-
-export function findSessionLifecycleCleanupBoundaryViolations(
-  _content: string,
-  _fileName: string,
-  sourceFile: ts.SourceFile,
-) {
-  return findNamedSessionStoreViolations(
-    sourceFile,
-    legacyLifecycleCleanupNames,
-    "lifecycle cleanup",
-  );
-}
-
-// Source roots shared by the enforced boundary checks in main() and the debt
-// ratchet below; keeping one list prevents the two scans from drifting apart.
-const readSourceRootPaths = [
-  "packages/memory-host-sdk/src/host",
-  "extensions/discord/src/monitor",
-  "extensions/memory-core/src",
-  "extensions/telegram/src",
-  "extensions/voice-call/src",
-  "src/acp",
-  "src/agents",
-  "src/auto-reply",
-  "src/commands",
-  "src/config/sessions",
-  "src/cron",
-  "src/gateway",
-  "src/infra",
-  "src/plugins",
-  "src/tui",
-];
-const writeSourceRootPaths = [
-  "src/acp",
-  "src/agents",
-  "src/auto-reply",
-  "src/commands",
-  "src/config/sessions",
-  "src/gateway",
-  "src/infra",
-  "src/plugins",
-  "src/tui",
-];
-const transcriptWriterSourceRootPaths = [
-  "src/agents/command",
-  "src/agents/embedded-agent-runner",
-  "src/auto-reply/reply",
-  "src/config/sessions",
-  "src/gateway/server-methods",
-  "src/sessions",
-];
+export const findSessionLifecycleCleanupBoundaryViolations = namedBoundaryRule(
+  legacyLifecycleCleanupNames,
+  "legacy session store lifecycle cleanup",
+);
 
 function collectTopLevelFunctionBodies(sourceFile: ts.SourceFile) {
   const bodies = new Map<string, ts.ConciseBody>();
@@ -690,18 +569,20 @@ function collectTopLevelFunctionBodies(sourceFile: ts.SourceFile) {
 export function findMemoryHostSessionCorpusBoundaryViolations(
   _content: string,
   _fileName: string,
-  sourceFile: ts.SourceFile,
+  facts: SessionAccessorSyntaxFacts,
 ) {
-  const functionBodies = collectTopLevelFunctionBodies(sourceFile);
+  const functionBodies = collectTopLevelFunctionBodies(facts.sourceFile);
   const visitedFunctions = new Set<string>();
   const violationKeys = new Set<string>();
   const violations: BoundaryViolation[] = [];
 
-  const visitCorpusBody = (node: ts.Node) => {
-    if (ts.isCallExpression(node)) {
-      const calleeName = propertyAccessName(node.expression);
+  const visitCorpusBody = (body: ts.Node) => {
+    for (const { node, name: calleeName, direct } of facts.calls) {
+      if (node.pos < body.pos || node.end > body.end) {
+        continue;
+      }
       if (calleeName && legacyMemoryHostSessionCorpusNames.has(calleeName)) {
-        const line = toLine(sourceFile, node.expression);
+        const line = toLine(facts.sourceFile, node.expression);
         const reason = `calls legacy memory-host session corpus helper "${calleeName}"`;
         const key = `${line}:${reason}`;
         if (!violationKeys.has(key)) {
@@ -709,7 +590,7 @@ export function findMemoryHostSessionCorpusBoundaryViolations(
           violations.push({ line, reason });
         }
       }
-      if (calleeName && ts.isIdentifier(unwrapExpression(node.expression))) {
+      if (calleeName && direct) {
         const localBody = functionBodies.get(calleeName);
         if (localBody && !visitedFunctions.has(calleeName)) {
           visitedFunctions.add(calleeName);
@@ -717,7 +598,6 @@ export function findMemoryHostSessionCorpusBoundaryViolations(
         }
       }
     }
-    node.forEachChild(visitCorpusBody);
   };
 
   for (const name of memoryHostSessionCorpusFunctionNames) {
@@ -732,271 +612,58 @@ export function findMemoryHostSessionCorpusBoundaryViolations(
   return violations;
 }
 
-// Debt ratchet: the boundary checks above only scan files already on the
-// migrated lists, so unmigrated files could quietly gain new legacy call
-// sites. The checked-in baseline locks each unmigrated file's current legacy
-// call-site count per concern; any drift from the baseline fails the guard.
-const sessionAccessorDebtBaselineRelativePath = "scripts/lib/session-accessor-debt-baseline.json";
-const debtBaselineRegenCommand = "pnpm lint:tmp:session-accessor-boundary:gen";
+const sessionAccessorRules = [
+  [
+    [...migratedSessionAccessorFiles, ...migratedBundledPluginSessionAccessorFiles],
+    findSessionAccessorBoundaryViolations,
+  ],
+  [migratedSessionAccessorWriteFiles, findSessionAccessorWriteBoundaryViolations],
+  [migratedTranscriptWriterFiles, findTranscriptWriterBoundaryViolations],
+  [["src/gateway/server-methods/sessions-create.ts"], findGatewaySessionCreateLifecycleViolations],
+  [migratedSessionLifecycleCleanupFiles, findSessionLifecycleCleanupBoundaryViolations],
+  [migratedMemoryHostSessionCorpusFiles, findMemoryHostSessionCorpusBoundaryViolations],
+  [migratedEmbeddedAgentSessionTargetFiles, findEmbeddedAgentSessionTargetViolations],
+  [readOnlyGatewaySessionAccessorFiles, findReadOnlySessionAccessorViolations],
+  [
+    ["src/plugin-sdk/session-store-runtime.ts"],
+    findSessionStoreRuntimeFileBackedCompatExportViolations,
+  ],
+] as const;
 
-// Keys sorted alphabetically so the generated baseline JSON stays deterministic.
-const sessionAccessorDebtConcerns = {
-  embeddedAgentSessionTarget: {
-    sourceRootPaths: ["extensions/voice-call/src"],
-    migratedFiles: migratedEmbeddedAgentSessionTargetFiles,
-    findViolations: findEmbeddedAgentSessionTargetViolations,
-  },
-  memoryHostSessionCorpus: {
-    sourceRootPaths: ["packages/memory-host-sdk/src/host"],
-    migratedFiles: migratedMemoryHostSessionCorpusFiles,
-    findViolations: findMemoryHostSessionCorpusBoundaryViolations,
-  },
-  sessionAccessorRead: {
-    sourceRootPaths: readSourceRootPaths,
-    migratedFiles: new Set([
-      ...migratedSessionAccessorFiles,
-      ...migratedBundledPluginSessionAccessorFiles,
-    ]),
-    findViolations: findSessionAccessorBoundaryViolations,
-  },
-  sessionAccessorWrite: {
-    sourceRootPaths: writeSourceRootPaths,
-    migratedFiles: migratedSessionAccessorWriteFiles,
-    findViolations: findSessionAccessorWriteBoundaryViolations,
-  },
-  sessionCompactManualTrim: {
-    sourceRootPaths: ["src/gateway/server-methods"],
-    migratedFiles: migratedSessionCompactManualTrimFiles,
-    findViolations: findSessionCompactManualTrimBoundaryViolations,
-  },
-  sessionLifecycleCleanup: {
-    sourceRootPaths: readSourceRootPaths,
-    migratedFiles: migratedSessionLifecycleCleanupFiles,
-    findViolations: findSessionLifecycleCleanupBoundaryViolations,
-  },
-  transcriptWriter: {
-    sourceRootPaths: transcriptWriterSourceRootPaths,
-    migratedFiles: migratedTranscriptWriterFiles,
-    findViolations: findTranscriptWriterBoundaryViolations,
-  },
-};
-
-function sortRecordByKey<Value>(record: Record<string, Value>) {
-  return Object.fromEntries(
-    Object.entries(record).toSorted(([left], [right]) =>
-      left < right ? -1 : left > right ? 1 : 0,
-    ),
-  );
-}
-
-/** Counts legacy call sites per unmigrated file for every debt concern. */
-async function collectSessionAccessorDebtCounts(repoRoot: string) {
-  const counts: SessionAccessorDebtCounts = {};
-  for (const [key, concern] of Object.entries(sessionAccessorDebtConcerns)) {
-    const violations = await collectFileViolations({
-      repoRoot,
-      sourceRoots: resolveSourceRoots(repoRoot, concern.sourceRootPaths),
-      // Inverse of the enforcement skip: migrated files are held at zero by the
-      // boundary checks, so the ratchet tracks only the unmigrated rest.
-      skipFile: (filePath) =>
-        concern.migratedFiles.has(normalizeRelativePath(path.relative(repoRoot, filePath))),
-      findViolations: concern.findViolations,
-    });
-    const fileCounts: Record<string, number> = {};
-    for (const violation of violations) {
-      const relativePath = normalizeRelativePath(violation.path);
-      fileCounts[relativePath] = (fileCounts[relativePath] ?? 0) + 1;
-    }
-    counts[key] = sortRecordByKey(fileCounts);
-  }
-  return sortRecordByKey(counts);
-}
-
-/** Ratchet compare: counts above baseline are regressions, below are improvements. */
-export function compareSessionAccessorDebt(
-  currentCounts: SessionAccessorDebtCounts,
-  baselineCounts: SessionAccessorDebtCounts,
-) {
-  const regressions = [];
-  const improvements = [];
-  const concerns = [
-    ...new Set([...Object.keys(baselineCounts), ...Object.keys(currentCounts)]),
-  ].toSorted();
-  for (const concern of concerns) {
-    const current = currentCounts[concern] ?? {};
-    const baseline = baselineCounts[concern] ?? {};
-    const filePaths = [...new Set([...Object.keys(baseline), ...Object.keys(current)])].toSorted();
-    for (const filePath of filePaths) {
-      const currentCount = current[filePath] ?? 0;
-      const baselineCount = baseline[filePath] ?? 0;
-      if (currentCount === baselineCount) {
-        continue;
-      }
-      const entry = { concern, path: filePath, currentCount, baselineCount };
-      if (currentCount > baselineCount) {
-        regressions.push(entry);
-      } else {
-        improvements.push(entry);
-      }
+export async function collectSessionAccessorFindings(repoRoot: string) {
+  const rulesByFile = new Map<string, Array<typeof findSessionAccessorBoundaryViolations>>();
+  for (const [files, rule] of sessionAccessorRules) {
+    for (const file of files) {
+      const rules = rulesByFile.get(file) ?? [];
+      rules.push(rule);
+      rulesByFile.set(file, rules);
     }
   }
-  return { regressions, improvements };
-}
-type DebtComparison = ReturnType<typeof compareSessionAccessorDebt>;
-
-// Improvements fail the guard too: passing silently would leave the baseline
-// stale, letting a later change reintroduce legacy call sites up to the old
-// count without tripping the ratchet.
-export function formatSessionAccessorDebtImprovements(
-  improvements: DebtComparison["improvements"],
-) {
-  return [
-    `Legacy session accessor debt dropped below ${sessionAccessorDebtBaselineRelativePath}:`,
-    ...improvements.map(
-      (improvement) =>
-        `- ${improvement.path} [${improvement.concern}]: ${improvement.currentCount} legacy call site(s), stale baseline allows ${improvement.baselineCount}`,
-    ),
-    `Run \`${debtBaselineRegenCommand}\` to ratchet the baseline down and commit it.`,
-  ];
-}
-
-function resolveDebtBaselinePath(repoRoot: string) {
-  return path.join(repoRoot, ...sessionAccessorDebtBaselineRelativePath.split("/"));
-}
-
-async function readSessionAccessorDebtBaseline(repoRoot: string) {
-  try {
-    return sessionAccessorDebtCountsSchema.parse(
-      JSON.parse(await fs.readFile(resolveDebtBaselinePath(repoRoot), "utf8")),
-    );
-  } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-      return null;
-    }
-    throw error;
-  }
-}
-
-async function writeSessionAccessorDebtBaseline(repoRoot: string) {
-  const counts = await collectSessionAccessorDebtCounts(repoRoot);
-  await fs.writeFile(resolveDebtBaselinePath(repoRoot), `${JSON.stringify(counts, null, 2)}\n`);
-}
-
-function compareMigratedFilePaths(left: string, right: string, sourceRootPaths: string[]) {
-  const rootIndex = (filePath: string) =>
-    sourceRootPaths.findIndex((sourceRoot) => filePath.startsWith(`${sourceRoot}/`));
-  const leftRoot = rootIndex(left);
-  const rightRoot = rootIndex(right);
-  const rootOrder =
-    (leftRoot < 0 ? sourceRootPaths.length : leftRoot) -
-    (rightRoot < 0 ? sourceRootPaths.length : rightRoot);
-  if (rootOrder !== 0) {
-    return rootOrder;
-  }
-  // Recursive directory walks visit nested files before same-prefix sibling files.
-  const leftTraversalPath = left.replaceAll("/", "\0");
-  const rightTraversalPath = right.replaceAll("/", "\0");
-  return leftTraversalPath < rightTraversalPath
-    ? -1
-    : leftTraversalPath > rightTraversalPath
-      ? 1
-      : 0;
+  return collectFileViolations({
+    repoRoot,
+    sourceRoots: resolveSourceRoots(repoRoot, [...rulesByFile.keys()]),
+    findViolations: (content, fileName, sourceFile) => {
+      const relativePath = normalizeRelativePath(path.relative(repoRoot, fileName));
+      const facts = collectSessionAccessorSyntaxFacts(sourceFile);
+      return rulesByFile.get(relativePath)!.flatMap((rule) => rule(content, fileName, facts));
+    },
+  });
 }
 
 export async function main() {
-  const repoRoot = resolveRepoRoot(import.meta.url);
-  if (process.argv.includes("--update-debt-baseline")) {
-    await writeSessionAccessorDebtBaseline(repoRoot);
-    console.log(`Wrote ${sessionAccessorDebtBaselineRelativePath}`);
-    return;
-  }
-  const enforcementConcerns = [
-    sessionAccessorDebtConcerns.sessionAccessorRead,
-    sessionAccessorDebtConcerns.sessionAccessorWrite,
-    sessionAccessorDebtConcerns.transcriptWriter,
-    {
-      sourceRootPaths: ["src/gateway/server-methods"],
-      migratedFiles: new Set(["src/gateway/server-methods/sessions-create.ts"]),
-      findViolations: findGatewaySessionCreateLifecycleViolations,
-    },
-    sessionAccessorDebtConcerns.sessionCompactManualTrim,
-    sessionAccessorDebtConcerns.sessionLifecycleCleanup,
-    sessionAccessorDebtConcerns.memoryHostSessionCorpus,
-    sessionAccessorDebtConcerns.embeddedAgentSessionTarget,
-    {
-      sourceRootPaths: ["src/gateway"],
-      migratedFiles: readOnlyGatewaySessionAccessorFiles,
-      findViolations: findReadOnlySessionAccessorViolations,
-    },
-  ];
-  const violations: Array<BoundaryViolation & { path: string }> = [];
-  for (const concern of enforcementConcerns) {
-    violations.push(
-      ...(await collectFileViolations({
-        repoRoot,
-        sourceRoots: resolveSourceRoots(
-          repoRoot,
-          [...concern.migratedFiles].toSorted((left, right) =>
-            compareMigratedFilePaths(left, right, concern.sourceRootPaths),
-          ),
-        ),
-        findViolations: concern.findViolations,
-      })),
-    );
-  }
-  violations.push(
-    ...(await collectFileViolations({
-      repoRoot,
-      sourceRoots: resolveSourceRoots(repoRoot, ["src/plugin-sdk/session-store-runtime.ts"]),
-      findViolations: findSessionStoreRuntimeFileBackedCompatExportViolations,
-    })),
-  );
-
-  const baselineCounts = await readSessionAccessorDebtBaseline(repoRoot);
-  if (!baselineCounts) {
-    console.error(
-      `Missing ${sessionAccessorDebtBaselineRelativePath}; run \`${debtBaselineRegenCommand}\` and commit it.`,
-    );
-    process.exitCode = 1;
-    return;
-  }
-  const debt = compareSessionAccessorDebt(
-    await collectSessionAccessorDebtCounts(repoRoot),
-    baselineCounts,
-  );
-
-  if (violations.length === 0 && debt.regressions.length === 0 && debt.improvements.length === 0) {
+  const violations = await collectSessionAccessorFindings(resolveRepoRoot(import.meta.url));
+  if (violations.length === 0) {
     console.log("session accessor boundary guard passed.");
     return;
   }
 
-  if (violations.length > 0) {
-    console.error("Found legacy session store usage in session-accessor migrated files:");
-    for (const violation of violations) {
-      console.error(`- ${violation.path}:${violation.line}: ${violation.reason}`);
-    }
-    console.error(
-      "Use src/config/sessions/session-accessor.ts helpers for migrated read/write and transcript-writer paths. Expand file-backed SDK compatibility only as an explicit pre-SQLite migration decision.",
-    );
+  console.error("Found legacy session store usage in session-accessor migrated files:");
+  for (const violation of violations) {
+    console.error(`- ${violation.path}:${violation.line}: ${violation.reason}`);
   }
-  if (debt.regressions.length > 0) {
-    console.error(
-      `Found new legacy session call sites in unmigrated files (counts exceed ${sessionAccessorDebtBaselineRelativePath}):`,
-    );
-    for (const regression of debt.regressions) {
-      console.error(
-        `- ${regression.path} [${regression.concern}]: ${regression.currentCount} legacy call site(s), baseline allows ${regression.baselineCount}`,
-      );
-    }
-    console.error(
-      `Use src/config/sessions/session-accessor.ts helpers instead of adding legacy call sites. If the increase is an intentional seam-owner change, run \`${debtBaselineRegenCommand}\` and commit the updated baseline.`,
-    );
-  }
-  if (debt.improvements.length > 0) {
-    for (const line of formatSessionAccessorDebtImprovements(debt.improvements)) {
-      console.error(line);
-    }
-  }
+  console.error(
+    "Use src/config/sessions/session-accessor.ts helpers for migrated read/write and transcript-writer paths. Expand file-backed SDK compatibility only as an explicit pre-SQLite migration decision.",
+  );
   process.exitCode = 1;
 }
 

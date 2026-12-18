@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveOAuthDir } from "../../config/paths.js";
 import { resolveUserPath } from "../../utils.js";
+import { authProfileSourceExists } from "./file-state.js";
 import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
 
 export type LegacyAuthProfileSourceKind =
@@ -26,7 +27,6 @@ function resolveLegacySourceAgentDir(
   return agentDir ? resolveUserPath(agentDir) : resolveSharedMainAuthAgentDir(env);
 }
 
-/** Capture the fixed legacy candidates before the producer's environment can change. */
 export function resolveLegacyAuthProfileSourceCandidates(params: {
   agentDir?: string;
   env?: NodeJS.ProcessEnv;
@@ -44,13 +44,12 @@ export function resolveLegacyAuthProfileSourceCandidates(params: {
   return candidates;
 }
 
-/** Detect retired files by name; only migration diagnostics may inspect provider metadata. */
 export function listLegacyAuthProfileSources(params: {
   agentDir?: string;
   env?: NodeJS.ProcessEnv;
 }): LegacyAuthProfileSource[] {
   return resolveLegacyAuthProfileSourceCandidates(params).filter((candidate) =>
-    fs.existsSync(candidate.path),
+    authProfileSourceExists(candidate.path),
   );
 }
 

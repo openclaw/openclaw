@@ -132,8 +132,11 @@ function desktopNodeStreamCloses(value: unknown) {
   });
 }
 
-/** Read at most 1 MiB, including when a live fixture log grows after admission. */
-async function readDesktopProofLog(file: string) {
+async function readDesktopProofLog<T>(
+  file: string,
+  project: (records: unknown[]) => T,
+  prefix = "",
+) {
   try {
     const stat = await lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) {
@@ -162,28 +165,28 @@ async function readDesktopProofLog(file: string) {
     } finally {
       await handle.close();
     }
-    return text.split("\n").flatMap((line): unknown[] => {
+    const records = text.split("\n").flatMap((line): unknown[] => {
+      if (!line.startsWith(prefix)) {
+        return [];
+      }
       try {
-        return [JSON.parse(line)];
-      } catch {
-        // An in-progress final write is not a completed lifecycle record.
+        return [JSON.parse(line.slice(prefix.length))];
+      } catch (error) {
+        if (prefix) {
+          throw error;
+        }
         return [];
       }
     });
+    return project(records);
   } catch {
-    // Diagnostic collection must not replace the framebuffer assertion failure.
     return null;
   }
 }
 
-/** Preserve the existing node projection while sharing the actual-byte read bound. */
 export async function readDesktopProofNodeStreamCloses(file: string) {
-  const records = await readDesktopProofLog(file);
-  if (!records) {
-    return null;
-  }
-  try {
-    return desktopNodeStreamCloses(
+  return await readDesktopProofLog(file, (records) =>
+    desktopNodeStreamCloses(
       records
         .flatMap((record) =>
           isRecord(record) &&
@@ -195,10 +198,8 @@ export async function readDesktopProofNodeStreamCloses(file: string) {
             : [],
         )
         .slice(-8),
-    );
-  } catch {
-    return null;
-  }
+    ),
+  );
 }
 
 function diagnosticEvents<T>(value: unknown, project: (event: unknown) => T) {
@@ -343,28 +344,22 @@ function desktopGatewayCloses(value: unknown) {
 }
 
 export async function readDesktopProofGatewayCloses(file: string) {
-  const records = await readDesktopProofLog(file);
-  if (!records) {
-    return null;
-  }
-  const events = (message: string) => {
-    const matching = records.flatMap((record) =>
-      isRecord(record) &&
-      record["0"] === '{"subsystem":"gateway/desktop"}' &&
-      record["2"] === message
-        ? [record["1"]]
-        : [],
-    );
-    return { events: matching.slice(-8), omitted: Math.max(0, matching.length - 8) };
-  };
-  try {
+  return await readDesktopProofLog(file, (records) => {
+    const events = (message: string) => {
+      const matching = records.flatMap((record) =>
+        isRecord(record) &&
+        record["0"] === '{"subsystem":"gateway/desktop"}' &&
+        record["2"] === message
+          ? [record["1"]]
+          : [],
+      );
+      return { events: matching.slice(-8), omitted: Math.max(0, matching.length - 8) };
+    };
     return desktopGatewayCloses({
       observerCloses: events("desktop observer closed"),
       sshTunnelExits: events("desktop SSH tunnel exited"),
     });
-  } catch {
-    return null;
-  }
+  });
 }
 
 function desktopViewerResizeFailure(value: unknown) {
@@ -415,7 +410,6 @@ function publicTestFailure(value: unknown) {
     throw new Error("Invalid desktop test failure");
   }
   const message = stripVTControlCharacters(value).trimStart();
-  // Vitest emits these exact timeout prefixes; elapsed time is not failure evidence.
   const category = /^(?:Error: )?Test timed out in \d+ms(?:\.| while waiting for )/u.test(message)
     ? "test-timeout"
     : /^(?:Error: )?Hook timed out in \d+ms(?:\.| while waiting for )/u.test(message)
@@ -441,7 +435,12 @@ function publicTestFailure(value: unknown) {
   return { category, failureLocations: locations };
 }
 
-/** Project the private built-in Vitest report; no error text, arbitrary metadata, or paths escape. */
+function desktopTimingMs(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 12 * 60_000
+    ? value
+    : null;
+}
+
 export function desktopProofTestReport(value: unknown) {
   if (!isRecord(value) || !Array.isArray(value.testResults) || value.testResults.length > 4) {
     throw new Error("Invalid desktop test report");
@@ -483,6 +482,7 @@ export function desktopProofTestReport(value: unknown) {
           return {
             index,
             status: test.status,
+            durationMs: desktopTimingMs(test.duration),
             phase,
             declarationLocation: isRecord(test.location)
               ? {
@@ -506,16 +506,35 @@ export function desktopProofTestReport(value: unknown) {
   };
 }
 
-export async function readDesktopProofTestReport(file: string) {
+export async function readDesktopProofTestReport(file: string, timingLog?: string) {
   const stat = await lstat(file);
-  // Includes both bounded readiness histories and private Vitest failure logs before projection.
   if (!stat.isFile() || stat.size > 8 * 1024 * 1024) {
     throw new Error("Desktop test report must be a bounded regular file");
   }
-  return desktopProofTestReport(JSON.parse(await readFile(file, "utf8")));
+  const report = desktopProofTestReport(JSON.parse(await readFile(file, "utf8")));
+  const timing = timingLog
+    ? await readDesktopProofLog(
+        timingLog,
+        (records) => {
+          const matching = records.filter(
+            (record) => isRecord(record) && record.file === desktopTestFile,
+          );
+          const record = matching[0];
+          if (matching.length !== 1 || !isRecord(record) || !isRecord(record.diagnostic)) {
+            return null;
+          }
+          const executionMs = desktopTimingMs(record.diagnostic.duration);
+          const collectionMs = desktopTimingMs(record.diagnostic.collectDuration);
+          return executionMs === null || collectionMs === null
+            ? null
+            : { executionMs, collectionMs };
+        },
+        "[vitest:module] ",
+      )
+    : null;
+  return { ...report, files: report.files.map((entry) => Object.assign(entry, { timing })) };
 }
 
-/** The joined child's last observed phase is evidence, not a completion or stall verdict. */
 export async function readDesktopProofPhase(file: string) {
   const absent = {
     lastObservedPhase: null,
@@ -581,7 +600,6 @@ export function desktopProofSshdFailure(stderr: string) {
     return "output-too-large";
   }
   const message = stripVTControlCharacters(stderr);
-  // These are OpenSSH's fixed pre-test failures, never copied paths or error text.
   if (/^Missing privilege separation directory: /mu.test(message)) {
     return "privsep-directory-missing";
   }
@@ -597,7 +615,6 @@ export function desktopProofSshdFailure(stderr: string) {
   return "unclassified";
 }
 
-/** Preserve child ownership before fallible logging or evidence export can replace its error. */
 export async function withDesktopProofCleanup<T>(
   operation: () => Promise<T>,
   cleanup: () => Promise<void>,
@@ -626,7 +643,6 @@ export async function withDesktopProofCleanup<T>(
 }
 
 export function desktopProofCommit(head: string, rawCommit: string) {
-  // Read stored headers, not traversal-derived parents hidden at shallow boundaries.
   const headers = (rawCommit.split("\n\n", 1)[0] ?? "").split("\n");
   return {
     head,
@@ -660,7 +676,6 @@ export function desktopProofSource(
       throw new Error("Desktop proof merge parents do not match the PR event");
     }
   }
-  // Event base and the immutable test merge's first parent can differ on GitHub.
   return {
     ...actual,
     kind,
@@ -671,7 +686,6 @@ export function desktopProofSource(
 }
 
 function desktopProofSourceStatus(head: string, trackedPaths: Buffer, output: Buffer) {
-  // Only names from the verified commit are public; the index can contain private new files.
   const tracked = new Set(trackedPaths.toString("utf8").split("\0"));
   const entries: Array<{ status: string; path: string }> = [];
   let totalEntries = 0;
@@ -681,7 +695,6 @@ function desktopProofSourceStatus(head: string, trackedPaths: Buffer, output: Bu
     if (end < 0) {
       break;
     }
-    // Count every bounded command record, but decode only a small prefix for publication.
     if (end < 64 * 1024 && end - offset <= 515 && entries.length < 32) {
       const record = output.toString("utf8", offset, end);
       const status = record.slice(0, 2);
@@ -711,7 +724,6 @@ function desktopProofSourceStatus(head: string, trackedPaths: Buffer, output: Bu
 
 export type DesktopProofSourceStatus = ReturnType<typeof desktopProofSourceStatus>;
 
-/** Record sanitized source facts before refusing a dirty checkout; never publish raw Git output. */
 export async function readDesktopProofSource(
   runGit: (label: string, args: string[]) => Promise<Buffer>,
   expected: Parameters<typeof desktopProofSource>[1],
@@ -729,8 +741,6 @@ export async function readDesktopProofSource(
     "--full-tree",
     head,
   ]);
-  // NUL framing preserves filenames; disabling renames avoids a second pathname per record.
-  // Keep this command last so the runner retains source-clean as the dirty-refusal phase.
   const status = await runGit("source-clean", [
     "status",
     "--porcelain=v1",
@@ -765,7 +775,7 @@ export function desktopProofAssets(value: unknown) {
   return Object.fromEntries(
     Object.entries(value).map(([name, hash]) => {
       if (
-        !/^(?:index|desktop)[\w.-]*\.js$/u.test(name) ||
+        !/^(?:index|desktop|novnc-)[\w.-]*\.js$/u.test(name) ||
         typeof hash !== "string" ||
         !digest.test(hash)
       ) {
@@ -807,7 +817,6 @@ export function sanitizeDesktopResizeProof(value: unknown, carrier: "node" | "ss
     }
     return { stage: desktopResizeStages[index], ...geometry(sample) };
   });
-  // Never copy arbitrary fixture metadata, node IDs, diagnostics, or credentials.
   return {
     carrier,
     gateway: { execution: "built-process", readiness: "readyz", minimal: false },
@@ -825,7 +834,6 @@ export function sanitizeDesktopResizeProof(value: unknown, carrier: "node" | "ss
   };
 }
 
-/** Export a bounded allowlist, including useful partial captures after a failed test. */
 export async function exportDesktopResizeProof(
   input: string,
   output: string,

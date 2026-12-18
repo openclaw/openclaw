@@ -1,20 +1,28 @@
-// Gateway Protocol schema module defines Gateway host system information.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
+import { GatewayCompletionRouteSchema } from "./model-runtime-options.js";
 import { GatewayEventLoopHealthSchema, GatewayProcessMemorySchema } from "./runtime-vitals.js";
 
-/** Empty request payload for Gateway host system information. */
 export const SystemInfoParamsSchema = closedObject({});
 
+const UtilityModelRuntimeSchema = Type.Optional(GatewayCompletionRouteSchema);
+
 const UtilityModelStatusSchema = Type.Union([
-  closedObject({ status: Type.Literal("auto"), model: Type.String({ minLength: 1 }) }),
-  closedObject({ status: Type.Literal("configured"), model: Type.String({ minLength: 1 }) }),
+  closedObject({
+    status: Type.Literal("auto"),
+    model: Type.String({ minLength: 1 }),
+    runtime: UtilityModelRuntimeSchema,
+  }),
+  closedObject({
+    status: Type.Literal("configured"),
+    model: Type.String({ minLength: 1 }),
+    runtime: UtilityModelRuntimeSchema,
+  }),
   closedObject({ status: Type.Literal("disabled") }),
   closedObject({ status: Type.Literal("unavailable") }),
 ]);
 
-/** Gateway host identity and resource snapshot. */
 export const SystemInfoResultSchema = closedObject({
   machineName: Type.String(),
   hostname: Type.String(),
@@ -26,9 +34,9 @@ export const SystemInfoResultSchema = closedObject({
   port: Type.Optional(Type.Integer()),
   nodeVersion: Type.String(),
   pid: Type.Integer(),
-  /** Process-start identity for invalidating work that cannot survive a Gateway restart. */
   processInstanceId: Type.Optional(Type.String({ minLength: 1 })),
   uptimeMs: Type.Integer(),
+  hostUptimeMs: Type.Optional(Type.Integer({ minimum: 0 })),
   cpuCount: Type.Integer(),
   cpuModel: Type.Optional(Type.String()),
   loadAverage: Type.Optional(Type.Tuple([Type.Number(), Type.Number(), Type.Number()])),
@@ -48,11 +56,44 @@ export const SystemInfoResultSchema = closedObject({
       }),
     ),
   ),
-  /** Resolved utility model for the configured default agent. */
   defaultAgentUtilityModel: Type.Optional(UtilityModelStatusSchema),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type SystemInfoParams = Static<typeof SystemInfoParamsSchema>;
 export type SystemInfoResult = Static<typeof SystemInfoResultSchema>;
+
+export const SYSTEMS_HISTORY_MAX_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+export const SystemsHistoryParamsSchema = closedObject({
+  windowMs: Type.Optional(
+    Type.Integer({ minimum: 60_000, maximum: SYSTEMS_HISTORY_MAX_WINDOW_MS }),
+  ),
+  sinceMs: Type.Optional(Type.Integer({ minimum: 0 })),
+});
+
+export const SystemsHostSampleSchema = closedObject({
+  atMs: Type.Integer({ minimum: 0 }),
+  loadAverage: Type.Optional(Type.Tuple([Type.Number(), Type.Number(), Type.Number()])),
+  memoryTotalBytes: Type.Integer({ minimum: 0 }),
+  memoryFreeBytes: Type.Integer({ minimum: 0 }),
+  diskTotalBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+  diskAvailableBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+  networkRxBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+  networkTxBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+});
+
+export const SystemsHistoryResultSchema = closedObject({
+  sampledAtMs: Type.Integer({ minimum: 0 }),
+  intervalMs: Type.Integer({ minimum: 1 }),
+  gateway: Type.Array(SystemsHostSampleSchema),
+  nodes: Type.Array(
+    closedObject({
+      nodeId: Type.String({ minLength: 1 }),
+      samples: Type.Array(SystemsHostSampleSchema),
+    }),
+  ),
+});
+
+export type SystemsHistoryParams = Static<typeof SystemsHistoryParamsSchema>;
+export type SystemsHostSample = Static<typeof SystemsHostSampleSchema>;
+export type SystemsHistoryResult = Static<typeof SystemsHistoryResultSchema>;

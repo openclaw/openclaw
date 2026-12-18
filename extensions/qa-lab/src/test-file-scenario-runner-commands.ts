@@ -14,13 +14,16 @@ export type QaScenarioCommandStep = {
 
 export function buildQaScenarioCommandSteps(
   scenario: QaTestFileScenario,
-  context: { outputDir: string },
+  context: { outputDir: string; repoRoot: string },
 ): QaScenarioCommandStep[] {
   const execution = scenario.execution;
   if (execution.kind === "script") {
     const scenarioOutputDir = path.join(context.outputDir, scenario.id);
     const args = (execution.args ?? []).map((arg) =>
-      arg.replaceAll("${outputDir}", scenarioOutputDir).replaceAll("${scenarioId}", scenario.id),
+      arg
+        .replaceAll("${repoRoot}", path.resolve(context.repoRoot))
+        .replaceAll("${outputDir}", scenarioOutputDir)
+        .replaceAll("${scenarioId}", scenario.id),
     );
     return [
       {
@@ -52,17 +55,13 @@ export function buildQaScenarioCommandSteps(
       "--reporter=verbose",
       "--reporter=json",
       `--outputFile.json=${resolveNativeVitestReportPath(scenario, context.outputDir)}`,
-      ...(execution.kind === "playwright" && execution.testNamePattern
-        ? ["--testNamePattern", execution.testNamePattern]
-        : []),
+      ...(execution.testNamePattern ? ["--testNamePattern", execution.testNamePattern] : []),
     ],
   });
   return steps;
 }
 
 export function resolveQaScriptRuntimeExecutable(): string {
-  // Removal: run source QA producers directly on Bun after oven-sh/bun#35690 lets
-  // tsx's module hooks resolve OpenClaw's private local plugin-SDK aliases.
   return process.versions.bun ? "node" : process.execPath;
 }
 

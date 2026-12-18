@@ -24,20 +24,18 @@ Your agent has four memory-related files:
   automatically on a bare `/new` or `/reset`; slugged variants, such as those
   written by the bundled session-memory hook, are picked up alongside the
   date-only file.
-- **`DREAMS.md`** (optional) — Dream Diary and dreaming sweep summaries for
-  human review, including grounded historical backfill entries.
 
 <Tip>
-If you want your agent to remember something, just ask it: "Remember that I
-prefer TypeScript." It writes the note to the appropriate file.
+Ask your agent to remember a fact or correct one it already saved. It should
+confirm only after writing the note.
 </Tip>
 
 ## What goes where
 
 `USER.md` is the compact user-model layer. Write stable preferences and profile
-facts as imperative directives with observed-date and active/superseded
-metadata. When a preference changes, supersede it in place instead of appending
-a contradictory active directive. See [User model](/concepts/user-model).
+facts as current imperative directives without date/status metadata. When a
+preference changes, replace it in place instead of keeping contradictory
+directives. Preserve useful dated history in daily memory, not `USER.md`. See [User model](/concepts/user-model).
 
 `MEMORY.md` is the compact, curated layer for durable non-profile facts,
 standing decisions, and short summaries that should be available at the start
@@ -48,11 +46,11 @@ observations, session summaries, and raw context that may still be useful
 later. These are indexed for `memory_search` and `memory_get`, but are not
 injected into the bootstrap prompt on every turn.
 
-Over time, useful material from daily notes is distilled into `MEMORY.md` by
-the default [dreaming](/concepts/dreaming) sweep. The generated workspace
-instructions still encourage the agent to record durable facts as it works,
-while dreaming handles background consolidation. The default heartbeat prompt
-performs no memory maintenance on its own.
+Daily-memory maintenance requires valid UTF-8. If decoding fails, the operation
+stops before rewriting that file. Preserve the original and convert a copy to
+UTF-8 before retrying.
+
+Ask the agent to move useful details from daily notes into `MEMORY.md` when they should persist. The default heartbeat prompt performs no memory maintenance on its own.
 
 If `MEMORY.md` grows past the bootstrap file budget, OpenClaw keeps the file on
 disk intact but truncates the copy injected into context. Treat that as a
@@ -144,17 +142,81 @@ Use [scheduled tasks](/automation/cron-jobs) for exact reminders, timed checks,
 and recurring work. Memory can still summarize the durable context around that
 work.
 
+## PostgreSQL memory search
+
+The built-in `memory-core` plugin can index and search a PostgreSQL agent database.
+SQLite remains the default. PostgreSQL memory search is supported on the
+[qualified runtime](/gateway/postgresql#support-matrix). Text ranking is
+engine-local, so result ordering and scores can differ from SQLite. PostgreSQL
+uses the faster native `ts_rank` function and calibrates its unnormalized rank
+`r` as `r / (r + 0.0027)` before the shared hybrid merge. The calibration is fitted to
+the previous keyword score scale, giving keywords a useful weight without penalizing
+long chunks by their full length. It is not BM25: PostgreSQL's native rank lacks
+corpus-wide inverse document frequency (IDF), so common and mixed-frequency
+queries can still rank differently. Hybrid search retains the same vector/text
+weights.
+
+Install `unaccent` in the selected PostgreSQL database for full text, `pg_trgm`
+when using the trigram tokenizer, and `vector` for semantic search. For keyword-only
+search, explicitly set `memory.search.provider: "none"` (or the agent override).
+This mode needs no `vector` extension and appears in memory status as provider
+`none`, search mode `fts-only`. A vector request without the capability fails with
+`DATABASE_SEARCH_CAPABILITY_UNAVAILABLE` and an actionable next step.
+
+Forgetting removes indexed text and vectors together with their source rows.
+`openclaw memory reset` clears derived memory data while preserving memory files,
+sessions, and the admitted search schema; run `openclaw memory index` to rebuild.
+See [Database engines](/reference/database-engines#search-on-postgresql) for setup,
+permissions, storage diagnostics, and PostgreSQL limitations.
+
 ## Memory tools
 
-The agent has three tools for working with memory:
+By default, `memory-core` provides three built-in tools for working with memory:
 
 - **`memory_search`** — finds relevant notes using semantic search, even when
   the wording differs from the original.
-- **`memory_get`** — reads a specific memory file or line range.
+- **`memory_get`** — reads a specific memory file by relative `path` (and
+  optional line range) rather than resolving provider-scoped references.
 - **`intent`** — creates, lists, or explicitly cancels event-conditioned
   standing intents. Time-based reminders continue to use scheduled tasks.
 
-All three tools are provided by the active memory plugin (default: `memory-core`).
+`memory-core` registers `memory_search` and `memory_get` only when it owns
+`plugins.slots.memory`. When loaded in a mode that allows tool registration,
+`memory-core` registers `intent` independently of the memory slot selection.
+Selecting another memory plugin does not automatically route `memory_search` or
+`memory_get` to that provider: native and record-only providers keep their own
+agent-facing tools, skills, and UI and do not need to register those tool names.
+Session memory reads are authorized against the host-resolved memory audience
+and applicable policy.
+
+The Gateway exposes a separate provider-neutral operator read interface
+(`memory.search` with `version: 2`, `memory.get` with a provider-scoped
+`reference`, and `memory.status`) that dispatches to the selected provider under
+operator authority and returns `version: 2` with `providerId` on success.
+Healthy `memory.status` or successful Gateway reads therefore do not establish
+that `memory_search` or `memory_get` is available to the agent for that provider.
+See
+[Compatibility and host integration](/plugins/sdk-overview/memory-and-context#compatibility-and-host-integration)
+for provider-scoped references, Gateway reads, and plugin-owned tools.
+
+The agent can answer directly when the conversation, bootstrap files, or supplied
+recall fully answers the question. It uses memory tools to retrieve missing facts
+when that context is absent or only answers part of the question. Partial, stale,
+or unavailable recall still requires disclosure.
+
+Automatic project recall has a one-second preparation budget, including provider
+startup and cleanup. If the budget expires, the turn continues without project
+candidates and the Gateway logs `project memory recall skipped` with the reason.
+Late results are discarded. The read may finish under the current turn's existing
+authority; the budget does not cancel storage work. Memory tools remain available
+for explicit retrieval.
+Cold or busy stores can therefore omit automatic recall on consecutive turns;
+explicit retrieval uses the memory tool's own lifetime rather than this budget.
+
+If `memory_search` reports that its storage scope closed, run
+`openclaw plugins reload memory-core`, or restart the Gateway, then retry.
+This is a storage lifecycle failure, not an embedding provider error. See
+[Plugin reload](/cli/plugins/uninstall-and-update#reload) for reload behavior.
 
 When session indexing is enabled, `memory_search` can also return session
 transcript hits. Their `sessions/...jsonl` paths are search references, not files
@@ -163,6 +225,11 @@ snippet (optionally scope `sessionKey` to the transcript ID), then pass its retu
 `sessionKey`, `messageId`, and `sessionId` to `sessions_history` for a bounded,
 sanitized excerpt. These tools enforce session visibility independently on each
 request. Memory-search line numbers are not session-history offsets.
+
+Session indexing excludes generated exec completion wakes and lost-process
+notices, including command output tails. Ordinary user messages and assistant
+replies remain eligible. Previously indexed output is removed on the next
+reindex.
 
 The recall prompt recommends only enabled tools. Without session-history tools,
 report the excerpt limitation instead of reading raw transcript files.
@@ -208,15 +275,15 @@ auto-capture, and local Ollama embedding support. Plugin install.
 
 If you want durable memory to behave more like a maintained knowledge base
 than raw notes, use the bundled `memory-wiki` plugin. It compiles durable
-knowledge into a wiki vault with deterministic page structure, structured
+knowledge into a wiki vault with fixed page structure, structured
 claims and evidence, contradiction and freshness tracking, generated
 dashboards, compiled digests, and wiki-native tools (`wiki_status`,
 `wiki_search`, `wiki_get`, `wiki_apply`, `wiki_lint`).
 
 `memory-wiki` does not replace the active memory plugin; the active memory
-plugin still owns recall, promotion, and dreaming. `memory-wiki` adds a
+plugin still owns recall. `memory-wiki` adds a
 provenance-rich knowledge layer beside it. You can browse the compiled wiki
-in the Control UI under Memory → Dreams → Diary → **Memory Wiki**
+in the Control UI under Agents → Memory → **Memory wiki**
 ([details](/plugins/memory-wiki#browsing-the-wiki-in-the-control-ui)).
 
 <CardGroup cols={1}>
@@ -230,101 +297,80 @@ dashboards, bridge mode, and Obsidian-friendly workflows.
 
 Before [compaction](/concepts/compaction) summarizes your conversation,
 OpenClaw runs a silent turn that reminds the agent to save important context
-to memory files. This is on by default; set
+to durable memory. Memory Core saves to a workspace memory file. A selected
+memory plugin can supply its own persistence tools. This is on by default; set
 `agents.defaults.compaction.memoryFlush.enabled: false` to turn it off.
+OpenClaw resolves when the flush runs from that host config and the active
+context window. The selected memory provider supplies the prompts and
+persistence target or tools. It inherits host timing unless it deliberately
+overrides an optional timing field.
+
+When a model server omits usage data, OpenClaw estimates context pressure from
+the active conversation so the memory checkpoint can still run. These estimates
+do not replace provider-reported token usage in session status.
 
 The flush uses a private copy of the conversation, so its housekeeping messages
-never appear in later user turns, even if interrupted. Its writes to memory files
+never appear in later user turns, even if interrupted. Its writes to memory
 are still saved normally.
 
-Memory flushing requires writable workspace access. Sessions whose sandbox
+Memory Core's file flush requires writable workspace access. Sessions whose sandbox
 requires read-only or no workspace access skip the flush, including sessions
 with a persisted sandbox requirement that overrides the agent's configuration.
 
-To keep that housekeeping turn on a local model, set an exact override that
-applies only to the memory-flush turn (it does not inherit the active
-session's model fallback chain):
+During that flush, `write` appends only to the daily note. Its `content` must
+contain only new text. Replayed whole notes and copied paragraphs are rejected
+without changing the file, so the model can retry with just the new entries.
+Reusing Markdown headings with new facts is allowed. This check compares text
+with normalized line endings; it does not deduplicate paraphrases or repair
+existing notes.
 
-```json
-{
-  "agents": {
-    "defaults": {
-      "compaction": {
-        "memoryFlush": {
-          "model": "ollama/qwen3:8b"
-        }
-      }
-    }
-  }
-}
-```
+A native provider's tools-based flush does not require a writable workspace;
+other flush plans are not resolved for sessions that cannot write it. It exposes
+`read`, the provider's declared persistence tools, and optional read-only lookup
+tools, subject to normal tool policies. Those tools receive the source turn's
+memory audience and sandbox state. Missing lookup tools produce a warning but do
+not block a flush that can still persist. The flush is skipped if no valid
+audience or permitted persistence tool is available. Source-session and sandbox
+policy denials skip provider flush preparation before a maintenance turn is
+dispatched. These skips are debug diagnostics, not failed lane tasks. Model-specific
+policy and dynamic tool availability are checked by the selected attempt. It succeeds when a
+persistence tool completes without error or the agent returns `NO_REPLY`; lookup
+success alone does not complete the flush. Skipping or failing this optional step
+does not prevent compaction. Plugin authors can find the contract and retry
+identity in [Pre-compaction memory flush](/plugins/sdk-overview/memory-and-context#pre-compaction-memory-flush).
+
+The flush uses the active session model and its normal fallback chain. To keep
+memory extraction local, use a local model for the session and configure local
+fallbacks.
 
 <Tip>
-The memory flush prevents context loss during compaction. If your agent has
-important facts in the conversation that are not yet written to a file, they
-are saved automatically before the summary happens.
+The memory flush gives the agent a chance to save important facts before
+compaction summarizes the conversation. Check your memory plugin's saved notes
+or records when you need to confirm that a fact was retained.
 </Tip>
 
-## Dreaming
+## Import past sessions
 
-Dreaming is the default background consolidation path for memory. It collects
-short-term recall signals, scores candidates, and promotes only qualified
-owner or agent-derived items into long-term memory (`MEMORY.md`):
+Use **Import memory → From past sessions** or [`openclaw memory session-backfill`](/cli/memory#memory-session-backfill) to preview and import trusted excerpts. This is an explicit action, not a scheduled sweep. Memory Core indexes the imported Markdown even with transcript search off. Providers that don’t index workspace files, including Knowledge, won’t find these excerpts in their own search.
 
-- **Default on**: disable it with
-  `plugins.entries.memory-core.config.dreaming.enabled: false`.
-- **Scheduled**: when enabled, `memory-core` auto-manages one recurring cron
-  job for a full dreaming sweep.
-- **Thresholded**: promotions must pass score, recall-frequency, and
-  query-diversity gates.
-- **Consolidated**: a tool-free completion selects merges and supersessions
-  after the deterministic gate. The memory writer composes the result from
-  validated source evidence; invalid or unavailable decisions use append-only fallback.
-- **Taint gated**: untrusted and system-derived candidates never enter the
-  consolidation prompt or durable promotion path.
-- **Reviewable**: phase summaries and diary entries are written to
-  `DREAMS.md` for human review, including rewrite counts and highlights.
+## Existing Dreaming data
 
-This background pattern follows the motivation behind sleep-time compute
-(arXiv:2504.13171). Provenance-aware reflection also follows the durable
-memory lessons of the Generative Agents research.
+Dreaming is removed after stable `2026.12.15` and beta `2026.12.18-beta.1`. Those versions and earlier releases still support Dreaming when enabled.
 
-See [Dreaming](/concepts/dreaming) for phase behavior, scoring signals, and
-Dream Diary details.
+Use these direct links for release-specific setup and reference details.
 
-## Grounded backfill and live promotion
+- Dreaming: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/dreaming.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/concepts/dreaming.md).
+- Configuration: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/reference/memory-config.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/reference/memory-config.md).
+- Memory commands: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/cli/memory.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/cli/memory.md).
+- File permissions: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode).
 
-The dreaming system has two related review lanes:
+The retirement and cleanup below apply only to builds with the removal. OpenClaw ignores old bundled settings and retires recognized scheduled sweeps. It removes the settings when it can safely update the file. Read-only files and shared includes can keep them. It does not install a replacement plugin. Your `MEMORY.md`, including earlier promotions, daily notes, editable `DREAMS.md`, and original session transcripts stay in place.
 
-- **Live dreaming** works from short-term dreaming state in SQLite plugin
-  storage and is what the normal deep phase uses to decide what graduates into
-  `MEMORY.md`. Doctor owns migration of legacy dreaming JSON state from
-  `memory/.dreams/`; run `openclaw doctor --fix` before using that old state.
-- **Grounded backfill** reads historical `memory/YYYY-MM-DD.md` notes as
-  standalone day files and writes structured review output into `DREAMS.md`.
+Upgrade also removes recognized machine files under `memory/.dreams/`, including obsolete JSON stores, generated session excerpts and Dreaming-only event logs. It removes retired ingestion, recall, phase, event and rewrite-backup records from SQLite. It does not create a separate Dreaming archive. Normal upgrade recovery backups are unaffected.
 
-Grounded backfill is useful for replaying older notes and inspecting what the
-system considers durable, without manually editing `MEMORY.md`.
+Manual session imports, rollback records, Forget exclusions and ordinary recall history stay available. Where needed, OpenClaw keeps source references and hashes instead of copied transcript text so Forget can still identify exact quotations. Unrecognized or mixed files stay in place.
 
-```bash
-openclaw memory rem-backfill --path ./memory --stage-short-term
-```
-
-The `--stage-short-term` flag stages grounded durable candidates into the same
-short-term dreaming store the normal deep phase already uses; it does not
-promote them directly. So:
-
-- `DREAMS.md` stays the human review surface.
-- The short-term store stays the machine-facing ranking surface.
-- `MEMORY.md` is still only written by deep promotion.
-
-To undo a replay without touching ordinary diary entries or normal recall
-state:
-
-```bash
-openclaw memory rem-backfill --rollback
-openclaw memory rem-backfill --rollback-short-term
-```
+To review separately generated reports, run `openclaw doctor --fix` in an interactive terminal. For each affected workspace, you can keep the reports in place, move them to `memory/dreaming/exported/`, or permanently discard them. The export stays out of search, but `memory forget` can still remove matching session quotations. Doctor only offers reports that match a recorded run and the corresponding managed block in a daily note byte for byte. Reports without a matching copy stay in place. Unattended updates do not make this choice for you.
 
 ## CLI
 
@@ -342,7 +388,6 @@ openclaw memory index --force   # Rebuild the index
 - [Honcho memory](/concepts/memory-honcho): AI-native cross-session memory.
 - [Memory LanceDB](/plugins/memory-lancedb): LanceDB-backed plugin with OpenAI-compatible embeddings.
 - [Memory Wiki](/plugins/memory-wiki): compiled knowledge vault and wiki-native tools.
-- [Dreaming](/concepts/dreaming): background promotion from short-term recall to long-term memory.
 - [Memory provenance and deletion](/concepts/memory-provenance): session lineage, admission policy, and `memory forget`.
 - [Memory configuration reference](/reference/memory-config): all config knobs.
 - [Compaction](/concepts/compaction): how compaction interacts with memory.

@@ -1,4 +1,4 @@
-// Toggles plugin enablement config for channels and agents.
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
@@ -6,7 +6,6 @@ import { mergeDeep } from "../infra/deep-merge.js";
 import { normalizePluginConfigList } from "./config-normalization-shared.js";
 import { normalizePluginId } from "./config-state.js";
 
-/** Returns config with a plugin enabled/disabled and optional built-in channel state synced. */
 export function setPluginEnabledInConfig(
   config: OpenClawConfig,
   pluginId: string,
@@ -17,8 +16,6 @@ export function setPluginEnabledInConfig(
   const resolvedId = normalizePluginId(builtInChannelId ?? pluginId);
   const rawEntries = Object.entries(config.plugins?.entries ?? {});
   let existingEntry: PluginEntryConfig = {};
-  // Fold aliases first and the canonical entry last so duplicate config keeps
-  // every nested setting while canonical values win independent of file order.
   const existingEntries = rawEntries
     .filter(([entryId]) => normalizePluginId(entryId) === resolvedId)
     .toSorted(([leftId], [rightId]) => {
@@ -61,18 +58,12 @@ export function setPluginEnabledInConfig(
   }
 
   const channels = config.channels as Record<string, unknown> | undefined;
-  const existing = channels?.[builtInChannelId];
-  const existingRecord =
-    existing && typeof existing === "object" && !Array.isArray(existing)
-      ? (existing as Record<string, unknown>)
-      : {};
-
   return {
     ...next,
     channels: {
       ...config.channels,
       [builtInChannelId]: {
-        ...existingRecord,
+        ...asNonArrayRecord(channels?.[builtInChannelId]),
         enabled,
       },
     },

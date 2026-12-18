@@ -24,7 +24,7 @@ import {
 } from "./audio-worker-protocol.js";
 import { DiscordRealtimeOutput } from "./realtime-output.js";
 import type { DiscordRealtimePlayer } from "./realtime-player.js";
-import type { DiscordVoiceMode, VoiceSessionEntry } from "./session.js";
+import type { VoiceSessionEntry } from "./session.js";
 
 const logger = createSubsystemLogger("discord/voice");
 const DISCORD_REALTIME_CONTROL_SPEECH_DEDUPE_MS = 5_000;
@@ -32,7 +32,6 @@ const DISCORD_REALTIME_MAX_RETAINED_RESPONSES = 32;
 const DISCORD_REALTIME_MAX_RETAINED_EXACT_SPEECH_BYTES = 32 * 1024;
 const DISCORD_REALTIME_WAKE_ACKS = ["Yeah.", "Mm-hmm.", "Got it.", "One sec."];
 const DISCORD_RAW_PCM_FRAME_BYTES = 3_840;
-// Discord consumes one frame every 20 ms; cap retained-ahead PCM at two minutes.
 const DISCORD_REALTIME_MAX_PENDING_OUTPUT_BYTES = DISCORD_RAW_PCM_FRAME_BYTES * 6_000;
 
 type DiscordRealtimeVoiceConfig = NonNullable<DiscordAccountConfig["voice"]>["realtime"];
@@ -91,7 +90,6 @@ export class DiscordRealtimePlayback<TState> {
       player: DiscordRealtimePlayer;
       harness: RealtimeVoiceSessionHarness<TState>;
       markProviderGenerationObserved: () => void;
-      mode: Exclude<DiscordVoiceMode, "stt-tts">;
       onTerminalError: (error: Error) => void;
       providerId: () => string | undefined;
       realtimeConfig: () => DiscordRealtimeVoiceConfig;
@@ -107,7 +105,6 @@ export class DiscordRealtimePlayback<TState> {
     });
   }
 
-  /** Only continuous provider media uses this generation-scoped, PCM24k mono port. */
   createOutputAudioPort(enabled = true): RealtimeVoiceAudioOutputPort {
     this.directOutput?.close();
     const { port1, port2 } = new MessageChannel();
@@ -138,13 +135,13 @@ export class DiscordRealtimePlayback<TState> {
       if (event.type === "continuous-flushed" && event.marker === this.pendingDirectCompletion) {
         this.pendingDirectCompletion = undefined;
         this.responseAudio = "completed";
-        this.completeExactSpeechResponse("provider-completed");
+        this.completeExactSpeechResponse();
       }
       if (event.type === "continuous-idle") {
         this.responseAudio = "completed";
         this.params.harness.finishOutputAudio("player-idle");
         this.params.harness.outputActivity.reset();
-        this.completeExactSpeechResponse("player-idle");
+        this.completeExactSpeechResponse();
       }
     };
     const close = () => {
@@ -186,7 +183,6 @@ export class DiscordRealtimePlayback<TState> {
       this.retainedSpeechClosed = true;
       this.speechSuccessor = undefined;
       this.queuedExactSpeechMessages = [];
-      this.retireExactSpeech();
     }
     this.clearOutputAudio("session-close");
     this.directOutput?.close();
@@ -210,18 +206,12 @@ export class DiscordRealtimePlayback<TState> {
       );
       return false;
     }
-    const outputActive = this.hasInterruptibleOutputAudio();
-    if (!outputActive) {
+    if (!this.hasInterruptibleOutputAudio()) {
       logger.info(
         `discord voice: realtime barge-in ignored reason=${reason} outputActive=false guild=${this.params.entry.guildId} channel=${this.params.entry.channelId} playbackChunks=${this.params.harness.outputActivity.snapshot().chunks}`,
       );
       return false;
     }
-    logger.info(
-      `discord voice: realtime barge-in requested reason=${reason} guild=${this.params.entry.guildId} channel=${this.params.entry.channelId} outputAudioMs=${this.outputAudioMs()} outputActive=${this.isOutputAudioActive()} playbackChunks=${this.params.harness.outputActivity.snapshot().chunks}`,
-    );
-    // A native handler may decline short audio as echo. Providers without one
-    // still need local interruption when another speaker owns the incoming audio.
     const clearGeneration = this.outputClearGeneration;
     const bridge = this.params.bridge();
     const outputs = Array.from(this.outputs);
@@ -255,7 +245,6 @@ export class DiscordRealtimePlayback<TState> {
   }
 
   hasInterruptibleOutputAudio(): boolean {
-    // Installed providers without playback snapshots retain the scalar clock contract.
     this.params.bridge()?.setMediaTimestamp(this.outputAudioMs());
     return this.isOutputAudioActive();
   }
@@ -264,8 +253,6 @@ export class DiscordRealtimePlayback<TState> {
     const items = new Set<RealtimeVoicePlaybackItem>();
     for (const output of this.outputs) {
       const outputItems = output.playbackItems();
-      // A starved item precedes later items in its response, even after its
-      // resource closes. Older completed responses still keep their queue position.
       if (outputItems.some((item) => this.generatingItems.get(item.itemId) === item)) {
         for (const item of this.generatingItems.values()) {
           items.add(item);
@@ -275,8 +262,6 @@ export class DiscordRealtimePlayback<TState> {
         items.add(item);
       }
     }
-    // Starvation can close a resource before its native response finishes. The
-    // response retains consumed offsets until later PCM resumes or generation ends.
     for (const item of this.generatingItems.values()) {
       items.add(item);
     }
@@ -284,7 +269,6 @@ export class DiscordRealtimePlayback<TState> {
   }
 
   beginResponse(): void {
-    // Own a response before PCM arrives without reopening already cancelled output.
     if (this.responseAudio === "completed") {
       this.responseAudio = "accepting";
     }
@@ -306,7 +290,6 @@ export class DiscordRealtimePlayback<TState> {
     const audible =
       !this.isContinuousOutput() ||
       isRealtimeVoiceAudioAudible(realtimePcm24kMono, REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ);
-    // Once speech opens an output, preserve quiet PCM until that output retires.
     if (!audible && !this.generatingOutput) {
       return;
     }
@@ -349,7 +332,6 @@ export class DiscordRealtimePlayback<TState> {
         this.generatingItems.set(metadata.itemId, item);
       }
     }
-    // Observers may interrupt synchronously; publish ownership before notifying them.
     const onAccepted = () => this.params.harness.recordOutputAudio(realtimePcm24kMono, activity);
     if (!output.append(realtimePcm24kMono, audible, item, onAccepted)) {
       this.generatingOutput = undefined;
@@ -369,7 +351,6 @@ export class DiscordRealtimePlayback<TState> {
     this.generatingItems.clear();
     const outputs = Array.from(this.outputs);
     this.outputs.clear();
-    // Retire all source ownership and queued requests before stopping its player.
     for (const output of outputs.toReversed()) {
       output.close(reason);
     }
@@ -381,13 +362,12 @@ export class DiscordRealtimePlayback<TState> {
         this.params.entry.audio.send({ type: "continuous-clear", id: this.directOutput.id });
       }
     }
-    this.completeExactSpeechResponse(reason);
+    this.completeExactSpeechResponse();
   }
 
   handleResponseDone(outcome: {
     status: "completed" | "cancelled" | "failed" | "incomplete";
   }): void {
-    // A port round trip drains preceding PCM and also settles a response with no audio.
     if (this.directOutput && outcome.status === "completed") {
       const marker = this.params.entry.audio.allocateId();
       this.pendingDirectCompletion = marker;
@@ -398,16 +378,15 @@ export class DiscordRealtimePlayback<TState> {
     this.generatingOutput = undefined;
     this.generatingItems.clear();
     this.responseAudio = "completed";
-    // Generation ends before queued playback. Only this response may end its stream.
     output?.finish(outcome.status, outcome.status === "completed");
-    this.completeExactSpeechResponse(outcome.status);
+    this.completeExactSpeechResponse();
   }
 
   enqueueExactSpeechMessage(text: string): void {
     if (this.params.stopped() || !this.retainExactSpeechMessage(text)) {
       return;
     }
-    this.drainQueuedExactSpeechMessages("enqueue");
+    this.drainQueuedExactSpeechMessages();
   }
 
   deliverRetainedSpeech(text: string): void {
@@ -417,11 +396,10 @@ export class DiscordRealtimePlayback<TState> {
     if (this.speechSuccessor) {
       this.speechSuccessor.deliverRetainedSpeech(text);
     } else if (this.retainExactSpeechMessage(text)) {
-      this.drainQueuedExactSpeechMessages("handoff");
+      this.drainQueuedExactSpeechMessages();
     }
   }
 
-  /** Accept completed consult ownership without starting provider work during transport cleanup. */
   private retainExactSpeechMessage(text: string): boolean {
     if (!text.trim()) {
       return false;
@@ -437,8 +415,6 @@ export class DiscordRealtimePlayback<TState> {
       retainedMessages >= DISCORD_REALTIME_MAX_RETAINED_RESPONSES ||
       retainedBytes + incomingBytes > DISCORD_REALTIME_MAX_RETAINED_EXACT_SPEECH_BYTES
     ) {
-      // Completed speech cannot be silently dropped. Overflow terminally retires
-      // this session before late provider or playback events can drain stale work.
       this.stopAfterPlaybackFailure(
         "exact-speech-overflow",
         new Error(
@@ -448,9 +424,6 @@ export class DiscordRealtimePlayback<TState> {
       return false;
     }
     this.queuedExactSpeechMessages.push(text);
-    logger.info(
-      `discord voice: realtime exact speech queued guild=${this.params.entry.guildId} channel=${this.params.entry.channelId} queued=${this.queuedExactSpeechMessages.length} outputAudioMs=${this.outputAudioMs()} outputActive=${this.isOutputAudioActive()}`,
-    );
     return true;
   }
 
@@ -461,7 +434,7 @@ export class DiscordRealtimePlayback<TState> {
     ];
   }
 
-  drainQueuedExactSpeechMessages(reason: string): void {
+  drainQueuedExactSpeechMessages(): void {
     if (
       this.params.stopped() ||
       !this.params.bridgeReady() ||
@@ -476,9 +449,6 @@ export class DiscordRealtimePlayback<TState> {
     if (!next) {
       return;
     }
-    logger.info(
-      `discord voice: realtime exact speech dequeued reason=${reason} guild=${this.params.entry.guildId} channel=${this.params.entry.channelId} queued=${this.queuedExactSpeechMessages.length}`,
-    );
     this.sendExactSpeechMessage(next);
   }
 
@@ -495,9 +465,6 @@ export class DiscordRealtimePlayback<TState> {
     const ack =
       DISCORD_REALTIME_WAKE_ACKS[this.wakeNameAckIndex % DISCORD_REALTIME_WAKE_ACKS.length];
     this.wakeNameAckIndex += 1;
-    logger.info(
-      `discord voice: realtime wake-name ack canonical=${result.activationName} heard=${result.heardName} match=${result.match} voiceSession=${this.params.entry.voiceSessionKey} agent=${this.params.entry.route.agentId}`,
-    );
     this.enqueueExactSpeechMessage(ack ?? "Yeah.");
   }
 
@@ -518,13 +485,10 @@ export class DiscordRealtimePlayback<TState> {
   private cancelForControl(): void {
     this.queuedExactSpeechMessages = [];
     this.retireExactSpeech();
-    // Idle providers may retain their last audio item; forcing interruption can truncate it.
     if (this.responseAudio === "completed" && !this.isOutputAudioActive()) {
       return;
     }
     if (this.isContinuousOutput()) {
-      // Explicit room control clears local speech; it is not a microphone barge-in
-      // or an unsupported provider truncate/cancel request.
       this.params.harness.flushOutput(() => this.clearOutputAudio("active-run-control"));
       return;
     }
@@ -549,9 +513,6 @@ export class DiscordRealtimePlayback<TState> {
     if (recent.assistantTranscriptCount <= 1) {
       return;
     }
-    logger.info(
-      `discord voice: realtime duplicate active-run control speech suppressed guild=${this.params.entry.guildId} channel=${this.params.entry.channelId}`,
-    );
     this.params.harness.handleBargeIn({ audioPlaybackActive: true, force: true }, () =>
       this.clearOutputAudio("duplicate-active-run-control"),
     );
@@ -573,12 +534,11 @@ export class DiscordRealtimePlayback<TState> {
     if (speech.status !== "active") {
       return;
     }
-    // Retirement races the worker start atomically, not its queued notification to main.
     const directStarted =
       speech.direct &&
       Atomics.exchange(speech.direct.clock, DISCORD_CONTINUOUS_EXACT_SPEECH, 0n) ===
         -speech.direct.epoch;
-    if (preserveUnplayed && !directStarted && !speech.output?.activity.snapshot().playbackStarted) {
+    if (preserveUnplayed && !directStarted && !speech.output?.hasStarted()) {
       this.queuedExactSpeechMessages.unshift(speech.message);
     }
   }
@@ -609,22 +569,16 @@ export class DiscordRealtimePlayback<TState> {
     this.speechSuccessor = undefined;
     this.params.stopTerminally();
     this.queuedExactSpeechMessages = [];
-    this.retireExactSpeech();
     this.clearOutputAudio(reason);
     this.params.onTerminalError(error);
   }
 
   private createOutput(): DiscordRealtimeOutput {
-    const logContext = `guild=${this.params.entry.guildId} channel=${this.params.entry.channelId}`;
     const output = new DiscordRealtimeOutput({
       player: this.params.player,
       continuous: this.isContinuousOutput(),
       onStart: () => {
         this.params.harness.outputActivity.markPlaybackStarted();
-        const config = this.params.realtimeConfig();
-        logger.info(
-          `discord voice: realtime audio playback started ${logContext} mode=${this.params.mode} model=${config?.model ?? "provider-default"} voice=${config?.speakerVoice ?? config?.speakerVoiceId ?? "provider-default"}`,
-        );
       },
       onClose: (closed, reason) => {
         if (!this.outputs.delete(closed)) {
@@ -637,7 +591,6 @@ export class DiscordRealtimePlayback<TState> {
           }
         }
         if (this.outputs.size === 0) {
-          // A retiring resource may already have handed generation to a successor.
           if (reason === "player-idle" && this.isContinuousOutput()) {
             this.responseAudio = "completed";
             this.generatingItems.clear();
@@ -645,7 +598,7 @@ export class DiscordRealtimePlayback<TState> {
           }
           this.params.harness.outputActivity.reset();
         }
-        this.completeExactSpeechResponse(reason);
+        this.completeExactSpeechResponse();
       },
       onBargeIn: (reason) => this.handleBargeIn(reason),
       onError: (error) =>
@@ -680,7 +633,7 @@ export class DiscordRealtimePlayback<TState> {
     this.params.bridge()?.sendUserMessage(this.params.buildSpeakExactMessage(text));
   }
 
-  private completeExactSpeechResponse(reason: string): void {
+  private completeExactSpeechResponse(): void {
     if (
       this.pendingDirectCompletion !== undefined ||
       this.responseAudio !== "completed" ||
@@ -689,6 +642,6 @@ export class DiscordRealtimePlayback<TState> {
       return;
     }
     this.retireExactSpeech();
-    this.drainQueuedExactSpeechMessages(reason);
+    this.drainQueuedExactSpeechMessages();
   }
 }

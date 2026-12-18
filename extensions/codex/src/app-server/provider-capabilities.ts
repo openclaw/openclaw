@@ -1,8 +1,21 @@
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexPreparedInferenceAuthKind } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
+import { readProviderBaseUrl, readProviderField } from "./inference-provider-config.js";
+import type {
+  CodexConfigReadResponse,
+  CodexConfigRequirementsReadResponse,
+  CodexGetAccountResponse,
+} from "./protocol.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
+import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
 import {
-  releaseLeasedSharedCodexAppServerClient,
+  CodexAppServerLocalRequestCancellationError,
+  CodexAppServerScopedRequestRejectedError,
+} from "./rpc-error.js";
+import {
+  releaseCodexProbeClient,
   type CodexAppServerClientOptions,
   type CodexAppServerClientFactory,
 } from "./shared-client.js";
@@ -15,37 +28,7 @@ function resolveOverriddenProviderWebSearchSupport(
   if (!provider) {
     return undefined;
   }
-  // The capability RPC describes the configured provider, not a thread
-  // override. OpenAI's hosted support is known; other overrides stay managed.
-  return provider === "openai" ? "supported" : "unsupported";
-}
-
-async function readConfiguredProviderWebSearchSupport(params: {
-  client: CodexAppServerClient;
-  timeoutMs: number;
-  signal: AbortSignal;
-  expectedNativeModelProvider?: string;
-}): Promise<CodexNativeWebSearchSupport> {
-  if (params.expectedNativeModelProvider) {
-    // The capability RPC describes the configured provider, not a persisted thread.
-    const configured = await params.client.request(
-      "config/read",
-      { includeLayers: false },
-      { timeoutMs: params.timeoutMs, signal: params.signal },
-    );
-    if ((configured.config.model_provider ?? "openai") !== params.expectedNativeModelProvider) {
-      return "unknown";
-    }
-  }
-  const response = await params.client.request(
-    "modelProvider/capabilities/read",
-    {},
-    {
-      timeoutMs: params.timeoutMs,
-      signal: params.signal,
-    },
-  );
-  return response.webSearch ? "supported" : "unsupported";
+  return provider === "openai" ? "supported" : undefined;
 }
 
 export async function resolveCodexProviderWebSearchSupportForClient(params: {
@@ -60,7 +43,33 @@ export async function resolveCodexProviderWebSearchSupportForClient(params: {
     return overrideSupport;
   }
   try {
-    return await readConfiguredProviderWebSearchSupport(params);
+    const options = { timeoutMs: params.timeoutMs, signal: params.signal };
+    const expectedProvider =
+      params.modelProviderOverride?.trim() || params.expectedNativeModelProvider;
+    let standalone = false;
+    if (expectedProvider) {
+      const configured = await params.client.request(
+        "config/read",
+        { includeLayers: false },
+        options,
+      );
+      if ((configured.config.model_provider ?? "openai") !== expectedProvider) {
+        return "unknown";
+      }
+      if (expectedProvider !== "openai") {
+        standalone =
+          readProviderField(
+            configured.config,
+            expectedProvider,
+            "supports_standalone_web_search",
+          ) === true;
+        if (!standalone) {
+          return "unsupported";
+        }
+      }
+    }
+    const response = await params.client.request("modelProvider/capabilities/read", {}, options);
+    return response.webSearch ? (standalone ? "standalone" : "supported") : "unsupported";
   } catch {
     return "unknown";
   }
@@ -68,6 +77,7 @@ export async function resolveCodexProviderWebSearchSupportForClient(params: {
 
 export async function resolveCodexProviderWebSearchSupport(params: {
   clientFactory: CodexAppServerClientFactory;
+  callerOwnedClient?: boolean;
   appServer: CodexAppServerRuntimeOptions;
   authProfileId: string | null | undefined;
   preparedAuth?: CodexAppServerClientOptions["preparedAuth"];
@@ -79,8 +89,6 @@ export async function resolveCodexProviderWebSearchSupport(params: {
 }): Promise<CodexNativeWebSearchSupport> {
   const overrideSupport = resolveOverriddenProviderWebSearchSupport(params.modelProviderOverride);
   if (overrideSupport) {
-    // Never serialize the prewarmed app-server startup behind a capability
-    // probe whose answer is already fixed by the selected thread provider.
     return overrideSupport;
   }
   let client: CodexAppServerClient | undefined;
@@ -105,7 +113,75 @@ export async function resolveCodexProviderWebSearchSupport(params: {
     return "unknown";
   } finally {
     if (client) {
-      releaseLeasedSharedCodexAppServerClient(client);
+      await releaseCodexProbeClient(client, params.clientFactory, params.callerOwnedClient);
     }
+  }
+}
+
+export async function usesCodexDirectToolEndpoint(params: {
+  endpoints: readonly string[] | undefined;
+  modelProvider: string | undefined;
+  preparedAuthKind?: CodexPreparedInferenceAuthKind;
+  cwd: string;
+  request: CodexAppServerScopedRequest;
+}): Promise<boolean> {
+  if (!params.endpoints?.length || params.preparedAuthKind === "host-oauth") {
+    return false;
+  }
+  try {
+    const { config, origins } = await params.request<CodexConfigReadResponse>({
+      method: "config/read",
+      requestParams: { cwd: params.cwd, includeLayers: false },
+    });
+    let provider = config.model_provider ?? "openai";
+    if (params.modelProvider && params.modelProvider !== provider) {
+      const { requirements } = await params.request<CodexConfigRequirementsReadResponse>({
+        method: "configRequirements/read",
+      });
+      provider =
+        requirements === null
+          ? params.modelProvider
+          : (requirements.modelProvider ?? params.modelProvider);
+    }
+    if (
+      typeof provider !== "string" ||
+      provider === CODEX_RESPONSES_OAUTH_PROVIDER ||
+      provider === "lmstudio" ||
+      provider === "ollama"
+    ) {
+      return false;
+    }
+    const url = readProviderBaseUrl(config, provider);
+    if (
+      typeof url !== "string" ||
+      !params.endpoints.some((endpoint) => endpoint.replace(/\/+$/, "") === url.replace(/\/+$/, ""))
+    ) {
+      return false;
+    }
+    if (
+      provider !== "openai" &&
+      (readProviderField(config, provider, "requires_openai_auth") !== true ||
+        typeof readProviderField(config, provider, "env_key") === "string" ||
+        (!provider.includes(".") &&
+          origins?.[`model_providers.${provider}.experimental_bearer_token`] !== undefined))
+    ) {
+      return true;
+    }
+    if (params.preparedAuthKind !== undefined) {
+      return params.preparedAuthKind === "apiKey";
+    }
+    const account = await params.request<CodexGetAccountResponse>({
+      method: "account/read",
+      requestParams: { refreshToken: false },
+    });
+    return account.requiresOpenaiAuth && account.account?.type === "apiKey";
+  } catch (error) {
+    if (
+      error instanceof CodexAppServerScopedRequestRejectedError ||
+      (error instanceof CodexAppServerLocalRequestCancellationError && error.reason === "aborted")
+    ) {
+      throw error;
+    }
+    return false;
   }
 }

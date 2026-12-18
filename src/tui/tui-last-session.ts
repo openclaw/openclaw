@@ -1,5 +1,4 @@
-// Stores and resolves the last TUI session per workspace.
-import { createHash } from "node:crypto";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty as normalizeMarker } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -20,7 +19,6 @@ function stateDatabaseOptions(stateDir?: string) {
     : { env: process.env };
 }
 
-/** Builds a stable private-store key for the current TUI connection, agent, and session scope. */
 export function buildTuiLastSessionScopeKey(params: {
   connectionUrl: string;
   agentId: string;
@@ -28,17 +26,13 @@ export function buildTuiLastSessionScopeKey(params: {
 }): string {
   const agentId = normalizeAgentId(params.agentId);
   const connectionUrl = params.connectionUrl.trim() || "local";
-  return createHash("sha256")
-    .update(`${params.sessionScope}\n${agentId}\n${connectionUrl}`)
-    .digest("hex")
-    .slice(0, 32);
+  return sha256HexPrefixCore(`${params.sessionScope}\n${agentId}\n${connectionUrl}`, 32);
 }
 
 function isHeartbeatSessionKey(sessionKey: string): boolean {
   return normalizeMarker(sessionKey).endsWith(":heartbeat");
 }
 
-/** Detects heartbeat/system sessions that should not become the remembered human session. */
 function isHeartbeatLikeTuiSession(session: TuiSessionList["sessions"][number]): boolean {
   if (isHeartbeatSessionKey(session.key)) {
     return true;
@@ -55,7 +49,6 @@ function isHeartbeatLikeTuiSession(session: TuiSessionList["sessions"][number]):
   return markers.some((marker) => normalizeMarker(marker) === "heartbeat");
 }
 
-/** Reads the remembered session key for a scope from canonical shared state. */
 export async function readTuiLastSessionKey(params: {
   scopeKey: string;
   stateDir?: string;
@@ -64,13 +57,7 @@ export async function readTuiLastSessionKey(params: {
     type: "tui.lastSession.read",
     stateKey: `${TUI_LAST_SESSION_STATE_KEY_PREFIX}${params.scopeKey}`,
   });
-  if (result === undefined) {
-    return null;
-  }
-  if (!result.ok || result.type !== "tui.lastSession.read") {
-    throw new Error("Unexpected remembered TUI session read result");
-  }
-  if (!result.row) {
+  if (!result?.row) {
     return null;
   }
   const stored: unknown = JSON.parse(result.row.value_json);
@@ -81,7 +68,6 @@ export async function readTuiLastSessionKey(params: {
   return rememberedKey && !isHeartbeatSessionKey(rememberedKey) ? rememberedKey : null;
 }
 
-/** Writes the remembered session key unless it is empty, unknown, or heartbeat-owned. */
 export async function writeTuiLastSessionKey(params: {
   scopeKey: string;
   sessionKey: string;
@@ -95,12 +81,11 @@ export async function writeTuiLastSessionKey(params: {
     captureOpenClawStateWorkerContext(stateDatabaseOptions(params.stateDir)),
     {
       type: "tui.lastSession.write",
-      input: { stateKey: `${TUI_LAST_SESSION_STATE_KEY_PREFIX}${params.scopeKey}`, sessionKey },
+      input: { scopeKey: params.scopeKey, sessionKey },
     },
   );
 }
 
-/** Owns pending session-memory writes through TUI shutdown and reports the first failure. */
 export function createRememberSessionKeyWriter(params: {
   buildScopeKey: (sessionKey: string) => string;
   reportFailure: (message: string) => void;
@@ -130,7 +115,6 @@ export function createRememberSessionKeyWriter(params: {
   };
 }
 
-/** Removes restore pointers that target sessions retired by doctor repair. */
 export async function clearTuiLastSessionPointers(params: {
   sessionKeys: ReadonlySet<string>;
   stateDir?: string;
@@ -141,37 +125,19 @@ export async function clearTuiLastSessionPointers(params: {
   const retiredSessionKeys = [...params.sessionKeys];
   const options = stateDatabaseOptions(params.stateDir);
   const context = captureOpenClawStateWorkerContext(options);
-  const result = await executeExistingOpenClawStateRead(
-    options,
-    {
-      type: "tui.lastSession.retiredPointers",
-      retiredSessionKeys,
-    },
-    { context },
-  );
-  if (result === undefined) {
-    return 0;
-  }
-  if (!result.ok || result.type !== "tui.lastSession.retiredPointers") {
-    throw new Error("Unexpected retired TUI session pointer result");
-  }
-  if (result.stateKeys.length === 0) {
-    return 0;
-  }
   return (
     (await runOpenClawStateWorkerOperation(
       context,
       (scope) =>
         scope.execute({
           type: "tui.lastSession.clear",
-          input: { stateKeys: result.stateKeys, retiredSessionKeys },
+          input: { retiredSessionKeys },
         }),
       { existingOnly: true },
     )) ?? 0
   );
 }
 
-/** Resolves a remembered key to a currently listed session for the active agent. */
 export function resolveRememberedTuiSessionKey(params: {
   rememberedKey: string | null | undefined;
   currentAgentId: string;

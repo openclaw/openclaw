@@ -6,10 +6,9 @@ import {
   readScheduledTaskDefinition,
   restoreScheduledTaskDefinition,
   resumeScheduledTaskAutoStartAfterUpdate,
-  setScheduledTaskXmlEnabled,
   suspendScheduledTaskAutoStartForUpdate,
 } from "./schtasks-control.js";
-import { execSchtasks } from "./schtasks-exec.js";
+import { execScheduledTaskEnabledChange, execSchtasks } from "./schtasks-exec.js";
 import { resolveTaskName } from "./schtasks-layout.js";
 import {
   shouldManageGatewayListenerPort,
@@ -22,7 +21,16 @@ import {
   waitForScheduledTaskRunningEvidence,
 } from "./schtasks-runtime.js";
 import { probeScheduledTaskExists, probeScheduledTaskState } from "./schtasks-state-probe.js";
-import { publishServiceFile, readServiceFileState } from "./service-stage.js";
+import {
+  sameScheduledTaskRegistration,
+  scheduledTaskXmlPolicy,
+  setScheduledTaskXmlEnabled,
+} from "./schtasks-xml-enabled.js";
+import {
+  matchesServiceFilePublication,
+  publishServiceFile,
+  readServiceFileState,
+} from "./service-stage.js";
 import type { GatewayServiceEnv, GatewayServiceInstallArgs } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -30,6 +38,11 @@ import {
 } from "./service-update-authority.js";
 
 type TaskFile = { path: string; contents: Buffer };
+export type ScheduledTaskFileRecovery = {
+  publishStartupEntry: (entry: TaskFile) => Promise<void>;
+  assertPublished: () => Promise<void>;
+  restore: () => Promise<boolean>;
+};
 type TaskFileState = NonNullable<Awaited<ReturnType<typeof readServiceFileState>>>;
 type TaskFileSnapshot = TaskFile & {
   original: { contents: Buffer; state: TaskFileState } | null;
@@ -59,6 +72,18 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
   };
   const original = await readXml();
   const originalRuntime = original === null ? null : probeScheduledTaskState(taskName);
+  if (
+    original !== null &&
+    (originalRuntime?.status !== "found" ||
+      typeof originalRuntime.enabled !== "boolean" ||
+      (originalRuntime.state !== 1 && originalRuntime.state !== 3 && originalRuntime.state !== 4))
+  ) {
+    throw new Error(
+      `Scheduled Task ${taskName} previous running state and enable policy could not be verified before replacement.`,
+    );
+  }
+  const wasEnabled = originalRuntime?.status === "found" && originalRuntime.enabled === true;
+  const wasRunning = originalRuntime?.status === "found" && originalRuntime.state === 4;
   const backupPath = `${scriptPath}.task.xml.bak`;
   if (original !== null) {
     assertGatewayServiceUpdateCurrent();
@@ -71,20 +96,27 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
   let receipt = original;
   let changed = false;
   let unsettled = false;
-  // Disabling is our only allowed registration change during settlement.
+  let stoppedProcess = false;
   const withoutEnabled = (xml: string | null) =>
-    xml === null ? null : setScheduledTaskXmlEnabled(xml, false);
+    xml === null ? null : scheduledTaskXmlPolicy(xml);
+  const same = (left: string | null, right: string | null) =>
+    left === null || right === null ? left === right : sameScheduledTaskRegistration(left, right);
   const assertReceipt = async (disabled = false) => {
     const current = unsettled ? null : await readXml();
     if (
       unsettled ||
-      (disabled ? withoutEnabled(current) !== withoutEnabled(receipt) : current !== receipt)
+      (disabled ? withoutEnabled(current) !== withoutEnabled(receipt) : !same(current, receipt))
     ) {
       throw new Error(`Scheduled Task ${taskName} registration ownership could not be verified.`);
     }
   };
   return {
     registered: original !== null,
+    xml: original,
+    assertCurrent: assertReceipt,
+    recordStoppedProcess: () => {
+      stoppedProcess = true;
+    },
     retainRecovery: () => {
       unsettled = true;
     },
@@ -98,13 +130,14 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
       unsettled = false;
     },
     restore: async (
-      files: { assertPublished: () => Promise<void>; restore: () => Promise<boolean> },
+      files: ScheduledTaskFileRecovery,
       activated: boolean,
+      beforeRestart?: () => Promise<void>,
     ) => {
       await files.assertPublished();
       await assertReceipt();
       if (changed || activated) {
-        const disabled = await execSchtasks(["/Change", "/TN", taskName, "/DISABLE"]);
+        const disabled = await execScheduledTaskEnabledChange(taskName, false);
         if (disabled.code !== 0) {
           throw new Error(`Could not disable Scheduled Task ${taskName} before restoring it.`);
         }
@@ -118,7 +151,7 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
           throw new Error(`Scheduled Task ${taskName} may still be queued or running.`);
         }
         if (activated) {
-          const runtime = await resolveFallbackRuntime(env, undefined, "control");
+          const runtime = await resolveFallbackRuntime(env, undefined, "terminate");
           if (runtime.status === "running") {
             if (shouldManageGatewayListenerPort(env)) {
               await terminateScheduledTaskGatewayListeners(env);
@@ -134,6 +167,7 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
           }
         }
         await assertReceipt(true);
+        await beforeRestart?.();
       }
       const restoredFiles = await files.restore();
       if (!changed && !activated) {
@@ -145,34 +179,23 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
           throw new Error(`Could not remove replacement Scheduled Task ${taskName}.`);
         }
       } else {
-        await restoreScheduledTaskDefinition({
-          env,
-          xml: original,
-          beforeWrite: () => assertReceipt(true),
-          assertCurrent: assertGatewayServiceUpdateCurrent,
-        });
+        if (changed) {
+          await restoreScheduledTaskDefinition({
+            env,
+            xml: original,
+            beforeWrite: () => assertReceipt(true),
+            assertCurrent: assertGatewayServiceUpdateCurrent,
+          });
+        }
         receipt = setScheduledTaskXmlEnabled(original, false);
         await assertReceipt();
-        if (
-          originalRuntime?.status !== "found" ||
-          typeof originalRuntime.enabled !== "boolean" ||
-          (originalRuntime.state !== 1 &&
-            originalRuntime.state !== 3 &&
-            originalRuntime.state !== 4)
-        ) {
-          throw new Error(
-            `Scheduled Task ${taskName} previous running state could not be verified.`,
-          );
-        }
-        // Definition restoration preserves settlement's disabled state; policy is owned here.
-        if (originalRuntime.enabled) {
+        if (wasEnabled) {
           await resumeScheduledTaskAutoStartAfterUpdate(env, { beforeMutation: assertReceipt });
           receipt = setScheduledTaskXmlEnabled(original, true);
           await assertReceipt();
         }
-        if (originalRuntime.state === 4) {
-          // Disabling a running task only suspends its triggers; preserve both prior facts.
-          const restoreDisabled = !originalRuntime.enabled;
+        if (wasRunning || stoppedProcess) {
+          const restoreDisabled = !wasEnabled;
           try {
             if (restoreDisabled) {
               await resumeScheduledTaskAutoStartAfterUpdate(env, { beforeMutation: assertReceipt });
@@ -207,12 +230,28 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
   };
 }
 
-/** Capture every launcher before replacing any part of the runnable definition. */
+async function captureTaskFile(file: TaskFile): Promise<TaskFileSnapshot> {
+  const before = await readServiceFileState(file.path);
+  const previous = before ? await fs.readFile(file.path) : null;
+  if (previous && sha256Hex(previous) !== before?.sha256) {
+    throw new Error(`Task launcher changed during backup: ${file.path}`);
+  }
+  return {
+    ...file,
+    original: before && previous ? { contents: previous, state: before } : null,
+    after: before,
+    prepared: null,
+    changed: false,
+  };
+}
+
 export async function publishScheduledTaskFiles(
   files: TaskFile[],
   definitionTransaction?: GatewayServiceInstallArgs["definitionTransaction"],
+  beforePublish?: (recovery?: ScheduledTaskFileRecovery) => Promise<void>,
 ) {
   if (definitionTransaction) {
+    await beforePublish?.();
     for (const file of files) {
       assertGatewayServiceUpdateCurrent();
       await fs.mkdir(path.dirname(file.path), { recursive: true });
@@ -226,23 +265,7 @@ export async function publishScheduledTaskFiles(
     return undefined;
   }
   const snapshots = await withGatewayServiceInstallationRecovery(
-    () =>
-      Promise.all(
-        files.map(async (file): Promise<TaskFileSnapshot> => {
-          const before = await readServiceFileState(file.path);
-          const previous = before ? await fs.readFile(file.path) : null;
-          if (previous && sha256Hex(previous) !== before?.sha256) {
-            throw new Error(`Task launcher changed during backup: ${file.path}`);
-          }
-          return {
-            ...file,
-            original: before && previous ? { contents: previous, state: before } : null,
-            after: before,
-            prepared: null,
-            changed: false,
-          };
-        }),
-      ),
+    () => Promise.all(files.map(captureTaskFile)),
     async () => false,
   );
   const assertPublished = async () => {
@@ -250,13 +273,7 @@ export async function publishScheduledTaskFiles(
       const current = await readServiceFileState(file.path);
       const prepared = file.prepared;
       if (prepared) {
-        // Rename can change ctime; the prepared inode and payload identify our publication.
-        if (
-          current &&
-          (["dev", "ino", "sha256", "mode", "size", "mtimeMs"] as const).every(
-            (key) => current[key] === prepared[key],
-          )
-        ) {
+        if (matchesServiceFilePublication(current, prepared)) {
           file.after = current;
           file.changed = true;
         } else if (!isDeepStrictEqual(current, file.after)) {
@@ -306,7 +323,18 @@ export async function publishScheduledTaskFiles(
     await assertPublished();
     return changed.length > 0;
   };
+  const recovery: ScheduledTaskFileRecovery = {
+    assertPublished,
+    restore,
+    publishStartupEntry: async (entry) => {
+      const file = await captureTaskFile(entry);
+      snapshots.push(file);
+      await publish(file, file.contents, 0o600);
+    },
+  };
   return withGatewayServiceInstallationRecovery(async () => {
+    await beforePublish?.(recovery);
+    await assertPublished();
     for (const directory of new Set(files.map((file) => path.dirname(file.path)))) {
       assertGatewayServiceUpdateCurrent();
       await fs.mkdir(directory, { recursive: true });
@@ -319,6 +347,6 @@ export async function publishScheduledTaskFiles(
     for (const file of snapshots) {
       await publish(file, file.contents, 0o600);
     }
-    return { restore, assertPublished };
+    return recovery;
   }, restore);
 }

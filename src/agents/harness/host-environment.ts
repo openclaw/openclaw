@@ -10,7 +10,6 @@ import { getActiveSecretsRuntimeConfigSnapshot } from "../../secrets/runtime-sta
 import { resolveSessionAgentIdStrict } from "../agent-scope.js";
 import { prepareGitHubToolEnvironment } from "../github-tool-identity.js";
 import { resolveExecToolConfig } from "../lazy-exec-tool.js";
-import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
 const MAX_NATIVE_OPERATION_CWD_BYTES = 4096;
 
@@ -34,21 +33,18 @@ export function normalizeNativeOperationCwd(
   return path.resolve(attemptCwd ?? process.cwd(), normalized);
 }
 
-/** Capture non-secret environment facts once; the harness owns their placement. */
 export function prepareAgentHarnessEnvironment(params: {
   config?: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
   sandboxAgentId?: string;
   installationTarget?: InstallationTarget;
-}): ReturnType<NonNullable<AgentHarnessHostCapabilities["preparedEnvironment"]>> {
+}) {
   const execConfig = resolveExecToolConfig({
     cfg: params.config,
     agentId: params.sandboxAgentId ?? resolveSessionAgentIdStrict(params),
   });
-  // The automatic CLI shim alone must not change native login-shell defaults.
   const hasConfiguredPrefix = normalizePathPrepend(execConfig.configuredPathPrepend).length > 0;
-  // Capture only tool lookup, not arbitrary host environment or installation custody.
   // SAFETY: findPathKey reads only key names, so optional process.env values are unused.
   const pathKey = findPathKey(process.env as Record<string, string>);
   const localToolEnv = hasConfiguredPrefix ? { [pathKey]: process.env[pathKey] ?? "" } : undefined;
@@ -62,13 +58,11 @@ export function prepareAgentHarnessEnvironment(params: {
   const identity = prepareGitHubToolEnvironment({
     config: params.config ?? {},
     sourceConfig: getActiveSecretsRuntimeConfigSnapshot()?.sourceConfig,
-    agentId: params.agentId ?? "main",
+    agentId: resolveSessionAgentIdStrict(params),
   });
   const localProcessEnv = installationTargetEnv(params.installationTarget);
   return Object.freeze({
-    credentialScrubEnv: Object.freeze({ ...identity.credentialScrubEnv }),
-    localIdentityEnv: Object.freeze({ ...identity.localIdentityEnv }),
-    managedLocalIdentity: identity.managedLocalIdentity,
+    ...identity,
     ...(localProcessEnv ? { localProcessEnv } : {}),
     ...(localToolEnv ? { localToolEnv, localToolPathPrepend } : {}),
   });

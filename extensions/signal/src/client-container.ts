@@ -1,5 +1,5 @@
 import { coerceErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { resolveFetch } from "openclaw/plugin-sdk/fetch-runtime";
+import { captureEffectAuthority, resolveFetch } from "openclaw/plugin-sdk/fetch-runtime";
 import {
   detectMime,
   extractOriginalFilename,
@@ -17,9 +17,9 @@ import {
   readResponseWithLimit,
 } from "openclaw/plugin-sdk/response-limit-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
+import { startWebSocketKeepalive, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { SignalRpcOptions } from "./client-types.js";
 import type { SignalReceivePayload } from "./monitor/event-handler.types.js";
-import { WebSocket } from "./ws-runtime.js";
 
 type ContainerRpcOptions = SignalRpcOptions & {
   maxAttachmentBytes?: number;
@@ -29,13 +29,9 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_ATTACHMENT_RESPONSE_MAX_BYTES = 1_048_576;
 const SIGNAL_REST_ERROR_RESPONSE_MAX_BYTES = 16 * 1024;
 const SIGNAL_REST_SUCCESS_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
-// Receive envelopes contain metadata only; cap frames, and do not let upgrades block reconnect.
 const WS_MAX_PAYLOAD = 1024 * 1024;
 const WS_HANDSHAKE_MS = 30_000;
 const WS_SHUTDOWN_DRAIN_TIMEOUT_MS = 1_500;
-// Outbound file paths are converted to base64 before posting to the container. Cap
-// reads to the same default the native signal send path uses (8 MiB) so a path to a
-// huge or symlinked file cannot OOM the gateway before encoding.
 const DEFAULT_SIGNAL_CONTAINER_MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const CONTAINER_TEXT_STYLE_MARKERS: Record<string, string> = {
   BOLD: "**",
@@ -78,7 +74,6 @@ type SignalRestDeadline = {
   timeoutMs: () => number;
 };
 
-/** Keep one absolute deadline across headers and every bounded body reader. */
 async function withSignalRestDeadline<T>(
   timeoutMs: number,
   run: (deadline: SignalRestDeadline) => Promise<T>,
@@ -86,8 +81,10 @@ async function withSignalRestDeadline<T>(
   const safeTimeoutMs = resolveTimerTimeoutMs(timeoutMs, DEFAULT_TIMEOUT_MS);
   const deadlineAtMs = Date.now() + safeTimeoutMs;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(signalRestRequestTimeoutError()), safeTimeoutMs);
-  timer.unref?.();
+  const timer = setTimeout(
+    () => controller.abort(signalRestRequestTimeoutError()),
+    safeTimeoutMs,
+  ).unref();
   try {
     return await run({
       signal: controller.signal,
@@ -104,76 +101,13 @@ async function withSignalRestDeadline<T>(
   }
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number) {
-  const fetchImpl = resolveFetch();
-  if (!fetchImpl) {
-    throw new Error("fetch is not available");
-  }
-  return await withSignalRestDeadline(timeoutMs, async ({ signal }) =>
-    fetchImpl(url, { ...init, signal }),
-  );
-}
-
 function signalRestIdleTimeoutError({ chunkTimeoutMs }: { chunkTimeoutMs: number }): Error {
   return new Error(`Signal REST response body stalled after ${chunkTimeoutMs}ms`);
 }
 
-function signalAttachmentIdleTimeoutError({ chunkTimeoutMs }: { chunkTimeoutMs: number }): Error {
-  return new Error(`Signal REST attachment response body stalled after ${chunkTimeoutMs}ms`);
-}
-
-async function readSignalRestText(
-  res: Response,
-  bodyIdleTimeoutMs: number,
-  bodyTimeoutMs: () => number,
-): Promise<string> {
-  const bytes = await readResponseWithLimit(res, SIGNAL_REST_SUCCESS_RESPONSE_MAX_BYTES, {
-    chunkTimeoutMs: bodyIdleTimeoutMs,
-    onIdleTimeout: signalRestIdleTimeoutError,
-    timeoutMs: bodyTimeoutMs,
-    onTimeout: signalRestRequestTimeoutError,
-    onOverflow: ({ maxBytes }) => new Error(`Signal REST: text response exceeds ${maxBytes} bytes`),
-  });
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-}
-
-async function readSignalRestErrorText(
-  res: Response,
-  bodyIdleTimeoutMs: number,
-  bodyTimeoutMs: () => number,
-): Promise<string> {
-  return (
-    await readResponseTextPrefix(res, SIGNAL_REST_ERROR_RESPONSE_MAX_BYTES, {
-      chunkTimeoutMs: bodyIdleTimeoutMs,
-      onIdleTimeout: signalRestIdleTimeoutError,
-      timeoutMs: bodyTimeoutMs,
-      onTimeout: signalRestRequestTimeoutError,
-    })
-  ).text;
-}
-
-async function readCappedResponseBuffer(
-  res: Response,
-  maxResponseBytes: number,
-  bodyIdleTimeoutMs: number,
-  bodyTimeoutMs: () => number,
-): Promise<Buffer> {
-  const contentLength = parseMediaContentLength(res.headers?.get("content-length") ?? null);
-  if (contentLength !== null && contentLength > maxResponseBytes) {
-    throw new Error("Signal REST attachment exceeded size limit");
-  }
-  return await readResponseWithLimit(res, maxResponseBytes, {
-    chunkTimeoutMs: bodyIdleTimeoutMs,
-    onIdleTimeout: signalAttachmentIdleTimeoutError,
-    timeoutMs: bodyTimeoutMs,
-    onTimeout: signalRestRequestTimeoutError,
-    onOverflow: () => new Error("Signal REST attachment exceeded size limit"),
-  });
-}
-
-async function releaseUnreadResponseBody(res: Response | undefined): Promise<void> {
+function releaseUnreadResponseBody(res: Response | undefined): void {
   if (res?.bodyUsed !== true) {
-    await res?.body?.cancel().catch(() => undefined);
+    void res?.body?.cancel().catch(() => undefined);
   }
 }
 
@@ -185,7 +119,13 @@ export async function containerCheck(
   const normalized = normalizeBaseUrl(baseUrl);
   let res: Response | undefined;
   try {
-    res = await fetchWithTimeout(`${normalized}/v1/about`, { method: "GET" }, timeoutMs);
+    const fetchImpl = resolveFetch();
+    if (!fetchImpl) {
+      throw new Error("fetch is not available");
+    }
+    res = await withSignalRestDeadline(timeoutMs, ({ signal }) =>
+      fetchImpl(`${normalized}/v1/about`, { method: "GET", signal }),
+    );
     if (!res.ok) {
       return { ok: false, status: res.status, error: `HTTP ${res.status}` };
     }
@@ -201,7 +141,7 @@ export async function containerCheck(
       error: coerceErrorMessage(err),
     };
   } finally {
-    await releaseUnreadResponseBody(res);
+    releaseUnreadResponseBody(res);
   }
 }
 
@@ -218,8 +158,7 @@ function containerReceiveCheck(
     const timer = setTimeout(() => {
       settle({ ok: false, status: null, error: "Signal container receive WebSocket timed out" });
       ws?.terminate();
-    }, safeTimeoutMs);
-    timer.unref?.();
+    }, safeTimeoutMs).unref();
     const settle = (result: { ok: boolean; status?: number | null; error?: string | null }) => {
       if (settled) {
         return;
@@ -276,6 +215,7 @@ async function containerRestRequest<T = unknown>(
   method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
   body?: unknown,
 ): Promise<T> {
+  const effect = captureEffectAuthority();
   const baseUrl = normalizeBaseUrl(opts.baseUrl);
   const url = `${baseUrl}${endpoint}`;
 
@@ -296,18 +236,25 @@ async function containerRestRequest<T = unknown>(
   }
 
   return await withSignalRestDeadline(timeoutMs, async ({ signal, timeoutMs: bodyTimeoutMs }) => {
-    opts.assertDirectAdapterHandoff?.();
-    const res = await fetchImpl(url, { ...init, signal });
+    const res = await effect.initiate(() => {
+      opts.assertDirectAdapterHandoff?.();
+      return fetchImpl(url, { ...init, signal });
+    });
     if (res.status === 204) {
       return undefined as T;
     }
 
     if (!res.ok) {
-      // Bound the error body: signal-cli-rest-api is an untrusted external container,
-      // and a hostile/buggy response must not let an error path buffer an unbounded body.
       let errorText = "";
       try {
-        errorText = await readSignalRestErrorText(res, bodyIdleTimeoutMs, bodyTimeoutMs);
+        errorText = (
+          await readResponseTextPrefix(res, SIGNAL_REST_ERROR_RESPONSE_MAX_BYTES, {
+            chunkTimeoutMs: bodyIdleTimeoutMs,
+            onIdleTimeout: signalRestIdleTimeoutError,
+            timeoutMs: bodyTimeoutMs,
+            onTimeout: signalRestRequestTimeoutError,
+          })
+        ).text;
       } catch (error) {
         if (error instanceof SignalRestTimeoutError) {
           throw error;
@@ -316,12 +263,15 @@ async function containerRestRequest<T = unknown>(
       throw new Error(`Signal REST ${res.status}: ${errorText || res.statusText}`);
     }
 
-    // Bound the success body under the shared 16 MiB provider cap before JSON.parse so a
-    // malicious/runaway container response cannot OOM the runtime (send/typing/version all
-    // funnel through here). timeoutMs stays a total request+body deadline (localhost
-    // container, 10s default), so a slow-drip body cannot outlive it even while the idle
-    // chunk guard keeps resetting.
-    const text = await readSignalRestText(res, bodyIdleTimeoutMs, bodyTimeoutMs);
+    const bytes = await readResponseWithLimit(res, SIGNAL_REST_SUCCESS_RESPONSE_MAX_BYTES, {
+      chunkTimeoutMs: bodyIdleTimeoutMs,
+      onIdleTimeout: signalRestIdleTimeoutError,
+      timeoutMs: bodyTimeoutMs,
+      onTimeout: signalRestRequestTimeoutError,
+      onOverflow: ({ maxBytes }) =>
+        new Error(`Signal REST: text response exceeds ${maxBytes} bytes`),
+    });
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     if (!text) {
       return undefined as T;
     }
@@ -357,25 +307,27 @@ async function containerFetchAttachment(
         return null;
       }
 
-      return await readCappedResponseBuffer(
-        fetched,
-        Math.floor(
-          asPositiveFiniteNumber(opts.maxResponseBytes) ?? DEFAULT_ATTACHMENT_RESPONSE_MAX_BYTES,
-        ),
-        bodyIdleTimeoutMs,
-        bodyTimeoutMs,
+      const maxResponseBytes = Math.floor(
+        asPositiveFiniteNumber(opts.maxResponseBytes) ?? DEFAULT_ATTACHMENT_RESPONSE_MAX_BYTES,
       );
+      const contentLength = parseMediaContentLength(fetched.headers?.get("content-length") ?? null);
+      if (contentLength !== null && contentLength > maxResponseBytes) {
+        throw new Error("Signal REST attachment exceeded size limit");
+      }
+      return await readResponseWithLimit(fetched, maxResponseBytes, {
+        chunkTimeoutMs: bodyIdleTimeoutMs,
+        onIdleTimeout: ({ chunkTimeoutMs }) =>
+          new Error(`Signal REST attachment response body stalled after ${chunkTimeoutMs}ms`),
+        timeoutMs: bodyTimeoutMs,
+        onTimeout: signalRestRequestTimeoutError,
+        onOverflow: () => new Error("Signal REST attachment exceeded size limit"),
+      });
     } finally {
-      await releaseUnreadResponseBody(res);
+      releaseUnreadResponseBody(res);
     }
   });
 }
 
-/**
- * Stream messages using WebSocket from bbernhard container.
- * The Promise resolves when the connection closes (for any reason).
- * The caller (runSignalLoopAdapter) is responsible for reconnection.
- */
 export async function streamContainerEvents(params: {
   baseUrl: string;
   account?: string;
@@ -440,6 +392,13 @@ export async function streamContainerEvents(params: {
 
     ws.on("open", () => {
       log("[signal-ws] connected");
+      startWebSocketKeepalive(ws, () => {
+        if (ws.isPaused) {
+          return;
+        }
+        logError("[signal-ws] heartbeat timed out; reconnecting");
+        ws.terminate();
+      });
       params.onStreamOpen?.();
     });
 
@@ -451,8 +410,6 @@ export async function streamContainerEvents(params: {
         const text = data.toString();
         const envelope = JSON.parse(text) as SignalReceivePayload;
         if (envelope) {
-          // WebSocket callbacks are synchronous. Chain async durable appends so
-          // transport delivery order and receive-handler failures are preserved.
           eventChain = eventChain.then(async () => {
             await params.onEvent(envelope);
           });
@@ -462,43 +419,35 @@ export async function streamContainerEvents(params: {
             ws.close();
           });
         }
-      } catch (err) {
-        logError(`[signal-ws] parse error: ${coerceErrorMessage(err)}`);
+      } catch {
+        logError("[signal-ws] parse error: invalid JSON frame");
       }
     });
 
     ws.on("error", (err) => {
       logError(`[signal-ws] error: ${coerceErrorMessage(err)}`);
-      // Don't resolve here - the close event will fire next
     });
 
     ws.on("close", (code, reason) => {
       const reasonStr = reason?.toString() || "no reason";
       log(`[signal-ws] closed (code=${code}, reason=${reasonStr})`);
-      void eventChain.then(resolveOnce, rejectOnce); // Let the outer loop handle reconnection.
+      void eventChain.then(resolveOnce, rejectOnce);
     });
 
     ws.on("ping", () => {
       log("[signal-ws] ping received");
     });
 
-    ws.on("pong", () => {
-      log("[signal-ws] pong received");
-    });
-
     if (params.abortSignal) {
       abortHandler = () => {
         log("[signal-ws] aborted, closing connection");
-        // Arm before close: ws can synchronously flush buffered messages and emit
-        // close, whose final eventChain owns every accepted durable admission.
         shutdownDrainTimer = setTimeout(() => {
           logError(
             "[signal-ws] shutdown timed out draining accepted receive events; messages may be lost",
           );
           ws.terminate();
           resolveOnce();
-        }, WS_SHUTDOWN_DRAIN_TIMEOUT_MS);
-        shutdownDrainTimer.unref?.();
+        }, WS_SHUTDOWN_DRAIN_TIMEOUT_MS).unref();
         ws.close();
       };
       params.abortSignal.addEventListener("abort", abortHandler, { once: true });
@@ -509,10 +458,6 @@ export async function streamContainerEvents(params: {
   });
 }
 
-/**
- * Convert local file paths to base64 data URIs for the container REST API.
- * The bbernhard container /v2/send only accepts `base64_attachments` (not file paths).
- */
 async function filesToBase64DataUris(
   filePaths: string[],
   maxAttachmentBytes: number,
@@ -520,15 +465,12 @@ async function filesToBase64DataUris(
   const results: string[] = [];
   let remainingBytes = maxAttachmentBytes;
   for (const filePath of filePaths) {
-    // One send owns one raw-byte budget. A per-file cap would let attachment
-    // count multiply the memory consumed before the container request starts.
     const { buffer } = await readRegularFile({
       filePath,
       maxBytes: remainingBytes,
     });
     remainingBytes -= buffer.byteLength;
     const mime = (await detectMime({ buffer, filePath })) ?? "application/octet-stream";
-    // Signal splits on semicolons; commas and fragments break RFC 2397 attachment data.
     const filename = extractOriginalFilename(filePath).replace(/[,;#]/g, "_");
     const b64 = buffer.toString("base64");
     results.push(`data:${mime};filename=${filename};base64,${b64}`);
@@ -597,17 +539,10 @@ function parseContainerSendTimestamp(raw: unknown): number | undefined {
   return timestamp;
 }
 
-/**
- * Strip the "uuid:" prefix that native signal-cli accepts but the container API rejects.
- */
 function stripUuidPrefix(id: string): string {
   return id.startsWith("uuid:") ? id.slice(5) : id;
 }
 
-/**
- * Convert a group internal_id to the container-expected format.
- * The bbernhard container expects groups as "group.{base64(internal_id)}".
- */
 function formatGroupIdForContainer(groupId: string): string {
   if (groupId.startsWith("group.")) {
     return groupId;
@@ -615,12 +550,6 @@ function formatGroupIdForContainer(groupId: string): string {
   return `group.${Buffer.from(groupId).toString("base64")}`;
 }
 
-/**
- * Drop-in replacement for native signalRpcRequest that translates
- * JSON-RPC method + params into the equivalent container REST API calls.
- * This keeps all container protocol details (uuid: stripping, group ID
- * formatting, base64 attachments, text-style conversion) isolated here.
- */
 export async function containerRpcRequest<T = unknown>(
   method: string,
   params: Record<string, unknown> | undefined,
@@ -663,7 +592,6 @@ export async function containerRpcRequest<T = unknown>(
       }
       const attachments = p.attachments as string[] | undefined;
       if (attachments?.length) {
-        // Container API only accepts base64-encoded attachments, not file paths.
         const maxAttachmentBytes = Math.floor(
           asNonNegativeFiniteNumber(opts.maxAttachmentBytes) ??
             DEFAULT_SIGNAL_CONTAINER_MAX_ATTACHMENT_BYTES,
@@ -683,13 +611,15 @@ export async function containerRpcRequest<T = unknown>(
           payload.quote_message = typeof quoteMessage === "string" ? quoteMessage : "";
         }
       }
-      const result = await containerRestRequest<{ timestamp?: unknown }>(
+      type SendResult = { timestamp?: unknown };
+      const result = await containerRestRequest<SendResult | SendResult[]>(
         "/v2/send",
         opts,
         "POST",
         payload,
       );
-      const timestamp = parseContainerSendTimestamp(result?.timestamp);
+      const sent = Array.isArray(result) ? result[0] : result;
+      const timestamp = parseContainerSendTimestamp(sent?.timestamp);
       return (timestamp === undefined ? {} : { timestamp }) as T;
     }
 
@@ -730,7 +660,6 @@ export async function containerRpcRequest<T = unknown>(
         opts,
         p.remove ? "DELETE" : "POST",
         {
-          // Container API uses recipient for both DMs and groups.
           recipient: formattedGroupId || recipient || "",
           reaction: (p.emoji as string) ?? "",
           target_author: stripUuidPrefix((p.targetAuthor as string) ?? recipient),
@@ -748,7 +677,6 @@ export async function containerRpcRequest<T = unknown>(
         timeoutMs: opts.timeoutMs,
         maxResponseBytes: opts.maxResponseBytes,
       });
-      // Convert to native format: { data: base64String }
       if (!buffer) {
         return { data: undefined } as T;
       }

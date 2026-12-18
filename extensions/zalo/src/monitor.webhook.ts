@@ -1,4 +1,3 @@
-// Zalo plugin module implements monitor.webhook behavior.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveClientIp } from "openclaw/plugin-sdk/core";
@@ -139,8 +138,6 @@ async function handleZaloWebhookRequest(
         recordWebhookStatus(targets[0]?.runtime, path, res.statusCode);
         return true;
       }
-      // Preserve the historical 401-before-415 ordering for invalid secrets while still
-      // consuming rate-limit budget on unauthenticated guesses.
       if (
         !applyBasicWebhookRequestGuards({
           req,
@@ -163,8 +160,6 @@ async function handleZaloWebhookRequest(
         return true;
       }
       try {
-        // Ack only after the raw envelope is durably appended. The spool reserves
-        // detached drain work before this request's admission root is released.
         await target.acceptWebhook(body.value);
       } catch (error) {
         res.statusCode = error instanceof ZaloWebhookPayloadError ? 400 : 500;
@@ -176,8 +171,6 @@ async function handleZaloWebhookRequest(
         return true;
       }
 
-      // The spool persisted the envelope above; mark the ack as durable so
-      // proxies can distinguish it from other 200s (same marker as #104407).
       res.setHeader(ZALO_WEBHOOK_ACCEPTED_HEADER, ZALO_WEBHOOK_ACCEPTED_VALUE);
       res.statusCode = 200;
       res.end("ok");

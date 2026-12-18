@@ -1,5 +1,6 @@
 import type { OpenClawPluginNodeInvokePolicyContext } from "openclaw/plugin-sdk/plugin-entry";
-import { appendFileTransferAudit, type FileTransferAuditOp } from "./audit.js";
+import { bindFileTransferAudit } from "./audit-context.js";
+import type { FileTransferAuditOp } from "./audit.js";
 import type { FileTransferNodeInvokeCommand } from "./node-invoke-policy-commands.js";
 import { evaluateFilePolicy, type FilePolicyKind } from "./policy.js";
 
@@ -18,21 +19,34 @@ export function commandKind(command: FileTransferNodeInvokeCommand): FilePolicyK
 }
 
 export function promptVerb(command: FileTransferNodeInvokeCommand): string {
-  switch (command) {
-    case "dir.fetch":
-      return "Fetch directory";
-    case "dir.list":
-      return "List directory";
-    case "file.create":
-      return "Create file";
-    case "file.write":
-      return "Write file";
-    case "file.fetch":
-      return "Read file";
-    case "file.stat":
-      return "Read file metadata";
-  }
-  return command;
+  return {
+    "dir.fetch": "Fetch directory",
+    "dir.list": "List directory",
+    "file.create": "Create file",
+    "file.write": "Write file",
+    "file.fetch": "Read file",
+    "file.stat": "Read file metadata",
+  }[command];
+}
+
+/**
+ * Prompt titles show the path without the `.` and empty segments the node drops, so padding
+ * cannot push the name out of a shortened card. Backslash is a separator only on Windows
+ * nodes, where a leading `\\server` prefix is kept. A trailing `/.` keeps its separator so a
+ * root or a name ending in whitespace stays intact. Prompt bodies keep the exact spelling
+ * that allow-always saves.
+ */
+export function promptPath(path: string, platform: string | undefined): string {
+  const windows = platform?.toLowerCase().startsWith("win") === true;
+  const sep = windows ? "[\\\\/]" : "/";
+  const uncPrefix = new RegExp(`^${sep}{2}(?=[^\\\\/.])`).exec(path)?.[0] ?? "";
+  return (
+    uncPrefix +
+    path
+      .slice(uncPrefix.length)
+      .replace(new RegExp(`(${sep})(?:\\.?${sep})+`, "g"), "$1")
+      .replace(new RegExp(`(${sep})\\.$`), "$1")
+  );
 }
 
 export async function requestApproval(input: {
@@ -43,6 +57,10 @@ export async function requestApproval(input: {
   startedAt: number;
 }): Promise<GrantedAuthorization | { ok: false; message: string; code: string }> {
   const nodeDisplayName = input.ctx.node?.displayName;
+  const audit = bindFileTransferAudit(
+    { op: input.op, nodeId: input.ctx.nodeId, nodeDisplayName, requestedPath: input.path },
+    input.startedAt,
+  );
   const decision = evaluateFilePolicy({
     nodeId: input.ctx.nodeId,
     nodeDisplayName,
@@ -72,37 +90,24 @@ export async function requestApproval(input: {
     };
   }
 
-  const shouldAsk =
-    (decision.ok && decision.reason === "ask-always") || (!decision.ok && decision.askable);
-  if (!shouldAsk) {
-    await appendFileTransferAudit({
-      op: input.op,
-      nodeId: input.ctx.nodeId,
-      nodeDisplayName,
-      requestedPath: input.path,
-      decision:
-        !decision.ok && decision.code === "NO_POLICY" ? "denied:no_policy" : "denied:policy",
-      errorCode: decision.ok ? undefined : decision.code,
+  if (!decision.ok && !decision.askable) {
+    await audit({
+      decision: decision.code === "NO_POLICY" ? "denied:no_policy" : "denied:policy",
+      errorCode: decision.code,
       reason: decision.reason,
-      durationMs: Date.now() - input.startedAt,
     });
     return {
       ok: false,
-      code: decision.ok ? "POLICY_DENIED" : decision.code,
-      message: `${input.op} ${decision.ok ? "POLICY_DENIED" : decision.code}: ${decision.reason}`,
+      code: decision.code,
+      message: `${input.op} ${decision.code}: ${decision.reason}`,
     };
   }
 
   const approvals = input.ctx.approvals;
   if (!approvals) {
-    await appendFileTransferAudit({
-      op: input.op,
-      nodeId: input.ctx.nodeId,
-      nodeDisplayName,
-      requestedPath: input.path,
+    await audit({
       decision: "denied:approval",
       reason: "plugin approvals unavailable",
-      durationMs: Date.now() - input.startedAt,
     });
     return {
       ok: false,
@@ -114,7 +119,7 @@ export async function requestApproval(input: {
   const verb = promptVerb(input.op);
   const subject = nodeDisplayName ?? input.ctx.nodeId;
   const approval = await approvals.request({
-    title: `${verb}: ${input.path}`,
+    title: `${verb}: ${promptPath(input.path, input.ctx.node?.platform)}`,
     description: `${
       input.op === "dir.fetch"
         ? `Allow ${verb.toLowerCase()} on ${subject}\nPath: ${input.path}\n\nThis fetch includes descendants of this directory; deny rules still apply.`
@@ -133,14 +138,9 @@ export async function requestApproval(input: {
       : unavailable
         ? "no operator available"
         : "invalid approval decision";
-    await appendFileTransferAudit({
-      op: input.op,
-      nodeId: input.ctx.nodeId,
-      nodeDisplayName,
-      requestedPath: input.path,
+    await audit({
       decision: "denied:approval",
       reason,
-      durationMs: Date.now() - input.startedAt,
     });
     return {
       ok: false,
@@ -153,13 +153,8 @@ export async function requestApproval(input: {
     };
   }
 
-  await appendFileTransferAudit({
-    op: input.op,
-    nodeId: input.ctx.nodeId,
-    nodeDisplayName,
-    requestedPath: input.path,
+  await audit({
     decision: approvalDecision === "allow-always" ? "allowed:always" : "allowed:once",
-    durationMs: Date.now() - input.startedAt,
   });
   return {
     ok: true,
@@ -167,6 +162,6 @@ export async function requestApproval(input: {
     persist: approvalDecision === "allow-always",
     followSymlinks: decision.followSymlinks ?? false,
     maxBytes: decision.maxBytes,
-    pendingReapprovalSelector: decision.pendingReapprovalSelector,
+    pendingReapprovalSelector: decision.ok ? undefined : decision.pendingReapprovalSelector,
   };
 }

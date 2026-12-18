@@ -1,4 +1,3 @@
-// Lightweight Google API URL normalization shared by provider contract surfaces.
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const DEFAULT_GOOGLE_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
@@ -7,32 +6,19 @@ function trimTrailingSlashes(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
-function isCanonicalGoogleApiOriginShorthand(value: string): boolean {
-  return /^https:\/\/generativelanguage\.googleapis\.com\/?$/i.test(value);
-}
-
 function isGoogleGenerativeAiUrl(url: URL): boolean {
   return (
     url.protocol === "https:" && url.hostname.toLowerCase() === "generativelanguage.googleapis.com"
   );
 }
 
-/** Exact official AI Studio request root eligible for native provider behavior. */
 export function isOfficialGoogleAiStudioBaseUrl(baseUrl?: string | null): boolean {
   const raw = normalizeOptionalString(baseUrl) ?? DEFAULT_GOOGLE_API_BASE_URL;
-  try {
-    const href = trimTrailingSlashes(new URL(raw).href);
-    return (
-      href === "https://generativelanguage.googleapis.com" || href === DEFAULT_GOOGLE_API_BASE_URL
-    );
-  } catch {
-    return false;
-  }
-}
-
-function stripUrlUserInfo(url: URL): void {
-  url.username = "";
-  url.password = "";
+  const url = URL.parse(raw);
+  const href = url ? trimTrailingSlashes(url.href) : undefined;
+  return (
+    href === "https://generativelanguage.googleapis.com" || href === DEFAULT_GOOGLE_API_BASE_URL
+  );
 }
 
 const GOOGLE_VERTEX_HOST = "aiplatform.googleapis.com";
@@ -51,36 +37,47 @@ export function isGoogleVertexHostname(hostname: string): boolean {
   );
 }
 
+export function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
+  const raw = normalizeOptionalString(baseUrl);
+  if (!raw || raw.includes("{location}")) {
+    return undefined;
+  }
+  const url = URL.parse(raw);
+  if (!url || !isGoogleVertexHostname(url.hostname)) {
+    return undefined;
+  }
+  if (url.hostname === GOOGLE_VERTEX_HOST) {
+    return "global";
+  }
+  return GOOGLE_VERTEX_MULTI_REGION_HOSTS.has(url.hostname)
+    ? url.hostname.split(".")[1]
+    : url.hostname.slice(0, -GOOGLE_VERTEX_REGION_HOST_SUFFIX.length);
+}
+
 export function isGoogleVertexBaseUrl(baseUrl?: string | null): boolean {
   const raw = normalizeOptionalString(baseUrl);
   if (!raw) {
     return false;
   }
-  try {
-    return isGoogleVertexHostname(new URL(raw).hostname);
-  } catch {
-    return false;
-  }
+  const url = URL.parse(raw);
+  return url !== null && isGoogleVertexHostname(url.hostname);
 }
 
 export function normalizeGoogleApiBaseUrl(baseUrl?: string): string {
   const raw = trimTrailingSlashes(normalizeOptionalString(baseUrl) || DEFAULT_GOOGLE_API_BASE_URL);
-  try {
-    const url = new URL(raw);
-    url.hash = "";
-    url.search = "";
-    stripUrlUserInfo(url);
-    if (isGoogleGenerativeAiUrl(url)) {
-      const normalizedPath = trimTrailingSlashes(url.pathname || "");
-      url.pathname = normalizedPath || "/v1beta";
-    }
-    return trimTrailingSlashes(url.toString());
-  } catch {
-    if (isCanonicalGoogleApiOriginShorthand(raw)) {
-      return DEFAULT_GOOGLE_API_BASE_URL;
-    }
+  const url = URL.parse(raw);
+  if (!url) {
     return raw;
   }
+  url.hash = "";
+  url.search = "";
+  url.username = "";
+  url.password = "";
+  if (isGoogleGenerativeAiUrl(url)) {
+    const normalizedPath = trimTrailingSlashes(url.pathname || "");
+    url.pathname = normalizedPath || "/v1beta";
+  }
+  return trimTrailingSlashes(url.toString());
 }
 
 export function isGoogleGenerativeAiApi(api?: string | null): boolean {
@@ -94,16 +91,28 @@ export function normalizeGoogleGenerativeAiBaseUrl(baseUrl?: string): string | u
   }
 
   const normalized = normalizeGoogleApiBaseUrl(raw);
-  try {
-    const url = new URL(normalized);
-    stripUrlUserInfo(url);
+  const url = URL.parse(normalized);
+  if (url) {
     if (isGoogleGenerativeAiUrl(url)) {
       url.pathname = trimTrailingSlashes(url.pathname || "").replace(/\/openai$/i, "") || "/v1beta";
       return trimTrailingSlashes(url.toString());
     }
-  } catch {
-    // `normalizeGoogleApiBaseUrl` already returned the best-effort input form.
   }
 
   return normalized;
+}
+
+export function resolveGoogleGenerativeAiSdkHttpOptions(baseUrl?: string): {
+  baseUrl?: string;
+  apiVersion: string;
+} {
+  const normalized = normalizeGoogleGenerativeAiBaseUrl(baseUrl);
+  if (!normalized) {
+    return { apiVersion: "v1beta" };
+  }
+  const path = URL.parse(normalized)?.pathname ?? normalized;
+  return {
+    baseUrl: normalized,
+    apiVersion: /(?:^|\/)v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/i.test(path) ? "" : "v1beta",
+  };
 }

@@ -1,4 +1,3 @@
-// The canonical survivor runner owns Doctor, update, Gateway, and shutdown.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -174,7 +173,7 @@ async function prepareSchema(ctx, packageRoot, bindings) {
     "Expected a published-to-candidate schema upgrade",
   );
   const require = createRequire(import.meta.url);
-  const parserPath = fs.realpathSync(require.resolve("typescript/unstable/sync"));
+  const parserPath = fs.realpathSync(require.resolve("typescript/sync"));
   const { version: parserVersion } = readJson(require.resolve("typescript/package.json"));
   const { createNativeTypeScriptParser } = await import("../../../lib/native-typescript.mts");
   const parser = createNativeTypeScriptParser({ cwd: packageRoot });
@@ -182,7 +181,12 @@ async function prepareSchema(ctx, packageRoot, bindings) {
   try {
     for (const [role, prefix, symbol] of [
       ["lock", "doctor-sqlite-maintenance-lock", "withDoctorSqliteMaintenanceLock"],
+      ["backup", "doctor-migration-backup", "captureFreshDoctorMigrationTables"],
+      ["withBackup", "update-doctor-migration-attribution", "runWithDoctorMigrationBackup"],
       ["migrate", "state-migrations.media-persistence", "migrateLegacyMediaPersistence"],
+      ["readConfig", "io.runtime", "readConfigFileSnapshot"],
+      ["planConfig", "automatic-config-repair", "planAutomaticConfigRepair"],
+      ["commitConfig", "automatic-config-repair", "commitAutomaticConfigRepair"],
       ["drain", "global-singleton", "drainGlobalSingletonLifecycleState"],
       ["close", "openclaw-state-db-cache", "closeOpenClawStateDatabaseByPathAsync"],
     ]) {
@@ -201,14 +205,36 @@ async function prepareSchema(ctx, packageRoot, bindings) {
   const { agentDb } = readJson(ctx.importReceipt);
   const errors = [];
   let result;
+  let configChanges;
   try {
     result = await doctor.api.lock({
       env: process.env,
       operation: "project worktree fixture schema preparation",
       run: () =>
-        doctor.api.migrate({
-          env: process.env,
-          configuredAgentDatabaseTargets: [{ agentId: "main", path: agentDb }],
+        doctor.api.withBackup(doctor.api.backup, async () => {
+          const migrated = await doctor.api.migrate({
+            env: process.env,
+            configuredAgentDatabaseTargets: [{ agentId: "main", path: agentDb }],
+          });
+          const configSnapshot = await doctor.api.readConfig();
+          const repair = await doctor.api.planConfig(configSnapshot);
+          assert(repair, "Expected the independent fixture's legacy roster repair");
+          assert.deepEqual(repair.changes, [
+            "Moved agents.list → keyed agents.entries.",
+            "Removed retired agents.entries default marker.",
+          ]);
+          await doctor.api.commitConfig(repair, configSnapshot);
+          const configured = await doctor.api.readConfig();
+          assert.equal(configured.valid, true, "Fixture config repair did not admit startup");
+          for (const key of ["gateway", "session", "plugins"]) {
+            assert.equal(
+              hash(JSON.stringify(configured.parsed[key])),
+              hash(JSON.stringify(configSnapshot.parsed[key])),
+              `Fixture config repair changed ${key}`,
+            );
+          }
+          configChanges = repair.changes;
+          return migrated;
         }),
     });
   } catch (error) {
@@ -232,6 +258,7 @@ async function prepareSchema(ctx, packageRoot, bindings) {
     parser: { source: "harness", version: parserVersion, sha256: digest(parserPath) },
     fromSchema: before.agent.schema,
     targetSchema: owner.agentSchema,
+    configChanges,
     result,
   });
   assert.deepEqual(
@@ -268,7 +295,6 @@ async function inspectDatabase(owner, file, read) {
   } catch (error) {
     errors.push(error);
   }
-  // A failed native close retains the prepared files; never delete beneath it.
   if (db?.isOpen !== true) {
     try {
       const cleaned = owner.baseline ? prepared.cleanup() : await prepared.cleanupAsync();
@@ -316,7 +342,6 @@ async function seed(ctx, packageRoot) {
     GIT_COMMITTER_NAME: "OpenClaw Synthetic Proof",
     GIT_COMMITTER_EMAIL: "proof@example.invalid",
   };
-  // Published worktree Git helpers read the one-shot process environment.
   Object.assign(process.env, gitEnv);
   const owner = await owners(ctx, packageRoot, true);
   const git = (...args) =>
@@ -379,7 +404,6 @@ async function seed(ctx, packageRoot) {
     throw new AggregateError(errors, "Published fixture owners did not settle");
   }
   const spawnedCwd = path.join(worktree.path, "packages/app");
-  // Keep Doctor's title repair separate from workspace preservation.
   const entries = {
     [KEY]: {
       sessionId: SESSION,
@@ -456,7 +480,6 @@ export function assertProjectWorktreeImportReport(report, legacyStore, dryRun, m
   assert.equal(target.sqliteEntries, 2);
   assert.equal(target.importedEntries, 2);
   assert.equal(target.importedTranscriptEvents, 4);
-  // Fresh imports record pre-archive validation in the manifest, not these counters.
   assert.equal(target.validatedEntries, 0);
   assert.equal(target.validatedTranscriptEvents, 0);
   assert.deepEqual(target.issues, []);
@@ -543,7 +566,11 @@ export function assertProjectWorktreeStartupLog(log, start) {
 }
 
 export function assertProjectWorktreeStartupPreservation(actual, original, expectedWorkspace) {
-  assert.deepEqual(actual.shared, original.shared);
+  const withWorktreeDefaults = (shared) => ({
+    ...shared,
+    worktrees: shared.worktrees.map((row) => Object.assign({ gc_protection_json: null }, row)),
+  });
+  assert.deepEqual(withWorktreeDefaults(actual.shared), withWorktreeDefaults(original.shared));
   assert.deepEqual(actual.agent.transcript, original.agent.transcript);
   assert.equal(actual.agent.sessions.length, original.agent.sessions.length);
   for (const row of actual.agent.sessions) {

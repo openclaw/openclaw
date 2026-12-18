@@ -1,4 +1,3 @@
-// Attempt-notification tests cover Codex app-server abort marker parsing.
 import { describe, expect, it } from "vitest";
 import { isCodexTurnAbortMarkerNotification } from "./attempt-notifications.js";
 import type { CodexServerNotification } from "./protocol.js";
@@ -38,17 +37,6 @@ describe("isCodexTurnAbortMarkerNotification", () => {
         abortMarkerNotification({
           role: "developer",
           text: "<turn_aborted>\ndeveloper interruption hint\n</turn_aborted>",
-        }),
-      ),
-    ).toBe(true);
-  });
-
-  it("accepts arbitrary wrapped body prose", () => {
-    expect(
-      isCodexTurnAbortMarkerNotification(
-        abortMarkerNotification({
-          role: "user",
-          text: "<turn_aborted>\nwording may change independently\n</turn_aborted>",
         }),
       ),
     ).toBe(true);

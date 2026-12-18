@@ -1,23 +1,25 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import {
   encodeOpenClawStateWorkerError,
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
 } from "../../state/openclaw-state-worker-error.js";
-import { SessionTranscriptColdError } from "./session-cold-storage-state.js";
 import type { SessionHistoryDelta } from "./session-history-types.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import {
   SessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,
 } from "./session-transcript-projection-error.js";
-import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence.js";
+import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 import type { SessionTranscriptWorkerReadError } from "./session-transcript-worker-error.types.js";
 import type {
+  SessionTranscriptWorkerError,
+  SessionTranscriptWorkerInput,
   SessionTranscriptWorkerReply,
   SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 
-/** A later display reset may leave this failed visibility lookup unconsumed. */
 export class SessionHistoryDeltaPreparationError extends Error {
   constructor(
     readonly partial: SessionHistoryDelta,
@@ -30,6 +32,9 @@ export class SessionHistoryDeltaPreparationError extends Error {
 export function encodeSessionTranscriptWorkerError(
   error: unknown,
 ): SessionTranscriptWorkerReadError | undefined {
+  if (error instanceof SqliteJsonlReadBudgetExceededError) {
+    return { kind: "jsonl-budget", message: error.message };
+  }
   if (error instanceof SessionTranscriptStorageUnavailableError) {
     return { kind: "storage", reason: error.reason };
   }
@@ -50,6 +55,35 @@ export function encodeSessionTranscriptWorkerError(
   return payload ? { kind: "read-error", message: coerceErrorMessage(error), payload } : undefined;
 }
 
+export function encodeSessionTranscriptRequestError(
+  error: unknown,
+  request: SessionTranscriptWorkerInput,
+): SessionTranscriptWorkerError | undefined {
+  if (
+    error instanceof SessionHistoryDeltaPreparationError &&
+    request.kind === "history-page" &&
+    request.request.kind === "delta"
+  ) {
+    return { kind: "delta-visibility", partial: error.partial };
+  }
+  if (
+    error instanceof SyntaxError &&
+    request.kind === "history-page" &&
+    (request.request.kind === "message-lookup" ||
+      request.request.kind === "message-by-id" ||
+      request.request.kind === "rpc-message" ||
+      request.request.kind === "message-count" ||
+      request.request.kind === "artifacts" ||
+      request.request.kind === "message-page" ||
+      request.request.kind === "around-id" ||
+      request.request.kind === "source-messages" ||
+      request.request.kind === "recent-page")
+  ) {
+    return { kind: "syntax", message: error.message };
+  }
+  return encodeSessionTranscriptWorkerError(error);
+}
+
 export function unwrapSessionTranscriptWorkerReply<
   Kind extends keyof SessionTranscriptWorkerValues,
 >(reply: SessionTranscriptWorkerReply<Kind>) {
@@ -62,10 +96,12 @@ export function unwrapSessionTranscriptWorkerReply<
   throw decodeSessionTranscriptWorkerReadError(reply.error);
 }
 
-/** Decode a positively identified domain failure without classifying transport rejections. */
 export function decodeSessionTranscriptWorkerReadError(
   failure: SessionTranscriptWorkerReadError,
 ): Error {
+  if (failure.kind === "jsonl-budget") {
+    return new SqliteJsonlReadBudgetExceededError(failure.message);
+  }
   if (failure.kind === "read-error") {
     const error = new Error(failure.message);
     retainOpenClawStateWorkerErrorPayload(error, failure.payload);
@@ -86,7 +122,6 @@ export function decodeSessionTranscriptWorkerReadError(
   return new SessionTranscriptReadFenceError(failure.message);
 }
 
-/** Keep read and cleanup failures together through the worker error graph. */
 export function sessionHistoryCleanupError(
   error: unknown,
   cleanupError: unknown,

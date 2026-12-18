@@ -10,13 +10,13 @@ OpenClaw connects to Feishu/Lark (the all-in-one collaboration platform) through
 
 **Status:** production-ready for bot DMs + group chats. WebSocket is the default event transport (no public URL needed); webhook mode is optional.
 
-Webhook mode shares the Gateway HTTP port (normally `18789`) at `/feishu/events` and preserves the previous `127.0.0.1:3000` endpoint unless `legacyWebhook: false` disables it. See the [webhook migration guidance](/channels/feishu/configuration-reference#gateway-webhook-route) before updating an installation that receives callbacks on a separate port.
+Webhook mode shares the Gateway HTTP port (normally `18789`) at `/feishu/events`. Updates preserve an existing installation's previous endpoint with an explicit `legacyWebhook` pin; new installations open no separate port. See the [webhook migration guidance](/channels/feishu/configuration-reference#gateway-webhook-route) before moving an existing callback.
 
 ## What each page covers
 
 - [Feishu setup](/channels/feishu/setup) — run the setup wizard and understand durable inbound events.
 - [Feishu access control](/channels/feishu/access-control) — DM policy, group policy, mention gating, and chat/user ID lookup.
-- [Feishu troubleshooting](/channels/feishu/troubleshooting) — silent bots, missing events, QR setup, and leaked App Secrets.
+- [Feishu troubleshooting](/channels/troubleshooting#feishu) — silent bots, missing events, QR setup, and leaked App Secrets.
 - [Feishu advanced configuration](/channels/feishu/advanced-configuration) — multiple accounts, limits, streaming, workspace tools, ACP sessions, and multi-agent routing.
 - [Feishu dynamic agents](/channels/feishu/dynamic-agents) — per-user agent isolation with its own workspace per DM sender.
 - [Feishu configuration reference](/channels/feishu/configuration-reference) — every `channels.feishu` key with its default.
@@ -41,11 +41,11 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="get-group%2Fuser-ids" />[Get group/user IDs](/channels/feishu/access-control#get-group%2Fuser-ids)
 - <a id="group-ids-(chat_id%2C-format%3A-oc_xxx)" />[Group IDs (chat_id, format: oc_xxx)](</channels/feishu/access-control#group-ids-(chat_id%2C-format%3A-oc_xxx)>)
 - <a id="user-ids-(open_id%2C-format%3A-ou_xxx)" />[User IDs (open_id, format: ou_xxx)](</channels/feishu/access-control#user-ids-(open_id%2C-format%3A-ou_xxx)>)
-- <a id="troubleshooting" />[Troubleshooting](/channels/feishu/troubleshooting#troubleshooting)
-- <a id="bot-does-not-respond-in-group-chats" />[Bot does not respond in group chats](/channels/feishu/troubleshooting#bot-does-not-respond-in-group-chats)
-- <a id="bot-does-not-receive-messages" />[Bot does not receive messages](/channels/feishu/troubleshooting#bot-does-not-receive-messages)
-- <a id="qr-setup-does-not-react-in-the-feishu-mobile-app" />[QR setup does not react in the Feishu mobile app](/channels/feishu/troubleshooting#qr-setup-does-not-react-in-the-feishu-mobile-app)
-- <a id="app-secret-leaked" />[App Secret leaked](/channels/feishu/troubleshooting#app-secret-leaked)
+- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting#feishu)
+- <a id="bot-does-not-respond-in-group-chats" />[Bot does not respond in group chats](/channels/troubleshooting#bot-does-not-respond-in-group-chats)
+- <a id="bot-does-not-receive-messages" />[Bot does not receive messages](/channels/troubleshooting#bot-does-not-receive-messages)
+- <a id="qr-setup-does-not-react-in-the-feishu-mobile-app" />[QR setup does not react in the Feishu mobile app](/channels/troubleshooting#qr-setup-does-not-react-in-the-feishu-mobile-app)
+- <a id="app-secret-leaked" />[App Secret leaked](/channels/troubleshooting#app-secret-leaked)
 - <a id="advanced-configuration" />[Advanced configuration](/channels/feishu/advanced-configuration#advanced-configuration)
 - <a id="multiple-accounts" />[Multiple accounts](/channels/feishu/advanced-configuration#multiple-accounts)
 - <a id="message-limits" />[Message limits](/channels/feishu/advanced-configuration#message-limits)
@@ -83,15 +83,20 @@ Every section heading from the previous single-page version keeps its anchor her
 
 ## Common commands
 
-| Command   | Description                 |
-| --------- | --------------------------- |
-| `/status` | Show bot status             |
-| `/reset`  | Reset the current session   |
-| `/model`  | Show or switch the AI model |
+| Command               | Description                               |
+| --------------------- | ----------------------------------------- |
+| `/status`             | Show bot status                           |
+| `/reset`              | Reset the current session                 |
+| `/model`              | Show or switch the AI model               |
+| `/followup <message>` | Request a separate turn after active work |
 
 <Note>
 Feishu/Lark does not support native slash-command menus, so send these as plain text messages.
 </Note>
+
+Control commands bypass Feishu's message batching and ordinary chat queue, so you can check status or interrupt a running reply. Ordinary chat messages are handled in order.
+
+When work is active, `/followup <message>` reports queue acceptance without waiting for that work to finish, including when another followup is already waiting. Each followup keeps the submitting sender's identity and leaves the conversation's queue mode unchanged. The durable ingress claim remains held for recovery until the queued turn is adopted; it does not block later inputs from reaching admission. Ordinary buffered messages retain their chat ordering.
 
 ## Related
 

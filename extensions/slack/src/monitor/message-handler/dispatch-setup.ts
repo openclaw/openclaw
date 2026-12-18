@@ -11,23 +11,17 @@ import {
   resolveChannelStreamingBlockEnabled,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
-import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
-import { resolveStorePath, updateLastRoute } from "openclaw/plugin-sdk/session-store-runtime";
-import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { reactSlackMessage, removeSlackReaction } from "../../actions.js";
 import { formatSlackError } from "../../errors.js";
+import { hasSlackMessageIdentity } from "../../post-message-identity.js";
 import { resolveSlackStreamingConfig } from "../../stream-mode.js";
 import { resolveSlackThreadContext } from "../../threading.js";
-import { normalizeSlackAllowOwnerEntry } from "../allow-list.js";
 import { createSlackReplyDeliveryPlan, sanitizeSlackMonitorReplyPayload } from "../replies.js";
 import {
   isSlackStreamingEnabled,
-  resolveSlackDisableBlockStreaming,
   resolveSlackNativeProgressTaskCards,
   resolveSlackProgressStyle,
-  shouldUseStreaming,
 } from "./dispatch-helpers.js";
 import type { PreparedSlackMessage } from "./types.js";
 
@@ -42,7 +36,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
   const cfg = ctx.cfg;
   const runtime = ctx.runtime;
 
-  // Resolve agent identity for Slack chat:write.customize overrides.
   const outboundIdentity = resolveAgentOutboundIdentity(cfg, route.agentId);
   const slackIdentity = outboundIdentity
     ? {
@@ -52,54 +45,10 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
       }
     : prepared.relayIdentity;
 
-  if (prepared.isDirectMessage) {
-    const sessionCfg = cfg.session;
-    const storePath = resolveStorePath(sessionCfg?.store, {
-      agentId: route.agentId,
-    });
-    const pinnedMainDmOwner = resolvePinnedMainDmOwnerFromAllowlist({
-      dmScope: cfg.session?.dmScope,
-      allowFrom: ctx.allowFrom,
-      normalizeEntry: normalizeSlackAllowOwnerEntry,
-    });
-    const senderRecipient = normalizeOptionalLowercaseString(message.user);
-    const inboundLastRouteSessionKey = resolveInboundLastRouteSessionKey({
-      route,
-      sessionKey: prepared.ctxPayload.SessionKey ?? route.sessionKey,
-    });
-    const skipMainUpdate =
-      inboundLastRouteSessionKey === route.mainSessionKey &&
-      pinnedMainDmOwner &&
-      senderRecipient &&
-      normalizeOptionalLowercaseString(pinnedMainDmOwner) !== senderRecipient;
-    if (skipMainUpdate) {
-      logVerbose(
-        `slack: skip main-session last route for ${senderRecipient} (pinned owner ${pinnedMainDmOwner})`,
-      );
-    } else {
-      await updateLastRoute({
-        storePath,
-        sessionKey: inboundLastRouteSessionKey,
-        deliveryContext: {
-          channel: "slack",
-          to: prepared.ctxPayload.OriginatingTo ?? prepared.ctxPayload.To ?? `user:${message.user}`,
-          accountId: route.accountId,
-          threadId: prepared.ctxPayload.MessageThreadId ?? prepared.ctxPayload.TransportThreadId,
-        },
-        ctx: prepared.ctxPayload,
-      });
-    }
-  }
-
-  const threadContext = resolveSlackThreadContext({
-    message,
-    replyToMode: prepared.replyToMode,
-  });
-  const forcedReplyThreadTs = prepared.forcedReplyThreadTs;
-  const slackMessageMetadata = prepared.slackMessageMetadata;
+  const { forcedReplyThreadTs, replyToMode: replyDeliveryMode } = prepared;
+  const threadContext = resolveSlackThreadContext({ message, replyToMode: replyDeliveryMode });
   const statusThreadTs = forcedReplyThreadTs ?? threadContext.messageThreadId;
   const isThreadReply = threadContext.isThreadReply;
-  const replyDeliveryMode = forcedReplyThreadTs ? "off" : prepared.replyToMode;
   const sourceReplyDeliveryMode = resolveChannelMessageSourceReplyDeliveryMode({
     cfg,
     ctx: prepared.ctxPayload,
@@ -107,8 +56,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
   const sourceRepliesAreToolOnly = sourceReplyDeliveryMode === "message_tool_only";
   const suppressRoomEventTyping = prepared.ctxPayload.InboundEventKind === "room_event";
 
-  // Shared context for the `message_sent` plugin hook emitted on each delivered
-  // reply (both the `deliverReplies` paths and the native-streaming finalizer).
   const messageSentHookTarget =
     prepared.ctxPayload.OriginatingTo ?? prepared.ctxPayload.To ?? prepared.replyTarget;
   const messageSentHookContext = {
@@ -116,11 +63,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     isGroup: prepared.isRoomish,
     groupId: prepared.isRoomish ? message.channel : undefined,
   };
-  const messageSentDeliveryHookContext = {
-    ...messageSentHookContext,
-    messageSentHookTarget,
-  };
-
   const reactionMessageTs = prepared.ackReactionMessageTs;
   const messageTs = message.ts ?? message.event_ts;
   const incomingThreadTs = message.thread_ts;
@@ -132,18 +74,14 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     Boolean(prepared.ackReactionPromise) &&
     Boolean(reactionMessageTs) &&
     cfg.messages?.statusReactions?.enabled === true;
+  const updateReaction = (send: typeof reactSlackMessage, targetTs: string, emoji: string) =>
+    send(message.channel, targetTs, emoji, { token: ctx.botToken, client: slackClient });
   const slackStatusAdapter: StatusReactionAdapter = {
     setReaction: async (emoji) => {
-      await reactSlackMessage(message.channel, reactionMessageTs ?? "", emoji, {
-        token: ctx.botToken,
-        client: slackClient,
-      });
+      await updateReaction(reactSlackMessage, reactionMessageTs ?? "", emoji);
     },
     removeReaction: async (emoji) => {
-      await removeSlackReaction(message.channel, reactionMessageTs ?? "", emoji, {
-        token: ctx.botToken,
-        client: slackClient,
-      });
+      await updateReaction(removeSlackReaction, reactionMessageTs ?? "", emoji);
     },
   };
   const statusReactions = createStatusReactionController({
@@ -165,8 +103,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     void statusReactions.setQueued();
   }
 
-  // Shared mutable ref for "replyToMode=first". Both tool + auto-reply flows
-  // mark this to ensure only the first reply is threaded.
   const hasRepliedRef = { value: false };
   const replyPlan = createSlackReplyDeliveryPlan({
     replyToMode: replyDeliveryMode,
@@ -186,9 +122,16 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     quietProgress && account.config.typingReaction === undefined
       ? "hourglass_flowing_sand"
       : ctx.typingReaction;
-  // Session status is a state write, not a typing keepalive. Start it once
-  // before visible output; the dispatcher owns the delivered/preview gate.
   const threadStatusGate = { hasVisibleOutput: () => false };
+  const onTypingError = (action: "start" | "stop", error: unknown) => {
+    logTypingFailure({
+      log: (messageValue) => runtime.error?.(danger(messageValue)),
+      channel: "slack",
+      action,
+      target: typingTarget,
+      error,
+    });
+  };
   const { onModelSelected, ...replyPipeline } = createChannelMessageReplyPipeline({
     cfg,
     agentId: route.agentId,
@@ -203,19 +146,17 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             channelId: message.channel,
             threadTs: statusThreadTs,
             status: "processing",
-            // Initialize new sessions with core's derived label; later title changes use rename.
             title: prepared.sessionDisplayName ?? prepared.ctxPayload.ThreadLabel,
             eventScope: prepared.eventScope,
           });
         }
         if (typingReaction && message.ts) {
           didAddTypingReaction = true;
-          await reactSlackMessage(message.channel, message.ts, typingReaction, {
-            token: ctx.botToken,
-            client: slackClient,
-          }).catch((err: unknown) => {
-            logVerbose(`slack send: typing reaction failed: ${formatSlackError(err)}`);
-          });
+          await updateReaction(reactSlackMessage, message.ts, typingReaction).catch(
+            (err: unknown) => {
+              logVerbose(`slack send: typing reaction failed: ${formatSlackError(err)}`);
+            },
+          );
         }
       },
       stop: async () => {
@@ -230,46 +171,23 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             eventScope: prepared.eventScope,
           });
           if (reportFailure && !restored) {
-            try {
-              runtime.error?.(
-                "Slack session status could not return to active after processing. " +
-                  "Enable verbose logging to inspect the Slack API failure.",
-              );
-            } catch {
-              // Diagnostics must not prevent the remaining typing-reaction cleanup.
-            }
+            runtime.error?.(
+              "Slack session status could not return to active after processing. " +
+                "Enable verbose logging to inspect the Slack API failure.",
+            );
           }
         }
-        // Tracked apart from the status write: a suppressed status refresh
-        // still adds the reaction, and that reaction must still be removed.
         if (didAddTypingReaction && typingReaction && message.ts) {
           didAddTypingReaction = false;
-          await removeSlackReaction(message.channel, message.ts, typingReaction, {
-            token: ctx.botToken,
-            client: slackClient,
-          }).catch((err: unknown) => {
-            logVerbose(`slack send: typing reaction removal failed: ${formatSlackError(err)}`);
-          });
+          await updateReaction(removeSlackReaction, message.ts, typingReaction).catch(
+            (err: unknown) => {
+              logVerbose(`slack send: typing reaction removal failed: ${formatSlackError(err)}`);
+            },
+          );
         }
       },
-      onStartError: (err) => {
-        logTypingFailure({
-          log: (messageValue) => runtime.error?.(danger(messageValue)),
-          channel: "slack",
-          action: "start",
-          target: typingTarget,
-          error: err,
-        });
-      },
-      onStopError: (err) => {
-        logTypingFailure({
-          log: (messageLocal) => runtime.error?.(danger(messageLocal)),
-          channel: "slack",
-          action: "stop",
-          target: typingTarget,
-          error: err,
-        });
-      },
+      onStartError: (err) => onTypingError("start", err),
+      onStopError: (err) => onTypingError("stop", err),
     },
   });
 
@@ -277,8 +195,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
   const modifyingHooksRegistered =
     (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
     (hookRunner?.hasHooks("message_sending") ?? false);
-  // Portable previews and native progress cards exist before outbound modifiers accept the
-  // payload. Native answer streaming stays enabled because it begins after both hook gates.
   const allowPreHookProviderStreaming =
     !prepared.ctxPayload.GroupThread && !modifyingHooksRegistered;
   const previewStreamingEnabled =
@@ -286,9 +202,7 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     !sourceRepliesAreToolOnly &&
     !quietProgress &&
     slackStreaming.mode !== "off";
-  const hasSlackCustomIdentity = Boolean(
-    slackIdentity?.username || slackIdentity?.iconUrl || slackIdentity?.iconEmoji,
-  );
+  const hasSlackCustomIdentity = hasSlackMessageIdentity(slackIdentity);
   const streamingEnabled =
     !prepared.ctxPayload.GroupThread &&
     !sourceRepliesAreToolOnly &&
@@ -301,35 +215,27 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
         slackProgressStyle,
       ),
     });
-  const useStreaming = shouldUseStreaming({
-    streamingEnabled,
-    threadTs: streamThreadHint,
-  });
+  const useStreaming = streamingEnabled && Boolean(streamThreadHint);
+  if (streamingEnabled && !streamThreadHint) {
+    logVerbose("slack-stream: streaming disabled — no reply thread target available");
+  }
   const shouldUseDraftStream = previewStreamingEnabled && !useStreaming;
   const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(account.config);
   const disableBlockStreaming =
-    sourceRepliesAreToolOnly || quietProgress
+    sourceRepliesAreToolOnly || quietProgress || useStreaming || shouldUseDraftStream
       ? true
-      : resolveSlackDisableBlockStreaming({
-          useStreaming,
-          shouldUseDraftStream,
-          blockStreamingEnabled,
-        });
+      : typeof blockStreamingEnabled === "boolean"
+        ? !blockStreamingEnabled
+        : undefined;
 
   return {
     prepared,
-    ctx,
-    account,
-    message,
-    route,
     slackClient,
     slackClientOptions,
     slackStreamFallbackTeamId,
     cfg,
     runtime,
     slackIdentity,
-    forcedReplyThreadTs,
-    slackMessageMetadata,
     statusThreadTs,
     isThreadReply,
     replyDeliveryMode,
@@ -337,7 +243,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     suppressRoomEventTyping,
     messageSentHookTarget,
     messageSentHookContext,
-    messageSentDeliveryHookContext,
     statusReactionsEnabled,
     statusReactions,
     hasRepliedRef,

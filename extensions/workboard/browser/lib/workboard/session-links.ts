@@ -1,20 +1,17 @@
-import { normalizeSessionKeyForUiComparison } from "../sessions/session-key.ts";
+import { workboardHost } from "../../host.ts";
 import { isActiveWorkboardCard } from "./card-state.ts";
 import type { WorkboardCard } from "./types.ts";
 
-// These reserved names exist per agent; a saved card key alone cannot identify one.
 export function isReservedSessionKey(sessionKey: string): boolean {
-  const key = normalizeSessionKeyForUiComparison(sessionKey);
+  const key = workboardHost().sessions.normalizeKey(sessionKey);
   return key === "global" || key === "unknown";
 }
 
 function workboardSessionLookupKeys(sessionKey: string): string[] {
-  const key = normalizeSessionKeyForUiComparison(sessionKey);
+  const key = workboardHost().sessions.normalizeKey(sessionKey);
   if (!key) {
     return [];
   }
-  // Only a stored agentless Workboard link is provisional. Never collapse two
-  // explicit agent identities just because their local session tails agree.
   const suffixIndex = key.lastIndexOf(":subagent:workboard-");
   return suffixIndex < 0 ? [key] : [key, key.slice(suffixIndex + 1)];
 }
@@ -26,7 +23,7 @@ export function workboardSessionKeyMatches(
   return Boolean(
     candidate &&
     workboardSessionLookupKeys(candidate).includes(
-      normalizeSessionKeyForUiComparison(linkedSessionKey),
+      workboardHost().sessions.normalizeKey(linkedSessionKey),
     ),
   );
 }
@@ -39,7 +36,7 @@ function cardSessionKeys(card: WorkboardCard): string[] {
     ...(card.events?.map((event) => event.sessionKey) ?? []),
   ]
     .filter((key): key is string => typeof key === "string")
-    .map(normalizeSessionKeyForUiComparison)
+    .map((key) => workboardHost().sessions.normalizeKey(key))
     .filter(Boolean);
 }
 
@@ -50,19 +47,6 @@ function compareSessionCards(left: WorkboardCard, right: WorkboardCard): number 
   );
 }
 
-function indexWorkboardSessionCards(cards: readonly WorkboardCard[]): Map<string, WorkboardCard> {
-  const index = new Map<string, WorkboardCard>();
-  for (const card of cards) {
-    for (const key of cardSessionKeys(card)) {
-      const previous = index.get(key);
-      if (!previous || compareSessionCards(card, previous) < 0) {
-        index.set(key, card);
-      }
-    }
-  }
-  return index;
-}
-
 export function findWorkboardSessionCard(
   cards: readonly WorkboardCard[],
   sessionKey: string,
@@ -70,8 +54,15 @@ export function findWorkboardSessionCard(
   if (isReservedSessionKey(sessionKey)) {
     return null;
   }
-  // A local session tail cannot establish its agent owner. Provisional link
-  // resolution belongs to session-resolution; this lookup needs recorded identity.
-  const key = normalizeSessionKeyForUiComparison(sessionKey);
-  return indexWorkboardSessionCards(cards).get(key) ?? null;
+  const key = workboardHost().sessions.normalizeKey(sessionKey);
+  let selected: WorkboardCard | null = null;
+  for (const card of cards) {
+    if (
+      cardSessionKeys(card).includes(key) &&
+      (!selected || compareSessionCards(card, selected) < 0)
+    ) {
+      selected = card;
+    }
+  }
+  return selected;
 }

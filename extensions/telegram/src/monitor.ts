@@ -2,8 +2,7 @@ import { CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY } from "openclaw/plu
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import { makeProxyFetch } from "openclaw/plugin-sdk/fetch-runtime";
-import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
@@ -20,7 +19,6 @@ import {
   prepareTelegramAccount,
   writeTelegramUpdateOffset,
   type TelegramOffsetRotationReason,
-  type TelegramAccountRotationInfo,
 } from "./update-offset-store.js";
 
 const TELEGRAM_OFFSET_ROTATION_LABELS: Record<TelegramOffsetRotationReason, string> = {
@@ -29,32 +27,11 @@ const TELEGRAM_OFFSET_ROTATION_LABELS: Record<TelegramOffsetRotationReason, stri
   "token-rotated": "token rotation",
 };
 
-function formatTelegramOffsetRotationMessage(
-  accountId: string,
-  info: TelegramAccountRotationInfo,
-): string {
-  const previousLabel = info.previousBotId ?? "(legacy unscoped offset)";
-  const reasonLabel = TELEGRAM_OFFSET_ROTATION_LABELS[info.reason];
-  return `[telegram] Detected ${reasonLabel} for account "${accountId}" (was ${previousLabel}, now ${info.currentBotId}); discarding stale update offset ${info.staleLastUpdateId ?? "(none)"} and starting fresh.`;
-}
-
-const loadTelegramMonitorPollingRuntime = createLazyRuntimeModule(
-  () => import("./polling-session.js"),
-);
-
-const loadTelegramMonitorWebhookRuntime = createLazyRuntimeModule(() => import("./webhook.js"));
-
 export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
   const logInfo = (line: string) => (opts.runtime?.log ?? console.log)(line);
   const logError = (line: string) => (opts.runtime?.error ?? console.error)(line);
-  const log = (line: string) => {
-    if (line.includes("[telegram][diag]")) {
-      logInfo(line);
-      return;
-    }
-    logError(line);
-  };
-  const cfg = opts.config ?? getRuntimeConfig();
+  const log = (line: string) => (line.includes("[telegram][diag]") ? logInfo : logError)(line);
+  const cfg = opts.config ?? (await captureRuntimeConfigAsyncReader()());
   const account = resolveTelegramAccount({
     cfg,
     accountId: opts.accountId,
@@ -73,7 +50,7 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
     opts.proxyFetch ?? (account.config.proxy ? makeProxyFetch(account.config.proxy) : undefined);
 
   // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
-  const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"] | undefined;
+  const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"];
 
   const pollingLease = opts.useWebhook
     ? undefined
@@ -111,28 +88,35 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
           accountId: account.accountId,
           botToken: token,
           abortSignal: opts.abortSignal,
-          onRotationDetected: (info) =>
-            log(formatTelegramOffsetRotationMessage(account.accountId, info)),
+          onRotationDetected: (info) => {
+            const previousLabel = info.previousBotId ?? "(legacy unscoped offset)";
+            const reasonLabel = TELEGRAM_OFFSET_ROTATION_LABELS[info.reason];
+            log(
+              `[telegram] Detected ${reasonLabel} for account "${account.accountId}" (was ${previousLabel}, now ${info.currentBotId}); discarding stale update offset ${info.staleLastUpdateId ?? "(none)"} and starting fresh.`,
+            );
+          },
         });
+    const botOptions = () => ({
+      token,
+      accountId: account.accountId,
+      ownerAgentId,
+      config: cfg,
+      runtime: opts.runtime,
+      buildContext: pluginChannelRuntime.inbound.buildContext,
+      dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
+      abortSignal: opts.abortSignal,
+      setStatus: opts.setStatus,
+    });
     if (opts.useWebhook) {
-      const { startTelegramWebhook } = await loadTelegramMonitorWebhookRuntime();
+      const { startTelegramWebhook } = await import("./webhook.js");
       const webhook = await startTelegramWebhook({
-        token,
-        accountId: account.accountId,
-        ownerAgentId,
-        config: cfg,
+        ...botOptions(),
         path: opts.webhookPath,
         legacyWebhook: opts.legacyWebhook ?? account.config.legacyWebhook,
         secret: opts.webhookSecret ?? account.config.webhookSecret,
-        runtime: opts.runtime,
-        buildContext: pluginChannelRuntime?.inbound.buildContext,
-        // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
-        dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
         fetch: proxyFetch,
-        abortSignal: opts.abortSignal,
         publicUrl: opts.webhookUrl ?? account.config.webhookUrl,
         webhookCertPath: opts.webhookCertPath,
-        setStatus: opts.setStatus,
       });
       try {
         await waitForAbortSignal(opts.abortSignal);
@@ -142,7 +126,7 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
       return;
     }
 
-    const { TelegramPollingSession } = await loadTelegramMonitorPollingRuntime();
+    const { TelegramPollingSession } = await import("./polling-session.js");
     const lastUpdateId = normalizeTelegramUpdateId(persistedOffsetRaw);
     if (persistedOffsetRaw !== null && lastUpdateId === null) {
       log(
@@ -162,16 +146,14 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
       onInvalidUpdateId: (updateId) => {
         log(`[telegram] Ignoring invalid update_id value: ${String(updateId)}`);
       },
-      onRetry: ({ attempt, delayMs, error, updateId }) => {
+      onError: ({ error, updateId }) => {
         logError(
-          `telegram: failed to persist update offset ${updateId}; retry ${attempt} in ${delayMs}ms: ${formatErrorMessage(error)}`,
+          `telegram: failed to persist update offset ${updateId}; a later update will retry: ${formatErrorMessage(error)}`,
         );
       },
       abortSignal: opts.abortSignal,
     });
 
-    // Preserve sticky IPv4 fallback state across clean/conflict restarts.
-    // Dirty polling cycles rebuild transport inside TelegramPollingSession.
     const createTelegramTransportForPolling = () =>
       resolveTelegramTransport(proxyFetch, {
         network: account.config.network,
@@ -179,23 +161,14 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
     const telegramTransport = createTelegramTransportForPolling();
 
     const pollingSession = new TelegramPollingSession({
-      token,
-      config: cfg,
-      accountId: account.accountId,
-      ownerAgentId,
-      runtime: opts.runtime,
-      buildContext: pluginChannelRuntime?.inbound.buildContext,
-      // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
-      dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
+      ...botOptions(),
       proxyFetch,
       botInfo: opts.botInfo,
-      abortSignal: opts.abortSignal,
       getCommittedUpdateId: offsetPersistence.getCommittedUpdateId,
       persistUpdateId: offsetPersistence.persistUpdateId,
       log,
       telegramTransport,
       createTelegramTransport: createTelegramTransportForPolling,
-      setStatus: opts.setStatus,
       ingress: {
         apiRoot: account.config.apiRoot,
         proxy: account.config.proxy,

@@ -2,11 +2,14 @@ import crypto from "node:crypto";
 import type * as http from "node:http";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { waitUntilAbort } from "openclaw/plugin-sdk/channel-outbound";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { channelBlockedPatch, channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   applyBasicWebhookRequestGuards,
   getWebhookLegacyListener,
@@ -14,7 +17,6 @@ import {
 } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   createWebhookInFlightLimiter,
-  installRequestBodyLimitGuard,
   readWebhookBodyOrReject,
   sendHttpRequestRejection,
 } from "openclaw/plugin-sdk/webhook-request-guards";
@@ -35,12 +37,10 @@ import {
   FEISHU_WEBHOOK_BODY_TIMEOUT_MS,
   FEISHU_WEBHOOK_MAX_BODY_BYTES,
   feishuWebhookRateLimiter,
-  readFeishuBotIdentityRevision,
   recordWebhookStatus,
-  wsClients,
 } from "./monitor.state.js";
 import type { ResolvedFeishuAccount } from "./types.js";
-import { DEFAULT_FEISHU_WEBHOOK_PATH, normalizeFeishuWebhookPath } from "./webhook-path.js";
+import { normalizeFeishuWebhookPath } from "./webhook-path.js";
 import {
   describeFeishuWebhookPathConflict,
   resolveFeishuLegacyWebhookListener,
@@ -55,11 +55,6 @@ type MonitorTransportParams = {
   eventDispatcher: Lark.EventDispatcher;
   invokeWebhookEvent?: FeishuWebhookInvoker;
   setSocketTerminator?: (terminate: (() => void) | undefined) => void;
-  /**
-   * Optional status sink for Feishu health tracking. Lifecycle callbacks
-   * publish connected state; validated inbound webhook requests publish
-   * transport activity.
-   */
   statusSink?: FeishuStatusSink;
 };
 
@@ -67,11 +62,6 @@ const FEISHU_WEBHOOK_ACCEPTED_HEADER = "x-openclaw-delivery-accepted";
 const FEISHU_WEBHOOK_ACCEPTED_VALUE = "durable";
 const FEISHU_PRE_AUTH_MAX_IN_FLIGHT = 64;
 const FEISHU_WEBHOOK_CLOSE_TIMEOUT_MS = 5_000;
-// Feishu signs each delivery at send time, so a captured signed callback stays
-// validly signed forever. Reject deliveries whose signed timestamp is too far
-// from the local clock: generous enough for provider retries and host clock
-// skew, far shorter than the 24h persistent dedup TTL that otherwise guards
-// synthetic card-action replay.
 const FEISHU_WEBHOOK_TIMESTAMP_MAX_SKEW_MS = 60 * 60_000;
 const FEISHU_WS_RECONNECT_INITIAL_DELAY_MS = 1_000;
 const FEISHU_WS_RECONNECT_MAX_DELAY_MS = 30_000;
@@ -91,8 +81,6 @@ function buildFeishuWebhookEnvelope(
   req: http.IncomingMessage,
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
-  // Lark's adapter exposes trusted request headers through this prototype.
-  // Preserve that SDK envelope while preventing payload keys from shadowing it.
   const envelope = Object.create({ headers: req.headers }) as Record<string, unknown>;
   for (const [key, value] of Object.entries(payload)) {
     if (!BLOCKED_FEISHU_WEBHOOK_PAYLOAD_KEYS.has(key)) {
@@ -102,21 +90,11 @@ function buildFeishuWebhookEnvelope(
   return envelope;
 }
 
-function parseFeishuWebhookPayload(rawBody: string): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(rawBody) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 function isFeishuWebhookTimestampFresh(timestamp: string): boolean {
   const parsed = Number.parseInt(timestamp, 10);
   if (!Number.isFinite(parsed)) {
     return false;
   }
-  // Feishu signs with second-level timestamps; tolerate millisecond values too.
   const timestampMs = parsed < 1e12 ? parsed * 1000 : parsed;
   return Math.abs(Date.now() - timestampMs) <= FEISHU_WEBHOOK_TIMESTAMP_MAX_SKEW_MS;
 }
@@ -177,13 +155,11 @@ function formatFeishuWsErrorForLog(err: unknown): string {
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!redacted) {
-    return "unknown error";
-  }
-  if (redacted.length <= FEISHU_WS_LOG_ERROR_MAX_LENGTH) {
-    return redacted;
-  }
-  return `${truncateUtf16Safe(redacted, FEISHU_WS_LOG_ERROR_MAX_LENGTH)}...`;
+  return truncateWithMarker(redacted || "unknown error", FEISHU_WS_LOG_ERROR_MAX_LENGTH, {
+    marker: "...",
+    reserve: 0,
+    trimEnd: false,
+  });
 }
 
 function isFeishuWsTerminalError(err: Error): boolean {
@@ -210,43 +186,9 @@ function cleanupFeishuWsClient(params: {
       );
     }
   }
-  wsClients.delete(accountId);
   if (clearIdentity) {
     clearFeishuBotIdentityState(accountId);
   }
-}
-
-function waitForFeishuWsCycleEnd(params: {
-  abortSignal?: AbortSignal;
-  terminalError: Promise<Error>;
-}): Promise<"abort" | Error> {
-  if (params.abortSignal?.aborted) {
-    return Promise.resolve("abort");
-  }
-
-  return new Promise((resolve) => {
-    let settled = false;
-
-    const finish = (result: "abort" | Error) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      if (handleAbort) {
-        params.abortSignal?.removeEventListener("abort", handleAbort);
-      }
-      resolve(result);
-    };
-
-    const handleAbort: (() => void) | undefined = () => finish("abort");
-    params.abortSignal?.addEventListener("abort", handleAbort, { once: true });
-    if (params.abortSignal?.aborted) {
-      finish("abort");
-      return;
-    }
-
-    void params.terminalError.then(finish);
-  });
 }
 
 export async function monitorWebSocket({
@@ -262,6 +204,12 @@ export async function monitorWebSocket({
   const error = runtime?.error ?? console.error;
 
   let attempt = 0;
+  const retry = (label: string, cause: unknown) => {
+    const delayMs = getFeishuWsReconnectDelayMs(++attempt);
+    error(`feishu[${accountId}]: ${label} in ${delayMs}ms: ${formatFeishuWsErrorForLog(cause)}`);
+    return waitForAbortableDelay(delayMs, abortSignal);
+  };
+
   while (true) {
     if (abortSignal?.aborted) {
       break;
@@ -269,10 +217,7 @@ export async function monitorWebSocket({
 
     let wsClient: Lark.WSClient | undefined;
     try {
-      let reportTerminalError: (err: Error) => void = () => {};
-      const terminalError = new Promise<Error>((resolve) => {
-        reportTerminalError = resolve;
-      });
+      const { promise: terminalError, resolve: reportTerminalError } = createDeferred<Error>();
       const handleWsError = (err: Error) => {
         if (isFeishuWsTerminalError(err)) {
           reportTerminalError(err);
@@ -312,12 +257,11 @@ export async function monitorWebSocket({
         cleanupFeishuWsClient({ accountId, wsClient, error, clearIdentity: true });
         break;
       }
-      wsClients.set(accountId, wsClient);
       await wsClient.start({ eventDispatcher });
       attempt = 0;
       log(`feishu[${accountId}]: WebSocket client started`);
-      const cycleEnd = await waitForFeishuWsCycleEnd({ abortSignal, terminalError });
-      if (cycleEnd === "abort") {
+      const cycleEnd = await raceWithTimeoutAndAbort(terminalError, { abortSignal });
+      if (cycleEnd.status !== "resolved") {
         log(`feishu[${accountId}]: abort signal received, stopping`);
         cleanupFeishuWsClient({ accountId, wsClient, error, clearIdentity: true });
         setSocketTerminator?.(undefined);
@@ -330,23 +274,15 @@ export async function monitorWebSocket({
         break;
       }
 
-      // WS cycle ended via terminal error (not abort) — publish disconnected
-      // so the health monitor can flag the channel before the next reconnect.
       const disconnectedAt = Date.now();
       statusSink?.(
-        channelBlockedPatch(formatFeishuWsErrorForLog(cycleEnd), {
+        channelBlockedPatch(formatFeishuWsErrorForLog(cycleEnd.value), {
           connected: false,
           lastEventAt: disconnectedAt,
         }),
       );
 
-      attempt += 1;
-      const delayMs = getFeishuWsReconnectDelayMs(attempt);
-      error(
-        `feishu[${accountId}]: WebSocket connection ended, recreating client in ${delayMs}ms: ${formatFeishuWsErrorForLog(cycleEnd)}`,
-      );
-      const shouldRetry = await waitForAbortableDelay(delayMs, abortSignal);
-      if (!shouldRetry) {
+      if (!(await retry("WebSocket connection ended, recreating client", cycleEnd.value))) {
         break;
       }
     } catch (err) {
@@ -356,10 +292,7 @@ export async function monitorWebSocket({
         break;
       }
 
-      // WS start failed (e.g. handshake / auth) — publish disconnected.
       const failedAt = Date.now();
-      // The SDK classifier is the only terminal contract here. App-secret/auth refinement is
-      // deferred until Feishu exposes a structured authentication failure at this boundary.
       const terminal = err instanceof Error && isFeishuWsTerminalError(err);
       statusSink?.({
         connected: false,
@@ -369,13 +302,7 @@ export async function monitorWebSocket({
         lastError: formatFeishuWsErrorForLog(err),
       });
 
-      attempt += 1;
-      const delayMs = getFeishuWsReconnectDelayMs(attempt);
-      error(
-        `feishu[${accountId}]: WebSocket start failed, retrying in ${delayMs}ms: ${formatFeishuWsErrorForLog(err)}`,
-      );
-      const shouldRetry = await waitForAbortableDelay(delayMs, abortSignal);
-      if (!shouldRetry) {
+      if (!(await retry("WebSocket start failed, retrying", err))) {
         break;
       }
     }
@@ -402,9 +329,9 @@ async function handleFeishuWebhook(
   res: http.ServerResponse,
   webhookTargets: Map<string, FeishuWebhookTarget[]>,
 ): Promise<void> {
+  const legacyListener = getWebhookLegacyListener(req);
   const requestUrl = req.url ?? "/";
   const requestPath = requestUrl.split("?", 1)[0];
-  const legacyListener = getWebhookLegacyListener(req);
   const targets = (
     webhookTargets.get(canonicalizeWebhookRouteKey(requestPath ?? "/")) ?? []
   ).filter(
@@ -432,8 +359,6 @@ async function handleFeishuWebhook(
     error(`${label}: ${message}: ${String(err)}`);
   };
 
-  // Transport-owned rejections close without finish. Anomaly counts describe
-  // selected error outcomes, not successful delivery to the client.
   res.once("close", () => {
     recordWebhookStatus(
       selectedTarget ? selectedTarget.runtime : runtime,
@@ -443,10 +368,6 @@ async function handleFeishuWebhook(
     );
   });
   res.once("finish", () => {
-    // Refresh lastEventAt / lastTransportActivityAt on every successful 2xx
-    // response so the gateway health monitor sees inbound activity. Non-2xx
-    // (e.g. 401 invalid signature, 400 invalid JSON, 429 rate-limited) is
-    // intentionally NOT counted as transport activity.
     if (res.statusCode >= 200 && res.statusCode < 300) {
       const inboundAt = Date.now();
       selectedTarget?.statusSink?.({
@@ -475,8 +396,6 @@ async function handleFeishuWebhook(
     return;
   }
 
-  // Feishu signature validation needs the complete raw body; bound incomplete
-  // pre-auth reads per route so held uploads cannot consume all webhook capacity.
   if (!preAuthInFlightLimiter.tryAcquire(preAuthInFlightKey)) {
     void sendHttpRequestRejection(
       req,
@@ -490,19 +409,10 @@ async function handleFeishuWebhook(
     return;
   }
 
-  const guard = installRequestBodyLimitGuard(req, res, {
-    maxBytes: FEISHU_WEBHOOK_MAX_BODY_BYTES,
-    timeoutMs: FEISHU_WEBHOOK_BODY_TIMEOUT_MS,
-    responseFormat: "text",
-  });
-  if (guard.isTripped()) {
-    preAuthInFlightLimiter.release(preAuthInFlightKey);
-    return;
-  }
-
   try {
     let rawBody: string;
     try {
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
       const body = await readWebhookBodyOrReject({
         req,
         res,
@@ -511,9 +421,6 @@ async function handleFeishuWebhook(
         profile: "pre-auth",
       });
       if (!body.ok || res.writableEnded) {
-        return;
-      }
-      if (guard.isTripped()) {
         return;
       }
       rawBody = body.value;
@@ -560,15 +467,12 @@ async function handleFeishuWebhook(
         }),
       );
     } finally {
-      // This slot owns only untrusted body and signature work; authenticated
-      // parsing and dispatch must not reject new reads when downstream stalls.
-      guard.dispose();
       preAuthInFlightLimiter.release(preAuthInFlightKey);
     }
 
     const { encryptKey, eventDispatcher, invokeWebhookEvent } = selectedTarget;
-    const payload = parseFeishuWebhookPayload(rawBody);
-    if (!payload) {
+    const payload = safeParseJson(rawBody);
+    if (!isRecord(payload)) {
       respondText(res, 400, "Invalid JSON");
       return;
     }
@@ -577,9 +481,7 @@ async function handleFeishuWebhook(
       encryptKey,
     });
     if (isChallenge) {
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.end(JSON.stringify(challenge));
+      sendJson(res, 200, challenge);
       return;
     }
 
@@ -592,13 +494,9 @@ async function handleFeishuWebhook(
         };
     if (!res.headersSent) {
       if (invocation.kind === "durable") {
-        // The ingress owner records this fact at admission; challenges and
-        // non-durable event types ack without claiming durable acceptance.
         res.setHeader(FEISHU_WEBHOOK_ACCEPTED_HEADER, FEISHU_WEBHOOK_ACCEPTED_VALUE);
       }
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.end(JSON.stringify(invocation.value));
+      sendJson(res, 200, invocation.value);
     }
   } catch (err) {
     reportError("webhook handler error", err);
@@ -609,16 +507,20 @@ async function handleFeishuWebhook(
 }
 
 export async function monitorWebhook(params: MonitorTransportParams): Promise<void> {
-  const { account, accountId, runtime, abortSignal, statusSink } = params;
+  const { account, accountId, runtime, statusSink } = params;
+  const stopped = new AbortController();
+  const abortSignal = params.abortSignal
+    ? AbortSignal.any([params.abortSignal, stopped.signal])
+    : stopped.signal;
   const legacyListener = resolveFeishuLegacyWebhookListener(account.config);
   const encryptKey = account.encryptKey?.trim();
   if (!encryptKey) {
     throw new Error(`Feishu account "${accountId}" webhook mode requires encryptKey`);
   }
-  const rawPath = account.config.webhookPath ?? DEFAULT_FEISHU_WEBHOOK_PATH;
+  const rawPath = account.config.webhookPath;
   if (normalizeFeishuWebhookPath(rawPath) !== rawPath) {
     throw new Error(
-      `Feishu account "${accountId}" webhookPath must be a canonical HTTP request path; ` +
+      `Feishu account "${accountId}" webhookPath must be a normalized HTTP request path; ` +
         'run "openclaw doctor --fix" to repair it',
     );
   }
@@ -639,6 +541,7 @@ export async function monitorWebhook(params: MonitorTransportParams): Promise<vo
     });
   const registration = registerWebhookTarget(webhookTargets, {
     ...params,
+    abortSignal,
     path,
     rawPath,
     legacyListener,
@@ -647,46 +550,35 @@ export async function monitorWebhook(params: MonitorTransportParams): Promise<vo
     pendingResponses: new Map<http.ServerResponse, Promise<void>>(),
   });
   let unregisterRoute: (() => void) | undefined;
-  let cleanupStarted = false;
-  let pendingDrain: Promise<void> | undefined;
-  const cleanup = () => {
-    if (cleanupStarted) {
-      return pendingDrain;
-    }
-    cleanupStarted = true;
-    const identityRevision = readFeishuBotIdentityRevision(accountId);
-    pendingDrain = (async () => {
-      const pendingResponses = registration.target.pendingResponses;
-      if (pendingResponses.size > 0) {
-        const drain = await raceWithTimeoutAndAbort(Promise.all(pendingResponses.values()), {
-          timeoutMs: FEISHU_WEBHOOK_CLOSE_TIMEOUT_MS,
-        });
-        if (drain.status === "timeout") {
-          for (const response of pendingResponses.keys()) {
-            response.destroy();
-          }
+  const cleanup = async () => {
+    stopped.abort();
+    const pendingResponses = registration.target.pendingResponses;
+    if (pendingResponses.size > 0) {
+      const drain = await raceWithTimeoutAndAbort(Promise.all(pendingResponses.values()), {
+        timeoutMs: FEISHU_WEBHOOK_CLOSE_TIMEOUT_MS,
+      });
+      if (drain.status === "timeout") {
+        for (const response of pendingResponses.keys()) {
+          response.destroy();
         }
       }
-      // A successor can publish identity before registering its route during the drain.
-      if (
-        readFeishuBotIdentityRevision(accountId) === identityRevision &&
-        ![...webhookTargets.values()].some((targets) =>
-          targets.some(
-            (target) =>
-              target !== registration.target &&
-              target.accountId === accountId &&
-              !target.abortSignal?.aborted,
-          ),
-        )
-      ) {
-        clearFeishuBotIdentityState(accountId);
-      }
-      registration.unregister();
-      unregisterRoute?.();
-    })();
-    return pendingDrain;
+    }
+    if (
+      ![...webhookTargets.values()].some((targets) =>
+        targets.some(
+          (target) =>
+            target !== registration.target &&
+            target.accountId === accountId &&
+            !target.abortSignal?.aborted,
+        ),
+      )
+    ) {
+      clearFeishuBotIdentityState(accountId);
+    }
+    registration.unregister();
+    unregisterRoute?.();
   };
-  if (abortSignal?.aborted) {
+  if (abortSignal.aborted) {
     await cleanup();
     return;
   }
@@ -703,15 +595,17 @@ export async function monitorWebhook(params: MonitorTransportParams): Promise<vo
       legacyListener,
       log: runtime?.log,
     });
+    if (abortSignal.aborted) {
+      return;
+    }
     const connectedAt = Date.now();
     statusSink?.(channelReadyPatch({ lastConnectedAt: connectedAt, lastEventAt: connectedAt }));
-    runtime?.log?.(
+    runtime?.log(
       pathConflict
-        ? `feishu[${accountId}]: ${pathConflict} The legacy listener keeps the old path working; move the path and callback before setting legacyWebhook:false.`
-        : `feishu[${accountId}]: webhook registered on Gateway port ${params.gatewayPort ?? 18789} at ${rawPath}; point the Feishu callback URL or reverse-proxy upstream to this Gateway route. ${legacyListener ? `The legacy listener on ${legacyListener.host}:${legacyListener.port} forwards here; set legacyWebhook:false after verifying delivery through the Gateway to disable legacy forwarding for this account.` : "legacyWebhook:false disables legacy forwarding for this account."}`,
+        ? `feishu[${accountId}]: ${pathConflict} The legacy listener keeps the old path working; move the path and callback before removing the legacyWebhook pin.`
+        : `feishu[${accountId}]: webhook registered on Gateway port ${params.gatewayPort ?? 18789} at ${rawPath}; point the Feishu callback URL or reverse-proxy upstream to this Gateway route. ${legacyListener ? `The legacy listener on ${legacyListener.host}:${legacyListener.port} forwards here; remove the legacyWebhook pin after verifying delivery through the Gateway, or use legacyWebhook:false to override an inherited endpoint.` : "No legacy listener is configured."}`,
     );
-    // Stopping targets retain only signature recognition until their responses finish.
-    await waitUntilAbort(abortSignal, cleanup);
+    await waitUntilAbort(abortSignal);
   } finally {
     await cleanup();
   }

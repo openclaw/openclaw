@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assembleStandaloneInstaller } from "./lib/standalone-installers.mjs";
 
 const MANIFEST_NAME = "install-smoke-candidate-payload.json";
 const SCHEMA = "openclaw.install-smoke-candidate-payload/v1";
@@ -237,18 +238,12 @@ export async function sealInstallSmokeCandidatePayload(
   const packageMetadata = readPackageTarballMetadata(sourceTarballPath);
   const packageSize = (await fs.stat(sourceTarballPath)).size;
 
-  // Re-read installers from the immutable source archive after candidate execution. Candidate
-  // build hooks never get a writable handle to the sealed scripts consumed by privileged jobs.
-  const installScript = runPythonTarReader([
-    "repo-file",
-    options.archivePath,
-    "scripts/install.sh",
-  ]);
-  const cliInstallScript = runPythonTarReader([
-    "repo-file",
-    options.archivePath,
-    "scripts/install-cli.sh",
-  ]);
+  const readSource = (file: string) =>
+    runPythonTarReader(["repo-file", options.archivePath, file]).toString("utf8");
+  const readInstaller = (name: string) =>
+    assembleStandaloneInstaller(readSource(`scripts/${name}`), readSource);
+  const installScript = readInstaller("install.sh");
+  const cliInstallScript = readInstaller("install-cli.sh");
   await fs.copyFile(sourceTarballPath, path.join(options.outputDir, "candidate.tgz"));
   await writeExclusive(
     path.join(options.outputDir, "candidate-pack.json"),

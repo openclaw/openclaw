@@ -28,11 +28,6 @@ struct JPEGTranscoder: Sendable {
         min(1.0, max(0.05, quality))
     }
 
-    /// Re-encodes image data to JPEG, optionally downscaling so the *oriented* longest edge is <= `maxLongEdgePx`.
-    ///
-    /// When `maxLongEdgePx` is provided it takes precedence over `maxWidthPx`.
-    /// - Important: This normalizes EXIF orientation (the output pixels are rotated if needed; orientation tag is not
-    ///   relied on).
     static func transcodeToJPEG(
         imageData: Data,
         maxWidthPx: Int? = nil,
@@ -64,63 +59,67 @@ struct JPEGTranscoder: Sendable {
         let orientedHeight = rotates90 ? pixelWidth : pixelHeight
 
         let maxDim = max(orientedWidth, orientedHeight)
-        var targetMaxPixelSize: Int = {
+        let targetMaxPixelSize: Int = {
             if let maxLongEdgePx, maxLongEdgePx > 0 {
-                guard maxDim > maxLongEdgePx else { return maxDim } // never upscale
+                guard maxDim > maxLongEdgePx else { return maxDim }
                 return maxLongEdgePx
             }
             guard let maxWidthPx, maxWidthPx > 0 else { return maxDim }
-            guard orientedWidth > maxWidthPx else { return maxDim } // never upscale
+            guard orientedWidth > maxWidthPx else { return maxDim }
 
             let scale = Double(maxWidthPx) / Double(orientedWidth)
             return max(1, Int((Double(maxDim) * scale).rounded(.toNearestOrAwayFromZero)))
         }()
 
-        func encode(maxPixelSize: Int, quality: Double) throws -> (data: Data, widthPx: Int, heightPx: Int) {
-            let thumbOpts: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-                kCGImageSourceShouldCacheImmediately: true,
-            ]
+        return try self
+            .encodeToBudget(maxPixelSize: targetMaxPixelSize, quality: quality, maxBytes: maxBytes) { maxPixelSize in
+                let thumbOpts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ]
 
-            guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
-                throw JPEGTranscodeError.decodeFailed
+                guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+                    throw JPEGTranscodeError.decodeFailed
+                }
+                return img
             }
-            let opaqueImage = Self.flattenAlphaIfNeeded(img)
+    }
 
-            let out = NSMutableData()
-            guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
-                throw JPEGTranscodeError.encodeFailed
-            }
-            let q = self.clampQuality(quality)
-            let encodeProps = [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary
-            CGImageDestinationAddImage(dest, opaqueImage, encodeProps)
-            guard CGImageDestinationFinalize(dest) else {
-                throw JPEGTranscodeError.encodeFailed
-            }
-
-            return (out as Data, opaqueImage.width, opaqueImage.height)
+    static func encodeToBudget(
+        maxPixelSize: Int,
+        quality: Double,
+        maxBytes: Int?,
+        thumbnail: (Int) throws -> CGImage) throws -> (data: Data, widthPx: Int, heightPx: Int)
+    {
+        var targetMaxPixelSize = maxPixelSize
+        let byteLimit = if let maxBytes, maxBytes > 0 {
+            maxBytes
+        } else {
+            Int.max
         }
-
-        guard let maxBytes, maxBytes > 0 else {
-            return try encode(maxPixelSize: targetMaxPixelSize, quality: quality)
-        }
-
-        let minQuality = max(0.2, self.clampQuality(quality) * 0.35)
+        let quality = self.clampQuality(quality)
+        let minQuality = max(0.2, quality * 0.35)
         let minPixelSize = 256
-        var best = try encode(maxPixelSize: targetMaxPixelSize, quality: quality)
-        if best.data.count <= maxBytes {
-            return best
-        }
+        var actualBytes = 0
 
         for _ in 0..<6 {
-            var q = self.clampQuality(quality)
+            let image = try Self.flattenAlphaIfNeeded(thumbnail(targetMaxPixelSize))
+            var q = quality
             for _ in 0..<6 {
-                let candidate = try encode(maxPixelSize: targetMaxPixelSize, quality: q)
-                best = candidate
-                if candidate.data.count <= maxBytes {
-                    return candidate
+                let out = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)
+                else {
+                    throw JPEGTranscodeError.encodeFailed
+                }
+                let properties = [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary
+                CGImageDestinationAddImage(dest, image, properties)
+                guard CGImageDestinationFinalize(dest) else { throw JPEGTranscodeError.encodeFailed }
+
+                actualBytes = out.length
+                if actualBytes <= byteLimit {
+                    return (out as Data, image.width, image.height)
                 }
                 if q <= minQuality { break }
                 q = max(minQuality, q * 0.75)
@@ -133,11 +132,9 @@ struct JPEGTranscoder: Sendable {
             targetMaxPixelSize = nextPixelSize
         }
 
-        throw JPEGTranscodeError.sizeLimitExceeded(maxBytes: maxBytes, actualBytes: best.data.count)
+        throw JPEGTranscodeError.sizeLimitExceeded(maxBytes: byteLimit, actualBytes: actualBytes)
     }
 
-    /// JPEG cannot store alpha. Flatten transparent sources over white before encoding so ImageIO does not composite
-    /// transparent pixels onto black by default.
     private static func flattenAlphaIfNeeded(_ image: CGImage) -> CGImage {
         switch image.alphaInfo {
         case .none, .noneSkipFirst, .noneSkipLast:

@@ -1,7 +1,5 @@
-// SQLite persistence for plugin-owned byte blobs and JSON metadata.
-import type { DatabaseSync } from "node:sqlite";
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
-import type { Insertable, Selectable } from "kysely";
+import type { InferResult, Insertable } from "kysely";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
   executeSqliteQuerySync,
@@ -9,6 +7,7 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import {
   coerceRequiredSqliteNumber as sqliteNumber,
   normalizeSqliteNumber,
@@ -20,6 +19,7 @@ import type {
   PluginBlobEntry,
   PluginBlobEntryInfo,
   PluginBlobOverflowPolicy,
+  PluginBlobRegistrationReceipt,
   PluginBlobStoreErrorCode,
   PluginBlobStoreOperation,
 } from "./plugin-blob-store.types.js";
@@ -31,19 +31,7 @@ export const MAX_PLUGIN_BLOB_ENTRIES_PER_PLUGIN = 50_000;
 
 type PluginBlobTable = OpenClawStateKyselyDatabase["plugin_blob_entries"];
 type PluginBlobDatabase = Pick<OpenClawStateKyselyDatabase, "plugin_blob_entries">;
-type PluginBlobRow = Selectable<PluginBlobTable>;
-
-type PluginBlobStoredInfo = Pick<
-  PluginBlobRow,
-  "entry_key" | "metadata_json" | "created_at" | "expires_at"
-> & { size_bytes: number | bigint };
-
-type BlobUsage = {
-  namespaceCount: number;
-  namespaceBytes: number;
-  pluginCount: number;
-  pluginBytes: number;
-};
+type PluginBlobStoredInfo = InferResult<ReturnType<typeof blobInfoQuery>>[number];
 
 export type BlobWriteParams = {
   pluginId: string;
@@ -58,14 +46,12 @@ export type BlobWriteParams = {
   env?: NodeJS.ProcessEnv;
 };
 
-function createError(params: {
-  code: PluginBlobStoreErrorCode;
-  operation: PluginBlobStoreOperation;
-  message: string;
-  env?: NodeJS.ProcessEnv;
-  cause?: unknown;
-  path?: string;
-}): PluginBlobStoreError {
+function createError(
+  params: ConstructorParameters<typeof PluginBlobStoreError>[1] & {
+    message: string;
+    env?: NodeJS.ProcessEnv;
+  },
+): PluginBlobStoreError {
   return new PluginBlobStoreError(params.message, {
     code: params.code,
     operation: params.operation,
@@ -96,7 +82,7 @@ export function wrapPluginBlobError(
 
 function readBlobInDatabase<T>(
   operation: "lookup" | "entries",
-  db: DatabaseSync,
+  db: EngineConnection,
   read: () => T,
   env?: NodeJS.ProcessEnv,
   pathname?: string,
@@ -125,7 +111,7 @@ function readBlobInDatabase<T>(
   }
 }
 
-function kysely(db: DatabaseSync) {
+function kysely(db: EngineConnection) {
   return getNodeSqliteKysely<PluginBlobDatabase>(db);
 }
 
@@ -159,41 +145,7 @@ function decodeBlobInfo<TMetadata>(
   };
 }
 
-function selectLiveBlob(
-  db: DatabaseSync,
-  params: { pluginId: string; namespace: string; key: string; now: number },
-) {
-  return executeSqliteQueryTakeFirstSync(
-    db,
-    kysely(db)
-      .selectFrom("plugin_blob_entries")
-      .select(["entry_key", "metadata_json", "blob", "created_at", "expires_at"])
-      .select((eb) => eb.fn<number | bigint>("length", ["blob"]).as("size_bytes"))
-      .where("plugin_id", "=", params.pluginId)
-      .where("namespace", "=", params.namespace)
-      .where("entry_key", "=", params.key)
-      .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", params.now)])),
-  );
-}
-
-function blobKeyExists(
-  db: DatabaseSync,
-  params: { pluginId: string; namespace: string; key: string },
-): boolean {
-  return (
-    executeSqliteQueryTakeFirstSync(
-      db,
-      kysely(db)
-        .selectFrom("plugin_blob_entries")
-        .select("entry_key")
-        .where("plugin_id", "=", params.pluginId)
-        .where("namespace", "=", params.namespace)
-        .where("entry_key", "=", params.key),
-    ) !== undefined
-  );
-}
-
-function blobInfoQuery(db: DatabaseSync, params: { pluginId: string; namespace: string }) {
+function blobInfoQuery(db: EngineConnection, params: { pluginId: string; namespace: string }) {
   return kysely(db)
     .selectFrom("plugin_blob_entries")
     .select(["entry_key", "metadata_json", "created_at", "expires_at"])
@@ -202,34 +154,8 @@ function blobInfoQuery(db: DatabaseSync, params: { pluginId: string; namespace: 
     .where("namespace", "=", params.namespace);
 }
 
-function selectLiveInfo(
-  db: DatabaseSync,
-  params: { pluginId: string; namespace: string; now: number },
-): PluginBlobStoredInfo[] {
-  return executeSqliteQuerySync(
-    db,
-    blobInfoQuery(db, params)
-      .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", params.now)]))
-      .orderBy("created_at", "asc")
-      .orderBy("entry_key", "asc"),
-  ).rows;
-}
-
-function selectExpiredKeyInfo(
-  db: DatabaseSync,
-  params: { pluginId: string; namespace: string; key: string; now: number },
-): PluginBlobStoredInfo | undefined {
-  return executeSqliteQueryTakeFirstSync(
-    db,
-    blobInfoQuery(db, params)
-      .where("entry_key", "=", params.key)
-      .where("expires_at", "is not", null)
-      .where("expires_at", "<=", params.now),
-  );
-}
-
 function selectEvictionCandidates(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string; key: string; now: number },
 ) {
   return iterateSqliteQuerySync(
@@ -248,14 +174,31 @@ function selectEvictionCandidates(
 }
 
 function readStoredUsage(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string },
-): BlobUsage {
-  // Expired rows retain cleanup metadata, so physical accounting includes them.
+  key?: string,
+) {
+  const database = kysely(db);
+  const query =
+    key === undefined
+      ? database.selectFrom("plugin_blob_entries").select((eb) => eb.lit(false).as("occupied"))
+      : database
+          .with("existing_blob", (qb) =>
+            qb
+              .selectFrom("plugin_blob_entries")
+              .select("entry_key")
+              .where("plugin_id", "=", params.pluginId)
+              .where("namespace", "=", params.namespace)
+              .where("entry_key", "=", key),
+          )
+          .selectFrom("plugin_blob_entries")
+          .select((eb) =>
+            eb.exists(eb.selectFrom("existing_blob").select("entry_key")).as("occupied"),
+          )
+          .where((eb) => eb.not(eb.exists(eb.selectFrom("existing_blob").select("entry_key"))));
   const row = executeSqliteQueryTakeFirstSync(
     db,
-    kysely(db)
-      .selectFrom("plugin_blob_entries")
+    query
       .select((eb) => [
         eb.fn.countAll<number | bigint>().as("plugin_count"),
         eb.fn
@@ -271,6 +214,7 @@ function readStoredUsage(
       .where("plugin_id", "=", params.pluginId),
   );
   return {
+    occupied: row?.occupied,
     namespaceCount: sqliteNumber(row?.namespace_count ?? 0),
     namespaceBytes: sqliteNumber(row?.namespace_bytes ?? 0),
     pluginCount: sqliteNumber(row?.plugin_count ?? 0),
@@ -279,7 +223,7 @@ function readStoredUsage(
 }
 
 function readStoredKeySize(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string; key: string },
 ): number | undefined {
   const row = executeSqliteQueryTakeFirstSync(
@@ -295,7 +239,7 @@ function readStoredKeySize(
 }
 
 function deleteKey(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string; key: string },
 ): number {
   const result = executeSqliteQuerySync(
@@ -310,11 +254,9 @@ function deleteKey(
 }
 
 function deleteKeys(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string; keys: readonly string[] },
 ): void {
-  // Stay below conservative SQLite bind-variable limits while avoiding one
-  // DELETE and one array rebuild per evicted row inside the write transaction.
   const batchSize = 500;
   for (let offset = 0; offset < params.keys.length; offset += batchSize) {
     const keys = params.keys.slice(offset, offset + batchSize);
@@ -329,22 +271,6 @@ function deleteKeys(
   }
 }
 
-function deleteExpiredNamespace(
-  db: DatabaseSync,
-  params: { pluginId: string; namespace: string; now: number },
-): number {
-  const result = executeSqliteQuerySync(
-    db,
-    kysely(db)
-      .deleteFrom("plugin_blob_entries")
-      .where("plugin_id", "=", params.pluginId)
-      .where("namespace", "=", params.namespace)
-      .where("expires_at", "is not", null)
-      .where("expires_at", "<=", params.now),
-  );
-  return Number(result.numAffectedRows ?? 0);
-}
-
 function limitError(message: string, env?: NodeJS.ProcessEnv): PluginBlobStoreError {
   return createError({
     code: "PLUGIN_BLOB_LIMIT_EXCEEDED",
@@ -355,11 +281,12 @@ function limitError(message: string, env?: NodeJS.ProcessEnv): PluginBlobStoreEr
 }
 
 function assertProjectedLimits(params: {
-  db: DatabaseSync;
+  db: EngineConnection;
   write: BlobWriteParams;
   existingBytes?: number;
+  usage?: ReturnType<typeof readStoredUsage>;
 }): void {
-  const usage = readStoredUsage(params.db, params.write);
+  const usage = params.usage ?? readStoredUsage(params.db, params.write);
   const previousBytes = params.existingBytes ?? 0;
   const rowDelta = params.existingBytes === undefined ? 1 : 0;
   if (usage.namespaceCount + rowDelta > params.write.maxEntries) {
@@ -383,11 +310,12 @@ function assertProjectedLimits(params: {
 }
 
 function deleteOldestUntilWithinLimits(params: {
-  db: DatabaseSync;
+  db: EngineConnection;
   write: BlobWriteParams;
   now: number;
+  usage?: ReturnType<typeof readStoredUsage>;
 }): void {
-  const usage = readStoredUsage(params.db, params.write);
+  const usage = params.usage ?? readStoredUsage(params.db, params.write);
   const withinLimits = () =>
     usage.namespaceCount <= params.write.maxEntries &&
     usage.namespaceBytes <= params.write.maxBytesPerNamespace &&
@@ -396,8 +324,6 @@ function deleteOldestUntilWithinLimits(params: {
   if (withinLimits()) {
     return;
   }
-  // Only this namespace's live rows may be evicted. Expired rows still own
-  // external cleanup, and sibling namespaces never pay for this write.
   const candidates = selectEvictionCandidates(params.db, {
     pluginId: params.write.pluginId,
     namespace: params.write.namespace,
@@ -438,7 +364,11 @@ function deleteOldestUntilWithinLimits(params: {
   });
 }
 
-function upsertBlob(db: DatabaseSync, params: BlobWriteParams, now: number): void {
+function upsertBlob(
+  db: EngineConnection,
+  params: BlobWriteParams,
+  now: number,
+): PluginBlobRegistrationReceipt {
   const expiresAt = (() => {
     if (params.ttlMs === undefined) {
       return null;
@@ -477,33 +407,44 @@ function upsertBlob(db: DatabaseSync, params: BlobWriteParams, now: number): voi
         }),
       ),
   );
+  return { createdAt: now, ...(expiresAt !== null ? { expiresAt } : {}) };
 }
 
-function writeBlob(db: DatabaseSync, params: BlobWriteParams, ifAbsent: boolean): boolean {
+function writeBlob(
+  db: EngineConnection,
+  params: BlobWriteParams,
+  ifAbsent: boolean,
+): PluginBlobRegistrationReceipt | undefined {
   const now = Date.now();
-  if (ifAbsent && blobKeyExists(db, params)) {
-    // Expired rows retain the metadata their owner needs for external cleanup.
-    return false;
+  const usage = ifAbsent ? readStoredUsage(db, params, params.key) : undefined;
+  if (usage?.occupied) {
+    return undefined;
   }
   if (params.overflowPolicy === "reject-new") {
     const existingBytes = ifAbsent ? undefined : readStoredKeySize(db, params);
-    assertProjectedLimits({ db, write: params, existingBytes });
+    assertProjectedLimits({ db, write: params, existingBytes, usage });
   }
-  upsertBlob(db, params, now);
+  const receipt = upsertBlob(db, params, now);
   if (params.overflowPolicy === "evict-oldest") {
-    deleteOldestUntilWithinLimits({ db, write: params, now });
+    if (usage) {
+      usage.namespaceCount++;
+      usage.pluginCount++;
+      usage.namespaceBytes += params.bytes.byteLength;
+      usage.pluginBytes += params.bytes.byteLength;
+    }
+    deleteOldestUntilWithinLimits({ db, write: params, now, usage });
   }
-  return true;
+  return receipt;
 }
 
-export function pluginBlobRegisterInDatabase(db: DatabaseSync, params: BlobWriteParams): void {
+export function pluginBlobRegisterInDatabase(db: EngineConnection, params: BlobWriteParams): void {
   writeBlob(db, params, false);
 }
 
 export function pluginBlobRegisterIfAbsentInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: BlobWriteParams,
-): boolean {
+): PluginBlobRegistrationReceipt | undefined {
   return writeBlob(db, params, true);
 }
 
@@ -517,14 +458,21 @@ type BlobReadKey = {
 type BlobReadNamespace = Omit<BlobReadKey, "key">;
 
 export function pluginBlobLookupInDatabase<TMetadata>(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: BlobReadKey,
 ): PluginBlobEntry<TMetadata> | undefined {
   return readBlobInDatabase(
     "lookup",
     db,
     () => {
-      const row = selectLiveBlob(db, { ...params, now: Date.now() });
+      const now = Date.now();
+      const row = executeSqliteQueryTakeFirstSync(
+        db,
+        blobInfoQuery(db, params)
+          .select("blob")
+          .where("entry_key", "=", params.key)
+          .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", now)])),
+      );
       return row
         ? { ...decodeBlobInfo<TMetadata>(row, "lookup", params.env, params.path), bytes: row.blob }
         : undefined;
@@ -535,17 +483,23 @@ export function pluginBlobLookupInDatabase<TMetadata>(
 }
 
 export function pluginBlobEntriesInDatabase<TMetadata>(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: BlobReadNamespace,
 ): PluginBlobEntryInfo<TMetadata>[] {
   return (
     readBlobInDatabase(
       "entries",
       db,
-      () =>
-        selectLiveInfo(db, { ...params, now: Date.now() }).map((row) =>
-          decodeBlobInfo<TMetadata>(row, "entries", params.env, params.path),
-        ),
+      () => {
+        const now = Date.now();
+        return executeSqliteQuerySync(
+          db,
+          blobInfoQuery(db, params)
+            .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", now)]))
+            .orderBy("created_at", "asc")
+            .orderBy("entry_key", "asc"),
+        ).rows.map((row) => decodeBlobInfo<TMetadata>(row, "entries", params.env, params.path));
+      },
       params.env,
       params.path,
     ) ?? []
@@ -553,28 +507,33 @@ export function pluginBlobEntriesInDatabase<TMetadata>(
 }
 
 export function pluginBlobDeleteInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string; key: string },
 ): boolean {
   return deleteKey(db, params) > 0;
 }
 
 export function pluginBlobDeleteExpiredKeyInDatabase<TMetadata>(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string; key: string; env?: NodeJS.ProcessEnv },
 ): PluginBlobEntryInfo<TMetadata> | undefined {
-  const row = selectExpiredKeyInfo(db, { ...params, now: Date.now() });
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    blobInfoQuery(db, params)
+      .where("entry_key", "=", params.key)
+      .where("expires_at", "is not", null)
+      .where("expires_at", "<=", Date.now()),
+  );
   if (!row) {
     return undefined;
   }
-  // Decode before deletion so corrupt metadata cannot orphan external artifacts.
   const entry = decodeBlobInfo<TMetadata>(row, "sweep", params.env);
   deleteKey(db, params);
   return entry;
 }
 
 export function pluginBlobDeleteExpiredInDatabase<TMetadata>(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string; env?: NodeJS.ProcessEnv },
 ): PluginBlobEntryInfo<TMetadata>[] {
   const now = Date.now();
@@ -586,14 +545,21 @@ export function pluginBlobDeleteExpiredInDatabase<TMetadata>(
       .orderBy("created_at", "asc")
       .orderBy("entry_key", "asc"),
   ).rows;
-  // Decode every row before committing the cleanup claim.
   const entries = rows.map((row) => decodeBlobInfo<TMetadata>(row, "sweep", params.env));
-  deleteExpiredNamespace(db, { ...params, now });
+  executeSqliteQuerySync(
+    db,
+    kysely(db)
+      .deleteFrom("plugin_blob_entries")
+      .where("plugin_id", "=", params.pluginId)
+      .where("namespace", "=", params.namespace)
+      .where("expires_at", "is not", null)
+      .where("expires_at", "<=", now),
+  );
   return entries;
 }
 
 export function pluginBlobClearInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: { pluginId: string; namespace: string },
 ): void {
   executeSqliteQuerySync(

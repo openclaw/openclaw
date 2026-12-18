@@ -7,6 +7,7 @@ import type {
   PluginManifest,
   PluginManifestChannelCommandDefaults,
   PluginManifestChannelConfig,
+  PluginManifestContracts,
 } from "./manifest-types.js";
 import type {
   OpenClawPackageManifest,
@@ -15,29 +16,13 @@ import type {
 } from "./package-manifest.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import type { PluginTrust } from "./plugin-trust.js";
+import type { PluginManifestModelDefaults } from "./provider-manifest-defaults.types.js";
 import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
 
-export type PluginManifestContractListKey =
-  | "codeModeExecutors"
-  | "decisionProviders"
-  | "speechProviders"
-  | "externalAuthProviders"
-  | "embeddingProviders"
-  | "mediaUnderstandingProviders"
-  | "transcriptSourceProviders"
-  | "documentExtractors"
-  | "realtimeVoiceProviders"
-  | "realtimeTranscriptionProviders"
-  | "imageGenerationProviders"
-  | "videoGenerationProviders"
-  | "musicGenerationProviders"
-  | "webContentExtractors"
-  | "webFetchProviders"
-  | "webSearchProviders"
-  | "workerProviders"
-  | "usageProviders"
-  | "migrationProviders"
-  | "gatewayMethodDispatch";
+export type PluginManifestContractListKey = Exclude<
+  keyof PluginManifestContracts,
+  "agentToolResultMiddleware" | "trustedToolPolicies" | "tools"
+>;
 
 type PluginManifestRecordStatic = Omit<
   PluginManifest,
@@ -54,18 +39,18 @@ type PluginManifestRecordStatic = Omit<
 >;
 
 export type PluginThemeArtwork = {
+  icons?: Record<string, { svg: string }>;
   hats?: Record<string, { svg: string }>;
   critters?: Record<string, { svg: string; title?: string; crossMs?: number }>;
+  backgrounds?: Partial<Record<"light" | "dark", { base64: string }>>;
 };
 
 export type PluginManifestRecord = PluginManifestRecordStatic & {
-  /** Validated palettes and artwork captured by the immutable metadata generation. */
   themeDefinitions?: Array<{
     id: string;
     definition: ThemeDefinition;
     artwork?: PluginThemeArtwork;
   }>;
-  /** Process-local source selection, never persisted in the installed index. */
   sourcePreferred?: true;
   iconPath?: string;
   activityIconPath?: string;
@@ -77,10 +62,11 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   format?: PluginFormat;
   bundleFormat?: PluginBundleFormat;
   bundleCapabilities?: string[];
+  onboardingSkill?: string;
   channels: string[];
   providers: string[];
   providerDiscoverySource?: string;
-  /** Undefined is undeclared; null retains a rejected declaration without enabling full-entry fallback. */
+  manifestModelDefaults?: PluginManifestModelDefaults;
   capabilityCatalogSource?: string | null;
   cliBackends: string[];
   packageManifest?: OpenClawPackageManifest;
@@ -91,6 +77,7 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   trustedOfficialInstall?: boolean;
   trust?: PluginTrust;
   skills: string[];
+  agentSkillsDir?: string;
   settingsFiles?: string[];
   hooks: string[];
   origin: PluginOrigin;

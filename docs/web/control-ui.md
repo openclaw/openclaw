@@ -8,329 +8,102 @@ title: "Control UI"
 sidebarTitle: "Control UI"
 ---
 
-The Control UI is a small **Vite + Lit** single-page app served by the Gateway:
+The Control UI is a **Vite + Solid** single-page app served by the Gateway. It
+speaks directly to the Gateway WebSocket on the same port.
 
-- default: `http://<host>:18789/`
-- optional prefix: set `gateway.controlUi.basePath` (e.g. `/openclaw`)
+## Open it
 
-`gateway.controlUi.enabled` hot-applies. Disable it to stop serving dashboard
-pages and assets while bots and existing Gateway connections keep running.
-Re-enable it to resume serving; missing assets are prepared in the background.
-Changing the serving base path or asset root still requires a Gateway restart.
-
-For unmatched HTTP paths, the app-shell fallback respects the request's `Accept` header. An explicit HTML rejection such as `text/html;q=0, */*` overrides the broader wildcard, so the request reaches the startup `503` or final `404` response. Headerless and wildcard-only requests retain the browser navigation fallback.
-
-It speaks **directly to the Gateway WebSocket** on the same port.
-
-If the Gateway's request queue is full, automatic sidebar session discovery keeps the current rows and retries up to three times, respecting the server's retry delay. A persistent failure shows "The server is busy. Please try again in a moment." Other actions can show this message immediately; wait briefly, then retry the action.
-
-While the initial connection or a route loads, shimmer placeholders reserve the chat layout. Home and System busyness open directly in their destination panels, with working headers and Close controls while the content loads. Brief loads do not flash placeholders; slower loads show placeholders inside the panel, and load errors offer Retry in the same place. The rest of the page stays usable. Drag the System busyness title bar to move the panel; its position is remembered in this browser. You can also focus the title bar and use the arrow keys (Shift moves farther). Compact/expanded transitions animate briefly, respect reduced motion, and keep the panel inside the window. Loading indicators respect your theme and reduced-motion preference; Gateway startup progress remains visible when available.
-
-The selected chat loads before automatic sidebar session lists refresh. Live events remain subscribed during startup, and explicit sidebar actions remain available. Background lists resume after the transcript loads or reports an error.
-
-Sidebar pull-request indicators reuse the last known snapshot. Opening a session, its progress card, or its Git activity requests current checkout facts; sidebar rows alone do not poll Git. Active panels detect branch and staged changes from Git metadata. Tool completion refreshes working-tree stats, with a five-minute fallback for edits made outside OpenClaw.
-
-The sidebar’s **Online** list separates human presence from session workload. **Open** counts each person’s owned, unarchived conversations that you can access across configured agents, excluding hidden subagents, automation, system, and global/unknown sessions. **Running** counts those conversations actively executing an agent turn, not queued work or activity in descendant sessions. Counts cover the matching sessions before pagination and do not change with your session-list filters. Select a count heading to sort, or **All** to show only people with running sessions. Totals cover the people currently shown. Unavailable identities or counts display a dash instead of zero; a failed refresh keeps the last counts with a retry notice.
-
-Sidebar live narration pauses while the browser tab is hidden and resumes from current activity when you return. The selected chat and pending outbox keep their separately owned subscriptions.
-
-Live narration retains up to six visible running background sessions, plus the open session. Recency changes keep that window stable; when a session finishes or leaves the visible rows, the most recent eligible session fills its slot. Reconnecting selects a fresh window.
-
-If a narration subscription encounters a retryable failure or times out, it retries automatically with randomized exponential backoff, honoring the server's retry delay. Sidebar updates share the pending retry instead of sending more requests. Retries stop when that session leaves the narration window, the tab is hidden, or the connection closes; non-retryable errors wait for a new subscription intent or connection.
-
-Failed narration releases use the same backoff, including while the tab is hidden. If a session is needed again, its queued release is canceled and its subscription is renewed safely. Closing the Gateway connection cancels release retries.
-
-Closed Terminal, Browser, and Desktop panels initialize when you open them rather than during initial navigation. Home/Ask OpenClaw and System busyness keep lightweight frames ready and defer their conversation or diagnostic contents until opened. Home preserves its saved dock position and size throughout loading. Panels saved as open still restore after a reload. Settings does not automatically reopen Ask OpenClaw; its control and diagnostic actions can still open it explicitly.
-
-Hidden retained chats defer command and model metadata refreshes until you return to them. Returning to a recently opened chat reuses its completed metadata on the same connection until a Gateway change invalidates it. Concurrent readers share the same request. Ordinary session patches and command changes wait for a 2.5-second quiet period before refreshing commands and session facts. They reuse the model catalog unless the returned metadata indicates a changed model or account projection. Explicit model, account, and runtime selections refresh promptly. Configuration, catalog, and session lifecycle changes still invalidate the full metadata bundle. Repeated changes during a request share one trailing refresh instead of issuing overlapping requests.
-
-New Session keeps previously fetched model choices selectable while their catalog
-refreshes in the background. Before the first catalog arrives, it does not turn a
-configured default into a model option. Command palette model results use the same
-catalog cache and appear independently of slower search categories.
-
-Provider authentication status is shared across views and refreshes after account changes and near credential warning or expiry deadlines. Credentials without an expiry do not need periodic refreshes. Hidden tabs defer deadline refreshes until visible again.
-
-The sidebar loads automation status once per connection and refreshes after automation or configuration changes. Failed reads retry once per minute while the tab is visible and stop retrying after success. Overdue warnings advance on a local deadline without polling the Gateway. Hidden tabs catch up when visible; returning to an unchanged tab does not poll automations. Command palette searches reuse their automation inventory on the same connection until one of those changes or a reconnect.
-
-Thinking, speed, and context-window changes stay synchronized across panes showing the same session. While a change is pending, the latest selection remains visible. A rejected change restores the latest confirmed value. Delayed events from a replaced session leave the current transcript and unsent draft intact.
-
-While an agent works, completed commentary or preambles appear inline in the
-conversation when the model and runtime provide them. Narration keeps its
-formatting and position alongside tool activity; the working indicator remains
-a separate status for execution, startup, or approval. **Keep commentary** in
-the chat view menu controls whether commentary stays visible after the run,
-not whether the active run’s narration survives a history refresh. Completed
-dashboard turns collapse their narration and tool activity under **Worked for …**
-above the answer. Expanding it restores the sequence with the existing tool-call
-groups. When no run duration is available, the heading reads **Worked**.
-
-Consecutive tool activity shares one expandable log, including when background
-work resumes in a new run. Visible messages, media, and conversation markers
-keep their place and separate logs; live response text and the working indicator
-stay outside the log. Grouping changes only the presentation, not the transcript.
-
-When an incoming message causes an unstarted tool call to be skipped, its card
-and work summary show **Skipped**, including after reloading the conversation.
-Approval blocks and tool failures keep their separate outcomes.
-
-Subagent runs appear in their session transcripts, outside sidebar navigation.
-Inspect them from the parent conversation with `/subagents list`,
-`/subagents info <id|#>`, and `/subagents log <id|#>`. Opening a child transcript
-is view-only; continue the conversation in its parent session.
-
-The **running tasks** indicator previews only active background tasks (running or
-queued). Its tooltip shows up to five tasks, with an overflow count for additional
-active tasks. Select the indicator to open the full task list, including finished tasks.
-
-Select a session's title in the chat header to rename it. Enter saves the name;
-Escape cancels the edit. While an input method is composing text, Enter and
-Escape stay with composition. Finish composing before saving or canceling.
-
-Dragging a session between sidebar groups updates its placement immediately. A successful
-save keeps that placement even if the subsequent list refresh fails; the UI reports
-the refresh error separately. If a connection failure leaves the save unconfirmed,
-refresh and check the session's group before retrying. Other clients' newer group
-changes still reconcile through session events.
-
-The sidebar keeps unread child failures visible on their ancestors. These warnings
-name the child session that failed, even when its parent has finished or continues
-working. Select the warning to open the child session and acknowledge its failure;
-a subagent chat opens without adding a sidebar row.
-
-Choose **New agent** in the sidebar or Agents home to open the custodian chat.
-It recommends a chief of staff, researcher, writer, reviewer, or a small team
-with all four. Reply with a choice, or describe custom work and a name. Role
-choices use the same [role templates](/cli/agents#role-templates) as the CLI;
-creation waits for operator approval. For custom work, the approved purpose is
-saved in the new workspace's `AGENTS.md`; the normal identity ceremony still runs.
-With `skipBootstrap` enabled, only these requested instructions are seeded, without
-the generic identity or bootstrap files.
-Existing workspace instructions are never overwritten. If `AGENTS.md` already
-contains different instructions, choose a new workspace for the custom agent.
-Created agents appear in Agents home and
-the agent switcher.
-Opening **New agent** keeps your existing Ask OpenClaw conversation. Finish any
-pending wizard or approval before opening the creation choices.
-If team creation stops partway through, the custodian reports the retained
-agents so you can inspect them before creating the missing members.
-
-## Watch a desktop in Picture-in-Picture
-
-Connect the Desktop viewer, then choose **Open desktop in Picture-in-Picture** in
-its toolbar. The browser opens a view-only, always-on-top window so you can watch
-the remote computer while using other tabs or apps. The same action is available
-in the docked panel, chat side panel, and focused desktop window.
-
-This requires a secure context (HTTPS or localhost) and a desktop browser that
-exposes the Document Picture-in-Picture API, including supported Chrome and
-Firefox versions. The control is disabled when the API is unavailable or the
-desktop is not connected. Browser permissions can still deny the request; check
-those permissions and click the control again to retry. OpenClaw does not replace
-unsupported PiP with an ordinary popup.
-
-PiP mirrors the existing live connection without taking control or opening a
-second desktop connection. Closing PiP leaves the original viewer and remote task
-running. Disconnecting, changing the viewer's source or session, or closing the
-originating viewer closes PiP; it does not stop the remote task. Keep the opener
-tab open. A sleeping computer or a browser that suspends the entire page cannot
-continue streaming.
-
-## Quick open (local)
-
-If the Gateway is running on the same computer, open [http://127.0.0.1:18789/](http://127.0.0.1:18789/) (or [http://localhost:18789/](http://localhost:18789/)).
-
-If the page fails to load, start the Gateway first: `openclaw gateway`.
+If the Gateway runs on the same computer, open
+[http://127.0.0.1:18789/](http://127.0.0.1:18789/) (or
+[http://localhost:18789/](http://localhost:18789/)). If the page does not load,
+start the Gateway first: `openclaw gateway`.
 
 <Note>
 On native Windows LAN binds, Windows Firewall or organization-managed Group Policy can still block the advertised LAN URL even when `127.0.0.1` works on the Gateway host. Run `openclaw gateway status --deep` on the Windows host; it reports likely-blocked ports, profile mismatches, and local firewall rules that policy may ignore.
 </Note>
 
-Auth is supplied during the WebSocket handshake via:
+The browser authenticates during the WebSocket handshake with one of:
 
-- the configured shared secret in either `connect.params.auth.token` or
+- the configured shared secret in `connect.params.auth.token` or
   `connect.params.auth.password`; `gateway.auth.mode` selects the configured
   value (`gateway.auth.token` or `gateway.auth.password`)
 - Tailscale Serve identity headers when `gateway.auth.allowTailscale: true`
 - trusted-proxy identity headers when `gateway.auth.mode: "trusted-proxy"`
 
-Gateway auth runs before device pairing. A direct loopback connection does not bypass token or password auth. The login screen and **Settings → Gateway** use one **Gateway secret** field: paste the token or type the password. After a successful connection, the UI keeps the secret in session storage for the current browser tab and Gateway origin only when the Gateway reports token auth. Passwords stay in memory and are never persisted. After pairing, the browser can use its stored per-device token on later connections.
+Paste the token or password into **Gateway secret**. A new browser also needs a
+one-time device pairing. See
+[Sign in with the Gateway secret](/web/control-ui/connect-and-pair#sign-in-with-the-gateway-secret)
+and [Device pairing](/web/control-ui/connect-and-pair#device-pairing-first-connection).
+Running the Gateway in Docker? See
+[Using the Control UI browser](/install/docker#using-the-control-ui-browser).
 
-If you paste a setup code from **Devices → Pair device → Copy setup code** into **Gateway secret**, the UI shows an inline hint before you connect. Paste that code into **Settings → Gateway** in the OpenClaw mobile app. For the Control UI, run `openclaw gateway auth-token --show` in an interactive terminal on the Gateway host and paste the shared token instead. If a connection with a setup code is rejected for a token or password mismatch, the login screen repeats this guidance.
+## Serving settings
 
-Local onboarding generates a Gateway secret in token mode by default, without a token/password picker, and preserves existing password mode. Use `--gateway-auth password` or `--gateway-password <value>` for explicit password setup; Tailscale Funnel requires password mode. If the Gateway starts in token mode without a configured token, it generates an ephemeral runtime token for that process instead. The runtime token is not written to config, so it cannot be recovered and a loopback browser without that token is rejected. Run `openclaw doctor --generate-gateway-token`, restart the Gateway, then run `openclaw gateway auth-token --show` in an interactive terminal and paste the output into **Gateway secret**.
+| Key                                        | Type    | Default              | Description                                                                                                                             |
+| ------------------------------------------ | ------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway.controlUi.enabled`                | boolean | `true`               | Serve dashboard pages and assets. Hot-applies: disabling stops serving the UI while bots and existing Gateway connections keep running. |
+| `gateway.controlUi.basePath`               | string  | none (served at `/`) | URL prefix such as `/openclaw`. Changing it requires a Gateway restart.                                                                 |
+| `gateway.controlUi.root`                   | string  | `dist/control-ui`    | Filesystem root for UI assets. Changing it requires a Gateway restart.                                                                  |
+| `gateway.controlUi.experimental.templates` | boolean | `true`               | `false` hides [Templates](/web/control-ui/settings#templates) discovery and direct visits to its pages.                                 |
 
-## Agents home
+For other `gateway.controlUi.*` keys, see the
+[configuration reference](/gateway/configuration-reference).
 
-Open **Agents** in the sidebar, choose **All agents** in the agent switcher, or
-visit `/agents` to see your configured agents as a roster. Each card shows the
-agent's identity, model, current work status, last activity, and a preview from its
-main chat. **Open chat** opens that agent's
-main session. Working agents appear first, followed by the most recently active.
+### Read-only configuration
 
-**Manage agents** opens `/settings/agents`. **New agent** opens the existing
-agent creation flow when available, or agent settings otherwise. `/agents` now
-opens the roster; agent configuration remains at `/settings/agents`.
+When the Gateway starts with `OPENCLAW_CONFIG_READONLY=1` or
+`OPENCLAW_NIX_MODE=1`, the Control UI shows **Gateway configuration is
+read-only.** You can inspect configuration, but the Gateway refuses changes to
+`openclaw.json`. **Dismiss** hides the banner in this browser for this Gateway
+until the notice changes; it does not enable writes.
 
-To browse sessions across agents, choose **Show all agents** in the
-agent switcher. This enables **team mode**, a browser preference that is off by
-default. The top row becomes a workspace header with the configured Gateway display
-name, or **OpenClaw**, and the OpenClaw mark. Its menu contains **Show one agent**,
-**Agent settings**, and the existing documentation, help, community, and changelog
-links. Sessions appear under collapsible agent headers in configured roster order,
-which stays stable as activity changes. **Home** disappears from Pages: click an agent header's avatar or name to
-open that agent's main chat. The separate collapse control only folds its sessions.
-The top **+**, labeled **New conversation**, opens an agent menu with avatars and names in
-the same order as the groups; choosing an agent opens New session for that agent.
-Each group's **+** does this directly, appearing on hover or keyboard focus and remaining visible on touch devices. Selecting a session switches the active
-agent for chat. Choose **Show one agent** in the workspace menu to restore the
-agent chip, Home row, and direct New session button.
+To replace the banner's instructions, set `OPENCLAW_CONFIG_READONLY_NOTICE` in
+the Gateway's startup environment. End the plain-text notice with a space and an
+absolute HTTP or HTTPS URL to add a **Learn more** link, for example
+`Edit the deployment manifest and redeploy. https://example.org/gateway`.
 
-Enabling team mode also defaults the shared page scope to **All agents**, while
-remembering the previous scope to restore when you turn it off. That scope,
-including an explicit **All agents** selection, is saved in this browser for each
-gateway. It survives reloads and switching to another gateway and back, even if
-you open a different agent's chat in team mode. Turning team mode off clears the
-remembered value after restoring it. You can still
-choose a narrower scope; navigating between pages does not reset that choice.
-Automations, Dashboards, Sessions, and Usage support all-agent views, with
-agent identity shown on mixed-agent rows. In Settings, choose an agent below the
-sidebar title to keep the same target across Agents, Models, Memory, and Skills.
-Global settings remain global. Skill Workshop uses the agent selected through
-chat; open an agent's main chat from its group header to select it. Chat actions
-always belong to the conversation's agent.
+## Browser requirements
 
-Choose **All sessions** from an agent group’s options menu to open the Sessions
-page filtered to that agent. Open **Agents** in the sidebar to return to the roster
-page. See [Sidebar navigation](/web/control-ui/sessions-and-sidebar#sidebar-navigation)
-for group controls and filtering.
+Use Safari 26.2 or later on macOS 26.2, iOS 26.2, or iPadOS 26.2 or later, or
+Chrome or Firefox released within the last six months (Chrome 147+ and Firefox
+150+ in October 2026). Embedded web views need the same browser capabilities.
 
-Agent names and avatars follow agent and identity updates. While a configured avatar image loads,
-the avatar keeps its tinted background with no face or text. The image appears when ready;
-an emoji or generated face appears only when no image is configured or the image fails to load.
-This behavior is shared by the roster, agent switcher, identity chips, settings, and chat.
+Browsers missing required features show an update screen before the dashboard
+starts. In the native apps, **Open in browser** opens the current page in your
+default browser. If that browser also shows the update screen, update the
+browser or operating system.
 
-Activity and previews on the page and sidebar roster refresh on session events
-and Gateway reconnects. Reusing cached ancestry for the selected session does not
-trigger another list read. Events collect in a randomized four-to-five-second window
-that later events cannot postpone, spreading automatic reads across browsers.
-After an automatic read, the next waits three times its duration,
-bounded between five and 15 seconds. Navigation, reconnects, and explicit refreshes
-bypass that delay. When both are visible, they share one activity window and
-one refresh, so opening **Agents** while team mode is visible does not duplicate requests. Activity loading
-stops when neither roster is visible. Each refresh reads at most 300 sessions
-across agents, loading pinned sessions first and then the most recent sessions.
-Pinned sessions count toward that limit; sessions outside the window do not appear
-in the grouped sidebar or contribute to activity summaries, except that the open
-conversation remains visible so direct links keep a selected row. When a main session
-is absent from the window, its agent's most recent session supplies the preview.
+## Pages
 
-## What each page covers
+- <a id="device-pairing-first-connection" /><a id="insecure-http" /><a id="blank-control-ui-page" />[Connect and pair](/web/control-ui/connect-and-pair): sign in, pair a browser or phone, reach the UI over Tailscale or plain HTTP, and fix a blank page.
+- [Sessions and sidebar](/web/control-ui/sessions-and-sidebar): sidebar, agent selector, session menus, command palette, the New session page, and the Systems workspace.
+- [Chat](/web/control-ui/chat): composer, transcript rendering, run activity, rewind and fork, Talk, and hosted embeds.
+- <a id="download-files" />[Panels and docks](/web/control-ui/panels): Details, Subagents, Processes, Files, Ask OpenClaw, the Home dock, the operator terminal, desktop, and the browser panel.
+- [Settings](/web/control-ui/settings): identity, appearance, models, plugins, skills, devices, configuration, logs, updates, MCP, and meetings.
+- [Offline and reconnect](/web/control-ui/offline-and-reconnect): what survives a dropped connection or Gateway restart.
+- [Security model](/web/control-ui/security-model): connection permissions, content security policy, media route auth, and approval links.
+- [Build and develop](/web/control-ui/development): build the UI and run the dev server against a Gateway.
 
-- [Connect and pair](/web/control-ui/connect-and-pair) — pair a browser or phone, reach the UI over Tailscale, and fix a blank page.
-- [Sessions and sidebar](/web/control-ui/sessions-and-sidebar) — sidebar zones, session menus, and the New session page.
-- [Systems workspace](/web/control-ui/sessions-and-sidebar#systems-workspace) — contextual machine navigation and a desktop-first workspace.
-- [Chat](/web/control-ui/chat) — composer controls, the session rail, transcript rendering, and hosted embeds.
-- [Panels and docks](/web/control-ui/panels) — Ask OpenClaw, the Home dock, the operator terminal, and the browser panel.
-- [Settings](/web/control-ui/settings) — identity, appearance, plugins, updates, MCP, activity, and meetings.
-- [Feature and RPC reference](/web/control-ui/feature-reference) — every capability with the Gateway RPC behind it.
-- [Offline and reconnect](/web/control-ui/offline-and-reconnect) — what survives a dropped connection.
-- [Security model](/web/control-ui/security-model) — content security policy, media route auth, and approval links.
-- [Build and develop](/web/control-ui/development) — build the UI and run the dev server against a Gateway.
+Automations and Usage are covered in
+[Managing automations](/automation/cron-jobs/managing-jobs#control-ui-automations-page)
+and [Usage tracking](/concepts/usage-tracking#control-ui-usage-page).
 
-Running the Gateway in Docker? See [Using the Control UI browser](/install/docker#using-the-control-ui-browser) for the browser-equipped image and setup requirements.
+<a id="feedback-and-bug-reports" />
 
-## Where each section moved
+## Feedback and support
 
-Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/web/control-ui#chat-behavior` still resolves. Each entry points at the page that now holds the content.
+To suggest a feature, open **Help** in the sidebar account menu and choose
+**Suggest a feature**. The public GitHub form opens with only the title filled
+in; OpenClaw does not submit it.
 
-- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#session-rail-and-side-chat)
-- <a id="session-links-in-messages" />[Session links in messages](/web/control-ui/chat#session-links-in-messages)
-- <a id="composer-capability-menu" />[Composer capability menu](/web/control-ui/chat#composer-capability-menu)
-- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#chat-behavior)
-- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#source-previews-and-copying-code)
-- <a id="markdown-tables" />[Markdown tables](/web/control-ui/chat#markdown-tables)
-- <a id="mermaid-diagrams" />[Mermaid diagrams](/web/control-ui/chat#mermaid-diagrams)
-- <a id="hosted-embeds" />[Hosted embeds](/web/control-ui/chat#hosted-embeds)
-- <a id="chat-transcript-layout" />[Chat transcript layout](/web/control-ui/chat#chat-transcript-layout)
-- <a id="chat-message-width" />[Chat message width](/web/control-ui/chat#chat-message-width)
-- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#send-and-history-semantics)
-- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode-browser-realtime)
-- <a id="stop-and-abort" />[stop and abort](/web/control-ui/chat#stop-and-abort)
-- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#abort-partial-retention)
-- <a id="strict" />[strict](/web/control-ui/chat#strict)
-- <a id="scripts-default" />[scripts default](/web/control-ui/chat#scripts-default)
-- <a id="trusted" />[trusted](/web/control-ui/chat#trusted)
-- <a id="device-pairing-(first-connection)" />[device pairing (first connection)](</web/control-ui/connect-and-pair#device-pairing-(first-connection)>)
-- <a id="pair-a-mobile-device" />[Pair a mobile device](/web/control-ui/connect-and-pair#pair-a-mobile-device)
-- <a id="runtime-config-endpoint" />[Runtime config endpoint](/web/control-ui/connect-and-pair#runtime-config-endpoint)
-- <a id="pwa-install-and-web-push" />[PWA install and web push](/web/control-ui/connect-and-pair#pwa-install-and-web-push)
-- <a id="tailnet-access-(recommended)" />[tailnet access (recommended)](</web/control-ui/connect-and-pair#tailnet-access-(recommended)>)
-- <a id="insecure-http" />[Insecure HTTP](/web/control-ui/connect-and-pair#insecure-http)
-- <a id="blank-control-ui-page" />[Blank Control UI page](/web/control-ui/connect-and-pair#blank-control-ui-page)
-- <a id="device-pairing-first-connection" />[Device pairing (first connection)](/web/control-ui/connect-and-pair#device-pairing-first-connection)
-- <a id="tailnet-access-recommended" />[Tailnet access (recommended)](/web/control-ui/connect-and-pair#tailnet-access-recommended)
-- <a id="list-pending-requests" />[list pending requests](/web/control-ui/connect-and-pair#list-pending-requests)
-- <a id="approve-by-request-id" />[approve by request id](/web/control-ui/connect-and-pair#approve-by-request-id)
-- <a id="open-mobile-pairing" />[open mobile pairing](/web/control-ui/connect-and-pair#open-mobile-pairing)
-- <a id="connect-the-phone" />[connect the phone](/web/control-ui/connect-and-pair#connect-the-phone)
-- <a id="confirm-the-connection" />[confirm the connection](/web/control-ui/connect-and-pair#confirm-the-connection)
-- <a id="trusted-proxy-note" />[trusted proxy note](/web/control-ui/connect-and-pair#trusted-proxy-note)
-- <a id="build-and-develop-the-ui" />[Build and develop the UI](/web/control-ui/development#build-and-develop-the-ui)
-- <a id="debugging%2Ftesting%3A-dev-server-%2B-remote-gateway" />[debugging%2Ftesting%3A dev server %2B remote gateway](/web/control-ui/development#debugging%2Ftesting%3A-dev-server-%2B-remote-gateway)
-- <a id="debugging/testing-dev-server-+-remote-gateway" />[debugging/testing dev server + remote gateway](/web/control-ui/development#debugging/testing-dev-server-+-remote-gateway)
-- <a id="start-the-ui-dev-server" />[start the ui dev server](/web/control-ui/development#start-the-ui-dev-server)
-- <a id="connect-the-remote-gateway" />[connect the remote gateway](/web/control-ui/development#connect-the-remote-gateway)
-- <a id="origin-security-notes" />[origin security notes](/web/control-ui/development#origin-security-notes)
-- <a id="feature-and-rpc-reference" />[Feature and RPC reference](/web/control-ui/feature-reference#feature-and-rpc-reference)
-- <a id="chat-and-talk" />[chat and talk](/web/control-ui/feature-reference#chat-and-talk)
-- <a id="channels-sessions-memory" />[channels sessions memory](/web/control-ui/feature-reference#channels-sessions-memory)
-- <a id="cron-tasks-plugins-skills-devices-exec-approvals" />[cron tasks plugins skills devices exec approvals](/web/control-ui/feature-reference#cron-tasks-plugins-skills-devices-exec-approvals)
-- <a id="config" />[config](/web/control-ui/feature-reference#config)
-- <a id="usage" />[usage](/web/control-ui/feature-reference#usage)
-- <a id="debug-logs-update" />[debug logs update](/web/control-ui/feature-reference#debug-logs-update)
-- <a id="automations-panel-notes" />[automations panel notes](/web/control-ui/feature-reference#automations-panel-notes)
-- <a id="connection-loss-and-reconnect" />[Connection loss and reconnect](/web/control-ui/offline-and-reconnect#connection-loss-and-reconnect)
-- <a id="openclaw-system-care" />[OpenClaw system care](/web/control-ui/panels#openclaw-system-care)
-- <a id="home-dock" />[Home dock](/web/control-ui/panels#home-dock)
-- <a id="operator-terminal" />[Operator terminal](/web/control-ui/panels#operator-terminal)
-- <a id="browser-panel" />[Browser panel](/web/control-ui/panels#browser-panel)
-- <a id="content-security-policy" />[Content security policy](/web/control-ui/security-model#content-security-policy)
-- <a id="avatar-route-auth" />[Avatar route auth](/web/control-ui/security-model#avatar-route-auth)
-- <a id="assistant-media-route-auth" />[Assistant media route auth](/web/control-ui/security-model#assistant-media-route-auth)
-- <a id="approval-links" />[Approval links](/web/control-ui/security-model#approval-links)
-- <a id="new-session-names" />[New session names](/web/control-ui/sessions-and-sidebar#new-session-names)
-- <a id="new-session-preferences-and-recents" />[New-session preferences and recents](/web/control-ui/sessions-and-sidebar#new-session-preferences-and-recents)
-- <a id="sidebar-navigation" />[Sidebar navigation](/web/control-ui/sessions-and-sidebar#sidebar-navigation)
-- <a id="session-menu" />[Session menu](/web/control-ui/sessions-and-sidebar#session-menu)
-- <a id="session-placement" />[Session placement](/web/control-ui/sessions-and-sidebar#session-placement)
-- <a id="session-icons" />[Session icons](/web/control-ui/sessions-and-sidebar#session-icons)
-- <a id="session-colors" />[Session colors](/web/control-ui/sessions-and-sidebar#session-colors)
-- <a id="new-session-page" />[New session page](/web/control-ui/sessions-and-sidebar#new-session-page)
-- <a id="start-a-native-coding-cli" />[Start a native coding CLI](/web/control-ui/sessions-and-sidebar#start-a-native-coding-cli)
-- <a id="openclaw-chat-workspace-startup" />[OpenClaw Chat workspace startup](/web/control-ui/sessions-and-sidebar#openclaw-chat-workspace-startup)
-- <a id="environment-identity" />[Environment identity](/web/control-ui/settings#environment-identity)
-- <a id="community-invitation" />[Community invitation](/web/control-ui/settings#community-invitation)
-- <a id="personal-identity" />[Personal identity](/web/control-ui/settings#personal-identity)
-- <a id="gateway-host-status" />[Gateway host status](/web/control-ui/settings#gateway-host-status)
-- <a id="language-support" />[Language support](/web/control-ui/settings#language-support)
-- <a id="appearance-themes" />[Appearance themes](/web/control-ui/settings#appearance-themes)
-- <a id="manage-plugins" />[Manage plugins](/web/control-ui/settings#manage-plugins)
-- <a id="updates" />[Updates](/web/control-ui/settings#updates)
-- <a id="apps-and-extensions" />[Apps and extensions](/web/control-ui/settings#apps-and-extensions)
-- <a id="side-panel-keyboard-shortcuts" />[Side panel keyboard shortcuts](/web/control-ui/settings#side-panel-keyboard-shortcuts)
-- <a id="this-mac-(macos-app)" />[This device (macOS and iOS apps)](/web/control-ui/settings#this-mac-macos-app)
-- <a id="custom-plugin-ui" />[Custom plugin UI](/web/control-ui/settings#custom-plugin-ui)
-- <a id="import-assistant-memory" />[Import assistant memory](/web/control-ui/settings#import-assistant-memory)
-- <a id="mcp-page" />[MCP page](/web/control-ui/settings#mcp-page)
-- <a id="activity-tab" />[Activity tab](/web/control-ui/settings#activity-tab)
-- <a id="meetings-page" />[Meetings page](/web/control-ui/settings#meetings-page)
-- <a id="this-mac-macos-app" />[This Mac (macOS app)](/web/control-ui/settings#this-mac-macos-app)
+For setup help, use [official support](https://community.openclaw.ai/). For
+security concerns, use
+[private security reporting](https://github.com/openclaw/openclaw/security/policy).
 
 ## Related
 
-- [Dashboard](/web/dashboard) — gateway dashboard
-- [Health Checks](/gateway/health) — gateway health monitoring
-- [TUI](/web/tui) — terminal user interface
-- [WebChat](/web/webchat) — browser-based chat interface
-- [Codex session catalog and supervision](/plugins/codex-supervision) — the Native Session Discovery settings surface
+- [Dashboard](/web/dashboard): open the dashboard and fix authentication
+- [Health checks](/gateway/health): Gateway health monitoring
+- [TUI](/web/tui): terminal user interface
+- [WebChat](/web/webchat): browser-based chat interface
+- [Codex session catalog and supervision](/plugins/codex-supervision): the Native Session Discovery settings surface

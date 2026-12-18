@@ -1,22 +1,27 @@
 ---
-summary: "Windows support: Windows Hub, native CLI and Gateway, WSL2 gateway setup, node mode, and troubleshooting"
+summary: "Windows Hub (recommended), Tauri download availability, native CLI and Gateway, WSL2, and troubleshooting"
 read_when:
   - Installing OpenClaw on Windows
-  - Choosing between Windows Hub, native Windows, and WSL2
+  - Choosing between Windows Hub, the Tauri desktop app, native Windows, and WSL2
   - Setting up the Windows companion app or Windows node mode
 title: "Windows"
 ---
 
-OpenClaw ships a native **Windows Hub** companion app plus Windows CLI support.
-Use Windows Hub for a desktop app with setup, tray status, chat, Command
-Center diagnostics, and Windows node capabilities. Use the PowerShell
-installer for the CLI/Gateway directly. Use WSL2 for the most
-Linux-compatible Gateway runtime.
+The native **Windows Hub** is the recommended Windows desktop app. It includes
+setup, tray status, chat, Command Center diagnostics, and Windows node
+capabilities. Its setup installs a local Gateway that runs natively on Windows
+when the PC supports it, or in an app-owned WSL distro otherwise. The cross-platform
+**Tauri desktop app** has Windows source support, but its stable Windows downloads
+are paused. Terminal users can use the PowerShell installer or WSL2.
+
+<a id="alternative-windows-hub" />
 
 ## Recommended: Windows Hub
 
 Windows Hub is the native WinUI companion app for Windows 10 20H2+ and
-Windows 11. It installs without administrator privileges and ships signed x64
+Windows 11, maintained in
+[openclaw/openclaw-windows-node](https://github.com/openclaw/openclaw-windows-node).
+It installs without administrator privileges and ships signed x64
 and ARM64 installers from its own release page.
 
 Windows Hub publishes independently from the OpenClaw CLI and Gateway. Download
@@ -27,10 +32,10 @@ or directly via `releases/latest/download`:
 - [OpenClawCompanion-Setup-x64.exe](https://github.com/openclaw/openclaw-windows-node/releases/latest/download/OpenClawCompanion-Setup-x64.exe)
 - [OpenClawCompanion-Setup-arm64.exe](https://github.com/openclaw/openclaw-windows-node/releases/latest/download/OpenClawCompanion-Setup-arm64.exe)
 
-If a link above 404s, visit the [Windows Hub releases page](https://github.com/openclaw/openclaw-windows-node/releases)
-and open the newest stable Windows Hub release. Regular OpenClaw stable releases
-also mirror a pinned, release-validated Windows Hub build; that mirror can lag a
-newer standalone Hub release.
+If a link 404s, open the newest stable release on the
+[Windows Hub releases page](https://github.com/openclaw/openclaw-windows-node/releases).
+OpenClaw stable releases also mirror a pinned Windows Hub build, which can lag
+the standalone Hub release.
 
 After install, launch **OpenClaw Companion** from the Start menu or system
 tray. The installer also adds shortcuts for Gateway Setup, Chat, Settings,
@@ -39,7 +44,7 @@ Check for Updates, and uninstall.
 ### What Windows Hub includes
 
 - System tray status and launch-at-login.
-- First-run setup for a local app-owned WSL Gateway.
+- First-run setup for a local native or app-owned WSL Gateway.
 - Connection settings for local, remote, and SSH-tunneled Gateways.
 - Native chat window plus access to the browser Control UI.
 - Command Center diagnostics for sessions, usage, channels, nodes, pairing,
@@ -52,12 +57,27 @@ Check for Updates, and uninstall.
 ### First launch
 
 On first launch, Windows Hub opens setup when there is no usable saved
-Gateway. The fastest path is **Set up locally**, which provisions an
-app-owned `OpenClawGateway` WSL distro, installs the Gateway inside it, and
-pairs the app. This does not export or mutate your existing Ubuntu distro.
+Gateway. Setup first checks whether this PC supports the native Gateway, then
+offers three choices:
 
-Choose **Advanced setup** or open the Connections tab when you already have a
-Gateway. You can connect to:
+| Choice                             | Choose it when                                                                                     | What setup does                                                                                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Install a local native gateway** | Setup marks it **Recommended**. It is enabled only when Windows reports native support.            | Installs the OpenClaw Gateway package from Microsoft Store with WinGet and runs it directly on Windows in an isolated session. No WSL or Linux distro. |
+| **Install a local Gateway (WSL)**  | Native is unavailable on this PC, or you want the most Linux-compatible runtime.                   | Provisions an app-owned `OpenClawGateway` WSL distro and installs the Gateway inside it. Your existing Ubuntu or other distros are not changed.        |
+| **Connect to an existing Gateway** | You already run a Gateway on this PC, in your own WSL distro, on another machine, or in the cloud. | Connects without installing a Gateway on this PC.                                                                                                      |
+
+Native needs no Linux distro or virtualization, gets Gateway updates from
+Microsoft Store, and runs isolated from your Windows user account. Setup pairs
+the app with whichever Gateway you choose.
+
+Native support depends on a Windows capability, not only the Windows version.
+Windows Server is not supported. When native support is unavailable or cannot be
+verified, native is disabled, WSL is marked **Recommended**, and setup shows
+guidance such as running Windows Update. Native setup uses its own profile, so an
+existing WSL Gateway or default OpenClaw profile is not replaced.
+
+Choose **Remote, local MCP or set up later** below the choices, or open the
+Connections tab later, for other connection types. You can connect to:
 
 - a local Gateway on this PC
 - a WSL Gateway on this PC
@@ -104,26 +124,19 @@ openclaw nodes status
 openclaw nodes describe --node <idOrNameOrIp>
 ```
 
-The two request IDs are distinct. An initial unapproved surface has no effective
-commands. During a pending expansion, approved commands that remain declared and
-allowed can still run. SSH-verified and bootstrap enrollment can approve the
+The two request IDs are distinct. Until the first command surface is approved,
+the node has no commands. SSH-verified and bootstrap enrollment can approve that
 first surface automatically; trusted-network device approval alone does not.
-Later command, capability, or permission expansion still requires approval.
-
-The Gateway only forwards commands the node declares and server policy
-allows. Privacy-sensitive commands such as `screen.record`, `camera.snap`,
-and `camera.clip` need explicit `gateway.nodes.commands.allow` opt-in.
+Later command, capability, or permission expansion still needs approval.
+Privacy-sensitive commands such as `screen.record`, `camera.snap`, and
+`camera.clip` also need explicit `gateway.nodes.commands.allow` opt-in.
 
 ## Local MCP mode
 
-Windows Hub can expose the same Windows-native capability registry as a local
-MCP server on loopback, so local MCP clients can drive Windows capabilities
-without a running OpenClaw Gateway.
-
-Enable it in Windows Hub Settings under the developer/advanced section. The
-app shows the loopback endpoint and bearer token once the server is enabled.
-
-Mode matrix:
+Windows Hub can expose its Windows capabilities as a loopback MCP server, so
+local MCP clients can use them without a running Gateway. Enable it in Windows
+Hub Settings under the developer/advanced section; the app then shows the
+endpoint and bearer token.
 
 | Node mode | MCP server | Behavior                           |
 | --------- | ---------- | ---------------------------------- |
@@ -131,6 +144,54 @@ Mode matrix:
 | on        | off        | Gateway-connected Windows node     |
 | off       | on         | Local MCP server only              |
 | on        | on         | Gateway node plus local MCP server |
+
+<a id="recommended-desktop-app-openclaw" />
+<a id="backup-tauri-desktop-app" />
+
+## Tauri desktop app: Windows downloads paused
+
+The Tauri app hosts the Gateway's Control UI, but **regular OpenClaw releases do
+not currently publish a Windows Tauri installer**. Windows publication is
+[paused in the release workflow](https://github.com/openclaw/openclaw/blob/main/.github/workflows/linux-app-release.yml).
+Do not look for `OpenClaw-<version>-windows-x86_64.exe` or a `windows-stable`
+update channel in current stable releases. The `OpenClaw-<version>-x86_64.zip`
+asset is the Intel macOS app, not a Windows download.
+
+On Windows, use [Windows Hub](#recommended-windows-hub) (a different app),
+the [PowerShell CLI installer](#native-windows-cli-and-gateway), or [WSL2](#wsl2-gateway).
+Tauri desktop-test bundles are a development path, not a stable download.
+
+The notes below apply only if you already have a Windows Tauri build. It shows
+the Control UI in WebView2, which the installer provisions when needed.
+
+### First launch and local Gateway
+
+Choose local setup to install the matching OpenClaw CLI and start its Gateway
+with `openclaw gateway`. The app uses its private Bun runtime; system Node.js and
+npm are not required. Closing the window keeps the app in the tray; the local
+Gateway keeps running as its own service.
+
+**Local setup requires a signed Windows Bun runtime in the app's release.**
+If the app reports “This app does not include a signed Windows Gateway
+runtime,” update to a release with the signed Windows runtime or connect to a
+remote Gateway. Installing system Node.js does not change this.
+
+To use an existing Gateway, enter its URL and token or password, or choose an
+SSH connection. The app opens that Gateway's Control UI. Windows may show an
+unknown-publisher warning for an installer without Authenticode signing; the
+desktop updater verifies Tauri signatures separately.
+
+### Desktop app troubleshooting
+
+- **Signed runtime unavailable:** use a build with a signed Windows runtime,
+  or connect to a remote Gateway.
+- **Download or installation failed:** check your internet connection and proxy,
+  then retry local setup. The error panel retains the installer diagnostics.
+- **Gateway will not start:** use the tray's Gateway controls and inspect
+  `openclaw gateway status --json`. The app-managed CLI launcher is
+  `%USERPROFILE%\.openclaw\bin\openclaw.cmd`; invoke it by its full path
+  if that directory is not on your terminal's `PATH`.
+- **Startup task denied:** see [Gateway Scheduled Task](#gateway-scheduled-task).
 
 ## Native Windows CLI and Gateway
 
@@ -148,62 +209,85 @@ openclaw doctor
 openclaw gateway status --json
 ```
 
-Managed startup uses Windows Scheduled Tasks when available. The task keeps
-the readable `gateway.cmd` script in the OpenClaw state dir but launches it
-through a generated `gateway.vbs` WScript wrapper, so the background Gateway
-does not open a visible console window. If task creation is denied, OpenClaw
-falls back to a per-user Startup-folder login item.
+If PowerShell reports that running scripts is disabled, use [npm's `openclaw.cmd`](/platforms/windows#powershell-execution-policy) and leave the execution policy unchanged.
 
-If you append output redirection to the `gateway.cmd` launch line, quote the
-entire target, for example `>> "%USERPROFILE%\.openclaw\logs\gateway-stdout.log" 2>&1`.
-Complete trailing redirections are excluded from process ownership checks.
-Unquoted environment expansions can leave filename fragments in the Gateway's
-arguments; OpenClaw preserves ambiguous launcher commands and refuses to terminate
-a listener whose ownership cannot be verified. Quote the target before retrying.
+Local `read`, `write`, and `edit` tools accept Git Bash (`/f/...`), Cygwin
+(`/cygdrive/f/...`), and WSL-style (`/mnt/f/...`) drive paths when the Gateway runs
+natively on Windows. These paths resolve to the corresponding Windows drive.
 
-The hidden launcher owns the supervised Gateway process tree. Ending the task
-with `schtasks /end /tn "OpenClaw Gateway"`, `Stop-ScheduledTask`, or Task
-Scheduler's **End** action terminates the Gateway and its descendants. After
-updating an older installation, run `openclaw gateway install --force` to
-regenerate the launcher if the update did not refresh it.
+**New workspace** works with a native Windows Gateway when Git for Windows is on
+`PATH`. Each empty workspace starts from a separate Git repository initialized
+without your global Git configuration, which avoids Git for Windows'
+`'$GIT_DIR' too big` error for deeply nested source repositories. Other Git clients that access the same
+deeply nested repository may need `core.longpaths=true`, for example
+`git -C "<repository>" config core.longpaths true`.
 
-Gateway status and Doctor read the Scheduled Task's numeric current state, independently of the Windows display language or console code page. A previous task exit result does not prove whether it is running now. Queued or unknown tasks do not count as safely stopped for Doctor maintenance. Stop a queued task through its service owner; if inspection is inaccessible, restore Task Scheduler inspection permissions before retrying.
+Agent exec prefers a native PowerShell 7 executable and falls back to Windows
+PowerShell 5.1. Inaccessible Microsoft Store app-execution aliases are skipped because they can
+fail with `spawn EPERM` under the Gateway task. Install PowerShell 7 with the MSI
+or ZIP distribution if unattended exec commands need PowerShell 7 syntax such as `&&`.
 
-Strict maintenance inspection follows the task's registered CMD or VBS launcher, or a directly registered executable with literal arguments, and rechecks its captured definition before using the result. Runtime inspection uses that registered command rather than a default launcher. Direct executable inspection does not grant ownership to rewrite the executable or its task definition. Automatic update service management still reports these custom actions as unavailable and leaves them untouched because it cannot restore a managed launcher; environment expansion and ambiguous argument quoting remain uninspectable. Deep discovery identifies OpenClaw and legacy helpers from executable or launcher evidence; an unrelated task's display name alone does not identify a service. Canonical and selected task names suppress extra-service findings only when the registered action is a modern Gateway; legacy and Node actions remain visible. Doctor reports incomplete inspection separately from services eligible for existing cleanup.
+### Gateway Scheduled Task
 
-Doctor and deep status provide read-only `schtasks /Query` hints for extra Scheduled Tasks, including Node hosts. Discovery shares one 60-second budget across the inventory query and launcher inspection. If it expires, completed discoveries remain available and Doctor reports that some services could not be inspected. Review the registered command and purpose before choosing removal through the service's owner.
+The managed Gateway runs as a Scheduled Task named `OpenClaw Gateway` by default, with the
+current user's S4U principal, boot and logon triggers, normal priority, and a
+`cmd.exe` action that runs the readable `gateway.cmd` script. It can start before
+login without a stored password. S4U does not provide Windows network credentials
+or access to encrypted files; if you need those, keep an operator-configured
+Password task. Reinstall refreshes its launcher files without replacing its
+account, credentials, action, or triggers.
 
-Doctor recognizes the waiting VBS launcher shipped with 2026.9.3 during an owned
-service refresh. Custom launcher behavior still preserves the existing definition.
+- **Boot start needs elevation.** Run installation from an elevated terminal as
+  the intended service user. If the account cannot be identified or task creation
+  is denied, the installer falls back to a desktop task or Startup-folder login
+  item, which starts only after interactive logon. The installer reports the mode
+  it selected. Node hosts keep per-user interactive tasks for desktop access.
+- **Non-elevated refresh.** When a reinstall, update, or `openclaw doctor --fix`
+  cannot replace an existing task, the task is left unchanged and the command
+  names the settings it could not apply. `openclaw doctor --fix` migrates
+  recognized older Gateway definitions to unattended startup and backs up the
+  definition and launcher first. Custom definitions are not changed.
+- **Stopping.** `schtasks /end /tn "OpenClaw Gateway"`, `Stop-ScheduledTask`, or
+  Task Scheduler's **End** action stops the Gateway and its child processes.
+- **Stale launcher.** If an update did not refresh the launcher, or a pnpm global
+  launcher points at a deleted package, run `openclaw gateway install --force`
+  from the current installation. Without `--force`, a registered task can be left
+  unchanged. Reinstallation keeps `.task.xml.bak` and launcher `.bak` recovery
+  files beside the task script.
+- **Startup-folder fallback.** Reinstalling replaces the running process and keeps
+  the login item, so `openclaw gateway install --force --port 28790` applies the
+  new port without waiting for the next login.
+- **Output redirection.** If you append redirection to the `gateway.cmd` launch
+  line, quote the whole target, for example
+  `>> "%USERPROFILE%\.openclaw\logs\gateway-stdout.log" 2>&1`. Unquoted
+  environment expansions can make OpenClaw refuse to stop a listener whose
+  ownership it cannot verify.
+- **Rejected launcher line.** Status and update warnings name the rejected rule
+  and its physical line number, counting blank lines and comments. Use literal
+  values and a single Gateway command on that line, then retry.
+- **Custom actions.** Automatic update service management reports custom task
+  actions as unavailable and leaves them unchanged. Environment expansion and
+  ambiguous argument quoting cannot be inspected.
 
-Doctor compares task definitions using Task Scheduler's defaults. An omitted
-`Enabled` element means `true` for both the task and its logon trigger, so XML
-export differences do not cause drift warnings or failed refresh verification.
-Explicitly disabled tasks and triggers are still reported.
+`openclaw gateway status --deep` and `openclaw doctor --deep` also list sibling
+profiles from the current account's Startup folder and extra Scheduled Tasks,
+including Node hosts, with read-only `schtasks /Query` hints. Review each
+registered command and purpose before you remove it through its owner. Discovery
+shares one 60-second budget; if it expires, Doctor reports the services it could
+not inspect. Before rebuilding a local build, stop any Gateway that runs from its
+`dist`.
 
-The task probe allows Windows PowerShell to inherit or create a console because
-some PowerShell 5.1 hosts fail inspection when console creation is disabled.
-Invoking it from an app without a console can briefly display a console window.
-Without an explicit caller deadline, each probe allows up to 60 seconds for
-PowerShell's cold startup. Registration inspection uses the same native probe
-and shares its budget with any Startup-folder checks. Explicit inspection
-budgets replace the default allowance. Direct lifecycle commands retain their
-existing limits. Access-denied and timeout results remain inspection failures,
-not proof that a task is absent.
-If inspection fails, Doctor and update refusals include the underlying probe
-detail; an empty response identifies the exit code and reports that PowerShell
-produced no output.
+Task inspection runs Windows PowerShell and can briefly show a console window
+when invoked from an app without one. Access-denied and timeout results are
+inspection failures, not proof that a task is absent; restore Task Scheduler
+inspection permissions before retrying. If update preflight still cannot inspect
+the task within the update's `--timeout` budget, the update keeps the service
+definition and skips the automatic restart. Check it with
+`openclaw gateway status --deep`, then restart the Gateway manually.
 
-During previous-Gateway readiness verification, each Scheduled Task runtime probe allows at most five seconds, or the shorter remaining budget. Other service inspections retain their caller's budget, including the longer allowance for verifying that a runtime rebuild is safe.
-
-During update preflight, Scheduled Task inspection uses the update's `--timeout` budget. A registration or runtime timeout retries the complete strict inspection once. If inspection remains unavailable, the update reports the enforced budget and probe detail, preserves the recorded service definition, and skips automatic service restart. Inspect the service with `openclaw gateway status --deep`, then restart it manually after the update. Losing verified ownership after admission blocks the service mutation.
-
-Gateway startup creates private SQLite staging directories through Windows APIs,
-without compiling C# or launching PowerShell for their permissions. The owner,
-SYSTEM, and Administrators retain full access; other inherited access is removed
-at creation. Update restart helpers also avoid runtime C# compilation and
-`Invoke-Expression`. If antivirus software still interrupts a start, include its
-detection name and the output of `openclaw gateway status --json` in your report.
+If antivirus software interrupts a Gateway start, include its detection name and
+the output of `openclaw gateway status --json` in your report. Gateway startup and
+update restart helpers do not compile C# at runtime or use `Invoke-Expression`.
 
 Install the Gateway service:
 
@@ -219,11 +303,26 @@ openclaw onboard --non-interactive --accept-risk --skip-health
 openclaw gateway run
 ```
 
+### Updating from 2026.9.4
+
+The published 2026.9.4 Windows updater cannot complete an update to a release
+that migrates shared state beyond schema 17. The new package refuses the
+migration while the old updater is still running, and a failed stage leaves the
+original package and Gateway in place.
+
+Wait for the updater to exit and review its result. Then create a
+[verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
+and follow the [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)
+from an independent shell. Keep the original service account, package prefix,
+profile, and state/config overrides. Stop the Gateway through its owner before
+replacing the package, run the newly installed Doctor, then start and verify the
+Gateway. Do not lower schema markers or run an older build against migrated data.
+
 ## WSL2 Gateway
 
-WSL2 remains the most Linux-compatible Gateway runtime on Windows. Windows
-Hub can set up an app-owned WSL Gateway for you, or install manually inside
-your own distro.
+WSL2 is the most Linux-compatible Gateway runtime on Windows. Windows Hub can
+set up an app-owned WSL Gateway (see [First launch](#first-launch)), or you can
+install manually inside your own distro.
 
 Manual setup:
 
@@ -282,17 +381,13 @@ wsl --list --verbose
 ```
 
 <Note>
-Two changes from older recipes:
-
-- **`dbus-launch true` instead of `/bin/true`**: on WSL >= 2.6.1.0 a
-  regression ([microsoft/WSL #13416](https://github.com/microsoft/WSL/issues/13416))
-  idle-terminates the distro 15-20 seconds after the last client exits, even
-  with linger enabled. `dbus-launch true` keeps a child-of-init process alive
-  as a workaround (community discussion, [microsoft/WSL #9245](https://github.com/microsoft/WSL/discussions/9245)).
-- **`/ru "$env:USERNAME"` instead of `/ru SYSTEM`**: per-user WSL distros (the
-  default setup) are not visible to the SYSTEM account, so the task appears
-  to run but the distro never starts. Running as your own account avoids
-  this; Windows prompts for your password when the task is created.
+- **`dbus-launch true`, not `/bin/true`**: WSL 2.6.1.0 and later
+  ([microsoft/WSL #13416](https://github.com/microsoft/WSL/issues/13416))
+  stops the distro 15-20 seconds after the last client exits, even with linger
+  enabled. `dbus-launch true` keeps a process alive.
+- **`/ru "$env:USERNAME"`, not `/ru SYSTEM`**: the SYSTEM account cannot see
+  per-user WSL distros, so the task runs but the distro never starts. Windows
+  prompts for your password when you create the task.
 
 </Note>
 
@@ -334,19 +429,51 @@ Notes:
 
 ## Troubleshooting
 
+<a id="powershell-execution-policy" />
+
+### PowerShell refuses to run `openclaw.ps1`
+
+Windows PowerShell with an effective execution policy of Restricted resolves a
+bare `openclaw` command to npm's `openclaw.ps1` shim and stops before OpenClaw
+starts. Leave the execution policy unchanged. The install also includes
+`openclaw.cmd` in that same directory. This is npm's global shim, not the
+desktop app launcher at `%USERPROFILE%\.openclaw\bin\openclaw.cmd`. For the
+default npm prefix:
+
+```powershell
+& "$env:APPDATA\npm\openclaw.cmd" --version
+& "$env:APPDATA\npm\openclaw.cmd" doctor --generate-gateway-token
+```
+
+If the error names a different `openclaw.ps1` path, that directory is the npm
+prefix. Run the `openclaw.cmd` beside it:
+
+```powershell
+$shim = (Get-Command openclaw.ps1).Source
+& (Join-Path (Split-Path $shim) "openclaw.cmd") doctor --generate-gateway-token
+```
+
+Doctor can ask to pause the managed Gateway while you review repairs. If you
+accept, Doctor restores the previous service state when it finishes. A new token disconnects clients that still use the previous
+secret.
+
+### The Gateway Scheduled Task is disabled
+
+`openclaw gateway status` and Doctor report a registered but **DISABLED** task.
+Run `openclaw gateway start` or `openclaw doctor --fix` with the installation's
+profile and state/config overrides to re-enable and start it. A task that
+OpenClaw cannot verify as its own is left unchanged with an explanation.
+
 ### The Scheduled Task stops before the Gateway is ready
 
 Run `openclaw gateway status --json`, then inspect the local [Gateway log](/gateway/logging).
-Entries from `gateway/task-supervisor` record the child exit code, signal, and
-the last 8,192 characters of stderr, including failures before Gateway logging
-starts. Child stdout is discarded. A failed child or supervisor exits nonzero;
-an intentional clean stop still exits zero. A successful task result alone does
-not prove the Gateway is healthy.
+Entries from `gateway/task-supervisor` record the exit code, signal, and the
+last 8,192 characters of stderr, including failures before Gateway logging
+starts. A successful task result alone does not prove the Gateway is healthy.
 
 Task Scheduler's [`RestartOnFailure` policy](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tsch/2ff4aa5a-7bc4-449f-bbb1-27475645867f)
-retries failed start conditions or action launches. Do not rely on it to restart
-a Gateway that launches successfully and then exits with an error, such as an
-occupied port. Fix the logged cause, then run `openclaw gateway start`.
+does not restart a Gateway that launches and then exits with an error, such as
+an occupied port. Fix the logged cause, then run `openclaw gateway start`.
 
 ### The tray icon does not appear
 
@@ -365,6 +492,11 @@ notepad "$env:LOCALAPPDATA\OpenClawTray\Logs\Setup\easy-setup-latest.txt"
 Common causes: disabled WSL, blocked virtualization, stale app-owned WSL
 state, or a network failure while installing the Gateway package.
 
+For native setup, common causes are a missing or blocked WinGet or Microsoft
+Store, or a Gateway that is slow to start the first time. The setup page offers
+**Collect Gateway diagnostics** for a redacted ZIP and **Open terminal** inside
+the isolated Gateway, then **Retry setup**.
+
 ### The app says pairing is required
 
 Approve the operator or node request from the Gateway:
@@ -377,10 +509,8 @@ openclaw devices approve <requestId>
 If the device already had a token, reconnect from the Connections tab after
 approval.
 
-For a node request, complete the separate command-surface approval in
-[Windows node mode](#windows-node-mode): restart paused node mode, then run
-`openclaw nodes pending` and approve its distinct node request ID. Operator-device
-approval alone does not complete that node flow.
+For node mode, also complete the separate node approval in
+[Windows node mode](#windows-node-mode).
 
 ### Web chat cannot reach a remote Gateway
 

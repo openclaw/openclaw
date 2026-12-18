@@ -1,3 +1,4 @@
+import { normalizeOptionalTrimmedStringRecord } from "openclaw/plugin-sdk/collection-input-runtime";
 import {
   CUSTOM_LOCAL_AUTH_MARKER,
   isKnownEnvApiKeyMarker,
@@ -8,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
-import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   LMSTUDIO_DEFAULT_API_KEY_ENV_VAR,
   LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER,
@@ -28,7 +29,6 @@ export function buildLmstudioAuthHeaders(
   params: LmstudioAuthHeadersParams,
 ): Record<string, string> | undefined {
   const headers: Record<string, string> = { ...params.headers };
-  // Runtime auth resolution is strict, but guard known non-secret markers here.
   const apiKey = params.apiKey?.trim();
   const isSyntheticLocalKey = apiKey === LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER;
   if (apiKey && !isSyntheticLocalKey && !isNonSecretApiKeyMarker(apiKey)) {
@@ -43,26 +43,6 @@ export function buildLmstudioAuthHeaders(
     headers["Content-Type"] = "application/json";
   }
   return Object.keys(headers).length > 0 ? headers : undefined;
-}
-
-export function sanitizeLmstudioStringHeaders(
-  headers: unknown,
-): Record<string, string> | undefined {
-  if (!headers || typeof headers !== "object" || Array.isArray(headers)) {
-    return undefined;
-  }
-  const next: Record<string, string> = {};
-  for (const [headerName, headerValue] of Object.entries(headers)) {
-    if (typeof headerValue !== "string") {
-      continue;
-    }
-    const normalized = headerValue.trim();
-    if (!normalized) {
-      continue;
-    }
-    next[headerName] = normalized;
-  }
-  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 function shouldSuppressResolvedRuntimeApiKeyForHeaderAuth(
@@ -134,13 +114,13 @@ export async function resolveLmstudioProviderHeaders(params: {
   headers?: unknown;
   path?: string;
 }): Promise<Record<string, string> | undefined> {
-  const headerInputs = params.headers;
-  if (!headerInputs || typeof headerInputs !== "object" || Array.isArray(headerInputs)) {
+  const headerInputs = asOptionalRecord(params.headers);
+  if (!headerInputs) {
     return undefined;
   }
 
   if (!params.config) {
-    return sanitizeLmstudioStringHeaders(headerInputs);
+    return normalizeOptionalTrimmedStringRecord(headerInputs);
   }
 
   const pathPrefix = params.path ?? "models.providers.lmstudio.headers";
@@ -167,10 +147,6 @@ export async function resolveLmstudioProviderHeaders(params: {
   return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 
-/**
- * Resolves LM Studio API key and provider headers in parallel.
- * Use this as the standard auth setup step before discovery or model load calls.
- */
 export async function resolveLmstudioRequestContext(params: {
   config?: OpenClawConfig;
   agentDir?: string;
@@ -225,7 +201,7 @@ export async function resolveLmstudioRuntimeApiKey(params: {
       [
         "LM Studio API key is required.",
         `Set models.providers.lmstudio.apiKey (for example "${envMarker}")`,
-        `or run "${formatCliCommand("openclaw models auth login --provider lmstudio")}".`,
+        "or add an LM Studio API key in Models.",
       ].join(" "),
     );
   };

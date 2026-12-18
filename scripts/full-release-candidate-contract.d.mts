@@ -10,21 +10,26 @@ export interface FullReleaseCandidateRequest {
     prepublishPluginRegistry: 1;
     sharedImage: 1;
   };
+  packageOnly?: true;
   packagePublished: boolean;
   releaseProfile: string;
   releaseSoak: boolean;
   repository: string;
-  schema: "openclaw.full-release-candidate-request/v2";
+  schema: "openclaw.full-release-candidate-request/v3";
   sharedImagePolicy: string;
   targetSha: string;
   toolingSha: string;
+  upgradeBaseline: string;
   upgradeSurvivorBaselines: string[];
   upgradeSurvivorScenarios: string[];
 }
 
 export type RecordedFullReleaseCandidateRequest =
   | FullReleaseCandidateRequest
-  | (Omit<FullReleaseCandidateRequest, "packagePublished" | "schema"> & {
+  | (Omit<FullReleaseCandidateRequest, "schema" | "upgradeBaseline"> & {
+      schema: "openclaw.full-release-candidate-request/v2";
+    })
+  | (Omit<FullReleaseCandidateRequest, "packagePublished" | "schema" | "upgradeBaseline"> & {
       schema: "openclaw.full-release-candidate-request/v1";
     });
 
@@ -79,13 +84,13 @@ export interface FullReleaseCandidateSharedImage {
 export interface FullReleaseCandidateManifest {
   package: FullReleaseCandidatePackage;
   preparation: FullReleaseCandidatePreparation;
-  prepublishPluginRegistry: FullReleaseCandidatePluginRegistry;
+  prepublishPluginRegistry: FullReleaseCandidatePluginRegistry | null;
   producer: FullReleaseCandidateProducer;
   publisher: FullReleaseCandidatePublisher;
   request: FullReleaseCandidateRequest;
   requestSha256: string;
   schema: "openclaw.full-release-candidate/v2";
-  sharedImage: FullReleaseCandidateSharedImage;
+  sharedImage: FullReleaseCandidateSharedImage | null;
 }
 
 export interface FullReleaseCandidateBinding extends Omit<FullReleaseCandidateManifest, "schema"> {

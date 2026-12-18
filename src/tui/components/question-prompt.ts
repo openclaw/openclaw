@@ -1,4 +1,3 @@
-// Interactive question input keeps answer drafts out of the chat composer and history.
 import {
   CURSOR_MARKER,
   Input,
@@ -22,7 +21,6 @@ function safeText(value: string): string {
   );
 }
 
-/** A secret editor has no undo/kill ring and never passes its value to a renderer. */
 class MaskedQuestionInput {
   private characters: string[] = [];
   private cursor = 0;
@@ -91,7 +89,6 @@ type PromptRow =
   | { kind: "option"; index: number; label: string }
   | { kind: "other" | "confirm" | "skip" | "back"; label: string };
 
-/** One step at a time, with a separate masked editor for secret answers. */
 export class QuestionPrompt implements Component, Focusable {
   focused = false;
   private step = 0;
@@ -101,7 +98,7 @@ export class QuestionPrompt implements Component, Focusable {
   private message = "";
   private pasteBuffer: string | null = null;
   private rejectedSecretPaste = false;
-  private readonly answers: Record<string, string[]> = {};
+  private answers: Record<string, string[]> = {};
   private readonly selections = new Map<number, Set<number>>();
   private readonly freeText = new Map<number, string>();
   private input = new Input();
@@ -160,9 +157,7 @@ export class QuestionPrompt implements Component, Focusable {
 
   private toggle(index: number): void {
     const selected = this.selections.get(this.step) ?? new Set<number>();
-    if (selected.has(index)) {
-      selected.delete(index);
-    } else {
+    if (!selected.delete(index)) {
       selected.add(index);
     }
     this.selections.set(this.step, selected);
@@ -233,8 +228,6 @@ export class QuestionPrompt implements Component, Focusable {
     if (this.closed || isKeyRelease(data)) {
       return;
     }
-    // A paste may arrive in several terminal reads. Its newlines and escape bytes
-    // are text, never submit/collapse shortcuts.
     if (this.editing && (this.pasteBuffer !== null || data.includes("\x1b[200~"))) {
       this.pasteBuffer = (this.pasteBuffer ?? "") + data.replace("\x1b[200~", "");
       const end = this.pasteBuffer.indexOf("\x1b[201~");
@@ -324,12 +317,17 @@ export class QuestionPrompt implements Component, Focusable {
     if (this.closed) {
       return [];
     }
+    const rendered: string[] = [];
+    const appendText = (text: string) => rendered.push(...new Text(text, 0, 0).render(width));
     const question = this.question;
     const seconds = Math.max(0, Math.ceil((this.record.expiresAtMs - Date.now()) / 1_000));
     const lines = [
       theme.header(
         `Question ${this.step + 1}/${this.record.questions.length} · ${safeText(question.header)}`,
       ),
+      ...(this.record.message && this.record.message !== question.question
+        ? [safeText(this.record.message)]
+        : []),
       safeText(question.question),
       theme.dim(`Expires in ${seconds}s`),
     ];
@@ -346,23 +344,19 @@ export class QuestionPrompt implements Component, Focusable {
         lines.push(theme.accent("An existing value will be replaced."));
       }
     }
-    const rendered = new Text(lines.join("\n"), 0, 0).render(width);
+    appendText(lines.join("\n"));
     for (const [index, row] of this.rows().entries()) {
       const selected = !this.editing && index === this.selectedRow;
       const checked = row.kind === "option" && this.selections.get(this.step)?.has(row.index);
       const marker =
         row.kind === "option" && question.multiSelect ? `[${checked ? "x" : " "}] ` : "";
-      rendered.push(
-        ...new Text(
-          (selected ? theme.accent : theme.fg)(`${selected ? "›" : " "} ${marker}${row.label}`),
-          0,
-          0,
-        ).render(width),
+      appendText(
+        (selected ? theme.accent : theme.fg)(`${selected ? "›" : " "} ${marker}${row.label}`),
       );
       if (row.kind === "option") {
         const description = question.options[row.index]?.description;
         if (description) {
-          rendered.push(...new Text(theme.dim(`    ${safeText(description)}`), 0, 0).render(width));
+          appendText(theme.dim(`    ${safeText(description)}`));
         }
       }
       if (row.kind === "other" && (this.editing || this.draft())) {
@@ -374,28 +368,18 @@ export class QuestionPrompt implements Component, Focusable {
         );
       }
     }
-    rendered.push(
-      ...new Text(
-        theme.dim(
-          this.editing
-            ? "Enter next/submit · Tab choices · Esc collapse"
-            : `↑/↓ or numbers select${question.multiSelect ? " · Space toggles" : ""} · Enter confirm · Esc collapse`,
-        ),
-        0,
-        0,
-      ).render(width),
+    appendText(
+      theme.dim(
+        this.editing
+          ? "Enter next/submit · Tab choices · Esc collapse"
+          : `↑/↓ or numbers select${question.multiSelect ? " · Space toggles" : ""} · Enter confirm · Esc collapse`,
+      ),
     );
     if (question.isSecret) {
-      rendered.push(
-        ...new Text(
-          theme.dim("Masked entry · Answer through this prompt, not the composer."),
-          0,
-          0,
-        ).render(width),
-      );
+      appendText(theme.dim("Masked entry · Answer through this prompt, not the composer."));
     }
     if (this.message) {
-      rendered.push(...new Text(theme.error(this.message), 0, 0).render(width));
+      appendText(theme.error(this.message));
     }
     return rendered;
   }
@@ -407,8 +391,6 @@ export class QuestionPrompt implements Component, Focusable {
     this.secretInput.clear();
     this.freeText.clear();
     this.selections.clear();
-    for (const key of Object.keys(this.answers)) {
-      delete this.answers[key];
-    }
+    this.answers = {};
   }
 }

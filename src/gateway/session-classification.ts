@@ -1,4 +1,3 @@
-/** Builds non-sensitive, client-useful classification facts for Gateway session rows. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -18,11 +17,25 @@ import {
   normalizeSessionKeyPreservingOpaquePeerIds,
   parseThreadSessionSuffix,
 } from "../sessions/session-key-utils.js";
+import { isReservedGitHubPublicationSessionKey } from "../shared/session-list-visibility.js";
+
+export function isGitHubPublicationTaskSession(
+  key: string,
+  entry?: { createdVia?: string; createdSurface?: string; parentSessionKey?: string },
+): boolean {
+  return Boolean(
+    entry?.createdSurface === "github-publication" ||
+    (entry?.createdVia === "spawn" &&
+      entry.parentSessionKey &&
+      isReservedGitHubPublicationSessionKey(key)),
+  );
+}
 
 const BACKGROUND_CLASSIFICATIONS = new Set<SessionClassification>([
   "acp",
   "cron",
   "dreaming",
+  "github-publication",
   "harness",
   "heartbeat",
   "hook",
@@ -36,8 +49,7 @@ type GatewaySessionClassification = {
   accountId?: string;
   peerKind?: SessionPeerKind;
   isMain: boolean;
-  // Classification only: this does not change session visibility, sharing,
-  // retention, or authorization semantics.
+  isDock: boolean;
   isBackground: boolean;
 };
 
@@ -66,10 +78,6 @@ function classifyRest(rest: string): SessionClassification {
   );
 }
 
-/**
- * Derive portable facts without exposing peer ids, transcript text, absolute
- * paths, or other data that is not already a session-list field.
- */
 export function sessionClassificationForRow(
   cfg: OpenClawConfig,
   key: string,
@@ -104,6 +112,8 @@ export function sessionClassificationForRow(
     classification = "heartbeat";
   } else if (isMain) {
     classification = "main";
+  } else if (isGitHubPublicationTaskSession(canonicalKey, entry)) {
+    classification = "github-publication";
   } else if (isSubagentSessionKey(canonicalKey)) {
     classification = "subagent";
   } else if (isAcpSessionKey(canonicalKey)) {
@@ -132,6 +142,7 @@ export function sessionClassificationForRow(
     ...(route?.accountId ? { accountId: route.accountId } : {}),
     ...(peerKind ? { peerKind } : {}),
     isMain,
+    isDock: entry?.createdSurface === "plugin-dock",
     isBackground: BACKGROUND_CLASSIFICATIONS.has(classification),
   };
 }

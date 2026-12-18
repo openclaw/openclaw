@@ -1,15 +1,13 @@
-// Chunk-limit enforcement for typed rich blocks: surrogate-safe, wrapper- and
-// caption-preserving splitting against the live-verified Bot API limits.
+import { avoidTrailingHighSurrogateBreak } from "openclaw/plugin-sdk/text-chunking";
 import {
   countRichTextChars,
   measureInputRichBlocks,
+  normalizeInputRichBlocks,
   normalizeRichText,
   type InputRichBlock,
-  type InputRichBlockListItem,
-  type RichBlockTableCell,
   type RichText,
 } from "./rich-block-model.js";
-import { splitTelegramPlainTextChunks, surrogateSafeChunkEnd } from "./rich-plain-fallback.js";
+import { splitTelegramPlainTextChunks } from "./rich-plain-fallback.js";
 
 const TELEGRAM_RICH_MEDIA_LIMIT = 50;
 
@@ -34,6 +32,32 @@ function exceedsRichBlockLimits(size: RichBlockBudget, limits: RichBlockLimits):
 
 type RichTextWrapper = Extract<RichText, { text: RichText }>;
 
+function groupRichBlockItems<T>(
+  items: readonly T[],
+  limits: RichBlockLimits,
+  measure: (item: T) => RichBlockBudget,
+  containerBlocks = 0,
+  firstChunkChars = 0,
+): T[][] {
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let size: RichBlockBudget = { chars: firstChunkChars, blocks: containerBlocks, media: 0 };
+  for (const item of items) {
+    const itemSize = measure(item);
+    if (current.length > 0 && exceedsRichBlockLimits(addRichBlockBudget(size, itemSize), limits)) {
+      chunks.push(current);
+      current = [];
+      size = { chars: 0, blocks: containerBlocks, media: 0 };
+    }
+    current.push(item);
+    size = addRichBlockBudget(size, itemSize);
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
 function wrapRichTextFragment(fragment: RichText, wrappers: readonly RichTextWrapper[]): RichText {
   let node = fragment;
   for (let index = wrappers.length - 1; index >= 0; index -= 1) {
@@ -42,8 +66,6 @@ function wrapRichTextFragment(fragment: RichText, wrappers: readonly RichTextWra
   return node;
 }
 
-// Split a RichText tree into pieces of at most `limit` plain chars, duplicating
-// style/link wrappers across boundaries so link targets survive the split.
 function splitRichTextByChars(text: RichText, limit: number): RichText[] {
   const pieces: RichText[] = [];
   let current: RichText[] = [];
@@ -63,7 +85,11 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
           flush();
         }
         const budget = limit - chars;
-        const end = surrogateSafeChunkEnd(node, Math.min(node.length, offset + budget), offset);
+        const end = avoidTrailingHighSurrogateBreak(
+          node,
+          offset,
+          Math.min(node.length, offset + budget),
+        );
         const fragment = node.slice(offset, end);
         current.push(wrapRichTextFragment(fragment, wrappers));
         chars += fragment.length;
@@ -77,8 +103,11 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
       }
       return;
     }
-    if (node.type === "mathematical_expression" || node.type === "custom_emoji") {
-      // Atomic leaves: never sliced, only placed whole into the current piece.
+    if (
+      node.type === "mathematical_expression" ||
+      node.type === "custom_emoji" ||
+      node.type === "date_time"
+    ) {
       const atomicChars = countRichTextChars(node);
       if (chars > 0 && chars + atomicChars > limit) {
         flush();
@@ -131,8 +160,6 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
       remainingText < 0 ||
       (remainingText === 0 && measureInputRichBlocks(block.blocks).chars > 0)
     ) {
-      // Wrapper text cannot be divided without losing its owner; the existing
-      // plain fallback handles this irreducibly oversized semantic unit.
       return [block];
     }
     const pieces = splitTelegramRichBlocks(block.blocks, {
@@ -140,7 +167,6 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
       blockLimit: Math.max(1, blockLimit - 1),
     });
     if (block.type === "blockquote") {
-      // Attribution belongs at the quote's end, so emit the credit only once.
       return pieces.map((inner, index) =>
         index === pieces.length - 1 && block.credit !== undefined
           ? { type: "blockquote", blocks: inner, credit: block.credit }
@@ -162,67 +188,45 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
     return albumPieces;
   }
   if (block.type === "table") {
-    // Row-splitting a table with rowspans would strand spans across messages;
-    // such tables stay atomic and degrade via the TEXT_TOO_LONG fallback.
     if (block.cells.some((row) => row.some((cell) => (cell.rowspan ?? 1) > 1))) {
       return [block];
     }
     const { caption, ...tableRest } = block;
     const pieces: InputRichBlock[] = [];
-    const pushPiece = (pieceRows: RichBlockTableCell[][]) => {
-      // The caption rides only the first piece.
+    const groups = groupRichBlockItems(
+      block.cells,
+      limits,
+      (row) => ({
+        chars: row.reduce((total, cell) => total + countRichTextChars(cell.text ?? ""), 0),
+        blocks: 1,
+        media: 0,
+      }),
+      1,
+      countRichTextChars(caption ?? ""),
+    );
+    for (const cells of groups) {
       pieces.push(
         pieces.length === 0 && caption !== undefined
-          ? { ...tableRest, cells: pieceRows, caption }
-          : { ...tableRest, cells: pieceRows },
+          ? { ...tableRest, cells, caption }
+          : { ...tableRest, cells },
       );
-    };
-    let rows: RichBlockTableCell[][] = [];
-    let chars = countRichTextChars(caption ?? "");
-    for (const row of block.cells) {
-      const rowChars = row.reduce((total, cell) => total + countRichTextChars(cell.text ?? ""), 0);
-      if (rows.length > 0 && (chars + rowChars > textLimit || rows.length + 2 > blockLimit)) {
-        pushPiece(rows);
-        rows = [];
-        chars = 0;
-      }
-      rows.push(row);
-      chars += rowChars;
-    }
-    if (rows.length > 0) {
-      pushPiece(rows);
     }
     return pieces;
   }
   if (block.type === "list") {
-    const pieces: InputRichBlock[] = [];
-    let items: InputRichBlockListItem[] = [];
-    let size: RichBlockBudget = { chars: 0, blocks: 1, media: 0 };
-    for (const item of block.items) {
-      const measured = measureInputRichBlocks(item.blocks);
-      const itemSize = { ...measured, blocks: measured.blocks + 1 };
-      const nextSize = addRichBlockBudget(size, itemSize);
-      if (items.length > 0 && exceedsRichBlockLimits(nextSize, limits)) {
-        pieces.push({ type: "list", items });
-        items = [];
-        size = { chars: 0, blocks: 1, media: 0 };
-      }
-      items.push(item);
-      size = addRichBlockBudget(size, itemSize);
-    }
-    if (items.length > 0) {
-      pieces.push({ type: "list", items });
-    }
-    return pieces;
+    return groupRichBlockItems(
+      block.items,
+      limits,
+      (item) => {
+        const measured = measureInputRichBlocks(item.blocks);
+        return { ...measured, blocks: measured.blocks + 1 };
+      },
+      1,
+    ).map((items) => ({ type: "list", items }));
   }
-  // Remaining atomic blocks stay intact and degrade through the existing
-  // structural-error plain fallback if Telegram rejects them.
   return [block];
 }
 
-// Chunking is locality-blind for anchors: an anchor_link whose target lands in
-// an earlier chunk renders as an inert link. Accepted trade-off — it needs a
-// >32k message with cross-chunk fragment links, and delivery is unaffected.
 export function splitTelegramRichBlocks(
   blocks: readonly InputRichBlock[],
   options: { blockLimit?: number; textLimit?: number } = {},
@@ -233,26 +237,8 @@ export function splitTelegramRichBlocks(
     return [];
   }
   const limits = { textLimit, blockLimit };
-  const expanded = blocks.flatMap((block) => splitOversizedRichBlock(block, limits));
-  const chunks: InputRichBlock[][] = [];
-  let current: InputRichBlock[] = [];
-  let size: RichBlockBudget = { chars: 0, blocks: 0, media: 0 };
-
-  const flush = () => {
-    if (current.length > 0) {
-      chunks.push(current);
-      current = [];
-      size = { chars: 0, blocks: 0, media: 0 };
-    }
-  };
-  for (const block of expanded) {
-    const blockSize = measureInputRichBlocks([block]);
-    if (current.length > 0 && exceedsRichBlockLimits(addRichBlockBudget(size, blockSize), limits)) {
-      flush();
-    }
-    current.push(block);
-    size = addRichBlockBudget(size, blockSize);
-  }
-  flush();
-  return chunks;
+  const expanded = normalizeInputRichBlocks(blocks).flatMap((block) =>
+    splitOversizedRichBlock(block, limits),
+  );
+  return groupRichBlockItems(expanded, limits, (block) => measureInputRichBlocks([block]));
 }

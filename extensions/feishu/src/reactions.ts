@@ -9,11 +9,6 @@ type FeishuReaction = {
   operatorId: string;
 };
 
-/**
- * Add a reaction (emoji) to a message.
- * @param emojiType - Feishu emoji type, e.g., "SMILE", "THUMBSUP", "HEART"
- * @see https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce
- */
 export async function addReactionFeishu(params: {
   cfg: ClawdbotConfig;
   messageId: string;
@@ -42,9 +37,6 @@ export async function addReactionFeishu(params: {
   return { reactionId };
 }
 
-/**
- * Remove a reaction from a message.
- */
 export async function removeReactionFeishu(params: {
   cfg: ClawdbotConfig;
   messageId: string;
@@ -64,9 +56,6 @@ export async function removeReactionFeishu(params: {
   assertFeishuApiSuccess(response, "Feishu remove reaction failed");
 }
 
-/**
- * List all reactions for a message.
- */
 export async function listReactionsFeishu(params: {
   cfg: ClawdbotConfig;
   messageId: string;

@@ -1,25 +1,32 @@
-/** Resolves provider environment variable candidates and auth evidence from core/plugin metadata. */
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveProviderAuthAliasMap } from "../agents/provider-auth-aliases.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import {
+  getRuntimeConfigSnapshot,
+  resolveRuntimeConfigCacheKey,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
+import {
+  prepareBundledDiscoveryMode,
+  readBundledDiscoveryModeMemoized,
+} from "../plugins/bundled-discovery-state.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createInstalledPluginEnabledPredicate } from "../plugins/installed-plugin-index.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
-import { getPluginCache, retainPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
+import { getPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import {
   isWorkspacePluginAllowedByConfig,
   normalizePluginConfigId,
 } from "../plugins/plugin-config-trust.js";
+import { registerPluginMetadataSnapshotReaders } from "../plugins/plugin-metadata-snapshot-readers.js";
 import {
   loadPluginMetadataSnapshot,
   type PluginMetadataSnapshot,
 } from "../plugins/plugin-metadata-snapshot.js";
 import { hasKind } from "../plugins/slots.js";
 import { appendUniqueEnvVarCandidates } from "../shared/env-var-candidates.js";
+import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 
 const CORE_PROVIDER_AUTH_ENV_VAR_CANDIDATES = {
   anthropic: ["ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"],
@@ -43,7 +50,6 @@ export type ProviderEnvVarLookupParams = {
   metadataSnapshot?: PluginMetadataSnapshot;
 };
 
-/** Manifest-provided evidence that a provider auth credential exists outside config. */
 export type ProviderAuthEvidence = {
   type: "local-file-with-env";
   fileEnvVar?: string;
@@ -54,7 +60,6 @@ export type ProviderAuthEvidence = {
   source?: string;
 };
 
-/** Provider auth lookup maps resolved from plugin metadata and core fallback rules. */
 export type ProviderAuthLookupMaps = {
   aliasMap: Readonly<Record<string, string>>;
   envCandidateMap: Readonly<Record<string, readonly string[]>>;
@@ -75,28 +80,16 @@ function isWorkspacePluginTrustedForProviderEnvVars(
   });
 }
 
-function shouldUsePluginProviderEnvVars(
+function shouldUsePluginProviderMetadata(
   plugin: PluginManifestRecord,
   params: ProviderEnvVarLookupParams | undefined,
+  kind: "env" | "evidence",
 ): boolean {
-  if (plugin.origin !== "workspace" || params?.includeUntrustedWorkspacePlugins !== false) {
-    return true;
-  }
-  // Env-var candidates are hints for lookup/scrubbing, but callers can opt into the same
-  // workspace trust filter used for stronger auth evidence when probing scoped workspaces.
-  return isWorkspacePluginTrustedForProviderEnvVars(plugin, params?.config);
-}
-
-function shouldUsePluginProviderAuthEvidence(
-  plugin: PluginManifestRecord,
-  params: ProviderEnvVarLookupParams | undefined,
-): boolean {
-  if (plugin.origin !== "workspace") {
-    return true;
-  }
-  // Auth evidence can point at local credential files, so workspace plugins must be explicitly
-  // trusted through config before their evidence participates in auth discovery.
-  return isWorkspacePluginTrustedForProviderEnvVars(plugin, params?.config);
+  return (
+    plugin.origin !== "workspace" ||
+    (kind === "env" && params?.includeUntrustedWorkspacePlugins !== false) ||
+    isWorkspacePluginTrustedForProviderEnvVars(plugin, params?.config)
+  );
 }
 
 function appendUniqueAuthEvidence(
@@ -120,13 +113,6 @@ function appendUniqueAuthEvidence(
   }
 }
 
-function appendUniqueProviderRef(target: Set<string>, providerId: string): void {
-  const normalized = normalizeProviderId(providerId);
-  if (normalized) {
-    target.add(normalized);
-  }
-}
-
 function findProviderMetadataSnapshot(
   params?: ProviderEnvVarLookupParams,
   options: { allowSynchronousPolicyRead?: boolean } = {},
@@ -146,13 +132,10 @@ function findProviderMetadataSnapshot(
   if (current) {
     return current;
   }
-  // A deferred configured lookup cannot fall through until its policy has been prepared.
   if (options.allowSynchronousPolicyRead === false) {
     return undefined;
   }
   if (config && normalizePluginsConfig(config.plugins).loadPaths.length === 0) {
-    // Configs without explicit load paths can reuse the process-scoped snapshot; plugin-scoped
-    // configs need fresh metadata so workspace allow/deny decisions are not bypassed.
     const unscopedCurrent = getCurrentPluginMetadataSnapshot({
       env,
       ...(params?.workspaceDir !== undefined ? { workspaceDir: params.workspaceDir } : {}),
@@ -186,7 +169,7 @@ function resolveManifestProviderUsageAuthEnvVarNames(
   const snapshot = resolveProviderMetadataSnapshot(params);
   return uniqueStrings(
     snapshot.plugins
-      .filter((plugin) => shouldUsePluginProviderEnvVars(plugin, params))
+      .filter((plugin) => shouldUsePluginProviderMetadata(plugin, params, "env"))
       .flatMap((plugin) => Object.values(plugin.providerUsageAuthEnvVars ?? {}).flat()),
   );
 }
@@ -198,7 +181,7 @@ function resolveManifestProviderAuthEnvVarCandidates(
 ): Record<string, string[]> {
   const candidates: Record<string, string[]> = {};
   for (const { plugin, envProviders } of snapshot.owners.providerAuthContributions) {
-    if (envProviders.length === 0 || !shouldUsePluginProviderEnvVars(plugin, params)) {
+    if (envProviders.length === 0 || !shouldUsePluginProviderMetadata(plugin, params, "env")) {
       continue;
     }
     for (const provider of envProviders) {
@@ -232,12 +215,10 @@ function resolveManifestRuntimeAuthFacts(
     if (evidenceProviders.length === 0 && fallbackProviderRefs.length === 0) {
       continue;
     }
-    // Package contributions are fixed, but their eligibility follows current config.
-    // Evaluate each contributing owner once without narrowing credential-scrubbing hints.
     if (snapshot.index.plugins.length > 0 && !isEnabled(plugin.id)) {
       continue;
     }
-    if (shouldUsePluginProviderAuthEvidence(plugin, params)) {
+    if (shouldUsePluginProviderMetadata(plugin, params, "evidence")) {
       for (const provider of evidenceProviders) {
         appendUniqueAuthEvidence(evidenceByProvider, provider.id, provider.authEvidence ?? []);
       }
@@ -252,10 +233,9 @@ function resolveManifestRuntimeAuthFacts(
       appendUniqueAuthEvidence(evidenceByProvider, alias, evidence);
     }
   }
-  // Fallback refs keep insertion order; sorting would change one-pass alias-chain expansion.
   for (const [alias, target] of aliasEntries) {
     if (refs.has(target)) {
-      appendUniqueProviderRef(refs, alias);
+      refs.add(alias);
     }
   }
   return {
@@ -264,7 +244,6 @@ function resolveManifestRuntimeAuthFacts(
   };
 }
 
-/** Resolves provider auth env-var candidates from core fallbacks and plugin metadata. */
 export function resolveProviderAuthEnvVarCandidatesCore(
   params?: ProviderEnvVarLookupParams,
 ): Record<string, readonly string[]> {
@@ -279,11 +258,47 @@ export function resolveProviderAuthEnvVarCandidatesCore(
   };
 }
 
-/** Resolves all provider auth lookup maps from a single metadata snapshot. */
 export function resolveProviderAuthLookupMaps(
   params?: ProviderEnvVarLookupParams,
 ): ProviderAuthLookupMaps {
   const snapshot = resolveProviderMetadataSnapshot(params);
+  const config = params?.config;
+  const runtimeRevision =
+    config !== undefined && config === getRuntimeConfigSnapshot()
+      ? resolveRuntimeConfigCacheKey(config)
+      : "";
+  if (config !== undefined && runtimeRevision === "" && !isDeeplyFrozenPlainData(config)) {
+    return computeProviderAuthLookupMaps(params, snapshot);
+  }
+  const key = `${params?.includeUntrustedWorkspacePlugins}:${readBundledDiscoveryModeMemoized(params?.env)}:${runtimeRevision}`;
+  let byConfig = lookupMapsBySnapshot.get(snapshot);
+  if (!byConfig) {
+    byConfig = new WeakMap();
+    lookupMapsBySnapshot.set(snapshot, byConfig);
+  }
+  const configKey = config ?? lookupMapsBySnapshot;
+  let byKey = byConfig.get(configKey);
+  if (!byKey) {
+    byKey = new Map();
+    byConfig.set(configKey, byKey);
+  }
+  let maps = byKey.get(key);
+  if (!maps) {
+    maps = computeProviderAuthLookupMaps(params, snapshot);
+    byKey.set(key, maps);
+  }
+  return maps;
+}
+
+const lookupMapsBySnapshot = new WeakMap<
+  PluginMetadataSnapshot,
+  WeakMap<object, Map<string, ProviderAuthLookupMaps>>
+>();
+
+function computeProviderAuthLookupMaps(
+  params: ProviderEnvVarLookupParams | undefined,
+  snapshot: PluginMetadataSnapshot,
+): ProviderAuthLookupMaps {
   const lookupParams = {
     ...params,
     metadataSnapshot: snapshot,
@@ -301,7 +316,6 @@ export function resolveProviderAuthLookupMaps(
   };
 }
 
-/** Resolves env vars used by setup, default SecretRefs, and broad secret scrubbing. */
 function withSetupEnvOverrides(
   authCandidates: Readonly<Record<string, readonly string[]>>,
 ): Record<string, readonly string[]> {
@@ -311,18 +325,8 @@ function withSetupEnvOverrides(
   };
 }
 
-/**
- * Provider env vars used for setup/default secret refs and broad secret
- * scrubbing. This can include non-model providers and may intentionally choose
- * a different preferred first env var than auth resolution.
- *
- * Bundled provider auth envs come from plugin manifests. The override map here
- * is only for true core/non-plugin providers and a few setup-specific ordering
- * overrides where generic onboarding wants a different preferred env var.
- */
 let providerEnvVarsCache: Record<string, readonly string[]> | undefined;
 
-/** Returns known env var candidates for a provider id or alias. */
 export function getProviderEnvVarsCore(
   providerId: string,
   params?: ProviderEnvVarLookupParams,
@@ -333,17 +337,13 @@ export function getProviderEnvVarsCore(
   const envVars = Object.hasOwn(providerEnvVars, providerId)
     ? providerEnvVars[providerId]
     : undefined;
-  return Array.isArray(envVars) ? [...envVars] : [];
+  return envVars ? [...envVars] : [];
 }
 
-// OPENCLAW_API_KEY authenticates the local OpenClaw bridge itself and must
-// remain available to child bridge/runtime processes.
-/** Lists known provider auth env vars without bridge-only env vars. */
 export function listKnownProviderAuthEnvVarNamesCore(
   params?: ProviderEnvVarLookupParams,
 ): string[] {
   const authCandidates = resolveProviderAuthEnvVarCandidatesCore(params);
-  // Keep auth-only candidates before setup overrides, then append usage-only hints.
   return uniqueStrings([
     ...Object.values(authCandidates).flat(),
     ...Object.values(withSetupEnvOverrides(authCandidates)).flat(),
@@ -351,35 +351,25 @@ export function listKnownProviderAuthEnvVarNamesCore(
   ]);
 }
 
-/** Prepare machine-owned discovery facts before deriving the same provider env-name policy. */
 export async function listKnownProviderAuthEnvVarNamesAsync(
-  params?: ProviderEnvVarLookupParams,
+  params?: Omit<ProviderEnvVarLookupParams, "metadataSnapshot">,
 ): Promise<string[]> {
-  if (params?.metadataSnapshot) {
-    return listKnownProviderAuthEnvVarNamesCore(params);
-  }
   const env = cloneEnvWithPlatformSemantics(params?.env ?? process.env);
   const lookup = { ...params, env };
   const cache = getPluginCache();
-  const release = retainPluginCache(cache);
-  try {
-    return await withPluginCache(cache, async () => {
-      let metadataSnapshot = findProviderMetadataSnapshot(lookup, {
-        allowSynchronousPolicyRead: false,
-      });
-      if (!metadataSnapshot) {
-        const activate = await prepareBundledDiscoveryMode(env);
-        activate();
-        metadataSnapshot = resolveProviderMetadataSnapshot(lookup);
-      }
-      return listKnownProviderAuthEnvVarNamesCore({ ...lookup, metadataSnapshot });
+  return withPluginCache(cache, async () => {
+    let metadataSnapshot = findProviderMetadataSnapshot(lookup, {
+      allowSynchronousPolicyRead: false,
     });
-  } finally {
-    release();
-  }
+    if (!metadataSnapshot) {
+      const activate = await prepareBundledDiscoveryMode(env);
+      activate();
+      metadataSnapshot = resolveProviderMetadataSnapshot(lookup);
+    }
+    return listKnownProviderAuthEnvVarNamesCore({ ...lookup, metadataSnapshot });
+  });
 }
 
-/** Lists secret env vars for auditing and cleanup, independently of provider activation. */
 export function listKnownSecretEnvVarNames(params?: ProviderEnvVarLookupParams): string[] {
   return uniqueStrings([
     "GH_TOKEN",
@@ -389,7 +379,6 @@ export function listKnownSecretEnvVarNames(params?: ProviderEnvVarLookupParams):
   ]);
 }
 
-/** Returns a copy of an env object with denied keys removed case-insensitively. */
 export function omitEnvKeysCaseInsensitive(
   baseEnv: NodeJS.ProcessEnv,
   keys: Iterable<string>,
@@ -412,3 +401,5 @@ export function omitEnvKeysCaseInsensitive(
   }
   return env;
 }
+
+registerPluginMetadataSnapshotReaders({ listKnownProviderAuthEnvVarNamesCore });

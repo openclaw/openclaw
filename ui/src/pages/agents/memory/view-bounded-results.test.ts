@@ -1,55 +1,34 @@
 /* @vitest-environment jsdom */
 
-import { render } from "lit";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import {
-  fullDreamingViewAccess,
-  installDreamingViewTestTranslations,
+  renderMemoryWikiPanelView,
+  createMemoryWikiPanelViewProps,
+  installMemoryWikiPanelViewTestTranslations,
 } from "./view.test-helpers.ts";
-import { createDreamingViewState, renderDreaming } from "./view.ts";
+import { renderMemoryWikiPanel } from "./view.tsx";
+import { createMemoryWikiPanelViewState } from "./wiki-resources.ts";
 
-type DreamingProps = Parameters<typeof renderDreaming>[0];
+afterEach(() => cleanupSolid());
+
+type MemoryWikiPanelProps = Parameters<typeof renderMemoryWikiPanel>[0];
 
 let restoreTranslations = () => {};
 
 beforeAll(() => {
-  restoreTranslations = installDreamingViewTestTranslations();
+  restoreTranslations = installMemoryWikiPanelViewTestTranslations();
 });
 
 afterAll(() => {
   restoreTranslations();
 });
 
-function buildBoundedDashboardProps(tab: "insights" | "wiki"): DreamingProps {
-  const viewState = createDreamingViewState();
-  viewState.activeSubTab = "diary";
-  viewState.activeDiarySubTab = tab;
-  // Count every returned item while rendering only the small selected cluster.
-  viewState.diaryPage = 1;
+function buildBoundedDashboardProps(tab: "insights" | "wiki"): MemoryWikiPanelProps {
+  const viewState = createMemoryWikiPanelViewState();
+  viewState.openReviewPanel = tab;
   const clusterSizes = [2_499, 1];
-  return {
-    access: fullDreamingViewAccess,
-    viewState,
-    active: true,
-    selectedAgentId: "main",
-    shortTermCount: 0,
-    promotedCount: 0,
-    shortTermEntries: [],
-    promotedEntries: [],
-    dreamingOf: null,
-    nextCycle: null,
-    timezone: null,
-    statusError: null,
-    modeSaving: false,
-    dreamDiaryLoading: false,
-    dreamDiaryActionLoading: false,
-    dreamDiaryActionMessage: null,
-    dreamDiaryActionArchivePath: null,
-    dreamDiaryError: null,
-    dreamDiaryContent: null,
-    memoryWikiEnabled: true,
-    wikiImportInsightsLoading: false,
-    wikiImportInsightsError: null,
+  const props: MemoryWikiPanelProps = createMemoryWikiPanelViewProps(viewState, {
     wikiImportInsights:
       tab === "insights"
         ? {
@@ -84,8 +63,6 @@ function buildBoundedDashboardProps(tab: "insights" | "wiki"): DreamingProps {
             })),
           }
         : null,
-    wikiOverviewLoading: false,
-    wikiOverviewError: null,
     wikiOverview:
       tab === "wiki"
         ? {
@@ -117,27 +94,16 @@ function buildBoundedDashboardProps(tab: "insights" | "wiki"): DreamingProps {
             })),
           }
         : null,
-    onRefreshDiary: () => {},
-    onRefreshImports: () => {},
-    onRefreshWikiOverview: () => {},
-    onOpenConfig: () => {},
-    onOpenWikiPage: async () => null,
-    onBackfillDiary: () => {},
-    onCopyDreamingArchivePath: () => {},
-    onDedupeDreamDiary: () => {},
-    onResetDiary: () => {},
-    onResetGroundedShortTerm: () => {},
-    onRepairDreamingArtifacts: () => {},
-    onViewStateChange: () => {},
-  };
+  });
+  return props;
 }
 
 describe("bounded Memory Wiki dashboard results", () => {
   it.each(["insights", "wiki"] as const)("discloses returned and total %s item counts", (tab) => {
     const container = document.createElement("div");
-    render(renderDreaming(buildBoundedDashboardProps(tab)), container);
+    renderMemoryWikiPanelView(buildBoundedDashboardProps(tab), container);
 
-    expect(container.querySelector(".dreams-diary__bounded-result")?.textContent?.trim()).toBe(
+    expect(container.querySelector(".memory-review__panel")?.textContent).toContain(
       "Showing the newest 2,500 of 2,501 items.",
     );
   });

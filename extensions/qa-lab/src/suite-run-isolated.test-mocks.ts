@@ -13,7 +13,8 @@ const mocks = vi.hoisted(() => ({
     response: new Response(null, { status: 204 }),
     release: vi.fn(async () => {}),
   })),
-  startQaGatewayChild: vi.fn(async (_params: unknown) => ({
+  startQaGatewayChild: vi.fn(async (params: { repoRoot: string }) => ({
+    runtimeEnv: { OPENCLAW_STATE_DIR: params.repoRoot },
     baseUrl: "http://127.0.0.1:18789",
     token: "qa-test-token",
     cfg: {},
@@ -21,8 +22,8 @@ const mocks = vi.hoisted(() => ({
     getProcessRssBytes: () => null,
     stop: vi.fn(async () => {}),
   })),
-  writeQaSuiteArtifacts: vi.fn<typeof writeQaSuiteArtifacts>(async () => ({
-    evidence: undefined,
+  writeQaSuiteArtifacts: vi.fn<typeof writeQaSuiteArtifacts>(async (params) => ({
+    evidence: params.recordedEvidence,
     evidencePath: "/qa-output/qa-evidence.json",
     report: "",
     reportPath: "/qa-output/qa-suite-report.md",
@@ -36,9 +37,10 @@ vi.mock("openclaw/plugin-sdk/agent-harness", () => ({
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
   fetchWithSsrFGuard: mocks.fetchWithSsrFGuard,
 }));
+// mock-isolation: isolated suite workers simulate their owned Gateway and cleanup.
 vi.mock("./gateway-child.js", () => ({
   createQaGatewayChild: () => ({
-    start: (params: unknown) => mocks.startQaGatewayChild(params),
+    start: (params: { repoRoot: string }) => mocks.startQaGatewayChild(params),
     stop: async () => ({ process: "confirmed-stopped", errors: [] }),
   }),
 }));

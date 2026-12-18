@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { appendFileSync, createWriteStream, existsSync, mkdirSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runReleaseAgentTurn } from "./agent.ts";
 import type {
@@ -11,15 +11,20 @@ import type {
 } from "./config.ts";
 import {
   CROSS_OS_GATEWAY_STATUS_COMMAND_TIMEOUT_MS,
-  CROSS_OS_GATEWAY_STATUS_RPC_TIMEOUT_MS,
   buildReleaseModelConfigCommands,
   gatewayReadyDeadlineMs,
   installTimeoutMs,
   looksLikeCommitSha,
+  managedGatewayStartupCommandTimeoutMs,
   resolveExplicitBaselineVersion,
   resolveExpectedDevUpdateRef,
   shouldUseManagedGatewayService,
 } from "./config.ts";
+import {
+  resolveGatewayStatusArgs,
+  waitForReleaseGateway,
+  type GatewayReadinessParams,
+} from "./gateway-readiness.ts";
 import {
   installedEntryPath,
   normalizeWindowsInstalledCliPath,
@@ -30,14 +35,12 @@ import { readLogFileSize } from "./logs.ts";
 import {
   canConnectToLoopbackPort,
   captureGatewayProcess,
-  hasChildExited,
   resolveCommandSpawnInvocation,
   runCommand,
   runCommandInvocation,
-  waitForGatewayWithStartupMigrationRestart,
   withAllocatedGatewayPort,
 } from "./process.ts";
-import { formatError, shellEscapeForSh, sleep } from "./shared.ts";
+import { shellEscapeForSh, sleep } from "./shared.ts";
 
 const INSTALLER_CONNECT_TIMEOUT_SECONDS = 10;
 const INSTALLER_REQUEST_TIMEOUT_SECONDS = 120;
@@ -81,6 +84,9 @@ export function resolveInstalledCliInvocation(
     platform: process.platform,
   },
 ) {
+  if (/\.mjs$/iu.test(cliPath)) {
+    return { command: process.execPath, args: [cliPath, ...args], shell: false };
+  }
   const platform = options.platform ?? process.platform;
   if (platform !== "win32") {
     return { command: cliPath, args, shell: false };
@@ -133,7 +139,7 @@ export function buildInstallerSmokeScript(
   const requestTimeoutSeconds = options.requestTimeoutSeconds ?? INSTALLER_REQUEST_TIMEOUT_SECONDS;
   if ((params.platform ?? process.platform) === "win32") {
     return `
-$installerPath = Join-Path ([System.IO.Path]::GetTempPath()) ("openclaw-installer-" + [guid]::NewGuid().ToString("N") + ".ps1")
+$installerPath = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "openclaw-installer-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
   & curl.exe -fsSL --connect-timeout ${connectTimeoutSeconds} --max-time ${requestTimeoutSeconds} -o $installerPath '${powerShellSingleQuote(params.installerUrl)}'
   if ($LASTEXITCODE -ne 0) {
@@ -142,12 +148,15 @@ try {
   $content = [System.IO.File]::ReadAllText($installerPath, [System.Text.Encoding]::UTF8)
   & ([scriptblock]::Create($content)) -Tag '${powerShellSingleQuote(params.installTarget)}' -NoOnboard
 } finally {
-  Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+  try {
+    [System.IO.File]::Delete($installerPath)
+  } catch {
+    Microsoft.PowerShell.Management\\Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+  }
 }
 `;
   }
 
-  // Execute only a complete installer: a timed-out response may still contain an executable prefix.
   return [
     "set -euo pipefail",
     'installer_path="$(mktemp "${TMPDIR:-/tmp}/openclaw-installer-XXXXXX")"',
@@ -165,29 +174,25 @@ export async function runInstallerSmoke(params: {
   logPath: string;
 }) {
   const script = buildInstallerSmokeScript(params);
-  const runScript = process.platform === "win32" ? runPowerShellScript : runPosixShellScript;
-  await runScript(script, {
+  const options = {
     cwd: params.lane.homeDir,
     env: params.env,
     logPath: params.logPath,
     timeoutMs: installTimeoutMs(),
-  });
+  };
+  if (process.platform === "win32") {
+    await runPowerShellScript(script, options);
+  } else {
+    await runCommand("/bin/bash", ["-c", script], options);
+  }
 }
 
-export function buildWindowsPathBootstrapScript(
-  options: { includeCurrentProcessPath?: boolean } = {},
-) {
-  const includeCurrentProcessPath = options.includeCurrentProcessPath !== false;
-  // setup-node provisions the supported runtime in the current process PATH. Keep it ahead of
-  // stale runner image entries while still merging newly persisted user and machine paths.
-  const pathCandidates = includeCurrentProcessPath
-    ? "@($env:Path, $userPath, $machinePath)"
-    : "@($userPath, $machinePath)";
+function buildWindowsPathBootstrapScript() {
   return `
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $segments = New-Object System.Collections.Generic.List[string]
-foreach ($candidate in ${pathCandidates}) {
+foreach ($candidate in @($env:Path, $userPath, $machinePath)) {
   foreach ($segment in ($candidate -split ';')) {
     if ([string]::IsNullOrWhiteSpace($segment)) {
       continue
@@ -374,7 +379,7 @@ export async function resolveInstalledGatewayStopArgs(params: {
     cwd: params.cwd,
     env: params.env,
     logPath: params.logPath,
-    timeoutMs: 15_000,
+    timeoutMs: 2 * 60 * 1000,
   });
   return buildGatewayStopArgsFromHelpText(`${help.stdout}\n${help.stderr}`);
 }
@@ -394,9 +399,6 @@ export async function ensureDevUpdateGitInstall(params: {
     env: params.env,
     logPath: join(params.logsDir, "dev-update-status.log"),
   });
-  // The dev-update lane must prove that `openclaw update --channel dev` landed on
-  // the expected git checkout. Falling back to a manual repair here would hide
-  // updater regressions and turn the suite into a false green.
   verifyDevUpdateStatus(updateStatus.stdout, { ref: params.requestedRef });
   return { cliPath: params.cliPath };
 }
@@ -504,39 +506,11 @@ async function resolveInstalledGatewayStatusArgs(params: {
   logPath: string;
   requireRpc?: boolean;
 }) {
-  const requireRpc = params.requireRpc !== false;
-  try {
-    const help = await runInstalledCli({
-      cliPath: params.cliPath,
-      args: ["gateway", "status", "--help"],
-      cwd: params.cwd,
-      env: params.env,
-      logPath: params.logPath,
-      timeoutMs: 15_000,
-      check: false,
-    });
-    return buildGatewayStatusArgsFromHelpText(`${help.stdout}\n${help.stderr}`, { requireRpc });
-  } catch (error) {
-    appendGatewayStatusHelpProbeFallback(params.logPath, error);
-    return buildGatewayStatusArgsFromHelpText("--require-rpc", { requireRpc });
-  }
-}
-
-export function buildGatewayStatusArgsFromHelpText(
-  helpText: string,
-  options: { requireRpc?: boolean } = {},
-) {
-  const requireRpc = options.requireRpc !== false;
-  if (requireRpc && helpText.includes("--require-rpc")) {
-    return [
-      "gateway",
-      "status",
-      "--require-rpc",
-      "--timeout",
-      String(CROSS_OS_GATEWAY_STATUS_RPC_TIMEOUT_MS),
-    ];
-  }
-  return ["gateway", "status"];
+  return resolveGatewayStatusArgs(
+    (args, timeoutMs) => runInstalledCli({ ...params, args, timeoutMs, check: false }),
+    params.logPath,
+    { requireRpc: params.requireRpc !== false },
+  );
 }
 
 export function buildGatewayStopArgsFromHelpText(helpText: string) {
@@ -546,77 +520,23 @@ export function buildGatewayStopArgsFromHelpText(helpText: string) {
   return ["gateway", "stop"];
 }
 
-export function appendGatewayStatusHelpProbeFallback(logPath: string, error: unknown) {
-  appendFileSync(
-    logPath,
-    `${new Date().toISOString()} gateway status help probe failed; assuming current --require-rpc support: ${formatError(error)}\n`,
+export async function waitForInstalledGateway(
+  params: GatewayReadinessParams & { cliPath: string },
+) {
+  await waitForReleaseGateway(
+    params,
+    (args, timeoutMs) =>
+      runInstalledCli({
+        cliPath: params.cliPath,
+        cwd: params.lane.homeDir,
+        env: params.env,
+        logPath: params.logPath,
+        args,
+        timeoutMs,
+        check: false,
+      }),
+    (logPath) => startManualGatewayFromInstalledCli({ ...params, logPath }),
   );
-}
-
-export async function waitForInstalledGateway(params: {
-  lane: LaneState;
-  cliPath: string;
-  env: NodeJS.ProcessEnv;
-  gateway?: GatewayHandle;
-  gatewayHolder?: { current: GatewayHandle | null };
-  gatewayLogPath?: string;
-  logPath: string;
-}) {
-  if (params.gatewayHolder) {
-    if (!params.gatewayLogPath) {
-      throw new Error("Gateway restart coordination requires a gateway log path.");
-    }
-    const gatewayLogPath = params.gatewayLogPath;
-    await waitForGatewayWithStartupMigrationRestart({
-      gatewayHolder: params.gatewayHolder,
-      restartGateway: () =>
-        startManualGatewayFromInstalledCli({
-          lane: params.lane,
-          cliPath: params.cliPath,
-          env: params.env,
-          logPath: gatewayLogPath,
-        }),
-      waitUntilReady: (gateway) =>
-        waitForInstalledGateway({
-          lane: params.lane,
-          cliPath: params.cliPath,
-          env: params.env,
-          gateway,
-          logPath: params.logPath,
-        }),
-    });
-    return;
-  }
-
-  const statusArgs = await resolveInstalledGatewayStatusArgs({
-    cliPath: params.cliPath,
-    cwd: params.lane.homeDir,
-    env: params.env,
-    logPath: params.logPath,
-  });
-  const deadline = Date.now() + gatewayReadyDeadlineMs();
-  while (Date.now() < deadline) {
-    if (params.gateway && hasChildExited(params.gateway.child)) {
-      throw new Error(`Gateway exited before becoming ready on port ${params.lane.gatewayPort}.`);
-    }
-    const result = await runInstalledCli({
-      cliPath: params.cliPath,
-      args: statusArgs,
-      cwd: params.lane.homeDir,
-      env: params.env,
-      logPath: params.logPath,
-      timeoutMs: CROSS_OS_GATEWAY_STATUS_COMMAND_TIMEOUT_MS,
-      check: false,
-    });
-    if (result.exitCode === 0) {
-      return;
-    }
-    if (params.gateway && hasChildExited(params.gateway.child)) {
-      throw new Error(`Gateway exited before becoming ready on port ${params.lane.gatewayPort}.`);
-    }
-    await sleep(2_000);
-  }
-  throw new Error(`Gateway did not become ready on port ${params.lane.gatewayPort}.`);
 }
 
 export async function waitForInstalledGatewayToStop(params: {
@@ -670,7 +590,7 @@ export async function ensureManagedGatewayReady(params: {
       cwd: params.lane.homeDir,
       env: params.env,
       logPath: params.logPath,
-      timeoutMs: 2 * 60 * 1000,
+      timeoutMs: managedGatewayStartupCommandTimeoutMs(),
       check: false,
     });
   }

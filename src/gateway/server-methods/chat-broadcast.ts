@@ -1,18 +1,27 @@
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
+import {
+  captureChatAbortRegistrationGuard,
+  markChatAbortTerminalOutcome,
+} from "../chat-abort-lifecycle-internal.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import { capLiveAssistantText } from "../live-chat-projector.js";
+import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import type { GatewayBroadcastOpts } from "../server-broadcast-types.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
+import type { NotificationRunFacts } from "./shared-types.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type ChatBroadcastContext = Pick<
   GatewayRequestContext,
   "broadcast" | "nodeSendToSession" | "agentRunSeq"
 > &
-  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState">>;
+  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState" | "broadcastToConnIds">>;
 
 type SideResultPayload = {
   kind: "btw";
@@ -49,10 +58,7 @@ export function resolveGlobalAwareNodeChatDeliveryKeys(params: {
   }
   const scopedAgentId = normalizeAgentId(selectedAgentId);
   const keys = [`agent:${scopedAgentId}:${params.sessionKey}`];
-  if (
-    unscopedOwnerAgentId &&
-    normalizeAgentId(unscopedOwnerAgentId) === normalizeAgentId(scopedAgentId)
-  ) {
+  if (unscopedOwnerAgentId && normalizeAgentId(unscopedOwnerAgentId) === scopedAgentId) {
     keys.push(params.sessionKey);
   }
   return keys;
@@ -79,13 +85,7 @@ export function sendGlobalAwareNodeChatPayload(params: {
   payload: unknown;
   opts?: GatewayBroadcastOpts;
 }): void {
-  const deliveryKeys =
-    params.opts?.sessionKeys ??
-    resolveChatSessionKeys({
-      context: params.context,
-      sessionKey: params.sessionKey,
-      agentId: params.agentId,
-    });
+  const deliveryKeys = params.opts?.sessionKeys ?? resolveChatSessionKeys(params);
   if (deliveryKeys[0]) {
     const opts = params.opts?.sessionKeys
       ? params.opts
@@ -99,22 +99,47 @@ type ChatBroadcastParams = {
   runId: string;
   sessionKey: string;
   agentId?: string;
+  notificationRun?: NotificationRunFacts;
+  privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
 };
+
+function broadcastChatPayload(
+  params: Omit<ChatBroadcastParams, "runId">,
+  event: string,
+  payload: unknown,
+  opts?: GatewayBroadcastOpts,
+): void {
+  params.context.broadcast(event, payload, opts ?? { sessionKeys: resolveChatSessionKeys(params) });
+  sendGlobalAwareNodeChatPayload({ ...params, event, payload, opts });
+}
 
 type ChatTerminal =
   | { state: "final" | "aborted"; message?: Record<string, unknown>; stopReason?: string }
   | {
       state: "error";
       errorMessage?: string;
+      errorDetail?: RpcSourceRef["adapter"]["terminalErrorDetail"];
       stopReason?: string;
       errorKind?: "timeout" | "state_contention";
     };
 
+type ChatTerminalBroadcastParams = ChatBroadcastParams & {
+  terminalEntry: RpcSourceRef | undefined;
+};
+
 type ChatFrame = ChatTerminal | { state: "delta"; text: string };
+
+function projectTerminalMessage(state: string, message: Record<string, unknown> | undefined) {
+  const projected = projectChatDisplayMessage(message);
+  return state === "aborted" && projected && message && ASSISTANT_DISPLAY_CONTENT_FIELD in message
+    ? { ...projected, [ASSISTANT_DISPLAY_CONTENT_FIELD]: projected.content }
+    : projected;
+}
 
 function broadcastChatFrame(
   params: ChatBroadcastParams & ChatFrame,
   liveText?: GatewayBroadcastOpts["liveText"],
+  excludeClientCapability?: GatewayBroadcastOpts["excludeClientCapability"],
 ): void {
   const visibility = getAgentRunContext(params.runId);
   if (visibility?.isControlUiVisible === false && visibility.projectSessionMessages === false) {
@@ -136,12 +161,13 @@ function broadcastChatFrame(
       : params.state !== "error"
         ? {
             state: params.state,
-            message: projectChatDisplayMessage(params.message),
+            message: projectTerminalMessage(params.state, params.message),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
           }
         : {
             state: params.state,
             errorMessage: params.errorMessage,
+            ...(params.errorDetail ? { errorDetail: params.errorDetail } : {}),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
             ...(params.errorKind ? { errorKind: params.errorKind } : {}),
           };
@@ -158,7 +184,13 @@ function broadcastChatFrame(
     (group
       ? { group, settle: params.state === "final" || params.state === "error" ? true : undefined }
       : undefined);
+  const notificationRun =
+    params.state === "delta"
+      ? undefined
+      : (params.notificationRun ?? captureNotificationRunFacts(params.runId));
   const opts: GatewayBroadcastOpts = {
+    ...(excludeClientCapability ? { excludeClientCapability } : {}),
+    ...(notificationRun ? { notificationRun } : {}),
     ...(delivery ? { liveText: delivery } : {}),
     ...(liveText ? { dropIfSlow: true } : {}),
     sessionKeys: resolveChatSessionKeys({
@@ -167,15 +199,34 @@ function broadcastChatFrame(
       agentId: payloadAgentId,
     }),
   };
-  params.context.broadcast("chat", payload, opts);
-  sendGlobalAwareNodeChatPayload({
-    context: params.context,
-    sessionKey: params.sessionKey,
-    agentId: payloadAgentId,
-    event: "chat",
+  const privateDisplay = params.privateDisplay;
+  const privateRecipients = privateDisplay ? new Set([privateDisplay.connId]) : undefined;
+  broadcastChatPayload(
+    { ...params, agentId: payloadAgentId },
+    "chat",
     payload,
-    opts,
-  });
+    privateRecipients ? { ...opts, excludeConnIds: privateRecipients } : opts,
+  );
+  if (privateDisplay && privateRecipients) {
+    params.context.broadcastToConnIds?.(
+      "chat",
+      {
+        ...payload,
+        message: projectChatDisplayMessage(privateDisplay.message),
+        ...(params.state === "delta" ? { deltaText: privateDisplay.deltaText ?? "" } : {}),
+      },
+      privateRecipients,
+      opts,
+    );
+  }
+}
+
+export function broadcastChatQueueNotice(params: ChatBroadcastParams & { text: string }): void {
+  broadcastChatFrame(
+    { ...params, state: "delta" },
+    undefined,
+    GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
+  );
 }
 
 export function broadcastChatDelta(
@@ -193,7 +244,6 @@ export function broadcastChatDelta(
   run.buffer = text;
   run.bufferIsCurrent = params.isCurrent;
   run.liveTextGroup ??= new AbortController();
-  // Command snapshots share the run's bounded queue and retire with its abort owner.
   broadcastChatFrame(
     { ...params, state: "delta", text },
     {
@@ -207,13 +257,21 @@ export function broadcastChatDelta(
   );
 }
 
-export function broadcastChatTerminal(params: ChatBroadcastParams & ChatTerminal): void {
+export function broadcastChatTerminal(params: ChatTerminalBroadcastParams & ChatTerminal): void {
+  if (
+    params.terminalEntry &&
+    !captureChatAbortRegistrationGuard([{ runId: params.runId, entry: params.terminalEntry }])()
+  ) {
+    return;
+  }
+  params.context.chatRunState?.flushPendingText(params.runId);
+  markChatAbortTerminalOutcome(params.terminalEntry);
   broadcastChatFrame(params);
   params.context.agentRunSeq.delete(params.runId);
 }
 
 export function broadcastChatFinal(
-  params: ChatBroadcastParams & { message?: Record<string, unknown> },
+  params: ChatTerminalBroadcastParams & { message?: Record<string, unknown> },
 ): void {
   broadcastChatTerminal({ ...params, state: "final" });
 }
@@ -243,24 +301,15 @@ export function broadcastSideResult(params: {
     ...(payloadAgentId ? { agentId: payloadAgentId } : {}),
     seq,
   };
-  params.context.broadcast("chat.side_result", payload, {
-    sessionKeys: resolveChatSessionKeys({
-      context: params.context,
-      sessionKey: params.payload.sessionKey,
-      agentId: payloadAgentId,
-    }),
-  });
-  sendGlobalAwareNodeChatPayload({
-    context: params.context,
-    sessionKey: params.payload.sessionKey,
-    agentId: payloadAgentId,
-    event: "chat.side_result",
+  broadcastChatPayload(
+    { context: params.context, sessionKey: params.payload.sessionKey, agentId: payloadAgentId },
+    "chat.side_result",
     payload,
-  });
+  );
 }
 
 export function broadcastChatError(
-  params: ChatBroadcastParams & Omit<Extract<ChatTerminal, { state: "error" }>, "state">,
+  params: ChatTerminalBroadcastParams & Omit<Extract<ChatTerminal, { state: "error" }>, "state">,
 ): void {
   broadcastChatTerminal({ ...params, state: "error" });
 }

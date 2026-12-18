@@ -1,4 +1,3 @@
-// Shared provider dispatch type contracts for reply runtime execution.
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginCommandReplyOptions } from "../../plugins/plugin-command-dispatch-contract.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
@@ -11,13 +10,12 @@ import type { GetReplyFromConfig } from "./get-reply.types.js";
 import type {
   ReplyDispatcherOptions,
   ReplyDispatcherWithTypingOptions,
-} from "./reply-dispatcher.js";
+} from "./reply-dispatcher.types.js";
 
 type DispatchReplyContext = MsgContext | FinalizedMsgContext;
 type DispatchReplyOptions = Omit<GetReplyOptions, "onBlockReply" | "onPreparedBlockReply"> &
   PluginCommandReplyOptions;
 
-/** Buffered block dispatcher entry point used by provider reply flows. */
 export type DispatchReplyWithBufferedBlockDispatcher = (params: {
   ctx: DispatchReplyContext;
   cfg: OpenClawConfig;
@@ -28,7 +26,6 @@ export type DispatchReplyWithBufferedBlockDispatcher = (params: {
   dispatchReplyFromConfig?: DispatchReplyFromConfig;
 }) => Promise<DispatchFromConfigResult>;
 
-/** Plain dispatcher entry point used when block buffering is not needed. */
 export type DispatchReplyWithDispatcher = (params: {
   ctx: DispatchReplyContext;
   cfg: OpenClawConfig;

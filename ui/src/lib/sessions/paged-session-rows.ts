@@ -1,11 +1,37 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { SessionCapability, SessionListOptions } from "./index.ts";
 
 const MAX_SESSION_LIST_PASSES = 4;
+
+export async function continueChildSessionRows(
+  sessions: Pick<SessionCapability, "refreshList">,
+  query: SessionListOptions,
+  readWindow: () => GatewaySessionRow[] | number,
+  isCurrent: () => boolean,
+): Promise<GatewaySessionRow[] | null> {
+  let offset = 0;
+  let pass = 1;
+  while (isCurrent()) {
+    const next = readWindow();
+    if (typeof next !== "number") {
+      return next;
+    }
+    if (next > offset) {
+      offset = next;
+    } else {
+      if (++pass > MAX_SESSION_LIST_PASSES) {
+        throw new Error("The child session list kept changing. Try again.");
+      }
+      offset = 0;
+    }
+    await sessions.refreshList(offset ? { ...query, offset, append: true } : query);
+  }
+  return null;
+}
 
 export async function fetchPagedSessionRows(params: {
   list: (offset: number) => Promise<SessionsListResult | null>;
   initialResult?: SessionsListResult | null;
-  resultKind?: "page" | "window";
   isCurrent?: () => boolean;
   mapPageRows?: (rows: GatewaySessionRow[]) => GatewaySessionRow[];
   missingResultError: string;
@@ -17,8 +43,8 @@ export async function fetchPagedSessionRows(params: {
   }
   const rowsByKey = new Map<string, GatewaySessionRow>();
   let expectedTotal: number | undefined;
+  let receivedCount = 0;
   for (let pass = 0; pass < MAX_SESSION_LIST_PASSES; pass += 1) {
-    // Include prefetched rows in first-pass progress so a moving row triggers a retry.
     const rowsBeforePass = rowsByKey.size;
     const seenOffsets = new Set<number>();
     let offset = 0;
@@ -33,24 +59,18 @@ export async function fetchPagedSessionRows(params: {
       if (!result) {
         throw new Error(params.missingResultError);
       }
-      if (params.resultKind === "window") {
-        // Managed pagination already owns accumulated membership. A replacement
-        // must retire old rows instead of completing against a cross-pass union.
-        rowsByKey.clear();
-        expectedTotal = result.totalCount;
-      }
-      // Optional later-page counts must never erase a known larger roster.
-      if (typeof result.totalCount === "number") {
-        expectedTotal = Math.max(expectedTotal ?? 0, result.totalCount);
+      const totalCount = result.totalCount;
+      if (totalCount !== undefined) {
+        expectedTotal = Math.max(expectedTotal ?? 0, totalCount);
       }
       const rows = params.mapPageRows?.(result.sessions) ?? result.sessions;
       for (const row of rows) {
         rowsByKey.set(row.key, row);
       }
+      receivedCount = rowsByKey.size;
       const hasMore =
         result.hasMore ??
-        (typeof result.totalCount === "number" &&
-          offset + result.sessions.length < result.totalCount);
+        (result.totalCount !== undefined && offset + result.sessions.length < result.totalCount);
       if (!hasMore) {
         break;
       }
@@ -64,18 +84,17 @@ export async function fetchPagedSessionRows(params: {
       offset = nextOffset;
     }
     if (
-      (params.resultKind !== "window" && rowsByKey.size === rowsBeforePass) ||
+      rowsByKey.size === rowsBeforePass ||
       expectedTotal === undefined ||
-      rowsByKey.size >= expectedTotal
+      receivedCount >= expectedTotal
     ) {
       break;
     }
-    // Gateway updatedAt sorting can move rows across offset windows between RPCs.
   }
   if (
     params.incompletePaginationError &&
     expectedTotal !== undefined &&
-    rowsByKey.size < expectedTotal
+    receivedCount < expectedTotal
   ) {
     throw new Error(params.incompletePaginationError);
   }

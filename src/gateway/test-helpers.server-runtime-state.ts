@@ -1,18 +1,16 @@
-// Server runtime-state test helper builds minimal gateway runtime state with a
-// configurable plugin registry.
 import { randomUUID } from "node:crypto";
 import { onTestFinished } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
 import { createGatewayHttpTransport } from "./server-runtime-state.js";
 
-/**
- * Runtime-state fixture factory for gateway server tests.
- */
 type GatewayRuntimeStateParams = Omit<Parameters<typeof createGatewayHttpTransport>[0], "clients">;
 
-/** Creates a minimal gateway runtime state with optional plugin registry fixture. */
 export async function createGatewayRuntimeStateForTest(
   pluginRegistry: GatewayRuntimeStateParams["pluginRegistry"] = createEmptyPluginRegistry(),
   overrides: Partial<GatewayRuntimeStateParams> = {},
@@ -38,10 +36,12 @@ export async function createGatewayRuntimeStateForTest(
     logPlugins: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as never,
     ...overrides,
   };
+  setRuntimeConfigSnapshot(params.cfg, params.cfg);
   const connectionState = createGatewayConnectionState({ ...params, bootId: randomUUID() });
   onTestFinished(async () => {
-    connectionState.mentionInbox.dispose();
+    await connectionState.mentionInbox.dispose();
     await params.scheduler.stop();
+    clearRuntimeConfigSnapshot();
   });
   const httpTransport = await createGatewayHttpTransport({
     ...params,

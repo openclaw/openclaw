@@ -30,7 +30,7 @@ describe("DeepSeek onboarding", () => {
     );
 
     const provider = buildDeepSeekProvider();
-    const authored = provider.models.map((model) =>
+    const authored = provider.models.map(({ family: _family, ...model }) =>
       Object.assign({}, model, { id: `operator-${model.id}` }),
     );
     const configured = applyDeepSeekConfig({

@@ -1,7 +1,7 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveDiscordRuntimeBindingConversationId } from "../conversation-identity.js";
 import type { User } from "../internal/discord.js";
-import { resolveDiscordConversationBindingRoute } from "./conversation-binding-route.js";
+import { resolveDiscordConversationBindingRouteAsync } from "./conversation-binding-route.js";
 import type { DiscordMessagePreflightParams } from "./message-handler.preflight.types.js";
 import {
   buildDiscordRoutePeer,
@@ -14,7 +14,9 @@ const loadConversationRuntime = createLazyRuntimeModule(
 );
 
 export async function resolveDiscordPreflightRoute(params: {
-  preflight: DiscordMessagePreflightParams;
+  preflight: Pick<DiscordMessagePreflightParams, "cfg" | "accountId"> & {
+    data: { guild_id?: string };
+  };
   author: User;
   isDirectMessage: boolean;
   isGroupDm: boolean;
@@ -44,7 +46,7 @@ export async function resolveDiscordPreflightRoute(params: {
     userId: params.author.id,
     channelId: params.messageChannelId,
   });
-  const { runtimeRoute, configuredRoute } = resolveDiscordConversationBindingRoute({
+  const { runtimeRoute, configuredRoute } = await resolveDiscordConversationBindingRouteAsync({
     cfg: params.preflight.cfg,
     resolveRoute: route,
     accountId: params.preflight.accountId,
@@ -52,11 +54,8 @@ export async function resolveDiscordPreflightRoute(params: {
     configuredConversationId: params.messageChannelId,
     parentConversationId: params.earlyThreadParentId,
   });
-  let threadBinding = runtimeRoute.bindingRecord ?? undefined;
   const configuredBinding = configuredRoute?.bindingResolution ?? null;
-  if (!threadBinding && configuredBinding) {
-    threadBinding = configuredBinding.record;
-  }
+  const threadBinding = runtimeRoute.bindingRecord ?? configuredBinding?.record;
   const boundSessionKey = conversationRuntime.isPluginOwnedSessionBindingRecord(threadBinding)
     ? ""
     : (runtimeRoute.boundSessionKey ?? threadBinding?.targetSessionKey?.trim());
@@ -75,7 +74,6 @@ export async function resolveDiscordPreflightRoute(params: {
     configuredBinding,
     boundSessionKey,
     effectiveRoute,
-    boundAgentId: boundSessionKey ? effectiveRoute.agentId : undefined,
     baseSessionKey: effectiveRoute.sessionKey,
   };
 }

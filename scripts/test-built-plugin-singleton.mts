@@ -1,9 +1,9 @@
-// Smoke-tests the built plugin loader singleton and bundled plugin runtime overlay.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import { withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { installProcessWarningFilter } from "./process-warning-filter.mts";
@@ -12,6 +12,9 @@ import { prepareBundledPluginRuntime } from "./stage-bundled-plugin-runtime.mts"
 installProcessWarningFilter();
 
 const repoRoot = resolveRepoRoot(import.meta.url);
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-build-smoke-"));
+const smokeEnv = createBuildSmokeEnv(tempRoot);
+Object.assign(process.env, smokeEnv);
 async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
   signal.throwIfAborted();
   const smokeEntryPath = path.join(repoRoot, "dist", "plugins", "build-smoke-entry.js");
@@ -36,7 +39,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
   assert.equal(typeof getPluginModuleLoaderStats, "function", "plugin loader stats missing");
   assert.equal(typeof matchPluginCommand, "function", "matchPluginCommand missing");
 
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-build-smoke-"));
   const pluginId = "build-smoke-plugin";
   const distPluginDir = path.join(repoRoot, "dist", "extensions", pluginId);
   const runtimePluginDir = path.join(repoRoot, "dist-runtime", "extensions", pluginId);
@@ -45,7 +47,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
     clearPluginCommands();
     fs.rmSync(distPluginDir, { recursive: true, force: true });
     fs.rmSync(runtimePluginDir, { recursive: true, force: true });
-    fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 
   process.on("exit", cleanup);
@@ -149,8 +150,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
     clearPluginCommands();
 
     const smsStatsBefore = getPluginModuleLoaderStats();
-    // Prepared runtimes carry this context into late, plugin-scoped loads. Prove that the load-options
-    // projection retains the built-artifact choice instead of reopening source transformation.
     const smsRegistry = loadOpenClawPlugins(
       buildPluginRuntimeLoadOptions(
         resolvePluginRuntimeLoadContext({
@@ -162,7 +161,7 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
             },
           },
           env: {
-            ...process.env,
+            ...smokeEnv,
             OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(repoRoot, "extensions"),
           },
           workspaceDir: tempRoot,
@@ -197,8 +196,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       "compiled SMS runtime reached the source transformer",
     );
 
-    // Exercise the real built load owner with omitted preferences, as provider and
-    // tool callers do. Source-owned metadata must not force source execution.
     const { resolvePluginDiscoveryProvidersRuntime } = await import(
       pathToFileURL(path.join(repoRoot, "dist", "plugins", "provider-discovery.runtime.js")).href
     );
@@ -280,7 +277,7 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       for (const preferBuiltPluginArtifacts of [undefined, false]) {
         const values = {
           config: artifactConfig,
-          env: { ...process.env, OPENCLAW_STATE_DIR: path.join(tempRoot, "artifact-state") },
+          env: { ...smokeEnv, OPENCLAW_STATE_DIR: path.join(tempRoot, "artifact-state") },
           manifestRegistry: artifactManifestRegistry,
           installRecords: {},
           preferBuiltPluginArtifacts,
@@ -322,15 +319,13 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       }
     }
 
-    // Implicit built-host policy leaves installed source alone; explicit true can
-    // use its package-local output. Neither cache call order may contaminate the other.
     for (const [orderIndex, preferences] of [
       [undefined, true],
       [true, undefined],
     ].entries()) {
       const options = {
         config: artifactConfig,
-        env: { ...process.env, OPENCLAW_STATE_DIR: path.join(tempRoot, "artifact-state") },
+        env: { ...smokeEnv, OPENCLAW_STATE_DIR: path.join(tempRoot, "artifact-state") },
         workspaceDir: path.join(tempRoot, `cache-order-${orderIndex}`),
         manifestRegistry: {
           ...artifactManifestRegistry,
@@ -368,7 +363,7 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       cache: false,
       workspaceDir: tempRoot,
       env: {
-        ...process.env,
+        ...smokeEnv,
         OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(repoRoot, "dist-runtime", "extensions"),
       },
       config: {
@@ -398,7 +393,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
     signal.throwIfAborted();
     assert.deepEqual(result, { text: "paired:now" });
 
-    // Keep these imports after the cold native checks so they cannot prewarm the loader.
     const { buildBundleMcpToolsFromCatalog } = await import(
       pathToFileURL(path.join(repoRoot, "dist", "agents", "agent-bundle-mcp-materialize.js")).href
     );
@@ -407,7 +401,7 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       pathToFileURL(path.join(repoRoot, "dist", "plugins", "tool-metadata.js")).href
     );
     signal.throwIfAborted();
-    const { getPluginToolMeta: getSdkPluginToolMeta } = await import(
+    const { getPluginToolMeta: getSdkPluginToolMeta, buildAgentRuntimePlan } = await import(
       pathToFileURL(path.join(repoRoot, "dist", "plugin-sdk", "agent-harness-runtime.js")).href
     );
     signal.throwIfAborted();
@@ -447,6 +441,70 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
       mcpMetadata,
       "public agent-harness-runtime SDK did not read the canonical MCP metadata record",
     );
+
+    const openaiPolicy = await import(
+      pathToFileURL(path.join(repoRoot, "dist", "extensions", "openai", "provider-policy-api.js"))
+        .href
+    );
+    signal.throwIfAborted();
+    assert.equal(typeof openaiPolicy.resolveModelProfileClasses, "function");
+    assert.equal(typeof openaiPolicy.prepareModelProfileExtraParams, "function");
+    assert.deepEqual(
+      openaiPolicy.resolveModelProfileClasses({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        runtime: "codex",
+        task: "chat",
+        classes: ["caller-class", "openclaw:gpt-5-prompt"],
+      }),
+      ["caller-class", "openclaw:openai-gpt-5"],
+    );
+    assert.deepEqual(
+      openaiPolicy.prepareModelProfileExtraParams({
+        defaults: { tools: { parallelCalls: false }, generation: { verbosity: "high" } },
+        extraParams: { temperature: 0.2 },
+      }),
+      { temperature: 0.2, parallel_tool_calls: false, text_verbosity: "high" },
+    );
+
+    const profileStatsBefore = getPluginModuleLoaderStats();
+    const profileParams = {
+      provider: "openai",
+      modelId: "gpt-5.4",
+      harnessRuntime: "codex",
+      workspaceDir: tempRoot,
+      config: { plugins: { enabled: false } },
+      providerRuntimeHandle: {
+        provider: "openai",
+        modelId: "gpt-5.4",
+        workspaceDir: tempRoot,
+        prepared: true,
+      },
+    };
+    const modelPlan = buildAgentRuntimePlan(profileParams);
+    assert.equal(modelPlan.modelProfile?.resolved.profileId, "openclaw/openai-gpt-5");
+    const deferredPlan = buildAgentRuntimePlan({ ...profileParams, modelProfile: undefined });
+    const promptContext = { provider: "openai", modelId: "gpt-5.4", promptMode: "full" };
+    assert.equal(deferredPlan.modelProfile, undefined);
+    assert.equal(deferredPlan.prompt.resolveSystemPromptContribution(promptContext), undefined);
+    const suppliedPrompt = deferredPlan.prompt.resolveSystemPromptContribution(promptContext, {
+      modelProfile: modelPlan.modelProfile,
+    });
+    assert.ok(suppliedPrompt?.stablePrefix?.includes("<persona_latch>"));
+    for (const plan of [modelPlan, deferredPlan]) {
+      assert.equal(plan.transport.extraParams.parallel_tool_calls, true);
+      assert.equal(plan.transport.extraParams.text_verbosity, "low");
+    }
+    assert.equal(deferredPlan.modelProfile, undefined);
+    const profileStatsAfter = getPluginModuleLoaderStats();
+    assert.ok(profileStatsAfter.nativeHits > profileStatsBefore.nativeHits);
+    for (const counter of [
+      "nativeMisses",
+      "sourceTransformForced",
+      "sourceTransformFallbacks",
+    ] as const) {
+      assert.equal(profileStatsAfter[counter], profileStatsBefore[counter]);
+    }
   } finally {
     process.off("exit", cleanup);
     cleanup();
@@ -473,7 +531,6 @@ try {
   await withDistArtifactOwnership(repoRoot, async () => {
     process.on("SIGINT", onSigint);
     process.on("SIGTERM", onSigterm);
-    // Imports cannot be interrupted; keep ownership until each pending read joins.
     await runBuiltPluginSingletonSmoke(controller.signal);
   });
   controller.signal.throwIfAborted();
@@ -485,4 +542,5 @@ try {
 } finally {
   process.off("SIGINT", onSigint);
   process.off("SIGTERM", onSigterm);
+  process.once("exit", () => fs.rmSync(tempRoot, { recursive: true, force: true }));
 }

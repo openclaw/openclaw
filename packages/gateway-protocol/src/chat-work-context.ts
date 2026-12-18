@@ -1,4 +1,3 @@
-/** Bounded, untrusted send-time reference data; never routing or authorization. */
 export const CHAT_WORK_CONTEXT_LIMITS = {
   page: 64,
   title: 96,
@@ -10,6 +9,9 @@ export const CHAT_WORK_CONTEXT_LIMITS = {
   selection: 640,
 } as const;
 
-export type ChatWorkContext = { page: string } & Partial<
-  Record<Exclude<keyof typeof CHAT_WORK_CONTEXT_LIMITS, "page">, string>
->;
+export const CHAT_WORK_CONTEXT_DETAIL_LIMITS = { fields: 4, key: 32, value: 128 } as const;
+
+export type ChatWorkContext = {
+  page: string;
+  detail?: Readonly<Record<string, string>>;
+} & Partial<Record<Exclude<keyof typeof CHAT_WORK_CONTEXT_LIMITS, "page">, string>>;

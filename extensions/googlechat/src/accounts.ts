@@ -39,9 +39,7 @@ export type ResolvedGoogleChatAccount = {
   credentialDiagnostics?: CredentialUnavailableDiagnostic[];
 };
 
-export type GoogleChatConfigAccessorAccount = {
-  config: GoogleChatAccountConfig;
-};
+export type GoogleChatConfigAccessorAccount = Pick<ResolvedGoogleChatAccount, "config">;
 
 const ENV_SERVICE_ACCOUNT = "GOOGLE_CHAT_SERVICE_ACCOUNT";
 const ENV_SERVICE_ACCOUNT_FILE = "GOOGLE_CHAT_SERVICE_ACCOUNT_FILE";
@@ -78,8 +76,6 @@ function mergeGoogleChatAccountConfig(
     serviceAccountFile: _ignoredServiceAccountFile,
     ...defaultAccountShared
   } = defaultAccountConfig;
-  // In multi-account setups, allow accounts.default to provide shared defaults
-  // (for example webhook/audience fields) while preserving top-level and account overrides.
   const botLoopProtection = mergePairLoopGuardConfig(
     defaultAccountShared.botLoopProtection,
     base.botLoopProtection,
@@ -88,7 +84,7 @@ function mergeGoogleChatAccountConfig(
     ...defaultAccountShared,
     ...base,
     ...(botLoopProtection ? { botLoopProtection } : {}),
-  } as GoogleChatAccountConfig;
+  };
 }
 
 export function resolveGoogleChatConfigAccessorAccount(params: {

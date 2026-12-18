@@ -1,15 +1,14 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { TerminalStates, type CallId } from "../types.js";
+import { TerminalStates, type CallId, type CallRecord } from "../types.js";
 import type { CallEndResult, CallManagerContext } from "./context.js";
 import { resolveVoiceCallSecondsTimerDelayMs } from "./timer-delays.js";
-
-// Max-duration and transcript-waiter timers for active voice calls.
 
 type TimerContext = Pick<
   CallManagerContext,
   | "activeCalls"
   | "maxDurationTimers"
+  | "endCallOperations"
   | "config"
   | "transcriptWaiters"
   | "trackCallWork"
@@ -17,11 +16,25 @@ type TimerContext = Pick<
 >;
 type MaxDurationTimerContext = Pick<
   TimerContext,
-  "activeCalls" | "maxDurationTimers" | "config" | "trackCallWork" | "isStopping"
+  | "activeCalls"
+  | "maxDurationTimers"
+  | "endCallOperations"
+  | "config"
+  | "trackCallWork"
+  | "isStopping"
 >;
 type TranscriptWaiterContext = Pick<TimerContext, "transcriptWaiters">;
 
-/** Clear and forget the max-duration timer for a call. */
+export function resolveCallMaxDurationSeconds(
+  call: Pick<CallRecord, "metadata"> | undefined,
+  configuredCap: number,
+): number {
+  const requested = call?.metadata?.maxDurationSeconds;
+  return typeof requested === "number" && Number.isFinite(requested) && requested > 0
+    ? Math.min(requested, configuredCap)
+    : configuredCap;
+}
+
 export function clearMaxDurationTimer(
   ctx: Pick<MaxDurationTimerContext, "maxDurationTimers">,
   callId: CallId,
@@ -33,7 +46,6 @@ export function clearMaxDurationTimer(
   }
 }
 
-/** Start or replace the max-duration timer for a call. */
 export function startMaxDurationTimer(params: {
   ctx: MaxDurationTimerContext;
   callId: CallId;
@@ -44,7 +56,12 @@ export function startMaxDurationTimer(params: {
 
   const maxDurationMs =
     params.timeoutMs === undefined
-      ? resolveVoiceCallSecondsTimerDelayMs(params.ctx.config.maxDurationSeconds)
+      ? resolveVoiceCallSecondsTimerDelayMs(
+          resolveCallMaxDurationSeconds(
+            params.ctx.activeCalls.get(params.callId),
+            params.ctx.config.maxDurationSeconds,
+          ),
+        )
       : resolveTimerTimeoutMs(params.timeoutMs, 1);
   console.log(
     `[voice-call] Starting max duration timer (${Math.ceil(maxDurationMs / 1000)}s) for call ${params.callId}`,
@@ -59,7 +76,18 @@ export function startMaxDurationTimer(params: {
           `[voice-call] Max duration reached (${Math.ceil(maxDurationMs / 1000)}s), ending call ${params.callId}`,
         );
         try {
-          const result = await params.onTimeout(params.callId);
+          const joinedPendingEnd = params.ctx.endCallOperations.has(params.callId);
+          let result = await params.onTimeout(params.callId);
+          const current = params.ctx.activeCalls.get(params.callId);
+          if (
+            !result.success &&
+            joinedPendingEnd &&
+            !params.ctx.isStopping() &&
+            current &&
+            !TerminalStates.has(current.state)
+          ) {
+            result = await params.onTimeout(params.callId);
+          }
           if (!result.success) {
             console.warn(
               `[voice-call] Failed to end max-duration call ${params.callId}: ${result.error ?? "unknown error"}`,
@@ -78,7 +106,6 @@ export function startMaxDurationTimer(params: {
   params.ctx.maxDurationTimers.set(params.callId, timer);
 }
 
-/** Clear and forget a pending final-transcript waiter. */
 export function clearTranscriptWaiter(ctx: TranscriptWaiterContext, callId: CallId): void {
   const waiter = ctx.transcriptWaiters.get(callId);
   if (!waiter) {
@@ -88,7 +115,6 @@ export function clearTranscriptWaiter(ctx: TranscriptWaiterContext, callId: Call
   ctx.transcriptWaiters.delete(callId);
 }
 
-/** Reject a pending transcript waiter during call finalization or error paths. */
 export function rejectTranscriptWaiter(
   ctx: TranscriptWaiterContext,
   callId: CallId,
@@ -102,7 +128,6 @@ export function rejectTranscriptWaiter(
   waiter.reject(new Error(reason));
 }
 
-/** Resolve a transcript waiter when the matching turn's final transcript arrives. */
 export function resolveTranscriptWaiter(
   ctx: TranscriptWaiterContext,
   callId: CallId,
@@ -121,7 +146,6 @@ export function resolveTranscriptWaiter(
   return true;
 }
 
-/** Wait for the next final transcript for a call, optionally scoped to a turn token. */
 export function waitForFinalTranscript(
   ctx: TimerContext,
   callId: CallId,

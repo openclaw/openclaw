@@ -1,9 +1,10 @@
 import type { Token } from "markdown-it";
 import remend, { type RemendOptions } from "remend";
+import { isMarkdownFenceOpener } from "../../../packages/markdown-core/src/fences.js";
 import {
   findMarkdownCodeSpans,
   findMarkdownCodeRegions,
-} from "../../../packages/markdown-core/src/reasoning-tags.js";
+} from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import {
   consumeMarkdownRawHtmlLine,
   findMarkdownRawHtmlRanges,
@@ -11,21 +12,26 @@ import {
   type MarkdownDetailsFrame,
   scanMarkdownDisclosureLine,
 } from "./markdown-details.ts";
+import { displayMathCloser, findUnescapedMathDelimiter, MAX_MATH_SCAN } from "./markdown-math.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
+import {
+  streamingMarkdownState,
+  type FenceMarker,
+  type StreamingMarkdownCursor,
+  type StreamingMarkdownSplit,
+} from "./markdown-streaming-state.ts";
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/u;
 const LINK_REFERENCE_CANDIDATE_RE = /^[ \t]*\[/u;
 const DISCLOSURE_LINE_CANDIDATE_RE = /^[ \t]*<\/?(?:details|summary)(?=[\s>])/iu;
-const STREAMING_CACHE_LIMIT = 8;
 const STREAMING_CONTAINER_TYPES = new Set([
   "bullet_list_open",
   "ordered_list_open",
   "blockquote_open",
 ]);
 
-type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
 type StrippedMarkdownLine = { content: string; offset: number };
 
 function stripMarkdownContainerPrefixes(line: string): StrippedMarkdownLine {
@@ -85,51 +91,23 @@ function updateDetailsStack(
   return tags ? walkMarkdownDisclosureTags(tags, stack, { allowPendingSummary }) : false;
 }
 
-type StreamingMarkdownSplit = {
-  /** End of the stable prefix, outside unfinished block containers. */
-  boundary: number;
-  /** Absolute offset where remend may start, or null while a fence remains open. */
-  tailRepairStart: number | null;
-};
-
-type StreamingMarkdownCursor = {
-  boundary: number;
-  containerOffset: number | null;
-  hasLinkReferenceDefinition: boolean;
-  index: number;
-  lastLiteralOffset: number;
-  lineMode: "fence" | "plain" | null;
-  openFence: FenceMarker | null;
-};
-
-type StreamingMarkdownCacheEntry = {
-  cursor: StreamingMarkdownCursor;
-  markdown: string;
-  rawTail: boolean;
-  result: StreamingMarkdownSplit;
-};
-
-type StreamingMarkdownState = {
-  input?: { source: string; normalized: string };
-  split?: StreamingMarkdownCacheEntry;
-  rendered?: { options: string; markdown: string; html: string };
-};
-const streamingCache = new Map<string, StreamingMarkdownState>();
-
-export function streamingMarkdownState(streamKey?: string): StreamingMarkdownState | undefined {
-  if (!streamKey) {
-    return undefined;
+export function hasStreamingMarkdownHtml(markdown: string): boolean {
+  let index = markdown.indexOf("<");
+  if (index === -1) {
+    return false;
   }
-  const state = streamingCache.get(streamKey) ?? {};
-  streamingCache.delete(streamKey);
-  streamingCache.set(streamKey, state);
-  if (streamingCache.size > STREAMING_CACHE_LIMIT) {
-    const oldest = streamingCache.keys().next().value;
-    if (oldest !== undefined) {
-      streamingCache.delete(oldest);
+  for (const [start, end] of findMarkdownCodeSpans(markdown)) {
+    if (index < start) {
+      return true;
+    }
+    if (index < end) {
+      index = markdown.indexOf("<", end);
+    }
+    if (index === -1) {
+      return false;
     }
   }
-  return state;
+  return true;
 }
 
 function findStreamingCodeSpans(markdown: string, start: number): Array<[number, number]> {
@@ -145,9 +123,7 @@ function findCompletedStreamingContainerBoundary(
   markdown: string,
   start: number,
 ): { boundary: number; containerOffset: number | null } | undefined {
-  // An unfinished line can still become another item or an indented continuation.
   const source = markdown.slice(start, markdown.lastIndexOf("\n") + 1);
-  // Progress rendering can remove HTML separators and join their surrounding lists.
   if (source.includes("<")) {
     return undefined;
   }
@@ -213,14 +189,16 @@ function scanStableStreamingMarkdown(
     lastLiteralOffset: 0,
     lineMode: null,
     openFence: null,
+    mathCloser: null,
+    mathScanEnd: 0,
   },
 ): { cursor: StreamingMarkdownCursor; rawTail: boolean; result: StreamingMarkdownSplit } {
   let { boundary, containerOffset, hasLinkReferenceDefinition, index, lastLiteralOffset } = cursor;
   let lineMode = cursor.lineMode;
   let openFence = cursor.openFence;
+  let mathCloser = cursor.mathCloser;
+  let mathScanEnd = cursor.mathScanEnd;
   const detailsStack: MarkdownDetailsFrame[] = [];
-  // Completed literal blocks cannot gain indentation ownership from later prose. Keep
-  // open containers and unfinished fences intact when parsing the retained suffix.
   const codeStart = cursor.openFence
     ? 0
     : Math.min(cursor.lastLiteralOffset, cursor.containerOffset ?? cursor.lastLiteralOffset);
@@ -257,10 +235,15 @@ function scanStableStreamingMarkdown(
         lastLiteralOffset,
         lineMode,
         openFence,
+        mathCloser,
+        mathScanEnd,
       };
       continue;
     }
     const line = markdownLocal.slice(index, nextLineBreak === -1 ? lineEnd : nextLineBreak);
+    if (mathCloser && (index >= mathScanEnd || isMarkdownFenceOpener(line))) {
+      mathCloser = null;
+    }
     const lineFence = openFence;
     let rawHtmlLine = false;
 
@@ -269,6 +252,19 @@ function scanStableStreamingMarkdown(
         openFence = null;
         lastLiteralOffset = lineEnd;
         if (detailsStack.length === 0) {
+          boundary = lineEnd;
+        }
+      }
+    } else if (mathCloser) {
+      const content = line.trimStart();
+      const closeIndex = findUnescapedMathDelimiter(content, mathCloser, 0);
+      if (
+        closeIndex >= 0 &&
+        index + line.length - content.length + closeIndex < mathScanEnd &&
+        !content.slice(closeIndex + 2).trim()
+      ) {
+        mathCloser = null;
+        if (detailsStack.length === 0 && nextLineBreak !== -1) {
           boundary = lineEnd;
         }
       }
@@ -281,7 +277,6 @@ function scanStableStreamingMarkdown(
         LIST_ITEM_OPEN_RE.test(line) &&
         (!rawHtmlRange || rawHtmlRange[0] === index)
       ) {
-        // A list-looking line can belong to preceding prose or a disclosure.
         containerOffset = boundary;
       }
       if (rawHtmlLine) {
@@ -294,6 +289,12 @@ function scanStableStreamingMarkdown(
           openFence = openingFence;
           lastLiteralOffset = lineEnd;
         } else {
+          const content = line.trimStart();
+          const closer = displayMathCloser(content);
+          if (closer && findUnescapedMathDelimiter(content, closer, 2) < 0) {
+            mathCloser = closer;
+            mathScanEnd = index + line.length - content.length + 2 + MAX_MATH_SCAN;
+          }
           if (DISCLOSURE_LINE_CANDIDATE_RE.test(strippedLine.content)) {
             updateDetailsStack(
               line,
@@ -315,11 +316,10 @@ function scanStableStreamingMarkdown(
       }
     }
     index = lineEnd;
-    // A raw token at EOF can extend on append; resume only after a later nonliteral line.
     if (
       detailsStack.length === 0 &&
       !rawHtmlLine &&
-      (nextLineBreak !== -1 || canResumeStreamingLine(line, lineFence))
+      (nextLineBreak !== -1 || (!mathCloser && canResumeStreamingLine(line, lineFence)))
     ) {
       lineMode = nextLineBreak === -1 ? (lineFence ? "fence" : "plain") : null;
       resumeCursor = {
@@ -330,6 +330,8 @@ function scanStableStreamingMarkdown(
         lastLiteralOffset,
         lineMode,
         openFence,
+        mathCloser,
+        mathScanEnd,
       };
     }
   }
@@ -347,17 +349,12 @@ function scanStableStreamingMarkdown(
     }
   }
 
-  // A bracket-leading line can start a multiline or escaped reference label.
-  // Keep its complete document together rather than guessing label boundaries.
   if (hasLinkReferenceDefinition) {
     boundary = 0;
   } else if (containerOffset !== null) {
-    // Loose list items and quoted blocks can continue across blank lines.
     boundary = Math.min(boundary, containerOffset);
   }
 
-  // Blank lines inside indented code do not retire the block, and prose repair
-  // must never complete punctuation in any parser-owned code block.
   let lastLiteralEnd = lastLiteralOffset;
   for (const region of codeRegions) {
     if (!region.block) {
@@ -374,14 +371,15 @@ function scanStableStreamingMarkdown(
     rawTail,
     result: {
       boundary,
-      tailRepairStart: openFence ? null : Math.max(boundary, lastLiteralEnd),
+      tailRepairStart: openFence || mathCloser ? null : Math.max(boundary, lastLiteralEnd),
     },
   };
 }
 
 function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolean {
-  const first = stripMarkdownContainerPrefixes(line).content.charAt(0);
-  if (!first) {
+  const content = stripMarkdownContainerPrefixes(line).content;
+  const first = content.charAt(0);
+  if (!first || (!fence && (content === "$" || content === "\\"))) {
     return false;
   }
   return fence ? first !== fence.marker : !/[\s`~<[\]*+\-\d>]/u.test(first);
@@ -399,8 +397,6 @@ export function splitStableStreamingMarkdown(
   const stableMarkdown = markdownLocal.slice(0, stablePrefixLength);
   const cached = state.split;
   const append = cached && stableMarkdown.startsWith(cached.markdown);
-  // Appending within an established literal line cannot change its container.
-  // A new line or an ambiguous opener goes back through the native block parser.
   const scanned =
     append && cached.rawTail && !/[\r\n]/u.test(stableMarkdown.slice(cached.markdown.length))
       ? {
@@ -410,18 +406,13 @@ export function splitStableStreamingMarkdown(
         }
       : scanStableStreamingMarkdown(stableMarkdown, append ? cached.cursor : undefined);
   state.split = { ...scanned, markdown: stableMarkdown };
-  // Truncation notices change on every chunk even after their capped content is
-  // fixed; retain the immutable checkpoint and rescan only that short suffix.
   return stablePrefixLength === markdownLocal.length
     ? scanned.result
     : scanStableStreamingMarkdown(markdownLocal, scanned.cursor).result;
 }
 
-// Streaming-tail repair config: math is not rendered by this pipeline, so
-// completing `$$` would inject visible characters into ordinary prose.
 const streamingRemendOptions = { katex: false, linkMode: "text-only" } satisfies RemendOptions;
 
-// repairStart is the splitter-owned literal boundary relative to this tail.
 export function repairStreamingMarkdownTail(tail: string, repairStart: number): string {
   if (repairStart === tail.length) {
     return tail;

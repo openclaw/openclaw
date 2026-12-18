@@ -3,10 +3,10 @@ import {
   type SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-provider";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENROUTER_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import { OPENROUTER_BASE_URL } from "./provider-defaults.js";
 
 const DEFAULT_OPENROUTER_TTS_MODEL = "hexgrad/kokoro-82m";
-const DEFAULT_OPENROUTER_TTS_VOICE = "af_alloy";
 const OPENROUTER_TTS_MODELS = [
   DEFAULT_OPENROUTER_TTS_MODEL,
   "elevenlabs/eleven-turbo-v2",
@@ -15,29 +15,25 @@ const OPENROUTER_TTS_MODELS = [
 ] as const;
 const OPENROUTER_TTS_RESPONSE_FORMATS = ["mp3", "pcm"] as const;
 
-type OpenRouterTtsExtraConfig = {
-  provider?: Record<string, unknown>;
-};
-
 export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
-  return createOpenAiCompatibleSpeechProvider<OpenRouterTtsExtraConfig>({
+  const defaultVoice = OPENROUTER_SPEECH_DEFAULTS.voice;
+  return createOpenAiCompatibleSpeechProvider({
     id: "openrouter",
     label: "OpenRouter",
     autoSelectOrder: 35,
     models: OPENROUTER_TTS_MODELS,
-    voices: [DEFAULT_OPENROUTER_TTS_VOICE],
+    voices: [defaultVoice],
     defaultModel: DEFAULT_OPENROUTER_TTS_MODEL,
-    defaultVoice: DEFAULT_OPENROUTER_TTS_VOICE,
+    defaultVoice,
     defaultBaseUrl: OPENROUTER_BASE_URL,
+    defaultTimeoutMs: 120_000,
     envKey: "OPENROUTER_API_KEY",
+    normalizeSpeed: (speed, model) =>
+      model.startsWith("elevenlabs/") ? Math.min(1.2, Math.max(0.7, speed)) : speed,
     responseFormats: OPENROUTER_TTS_RESPONSE_FORMATS,
-    defaultResponseFormat: "mp3",
+    defaultResponseFormat: OPENROUTER_SPEECH_DEFAULTS.outputFormat,
     voiceCompatibleResponseFormats: ["mp3"],
     baseUrlPolicy: { kind: "canonical", aliases: ["https://openrouter.ai/v1"], allowCustom: true },
-    extraHeaders: {
-      "HTTP-Referer": "https://openclaw.ai",
-      "X-OpenRouter-Title": "OpenClaw",
-    },
     apiErrorLabel: "OpenRouter TTS API error",
     missingApiKeyError: "OpenRouter API key missing",
     readExtraConfig: (raw) => ({ provider: asOptionalRecord(raw?.provider) }),

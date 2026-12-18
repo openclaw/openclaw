@@ -10,16 +10,12 @@ const TELEGRAM_SPOOLED_COMPLETION_RETRY_POLICY: BackoffPolicy = {
   jitter: 0.2,
 };
 
-function isValidUpdateId(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
 export function resolveTelegramUpdateId(update: unknown): number | null {
   if (!update || typeof update !== "object") {
     return null;
   }
   const value = (update as { update_id?: unknown }).update_id;
-  return isValidUpdateId(value) ? value : null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 export function telegramQueueEventId(updateId: number): string {
@@ -36,7 +32,6 @@ export function openTelegramIngressQueue(params: {
   });
 }
 
-/** Backoff for irrevocable-adoption completion retries (bot-message only). */
 export function resolveSpooledUpdatePersistenceRetryDelayMs(attempt: number): number {
   return computeBackoff(TELEGRAM_SPOOLED_COMPLETION_RETRY_POLICY, attempt);
 }

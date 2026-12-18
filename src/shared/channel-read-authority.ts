@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { captureEffectAuthority } from "./effect-authority.js";
 import { resolveGlobalSingleton } from "./global-singleton.js";
 
 type ChannelReadResource = {
@@ -23,23 +24,19 @@ type ChannelReadScope = {
 const completionKey = Symbol.for("openclaw.channelReadAuthority.completion");
 type ScopedReadAuthority = (() => void) & { [completionKey]?: ChannelReadScope };
 
-// Host and installed-plugin SDK chunks must share the same invocation scope.
 const authorityScope = resolveGlobalSingleton(
   Symbol.for("openclaw.channelReadAuthority"),
   () => new AsyncLocalStorage<ScopedReadAuthority>(),
 );
 
-/** Capture at request submission; retain this exact check through queues and retries. */
 export function captureChannelReadAuthority(): (() => void) | undefined {
   return authorityScope.getStore();
 }
 
-/** Internal media ownership; the SDK continues to expose only the callable assertion. */
 export function captureChannelReadScope(): ChannelReadScope | undefined {
   return authorityScope.getStore()?.[completionKey];
 }
 
-/** Preserve the read failure while reporting failures to release its owned output. */
 export async function settleChannelReadResource(resource: ChannelReadResource, accepted: boolean) {
   try {
     await resource.settle(accepted);
@@ -67,7 +64,6 @@ async function settleReadResources(resources: Set<ChannelReadResource>, accepted
   resources.clear();
 }
 
-/** Host-only entry: neither model params nor plugin declarations mint read authority. */
 export async function withChannelReadAuthority<T>(
   assertCurrent: (() => void) | undefined,
   run: () => Promise<T>,
@@ -79,6 +75,7 @@ export async function withChannelReadAuthority<T>(
     onAccepted?.(result);
     return result;
   }
+  const effect = captureEffectAuthority();
   const parent = authorityScope.getStore();
   const parentCompletion = parent?.[completionKey];
   const sourceSignals = [parentCompletion?.signal, signal].filter((source): source is AbortSignal =>
@@ -90,7 +87,7 @@ export async function withChannelReadAuthority<T>(
   const assertAuthority = () => {
     parent?.();
     if (!open) {
-      throw new Error("Channel read authority is no longer active.");
+      throw new Error("Channel read ended. Retry the action.");
     }
     sourceSignal?.throwIfAborted();
     assertCurrent();
@@ -108,7 +105,6 @@ export async function withChannelReadAuthority<T>(
           key: resource.key,
           settle: resource.settle,
           onDelegated: resource.onDelegated,
-          // Keep the originating provider check after the inner callable closes.
           assertCurrent: () => {
             sourceSignal?.throwIfAborted();
             assertCurrent();
@@ -152,19 +148,21 @@ export async function withChannelReadAuthority<T>(
     let result: T;
     try {
       result = await authorityScope.run(scopedAuthority, run);
-    } finally {
-      // Fence both results and errors, including work already issued before revocation.
+    } catch (error) {
+      await effect.initiate(assertAuthority);
+      throw error;
+    }
+    await effect.initiate(() => {
       assertAuthority();
-    }
-    if (parentCompletion) {
-      for (const resource of resources) {
-        parentCompletion.registerResource(resource);
+      if (parentCompletion) {
+        for (const resource of resources) {
+          parentCompletion.registerResource(resource);
+        }
+        resources.clear();
       }
-      resources.clear();
-    }
-    onAccepted?.(result);
-    open = false;
-    // Acceptance is final before teardown; closing a resource does not revoke the read.
+      onAccepted?.(result);
+      open = false;
+    });
     if (resources.size > 0) {
       await settleReadResources(resources, true);
     }

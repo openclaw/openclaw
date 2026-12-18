@@ -4,7 +4,6 @@ import {
   type PreparedMemoryPromptSection,
 } from "../plugins/memory-state.js";
 
-/** Prepare memory prompt state with the same normalized tool context used by assembly. */
 export async function prepareAgentMemoryPrompt(params: {
   enabled: boolean;
   toolNames: Iterable<string>;
@@ -13,6 +12,7 @@ export async function prepareAgentMemoryPrompt(params: {
   agentId?: string;
   agentSessionKey?: string;
   sandboxed?: boolean;
+  projectKey?: string;
 }): Promise<PreparedMemoryPromptSection | undefined> {
   if (!params.enabled) {
     return undefined;
@@ -28,5 +28,6 @@ export async function prepareAgentMemoryPrompt(params: {
     agentId: params.agentId,
     agentSessionKey: params.agentSessionKey,
     sandboxed: params.sandboxed,
+    projectKey: params.projectKey,
   });
 }

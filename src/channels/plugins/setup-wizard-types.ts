@@ -12,14 +12,12 @@ export type ChannelSetupPlugin = {
   meta: ChannelMeta;
   capabilities: ChannelCapabilities;
   config: ChannelConfigAdapter<unknown>;
-  /** Channel-owned typed setup contract. Preferred over the legacy shared input adapter. */
   setupContract?: ChannelOwnedSetupContract;
   /** @deprecated Use setupContract for new plugins. */
   setup?: ChannelSetupAdapter;
   setupWizard?: ChannelSetupWizard | ChannelSetupWizardAdapter;
 };
 
-/** Status block shown before users select channels during setup. */
 export type ChannelSetupWizardStatus = {
   configuredLabel: string;
   unconfiguredLabel: string;
@@ -44,7 +42,6 @@ export type ChannelSetupWizardStatus = {
   ) => number | undefined | Promise<number | undefined>;
 };
 
-/** Snapshot of one credential before prompting or reusing existing config. */
 type ChannelSetupWizardCredentialState = {
   accountConfigured: boolean;
   hasConfiguredValue: boolean;
@@ -63,14 +60,12 @@ type ChannelSetupWizardStepContext = ChannelSetupWizardAccountContext & {
   credentialValues: ChannelSetupWizardCredentialValues;
 };
 
-/** Optional explanatory note shown when its owning step is reached. */
 type ChannelSetupWizardNote = {
   title: string;
   lines: string[];
   shouldShow?: (params: ChannelSetupWizardStepContext) => boolean | Promise<boolean>;
 };
 
-/** Lets a wizard configure an account entirely from existing environment. */
 type ChannelSetupWizardEnvShortcut = {
   prompt: string;
   preferredEnvVar?: string;
@@ -78,9 +73,7 @@ type ChannelSetupWizardEnvShortcut = {
   apply: (params: ChannelSetupWizardAccountContext) => OpenClawConfig | Promise<OpenClawConfig>;
 };
 
-/** Declarative secret/input step for a channel account credential. */
 export type ChannelSetupWizardCredential = {
-  /** Plugin-owned key written into the runtime setup input. */
   inputKey: string;
   providerHint: string;
   credentialLabel: string;
@@ -107,13 +100,10 @@ export type ChannelSetupWizardCredential = {
   ) => OpenClawConfig | Promise<OpenClawConfig>;
 };
 
-/** Declarative text step that can depend on resolved credentials. */
 export type ChannelSetupWizardTextInput = {
-  /** Plugin-owned key written into the runtime setup input. */
   inputKey: string;
   message: string;
   placeholder?: string;
-  /** Mask input and keep any configured value server-side. */
   sensitive?: boolean;
   required?: boolean;
   applyEmptyValue?: boolean;
@@ -146,56 +136,6 @@ export type ChannelSetupWizardAllowFromEntry = {
   id: string | null;
 };
 
-/** Channel-specific resolver for user-entered allowlist targets. */
-type ChannelSetupWizardAllowFrom = {
-  helpTitle?: string;
-  helpLines?: string[];
-  credentialInputKey?: string;
-  message: string;
-  placeholder: string;
-  invalidWithoutCredentialNote: string;
-  parseInputs?: (raw: string) => string[];
-  parseId: (raw: string) => string | null;
-  resolveEntries: (
-    params: ChannelSetupWizardStepContext & {
-      entries: string[];
-    },
-  ) => Promise<ChannelSetupWizardAllowFromEntry[]>;
-  apply: (
-    params: ChannelSetupWizardAccountContext & {
-      allowFrom: string[];
-    },
-  ) => OpenClawConfig | Promise<OpenClawConfig>;
-};
-
-/** Declarative group/DM access policy step used by interactive setup. */
-type ChannelSetupWizardGroupAccess = {
-  label: string;
-  placeholder: string;
-  helpTitle?: string;
-  helpLines?: string[];
-  skipAllowlistEntries?: boolean;
-  currentPolicy: (params: ChannelSetupWizardAccountContext) => ChannelAccessPolicy;
-  currentEntries: (params: ChannelSetupWizardAccountContext) => string[];
-  updatePrompt: (params: ChannelSetupWizardAccountContext) => boolean;
-  setPolicy: (
-    params: ChannelSetupWizardAccountContext & {
-      policy: ChannelAccessPolicy;
-    },
-  ) => OpenClawConfig;
-  resolveAllowlist?: (
-    params: ChannelSetupWizardStepContext & {
-      entries: string[];
-      prompter: Pick<WizardPrompter, "note">;
-    },
-  ) => Promise<unknown>;
-  applyAllowlist?: (
-    params: ChannelSetupWizardAccountContext & {
-      resolved: unknown;
-    },
-  ) => OpenClawConfig;
-};
-
 type ChannelSetupWizardHookContext = ChannelSetupWizardStepContext & {
   runtime: ChannelSetupConfigureContext["runtime"];
   prompter: WizardPrompter;
@@ -207,19 +147,6 @@ type ChannelSetupWizardHookResult = {
   credentialValues?: ChannelSetupWizardCredentialValues;
 } | void;
 
-/** Optional pre-step hook for deriving helper config or credential values. */
-type ChannelSetupWizardPrepare = (
-  params: ChannelSetupWizardHookContext,
-) => ChannelSetupWizardHookResult | Promise<ChannelSetupWizardHookResult>;
-
-/** Optional post-step hook for final validation, writes, or post prompts. */
-type ChannelSetupWizardFinalize = (
-  params: ChannelSetupWizardHookContext & {
-    forceAllowFrom: boolean;
-  },
-) => ChannelSetupWizardHookResult | Promise<ChannelSetupWizardHookResult>;
-
-/** Full declarative setup wizard consumed by the generic setup adapter. */
 export type ChannelSetupWizard = {
   channel: string;
   status: ChannelSetupWizardStatus;
@@ -239,29 +166,75 @@ export type ChannelSetupWizard = {
     options?: ChannelSetupConfigureContext["options"];
     shouldPromptAccountIds: boolean;
   }) => boolean;
-  prepare?: ChannelSetupWizardPrepare;
+  prepare?: (
+    params: ChannelSetupWizardHookContext,
+  ) => ChannelSetupWizardHookResult | Promise<ChannelSetupWizardHookResult>;
   stepOrder?: "credentials-first" | "text-first";
   credentials: ChannelSetupWizardCredential[];
   textInputs?: ChannelSetupWizardTextInput[];
-  finalize?: ChannelSetupWizardFinalize;
+  finalize?: (
+    params: ChannelSetupWizardHookContext & {
+      forceAllowFrom: boolean;
+    },
+  ) => ChannelSetupWizardHookResult | Promise<ChannelSetupWizardHookResult>;
   completionNote?: ChannelSetupWizardNote;
   dmPolicy?: ChannelSetupDmPolicy;
-  allowFrom?: ChannelSetupWizardAllowFrom;
-  groupAccess?: ChannelSetupWizardGroupAccess;
+  allowFrom?: {
+    helpTitle?: string;
+    helpLines?: string[];
+    credentialInputKey?: string;
+    message: string;
+    placeholder: string;
+    invalidWithoutCredentialNote: string;
+    parseInputs?: (raw: string) => string[];
+    parseId: (raw: string) => string | null;
+    resolveEntries: (
+      params: ChannelSetupWizardStepContext & {
+        entries: string[];
+      },
+    ) => Promise<ChannelSetupWizardAllowFromEntry[]>;
+    apply: (
+      params: ChannelSetupWizardAccountContext & {
+        allowFrom: string[];
+      },
+    ) => OpenClawConfig | Promise<OpenClawConfig>;
+  };
+  groupAccess?: {
+    label: string;
+    placeholder: string;
+    helpTitle?: string;
+    helpLines?: string[];
+    skipAllowlistEntries?: boolean;
+    currentPolicy: (params: ChannelSetupWizardAccountContext) => ChannelAccessPolicy;
+    currentEntries: (params: ChannelSetupWizardAccountContext) => string[];
+    updatePrompt: (params: ChannelSetupWizardAccountContext) => boolean;
+    setPolicy: (
+      params: ChannelSetupWizardAccountContext & {
+        policy: ChannelAccessPolicy;
+      },
+    ) => OpenClawConfig;
+    resolveAllowlist?: (
+      params: ChannelSetupWizardStepContext & {
+        entries: string[];
+        prompter: Pick<WizardPrompter, "note">;
+      },
+    ) => Promise<unknown>;
+    applyAllowlist?: (
+      params: ChannelSetupWizardAccountContext & {
+        resolved: unknown;
+      },
+    ) => OpenClawConfig;
+  };
   disable?: (cfg: OpenClawConfig) => OpenClawConfig;
   onAccountRecorded?: ChannelSetupWizardAdapter["onAccountRecorded"];
 };
 
-/** Runtime options for selecting and configuring one or more channels. */
 export type SetupChannelsOptions = {
-  /** Workspace already selected by the caller, used for trusted plugin discovery. */
   workspaceDir?: string;
   allowDisable?: boolean;
   allowIMessageInstall?: boolean;
   allowSignalInstall?: boolean;
-  /** Revalidate host authority immediately before an installer or other durable effect. */
   beforePersistentEffect?: () => Promise<void>;
-  /** Pure live setup-owner check after asynchronous preparation and at the final write grant. */
   assertPersistentEffectCurrent?: () => void;
   onSelection?: (selection: ChannelId[]) => void;
   onPostWriteHook?: (hook: ChannelOnboardingPostWriteHook) => void;
@@ -271,20 +244,18 @@ export type SetupChannelsOptions = {
   promptAccountIds?: boolean;
   forceAllowFromChannels?: ChannelId[];
   deferStatusUntilSelection?: boolean;
-  /**
-   * The controlling client finishes device linking itself after config is
-   * written (e.g. Control UI renders the WhatsApp QR via web.login.*), so
-   * setup surfaces must skip terminal-interactive login/link prompts.
-   */
   deferDeviceLinkToClient?: boolean;
   skipStatusNote?: boolean;
   skipDmPolicyPrompt?: boolean;
   skipConfirm?: boolean;
   quickstartDefaults?: boolean;
   initialSelection?: ChannelId[];
-  /** Finish after the explicitly targeted channel is configured or paused. */
   finishAfterInitialSelection?: boolean;
   secretInputMode?: "plaintext" | "ref";
+  operatorProfile?: {
+    label: string;
+    onLink: (identity: { channelId: string; accountId: string; senderId: string }) => void;
+  };
 };
 
 export type PromptAccountIdParams = {
@@ -306,14 +277,12 @@ export type ChannelSetupStatus = {
   quickstartScore?: number;
 };
 
-/** Shared context for status checks before channel selection. */
 export type ChannelSetupStatusContext = {
   cfg: OpenClawConfig;
   options?: SetupChannelsOptions;
   accountOverrides: Partial<Record<ChannelId, string>>;
 };
 
-/** Shared context for applying setup changes for a selected channel. */
 type ChannelSetupConfigureContext = ChannelSetupStatusContext & {
   runtime: RuntimeEnv;
   prompter: WizardPrompter;
@@ -321,13 +290,6 @@ type ChannelSetupConfigureContext = ChannelSetupStatusContext & {
   forceAllowFrom: boolean;
 };
 
-/** Context passed after setup has written config to disk. */
-type ChannelOnboardingPostWriteContext = ChannelSetupWizardAccountContext & {
-  previousCfg: OpenClawConfig;
-  runtime: RuntimeEnv;
-};
-
-/** Deferred hook for channel work that must run after config persistence. */
 export type ChannelOnboardingPostWriteHook = {
   channel: ChannelId;
   accountId: string;
@@ -342,19 +304,12 @@ export type ChannelSetupResult =
     }
   | {
       cfg: OpenClawConfig;
-      /** Paused setup is persisted without configured-account hooks or routing. */
       completion: "paused";
       accountId?: never;
     };
 
 export type ChannelSetupConfiguredResult = ChannelSetupResult | "skip";
 
-type ChannelSetupInteractiveContext = ChannelSetupConfigureContext & {
-  configured: boolean;
-  label: string;
-};
-
-/** Optional direct-message policy contract exposed by setup adapters. */
 export type ChannelSetupDmPolicy = {
   label: string;
   channel: ChannelId;
@@ -373,16 +328,23 @@ export type ChannelSetupDmPolicy = {
   }) => Promise<OpenClawConfig>;
 };
 
-/** Imperative adapter consumed by onboarding and setup flows. */
 export type ChannelSetupWizardAdapter = {
   channel: ChannelId;
   getStatus: (ctx: ChannelSetupStatusContext) => Promise<ChannelSetupStatus>;
   configure: (ctx: ChannelSetupConfigureContext) => Promise<ChannelSetupResult>;
   configureInteractive?: (
-    ctx: ChannelSetupInteractiveContext,
+    ctx: ChannelSetupConfigureContext & {
+      configured: boolean;
+      label: string;
+    },
   ) => Promise<ChannelSetupConfiguredResult>;
   configureWhenConfigured?: NonNullable<ChannelSetupWizardAdapter["configureInteractive"]>;
-  afterConfigWritten?: (ctx: ChannelOnboardingPostWriteContext) => Promise<void> | void;
+  afterConfigWritten?: (
+    ctx: ChannelSetupWizardAccountContext & {
+      previousCfg: OpenClawConfig;
+      runtime: RuntimeEnv;
+    },
+  ) => Promise<void> | void;
   dmPolicy?: ChannelSetupDmPolicy;
   onAccountRecorded?: (accountId: string, options?: SetupChannelsOptions) => void;
   disable?: (cfg: OpenClawConfig) => OpenClawConfig;

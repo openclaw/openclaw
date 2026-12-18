@@ -1,9 +1,9 @@
 /**
- * @deprecated Compatibility shim for openclaw/skills' openclaw-zulip plugin and
- * tloncorp/tlon-apps. Removal is targeted for the next Plugin SDK major.
+ * @deprecated Use channel-inbound for dispatch and channel-outbound for delivery.
+ * The Zulip and Tlon compatibility shim has its own stable release window.
+ * No removal date has been announced.
  */
 import type { GetReplyOptions } from "../auto-reply/get-reply-options.types.js";
-import type { DispatchReplyWithBufferedBlockDispatcher } from "../auto-reply/reply/provider-dispatcher.types.js";
 import { mapReplyDispatchCounts } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type { FinalizedMsgContext } from "../auto-reply/templating.js";
 import {
@@ -18,6 +18,7 @@ import {
   type OutboundReplyPayload,
 } from "../infra/outbound/reply-payload-normalize.js";
 import { dispatchChannelInboundReply } from "./channel-inbound.js";
+import type { DispatchReplyWithBufferedBlockDispatcher } from "./reply-dispatch-runtime.js";
 
 type ReplyOptionsWithoutModelSelected = Omit<
   Omit<GetReplyOptions, "onBlockReply">,
@@ -28,7 +29,7 @@ type RecordInboundSessionFn = typeof import("../channels/session.js").recordInbo
 function withLegacyDispatchCounts(
   dispatch: DispatchReplyWithBufferedBlockDispatcher,
 ): DispatchReplyWithBufferedBlockDispatcher {
-  // @deprecated Remove this receipt-to-count projection with the shim in the next Plugin SDK major.
+  // @deprecated Legacy callers consume delivery counts. Retire this projection with the dispatch shim.
   return async (params) => {
     const result = await dispatch(params);
     const receipt = result.settledReceipt;

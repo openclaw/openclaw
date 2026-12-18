@@ -1,40 +1,21 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-
-export function writeRecoveryJson(file, value) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
-}
-
-export function readRecoveryJson(file) {
-  return JSON.parse(fs.readFileSync(file, "utf8"));
-}
+import {
+  readJson as readRecoveryJson,
+  writeJson as writeRecoveryJson,
+} from "../fixtures/common.mjs";
+import { hashFile } from "./fixture-files.mjs";
 
 export function recoveryFileIdentity(file) {
   const stat = fs.lstatSync(file, { bigint: true });
   assert(stat.isFile(), `expected regular recovery file: ${file}`);
-  const digest = createHash("sha256");
-  const buffer = Buffer.alloc(64 * 1024);
-  const fd = fs.openSync(file, "r");
-  try {
-    for (;;) {
-      const bytes = fs.readSync(fd, buffer, 0, buffer.length, null);
-      if (!bytes) {
-        break;
-      }
-      digest.update(buffer.subarray(0, bytes));
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
   return {
     dev: String(stat.dev),
     ino: String(stat.ino),
     size: Number(stat.size),
     mtimeNs: String(stat.mtimeNs),
-    sha256: digest.digest("hex"),
+    sha256: hashFile(file, 64 * 1024),
   };
 }
 
@@ -70,7 +51,6 @@ export function recoveryEvent(sessionId, sequence, large = false) {
   };
 }
 
-// One event at a time: increasing volume must exercise the importer, not the seeder's heap.
 export function writeRecoveryTranscript(file, sessionId, count, large = false) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const fd = fs.openSync(file, "wx", 0o600);
@@ -127,7 +107,6 @@ export function seedRecoveryFixture(stateDir, spec) {
       true,
     );
     record(fixture.source, "candidate");
-    // Bounded public tail probes, even when the fixture has millions of events.
     if (index === 0 || index === spec.sessions - 1) {
       histories.push(fixture);
     }
@@ -141,8 +120,6 @@ export function seedRecoveryFixture(stateDir, spec) {
   const dependent = add("recovery-protected", "recovery-dependent", 3, "protected");
   record(dependent.source, "protected");
   const protectedDir = path.dirname(malformed.source);
-  // Incomplete index coverage leaves unknown sources in place; complete stores still archive
-  // their unindexed history as protected. Prove both without requiring an unsafe sweep.
   for (const { source, contents, disposition, reported } of [
     {
       source: path.join(protectedDir, "recovery-malformed.trajectory.jsonl"),
@@ -312,8 +289,6 @@ export function recoveryTreeSnapshot(roots) {
   return entries;
 }
 
-// Read-only SQLite connections may update the transient WAL index (sqlite.org/wal.html).
-// Keep previews completely strict and keep database/WAL bytes strict during maintenance.
 export function recoveryWalIndexPaths(stateDir, moves) {
   return [
     ...new Set([

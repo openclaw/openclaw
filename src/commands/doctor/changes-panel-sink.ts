@@ -1,19 +1,10 @@
 import { note } from "../../../packages/terminal-core/src/note.js";
 import { sanitizeDoctorNote } from "./emit-notes.js";
 
-// Repair-mode "Doctor changes" panels queue until the final candidate passes the
-// same validation the atomic writer enforces: printing "Doctor changes" and then
-// refusing the write would report repairs that never reached disk. Preview
-// panels print immediately — they promise nothing.
-type DoctorChangesPanelSink = {
-  emit: (changeLines: ReadonlyArray<string>, options?: { sanitize?: boolean }) => void;
-  drain: () => string[];
-};
-
-export function createDoctorChangesPanelSink(shouldRepair: boolean): DoctorChangesPanelSink {
+export function createDoctorChangesPanelSink(shouldRepair: boolean) {
   const pending: string[] = [];
   return {
-    emit: (changeLines, options = {}) => {
+    emit: (changeLines: readonly string[], options: { sanitize?: boolean } = {}) => {
       if (changeLines.length === 0) {
         return;
       }
@@ -25,6 +16,9 @@ export function createDoctorChangesPanelSink(shouldRepair: boolean): DoctorChang
       }
       note(message, "Doctor changes preview");
     },
-    drain: () => pending.splice(0),
+    drain: (finalChanges?: readonly string[]) => [
+      ...pending.splice(0),
+      ...(finalChanges?.length ? [finalChanges.join("\n")] : []),
+    ],
   };
 }

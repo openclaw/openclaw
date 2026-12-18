@@ -1,4 +1,7 @@
-import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  addReplyPayloadMediaFailures,
+  copyReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import {
   applyPreparedReplyMedia,
@@ -33,8 +36,6 @@ export async function prepareHarnessReplyMedia(params: {
     accountId: context.accountId,
   });
   if (request.kind === "artifact") {
-    // Provider artifacts already have byte custody. Preserve their exact bytes;
-    // workspace-file MIME policy and image transformations do not apply here.
     const saved = await resolveOutboundAttachmentFromBuffer(request.buffer, maxBytes, {
       filename: request.fileName,
     });
@@ -78,6 +79,7 @@ export async function prepareHarnessReplyMedia(params: {
       ...(directives.replyToCurrent ? { replyToCurrent: true } : {}),
     });
     const prepared = await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls);
+    addReplyPayloadMediaFailures(payload, directives.mediaFailures);
     assertCurrent();
     return { kind: "payload", payload: applyPreparedReplyMedia(payload, prepared) };
   }
@@ -85,8 +87,6 @@ export async function prepareHarnessReplyMedia(params: {
   const assistant = result.yieldDetected
     ? result.lastAssistant
     : result.currentAttemptCompletedAssistant;
-  // Use the same answer selector as terminal delivery. Only the attachment facts
-  // are retained; terminal text, routing, suppression and transcripts remain owned there.
   const payloads = buildEmbeddedRunPayloads({
     ...context,
     config: context.cfg,
@@ -98,10 +98,10 @@ export async function prepareHarnessReplyMedia(params: {
     lastToolError: result.lastToolError,
     didSendViaMessagingTool: result.didSendViaMessagingTool,
     didDeliverSourceReplyViaMessageTool: result.didDeliverSourceReplyViaMessageTool,
+    sourceReplyDeliveryState: result.sourceReplyDeliveryState,
     messagingToolSentTargets: result.messagingToolSentTargets,
     messagingToolSourceReplyPayloads: result.messagingToolSourceReplyPayloads,
     didSendDeterministicApprovalPrompt: result.didSendDeterministicApprovalPrompt,
-    heartbeatToolResponse: result.heartbeatToolResponse,
     runAborted: result.terminal.kind === "aborted",
   });
   const sources = [

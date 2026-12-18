@@ -1,9 +1,9 @@
-// Scans plugin manifest metadata without importing runtime entrypoints.
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as normalizeTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveHomeRelativePath } from "../infra/home-dir.js";
+import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isSourceCheckoutRoot, resolveBundledPluginsDir } from "./bundled-dir.js";
@@ -18,9 +18,8 @@ import {
   readPluginCacheDirectory,
   readPluginCacheFile,
 } from "./plugin-cache-files.js";
+import { registerPluginMetadataSnapshotReaders } from "./plugin-metadata-snapshot-readers.js";
 
-// Plugin manifest files are small metadata descriptors. Bound reads to prevent
-// a corrupted or hostile manifest from exhausting memory during metadata scan.
 const PLUGIN_MANIFEST_METADATA_MAX_BYTES = 256 * 1024;
 
 const log = createSubsystemLogger("plugins/manifest-metadata-scan");
@@ -55,7 +54,7 @@ function listChildPluginDirs(
       left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
     );
     for (const entry of entries) {
-      if (entry.isDirectory()) {
+      if (entry.isDirectory() && !entry.name.startsWith(INSTALL_TRANSACTION_DIR_PREFIX)) {
         dirs.push({ pluginDir: path.join(root, entry.name), rank, order: order++, origin });
       }
     }
@@ -173,7 +172,6 @@ function uniqueCandidateDirs(candidates: CandidateDir[]): CandidateDir[] {
   );
 }
 
-/** Lists plugin manifest metadata from installed, bundled, and global plugin roots. */
 export function listOpenClawPluginManifestMetadata(
   env: NodeJS.ProcessEnv = process.env,
 ): PluginManifestMetadataRecord[] {
@@ -201,7 +199,7 @@ export function listOpenClawPluginManifestMetadata(
     ...listChildPluginDirs(resolveDefaultPluginExtensionsDir(env), 4, order, "global"),
   );
   const uniqueCandidates = uniqueCandidateDirs(candidates);
-  const byManifestId = new Map<string, CandidateDir>();
+  const seenManifestIds = new Set<string>();
   const records: PluginManifestMetadataRecord[] = [];
   for (const candidate of uniqueCandidates) {
     const manifest = readManifestObject(candidate.pluginDir);
@@ -210,13 +208,14 @@ export function listOpenClawPluginManifestMetadata(
     }
     const manifestId = normalizeTrimmedString(manifest.id);
     if (manifestId) {
-      const existing = byManifestId.get(manifestId);
-      if (existing && existing.rank <= candidate.rank) {
+      if (seenManifestIds.has(manifestId)) {
         continue;
       }
-      byManifestId.set(manifestId, candidate);
+      seenManifestIds.add(manifestId);
     }
     records.push({ pluginDir: candidate.pluginDir, manifest, origin: candidate.origin });
   }
   return records;
 }
+
+registerPluginMetadataSnapshotReaders({ listOpenClawPluginManifestMetadata });

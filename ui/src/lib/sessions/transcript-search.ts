@@ -17,14 +17,14 @@ export async function searchVisibleSessionTranscripts(params: {
   if (params.isCurrent && !params.isCurrent()) {
     return { results: [], sessions: [] };
   }
-  // Roster pagination and row enrichment never restrict the searchable corpus.
-  // The Gateway applies membership and sharing before its bounded FTS result.
   const {
     limit: _limit,
     offset: _offset,
     includeDerivedTitles: _titles,
     includeLastMessage: _preview,
     ownerFirst: _ownerFirst,
+    rowMode: _rowMode,
+    source: _source,
     ...scope
   } = buildSessionListParams(params.listOptions);
   return params.client.request<VisibleSessionTranscriptSearchResult>("sessions.search", {

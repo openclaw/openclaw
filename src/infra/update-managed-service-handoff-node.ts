@@ -8,6 +8,7 @@ import {
   resolveExecutableFromPathEnv,
   resolveExecutablePath,
 } from "./executable-path.js";
+import { resolveRuntimeArgs } from "./runtime-worker-url.js";
 import type { RespawnSupervisor } from "./supervisor-markers.js";
 
 const RUNTIME_RECOVERY_ACTION =
@@ -38,7 +39,7 @@ async function assertManagedHandoffServiceRuntime(
   env: NodeJS.ProcessEnv,
 ): Promise<string | undefined> {
   if (!supervisor) {
-    return undefined; // A foreground Gateway has no native service to restart.
+    return undefined;
   }
   let command: { programArguments: string[] } | null;
   try {
@@ -86,7 +87,6 @@ async function assertManagedHandoffServiceRuntime(
   return serviceNode;
 }
 
-/** The original Gateway executable may disappear while its process stays alive. */
 export async function resolveManagedHandoffNodeExecutable(
   env: NodeJS.ProcessEnv,
   supervisor?: RespawnSupervisor | null,
@@ -99,23 +99,18 @@ export async function resolveManagedHandoffNodeExecutable(
     return serviceNode;
   }
   const systemNode = await resolveSystemNodeInfo({ env });
-  let replacement = systemNode?.status === "supported" ? systemNode.path : undefined;
-  if (!replacement) {
-    for (const directory of (env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute)) {
-      const pathNode = resolveExecutableFromPathEnv("node", directory, env, { useCache: false });
-      if (pathNode && (await resolveNodeRuntimeInfo(pathNode, env)).status === "supported") {
-        replacement = pathNode;
-        break;
-      }
+  if (systemNode?.status === "supported" && systemNode.path) {
+    return systemNode.path;
+  }
+  for (const directory of (env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute)) {
+    const pathNode = resolveExecutableFromPathEnv("node", directory, env, { useCache: false });
+    if (pathNode && (await resolveNodeRuntimeInfo(pathNode, env)).status === "supported") {
+      return pathNode;
     }
   }
-  if (!replacement) {
-    throw new ManagedHandoffNodeUnavailableError();
-  }
-  return replacement;
+  throw new ManagedHandoffNodeUnavailableError();
 }
 
-/** Keep the update CLI on the selected handoff runtime and preserve startup flags. */
 export function prepareManagedHandoffCliRuntime(
   commandArgv: string[],
   env: NodeJS.ProcessEnv,
@@ -124,16 +119,19 @@ export function prepareManagedHandoffCliRuntime(
   const nodeCommand =
     commandArgv[0] === handoffNodeExecutable ||
     /^(?:node|bun)(?:\.exe)?$/iu.test(path.basename(commandArgv[0] ?? ""));
+  const cliArgv = nodeCommand
+    ? [commandArgv[0]!, ...commandArgv.slice(1 + resolveRuntimeArgs(commandArgv[0]).length)]
+    : commandArgv;
   const startup = nodeCommand
     ? buildCliRespawnPlan({
-        argv: commandArgv,
+        argv: cliArgv,
         env,
         execArgv: [],
         execPath: commandArgv[0],
       })
     : null;
   const nodeExecArgv = nodeCommand
-    ? (startup?.argv.slice(0, startup.argv.length - commandArgv.length + 1) ?? [])
+    ? (startup?.argv.slice(0, startup.argv.length - cliArgv.length + 1) ?? [])
     : undefined;
   if (startup) {
     commandArgv[0] = startup.command;

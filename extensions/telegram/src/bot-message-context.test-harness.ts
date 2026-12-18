@@ -1,7 +1,15 @@
-// Telegram plugin module implements bot message context harness behavior.
 import { createHash } from "node:crypto";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { recordInboundSession } from "openclaw/plugin-sdk/conversation-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
+import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import {
+  readAmbientTranscriptWatermarkAsync,
+  readSessionUpdatedAtAsync,
+  resolveAmbientTranscriptWatermarkKey,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import type {
   BuildTelegramMessageContextParams,
   TelegramMediaRef,
@@ -25,6 +33,8 @@ type BuildTelegramMessageContextForTestParams = {
   promptContext?: BuildTelegramMessageContextParams["promptContext"];
   options?: BuildTelegramMessageContextParams["options"];
   cfg?: Record<string, unknown>;
+  accountId?: string;
+  buildContext?: TelegramTestSessionRuntime["buildChannelInboundEventContext"];
   historyLimit?: number;
   botApi?: Record<string, unknown>;
   sendChatActionHandler?: BuildTelegramMessageContextParams["sendChatActionHandler"];
@@ -43,11 +53,12 @@ function resolveSessionStorePathForTest(testName: string | undefined): string {
 
 function createTelegramMessageContextSessionRuntimeForTest(
   storePath: string,
+  buildContext = buildChannelInboundEventContext,
 ): TelegramTestSessionRuntime {
   return {
-    buildChannelInboundEventContext,
-    readAmbientTranscriptWatermark: () => undefined,
-    readSessionUpdatedAt: () => undefined,
+    buildChannelInboundEventContext: buildContext,
+    readAmbientTranscriptWatermarkAsync: async () => undefined,
+    readSessionUpdatedAtAsync: async () => undefined,
     recordInboundSession: async () => undefined,
     resolveAmbientTranscriptWatermarkKey: ({ channel, accountId, conversationId, threadId }) =>
       JSON.stringify([
@@ -67,16 +78,25 @@ export async function buildTelegramMessageContextForTest(
   params: BuildTelegramMessageContextForTestParams,
 ): Promise<TelegramMessageContext | null> {
   const { expect, vi } = await loadVitestModule();
-  // Standalone context tests need ingress authority; preserve a caller-owned runtime.
   if (!getOptionalTelegramRuntime()) {
     setTelegramPluginStateRuntimeForTests();
   }
   const buildTelegramMessageContext = await loadBuildTelegramMessageContext();
   const sessionRuntime =
     params.sessionRuntime === null
-      ? undefined
+      ? {
+          readAmbientTranscriptWatermarkAsync,
+          readSessionUpdatedAtAsync,
+          resolveAmbientTranscriptWatermarkKey,
+          resolveStorePath,
+          recordInboundSession,
+          resolveInboundLastRouteSessionKey,
+          resolvePinnedMainDmOwnerFromAllowlist,
+          buildChannelInboundEventContext: params.buildContext ?? buildChannelInboundEventContext,
+        }
       : createTelegramMessageContextSessionRuntimeForTest(
           resolveSessionStorePathForTest(expect.getState().currentTestName),
+          params.buildContext,
         );
   return await buildTelegramMessageContext({
     primaryCtx: {
@@ -106,7 +126,7 @@ export async function buildTelegramMessageContextForTest(
       recordChannelActivity: () => undefined,
     },
     sessionRuntime,
-    account: { accountId: "default" } as never,
+    account: { accountId: params.accountId ?? "default" } as never,
     historyLimit: params.historyLimit ?? 0,
     dmHistoryLimit: 10,
     dmPolicy: "open",

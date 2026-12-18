@@ -1,15 +1,12 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveGpt5SystemPromptContribution } from "openclaw/plugin-sdk/provider-model-metadata";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
+import { buildOpenAIDecisionProvider } from "./decision-provider.js";
 import { buildOpenAIImageGenerationProvider } from "./image-generation-provider.js";
 import { openaiMediaUnderstandingProvider } from "./media-understanding-provider.js";
 import { openAiMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 import { buildOpenAIProvider } from "./openai-provider.js";
-import {
-  resolveOpenAIPromptOverlayMode,
-  resolveOpenAISystemPromptContribution,
-} from "./prompt-overlay.js";
 import {
   acquireOpenAIQuicksilverBrowserSessionBroker,
   releaseOpenAIQuicksilverBrowserSessionBroker,
@@ -24,36 +21,28 @@ export default definePluginEntry({
   name: "OpenAI Provider",
   description: "Bundled OpenAI provider plugins",
   register(api) {
-    const { ensureAuthProfileStore, listProfilesForProvider, isProviderApiKeyConfigured } =
-      api.runtime.modelAuth;
     const openAIToolCompatHooks = buildProviderToolCompatFamilyHooks("openai");
     const provider = buildOpenAIProvider();
     api.registerProvider({
       ...provider,
       ...openAIToolCompatHooks,
       resolveSystemPromptContribution: (ctx) => {
-        const runtimePluginConfig = resolvePluginConfigObject(ctx.config, "openai");
-        const pluginConfig =
-          runtimePluginConfig ??
-          (ctx.config ? undefined : (api.pluginConfig as Record<string, unknown>));
-        return resolveOpenAISystemPromptContribution({
+        // The prepared profile already applied personality and any section
+        // suppression. Registration defaults belong only to standalone calls.
+        if (ctx.profilePromptOrigins) {
+          return undefined;
+        }
+        return resolveGpt5SystemPromptContribution({
           config: ctx.config,
-          legacyPluginConfig: pluginConfig,
-          mode: resolveOpenAIPromptOverlayMode(pluginConfig),
-          modelProviderId: provider.id,
+          legacyPluginConfig: ctx.config ? undefined : api.pluginConfig,
           modelId: ctx.modelId,
           trigger: ctx.trigger,
         });
       },
     });
     api.registerEmbeddingProvider(openAiMemoryEmbeddingProviderAdapter);
-    api.registerImageGenerationProvider(
-      buildOpenAIImageGenerationProvider({
-        ensureAuthProfileStore,
-        listProfilesForProvider,
-        isProviderApiKeyConfigured,
-      }),
-    );
+    api.registerDecisionProvider(buildOpenAIDecisionProvider());
+    api.registerImageGenerationProvider(buildOpenAIImageGenerationProvider(api.runtime.modelAuth));
     api.registerRealtimeTranscriptionProvider(buildOpenAIRealtimeTranscriptionProvider);
     api.registerRealtimeVoiceProvider((context) => {
       const quicksilverSession =
@@ -71,7 +60,7 @@ export default definePluginEntry({
           path: OPENAI_QUICKSILVER_OFFER_PATH,
           auth: "plugin",
           match: "exact",
-          handler: quicksilverSession.handler,
+          handler: quicksilverSession.bindHandler(context),
         });
         api.lifecycle.registerRuntimeLifecycle({
           id: "openai-quicksilver-realtime-browser-session",

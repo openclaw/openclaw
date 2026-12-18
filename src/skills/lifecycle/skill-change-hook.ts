@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readFileHandleBounded } from "@openclaw/fs-safe/advanced";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { root } from "@openclaw/fs-safe/root";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -54,7 +55,6 @@ async function snapshotCommittedSkillArtifact(params: {
     if (entry.kind !== "file") {
       throw new Error(`Skill tree contains unsupported entry ${JSON.stringify(portablePath)}.`);
     }
-    // Listed names are literal; a leading "~" must not expand to the user's home.
     const opened = await skillRoot.open(`./${portablePath}`).catch((error: unknown) => {
       if (error instanceof FsSafeError && error.code === "hardlink") {
         throw new Error(`Skill tree contains hard-linked file ${JSON.stringify(portablePath)}.`, {
@@ -65,7 +65,9 @@ async function snapshotCommittedSkillArtifact(params: {
     });
     try {
       const content =
-        portablePath === selectedSkillPath ? await opened.handle.readFile() : undefined;
+        portablePath === selectedSkillPath
+          ? await readFileHandleBounded(opened.handle, Infinity)
+          : undefined;
       const { digest, bytes } = content
         ? { digest: sha256Hex(content), bytes: content.byteLength }
         : await sha256File(opened.handle);
@@ -162,10 +164,10 @@ export async function dispatchCommittedSkillChangeBestEffort(
       {
         action: params.action,
         source: params.source,
+        ...(params.pluginId ? { pluginId: params.pluginId } : {}),
         occurredAt: new Date().toISOString(),
         ...(params.before ? { before: params.before } : {}),
         ...(params.after ? { after: params.after } : {}),
-        ...(params.proposal ? { proposal: params.proposal } : {}),
       },
       { workspaceDir: params.workspaceDir },
     );

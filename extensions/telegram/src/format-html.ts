@@ -1,5 +1,5 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
-import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
+import { createGraphemeChunkEndFinder } from "openclaw/plugin-sdk/text-grapheme";
 
 export function escapeTelegramHtml(text: string): string {
   if (!/[&<>]/.test(text)) {
@@ -12,20 +12,25 @@ export function escapeTelegramHtmlAttr(text: string): string {
   return escapeTelegramHtml(text).replace(/"/g, "&quot;");
 }
 
+export const TELEGRAM_TIME_TAG_ATTRS_PATTERN =
+  /^\s+unix="([1-9]\d*)"(?:\s+format="(r|w?[dD]?[tT]?)")?\s*$/;
+
 const TELEGRAM_HTML_ENTITY_PATTERN = /&(#(?:[xX][0-9A-Fa-f]+|\d+)|[A-Za-z0-9]+);/g;
 const TELEGRAM_HTML_ENTITY_AT = new RegExp(TELEGRAM_HTML_ENTITY_PATTERN.source, "y");
 
-// Structural tags that force a line boundary when projecting HTML to plain text
-// (assistant transcript protection). Block-counting helpers for rich HTML are gone.
-const TELEGRAM_LINE_BREAK_STRUCTURAL_TAGS = new Set([
+const TELEGRAM_NAMED_HTML_ENTITIES = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+]);
+
+export const TELEGRAM_HTML_BLOCK_ISLAND_TAGS: readonly string[] = [
   "aside",
   "audio",
   "blockquote",
-  "caption",
-  "col",
-  "colgroup",
   "details",
-  "figcaption",
   "figure",
   "footer",
   "h1",
@@ -36,24 +41,32 @@ const TELEGRAM_LINE_BREAK_STRUCTURAL_TAGS = new Set([
   "h6",
   "hr",
   "img",
-  "li",
   "ol",
   "p",
   "pre",
-  "summary",
   "table",
+  "tg-collage",
+  "tg-map",
+  "tg-math-block",
+  "tg-slideshow",
+  "ul",
+  "video",
+];
+
+const TELEGRAM_LINE_BREAK_STRUCTURAL_TAGS = new Set([
+  ...TELEGRAM_HTML_BLOCK_ISLAND_TAGS,
+  "caption",
+  "col",
+  "colgroup",
+  "figcaption",
+  "li",
+  "summary",
   "tbody",
   "td",
   "tfoot",
   "th",
   "thead",
-  "tg-collage",
-  "tg-map",
-  "tg-math-block",
-  "tg-slideshow",
   "tr",
-  "ul",
-  "video",
 ]);
 
 export function isTelegramRichLineBreakStructuralTag(rawTag: string, tagName: string): boolean {
@@ -63,38 +76,19 @@ export function isTelegramRichLineBreakStructuralTag(rawTag: string, tagName: st
   );
 }
 
-function isValidTelegramHtmlEntityCodePoint(codePoint: number): boolean {
-  return (
-    Number.isInteger(codePoint) &&
-    codePoint >= 0 &&
-    codePoint <= 0x10ffff &&
-    !(codePoint >= 0xd800 && codePoint <= 0xdfff)
-  );
-}
-
 function decodeTelegramHtmlEntity(entity: string, fallback: string): string {
   if (entity.startsWith("#")) {
     const hex = entity[1] === "x" || entity[1] === "X";
     const radix = hex ? 16 : 10;
     const codePoint = Number.parseInt(entity.slice(hex ? 2 : 1), radix);
-    return isValidTelegramHtmlEntityCodePoint(codePoint)
-      ? String.fromCodePoint(codePoint)
-      : fallback;
+    const valid =
+      Number.isInteger(codePoint) &&
+      codePoint >= 0 &&
+      codePoint <= 0x10ffff &&
+      !(codePoint >= 0xd800 && codePoint <= 0xdfff);
+    return valid ? String.fromCodePoint(codePoint) : fallback;
   }
-  switch (entity) {
-    case "amp":
-      return "&";
-    case "lt":
-      return "<";
-    case "gt":
-      return ">";
-    case "quot":
-      return '"';
-    case "apos":
-      return "'";
-    default:
-      return fallback;
-  }
+  return TELEGRAM_NAMED_HTML_ENTITIES.get(entity) ?? fallback;
 }
 
 export function decodeTelegramHtmlEntities(text: string): string {
@@ -166,11 +160,7 @@ export type TelegramHtmlTextSplitter = (
   allowPartialGrapheme: boolean,
 ) => number;
 
-/** Prepares one text segment; returned cuts are offsets in its original HTML spelling. */
 export function prepareTelegramHtmlTextSplitter(source: string): TelegramHtmlTextSplitter {
-  // Each entity becomes one scalar for segmentation. Opaque spellings use "&":
-  // like their literal "&" and ";" edges, it attaches to Prepend and Extend.
-  // Sparse spans keep every returned cut outside the original entity spelling.
   const entities: TelegramHtmlTextEntity[] = [];
   const parts: string[] = [];
   let sourceOffset = 0;
@@ -192,14 +182,14 @@ export function prepareTelegramHtmlTextSplitter(source: string): TelegramHtmlTex
   }
   parts.push(source.slice(sourceOffset));
   const decoded = entities.length > 0 ? parts.join("") : source;
+  const findEnd = createGraphemeChunkEndFinder(decoded);
 
   return (start: number, maxLength: number, allowPartialGrapheme: boolean): number => {
     const sourceEnd = start + maxLength;
     const preferredEnd = findTelegramHtmlWordSafeSplitIndex(source, start, sourceEnd);
     return mapTelegramHtmlTextOffset(
       entities,
-      findGraphemeChunkEnd(
-        decoded,
+      findEnd(
         mapTelegramHtmlTextOffset(entities, start, "decoded"),
         mapTelegramHtmlTextOffset(entities, sourceEnd, "decoded"),
         mapTelegramHtmlTextOffset(entities, preferredEnd, "decoded"),

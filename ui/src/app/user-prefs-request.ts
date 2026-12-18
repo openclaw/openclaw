@@ -5,7 +5,6 @@ import type {
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { userPreferenceReads as reads } from "./user-prefs-cache.ts";
 
-/** Retain each profile projection until a save, publication, or connection boundary. */
 export function loadUserPreferences(
   client: GatewayBrowserClient,
   profileId: string,
@@ -24,9 +23,7 @@ export function loadUserPreferences(
   const pending = client.request<UsersPrefsGetResult>("users.prefs.get", params);
   cache.set(key, pending);
   const retire = () => {
-    if (cache.get(key) === pending) {
-      cache.delete(key);
-    }
+    cache.delete(key);
   };
   void pending.then((result) => {
     if (result.status !== "ok") {

@@ -70,6 +70,10 @@ const jobSchema = z.object({
   error: z.string().nullable(),
 });
 
+function updateKindForBinding(bindingKind: string | undefined) {
+  return bindingKind === "runtime" ? "package" : bindingKind === "launcher" ? "git" : undefined;
+}
+
 function projectJob(
   job: z.infer<typeof jobSchema>,
   redact: (value: string) => string,
@@ -80,13 +84,7 @@ function projectJob(
     job.result?.outcome === "updated" ||
     job.result?.outcome === "switched" ||
     job.result?.outcome === "source-updated";
-  // A later rebind cannot change the outcome or target of a recorded update.
-  const kind =
-    job.result?.bindingKind === "runtime"
-      ? "package"
-      : job.result?.bindingKind === "launcher"
-        ? "git"
-        : undefined;
+  const kind = updateKindForBinding(job.result?.bindingKind);
   const status = running
     ? "running"
     : job.result?.outcome === "rolled-back"
@@ -150,16 +148,16 @@ function projectJob(
   };
 }
 
-/** OCM launch metadata selects the manager; an RPC can select only a recorded job ID. */
 export async function resolveOcmUpdateManager() {
+  if (!process.env.OCM_SELF || (!process.env.OCM_ACTIVE_ENV && !process.env.OCM_ACTIVE_ENV_ROOT)) {
+    return null;
+  }
   const published = getPublishedConfigRuntimeEnvState();
-  // Config env belongs to OpenClaw; it cannot select the manager or its host tools.
   const env = published.sourceConfig
     ? createConfigRuntimeEnvBase(published.sourceConfig, process.env, {
         ownedEnv: published.ownedEnv,
       })
     : { ...process.env };
-  // Env activation alone is not supervision; require the manager and environment identity.
   if (!env.OCM_SELF || (!env.OCM_ACTIVE_ENV && !env.OCM_ACTIVE_ENV_ROOT)) {
     return null;
   }
@@ -194,7 +192,6 @@ export async function resolveOcmUpdateManager() {
       logOutput: false,
     }).catch((error: unknown) => {
       const failure = commandFailureSchema.safeParse(error);
-      // Released managers reject this command before looking up or updating an environment.
       if (
         args[0] === "capabilities" &&
         failure.success &&
@@ -244,12 +241,7 @@ export async function resolveOcmUpdateManager() {
   if (capability.envName !== envName.data || matches.some((match) => !match)) {
     throw new Error("OCM's update binding does not match this Gateway's state and configuration.");
   }
-  const kind =
-    capability.bindingKind === "runtime"
-      ? "package"
-      : capability.bindingKind === "launcher"
-        ? "git"
-        : null;
+  const kind = updateKindForBinding(capability.bindingKind) ?? null;
   if (!capability.supported || !capability.bindingName) {
     return null;
   }
@@ -265,7 +257,6 @@ export async function resolveOcmUpdateManager() {
     return projectJob(job, redact);
   };
   return {
-    // An accepted job remains readable while its source cannot admit another update.
     canStart:
       kind !== null &&
       capability.operations.includes(kind === "package" ? "packaged-upgrade" : "source-upgrade"),
@@ -289,13 +280,11 @@ export async function resolveOcmUpdateManager() {
             id,
             "--if-binding",
             `${capability.bindingKind}:${capability.bindingName}`,
-            // Native source updates read the channel from OpenClaw's configuration.
             ...(channel && kind === "package" ? ["--channel", channel] : []),
           ]),
           id,
         );
       } catch (error) {
-        // A lost reply does not prove rejection. Reconcile this request without resubmitting it.
         try {
           return read(await command(["status", envName.data, "--request-id", id]), id);
         } catch {

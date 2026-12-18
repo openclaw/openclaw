@@ -1,4 +1,3 @@
-// Sms plugin module owns durable Twilio webhook admission and replay.
 import {
   bindIngressLifecycleToReplyOptions,
   createChannelIngressMonitor,
@@ -56,10 +55,6 @@ function parseSmsIngressForm(
         "SMS ingress payload has an invalid Twilio Messaging Service.",
       );
     }
-    // Shipped fromNumber-only RCS callbacks use an agent address in `To`, so
-    // they cannot be bound to the phone number without a new RCS config contract.
-    // MMS support must not change shipped RCS text behavior. Ignore unsupported
-    // RCS media fields until the RCS owner defines its media contract.
     const { unavailableMediaCount: _unavailableMediaCount, ...textMessage } = message;
     return { ...textMessage, media: [] };
   }
@@ -147,7 +142,6 @@ export function createSmsIngressSpool(params: {
         event.receivedAt,
       ),
     pollIntervalMs: SMS_INGRESS_DRAIN_INTERVAL_MS,
-    // The 1-day / 20k tombstones dominate the retired 10-minute / 10,000-key cache.
     retention: {
       pruneIntervalMs: 0,
       completedTtlMs: 24 * 60 * 60 * 1_000,
@@ -155,8 +149,6 @@ export function createSmsIngressSpool(params: {
     },
     appendRetryDelaysMs: [0],
     waitForDeliveryIdleBeforeRepump: false,
-    // Route replacement must not wait forever for a handler that ignores lifecycle abort.
-    // SMS historically disposed immediately; the next route recovers any unsettled claim.
     waitForDeliveryIdleOnStop: false,
     runPumpTask: runDetachedWebhookWork,
     admissionMode: "durable-after-stop",

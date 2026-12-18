@@ -9,7 +9,6 @@ const MATTERMOST_USER_NAME_KIND =
   "plugin:mattermost-user-name" as const satisfies ChannelIngressIdentifierKind;
 export const mattermostIngressIdentity = {
   key: "sender-id",
-  // Authenticated Mattermost WebSocket post events carry the server-owned post.user_id.
   authentication: "verified",
   normalize: normalizeMattermostAllowEntry,
   aliases: [
@@ -38,9 +37,7 @@ export function normalizeMattermostAllowEntry(entry: string): string {
   if (accessGroupName) {
     return `accessGroup:${accessGroupName}`;
   }
-  const normalized = trimmed
-    .replace(/^(mattermost|user):/i, "")
-    .replace(/^@/, "")
-    .trim();
-  return normalized ? normalizeLowercaseStringOrEmpty(normalized) : "";
+  return normalizeLowercaseStringOrEmpty(
+    trimmed.replace(/^(mattermost|user):/i, "").replace(/^@/, ""),
+  );
 }

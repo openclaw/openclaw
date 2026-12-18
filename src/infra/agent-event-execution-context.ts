@@ -10,20 +10,20 @@ type Routing = Pick<
   | "completionSource"
   | "isControlUiVisible"
   | "projectSessionLifecycle"
+  | "preserveSessionActivity"
   | "projectSessionMessages"
   | "mainSessionRestartRecovery"
   | "lifecycleStartedAt"
   | "lifecycleGeneration"
-  | "isHeartbeat"
   | "verboseLevel"
   | "registeredAt"
+  | "eventState"
 >;
 
 type RoutingRecord = { owner: WeakRef<AgentRunContext>; routing: Routing };
 type ExecutionContext = {
   lifecycleGeneration: string;
   onceByRun: Map<string, Promise<unknown>>;
-  // v2026.9.4 updaters can retain scopes created before routing was captured.
   routingByRun?: Map<string, RoutingRecord>;
 };
 
@@ -34,7 +34,6 @@ export function getAgentEventExecutionContext() {
   );
 }
 
-/** Registration owns routing updates; cancellation may clear live authority before callbacks settle. */
 export function recordAgentEventRouting(
   runId: string,
   context: AgentRunContext,
@@ -44,24 +43,24 @@ export function recordAgentEventRouting(
   if (!scope || scope.lifecycleGeneration !== context.lifecycleGeneration) {
     return;
   }
-  const routing = {
-    agentId: context.agentId,
-    sessionKey: context.sessionKey,
-    sessionId: context.sessionId,
-    completionSource: context.completionSource,
-    isControlUiVisible: context.isControlUiVisible,
-    projectSessionLifecycle: context.projectSessionLifecycle,
-    projectSessionMessages: context.projectSessionMessages,
-    mainSessionRestartRecovery: context.mainSessionRestartRecovery,
-    lifecycleStartedAt: context.lifecycleStartedAt,
-    lifecycleGeneration: context.lifecycleGeneration,
-    isHeartbeat: context.isHeartbeat,
-    verboseLevel: context.verboseLevel,
-    registeredAt: context.registeredAt,
-  };
   const routingByRun = (scope.routingByRun ??= new Map());
   const record = routingByRun.get(runId);
   const previousOwner = record?.owner.deref();
+  const routing: Routing = record && previousOwner === context ? record.routing : {};
+  routing.agentId = context.agentId;
+  routing.sessionKey = context.sessionKey;
+  routing.sessionId = context.sessionId;
+  routing.completionSource = context.completionSource;
+  routing.isControlUiVisible = context.isControlUiVisible;
+  routing.projectSessionLifecycle = context.projectSessionLifecycle;
+  routing.preserveSessionActivity = context.preserveSessionActivity;
+  routing.projectSessionMessages = context.projectSessionMessages;
+  routing.mainSessionRestartRecovery = context.mainSessionRestartRecovery;
+  routing.lifecycleStartedAt = context.lifecycleStartedAt;
+  routing.lifecycleGeneration = context.lifecycleGeneration;
+  routing.verboseLevel = context.verboseLevel;
+  routing.registeredAt = context.registeredAt;
+  routing.eventState = context.eventState;
   if (
     record &&
     (previousOwner === context ||
@@ -69,7 +68,6 @@ export function recordAgentEventRouting(
         previousOwner === predecessor &&
         record.routing.lifecycleGeneration !== context.lifecycleGeneration))
   ) {
-    // Only an accepted replacement of this exact registration can rebind its outer scope.
     if (previousOwner !== context) {
       record.owner = new WeakRef(context);
     }

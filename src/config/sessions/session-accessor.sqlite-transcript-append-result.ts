@@ -1,9 +1,11 @@
+import type { Result } from "@openclaw/normalization-core/result";
 import type {
-  appendTranscriptEventSnapshotSync,
+  SessionTranscriptContextVersion,
+  TranscriptAppendRefusal,
   TranscriptEventAppendResult,
   TranscriptMessageWriteSnapshot,
   TranscriptWriteSnapshot,
-} from "./session-accessor.sqlite-transcript-write.js";
+} from "./session-accessor.sqlite-contract.js";
 
 export function isTranscriptMessageAppendCurrentTail(
   snapshot: TranscriptMessageWriteSnapshot<unknown>,
@@ -16,8 +18,24 @@ export function isTranscriptMessageAppendCurrentTail(
   );
 }
 
+export function transcriptVersionCoversCommittedAppend(
+  version: SessionTranscriptContextVersion,
+  committed: SessionTranscriptContextVersion,
+): boolean {
+  return (
+    committed.generation !== null &&
+    version.generation === committed.generation &&
+    committed.rawSeq !== null &&
+    version.rawSeq !== null &&
+    version.rawSeq >= committed.rawSeq &&
+    committed.updatedAt !== null &&
+    version.updatedAt !== null &&
+    version.updatedAt >= committed.updatedAt
+  );
+}
+
 export function requireTranscriptEventAppendSnapshot(
-  result: ReturnType<typeof appendTranscriptEventSnapshotSync>,
+  result: Result<TranscriptWriteSnapshot<TranscriptEventAppendResult>, TranscriptAppendRefusal>,
   message: string,
 ): TranscriptWriteSnapshot<Extract<TranscriptEventAppendResult, { appended: true }>> {
   if (result.ok && result.value.result.appended) {

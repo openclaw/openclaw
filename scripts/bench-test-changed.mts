@@ -1,4 +1,3 @@
-// Benchmarks `pnpm test:changed` planning/runtime behavior across repeated runs.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -222,37 +221,26 @@ function main() {
   const rootCommand: [string, ...string[]] = [
     process.execPath,
     "scripts/run-vitest.mjs",
-    "run",
+    ...(opts.mode === "worktree"
+      ? ["related", ...changedPaths, "--run"]
+      : ["run", "--changed", opts.ref]),
+    // Vitest's related command accepts empty selections by default; benchmarks need tests.
+    "--passWithNoTests=false",
     "--config",
     "vitest.config.ts",
-    ...changedPaths,
   ];
 
-  console.log(`[bench-test-changed] routed: ${routedCommand.map(quoteArg).join(" ")}`);
-  const routed = runBenchCommand({
-    command: routedCommand,
-    cwd: opts.cwd,
-    label: "routed",
-    rss: opts.rss,
-    ...(typeof opts.maxWorkers === "number" ? { maxWorkers: opts.maxWorkers } : {}),
-  });
-  if (routed.status !== 0) {
-    process.stderr.write(routed.output);
-    process.exit(routed.status);
-  }
-
-  console.log(`[bench-test-changed] root:   ${rootCommand.map(quoteArg).join(" ")}`);
-  const root = runBenchCommand({
-    command: rootCommand,
-    cwd: opts.cwd,
-    label: "root",
-    rss: opts.rss,
-    ...(typeof opts.maxWorkers === "number" ? { maxWorkers: opts.maxWorkers } : {}),
-  });
-  if (root.status !== 0) {
-    process.stderr.write(root.output);
-    process.exit(root.status);
-  }
+  const run = (label: string, command: BenchCommandParams["command"]) => {
+    console.log(`[bench-test-changed] ${`${label}:`.padEnd(7)} ${command.map(quoteArg).join(" ")}`);
+    const result = runBenchCommand({ ...opts, command, label });
+    if (result.status !== 0) {
+      process.stderr.write(result.output);
+      process.exit(result.status);
+    }
+    return result;
+  };
+  const routed = run("routed", routedCommand);
+  const root = run("root", rootCommand);
 
   printRunSummary("routed", routed);
   printRunSummary("root", root);

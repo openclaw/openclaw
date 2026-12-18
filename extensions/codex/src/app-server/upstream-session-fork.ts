@@ -4,7 +4,11 @@ import type {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
-import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeOptionalString,
+  readNonBlankString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexSessionCatalogControlFactory } from "../session-catalog-types.js";
 import { codexLastTerminalTurnId, codexUpstreamBaseline } from "../session-upstream-marker.js";
 import { forkCanonicalCodexSession } from "./canonical-session-fork.js";
@@ -20,17 +24,14 @@ import { createImportedCodexSession } from "./session-history-import.js";
 import { withCodexAppServerThreadMutation } from "./thread-ownership.js";
 import {
   listCodexUpstreamTurns,
-  precheckCodexUpstreamForkBoundary,
   resolveCodexUpstreamForkBoundary,
 } from "./upstream-fork-boundary.js";
 
-function readConnectionFingerprint(ref: unknown): string | undefined {
-  if (!isRecord(ref)) {
-    return undefined;
-  }
-  return typeof ref.connectionFingerprint === "string" && ref.connectionFingerprint.trim()
-    ? ref.connectionFingerprint
-    : undefined;
+const UNAVAILABLE_CONNECTION_MESSAGE =
+  "This Codex thread is not available on the current connection. Reconnect to its host and try again.";
+
+function unavailable(message: string): AgentHarnessSessionForkResult {
+  return { status: "failed", code: "upstream-unavailable", message };
 }
 
 export async function forkCodexUpstreamSession(
@@ -45,25 +46,19 @@ export async function forkCodexUpstreamSession(
 ): Promise<AgentHarnessSessionForkResult> {
   try {
     const sourceFingerprint =
-      params.upstream.kind === "codex-app-server"
-        ? readConnectionFingerprint(params.upstream.ref)
+      params.upstream.kind === "codex-app-server" && isRecord(params.upstream.ref)
+        ? readNonBlankString(params.upstream.ref.connectionFingerprint)
         : undefined;
     const requestControl = sourceFingerprint
       ? await options.controlFactory.forUpstream(params.source.agentId, sourceFingerprint)
       : undefined;
     if (!sourceFingerprint || !requestControl) {
-      return {
-        status: "failed",
-        code: "upstream-unavailable",
-        message:
-          "This Codex thread is not available on the current connection. Reconnect to its host and try again.",
-      };
+      return unavailable(UNAVAILABLE_CONNECTION_MESSAGE);
     }
     return await requestControl.withPinnedConnection(async (control) => {
-      const sourceBinding = options.bindingStore.read(
+      const sourceBinding = await options.bindingStore.readAsync(
         sessionBindingIdentity({ ...params.source, config: options.resolveConfig?.() }),
       );
-      // Imported identities remain rooted at S; new canonical turns belong to C.
       const supervised = sourceBinding?.connectionScope === "supervision";
       const sourceThreadId = params.upstream.threadId;
       let initializerOwnsFork = false;
@@ -92,12 +87,7 @@ export async function forkCodexUpstreamSession(
             (sourceBinding.pendingSupervisionBranch?.connectionFingerprint ??
               sourceBinding.appServerRuntimeFingerprint) !== sourceFingerprint))
       ) {
-        return {
-          status: "failed",
-          code: "upstream-unavailable",
-          message:
-            "This Codex thread is not available on the current connection. Reconnect to its host and try again.",
-        };
+        return unavailable(UNAVAILABLE_CONNECTION_MESSAGE);
       }
       const resolved = await resolveCodexUpstreamForkBoundary({
         ...params.source,
@@ -123,18 +113,9 @@ export async function forkCodexUpstreamSession(
           config: options.resolveConfig?.() ?? {},
         });
       }
-      const liveTurns = await listCodexUpstreamTurns(control, sourceThreadId);
-      const precheck = precheckCodexUpstreamForkBoundary({
-        boundary: resolved.boundary,
-        turns: liveTurns,
-      });
-      if (!precheck.ok) {
-        return { status: "failed", code: precheck.code, message: precheck.message };
-      }
       let response: CodexThreadForkResponse;
       let threadId: string;
       try {
-        // beforeTurnId is experimental; the initialized shared client explicitly negotiates it.
         const rawResponse = await control.forkThread(
           {
             threadId: sourceThreadId,
@@ -144,18 +125,15 @@ export async function forkCodexUpstreamSession(
           },
           params.assertCurrent,
         );
-        // Malformed responses do not establish ownership of any purported orphan id.
         response = assertCodexThreadForkResponse(rawResponse);
         threadId = response.thread.id.trim();
         if (!threadId) {
           throw new Error("Codex thread/fork response did not include a thread id");
         }
-        // Reusing the source id would bind and later archive the original conversation.
         if (threadId === sourceThreadId || threadId === sourceBinding?.threadId) {
           throw new Error("Codex thread/fork response reused the source thread id");
         }
       } catch (error) {
-        // Native fork can subscribe before its RPC response or catalog update fails.
         if (
           !(error instanceof CodexAppServerScopedRequestRejectedError) &&
           !isCodexAppServerPrewriteRequestCancellationError(error) &&
@@ -174,8 +152,6 @@ export async function forkCodexUpstreamSession(
         const forkedTurns = await listCodexUpstreamTurns(control, threadId);
         const expectedLastTurnId = resolved.boundary.lastRetainedTurnId;
         const actualLastTurnId = forkedTurns.at(-1)?.id ?? null;
-        // Boundary resolution already verified the source prefix; this read-back tail identity
-        // detects app-server versions that ignored the exclusive beforeTurnId cut.
         if (actualLastTurnId !== expectedLastTurnId) {
           throw new Error(
             "This Codex version does not support message-level forks. Update Codex, reconnect, and try again.",
@@ -203,9 +179,7 @@ export async function forkCodexUpstreamSession(
             modelSelectionLocked: true,
           },
           afterImport: async (entry, initialization) => {
-            // Link BEFORE bind: a crash cannot expose a bound session to local-only
-            // rewind/switch while its canonical upstream ownership is missing.
-            initialization.link({
+            await initialization.linkAsync({
               sessionKey: entry.key,
               agentId: entry.agentId,
               catalogId: params.upstream.catalogId,
@@ -221,8 +195,6 @@ export async function forkCodexUpstreamSession(
               supervisionSourceThreadId: threadId,
               preserveNativeModel: true,
               conversationSourceTransferComplete: true,
-              // The full harness applies tools/instructions and injects this verified
-              // stored snapshot before committing its canonical native thread.
               pendingSupervisionBranch: {
                 sourceThreadId: threadId,
                 connectionFingerprint,
@@ -242,28 +214,21 @@ export async function forkCodexUpstreamSession(
           ...(resolved.editorText !== undefined ? { editorText: resolved.editorText } : {}),
         };
       } catch (error) {
-        // Once a host initializer captures the artifact, only its guarded rollback may clean it.
         if (!initializerOwnsFork) {
           await options.bindingStore.withThreadArchiveFence(() => archiveFreshFork(forkedThreadId));
         }
-        return {
-          status: "failed",
-          code: "upstream-unavailable",
-          message:
-            error instanceof Error
-              ? error.message
-              : "The Codex fork could not be imported. Refresh sessions and try again.",
-        };
+        return unavailable(
+          error instanceof Error
+            ? error.message
+            : "The Codex fork could not be imported. Refresh sessions and try again.",
+        );
       }
     });
   } catch (error) {
-    return {
-      status: "failed",
-      code: "upstream-unavailable",
-      message:
-        error instanceof Error
-          ? error.message
-          : "The Codex thread could not be forked. Check that Codex is available, then try again.",
-    };
+    return unavailable(
+      error instanceof Error
+        ? error.message
+        : "The Codex thread could not be forked. Check that Codex is available, then try again.",
+    );
   }
 }

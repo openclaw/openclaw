@@ -12,16 +12,10 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
 
 type Params = Pick<FinishUpdateParams, "opts" | "ownedManagedUpdateEnv">;
-type Run = NonNullable<Params["opts"]["run"]>;
 
-/** Process-local publication data, never serialized or accepted as an update grant. */
-export type UpdateCommandTerminalRecord = {
-  run: Run;
-  executor: NonNullable<Run["executorFence"]>;
-  path: string;
-  identity: string;
-  record: UpdateRunRecord;
-};
+export type UpdateCommandTerminalRecord = NonNullable<
+  Awaited<ReturnType<typeof captureUpdateCommandTerminalRecord>>
+>;
 
 function matchesResult(record: UpdateRunRecord, result: UpdateRunResult): boolean {
   if (result.status !== "ok" || (result.runId && result.runId !== record.runId)) {
@@ -34,21 +28,15 @@ function matchesResult(record: UpdateRunRecord, result: UpdateRunResult): boolea
   for (const key of ["version", "sha", "buildId"] as const) {
     const expected = result.after?.[key];
     const actual = record.after[key];
-    if (expected && actual) {
-      if (expected !== actual) {
-        return false;
-      }
+    if (expected && actual && expected !== actual) {
+      return false;
     }
   }
   const observedVersion = verification.runningVersion;
   const observedBuild = verification.runningBuildId;
   if (
     (record.after.version && observedVersion && record.after.version !== observedVersion) ||
-    (record.after.buildId && observedBuild && record.after.buildId !== observedBuild)
-  ) {
-    return false;
-  }
-  if (
+    (record.after.buildId && observedBuild && record.after.buildId !== observedBuild) ||
     (result.after?.version && observedVersion && result.after.version !== observedVersion) ||
     (result.after?.buildId
       ? observedBuild !== result.after.buildId
@@ -56,19 +44,15 @@ function matchesResult(record: UpdateRunRecord, result: UpdateRunResult): boolea
   ) {
     return false;
   }
-  // Gateway verification compares the exact build ID. Its committed row need
-  // not repeat the Git SHA already represented by that same verified build.
-  // Version equality alone cannot fill in an expected build ID or Git SHA.
   const key = result.after?.buildId ? "buildId" : result.after?.sha ? "sha" : "version";
   return Boolean(result.after?.[key] && record.after[key] === result.after[key]);
 }
 
-/** Capture an already completed outcome while its real executor still owns state. */
 export async function captureUpdateCommandTerminalRecord(
   params: Params,
   result: UpdateRunResult,
   assertCurrent: () => void,
-): Promise<UpdateCommandTerminalRecord | undefined> {
+) {
   const run = params.opts.run;
   const executor = run?.executorFence;
   if (!run || !executor || result.status !== "ok") {
@@ -85,7 +69,7 @@ export async function captureUpdateCommandTerminalRecord(
   assertCurrent();
   const identity = readDatabasePathIdentitySync(pathname).key;
   const record = captureCompletedUpdateRun(run.runId, assertCurrent, {
-    env: run.env,
+    ...run,
     path: pathname,
   });
   assertCurrent();
@@ -97,7 +81,6 @@ export async function captureUpdateCommandTerminalRecord(
   return captured;
 }
 
-/** Recheck identity without reopening released state or taking a live snapshot. */
 export function readUpdateCommandTerminalRecord(
   params: Params,
   result: UpdateRunResult,

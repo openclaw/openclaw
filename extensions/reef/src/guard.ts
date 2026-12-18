@@ -21,29 +21,18 @@ export function createConfiguredGuard(
       pinnedModel: guard.pinnedModel,
       timeoutMs: guard.timeoutMs,
       rules: guard.rules,
-      complete: async ({ systemPrompt, input, maxTokens, responseFormat, signal }) => {
-        const result = await getReefRuntime().llm.complete({
+      complete: ({ systemPrompt, input, maxTokens, responseFormat, signal }) =>
+        getReefRuntime().llm.complete({
           model: `openai/${guard.pinnedModel}@${guard.authProfileId}`,
           systemPrompt,
           messages: [{ role: "user", content: input }],
           maxTokens,
           responseFormat,
-          // Reef only needs a small constrained classification verdict. Keep
-          // reasoning explicit so reasoning-model defaults cannot consume the
-          // entire guard deadline before emitting the JSON result.
           reasoning: "low",
           requiredAuthMode: "oauth",
           signal,
           purpose: "reef.guard",
-        });
-        return {
-          text: result.text,
-          provider: result.provider,
-          model: result.model,
-          responseModel: result.responseModel,
-          stopReason: result.stopReason,
-        };
-      },
+        }),
     });
   }
   const guardCredential = normalizeOptionalString(process.env[config.guard.apiKeyEnv]);

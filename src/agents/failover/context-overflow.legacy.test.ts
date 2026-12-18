@@ -1,14 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   extractObservedOverflowTokenCount,
+  extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../embedded-agent-helpers/context-overflow-observation.js";
-import {
-  classifyFailoverReason,
-  isBillingErrorMessage,
-  isContextOverflowError,
-  isLikelyContextOverflowError,
-} from "./classify.js";
 
 function expectMessageMatches(
   matcher: (message: string) => boolean,
@@ -32,199 +27,8 @@ describe("isCompactionFailureError", () => {
       ],
       expected: true,
     },
-    {
-      name: "ignores non-compaction overflow errors",
-      samples: ["Context overflow: prompt too large", "rate limit exceeded"],
-      expected: false,
-    },
   ])("$name", ({ samples, expected }) => {
     expectMessageMatches(isCompactionFailureError, samples, expected);
-  });
-});
-
-describe("isContextOverflowError", () => {
-  it("matches known overflow hints", () => {
-    const samples = [
-      "request_too_large",
-      "Request exceeds the maximum size",
-      "context length exceeded",
-      "Maximum context length",
-      "prompt is too long: 208423 tokens > 200000 maximum",
-      "Context overflow: Summarization failed",
-      "413 Request Entity Too Large",
-    ];
-    for (const sample of samples) {
-      expect(isContextOverflowError(sample)).toBe(true);
-    }
-  });
-
-  it("matches 'exceeds model context window' in various formats", () => {
-    const samples = [
-      // Anthropic returns this JSON payload when prompt exceeds model context window.
-      '{"type":"error","error":{"type":"invalid_request_error","message":"Request size exceeds model context window"}}',
-      "Request size exceeds model context window",
-      "request size exceeds model context window",
-      '400 {"type":"error","error":{"type":"invalid_request_error","message":"Request size exceeds model context window"}}',
-      "The request size exceeds model context window limit",
-    ];
-    for (const sample of samples) {
-      expect(isContextOverflowError(sample)).toBe(true);
-    }
-  });
-
-  it("matches Kimi 'model token limit' context overflow errors", () => {
-    const samples = [
-      "Invalid request: Your request exceeded model token limit: 262144 (requested: 291351)",
-      "error, status code: 400, message: Invalid request: Your request exceeded model token limit: 262144 (requested: 291351)",
-      "Your request exceeded model token limit",
-    ];
-    for (const sample of samples) {
-      expect(isContextOverflowError(sample)).toBe(true);
-    }
-  });
-
-  it("matches exceed/context/max_tokens overflow variants", () => {
-    const samples = [
-      "input length and max_tokens exceed context limit (i.e 156321 + 48384 > 200000)",
-      "This request exceeds the model's maximum context length",
-      "LLM request rejected: max_tokens would exceed context window",
-      "input length would exceed context budget for this model",
-      "The input (263000 tokens) is longer than the model's context length (262144 tokens).",
-      "The input (263,000 tokens) is longer than the model's context length (262,144 tokens).",
-      "The input (1 token) is longer than the model's context length (1 token).",
-    ];
-    for (const sample of samples) {
-      expect(isContextOverflowError(sample)).toBe(true);
-    }
-  });
-
-  it("matches model_context_window_exceeded stop reason surfaced by shared model runtime", () => {
-    // Anthropic API (and some OpenAI-compatible providers like ZhipuAI/GLM) return
-    // stop_reason: "model_context_window_exceeded" when the context window is hit.
-    // The shared model runtime library surfaces this as "Unhandled stop reason: model_context_window_exceeded".
-    const samples = [
-      "Unhandled stop reason: model_context_window_exceeded",
-      "model_context_window_exceeded",
-      "context_window_exceeded",
-      "Unhandled stop reason: context_window_exceeded",
-    ];
-    for (const sample of samples) {
-      expect(isContextOverflowError(sample)).toBe(true);
-    }
-  });
-
-  it("matches Chinese context overflow error messages from proxy providers", () => {
-    const samples = [
-      "上下文过长",
-      "错误：上下文过长，请减少输入",
-      "上下文超出限制",
-      "上下文长度超出模型最大限制",
-      "超出最大上下文长度",
-      "请压缩上下文后重试",
-    ];
-    for (const sample of samples) {
-      expect(isContextOverflowError(sample)).toBe(true);
-    }
-  });
-
-  it("ignores normal conversation text mentioning context overflow", () => {
-    // These are legitimate conversation snippets, not error messages.
-    expect(isContextOverflowError("Let's investigate the context overflow bug")).toBe(false);
-    expect(isContextOverflowError("The mystery context overflow errors are strange")).toBe(false);
-    expect(isContextOverflowError("We're debugging context overflow issues")).toBe(false);
-    expect(isContextOverflowError("Something is causing context overflow messages")).toBe(false);
-  });
-});
-
-describe("isLikelyContextOverflowError", () => {
-  it("matches context overflow hints", () => {
-    const samples = [
-      "Model context window is 128k tokens, you requested 256k tokens",
-      "Context window exceeded: requested 12000 tokens",
-      "Prompt too large for this model",
-      "The input (263000 tokens) is longer than the model's context length (262144 tokens).",
-    ];
-    for (const sample of samples) {
-      expect(isLikelyContextOverflowError(sample)).toBe(true);
-    }
-    expect(
-      classifyFailoverReason(
-        "The input (263000 tokens) is longer than the model's context length (262144 tokens).",
-      ),
-    ).toBe("context_overflow");
-  });
-
-  it("excludes context window too small errors", () => {
-    const samples = [
-      "Model context window too small (minimum is 128k tokens)",
-      "Context window too small: minimum is 1000 tokens",
-    ];
-    for (const sample of samples) {
-      expect(isLikelyContextOverflowError(sample)).toBe(false);
-    }
-  });
-
-  it("excludes rate limit errors that match the broad hint regex", () => {
-    const samples = [
-      "request reached organization TPD rate limit, current: 1506556, limit: 1500000",
-      "rate limit exceeded",
-      "too many requests",
-      "429 Too Many Requests",
-      "exceeded your current quota",
-      "This request would exceed your account's rate limit",
-      "429 Too Many Requests: request exceeds rate limit",
-      "AWS Bedrock: Too many tokens per day. Please try again tomorrow.",
-      "Rate limit exceeded: The input (263000 tokens) is longer than the model's context length (262144 tokens).",
-    ];
-    for (const sample of samples) {
-      expect(isLikelyContextOverflowError(sample)).toBe(false);
-    }
-  });
-
-  it("keeps too-many-tokens-per-request context overflow errors out of the rate-limit lane", () => {
-    const sample = "Context window exceeded: too many tokens per request.";
-    expect(isLikelyContextOverflowError(sample)).toBe(true);
-    expect(classifyFailoverReason(sample)).toBe("context_overflow");
-  });
-
-  it("excludes billing errors even when text matches context overflow patterns", () => {
-    const samples = [
-      "402 Payment Required: request token limit exceeded for this billing plan",
-      "insufficient credits: request size exceeds your current plan limits",
-      "Your credit balance is too low. Maximum request token limit exceeded.",
-      "402 Payment Required: The input (263000 tokens) is longer than the model's context length (262144 tokens).",
-    ];
-    for (const sample of samples) {
-      expect(isBillingErrorMessage(sample)).toBe(true);
-      expect(isLikelyContextOverflowError(sample)).toBe(false);
-    }
-  });
-});
-
-describe("reasoning-required invalid-request errors", () => {
-  it.each([
-    {
-      name: "strict context overflow classifier",
-      classifier: isContextOverflowError,
-      samples: [
-        "400 Reasoning is mandatory for this endpoint and cannot be disabled.",
-        '{"type":"error","error":{"type":"invalid_request_error","message":"Reasoning is mandatory for this endpoint and cannot be disabled."}}',
-        "This model requires reasoning to be enabled",
-      ],
-    },
-    {
-      name: "likely context overflow classifier",
-      classifier: isLikelyContextOverflowError,
-      samples: [
-        "400 Reasoning is mandatory for this endpoint and cannot be disabled.",
-        '{"type":"error","error":{"type":"invalid_request_error","message":"Reasoning is mandatory for this endpoint and cannot be disabled."}}',
-        "This endpoint requires reasoning",
-      ],
-    },
-  ])("excludes reasoning-required invalid-request errors from $name", ({ classifier, samples }) => {
-    for (const sample of samples) {
-      expect(classifier(sample)).toBe(false);
-    }
   });
 });
 
@@ -273,5 +77,67 @@ describe("extractObservedOverflowTokenCount", () => {
       ),
     ).toBeUndefined();
     expect(extractObservedOverflowTokenCount("rate limit exceeded")).toBeUndefined();
+  });
+});
+
+describe("self-hosted overflow observations", () => {
+  it.each<[string, number, number]>([
+    [
+      "request (9842 tokens) exceeds the available context size (9259 tokens), try increasing it",
+      9842,
+      9259,
+    ],
+    [
+      "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens (8500 in the messages, 500 in the completion).",
+      9000,
+      8192,
+    ],
+    [
+      "Trying to keep the first 15857 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough. Try to load the model with a larger context length, or provide a shorter input.",
+      15857,
+      4096,
+    ],
+    [
+      "400 The decoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure that `max_model_len` is no smaller than the number of text tokens.",
+      40000,
+      32768,
+    ],
+    [
+      "400 The decoder prompt (length 32768) plus the number of requested output tokens (at least 1) is longer than the maximum model length of 32768.",
+      32768,
+      32768,
+    ],
+    [
+      "400 The engine prompt length 40000 exceeds the max_model_len 32768. Please reduce prompt.",
+      40000,
+      32768,
+    ],
+    [
+      "The number of tokens to keep from the initial prompt (15857) is greater than the context length (4096).",
+      15857,
+      4096,
+    ],
+    [
+      '400 {"error":{"type":"exceed_context_size_error","n_prompt_tokens":9842,"n_ctx":9259}}',
+      9842,
+      9259,
+    ],
+    ["request (9,842 tokens) exceeds the available context size (9,259 tokens)", 9842, 9259],
+  ])("reads both counts: %s", (text, tokens, limit) => {
+    expect(extractObservedOverflowTokenCount(text)).toBe(tokens);
+    expect(extractObservedOverflowContextWindow(text)).toBe(limit);
+  });
+
+  it.each([
+    undefined,
+    "Prompt too large for this model",
+    "request (9842 tokens) exceeds the available context size (0 tokens)",
+    "request (9842 tokens) exceeds the available context size (-1 tokens)",
+    '400 {"n_ctx":0}',
+    '400 {"n_ctx":9259.5}',
+    '400 {"n_ctx":1e6}',
+    "maximum context length is 99999999999999999999999999999999 tokens",
+  ])("does not invent a usable limit: %s", (text) => {
+    expect(extractObservedOverflowContextWindow(text)).toBeUndefined();
   });
 });

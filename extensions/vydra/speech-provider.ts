@@ -8,57 +8,56 @@ import {
 import {
   DEFAULT_VYDRA_BASE_URL,
   DEFAULT_VYDRA_SPEECH_MODEL,
-  DEFAULT_VYDRA_VOICE_ID,
   normalizeVydraBaseUrl,
 } from "./defaults.js";
-
-type VydraSpeechConfig = {
-  apiKey?: string;
-  baseUrl: string;
-  model: string;
-  voiceId: string;
-};
+import { VYDRA_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const VYDRA_SPEECH_VOICES = [
   {
-    id: DEFAULT_VYDRA_VOICE_ID,
+    id: "21m00Tcm4TlvDq8ikWAM",
     name: "Rachel",
   },
 ] as const;
 
-function normalizeVydraSpeechConfig(rawConfig: Record<string, unknown>): VydraSpeechConfig {
+function normalizeVydraSpeechConfig(rawConfig: Record<string, unknown>) {
   const providers = asOptionalRecord(rawConfig.providers);
-  const raw = asOptionalRecord(providers?.vydra) ?? asOptionalRecord(rawConfig.vydra);
+  const raw = asOptionalRecord(providers?.vydra);
+  const apiKey = normalizeResolvedSecretInputString({
+    value: raw?.apiKey,
+    path: "tts.providers.vydra.apiKey",
+  });
   return {
-    apiKey: normalizeResolvedSecretInputString({
-      value: raw?.apiKey,
-      path: "tts.providers.vydra.apiKey",
-    }),
-    baseUrl: normalizeVydraBaseUrl(
-      normalizeOptionalString(raw?.baseUrl) ?? normalizeOptionalString(process.env.VYDRA_BASE_URL),
-    ),
-    model:
-      normalizeOptionalString(raw?.model) ??
-      normalizeOptionalString(process.env.VYDRA_TTS_MODEL) ??
-      DEFAULT_VYDRA_SPEECH_MODEL,
-    voiceId:
-      normalizeOptionalString(raw?.voiceId) ??
-      normalizeOptionalString(process.env.VYDRA_TTS_VOICE_ID) ??
-      DEFAULT_VYDRA_VOICE_ID,
+    ...readVydraSpeechConfig(raw ?? {}),
+    apiKey,
   };
 }
 
-function readVydraSpeechConfig(config: SpeechProviderConfig): VydraSpeechConfig {
-  const normalized = normalizeVydraSpeechConfig({});
+function readVydraSpeechConfig(config: SpeechProviderConfig) {
   return {
-    apiKey: normalizeOptionalString(config.apiKey) ?? normalized.apiKey,
-    baseUrl: normalizeVydraBaseUrl(normalizeOptionalString(config.baseUrl) ?? normalized.baseUrl),
-    model: normalizeOptionalString(config.model) ?? normalized.model,
-    voiceId: normalizeOptionalString(config.voiceId) ?? normalized.voiceId,
+    apiKey: normalizeOptionalString(config.apiKey),
+    baseUrl: normalizeVydraBaseUrl(
+      normalizeOptionalString(config.baseUrl) ??
+        normalizeOptionalString(process.env.VYDRA_BASE_URL),
+    ),
+    model:
+      normalizeOptionalString(config.model) ??
+      normalizeOptionalString(process.env.VYDRA_TTS_MODEL) ??
+      DEFAULT_VYDRA_SPEECH_MODEL,
+    voiceId:
+      normalizeOptionalString(config.voiceId) ??
+      normalizeOptionalString(process.env.VYDRA_TTS_VOICE_ID) ??
+      VYDRA_SPEECH_DEFAULTS.voice,
   };
 }
 
 export function buildVydraSpeechProvider(): SpeechProviderPlugin {
+  const isConfigured: NonNullable<SpeechProviderPlugin["isConfigured"]> = ({ providerConfig }) =>
+    Boolean(
+      resolveSpeechProviderApiKey(
+        normalizeOptionalString(providerConfig.apiKey),
+        process.env.VYDRA_API_KEY,
+      ),
+    );
   return {
     id: "vydra",
     label: "Vydra",
@@ -66,13 +65,8 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
     voices: VYDRA_SPEECH_VOICES.map((voice) => voice.id),
     resolveConfig: ({ rawConfig }) => normalizeVydraSpeechConfig(rawConfig),
     listVoices: async () => VYDRA_SPEECH_VOICES.map((voice) => Object.assign({}, voice)),
-    isConfigured: ({ providerConfig }) =>
-      Boolean(
-        resolveSpeechProviderApiKey(
-          readVydraSpeechConfig(providerConfig).apiKey,
-          process.env.VYDRA_API_KEY,
-        ),
-      ),
+    isConfigured,
+    isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
       const { downloadVydraAsset, extractVydraResultUrls } = await import("./shared.js");
       const config = readVydraSpeechConfig(req.providerConfig);
@@ -83,12 +77,8 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
       }
       const { resolveGeneratedMediaMaxBytes } =
         await import("openclaw/plugin-sdk/media-generation-runtime");
-      const {
-        assertOkOrThrowHttpError,
-        postJsonRequest,
-        readProviderJsonResponse,
-        resolveProviderHttpRequestConfig,
-      } = await import("openclaw/plugin-sdk/provider-http");
+      const { postJsonResponse, resolveProviderHttpRequestConfig } =
+        await import("openclaw/plugin-sdk/provider-http");
 
       const fetchFn = fetch;
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
@@ -105,7 +95,7 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
           transport: "http",
         });
 
-      const { response, release } = await postJsonRequest({
+      const payload = await postJsonResponse<unknown>({
         url: `${baseUrl}/models/${normalizeOptionalString(overrides?.model) ?? config.model}`,
         headers,
         body: {
@@ -116,37 +106,31 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
         fetchFn,
         allowPrivateNetwork,
         dispatcherPolicy,
+        errorLabel: "Vydra speech synthesis failed",
+        responseLabel: "Vydra speech synthesis",
       });
-
-      try {
-        await assertOkOrThrowHttpError(response, "Vydra speech synthesis failed");
-        const payload = await readProviderJsonResponse<unknown>(response, "Vydra speech synthesis");
-        const audioUrl = extractVydraResultUrls(payload, "audio")[0];
-        if (!audioUrl) {
-          throw new Error("Vydra speech synthesis response missing audio URL");
-        }
-        const audio = await downloadVydraAsset({
-          url: audioUrl,
-          kind: "audio",
-          timeoutMs: req.timeoutMs,
-          fetchFn,
-          maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
-          requestPolicy: {
-            allowPrivateNetwork,
-            dispatcherPolicy,
-            headers,
-            headerOrigin: new URL(baseUrl).origin,
-          },
-        });
-        return {
-          audioBuffer: audio.buffer,
-          outputFormat: audio.mimeType.includes("wav") ? "wav" : "mp3",
-          fileExtension: audio.fileName.endsWith(".wav") ? ".wav" : ".mp3",
-          voiceCompatible: false,
-        };
-      } finally {
-        await release();
+      const audioUrl = extractVydraResultUrls(payload, "audio")[0];
+      if (!audioUrl) {
+        throw new Error("Vydra speech synthesis response missing audio URL");
       }
+      const audio = await downloadVydraAsset({
+        url: audioUrl,
+        kind: "audio",
+        timeoutMs: req.timeoutMs,
+        maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
+        requestPolicy: {
+          allowPrivateNetwork,
+          dispatcherPolicy,
+          headers,
+          headerOrigin: new URL(baseUrl).origin,
+        },
+      });
+      return {
+        audioBuffer: audio.buffer,
+        outputFormat: audio.mimeType.includes("wav") ? "wav" : "mp3",
+        fileExtension: audio.fileName.endsWith(".wav") ? ".wav" : ".mp3",
+        voiceCompatible: false,
+      };
     },
   };
 }

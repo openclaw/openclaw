@@ -1,4 +1,3 @@
-// Telegram question callback envelope tests.
 import { describe, expect, it } from "vitest";
 import {
   buildTelegramQuestionCallbackData,

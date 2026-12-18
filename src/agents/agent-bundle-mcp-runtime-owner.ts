@@ -3,6 +3,7 @@ import type { CreateSessionMcpRuntime } from "./agent-bundle-mcp-runtime-shared.
 import type { SessionMcpConfigReload, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 
 type SessionMcpRuntimeOwner = {
+  agentId?: string;
   hasServers: () => boolean;
   isCurrent: () => boolean;
   replace: (params: Parameters<CreateSessionMcpRuntime>[0]) => SessionMcpRuntime;
@@ -10,7 +11,6 @@ type SessionMcpRuntimeOwner = {
   retireUnusedServers: (retainedServerNames: ReadonlySet<string>) => Promise<void>;
 };
 
-// SDK facades and the Gateway can load separate bundles of this module.
 export const sessionMcpRuntimeOwners = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionMcpRuntimeOwners"),
   () => new WeakMap<SessionMcpRuntime, SessionMcpRuntimeOwner>(),

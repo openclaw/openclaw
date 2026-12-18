@@ -1,4 +1,3 @@
-// Model reference formatting helpers for auto-reply runtime status.
 import {
   buildModelCatalogRef,
   parseProviderModelRef,
@@ -19,7 +18,6 @@ function normalizeModelRef(
   if (parsed) {
     return { ...parsed, label: `${parsed.provider}/${parsed.model}` };
   }
-  // With a separate provider, the model ID is already provider-local; its prefix is literal.
   const provider = normalizeOptionalString(fallbackProvider) ?? "";
   return {
     provider,
@@ -28,7 +26,6 @@ function normalizeModelRef(
   };
 }
 
-/** Compare configured selected model with the active model stored on a session. */
 export function resolveSelectedAndActiveModel(params: {
   selectedProvider: string;
   selectedModel: string;
@@ -50,11 +47,9 @@ export function resolveSelectedAndActiveModel(params: {
   const active = runtimeModel
     ? normalizeModelRef(runtimeModel, runtimeProvider || selected.provider, !runtimeProvider)
     : selected;
-  const activeDiffers = active.provider !== selected.provider || active.model !== selected.model;
-
   return {
     selected,
     active,
-    activeDiffers,
+    activeDiffers: active.provider !== selected.provider || active.model !== selected.model,
   };
 }

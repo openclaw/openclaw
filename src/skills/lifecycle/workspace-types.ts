@@ -1,10 +1,10 @@
-/** File-host lifecycle contracts shared by local operations and remote workspace adapters. */
 import type { ArchiveLogger } from "../../infra/archive.js";
 import type { ClawHubDownloadResult } from "../../infra/clawhub-artifacts.js";
 import type {
   ClawHubSkillVerificationResponse,
   ClawHubSkillsShTrustState,
 } from "../../infra/clawhub-skills.js";
+import type { PackageDirInstallTransaction } from "../../infra/install-package-dir.js";
 import type {
   PluginHookSkillArtifact,
   PluginHookSkillChangedEvent,
@@ -13,14 +13,14 @@ import type { SkillInstallSpec, SkillsInstallPreferences } from "../types.js";
 import type { SkillInstallResult } from "./install-types.js";
 import type { ClawHubSkillFileState } from "./skill-tree-digest.js";
 
-/** Result shape for installing a skill archive into a workspace skills dir. */
 export type SkillArchiveInstallResult =
-  | { ok: true; targetDir: string }
+  | { ok: true; targetDir: string; transaction?: PackageDirInstallTransaction }
   | {
       ok: false;
       error: string;
       failureKind: SkillArchiveInstallFailureKind;
       replacementBlocked?: string;
+      recoveryIncomplete?: boolean;
     };
 
 export type SkillArchiveInstallFailureKind = "invalid-request" | "unavailable";
@@ -33,10 +33,10 @@ export type SkillRootInstallFiles = {
   timeoutMs?: number;
   logger?: ArchiveLogger;
   rootMarkers?: readonly string[];
-  /** Revalidate the caller at the workspace host's final filesystem publication. */
   beforePersistentApply?: () => void;
-  /** Undefined skips the native update guard; null means the install was absent. */
+  assertOwned?: () => void;
   expectedClawHubState?: ClawHubSkillFileState | null;
+  deferCommit?: boolean;
 };
 
 export type SkillRootApplyResult =
@@ -46,6 +46,7 @@ export type SkillRootApplyResult =
       mode: "install" | "update";
       before?: PluginHookSkillArtifact;
       after?: PluginHookSkillArtifact;
+      transaction?: PackageDirInstallTransaction;
     }
   | Extract<SkillArchiveInstallResult, { ok: false }>;
 
@@ -72,7 +73,7 @@ export type ClawHubSkillVerificationLock = {
   signature?: unknown;
 };
 
-type ClawHubSkillLockEntry = Omit<
+export type ClawHubSkillLockEntry = Omit<
   ClawHubSkillOrigin,
   "version" | "slug" | "installedVersion" | "registry"
 > & {
@@ -124,7 +125,7 @@ export type ClawHubSkillVerificationTargetResult =
 
 export type ClawHubSkillInstallPreflightResult =
   | { ok: true; action: "install" | "reuse"; integrity: string; warning?: string }
-  | { ok: false; code: string; error: string };
+  | { ok: false; code: string; error: string; integrity?: string; warning?: string };
 
 export type TrackedUpdateTarget =
   | (ClawHubSkillRef & {
@@ -136,7 +137,6 @@ export type TrackedUpdateTarget =
 
 export type ClawHubSkillUninstallPlan = ClawHubSkillFileState & {
   workspaceDir: string;
-  // Replan from the registry identity so publisher/source changes cannot retarget deletion.
   requestedRef: string;
   version: string;
   installedAt: number;
@@ -168,10 +168,10 @@ export type SkillSourceOrigin = {
 export type CommittedSkillChange = {
   action: PluginHookSkillChangedEvent["action"];
   source: PluginHookSkillChangedEvent["source"];
+  pluginId?: string;
   workspaceDir: string;
   before?: PluginHookSkillArtifact;
   after?: PluginHookSkillArtifact;
-  proposal?: PluginHookSkillChangedEvent["proposal"];
   logger?: { warn?: (message: string) => void };
 };
 
@@ -229,6 +229,7 @@ export type WorkspaceSkillLifecycle = {
     skillDir: string;
     origin: ClawHubSkillOrigin;
     verification?: ClawHubSkillVerificationLock;
+    beforePersistentApply?: () => void;
   }) => Promise<void>;
   assertClawHubSkillInstallState: (params: {
     workspaceDir: string;

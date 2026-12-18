@@ -1,4 +1,3 @@
-// Keep environment lifecycle and desktop presentation's public schema allowlist together.
 export {
   EnvironmentStatusSchema,
   WorkerEnvironmentStateSchema,
@@ -16,6 +15,9 @@ export {
   EnvironmentsDestroyResultSchema,
   EnvironmentsListParamsSchema,
   EnvironmentsListResultSchema,
+  SuggestedWorkerProfileSummarySchema,
+  EnvironmentsAdoptSuggestedProfileParamsSchema,
+  EnvironmentsAdoptSuggestedProfileResultSchema,
   EnvironmentsStatusParamsSchema,
   EnvironmentsStatusResultSchema,
   EnvironmentsSessionCreateParamsSchema,

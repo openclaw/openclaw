@@ -1,53 +1,52 @@
+import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   formatMemoryIndexRebuildGuidance,
+  readMemorySearchManagerStatus,
   resolveMemoryIndexIdentityDiagnostic,
   type MemoryEmbeddingProbeResult,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import {
   defaultRuntime,
+  formatCliJsonFailure,
   formatErrorMessage,
   setVerbose,
   shortenHomePath,
   theme,
   withProgress,
-  withProgressTotals,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
-  resolveMemoryLightDreamingConfig,
-  resolveMemoryRemDreamingConfig,
-  resolveMemoryDeepDreamingConfig,
+  resolveMemorySearchConfig,
+  resolveMemorySearchIndexConfig,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import {
   resolveMemoryFtsState,
   resolveMemoryVectorState,
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import { formatByteSize } from "openclaw/plugin-sdk/number-runtime";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import {
-  formatAuditCounts,
+  readSelectedMemoryProviderStatus,
+  resolveForeignMemorySlotOwner,
+  type SelectedMemoryProviderStatus,
+} from "./cli-memory-slot.js";
+import {
   formatExtraPaths,
   formatMemoryIndexOutcome,
-  resolveMemoryPluginConfig,
+  resolveMemoryAgentIds,
   scanMemoryManagerSources,
+  syncMemoryWithProgress,
   withMemoryCommand,
   type MemoryManager,
   type MemorySourceScan,
 } from "./cli-runtime-common.js";
 import type { MemoryCommandOptions } from "./cli.types.js";
-import {
-  auditDreamingArtifacts,
-  repairDreamingArtifacts,
-  type DreamingArtifactsAuditSummary,
-  type RepairDreamingArtifactsResult,
-} from "./dreaming-repair.js";
-import { formatRecallRepairDetails } from "./dreaming-shared.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
-import {
-  auditShortTermPromotionArtifacts,
-  repairShortTermPromotionArtifacts,
-  type RepairShortTermPromotionArtifactsResult,
-  type ShortTermAuditSummary,
-} from "./short-term-promotion.js";
 const { accent, heading, info, muted, success, warn } = theme;
+const formatMemoryByteSize = (value: number) =>
+  formatByteSize(value, { style: "iec", maxUnit: "tera", separator: " ", fractionDigits: 1 });
 type LlamaCppRuntimeStatus = {
   state?: string;
   backend?: string;
@@ -81,109 +80,91 @@ function formatMemoryIndexIdentityWarning(
     paused: diagnostic.owner === "configuration" ? "paused until memory is rebuilt" : "paused",
   };
 }
-function formatDreamingSummary(cfg: OpenClawConfig): string {
-  const pluginConfig = resolveMemoryPluginConfig(cfg);
-  const light = resolveMemoryLightDreamingConfig({ pluginConfig, cfg });
-  const deep = resolveMemoryDeepDreamingConfig({ pluginConfig, cfg });
-  const rem = resolveMemoryRemDreamingConfig({ pluginConfig, cfg });
-  const timezone = deep.timezone ?? light.timezone ?? rem.timezone;
-  const formatCron = (cron: string) => (timezone ? `${cron} (${timezone})` : cron);
-  const lightSummary = light.enabled
-    ? `light=${formatCron(light.cron)} · limit=${light.limit} · lookbackDays=${light.lookbackDays}`
-    : null;
-  const remSummary = rem.enabled
-    ? `rem=${formatCron(rem.cron)} · limit=${rem.limit} · lookbackDays=${rem.lookbackDays} · minPatternStrength=${rem.minPatternStrength}`
-    : null;
-  const hasLighterPhase = light.enabled || rem.enabled;
-  const deepLabel = hasLighterPhase ? "deep=" : "";
-  const deepDetails = `${formatCron(deep.cron)} · limit=${deep.limit} · minScore=${deep.minScore} · minRecallCount=${deep.minRecallCount} · minUniqueQueries=${deep.minUniqueQueries} · recencyHalfLifeDays=${deep.recencyHalfLifeDays} · maxAgeDays=${deep.maxAgeDays ?? "none"} · maxPromotedSnippetTokens=${deep.maxPromotedSnippetTokens}`;
-  const deepSummary = deep.enabled ? `${deepLabel}${deepDetails}` : null;
-  const phases = [lightSummary, remSummary, deepSummary].filter(Boolean);
-  return phases.length > 0 ? phases.join(" · ") : "off";
+async function runSelectedMemoryProviderStatus(
+  opts: MemoryCommandOptions,
+  cfg: OpenClawConfig,
+  owner: string,
+) {
+  if (opts.deep || opts.index) {
+    const message = `memory status --deep and --index inspect Memory Core's own index, but plugins.slots.memory selects "${owner}". Run "openclaw memory index" to maintain the Memory Core sidecar index.`;
+    defaultRuntime.error(terminalText`${message}`);
+    if (opts.json) {
+      defaultRuntime.writeJson(formatCliJsonFailure(message));
+    }
+    process.exitCode = 1;
+    return;
+  }
+  const results: SelectedMemoryProviderStatus[] = [];
+  for (const agentId of resolveMemoryAgentIds(cfg, opts.agent)) {
+    results.push(await readSelectedMemoryProviderStatus({ cfg, agentId, owner }));
+  }
+  if (opts.json) {
+    defaultRuntime.writeJson(results);
+    return;
+  }
+  const label = (text: string) => muted(`${text}:`);
+  for (const { agentId, provider, health } of results) {
+    const healthColor = health.status === "ready" ? success : warn;
+    const lines = [
+      `${heading("Memory")} ${muted(terminalText`(${agentId})`)}`,
+      `${label("Provider")} ${info(terminalText`${provider}`)} ${muted("(selected memory slot)")}`,
+      `${label("Health")} ${healthColor(terminalText`${health.status}`)}${health.message ? ` ${muted(terminalText`${health.message}`)}` : ""}`,
+      `${label("Memory Core")} ${muted("sidecar only; its index is not this agent's memory")}`,
+    ];
+    defaultRuntime.log(lines.join("\n"));
+    defaultRuntime.log("");
+  }
 }
-function formatRepairSummary(repair: RepairShortTermPromotionArtifactsResult): string {
-  const actions: string[] = [];
-  if (repair.rewroteStore) {
-    const details = formatRecallRepairDetails(repair);
-    actions.push(`rewrote store${details ? ` (${details})` : ""}`);
-  }
-  if (repair.removedStaleLock) {
-    actions.push("removed stale lock");
-  }
-  return actions.length > 0 ? actions.join(" · ") : "no changes";
-}
-function formatDreamingAuditSummary(audit: DreamingArtifactsAuditSummary): string {
-  const bits = [
-    audit.dreamsPath ? "diary present" : "diary absent",
-    `${audit.sessionCorpusFileCount} corpus files`,
-    audit.sessionIngestionExists ? "ingestion state present" : "ingestion state absent",
-    audit.suspiciousSessionCorpusLineCount > 0
-      ? `${audit.suspiciousSessionCorpusLineCount} suspicious lines`
-      : null,
-  ].filter(Boolean);
-  return bits.join(" · ");
-}
-function formatDreamingRepairSummary(repair: RepairDreamingArtifactsResult): string {
-  const actions: string[] = [];
-  if (repair.archivedSessionCorpus) {
-    actions.push("archived session corpus");
-  }
-  if (repair.archivedSessionIngestion) {
-    actions.push("archived ingestion state");
-  }
-  if (repair.archivedDreamsDiary) {
-    actions.push("archived diary");
-  }
-  if (repair.warnings.length > 0) {
-    actions.push(`${repair.warnings.length} warning${repair.warnings.length === 1 ? "" : "s"}`);
-  }
-  return actions.length > 0 ? actions.join(" · ") : "no changes";
-}
+
 export async function runMemoryStatus(
   opts: MemoryCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
 ) {
   setVerbose(Boolean(opts.verbose));
+  const runtimeConfig = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
+  const slotOwner = resolveForeignMemorySlotOwner(runtimeConfig);
+  if (slotOwner) {
+    await runSelectedMemoryProviderStatus(opts, runtimeConfig, slotOwner);
+    return;
+  }
   const deep = Boolean(opts.deep || opts.index);
   const allResults: Array<{
     agentId: string;
     status: ReturnType<MemoryManager["status"]>;
+    excludedConfiguredSources?: "sessions"[];
+    skippedMultimodalModalities?: string[];
     embeddingProbe?: MemoryEmbeddingProbeResult;
     indexError?: string;
     scan?: MemorySourceScan;
-    audit?: ShortTermAuditSummary;
-    repair?: RepairShortTermPromotionArtifactsResult;
-    dreamingAudit?: DreamingArtifactsAuditSummary;
-    dreamingRepair?: RepairDreamingArtifactsResult;
   }> = [];
+  const signal = getAsyncWorkSignal();
   const cfg = await withMemoryCommand({
     commandName: "memory status",
-    agent: opts.agent,
+    options: opts,
     allAgents: true,
-    diagnosticsToStderr: Boolean(opts.json),
-    purpose: opts.index || opts.fix ? "cli" : "status",
+    purpose: opts.index ? "cli" : "status",
     inspectSources: true,
     ...hostOptions,
-    run: async ({ manager, agentId }) => {
+    run: async ({ manager, cfg: agentCfg, agentId }) => {
       let embeddingProbe: MemoryEmbeddingProbeResult | undefined;
       let indexError: string | undefined;
       const syncFn = manager.sync ? manager.sync.bind(manager) : undefined;
       if (deep) {
-        const initialStatus = manager.status();
+        const initialStatus = await readMemorySearchManagerStatus(manager);
         const hasVectorStoreProbe =
           initialStatus.backend === "builtin" &&
           typeof manager.probeVectorStoreAvailability === "function";
         await withProgress(
           { label: "Checking memory…", total: hasVectorStoreProbe ? 3 : 2 },
           async (progress) => {
-            progress.setLabel(hasVectorStoreProbe ? "Probing vector store…" : "Probing vectors…");
+            progress.setLabel(hasVectorStoreProbe ? "Checking vector store…" : "Checking vectors…");
             if (hasVectorStoreProbe) {
               await manager.probeVectorStoreAvailability?.();
             } else {
               await manager.probeVectorAvailability();
             }
             progress.tick();
-            progress.setLabel("Probing embeddings…");
+            progress.setLabel("Checking embeddings…");
             embeddingProbe = await manager.probeEmbeddingAvailability();
             progress.tick();
             if (hasVectorStoreProbe) {
@@ -194,70 +175,47 @@ export async function runMemoryStatus(
           },
         );
         if (opts.index && syncFn) {
-          await withProgressTotals(
-            {
-              label: "Indexing memory…",
-              total: 0,
-              fallback: opts.verbose ? "line" : undefined,
+          await syncMemoryWithProgress({
+            sync: syncFn,
+            options: opts,
+            onError: (err) => {
+              indexError = formatErrorMessage(err);
             },
-            async (update, progress) => {
-              try {
-                await syncFn({
-                  reason: "cli",
-                  force: Boolean(opts.force),
-                  progress: (syncUpdate) => {
-                    update({
-                      completed: syncUpdate.completed,
-                      total: syncUpdate.total,
-                      label: syncUpdate.label,
-                    });
-                    if (syncUpdate.label) {
-                      progress.setLabel(syncUpdate.label);
-                    }
-                  },
-                });
-              } catch (err) {
-                indexError = formatErrorMessage(err);
-                defaultRuntime.error(`Memory index failed: ${indexError}`);
-                process.exitCode = 1;
-              }
-            },
-          );
+          });
         } else if (opts.index && !syncFn) {
           defaultRuntime.log("Memory backend does not support manual reindex.");
         }
       }
-      const status = manager.status();
-      const scan = await scanMemoryManagerSources(status);
-      const workspaceDir = status.workspaceDir;
-      let audit: ShortTermAuditSummary | undefined;
-      let repair: RepairShortTermPromotionArtifactsResult | undefined;
-      let dreamingAudit: DreamingArtifactsAuditSummary | undefined;
-      let dreamingRepair: RepairDreamingArtifactsResult | undefined;
-      if (workspaceDir) {
-        dreamingAudit = await auditDreamingArtifacts({ workspaceDir });
-        if (opts.fix && dreamingAudit.issues.some((issue) => issue.fixable)) {
-          dreamingRepair = await repairDreamingArtifacts({ workspaceDir });
-          dreamingAudit = await auditDreamingArtifacts({ workspaceDir });
+      const status = await readMemorySearchManagerStatus(manager);
+      if (opts.index && syncFn) {
+        indexError ??= status.lastSyncError;
+        if (indexError) {
+          defaultRuntime.error(terminalText`Memory index failed: ${indexError}`);
+          process.exitCode = 1;
         }
-        if (opts.fix) {
-          repair = await repairShortTermPromotionArtifacts({ workspaceDir });
-        }
-        audit = await auditShortTermPromotionArtifacts({ workspaceDir });
       }
+      const scan = await scanMemoryManagerSources(status);
       allResults.push({
         agentId,
         status,
+        ...(resolveMemorySearchIndexConfig(agentCfg, agentId)?.sessionSourceExcluded
+          ? { excludedConfiguredSources: ["sessions"] }
+          : {}),
+        skippedMultimodalModalities: resolveMemorySearchConfig(agentCfg, agentId)?.multimodal
+          .skippedModalities,
         embeddingProbe,
         indexError,
         scan,
-        audit,
-        repair,
-        dreamingAudit,
-        dreamingRepair,
       });
     },
+  }).catch((error: unknown) => {
+    if (!signal?.aborted) {
+      throw error;
+    }
   });
+  if (!cfg || signal?.aborted) {
+    return;
+  }
   if (opts.json) {
     defaultRuntime.writeJson(allResults);
     return;
@@ -267,13 +225,11 @@ export async function runMemoryStatus(
     const {
       agentId,
       status,
+      excludedConfiguredSources,
+      skippedMultimodalModalities,
       embeddingProbe,
       indexError,
       scan,
-      audit,
-      repair,
-      dreamingAudit,
-      dreamingRepair,
     } = result;
     const filesIndexed = status.files ?? 0;
     const chunksIndexed = status.chunks ?? 0;
@@ -286,7 +242,7 @@ export async function runMemoryStatus(
       const line = indexError
         ? `Memory index failed: ${indexError}`
         : formatMemoryIndexOutcome(status, scan, agentId);
-      defaultRuntime.log(line);
+      defaultRuntime.log(terminalText`${line}`);
     }
     const requestedProvider = status.requestedProvider ?? status.provider;
     const modelLabel = status.model ?? status.provider;
@@ -297,26 +253,40 @@ export async function runMemoryStatus(
       ? formatExtraPaths(status.workspaceDir, status.extraPaths ?? [])
       : [];
     const lines = [
-      `${heading("Memory Search")} ${muted(`(${agentId})`)}`,
-      `${label("Provider")} ${info(status.provider)} ${muted(`(requested: ${requestedProvider})`)}`,
-      `${label("Model")} ${info(modelLabel)}`,
-      sourceList ? `${label("Sources")} ${info(sourceList)}` : null,
-      extraPaths.length ? `${label("Extra paths")} ${info(extraPaths.join(", "))}` : null,
+      `${heading("Memory Search")} ${muted(terminalText`(${agentId})`)}`,
+      `${label("Provider")} ${info(terminalText`${status.provider}`)} ${muted(terminalText`(requested: ${requestedProvider})`)}`,
+      `${label("Model")} ${info(terminalText`${modelLabel}`)}`,
+      sourceList ? `${label("Sources")} ${info(terminalText`${sourceList}`)}` : null,
+      excludedConfiguredSources
+        ? `${label("Excluded source")} ${warn("sessions requested but disabled; set memory.search.experimental.sessionMemory=true for this agent, or memory.search.rememberAcrossConversations=true for private cross-conversation recall")}`
+        : null,
+      extraPaths.length
+        ? `${label("Extra paths")} ${info(terminalText`${extraPaths.join(", ")}`)}`
+        : null,
+      skippedMultimodalModalities?.length
+        ? `${label("Skipped media")} ${warn(terminalText`${skippedMultimodalModalities.join(", ")} (not supported by the embedding model)`)}`
+        : null,
       `${label("Indexed")} ${success(indexedLabel)}`,
       `${label("Dirty")} ${status.dirty ? warn("yes") : muted("no")}`,
-      `${label("Store")} ${info(storePath)}`,
-      `${label("Workspace")} ${info(workspacePath)}`,
-      `${label("Dreaming")} ${info(formatDreamingSummary(cfg))}`,
+      `${label("Store")} ${info(terminalText`${storePath}`)}`,
+      `${label("Workspace")} ${info(terminalText`${workspacePath}`)}`,
     ].filter(Boolean) as string[];
+    const addField = (name: string, value: string | undefined, color = info) => {
+      if (value) {
+        lines.push(`${label(name)} ${color(terminalText`${value}`)}`);
+      }
+    };
+    const addPath = (name: string, value: string | undefined) =>
+      addField(name, value ? shortenHomePath(value) : undefined);
+    const addState = (name: string, state: string) =>
+      addField(name, state, state === "ready" ? success : state === "unavailable" ? warn : muted);
     if (status.storage) {
       const storage = status.storage;
-      const bytes = (value: number) =>
-        formatByteSize(value, { style: "iec", maxUnit: "tera", separator: " ", fractionDigits: 1 });
       lines.push(
-        `${label("Agent database")} ${info(bytes(storage.databaseBytes))} · WAL ${bytes(storage.walBytes)} · reusable ${bytes(storage.reusableBytes)}`,
+        `${label("Agent database")} ${info(formatMemoryByteSize(storage.databaseBytes))} · WAL ${formatMemoryByteSize(storage.walBytes)} · reusable ${formatMemoryByteSize(storage.reusableBytes)}`,
       );
       lines.push(
-        `${label("Stored embedding cache")} ${info(bytes(storage.embeddingCacheBytes))} · ${storage.embeddingCacheEntries} entries`,
+        `${label("Stored embedding cache")} ${info(formatMemoryByteSize(storage.embeddingCacheBytes))} · ${storage.embeddingCacheEntries} entries`,
       );
       lines.push(
         muted(
@@ -331,24 +301,21 @@ export async function runMemoryStatus(
           : embeddingProbe.ok
             ? "ready"
             : "unavailable";
-      const stateColor = state === "skipped" ? muted : embeddingProbe.ok ? success : warn;
-      lines.push(`${label("Embeddings")} ${stateColor(state)}`);
-      if (embeddingProbe.error) {
-        lines.push(`${label("Embeddings error")} ${warn(embeddingProbe.error)}`);
-      }
+      addState(opts.index ? "Embeddings before indexing" : "Embeddings", state);
+      addField("Embeddings error", embeddingProbe.error, warn);
+    } else {
+      const refusal = asNullableRecord(status.custom)?.embeddingRefusal;
+      addField("Embeddings", typeof refusal === "string" ? refusal : undefined, warn);
     }
-    const llamaCppRuntime = deep ? readLlamaCppRuntimeStatus(status) : null;
-    if (llamaCppRuntime) {
-      const runtime = llamaCppRuntime;
+    const runtime = deep ? readLlamaCppRuntimeStatus(status) : null;
+    if (runtime) {
       const backend = runtime.backend ?? "unknown";
       const build = runtime.buildInfo ? ` (${runtime.buildInfo})` : "";
-      lines.push(`${label("llama.cpp server")} ${info(backend)}${muted(build)}`);
-      if (runtime.model?.id) {
-        lines.push(`${label("Server model")} ${info(runtime.model.id)}`);
-      }
-      if (runtime.model?.path) {
-        lines.push(`${label("Model path")} ${info(shortenHomePath(runtime.model.path))}`);
-      }
+      lines.push(
+        `${label("llama.cpp server")} ${info(terminalText`${backend}`)}${muted(terminalText`${build}`)}`,
+      );
+      addField("Server model", runtime.model?.id);
+      addPath("Model path", runtime.model?.path);
       if (runtime.capabilities) {
         const capabilities = [
           runtime.capabilities.vision ? "vision" : null,
@@ -362,20 +329,18 @@ export async function runMemoryStatus(
         lines.push(
           `${label("Endpoints")} ${info(
             Object.entries(runtime.endpoints)
-              .map(([name, state]) => `${name}=${state}`)
+              .map(([name, state]) => terminalText`${name}=${state}`)
               .join(" "),
           )}`,
         );
       }
-      if (runtime.loadError) {
-        lines.push(`${label("llama.cpp error")} ${warn(runtime.loadError)}`);
-      }
+      addField("llama.cpp error", runtime.loadError, warn);
     }
     const identityWarning = formatMemoryIndexIdentityWarning(status, agentId);
     if (identityWarning) {
-      lines.push(`${label("Index identity")} ${warn(identityWarning.reason)}`);
-      lines.push(`${label("Vector search")} ${warn(identityWarning.paused)}`);
-      lines.push(`${label("Fix")} ${muted(identityWarning.fix)}`);
+      lines.push(`${label("Index identity")} ${warn(terminalText`${identityWarning.reason}`)}`);
+      lines.push(`${label("Vector search")} ${warn(terminalText`${identityWarning.paused}`)}`);
+      lines.push(`${label("Fix")} ${muted(terminalText`${identityWarning.fix}`)}`);
     }
     if (status.sourceCounts?.length) {
       lines.push(label("By source"));
@@ -390,26 +355,19 @@ export async function runMemoryStatus(
         const payload =
           entry.chunkBytes === undefined
             ? ""
-            : ` · ${formatByteSize(entry.chunkBytes, {
-                style: "iec",
-                maxUnit: "tera",
-                separator: " ",
-                fractionDigits: 1,
-              })} text + embeddings`;
-        lines.push(`  ${accent(entry.source)} ${muted("·")} ${muted(counts + payload)}`);
+            : ` · ${formatMemoryByteSize(entry.chunkBytes)} text + embeddings`;
+        lines.push(
+          `  ${accent(terminalText`${entry.source}`)} ${muted("·")} ${muted(counts + payload)}`,
+        );
       }
     }
     if (status.fallback) {
-      lines.push(`${label("Fallback")} ${warn(status.fallback.from)}`);
+      lines.push(`${label("Fallback")} ${warn(terminalText`${status.fallback.from}`)}`);
     }
     if (status.vector) {
       const vector = status.vector;
       const formatVectorState = (available: boolean | undefined) =>
         resolveMemoryVectorState({ enabled: vector.enabled, available }).state;
-      const formatVectorLine = (lineLabel: string, state: string) => {
-        const vectorColor = state === "ready" ? success : state === "unavailable" ? warn : muted;
-        lines.push(`${label(lineLabel)} ${vectorColor(state)}`);
-      };
       if (status.backend === "builtin") {
         const storeState =
           status.vector.storeAvailable === undefined && status.vector.enabled
@@ -421,33 +379,23 @@ export async function runMemoryStatus(
                   ? "index unverified (unprobed)"
                   : formatVectorState(undefined)
             : formatVectorState(status.vector.storeAvailable);
-        formatVectorLine("Vector store", storeState);
+        addState("Vector store", storeState);
         if (status.vector.semanticAvailable !== undefined) {
-          formatVectorLine("Semantic vectors", formatVectorState(status.vector.semanticAvailable));
+          addState("Semantic vectors", formatVectorState(status.vector.semanticAvailable));
         }
       } else {
         const vectorState = formatVectorState(
           status.vector.semanticAvailable ?? status.vector.available,
         );
-        formatVectorLine("Vector", vectorState);
+        addState("Vector", vectorState);
       }
-      if (status.vector.dims) {
-        lines.push(`${label("Vector dims")} ${info(String(status.vector.dims))}`);
-      }
-      if (status.vector.extensionPath) {
-        lines.push(`${label("Vector path")} ${info(shortenHomePath(status.vector.extensionPath))}`);
-      }
-      if (status.vector.loadError) {
-        lines.push(`${label("Vector error")} ${warn(status.vector.loadError)}`);
-      }
+      addField("Vector dims", status.vector.dims ? String(status.vector.dims) : undefined);
+      addPath("Vector path", status.vector.extensionPath);
+      addField("Vector error", status.vector.loadError, warn);
     }
     if (status.fts) {
-      const { state: ftsState } = resolveMemoryFtsState(status.fts);
-      const ftsColor = ftsState === "ready" ? success : ftsState === "unavailable" ? warn : muted;
-      lines.push(`${label("FTS")} ${ftsColor(ftsState)}`);
-      if (status.fts.error) {
-        lines.push(`${label("FTS error")} ${warn(status.fts.error)}`);
-      }
+      addState("FTS", resolveMemoryFtsState(status.fts).state);
+      addField("FTS error", status.fts.error, warn);
     }
     if (status.cache) {
       const cacheState = status.cache.enabled ? "enabled" : "disabled";
@@ -466,66 +414,16 @@ export async function runMemoryStatus(
       const batchColor = status.batch.enabled ? success : warn;
       const batchSuffix = ` (failures ${status.batch.failures}/${status.batch.limit})`;
       lines.push(`${label("Batch")} ${batchColor(batchState)}${muted(batchSuffix)}`);
-      if (status.batch.lastError) {
-        lines.push(`${label("Batch error")} ${warn(status.batch.lastError)}`);
-      }
-    }
-    if (audit) {
-      lines.push(`${label("Recall store")} ${info(formatAuditCounts(audit))}`);
-      lines.push(`${label("Recall path")} ${info(shortenHomePath(audit.storePath))}`);
-      if (audit.updatedAt) {
-        lines.push(`${label("Recall updated")} ${info(audit.updatedAt)}`);
-      }
-    }
-    if (dreamingAudit) {
-      lines.push(
-        `${label("Dreaming artifacts")} ${info(formatDreamingAuditSummary(dreamingAudit))}`,
-      );
-      lines.push(
-        `${label("Dream corpus")} ${info(shortenHomePath(dreamingAudit.sessionCorpusDir))}`,
-      );
-      lines.push(
-        `${label("Dream ingestion")} ${info(shortenHomePath(dreamingAudit.sessionIngestionPath))}`,
-      );
-      if (dreamingAudit.dreamsPath) {
-        lines.push(`${label("Dream diary")} ${info(shortenHomePath(dreamingAudit.dreamsPath))}`);
-      }
-    }
-    if (repair) {
-      lines.push(`${label("Repair")} ${info(formatRepairSummary(repair))}`);
-    }
-    if (dreamingRepair) {
-      lines.push(`${label("Dream repair")} ${info(formatDreamingRepairSummary(dreamingRepair))}`);
-      if (dreamingRepair.archiveDir) {
-        lines.push(`${label("Dream archive")} ${info(shortenHomePath(dreamingRepair.archiveDir))}`);
-      }
+      addField("Batch error", status.batch.lastError, warn);
     }
     if (status.fallback?.reason) {
-      lines.push(muted(status.fallback.reason));
+      lines.push(muted(terminalText`${status.fallback.reason}`));
     }
-    if (indexError) {
-      lines.push(`${label("Index error")} ${warn(indexError)}`);
-    }
+    addField("Index error", indexError, warn);
     if (scan?.issues.length) {
       lines.push(label("Issues"));
       for (const issue of scan.issues) {
-        lines.push(`  ${warn(issue)}`);
-      }
-    }
-    let hasIssues = Boolean(scan?.issues.length);
-    for (const report of [audit, dreamingAudit]) {
-      if (!report?.issues.length) {
-        continue;
-      }
-      if (!hasIssues) {
-        lines.push(label("Issues"));
-      }
-      hasIssues = true;
-      for (const issue of report.issues) {
-        lines.push(`  ${issue.severity === "error" ? warn(issue.message) : muted(issue.message)}`);
-      }
-      if (!opts.fix && report.issues.some((issue) => issue.fixable)) {
-        lines.push(`  ${muted(`Fix: openclaw memory status --fix --agent ${agentId}`)}`);
+        lines.push(`  ${warn(terminalText`${issue}`)}`);
       }
     }
     defaultRuntime.log(lines.join("\n"));

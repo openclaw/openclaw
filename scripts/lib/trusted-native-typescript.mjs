@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Validate the tooling installation before executing its parser or native compiler. */
 export async function createTrustedNativeTypeScriptParser(toolingRoot) {
   const tooling = realpathSync(toolingRoot);
   const modules = join(tooling, "node_modules");
@@ -85,9 +84,9 @@ export async function createTrustedNativeTypeScriptParser(toolingRoot) {
     throw new Error("parser package is outside trusted tooling: typescript");
   }
   const entries = [
-    ["typescript/unstable/sync", "dist/api/sync/api.js"],
-    ["typescript/unstable/fs", "dist/api/fs.js"],
-    ["typescript/unstable/ast", "dist/ast/index.js"],
+    ["typescript/sync", "dist/api/sync/api.js"],
+    ["typescript/fs", "dist/api/fs.js"],
+    ["typescript/ast", "dist/ast/index.js"],
   ];
   for (const [specifier, relativePath] of entries) {
     if (
@@ -124,7 +123,6 @@ export async function createTrustedNativeTypeScriptParser(toolingRoot) {
   }
   accessSync(tsserverPath, constants.X_OK);
 
-  // All package and executable admission checks precede the first dependency import.
   const { createNativeTypeScriptParser } = await import(pathToFileURL(helperPath));
   const ast = await import(pathToFileURL(join(packageRoot, "dist/ast/index.js")));
   return { parser: createNativeTypeScriptParser({ cwd: tooling, tsserverPath }), ast };

@@ -1,0 +1,67 @@
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { GOOGLE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
+
+export const DEFAULT_GOOGLE_TTS_MODEL = "gemini-3.1-flash-tts-preview";
+
+export const GOOGLE_TTS_SAMPLE_RATE = 24_000;
+
+export const GOOGLE_AUDIO_PROFILE_PROMPT_TEMPLATE = "audio-profile-v1";
+
+const GOOGLE_TTS_INTERACTIONS_MODELS = [
+  "gemini-3.8-flash-tts",
+  "gemini-3.8-flash-lite-tts",
+] as const;
+
+const GOOGLE_TTS_GENERATE_CONTENT_MODELS = [
+  "gemini-3.1-flash-tts-preview",
+  "gemini-2.5-flash-preview-tts",
+  "gemini-2.5-pro-preview-tts",
+] as const;
+
+export const GOOGLE_TTS_MODELS = [
+  ...GOOGLE_TTS_INTERACTIONS_MODELS,
+  ...GOOGLE_TTS_GENERATE_CONTENT_MODELS,
+] as const;
+
+export function normalizeGoogleTtsModel(model: unknown): string {
+  const trimmed = normalizeOptionalString(model);
+  if (!trimmed) {
+    return DEFAULT_GOOGLE_TTS_MODEL;
+  }
+  const withoutProvider = trimmed.startsWith("google/") ? trimmed.slice("google/".length) : trimmed;
+  return withoutProvider === "gemini-3.1-flash-tts"
+    ? "gemini-3.1-flash-tts-preview"
+    : withoutProvider;
+}
+
+export function isGoogleInteractionsTtsModel(model: string): boolean {
+  return GOOGLE_TTS_INTERACTIONS_MODELS.some((candidate) => candidate === model);
+}
+
+export function assertSupportedGoogleTtsModel(model: string): void {
+  if (isGoogleInteractionsTtsModel(model)) {
+    return;
+  }
+  if (model.includes("gemini-3.8-") && model.includes("-tts")) {
+    throw new Error(
+      `Google TTS model ${model} is not supported. OpenClaw sends Gemini 3.8 TTS through the Interactions API; supported models: ${GOOGLE_TTS_INTERACTIONS_MODELS.join(", ")}.`,
+    );
+  }
+}
+
+export function normalizeGoogleTtsVoiceName(voiceName: unknown): string {
+  return normalizeOptionalString(voiceName) ?? GOOGLE_SPEECH_DEFAULTS.voice;
+}
+
+export function normalizeGooglePromptTemplate(
+  value: unknown,
+): typeof GOOGLE_AUDIO_PROFILE_PROMPT_TEMPLATE | undefined {
+  const trimmed = normalizeOptionalString(value);
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed === GOOGLE_AUDIO_PROFILE_PROMPT_TEMPLATE) {
+    return trimmed;
+  }
+  throw new Error(`Invalid Google TTS promptTemplate: ${trimmed}`);
+}

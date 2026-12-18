@@ -1,5 +1,8 @@
-import type { DatabaseSync } from "node:sqlite";
-import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.js";
+import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
+import {
+  acquireStateDatabaseSchemaLease,
+  assertStateDatabaseAccessAllowed,
+} from "../infra/gateway-state-owner.js";
 import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
@@ -7,25 +10,28 @@ import {
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
-import { OpenClawStateOwnershipMetadataError } from "../infra/sqlite-lifecycle-errors.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
+import {
+  OpenClawStateOwnershipMetadataError,
+  runWithSqliteCleanup,
+} from "../infra/sqlite-lifecycle-errors.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { configureSqliteWalMaintenance, type SqliteWalMaintenance } from "../infra/sqlite-wal.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
-import {
-  assertOpenClawStateDatabaseForMaintenance,
-  resolveDatabasePath,
-} from "./openclaw-state-db-maintenance.js";
+import { assertOpenClawStateDatabaseForMaintenance } from "./openclaw-state-db-maintenance.js";
 import type { DB as OpenClawStateKyselyDatabase } from "./openclaw-state-db.generated.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabaseOptions,
 } from "./openclaw-state-db.js";
+import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import {
   inspectOpenClawStateOwnershipFromDatabase,
   normalizeOpenClawStateManagerId,
+  publishOpenClawStateOwnership,
   STATE_SUPERVISION_KEY,
   type OpenClawExternalStateOwnership,
 } from "./openclaw-state-ownership.js";
@@ -45,7 +51,7 @@ function requireOwnershipCheckpoint(
 }
 
 function claimOwnershipRow(
-  database: DatabaseSync,
+  database: EngineConnection,
   databasePath: string,
   managerId: string,
   repairMalformed: boolean,
@@ -91,6 +97,7 @@ function claimOwnershipRow(
         }),
       ),
   );
+  publishOpenClawStateOwnership(database, ownership);
   return ownership;
 }
 
@@ -101,10 +108,12 @@ function repairMalformedOwnershipClaim(
   assertStateDatabaseAccessAllowed(databasePath);
   const existing = openClawStateDatabaseCache.getOpenClawStateDatabaseIfOpenAtPath(databasePath);
   const database = existing?.db ?? openNodeSqliteDatabase(databasePath);
+  if (isPostgresSqlConnection(database)) {
+    requireNativeDatabaseFile("postgres", "repair");
+  }
   let walMaintenance: SqliteWalMaintenance | undefined;
   try {
     database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
-    assertSqliteIntegrity(database, databasePath);
     assertOpenClawStateDatabaseForMaintenance(database, { pathname: databasePath });
     walMaintenance =
       existing?.walMaintenance ??
@@ -119,7 +128,6 @@ function repairMalformedOwnershipClaim(
       database,
       () => {
         assertStateDatabaseAccessAllowed(databasePath);
-        assertOpenClawStateDatabaseForMaintenance(database, { pathname: databasePath });
         return claimOwnershipRow(database, databasePath, managerId, true);
       },
       {
@@ -139,7 +147,6 @@ function repairMalformedOwnershipClaim(
   }
 }
 
-/** Claim durable shared-state write ownership for the active external supervisor. */
 export function claimOpenClawStateOwnership(
   managerId: string,
   options: OpenClawStateOwnershipOptions = {},
@@ -151,25 +158,32 @@ export function claimOpenClawStateOwnership(
     );
   }
   const normalizedManagerId = normalizeOpenClawStateManagerId(managerId);
-  try {
-    const database = openOpenClawStateDatabase(options);
-    const ownership = runOpenClawStateWriteTransaction(
-      ({ db, path: databasePath }) =>
-        claimOwnershipRow(db, databasePath, normalizedManagerId, false),
-      { ...options, database },
-      { operationLabel: "state.ownership.claim" },
-    );
-    requireOwnershipCheckpoint(database.walMaintenance, database.path);
-    return ownership;
-  } catch (error) {
-    if (!(error instanceof OpenClawStateOwnershipMetadataError)) {
-      throw error;
-    }
-    const ownership = repairMalformedOwnershipClaim(
-      resolveDatabasePath(options),
-      normalizedManagerId,
-    );
-    openOpenClawStateDatabase(options);
-    return ownership;
-  }
+  const lease = acquireStateDatabaseSchemaLease(resolveDatabasePath(options), {
+    busyTimeoutMs: 0,
+  });
+  return runWithSqliteCleanup(lease, "shared-state ownership claim", () =>
+    lease.run(() => {
+      try {
+        const database = openOpenClawStateDatabase(options);
+        const ownership = runOpenClawStateWriteTransaction(
+          ({ db, path: databasePath }) =>
+            claimOwnershipRow(db, databasePath, normalizedManagerId, false),
+          { ...options, database },
+          { operationLabel: "state.ownership.claim" },
+        );
+        requireOwnershipCheckpoint(database.walMaintenance, database.path);
+        return ownership;
+      } catch (error) {
+        if (!(error instanceof OpenClawStateOwnershipMetadataError)) {
+          throw error;
+        }
+        const ownership = repairMalformedOwnershipClaim(
+          resolveDatabasePath(options),
+          normalizedManagerId,
+        );
+        openOpenClawStateDatabase(options);
+        return ownership;
+      }
+    }),
+  );
 }

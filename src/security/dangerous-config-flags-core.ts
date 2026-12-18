@@ -1,4 +1,3 @@
-// Defines core dangerous config flag metadata for security audits.
 import { listAgentEntriesWithSource, type ListedAgentEntry } from "../agents/agent-scope-config.js";
 import { DANGEROUS_SANDBOX_DOCKER_BOOLEAN_KEYS } from "../agents/sandbox/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -28,18 +27,10 @@ type CollectPluginConfigContractMatches = (input: {
   root: Record<string, unknown>;
 }) => Iterable<PluginConfigContractMatch>;
 
-/**
- * Plugin config contract data used to extend core dangerous-flag detection.
- * Tests and snapshot callers can inject prepared contracts to avoid manifest discovery.
- */
 type DangerousConfigFlagContractInputs = {
   configContractsById?: ReadonlyMap<string, PluginConfigContractMetadata>;
   collectPluginConfigContractMatches?: CollectPluginConfigContractMatches;
 };
-
-function formatDangerousConfigFlagValue(value: DangerousFlagValue): string {
-  return value === null ? "null" : String(value);
-}
 
 function getAgentDangerousFlagPathSegment(listed: ListedAgentEntry): string {
   if (listed.source.kind === "entries") {
@@ -57,15 +48,9 @@ function collectExactPluginConfigContractMatches({
   pathPattern: string;
   root: Record<string, unknown>;
 }): PluginConfigContractMatch[] {
-  // Core fallback only understands exact config keys; manifest-aware callers inject
-  // the shared matcher so path patterns keep one implementation.
   return Object.hasOwn(root, pathPattern) ? [{ path: pathPattern, value: root[pathPattern] }] : [];
 }
 
-/**
- * Return every enabled dangerous flag from core config plus plugin config contracts.
- * The returned strings are stable audit/report labels, not user-edited config paths.
- */
 export function collectEnabledInsecureOrDangerousFlagsFromContracts(
   cfg: OpenClawConfig,
   inputs: DangerousConfigFlagContractInputs = {},
@@ -96,15 +81,13 @@ export function collectEnabledInsecureOrDangerousFlagsFromContracts(
     enabledFlags.push("tools.fs.workspaceOnly=false");
   }
   collectSandboxDockerDangerousFlags(
-    isRecord(cfg.agents?.defaults?.sandbox?.docker)
-      ? cfg.agents?.defaults?.sandbox?.docker
-      : undefined,
+    cfg.agents?.defaults?.sandbox?.docker,
     "agents.defaults.sandbox.docker",
   );
   for (const listed of listAgentEntriesWithSource(cfg)) {
     const agent = listed.entry;
     collectSandboxDockerDangerousFlags(
-      isRecord(agent?.sandbox?.docker) ? agent.sandbox.docker : undefined,
+      agent?.sandbox?.docker,
       `${getAgentDangerousFlagPathSegment(listed)}.sandbox.docker`,
     );
   }
@@ -135,9 +118,7 @@ export function collectEnabledInsecureOrDangerousFlagsFromContracts(
         if (!Object.is(match.value, flag.equals)) {
           continue;
         }
-        const rendered =
-          `plugins.entries.${pluginId}.config.${match.path}` +
-          `=${formatDangerousConfigFlagValue(flag.equals)}`;
+        const rendered = `plugins.entries.${pluginId}.config.${match.path}=${String(flag.equals)}`;
         if (seenFlags.has(rendered)) {
           continue;
         }

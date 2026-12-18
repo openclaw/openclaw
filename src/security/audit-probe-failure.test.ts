@@ -1,4 +1,3 @@
-// Verifies probe failure audit reporting.
 import { describe, expect, it } from "vitest";
 import { withEnvAsync } from "../test-utils/env.js";
 import { collectDeepProbeFindings } from "./audit-deep-probe-findings.js";
@@ -18,7 +17,7 @@ describe("security audit deep probe failure", () => {
         env: {},
         deep: true,
         includeFilesystem: false,
-        includeChannelSecurity: false,
+        plugins: [],
         loadPluginSecurityCollectors: false,
         probeGatewayFn: async ({ url: probeUrl }) => ({
           ok: false,

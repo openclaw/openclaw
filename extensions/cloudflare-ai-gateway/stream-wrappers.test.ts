@@ -1,12 +1,14 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { wrapCloudflareAiGatewayProviderStream } from "./stream-wrappers.js";
+import plugin from "./index.js";
 
 const { warnMock } = vi.hoisted(() => ({
   warnMock: vi.fn(),
 }));
 
-vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
+vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>()),
   createSubsystemLogger: () => ({
     debug: vi.fn(),
     error: vi.fn(),
@@ -14,6 +16,12 @@ vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
     warn: warnMock,
   }),
 }));
+
+const wrapCloudflareAiGatewayProviderStream =
+  capturePluginRegistration(plugin).providers[0]?.wrapStreamFn;
+if (!wrapCloudflareAiGatewayProviderStream) {
+  throw new Error("expected Cloudflare AI Gateway stream wrapper");
+}
 
 afterAll(() => {
   vi.doUnmock("openclaw/plugin-sdk/runtime-env");
@@ -42,7 +50,6 @@ describe("wrapCloudflareAiGatewayProviderStream", () => {
       model: {},
       streamFn: baseStreamFn,
     } as never);
-    expect(wrapped).not.toBe(baseStreamFn);
     if (!wrapped) {
       throw new Error("expected Cloudflare AI Gateway stream wrapper");
     }
@@ -59,9 +66,7 @@ describe("wrapCloudflareAiGatewayProviderStream", () => {
   });
 
   it("leaves non-Anthropic model APIs on the original stream path", () => {
-    let onPayloadWasInstalled = false;
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      onPayloadWasInstalled = typeof options?.onPayload === "function";
+    const baseStreamFn: StreamFn = () => {
       return {} as ReturnType<StreamFn>;
     };
 
@@ -72,7 +77,6 @@ describe("wrapCloudflareAiGatewayProviderStream", () => {
     void wrapped?.({ api: "openai-completions" } as never, {} as never, {});
 
     expect(wrapped).toBe(baseStreamFn);
-    expect(onPayloadWasInstalled).toBe(false);
     expect(warnMock).not.toHaveBeenCalled();
   });
 });

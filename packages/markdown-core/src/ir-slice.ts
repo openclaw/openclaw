@@ -22,8 +22,6 @@ function normalizeSliceRange(ir: MarkdownIR, start: number, end: number): Markdo
     integerEnd < 0 ? Math.max(textLength + integerEnd, 0) : Math.min(integerEnd, textLength);
 
   if (normalizedStart < normalizedEnd) {
-    // Normalize once so text, formatting, links, and structural metadata share
-    // the same complete-code-point boundaries.
     const safeStart = avoidTrailingHighSurrogateBreak(ir.text, 0, normalizedStart);
     if (safeStart !== normalizedStart) {
       normalizedStart = safeStart < normalizedStart ? safeStart : normalizedStart - 1;
@@ -107,7 +105,6 @@ function sliceNormalizedMarkdownIR(
   return copyHtmlTags(ir, attachBlockMetadata(sliced, blocks), normalizedStart, normalizedEnd);
 }
 
-/** Chunkers supply ordered, disjoint ranges; metadata itself need not be sorted. */
 export function sliceMarkdownIRRanges(ir: MarkdownIR, ranges: MarkdownIRRange[]): MarkdownIR[] {
   const partitions: Array<{ range: MarkdownIRRange; metadata: MarkdownIRWithMetadata }> =
     ranges.map(({ start, end }) => ({
@@ -115,23 +112,27 @@ export function sliceMarkdownIRRanges(ir: MarkdownIR, ranges: MarkdownIRRange[])
       metadata: { text: ir.text, styles: [], links: [] },
     }));
 
-  function visitRanges(
-    start: number,
-    end: number,
-    visit: (metadata: MarkdownIRWithMetadata, index: number) => void,
-  ) {
+  function firstRangeEndingAtOrAfter(offset: number): number {
     let low = 0;
     let high = partitions.length;
     while (low < high) {
       const middle = Math.floor((low + high) / 2);
       const partition = partitions[middle];
-      if (partition && partition.range.end < start) {
+      if (partition && partition.range.end < offset) {
         low = middle + 1;
       } else {
         high = middle;
       }
     }
-    for (let index = low; index < partitions.length; index += 1) {
+    return low;
+  }
+
+  function visitRanges(
+    start: number,
+    end: number,
+    visit: (metadata: MarkdownIRWithMetadata, index: number) => void,
+  ) {
+    for (let index = firstRangeEndingAtOrAfter(start); index < partitions.length; index += 1) {
       const partition = partitions[index];
       if (!partition || partition.range.start > end) {
         break;
@@ -140,8 +141,6 @@ export function sliceMarkdownIRRanges(ir: MarkdownIR, ranges: MarkdownIRRange[])
     }
   }
 
-  // Inclusive candidate boundaries retain block points. The single-slice owner
-  // still decides exact overlap, clipping, provenance, and metadata descriptors.
   for (const span of ir.styles) {
     visitRanges(span.start, span.end, (metadata) => metadata.styles.push(span));
   }
@@ -170,19 +169,7 @@ export function sliceMarkdownIRRanges(ir: MarkdownIR, ranges: MarkdownIRRange[])
     visitRanges(block.start, block.end, (metadata) => (metadata.blocks ??= []).push(block));
   }
   for (const tag of ir.htmlTags ?? []) {
-    // Search by the tag's end so a long tag split across many chunks costs O(log n).
-    let low = 0;
-    let high = partitions.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      const partition = partitions[middle];
-      if (partition && partition.range.end < tag.end) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    for (let index = low; index < partitions.length; index += 1) {
+    for (let index = firstRangeEndingAtOrAfter(tag.end); index < partitions.length; index += 1) {
       const partition = partitions[index];
       if (!partition || partition.range.start > tag.start) {
         break;

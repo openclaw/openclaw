@@ -1,15 +1,16 @@
-/** Bridges Gateway exec approval events into ACP request_permission payloads and outcomes. */
 import type {
   PermissionOption,
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import { normalizeOptionalString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { formatToolTitle } from "./event-mapper.js";
 
 export type GatewayExecApprovalDecision = "allow-once" | "allow-always" | "deny";
 
 export type GatewayExecApprovalEvent = {
   approvalId: string;
+  runId?: string;
   command?: string;
   host?: string;
   title?: string;
@@ -46,16 +47,11 @@ function buildAcpPermissionOptions(value: unknown): PermissionOption[] {
   const decisions = new Set<string>(
     normalized.length > 0 ? normalized : FALLBACK_EXEC_APPROVAL_DECISIONS,
   );
-  const options: PermissionOption[] = [];
-  for (const option of EXEC_APPROVAL_OPTIONS) {
-    if (decisions.has(option.optionId)) {
-      options.push({ ...option });
-    }
-  }
-  return options;
+  return EXEC_APPROVAL_OPTIONS.filter((option) => decisions.has(option.optionId)).map((option) =>
+    Object.assign({}, option),
+  );
 }
 
-/** Parses legacy Gateway approval event data into ACP relay state. */
 export function parseGatewayExecApprovalEventData(
   data: Record<string, unknown>,
 ): GatewayExecApprovalEvent | null {
@@ -75,7 +71,6 @@ export function parseGatewayExecApprovalEventData(
   };
 }
 
-/** Parses structured Gateway approval-request payloads into ACP relay state. */
 export function parseGatewayExecApprovalRequestEventPayload(
   payload: Record<string, unknown>,
 ): GatewayExecApprovalEvent | null {
@@ -91,10 +86,10 @@ export function parseGatewayExecApprovalRequestEventPayload(
       readNonEmptyString(requestRecord.command) ?? readNonEmptyString(requestRecord.commandPreview),
     host: readNonEmptyString(requestRecord.host),
     toolCallId: readNonEmptyString(requestRecord.toolCallId),
+    runId: readNonEmptyString(requestRecord.runId),
   };
 }
 
-/** Builds the ACP request_permission payload shown to a client. */
 export function buildAcpPermissionRequest(params: {
   sessionId: string;
   event: GatewayExecApprovalEvent;
@@ -116,13 +111,24 @@ export function buildAcpPermissionRequest(params: {
     rawInput.host = host;
   }
 
+  const displayInput = {
+    ...(command ? { command } : {}),
+    ...(host ? { host } : {}),
+  };
+  const description = [command && `Command: ${command}`, host && `Host: ${host}`]
+    .filter(Boolean)
+    .join("\n");
+
   return {
     sessionId: params.sessionId,
     toolCall: {
-      // Raw approval events can arrive before Gateway emits a tool call id; the
-      // approval id remains the stable correlation key for those early prompts.
       toolCallId: params.event.toolCallId ?? `exec:${params.event.approvalId}`,
-      title: params.event.title ?? "Command approval requested",
+      title: description
+        ? formatToolTitle("exec", displayInput)
+        : (params.event.title ?? "Command approval requested"),
+      content: description
+        ? [{ type: "content", content: { type: "text", text: description } }]
+        : undefined,
       kind: "execute",
       status: "pending",
       rawInput,
@@ -135,7 +141,6 @@ export function buildAcpPermissionRequest(params: {
   };
 }
 
-/** Maps an ACP permission response back to the Gateway exec approval decision. */
 export function resolveGatewayDecisionFromPermissionOutcome(
   response: RequestPermissionResponse | undefined,
   options: readonly PermissionOption[],

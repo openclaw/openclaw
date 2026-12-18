@@ -1,148 +1,130 @@
 import fs from "node:fs";
-import readline from "node:readline";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import type { Worker } from "node:worker_threads";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
-import { createCpuTrackedWorker } from "../infra/worker-cpu.js";
 import {
   appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
-  decodeClaudeCliProjectEntry,
-  type ClaudeCliProjectEntry,
+  visitClaudeCliProjectEntries,
   parseClaudeCliHistoryEntry,
   redactClaudeCliHistoryMessage,
   resolveClaudeCliSessionFilePathAsync,
 } from "./cli-session-history.claude.js";
+import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
 
-const YIELD_BYTES = 256 * 1024;
-const OFFTHREAD_JSONL_LINE_CHARS = 1024 * 1024;
+const OVERSIZED_JSONL_LINE_CHARS = 1024 * 1024;
 const OVERSIZED_HISTORY_PLACEHOLDER =
   "[Claude CLI history record omitted from context because it exceeded 1 MiB.]";
-const OVERSIZED_ENTRY_WORKER_SOURCE = `
-  const { parentPort } = require("node:worker_threads");
-  const boundedString = (value, max) =>
-    typeof value === "string" && value.length <= max ? value : undefined;
-  parentPort.on("message", (line) => {
-    try {
-      const entry = JSON.parse(line);
-      const type = entry?.type;
-      const message = entry?.message;
-      if ((type !== "user" && type !== "assistant") || !message || message.role !== type) {
-        parentPort.postMessage(null);
-      } else {
-        const rawUsage = message.usage;
-        const usage = rawUsage && typeof rawUsage === "object"
-          ? Object.fromEntries(
-              ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
-                .flatMap((key) => Number.isFinite(rawUsage[key]) ? [[key, rawUsage[key]]] : []),
-            )
-          : undefined;
-        parentPort.postMessage({
-          type,
-          timestamp: boundedString(entry.timestamp, 128),
-          uuid: boundedString(entry.uuid, 1_024),
-          isSidechain: entry.isSidechain === true,
-          isMeta: entry.isMeta === true,
-          isCompactSummary: entry.isCompactSummary === true,
-          isVisibleInTranscriptOnly: entry.isVisibleInTranscriptOnly === true,
-          message: {
-            role: type,
-            content: ${JSON.stringify(OVERSIZED_HISTORY_PLACEHOLDER)},
-            model: boundedString(message.model, 256),
-            stop_reason: boundedString(message.stop_reason, 128),
-            usage,
-          },
-        });
-      }
-    } catch {
-      parentPort.postMessage(null);
-    }
-  });
-`;
 type Message = Record<string, unknown>;
-type HistoryParams = {
+export type ClaudeCliHistoryParams = {
   cliSessionId: string;
-  homeDir?: string;
+  projectsDir?: string;
+  throughCheckpointId?: string;
   localSessionId?: string;
   reseedReceipt?: CliSessionReseedReceipt;
 };
-let snapshotCache: { key: string; pending: Promise<readonly Message[]> } | undefined;
-// Other sessions may replace the completed-cache slot while an import is still running.
-const pendingSnapshots = new Map<string, Promise<readonly Message[]>>();
 
-function normalizeOversizedEntry(value: unknown): ClaudeCliProjectEntry | null {
-  if (!isRecord(value) || (value.type !== "user" && value.type !== "assistant")) {
+function isPostSendAcknowledgement(
+  entry: ClaudeCliProjectEntry,
+  lastMessageUuid: unknown,
+  previous: Message | undefined,
+): boolean {
+  const content = entry.message?.content;
+  if (
+    entry.type !== "assistant" ||
+    entry.message?.stop_reason !== "end_turn" ||
+    typeof lastMessageUuid !== "string" ||
+    entry.parentUuid !== lastMessageUuid ||
+    !Array.isArray(content) ||
+    content.length !== 1 ||
+    content[0]?.type !== "text" ||
+    content[0].text !== "No response requested."
+  ) {
+    return false;
+  }
+  const pair = previous?.content;
+  if (!Array.isArray(pair) || pair.length !== 2) {
+    return false;
+  }
+  const [call, result] = pair;
+  return (
+    call?.type === "toolcall" &&
+    call.name === "mcp__openclaw__message" &&
+    call.arguments?.action === "send" &&
+    call.arguments.final !== false &&
+    result?.type === "tool_result" &&
+    result.is_error === false &&
+    Array.isArray(result.content) &&
+    result.content[0]?.type === "text" &&
+    result.content[0].text ===
+      "Sent visible reply to the current source conversation via internal-ui."
+  );
+}
+
+function projectOversizedClaudeEntry(entry: ClaudeCliProjectEntry): ClaudeCliProjectEntry | null {
+  const type = entry.type;
+  const message = asOptionalRecord(entry.message);
+  if ((type !== "user" && type !== "assistant") || !message || message.role !== type) {
     return null;
   }
-  const message = value.message;
-  if (!isRecord(message) || message.role !== value.type) {
-    return null;
+  const boundedString = (value: unknown, max: number) =>
+    typeof value === "string" && value.length <= max ? value : undefined;
+  let content: string | Message[] = OVERSIZED_HISTORY_PLACEHOLDER;
+  if (type === "user" && Array.isArray(message.content) && message.content.length) {
+    const toolResults: Message[] = [];
+    for (const value of message.content) {
+      const block = asOptionalRecord(value);
+      const toolUseId = boundedString(block?.tool_use_id, 1_024);
+      if (block?.type !== "tool_result" || !toolUseId) {
+        toolResults.length = 0;
+        break;
+      }
+      if (toolResults.length < 64) {
+        toolResults.push({
+          type: "tool_result",
+          tool_use_id: toolUseId,
+          ...(block.is_error === true ? { is_error: true } : {}),
+          content: OVERSIZED_HISTORY_PLACEHOLDER,
+          __openclaw: { truncated: true, reason: "oversized" },
+        });
+      }
+    }
+    if (toolResults.length) {
+      content = toolResults;
+    }
   }
-  const usage = isRecord(message.usage) ? message.usage : undefined;
+  const rawUsage = asOptionalRecord(message.usage);
+  const usage = rawUsage
+    ? Object.fromEntries(
+        [
+          "input_tokens",
+          "output_tokens",
+          "cache_read_input_tokens",
+          "cache_creation_input_tokens",
+        ].flatMap((key) => (Number.isFinite(rawUsage[key]) ? [[key, rawUsage[key]]] : [])),
+      )
+    : undefined;
   return {
-    type: value.type,
-    ...(typeof value.timestamp === "string" ? { timestamp: value.timestamp } : {}),
-    ...(typeof value.uuid === "string" ? { uuid: value.uuid } : {}),
-    ...(value.isSidechain === true ? { isSidechain: true } : {}),
-    ...(value.isMeta === true ? { isMeta: true } : {}),
-    ...(value.isCompactSummary === true ? { isCompactSummary: true } : {}),
-    ...(value.isVisibleInTranscriptOnly === true ? { isVisibleInTranscriptOnly: true } : {}),
+    type,
+    timestamp: boundedString(entry.timestamp, 128),
+    uuid: boundedString(entry.uuid, 1_024),
+    isSidechain: entry.isSidechain === true,
+    isMeta: entry.isMeta === true,
+    isCompactSummary: entry.isCompactSummary === true,
+    isVisibleInTranscriptOnly: entry.isVisibleInTranscriptOnly === true,
     message: {
-      role: value.type,
-      content: OVERSIZED_HISTORY_PLACEHOLDER,
-      ...(typeof message.model === "string" ? { model: message.model } : {}),
-      ...(typeof message.stop_reason === "string" ? { stop_reason: message.stop_reason } : {}),
-      ...(usage
-        ? {
-            usage: {
-              input_tokens: usage.input_tokens,
-              output_tokens: usage.output_tokens,
-              cache_read_input_tokens: usage.cache_read_input_tokens,
-              cache_creation_input_tokens: usage.cache_creation_input_tokens,
-            },
-          }
-        : {}),
+      role: type,
+      content,
+      model: boundedString(message.model, 256),
+      stop_reason: boundedString(message.stop_reason, 128),
+      usage,
     },
   };
 }
 
-async function decodeOversizedClaudeEntry(
-  worker: Worker,
-  line: string,
-): Promise<ClaudeCliProjectEntry | null> {
-  return await new Promise((resolve) => {
-    let settled = false;
-    const finish = (value: unknown) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      worker.off("message", finish);
-      worker.off("error", fail);
-      worker.off("exit", fail);
-      resolve(normalizeOversizedEntry(value));
-    };
-    const fail = () => finish(null);
-    worker.once("message", finish);
-    worker.once("error", fail);
-    worker.once("exit", fail);
-    try {
-      worker.postMessage(line, []);
-    } catch {
-      fail();
-    }
-  });
-}
-
-function fingerprint(stats: fs.Stats): string {
-  return [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(":");
-}
-
-async function resolveSource(
-  params: HistoryParams,
-): Promise<readonly [filePath: string, cacheKey: string] | undefined> {
+export async function resolveClaudeCliHistorySource(
+  params: ClaudeCliHistoryParams,
+): Promise<readonly [filePath: string, cacheKey: string, byteLength: number] | undefined> {
   const candidate = await resolveClaudeCliSessionFilePathAsync(params);
   if (!candidate) {
     return undefined;
@@ -150,123 +132,87 @@ async function resolveSource(
   try {
     const filePath = await fs.promises.realpath(candidate);
     const stats = await fs.promises.stat(filePath);
-    const sourceFingerprint = fingerprint(stats);
+    const sourceFingerprint = [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(
+      ":",
+    );
     const cacheKey = JSON.stringify([
       filePath,
       sourceFingerprint,
       params.cliSessionId,
       params.localSessionId?.trim() || null,
       normalizeCliSessionReseedReceipt(params.reseedReceipt),
+      ...(params.throughCheckpointId ? [params.throughCheckpointId] : []),
     ]);
-    return [filePath, cacheKey];
+    return [filePath, cacheKey, stats.size];
   } catch {
     return undefined;
   }
 }
 
-async function parseSnapshot(filePath: string, params: HistoryParams): Promise<readonly Message[]> {
+export async function visitClaudeCliSessionMessages(
+  filePath: string,
+  params: ClaudeCliHistoryParams,
+  visit: (message: Message) => void,
+  byteLength?: number,
+): Promise<boolean> {
   const messages: Message[] = [];
   const toolNames = new Map<string, string>();
-  const lines = readline.createInterface({
-    input: fs.createReadStream(filePath, { encoding: "utf8" }),
-    crlfDelay: Number.POSITIVE_INFINITY,
-  });
   const reseedState = createClaudeReseedImportState(params);
-  let bytesSinceYield = 0;
-  let lineNumber = 0;
-  let worker: Worker | undefined;
-  try {
-    for await (const line of lines) {
-      lineNumber += 1;
-      const oversized = line.length > OFFTHREAD_JSONL_LINE_CHARS;
-      if (oversized) {
-        bytesSinceYield = 0;
-      } else {
-        bytesSinceYield += Buffer.byteLength(line, "utf8") + 1;
-        if (bytesSinceYield >= YIELD_BYTES) {
-          bytesSinceYield = 0;
-          await yieldToEventLoop();
-        }
-        if (!line.trim()) {
-          continue;
-        }
-      }
+  let lastMessageUuid: unknown;
+  let turnExternalId: unknown;
+  const complete = await visitClaudeCliProjectEntries(
+    filePath,
+    params.throughCheckpointId,
+    (decoded, lineNumber, lineChars) => {
+      let parsedMessage: Message | null = null;
       try {
-        // Keep large valid user/assistant records visible through a bounded projection;
-        // unsupported external records are still ignored, but JSON.parse runs off-loop.
-        let entry: ClaudeCliProjectEntry | null;
-        if (oversized) {
-          if (!worker || worker.threadId === -1) {
-            worker = createCpuTrackedWorker(OVERSIZED_ENTRY_WORKER_SOURCE, { eval: true });
-            // Isolate failures between records remain local to this history import.
-            worker.on("error", () => {});
-          }
-          entry = await decodeOversizedClaudeEntry(worker, line);
-        } else {
-          entry = decodeClaudeCliProjectEntry(line);
-        }
+        const entry =
+          lineChars > OVERSIZED_JSONL_LINE_CHARS ? projectOversizedClaudeEntry(decoded) : decoded;
         if (!entry) {
-          continue;
+          return;
         }
-        const message = parseClaudeCliHistoryEntry(
+        const content = entry.message?.content;
+        const continuesTurn =
+          entry.isSidechain === true ||
+          entry.isCompactSummary === true ||
+          entry.isVisibleInTranscriptOnly === true ||
+          "sourceToolUseID" in entry ||
+          (Array.isArray(content) &&
+            content.some((block) => asOptionalRecord(block)?.type === "tool_result"));
+        if (entry.type === "user" && !continuesTurn) {
+          turnExternalId = entry.uuid;
+        }
+        if (isPostSendAcknowledgement(entry, lastMessageUuid, messages.at(-1))) {
+          return;
+        }
+        parsedMessage = parseClaudeCliHistoryEntry(
           entry,
           params.cliSessionId,
           lineNumber,
           toolNames,
           { reseedMode: "recover", reseedState },
         );
-        if (message) {
-          appendCoalescedClaudeCliToolMessage(messages, message);
+        if (parsedMessage) {
+          lastMessageUuid = entry.uuid;
         }
-      } catch {
-        // Ignore malformed external history entries.
+        const meta = asOptionalRecord(parsedMessage?.["__openclaw"]);
+        if (meta && typeof turnExternalId === "string") {
+          meta.turnExternalId = turnExternalId;
+        }
+      } catch {}
+      if (parsedMessage) {
+        appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
+        if (messages.length > 1) {
+          visit(redactClaudeCliHistoryMessage(messages.shift()!));
+        }
       }
-    }
-  } finally {
-    await worker?.terminate();
-  }
-  const redacted: Message[] = [];
-  for (const [index, message] of messages.entries()) {
-    if (index % 32 === 0) {
-      await yieldToEventLoop();
-    }
-    redacted.push(redactClaudeCliHistoryMessage(message));
-  }
-  return Object.freeze(redacted);
-}
-
-export async function readClaudeCliSessionMessagesAsync(params: HistoryParams): Promise<Message[]> {
-  const source = await resolveSource(params);
-  if (!source) {
-    return [];
-  }
-  const [filePath, cacheKey] = source;
-  if (snapshotCache?.key !== cacheKey) {
-    const pending = pendingSnapshots.get(cacheKey) ?? parseSnapshot(filePath, params);
-    pendingSnapshots.set(cacheKey, pending);
-    snapshotCache = { key: cacheKey, pending };
-  }
-  const pending = snapshotCache.pending;
-  let snapshot: readonly Message[];
-  try {
-    snapshot = await pending;
-  } catch {
-    if (snapshotCache?.pending === pending) {
-      snapshotCache = undefined;
-    }
-    return [];
-  } finally {
-    if (pendingSnapshots.get(cacheKey) === pending) {
-      pendingSnapshots.delete(cacheKey);
+    },
+    byteLength,
+  );
+  if (complete) {
+    for (const message of messages) {
+      visit(redactClaudeCliHistoryMessage(message));
     }
   }
-  const messages: Message[] = [];
-  for (const [index, message] of snapshot.entries()) {
-    if (index % 32 === 0) {
-      await yieldToEventLoop();
-    }
-    // The process cache owns redacted objects; callers receive isolated mutable copies.
-    messages.push(structuredClone(message));
-  }
-  return messages;
+  return complete;
 }

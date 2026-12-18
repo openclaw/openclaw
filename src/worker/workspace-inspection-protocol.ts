@@ -7,6 +7,7 @@ import {
   SessionsFilesGetResultSchema,
   SessionsFilesListResultSchema,
 } from "../../packages/gateway-protocol/src/schema/sessions.js";
+import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "../gateway/workspace-file-limits.js";
 
 export const WORKSPACE_INSPECTION_COMMAND = "openclaw-internal-workspace-inspect";
 export const WORKSPACE_INSPECTION_MAX_BYTES = 2 * 1024 * 1024;
@@ -16,7 +17,29 @@ export function isWorkspaceInspectionCommand(argv: readonly string[]): boolean {
 }
 
 const text = z.string().min(1).max(4096);
-const files = z.array(z.object({ path: text, kind: z.enum(["read", "modified"]) }).strict());
+const activity = z.object({ path: text, kind: z.enum(["read", "modified"]) }).strict();
+const files = z.array(activity);
+const ACTIVITY_MAX_BYTES = WORKSPACE_INSPECTION_MAX_BYTES - 64 * 1024;
+
+export function projectWorkspaceInspectionActivity(
+  entries: readonly { path: string; kind: string }[],
+): z.infer<typeof files> {
+  const projected: z.infer<typeof files> = [];
+  let bytes = 0;
+  for (const entry of entries) {
+    const parsed = activity.safeParse({ path: entry.path, kind: entry.kind });
+    if (!parsed.success) {
+      continue;
+    }
+    const size = Buffer.byteLength(JSON.stringify(parsed.data)) + 1;
+    if (bytes + size > ACTIVITY_MAX_BYTES) {
+      continue;
+    }
+    bytes += size;
+    projected.push(parsed.data);
+  }
+  return projected;
+}
 const owner = { sessionKey: text };
 const schema = z.discriminatedUnion("operation", [
   z
@@ -32,6 +55,16 @@ const schema = z.discriminatedUnion("operation", [
   z
     .object({
       ...owner,
+      operation: z.literal("download"),
+      path: text,
+      files,
+      offset: z.number().int().min(0).optional(),
+      identity: z.string().max(4096).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...owner,
       operation: z.literal("set"),
       path: text,
       content: z.string(),
@@ -44,6 +77,7 @@ const schema = z.discriminatedUnion("operation", [
       operation: z.literal("diff"),
       scope: z.enum(["all", "uncommitted", "commit"]),
       commit: text.optional(),
+      summaryOnly: z.boolean().optional(),
       baseCommit: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u),
     })
     .strict(),
@@ -92,8 +126,36 @@ const writeResult = Type.Union([
   ),
 ]);
 const resultSchemas = {
+  download: Type.Union([
+    Type.Object(
+      {
+        status: Type.Literal("missing"),
+        reason: Type.Optional(Type.Literal("outside_session_boundary")),
+      },
+      { additionalProperties: false },
+    ),
+    Type.Object(
+      {
+        status: Type.Literal("ok"),
+        filename: Type.String({ minLength: 1 }),
+        size: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+        identity: Type.String({ minLength: 1, maxLength: 4096 }),
+        data: Type.String({
+          maxLength: Math.ceil(WORKSPACE_DOWNLOAD_CHUNK_BYTES / 3) * 4,
+          pattern: "^[A-Za-z0-9+/]*={0,2}$",
+        }),
+      },
+      { additionalProperties: false },
+    ),
+  ]),
   list: Type.Omit(SessionsFilesListResultSchema, ["sessionKey"]),
-  get: Type.Partial(Type.Omit(SessionsFilesGetResultSchema, ["sessionKey"])),
+  get: Type.Object(
+    {
+      ...Type.Partial(Type.Omit(SessionsFilesGetResultSchema, ["sessionKey"])).properties,
+      reason: Type.Optional(Type.Literal("outside_session_boundary")),
+    },
+    { additionalProperties: false },
+  ),
   set: writeResult,
   diff: SessionsDiffResultSchema,
 };

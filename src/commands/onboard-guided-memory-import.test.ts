@@ -3,11 +3,12 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
+import type { GuidedOrchestrationFixture as GuidedOnboardingDeps } from "./onboard-guided-runtime.test-support.js";
 import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-support.js";
-import type { GuidedOnboardingDeps } from "./onboard-guided.js";
 
 describe("guided onboarding post-inference steps", () => {
   const {
+    acceptGatewayService,
     candidate,
     detection,
     localOnboarding,
@@ -22,6 +23,7 @@ describe("guided onboarding post-inference steps", () => {
   function setupPostInferenceDeps(params: {
     prompter: WizardPrompter;
     runSetupMemoryImportStep?: GuidedOnboardingDeps["runSetupMemoryImportStep"];
+    runMemorySetupFlow?: GuidedOnboardingDeps["runMemorySetupFlow"];
     runAppRecommendations?: GuidedOnboardingDeps["runAppRecommendations"];
   }) {
     return setupDeps({
@@ -59,10 +61,7 @@ describe("guided onboarding post-inference steps", () => {
 
   it("connects the selected candidate before any workspace prompt", async () => {
     const text = vi.fn(async () => "unexpected");
-    const prompter = createWizardPrompter({
-      text,
-      confirm: vi.fn(async () => false),
-    });
+    const prompter = createWizardPrompter({ text, confirm: acceptGatewayService() });
     const runAppRecommendations = vi.fn<NonNullable<GuidedOnboardingDeps["runAppRecommendations"]>>(
       async ({ config }) => ({ config, commitResult: vi.fn(async () => undefined) }),
     );
@@ -93,7 +92,10 @@ describe("guided onboarding post-inference steps", () => {
       activate.mock.invocationCallOrder[0]!,
     );
     expect(text).not.toHaveBeenCalled();
-    expect(deps.launchHatchTui).toHaveBeenCalledWith("/tmp/work");
+    expect(deps.observeHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({ workspace: "/tmp/work", next: "hatch" }),
+    );
+    expect(deps.launchHatchTui).toHaveBeenCalledWith(expect.objectContaining({ deliver: false }));
     expect(applySetup).toHaveBeenCalledWith(
       expect.objectContaining({ workspace: "/tmp/work", surface: "cli" }),
       expect.objectContaining({ beforePersistentApply: expect.any(Function) }),
@@ -117,20 +119,49 @@ describe("guided onboarding post-inference steps", () => {
     );
   });
 
+  it("offers memory setup after inference and local setup, before handoff", async () => {
+    const runMemorySetupFlow = vi.fn(async (config: OpenClawConfig) => ({
+      ...config,
+      memory: { search: { provider: "openai", model: "text-embedding-3-small" } },
+    }));
+    const deps = setupPostInferenceDeps({
+      prompter: createWizardPrompter({ confirm: acceptGatewayService() }),
+      runMemorySetupFlow,
+    });
+    await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, makeRuntime(), deps);
+    expect(localOnboarding.persisted.config?.memory?.search).toMatchObject({
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    expect(runMemorySetupFlow).toHaveBeenCalledWith(
+      expect.objectContaining({ gateway: { mode: "local" } }),
+      expect.anything(),
+      expect.objectContaining({ agentDir: expect.any(String) }),
+    );
+    expect(vi.mocked(deps.activate).mock.invocationCallOrder[0]).toBeLessThan(
+      runMemorySetupFlow.mock.invocationCallOrder[0]!,
+    );
+    expect(vi.mocked(deps.applySetup).mock.invocationCallOrder[0]).toBeLessThan(
+      runMemorySetupFlow.mock.invocationCallOrder[0]!,
+    );
+    expect(runMemorySetupFlow.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(deps.runBrowserHandoff!).mock.invocationCallOrder[0]!,
+    );
+  });
+
   it("waits for recommendation persistence and propagates failure before browser handoff", async () => {
     const commitStarted = createDeferred();
     const commit = createDeferred();
     const failure = new Error("Recommendation persistence failed");
-    // Keep the injected rejection observed when checking a missing-await regression.
     void commit.promise.catch(() => undefined);
     const commitResult = vi.fn(() => {
       commitStarted.resolve();
       return commit.promise;
     });
     const deps = setupDeps({
-      prompter: createWizardPrompter(),
+      prompter: createWizardPrompter({ confirm: acceptGatewayService() }),
       runAppRecommendations: async ({ config }) => ({ config, commitResult }),
-      runBrowserHandoff: vi.fn(async () => ({ handedOff: true as const })),
+      runBrowserHandoff: vi.fn(async () => true),
     });
     const outcome = runGuidedOnboarding(
       { acceptRisk: true, workspace: "/tmp/work" },
@@ -160,7 +191,7 @@ describe("guided onboarding post-inference steps", () => {
   });
 
   it("imports memories only after setup persists the selected agent workspace", async () => {
-    const prompter = createWizardPrompter();
+    const prompter = createWizardPrompter({ confirm: acceptGatewayService() });
     const runSetupMemoryImportStep = vi.fn<
       NonNullable<GuidedOnboardingDeps["runSetupMemoryImportStep"]>
     >(async ({ prompter: stepPrompter }) => {

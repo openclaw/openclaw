@@ -1,8 +1,16 @@
-import type { DatabaseSync } from "node:sqlite";
+import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  sqliteStringSet,
+} from "../../infra/kysely-sync.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
+import type { WorkerOperationHandlers } from "../../state/worker-operation-registry.js";
 import type {
   ManagedWorktreeOwnerKind,
   ManagedWorktreeRecord,
@@ -27,44 +35,39 @@ export const WORKTREE_RECORD_COLUMNS = [
   "run_end_cleanup_json",
   "gc_protection_json",
 ] as const satisfies readonly (keyof WorktreeRow)[];
-type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
-export type WorktreeRegistryListOptions = { liveOnly?: boolean };
+export type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
+export type WorktreeRegistryListOptions = {
+  liveOnly?: boolean;
+  unordered?: boolean;
+  reservationCandidatesFor?: Pick<
+    ManagedWorktreeRecord,
+    "id" | "path" | "name" | "repoFingerprint" | "ownerId"
+  >;
+};
 
 function parseRunEndCleanup(
   raw: string | null | undefined,
 ): ManagedWorktreeRunEndCleanup | undefined {
-  if (raw == null) {
+  const parsed = safeParseJsonRecord(raw ?? "");
+  if (!parsed || typeof parsed.at !== "number" || !Number.isInteger(parsed.at) || parsed.at < 0) {
     return undefined;
   }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      !isRecord(parsed) ||
-      typeof parsed.at !== "number" ||
-      !Number.isInteger(parsed.at) ||
-      parsed.at < 0
-    ) {
+  const at = parsed.at;
+  switch (parsed.outcome) {
+    case "failed":
+      return typeof parsed.reason === "string" &&
+        parsed.reason.length > 0 &&
+        parsed.reason.length <= 500
+        ? { outcome: parsed.outcome, at, reason: parsed.reason }
+        : undefined;
+    case "removed-lossless":
+    case "retained-busy":
+    case "retained-dirty":
+    case "retained-unpushed":
+    case "retained-provisioned-drift":
+      return parsed.reason === undefined ? { outcome: parsed.outcome, at } : undefined;
+    default:
       return undefined;
-    }
-    const at = parsed.at;
-    switch (parsed.outcome) {
-      case "failed":
-        return typeof parsed.reason === "string" &&
-          parsed.reason.length > 0 &&
-          parsed.reason.length <= 500
-          ? { outcome: parsed.outcome, at, reason: parsed.reason }
-          : undefined;
-      case "removed-lossless":
-      case "retained-busy":
-      case "retained-dirty":
-      case "retained-unpushed":
-      case "retained-provisioned-drift":
-        return parsed.reason === undefined ? { outcome: parsed.outcome, at } : undefined;
-      default:
-        return undefined;
-    }
-  } catch {
-    return undefined;
   }
 }
 
@@ -87,22 +90,45 @@ export function rowToRecord(row: WorktreeRecordRow): ManagedWorktreeRecord {
     ...(row.removed_at == null ? {} : { removedAt: row.removed_at }),
     ...(runEndCleanup ? { runEndCleanup } : {}),
   };
-  try {
-    const protection: unknown = JSON.parse(row.gc_protection_json ?? "null");
+  const protection = safeParseJsonRecord(row.gc_protection_json ?? "");
+  if (
+    protection &&
+    protection.revision === worktreeGcRevision(record) &&
+    typeof protection.reason === "string"
+  ) {
+    record.gcProtection = protection.reason;
+    const retry = protection.retry;
     if (
-      isRecord(protection) &&
-      protection.revision === worktreeGcRevision(record) &&
-      typeof protection.reason === "string"
+      isRecord(retry) &&
+      typeof retry.stage === "string" &&
+      typeof retry.elapsedMs === "number" &&
+      Number.isSafeInteger(retry.elapsedMs) &&
+      retry.elapsedMs >= 0 &&
+      typeof retry.attempts === "number" &&
+      Number.isSafeInteger(retry.attempts) &&
+      retry.attempts > 0 &&
+      (retry.retryAt === null ||
+        (typeof retry.retryAt === "number" &&
+          Number.isSafeInteger(retry.retryAt) &&
+          retry.retryAt >= 0))
     ) {
-      record.gcProtection = protection.reason;
+      record.gcRetry = {
+        stage: retry.stage,
+        elapsedMs: retry.elapsedMs,
+        attempts: retry.attempts,
+        retryAt: retry.retryAt,
+      };
+      record.cleanup = {
+        state: retry.retryAt === null ? "preserved" : "retrying",
+        reason: protection.reason,
+        attempts: retry.attempts,
+        nextAttemptAt: retry.retryAt,
+      };
     }
-  } catch {
-    /* Invalid derived state is re-inspected. */
   }
   return record;
 }
 
-/** Registry mutations invalidate a retained decision without rewriting its derived column. */
 export function worktreeGcRevision(record: ManagedWorktreeRecord): string {
   return JSON.stringify([
     record.path,
@@ -116,12 +142,11 @@ export function worktreeGcRevision(record: ManagedWorktreeRecord): string {
     record.lastActiveAt,
     record.removedAt,
     record.snapshotRef,
-    record.runEndCleanup,
   ]);
 }
 
 export function getRegistryWorktreeInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   id: string,
 ): ManagedWorktreeRecord | undefined {
   const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
@@ -132,27 +157,109 @@ export function getRegistryWorktreeInDatabase(
   return row ? rowToRecord(row) : undefined;
 }
 
+export function getRegistryWorktreesInDatabase(
+  db: EngineConnection,
+  ids: readonly string[],
+): (ManagedWorktreeRecord | undefined)[] {
+  if (ids.length <= 1) {
+    return ids.map((id) => getRegistryWorktreeInDatabase(db, id));
+  }
+  const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
+    .selectFrom("worktrees")
+    .select(WORKTREE_RECORD_COLUMNS)
+    .where("id", "in", sqliteStringSet(ids));
+  const byId = new Map(executeSqliteQuerySync(db, query).rows.map((row) => [row.id, row]));
+  return ids.map((id) => {
+    // Match the text encoding used by SQLite bindings and sqliteStringSet.
+    const row = byId.get(id.toWellFormed());
+    return row ? rowToRecord(row) : undefined;
+  });
+}
+
+export function findLiveRegistryWorktreeByOwnerInDatabase(
+  db: EngineConnection,
+  ownerKind: ManagedWorktreeOwnerKind,
+  ownerId: string,
+): ManagedWorktreeRecord | undefined {
+  const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
+    .selectFrom("worktrees")
+    .select(WORKTREE_RECORD_COLUMNS)
+    .where("owner_kind", "=", ownerKind)
+    .where("owner_id", "=", ownerId)
+    .where("removed_at", "is", null)
+    .orderBy("created_at", "desc")
+    .limit(1);
+  const row = executeSqliteQuerySync(db, query).rows[0];
+  return row ? rowToRecord(row) : undefined;
+}
+
+function findLiveRegistryWorktreeByPathInDatabase(
+  db: EngineConnection,
+  worktreePath: string,
+): ManagedWorktreeRecord | undefined {
+  const row = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
+      .selectFrom("worktrees")
+      .select(WORKTREE_RECORD_COLUMNS)
+      .where("path", "=", worktreePath)
+      .where("removed_at", "is", null)
+      .orderBy("created_at", "desc")
+      .limit(1),
+  ).rows[0];
+  return row ? rowToRecord(row) : undefined;
+}
+
 export function listRegistryWorktreesInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   options: WorktreeRegistryListOptions = {},
 ): ManagedWorktreeRecord[] {
   let query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
     .selectFrom("worktrees")
-    .select(WORKTREE_RECORD_COLUMNS)
-    .orderBy("created_at", "desc")
-    .orderBy("id", "asc");
+    .select(WORKTREE_RECORD_COLUMNS);
   if (options.liveOnly) {
     query = query.where("removed_at", "is", null);
+  }
+  const record = options.reservationCandidatesFor;
+  if (record) {
+    // A name is the last component of the stored path. The suffix narrows candidates,
+    // then rowToRecord and the exact comparisons below handle casing and both separators.
+    query = query.where((eb) =>
+      eb.or([
+        eb("id", "=", record.id),
+        eb("path", "=", record.path),
+        eb.and([
+          eb("repo_fingerprint", "=", record.repoFingerprint),
+          eb("path", "like", `%${record.name}`),
+        ]),
+        ...(record.ownerId === undefined ? [] : [eb("owner_id", "=", record.ownerId)]),
+      ]),
+    );
+  }
+  if (!options.unordered) {
+    query = query.orderBy("created_at", "desc").orderBy("id", "asc");
   }
   return executeSqliteQuerySync(db, query).rows.map(rowToRecord);
 }
 
-export function listLiveRegistryWorktreeIdsInDatabase(db: DatabaseSync): string[] {
+function listLiveRegistryWorktreeIdsInDatabase(db: EngineConnection): string[] {
   const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
     .selectFrom("worktrees")
     .select("id")
     .where("removed_at", "is", null);
   return executeSqliteQuerySync(db, query).rows.map((row) => row.id);
+}
+
+function listExistingLiveWorktreePathsInDatabase(db: EngineConnection): string[] {
+  if (!tableExists(db, "worktrees")) {
+    return [];
+  }
+  const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
+    .selectFrom("worktrees")
+    .select("path")
+    .where("removed_at", "is", null)
+    .orderBy("path");
+  return executeSqliteQuerySync(db, query).rows.map((row) => row.path);
 }
 
 function isProvisionedFileState(entry: unknown): entry is ProvisionedFileState {
@@ -173,26 +280,19 @@ function isProvisionedFileState(entry: unknown): entry is ProvisionedFileState {
 function parseProvisionedData(
   raw: string | null,
 ): Array<string | ProvisionedFileState> | undefined {
-  if (raw === null) {
+  const parsed = safeParseJson(raw ?? "");
+  if (!Array.isArray(parsed)) {
     return undefined;
   }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return undefined;
-    }
-    return parsed.every(
-      (entry): entry is string | ProvisionedFileState =>
-        typeof entry === "string" || isProvisionedFileState(entry),
-    )
-      ? parsed
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return parsed.every(
+    (entry): entry is string | ProvisionedFileState =>
+      typeof entry === "string" || isProvisionedFileState(entry),
+  )
+    ? parsed
+    : undefined;
 }
 
-function readProvisionedData(db: DatabaseSync, id: string) {
+function readProvisionedData(db: EngineConnection, id: string) {
   const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
     .selectFrom("worktrees")
     .select("provisioned_paths_json")
@@ -201,8 +301,8 @@ function readProvisionedData(db: DatabaseSync, id: string) {
   return parseProvisionedData(row?.provisioned_paths_json ?? null);
 }
 
-export function getRegistryWorktreeProvisionedPathsInDatabase(
-  db: DatabaseSync,
+function getRegistryWorktreeProvisionedPathsInDatabase(
+  db: EngineConnection,
   id: string,
 ): string[] | undefined {
   return readProvisionedData(db, id)?.map((entry) =>
@@ -210,8 +310,8 @@ export function getRegistryWorktreeProvisionedPathsInDatabase(
   );
 }
 
-export function getRegistryWorktreeProvisionedStateInDatabase(
-  db: DatabaseSync,
+function getRegistryWorktreeProvisionedStateInDatabase(
+  db: EngineConnection,
   id: string,
 ): ProvisionedFileState[] | undefined {
   const data = readProvisionedData(db, id);
@@ -220,8 +320,8 @@ export function getRegistryWorktreeProvisionedStateInDatabase(
     : undefined;
 }
 
-export function getRegistryWorktreeProvisionedChunkInDatabase(
-  db: DatabaseSync,
+function getRegistryWorktreeProvisionedChunkInDatabase(
+  db: EngineConnection,
   params: { worktreeId: string; path: string; chunkIndex: number },
 ): Uint8Array | undefined {
   const query = getNodeSqliteKysely<
@@ -234,3 +334,60 @@ export function getRegistryWorktreeProvisionedChunkInDatabase(
     .where("chunk_index", "=", params.chunkIndex);
   return executeSqliteQuerySync(db, query).rows[0]?.data;
 }
+
+export const worktreeReadOperations = {
+  "worktrees.findLiveByOwner": (
+    { ownerKind, ownerId }: { ownerKind: ManagedWorktreeOwnerKind; ownerId: string },
+    db,
+  ) => ({
+    type: "worktrees.findLiveByOwner" as const,
+    value: findLiveRegistryWorktreeByOwnerInDatabase(db, ownerKind, ownerId),
+  }),
+  "worktrees.get": ({ id }: { id: string }, db) => ({
+    type: "worktrees.get" as const,
+    value: getRegistryWorktreeInDatabase(db, id),
+  }),
+  "worktrees.sessionBinding": (
+    { boundId, ownerId }: { boundId?: string; ownerId: string },
+    db,
+  ) => ({
+    type: "worktrees.sessionBinding" as const,
+    value: runSqliteReadSnapshotSync(db, () => {
+      const bound = boundId ? getRegistryWorktreeInDatabase(db, boundId) : undefined;
+      return bound && bound.removedAt === undefined
+        ? bound
+        : findLiveRegistryWorktreeByOwnerInDatabase(db, "session", ownerId);
+    }),
+  }),
+  "worktrees.findLiveByPath": ({ path }: { path: string }, db) => ({
+    type: "worktrees.findLiveByPath" as const,
+    value: findLiveRegistryWorktreeByPathInDatabase(db, path),
+  }),
+  "worktrees.list": (input: WorktreeRegistryListOptions, db) => ({
+    type: "worktrees.list" as const,
+    value: listRegistryWorktreesInDatabase(db, input),
+  }),
+  "worktrees.liveIds": (_input: undefined, db) => ({
+    type: "worktrees.liveIds" as const,
+    value: listLiveRegistryWorktreeIdsInDatabase(db),
+  }),
+  "worktrees.livePaths": (_input: undefined, db) => ({
+    type: "worktrees.livePaths" as const,
+    value: listExistingLiveWorktreePathsInDatabase(db),
+  }),
+  "worktrees.provisionedPaths": ({ id }: { id: string }, db) => ({
+    type: "worktrees.provisionedPaths" as const,
+    value: getRegistryWorktreeProvisionedPathsInDatabase(db, id),
+  }),
+  "worktrees.provisionedState": ({ id }: { id: string }, db) => ({
+    type: "worktrees.provisionedState" as const,
+    value: getRegistryWorktreeProvisionedStateInDatabase(db, id),
+  }),
+  "worktrees.provisionedChunk": (
+    input: Parameters<typeof getRegistryWorktreeProvisionedChunkInDatabase>[1],
+    db,
+  ) => ({
+    type: "worktrees.provisionedChunk" as const,
+    value: getRegistryWorktreeProvisionedChunkInDatabase(db, input),
+  }),
+} satisfies WorkerOperationHandlers<EngineConnection>;

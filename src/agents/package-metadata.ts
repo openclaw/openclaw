@@ -1,38 +1,17 @@
-/** Package metadata and assets without runtime configuration dependencies. */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// =============================================================================
-// Package Detection
-// =============================================================================
-
-const currentFile = fileURLToPath(import.meta.url);
-const currentDir = dirname(currentFile);
+const currentDir = dirname(fileURLToPath(import.meta.url));
 declare const WORKER_DEPLOY_VERSION: string | undefined;
 
-/**
- * Detect if we're running as a Bun compiled binary.
- * Bun binaries have import.meta.url containing "$bunfs", "~BUN", or "%7EBUN" (Bun's virtual filesystem path)
- */
-export const isBunBinary =
+const isBunBinary =
   import.meta.url.includes("$bunfs") ||
   import.meta.url.includes("~BUN") ||
   import.meta.url.includes("%7EBUN");
 
-// =============================================================================
-// Package Asset Paths (shipped with executable)
-// =============================================================================
-
-/**
- * Get the base directory for resolving package assets (themes, package.json, README.md, CHANGELOG.md).
- * - For Bun binary: returns the directory containing the executable
- * - For Node.js (dist/): returns currentDir (the dist/ directory)
- * - For tsx (src/): returns parent directory (the package root)
- */
 function getPackageDir(): string {
-  // Allow override via environment variable (useful for Nix/Guix where store paths tokenize poorly)
   const envDir = process.env.OPENCLAW_PACKAGE_DIR;
   if (envDir) {
     if (envDir === "~") {
@@ -45,10 +24,8 @@ function getPackageDir(): string {
   }
 
   if (isBunBinary) {
-    // Bun binary: process.execPath points to the compiled executable
     return dirname(process.execPath);
   }
-  // Node.js: walk up from currentDir until we find package.json
   let dir = currentDir;
   while (dir !== dirname(dir)) {
     if (existsSync(join(dir, "package.json"))) {
@@ -56,37 +33,18 @@ function getPackageDir(): string {
     }
     dir = dirname(dir);
   }
-  // Fallback (shouldn't happen)
   return currentDir;
 }
 
-/** Get path to package.json */
-function getPackageJsonPath(): string {
-  return join(getPackageDir(), "package.json");
-}
-
-/** Get path to README.md */
 export function getReadmePath(): string {
   return resolve(join(getPackageDir(), "README.md"));
 }
 
-/** Get path to docs directory */
 export function getDocsPath(): string {
   return resolve(join(getPackageDir(), "docs"));
 }
 
-/** Get path to examples directory */
-export function getExamplesPath(): string {
-  return resolve(join(getPackageDir(), "examples"));
-}
-
-// =============================================================================
-// App Config (from package.json openclawConfig)
-// =============================================================================
-
 interface PackageJson {
-  name?: string;
-  version?: string;
   openclawConfig?: {
     name?: string;
     configDir?: string;
@@ -95,10 +53,8 @@ interface PackageJson {
 
 const workerVersion = typeof WORKER_DEPLOY_VERSION === "string" ? WORKER_DEPLOY_VERSION : undefined;
 const pkg: PackageJson = workerVersion
-  ? { name: "openclaw", version: workerVersion }
-  : (JSON.parse(readFileSync(getPackageJsonPath(), "utf-8")) as PackageJson); // SAFETY: The package owns this metadata contract.
+  ? {}
+  : (JSON.parse(readFileSync(join(getPackageDir(), "package.json"), "utf-8")) as PackageJson); // SAFETY: The package owns this metadata contract.
 
-const openClawConfigName: string | undefined = pkg.openclawConfig?.name;
-export const APP_NAME: string = openClawConfigName || "openclaw";
+export const APP_NAME: string = pkg.openclawConfig?.name || "openclaw";
 export const CONFIG_DIR_NAME: string = pkg.openclawConfig?.configDir || ".openclaw";
-export const PACKAGE_MANIFEST_VERSION: string = pkg.version || "0.0.0";

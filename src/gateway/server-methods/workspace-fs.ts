@@ -1,10 +1,14 @@
-// Shared workspace filesystem access for gateway file browsers and editors.
-// Local access uses fs-safe roots; remote access stays with the registered
-// workspace provider and its path/byte/lifecycle checks.
-import { createHash } from "node:crypto";
+import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createAsyncLock, readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
+import type {
+  SessionFileBrowserEntry,
+  SessionFileRelevance,
+} from "../../../packages/gateway-protocol/src/index.js";
 import {
   getAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
@@ -27,17 +31,14 @@ type WorkspacePathStat = Pick<
 export type WorkspaceDirEntry = WorkspacePathStat & { name: string };
 type WorkspaceFileReadResult = {
   buffer: Buffer;
-  stat: { size: number; mtimeMs: number };
+  stat: { size: number; mtimeMs: number; mode?: number };
   canonicalPath: string;
   readOnly?: boolean;
 };
-type WorkspaceFilePrefixResult = Pick<ReadResult, "buffer" | "stat"> & { canonicalPath: string };
 
 export const enqueueWorkspaceFileUpdate = createAsyncLock();
 
 export async function openWorkspaceRoot(rootDir: string): Promise<WorkspaceRoot | undefined> {
-  // Resolve the owner before trying local storage. A stopped remote binding must
-  // remain unavailable rather than exposing a Gateway-side copy.
   const access = getAgentWorkspaceAccess(rootDir);
   if (access) {
     return { rootReal: path.resolve(rootDir), access };
@@ -46,7 +47,6 @@ export async function openWorkspaceRoot(rootDir: string): Promise<WorkspaceRoot 
     return await fsSafeRoot(rootDir, {
       hardlinks: "reject",
       maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
-      nonBlockingRead: true,
       symlinks: "reject",
     });
   } catch {
@@ -86,7 +86,7 @@ export async function statWorkspacePath(
       : undefined;
   }
   try {
-    return await workspaceRoot.stat(browserPath || ".");
+    return await workspaceRoot.stat(literalHomeRelativePath(browserPath) || ".");
   } catch {
     return undefined;
   }
@@ -111,8 +111,6 @@ export async function listWorkspacePath(
     const entries = await list({ filePath });
     const result: WorkspaceDirEntry[] = [];
     for (const entry of entries) {
-      // Use listing metadata when supplied. Re-statting every child adds a
-      // network round trip per entry; old nodes also reject symlink stats.
       let stat: WorkspacePathStat | undefined;
       if (entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
         stat = {
@@ -143,7 +141,9 @@ export async function listWorkspacePath(
     return result;
   }
   try {
-    return await workspaceRoot.list(browserPath || ".", { withFileTypes: true });
+    return await workspaceRoot.list(literalHomeRelativePath(browserPath) || ".", {
+      withFileTypes: true,
+    });
   } catch (error) {
     if (error instanceof FsSafeError && error.code === "invalid-path") {
       throw new FsSafeError(
@@ -157,11 +157,11 @@ export async function listWorkspacePath(
 }
 
 export async function readWorkspaceFile(
-  rootDir: string,
+  rootDir: string | WorkspaceRoot,
   browserPath: string,
   opts?: { maxBytes?: number; assertCurrent?: () => void },
 ): Promise<WorkspaceFileReadResult | undefined | "too-large"> {
-  const workspaceRoot = await openWorkspaceRoot(rootDir);
+  const workspaceRoot = typeof rootDir === "string" ? await openWorkspaceRoot(rootDir) : rootDir;
   if (!workspaceRoot) {
     return undefined;
   }
@@ -192,16 +192,17 @@ export async function readWorkspaceFile(
     return {
       buffer,
       stat: { size: buffer.length, mtimeMs: stat.mtimeMs },
-      canonicalPath: path.relative(workspaceRoot.rootReal, filePath).split(path.sep).join("/"),
-      // The existing remote bridge does not provide an atomic old-content CAS.
+      canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, filePath),
       readOnly: true,
     };
   }
   try {
-    const read = await workspaceRoot.read(browserPath, { maxBytes: opts?.maxBytes });
+    const read = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
+      maxBytes: opts?.maxBytes,
+    });
     return {
       ...read,
-      canonicalPath: path.relative(workspaceRoot.rootReal, read.realPath).split(path.sep).join("/"),
+      canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, read.realPath),
     };
   } catch (err) {
     if (err instanceof FsSafeError && err.code === "too-large") {
@@ -211,34 +212,29 @@ export async function readWorkspaceFile(
   }
 }
 
-/** Reads only a bounded prefix after fs-safe opens and verifies the file identity. */
 export async function readWorkspaceFilePrefix(
-  rootDir: string,
+  rootDir: string | WorkspaceRoot,
   browserPath: string,
   maxBytes: number,
-): Promise<WorkspaceFilePrefixResult | undefined | "unsupported"> {
+): Promise<WorkspaceFileReadResult | undefined | "unsupported"> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
     return undefined;
   }
-  const workspaceRoot = await openWorkspaceRoot(rootDir);
+  const workspaceRoot = typeof rootDir === "string" ? await openWorkspaceRoot(rootDir) : rootDir;
   if (!workspaceRoot) {
     return undefined;
   }
   if ("access" in workspaceRoot) {
-    // Do not download an oversized remote file just to sniff its prefix.
     return "unsupported";
   }
   try {
-    const opened = await workspaceRoot.open(browserPath);
+    const opened = await workspaceRoot.open(literalHomeRelativePath(browserPath));
     await using handle = opened.handle;
     const buffer = Buffer.allocUnsafe(Math.min(maxBytes, opened.stat.size));
     const bytesRead = await readFileWindowFully(handle, buffer, 0);
     return {
       buffer: buffer.subarray(0, bytesRead),
-      canonicalPath: path
-        .relative(workspaceRoot.rootReal, opened.realPath)
-        .split(path.sep)
-        .join("/"),
+      canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, opened.realPath),
       stat: opened.stat,
     };
   } catch {
@@ -254,9 +250,10 @@ export type WorkspaceFileUpdateResult =
 export async function updateWorkspaceFile(
   rootDir: string,
   browserPath: string,
-  content: string,
-  expectedHash: string,
+  content: string | Buffer,
+  expectedHash: string | undefined,
   assertCurrent?: () => void,
+  options?: { maxBytes?: number },
 ): Promise<WorkspaceFileUpdateResult> {
   const workspaceRoot = await openWorkspaceRoot(rootDir);
   if (!workspaceRoot) {
@@ -265,60 +262,114 @@ export async function updateWorkspaceFile(
   if ("access" in workspaceRoot) {
     throw new Error("This workspace host supports file previews but not conflict-safe editing");
   }
-  // Serialize every low-frequency editor save. The same physical file can be
-  // exposed through path aliases or nested workspace roots, so narrower queue
-  // keys can let two routes accept one stale hash and overwrite each other.
   return await enqueueWorkspaceFileUpdate<WorkspaceFileUpdateResult>(async () => {
     let current: ReadResult;
     try {
-      current = await workspaceRoot.read(browserPath);
+      current = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
+        maxBytes: options?.maxBytes,
+      });
     } catch {
       return { status: "unsafe" };
     }
-    if (decodeUtf8Strict(current.buffer) === undefined) {
+    if (typeof content === "string" && decodeUtf8Strict(current.buffer) === undefined) {
       return { status: "unsafe" };
     }
-    const currentHash = createHash("sha256").update(current.buffer).digest("hex");
-    if (currentHash !== expectedHash) {
+    const currentHash = sha256Hex(current.buffer);
+    if (expectedHash !== undefined && currentHash !== expectedHash) {
       return { status: "conflict", currentHash };
     }
     assertCurrent?.();
-    await workspaceRoot.write(browserPath, content, {
-      encoding: "utf8",
+    await workspaceRoot.write(literalHomeRelativePath(browserPath), content, {
+      ...(typeof content === "string" ? { encoding: "utf8" as const } : {}),
       renameIdentity: "strict",
       assertBeforeMutation: assertCurrent,
     });
-    const stat = await workspaceRoot.stat(browserPath);
+    const stat = await workspaceRoot.stat(literalHomeRelativePath(browserPath));
     if (!stat.isFile) {
       return { status: "unsafe" };
     }
     return {
       status: "updated",
-      canonicalPath: path
-        .relative(workspaceRoot.rootReal, current.realPath)
-        .split(path.sep)
-        .join("/"),
-      hash: createHash("sha256").update(content, "utf8").digest("hex"),
+      canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, current.realPath),
+      hash: sha256Hex(content),
       stat,
     };
   });
 }
 
+export async function createWorkspaceUploadBatch(params: {
+  rootDir: string;
+  files: ReadonlyArray<{ relativePath: string; data: Buffer }>;
+  assertCurrent: () => void;
+}): Promise<{ rootDir: string; paths: string[] }> {
+  if (
+    !params.files.length ||
+    params.files.length > 64 ||
+    params.files.reduce((sum, file) => sum + file.data.length, 0) > 5 * 1024 * 1024
+  ) {
+    throw new Error("Workspace upload exceeds the batch limit");
+  }
+  const names = new Set<string>();
+  for (const file of params.files) {
+    const segments = file.relativePath.split("/");
+    if (
+      file.relativePath.length > 2048 ||
+      file.relativePath.includes("\\") ||
+      segments.some(
+        (segment) =>
+          !segment ||
+          segment === "." ||
+          segment === ".." ||
+          segment.includes(":") ||
+          containsAsciiControlCharacter(segment),
+      ) ||
+      names.has(file.relativePath)
+    ) {
+      throw new Error("Invalid workspace upload path");
+    }
+    names.add(file.relativePath);
+  }
+  params.assertCurrent();
+  const root = await openWorkspaceRoot(params.rootDir);
+  params.assertCurrent();
+  if (!root || "access" in root) {
+    throw new Error("This workspace does not provide local upload publication authority");
+  }
+  const directory = ".openclaw/uploads/mcp-form-" + randomUUID();
+  const paths: string[] = [];
+  for (const file of params.files) {
+    const relativePath = directory + "/" + file.relativePath;
+    params.assertCurrent();
+    await root.write(relativePath, file.data, {
+      mkdir: true,
+      overwrite: false,
+      mode: 0o600,
+      assertBeforeMutation: params.assertCurrent,
+    });
+    paths.push(path.join(root.rootReal, relativePath));
+  }
+  return { rootDir: path.join(root.rootReal, directory), paths };
+}
+
+export function isWorkspaceTextBuffer(buffer: Buffer): boolean {
+  return !buffer.includes(0) && isUtf8(buffer);
+}
+
 export function decodeUtf8Strict(buffer: Buffer): string | undefined {
-  // NUL bytes are valid UTF-8 but mark binary payloads we refuse to inline.
   if (buffer.includes(0)) {
     return undefined;
   }
   try {
-    // ignoreBOM keeps a leading BOM in the decoded string so editor saves
-    // round-trip the original bytes instead of silently dropping it.
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
   } catch {
     return undefined;
   }
 }
 
-/** Collapses `.` segments and separators into a canonical root-relative path. */
+export function workspaceRelativePath(root: string, resolved: string): string {
+  return path.relative(root, resolved).split(path.sep).join("/");
+}
+
 export function normalizeRelativePath(value: string | undefined): string {
   if (!value) {
     return "";
@@ -330,10 +381,24 @@ export function normalizeRelativePath(value: string | undefined): string {
     .join("/");
 }
 
-/**
- * Lexical containment pre-check before any fs access; fs-safe re-verifies
- * against the realpathed root so symlinked escapes still fail later.
- */
+export function normalizeWorkspaceRelativePath(value: string | undefined): string {
+  if (!value) {
+    return "";
+  }
+  return (path.sep === "\\" ? value.replaceAll("\\", "/") : value)
+    .split("/")
+    .filter((part) => part && part !== ".")
+    .join("/");
+}
+
+export function literalHomeRelativePath(value: string): string {
+  return /^~(?:$|[\\/])/.test(value) ? `./${value}` : value;
+}
+
+export function literalWorkspaceRelativePath(value: string): string {
+  return value.startsWith("@") ? `./${value}` : literalHomeRelativePath(value);
+}
+
 export function resolveWorkspacePath(
   root: string | undefined,
   filePath: string,
@@ -345,16 +410,42 @@ export function resolveWorkspacePath(
   return isPathInside(root, resolved) ? resolved : undefined;
 }
 
-/** Protocol timestamps are integer milliseconds. */
 export function toUpdatedAtMs(mtimeMs: number): number {
   return Math.floor(mtimeMs);
+}
+
+export function toWorkspaceBrowserEntry(
+  browserPath: string,
+  dirent: WorkspaceDirEntry,
+  relevance?: ReadonlyMap<string, SessionFileRelevance>,
+): SessionFileBrowserEntry | undefined {
+  const kind = dirent.isFile ? "file" : dirent.isDirectory ? "directory" : undefined;
+  if (!kind) {
+    return undefined;
+  }
+  let sessionKind = kind === "file" ? relevance?.get(browserPath) : undefined;
+  if (kind === "directory" && relevance) {
+    const prefix = browserPath ? `${browserPath}/` : "";
+    for (const [filePath, fileKind] of relevance) {
+      if (filePath.startsWith(prefix) && filePath !== browserPath) {
+        sessionKind = !sessionKind || sessionKind === fileKind ? fileKind : "mixed";
+      }
+    }
+  }
+  return {
+    path: literalWorkspaceRelativePath(browserPath),
+    name: dirent.name,
+    kind,
+    ...(kind === "file" ? { size: dirent.size } : {}),
+    updatedAtMs: toUpdatedAtMs(dirent.mtimeMs),
+    ...(sessionKind ? { sessionKind } : {}),
+  };
 }
 
 export function sortDirents<T extends { name: string }>(dirents: readonly T[]): T[] {
   return dirents.toSorted((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Directories first, then name order — the shared browser display order. */
 export function sortWorkspaceEntries<T extends { kind: "file" | "directory"; name: string }>(
   entries: readonly T[],
 ): T[] {

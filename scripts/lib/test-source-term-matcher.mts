@@ -1,28 +1,23 @@
 type SourceTerm = { text: string; index: number; reference: boolean };
 
-class SourceTermNode {
-  readonly next = new Map<number, SourceTermNode>();
-  readonly outputs: SourceTerm[] = [];
-  failure: SourceTermNode = this;
-}
+const isReferenceCharacter = (code: number) => /[\w.@+/-]/u.test(String.fromCharCode(code));
 
-function isReferenceCharacter(code: number): boolean {
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    (code >= 48 && code <= 57) ||
-    code === 95 ||
-    code === 46 ||
-    code === 64 ||
-    code === 43 ||
-    code === 47 ||
-    code === 45
-  );
-}
-
-/** Match literal terms and complete source tokens without rescanning once per term. */
 export function createSourceTermMatcher(terms: readonly string[]) {
-  const root = new SourceTermNode();
+  const symbols = new Uint8Array(128);
+  let width = 1;
+  let maxNodes = 1;
+  for (const text of terms) {
+    maxNodes += text.length;
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      if (code < 128) {
+        symbols[code] ||= width++;
+      }
+    }
+  }
+  const transitions = new Int32Array(maxNodes * width);
+  const wide: (Map<number, number> | undefined)[] = [];
+  const outputs: SourceTerm[][] = [[]];
   const unique = new Map<string, SourceTerm>();
   let referenceCount = 0;
   const requested = terms.map((text) => {
@@ -37,36 +32,51 @@ export function createSourceTermMatcher(terms: readonly string[]) {
     };
     unique.set(text, term);
     referenceCount += Number(term.reference);
-    let node = root;
-    // String.includes and the source-token contract operate on UTF-16 code units.
+    let node = 0;
     for (let index = 0; index < text.length; index++) {
       const code = text.charCodeAt(index);
-      let next = node.next.get(code);
-      if (!next) {
-        next = new SourceTermNode();
-        node.next.set(code, next);
+      if (code >= 128) {
+        const edges = (wide[node] ??= new Map());
+        const next = edges.get(code) ?? outputs.push([]) - 1;
+        edges.set(code, next);
+        node = next;
+        continue;
       }
-      node = next;
+      const slot = node * width + symbols[code]!;
+      transitions[slot] ||= outputs.push([]) - 1;
+      node = transitions[slot]!;
     }
     if (text.length > 0) {
-      node.outputs.push(term);
+      outputs[node]!.push(term);
     }
     return term;
   });
-  const queue = [...root.next.values()];
-  for (const node of queue) {
-    node.failure = root;
-  }
-  for (const node of queue) {
-    for (const [code, child] of node.next) {
-      let fallback = node.failure;
-      let next = fallback.next.get(code);
-      while (!next && fallback !== root) {
-        fallback = fallback.failure;
-        next = fallback.next.get(code);
+  const failures = new Int32Array(outputs.length);
+  const wideStep = (from: number, code: number): number => {
+    for (let node = from; ; node = failures[node]!) {
+      const next = wide[node]?.get(code);
+      if (next !== undefined || node === 0) {
+        return next ?? 0;
       }
-      child.failure = next ?? root;
-      child.outputs.push(...child.failure.outputs);
+    }
+  };
+  const queue = [0];
+  for (const node of queue) {
+    for (let symbol = 1; symbol < width; symbol++) {
+      const slot = node * width + symbol;
+      const fallback = node === 0 ? 0 : transitions[failures[node]! * width + symbol]!;
+      const child = transitions[slot]!;
+      if (child === 0) {
+        transitions[slot] = fallback;
+        continue;
+      }
+      failures[child] = fallback;
+      outputs[child]!.push(...outputs[fallback]!);
+      queue.push(child);
+    }
+    for (const [code, child] of wide[node] ?? []) {
+      failures[child] = node === 0 ? 0 : wideStep(failures[node]!, code);
+      outputs[child]!.push(...outputs[failures[child]!]!);
       queue.push(child);
     }
   }
@@ -80,19 +90,14 @@ export function createSourceTermMatcher(terms: readonly string[]) {
       matches[empty.index] = 1;
       matched++;
     }
-    let node = root;
+    let node = 0;
     for (let index = 0; index < source.length; index++) {
       if (matched === unique.size && referenced === referenceCount) {
         break;
       }
       const code = source.charCodeAt(index);
-      let next = node.next.get(code);
-      while (!next && node !== root) {
-        node = node.failure;
-        next = node.next.get(code);
-      }
-      node = next ?? root;
-      for (const term of node.outputs) {
+      node = code < 128 ? transitions[node * width + symbols[code]!]! : wideStep(node, code);
+      for (const term of outputs[node]!) {
         if (!matches[term.index]) {
           matches[term.index] = 1;
           matched++;
@@ -107,6 +112,9 @@ export function createSourceTermMatcher(terms: readonly string[]) {
           referenced++;
         }
       }
+    }
+    if (matched === 0) {
+      return { matches: [], references: [] };
     }
     return {
       matches: requested.filter((term) => matches[term.index]).map((term) => term.text),

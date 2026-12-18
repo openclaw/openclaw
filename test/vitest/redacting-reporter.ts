@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import type { RunnerTask } from "vitest";
 import {
@@ -11,6 +12,10 @@ import {
   type Vitest,
 } from "vitest/node";
 import { redactCredentialText, redactDiagnostic } from "./credential-redaction.ts";
+
+const captureReporterPath = fileURLToPath(
+  new URL("../../scripts/lib/vitest-report-capture.mts", import.meta.url),
+);
 
 type ReporterReference = Reporter | [string, Record<string, unknown>];
 type ReportedEntity = TestCase | TestModule | TestSuite;
@@ -88,7 +93,6 @@ function encodeWorkflowValue(value: string, kind: WorkflowValue): string {
 function redactLogText(text: string): string {
   let output = "";
   let consumed = 0;
-  // Scrub decoded annotation fields independently so values cannot consume wire delimiters.
   for (const match of text.matchAll(/^[\t ]*::(?:error|warning|notice)(?=[\t ]|::)[^\r\n]*/gmu)) {
     const line = match[0];
     const command = line.indexOf("::");
@@ -125,8 +129,26 @@ function redactLogText(text: string): string {
   return output + redactCredentialText(text.slice(consumed));
 }
 
+const postgresBackupReporter: Reporter = {
+  onTestRunEnd(modules) {
+    const counts = { passed: 0, failed: 0, skipped: 0, pending: 0 };
+    for (const module of modules) {
+      for (const test of module.children.allTests()) {
+        if (test.tags.includes("postgres-backup")) {
+          counts[test.result().state]++;
+        }
+      }
+    }
+    if (Object.values(counts).some(Boolean)) {
+      process.stderr.write(
+        `PostgreSQL backup: ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped, ${counts.pending} pending\n`,
+      );
+    }
+  },
+};
+
 export default class RedactingReporter implements Reporter {
-  private reporters: object[] = [];
+  private reporters: object[] = [postgresBackupReporter];
   private readonly consoleCapture = new AsyncLocalStorage<boolean>();
   private readonly references: ReporterReference[];
   private initialization = Promise.resolve<{ error?: Error }>({});
@@ -168,7 +190,6 @@ export default class RedactingReporter implements Reporter {
   }
 
   onInit(ctx: Vitest): void {
-    // onInit is synchronous in Vitest's interface; every later hook joins loading.
     this.initialization = this.initialize(ctx).then(
       () => ({}),
       (cause: unknown) => {
@@ -199,7 +220,6 @@ export default class RedactingReporter implements Reporter {
         if (key === "formatError") {
           return (...args: unknown[]) => redactDiagnostic(Reflect.apply(method, target, args));
         }
-        // printError generates source excerpts through this logger too.
         return method.bind(receiver);
       },
     });
@@ -228,9 +248,10 @@ export default class RedactingReporter implements Reporter {
           const Constructor = ReportersMap[name];
           reporter = new Constructor(options);
         } else {
-          const module = await ctx.vite.ssrLoadModule(
-            name === "html" ? "@vitest/ui/reporter" : name,
-          );
+          const module =
+            name === captureReporterPath
+              ? await import("../../scripts/lib/vitest-report-capture.mts")
+              : await ctx.vite.ssrLoadModule(name === "html" ? "@vitest/ui/reporter" : name);
           const Constructor: unknown = module.default;
           if (typeof Constructor !== "function") {
             throw new TypeError(`Custom reporter ${name} must export a default constructor`);
@@ -247,7 +268,6 @@ export default class RedactingReporter implements Reporter {
       }
       const onConsole: unknown = Reflect.get(reporter, "onUserConsoleLog");
       if (typeof onConsole === "function") {
-        // Native reporters can replay buffered console logs from another hook.
         Reflect.set(reporter, "onUserConsoleLog", (...args: unknown[]) =>
           consoleCapture.run(true, () => Reflect.apply(onConsole, reporter, args)),
         );

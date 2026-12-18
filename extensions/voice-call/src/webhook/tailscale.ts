@@ -15,24 +15,18 @@ function buildTailscaleExposureArgs(opts: {
   path: string;
   localUrl?: string;
 }): string[] {
-  if (!opts.localUrl && opts.port === DEFAULT_TAILSCALE_HTTPS_PORT) {
-    return [opts.mode, "off", opts.path];
-  }
   const portArgs = opts.port === DEFAULT_TAILSCALE_HTTPS_PORT ? [] : ["--https", String(opts.port)];
   return [opts.mode, "--bg", "--yes", ...portArgs, "--set-path", opts.path, opts.localUrl ?? "off"];
 }
 
-async function runTailscaleCommand(
-  args: string[],
-  timeoutMs = 2500,
-): Promise<{ code: number; stdout: string }> {
+async function runTailscaleCommand(args: string[]): Promise<{ code: number; stdout: string }> {
   try {
     const result = await runCommandWithTimeout(["tailscale", ...args], {
       killProcessTree: true,
       maxOutputBytes: { stdout: TAILSCALE_COMMAND_STDOUT_MAX_BYTES, stderr: 1 },
       outputCapture: "head",
       terminateOnOutputLimit: { stdout: true },
-      timeoutMs,
+      timeoutMs: 2500,
     });
     if (result.termination !== "exit" || result.outputLimitExceeded) {
       return { code: -1, stdout: "" };
@@ -108,24 +102,16 @@ export async function setupTailscaleExposure(config: VoiceCallConfig): Promise<s
     return null;
   }
 
-  const mode = config.tailscale.mode === "funnel" ? "funnel" : "serve";
-  const localUrl = `http://127.0.0.1:${config.serve.port}${config.serve.path}`;
-  const streamRoutes = resolveVoiceCallStreamExposurePaths(config).map(
-    ({ publicPath, localPath }) => ({
-      path: publicPath,
-      localUrl: `http://127.0.0.1:${config.serve.port}${localPath}`,
-    }),
-  );
   return setupTailscaleExposureRoutes({
-    mode,
+    mode: config.tailscale.mode,
     port: config.tailscale.port,
     routes: [
-      {
-        path: config.tailscale.path,
-        localUrl,
-      },
-      ...streamRoutes,
-    ],
+      { publicPath: config.tailscale.path, localPath: config.serve.path },
+      ...resolveVoiceCallStreamExposurePaths(config),
+    ].map(({ publicPath, localPath }) => ({
+      path: publicPath,
+      localUrl: `http://127.0.0.1:${config.serve.port}${localPath}`,
+    })),
   });
 }
 
@@ -134,7 +120,7 @@ export async function cleanupTailscaleExposure(config: VoiceCallConfig): Promise
     return;
   }
 
-  const mode = config.tailscale.mode === "funnel" ? "funnel" : "serve";
+  const mode = config.tailscale.mode;
   await cleanupTailscaleExposureRoute({
     mode,
     port: config.tailscale.port,

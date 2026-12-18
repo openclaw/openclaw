@@ -1,14 +1,18 @@
-/** Keeps public and private runtime projections on the same captured catalog. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   createModelProviderRouteOverrideResolver,
   resolveMergedModelProviderConfig,
+  resolveMergedModelProviderEntry,
 } from "../config/model-provider-config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ProviderModelRouteSource } from "../plugin-sdk/provider-model-types.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { createProviderModelRoutesResolver } from "../plugins/provider-model-routes.js";
+import { getProviderOwnerIndex } from "../plugins/provider-owner-index.js";
+import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { dedupeByKey, indexFirstByKey } from "../shared/dedupe-by-key.js";
@@ -19,43 +23,53 @@ import {
   resolveAgentWorkspaceDir,
 } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
+import { resolveAgentHarnessAutoSelectionHint } from "./harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
+import { resolveSharedNativeLoginRoute } from "./harness/support.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
-import {
-  buildProviderConfigModelCatalogForBrowse,
-  type ModelCatalogBrowseView,
-} from "./model-catalog-browse.js";
+import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
+import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
 import {
   projectModelCatalogEntryForRoute,
   createConfiguredModelCatalogOverridesResolver,
-  type ModelCatalogRoutePolicy,
   type ModelCatalogRouteProjection,
 } from "./model-catalog-route.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { hasAuthoredProviderRequestParams } from "./model-extra-params.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import type { ModelRef } from "./model-ref-shared.js";
+import { buildConfiguredModelCatalog as buildInventoryCatalog } from "./model-selection-shared.js";
 import {
   createModelVisibilityPolicy,
   RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
 } from "./model-visibility-policy.js";
-import {
-  createModelCatalogIdentityKeyResolver,
-  openAIModelCatalogRoutePolicy,
-  resolveModelCatalogIdentityKey,
-} from "./openai-model-routes.js";
+import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 
-/** Keep capability donors bound to one model and runtime without merging sibling metadata. */
+type ModelCatalogBrowseView = "default" | "configured" | "provider-config" | "all";
+
 export function selectModelCatalogRuntimeEntry(params: {
   entry: ModelCatalogEntry;
   routeVariants: readonly ModelCatalogEntry[];
   runtimeId: string;
+  allowApiFallback?: boolean;
 }): { entry: ModelCatalogEntry; variants: ModelCatalogEntry[] } {
   const keyOf = createModelCatalogIdentityKeyResolver();
   const key = keyOf(params.entry);
   const observed = params.routeVariants.filter((variant) => keyOf(variant) === key);
+  return selectRuntimeEntry(params, observed);
+}
+
+function selectRuntimeEntry(
+  params: Omit<Parameters<typeof selectModelCatalogRuntimeEntry>[0], "routeVariants">,
+  observed: readonly ModelCatalogEntry[],
+): ReturnType<typeof selectModelCatalogRuntimeEntry> {
   const variants = (observed.length ? observed : [params.entry])
-    .filter((variant) => !variant.nativeRuntime || variant.nativeRuntime === params.runtimeId)
+    .filter((variant) =>
+      variant.nativeRuntime
+        ? variant.nativeRuntime === params.runtimeId
+        : params.allowApiFallback !== false ||
+          ["openclaw", "auto", params.entry.provider].includes(params.runtimeId),
+    )
     .toSorted(
       (a, b) =>
         Number(b.nativeRuntime === params.runtimeId) - Number(a.nativeRuntime === params.runtimeId),
@@ -70,31 +84,30 @@ export function selectModelCatalogRuntimeEntry(params: {
   };
 }
 
-/** Indexes physical variants for paired logical catalog projection. */
 export function createModelCatalogView(params: {
   cfg: OpenClawConfig;
   catalog: ModelCatalogEntry[];
   routeVariants?: readonly ModelCatalogEntry[];
-  routePolicy?: ModelCatalogRoutePolicy;
+  pluginRegistry?: Pick<PluginRegistry, "agentHarnesses"> | null;
   keyOf?: ReturnType<typeof createModelCatalogIdentityKeyResolver>;
 }) {
   const keyOf = params.keyOf ?? createModelCatalogIdentityKeyResolver();
-  const variantsByKey = new Map<string, ModelCatalogEntry[]>();
-  for (const entry of params.routeVariants ?? params.catalog) {
-    const key = keyOf(entry);
-    const variants = variantsByKey.get(key) ?? [];
-    variants.push(entry);
-    variantsByKey.set(key, variants);
-  }
-  // Deferred lookups can follow an await or owner reload; only the initial index shares policy.
-  const variantsOf = (
-    entry: Pick<ModelCatalogEntry, "provider" | "id">,
-    key = resolveModelCatalogIdentityKey(entry),
-  ) => variantsByKey.get(key);
-  const routePolicy = params.routePolicy ?? openAIModelCatalogRoutePolicy;
+  const variantsByKey = groupRecords(params.routeVariants ?? params.catalog, keyOf);
+  const harnesses = indexFirstByKey(
+    params.pluginRegistry?.agentHarnesses ?? [],
+    ({ harness }) => harness.id,
+  );
+  const variantsOf = (entry: Pick<ModelCatalogEntry, "provider" | "id">, key = keyOf(entry)) =>
+    variantsByKey.get(key);
+  const isExplicitOnlyForProvider = (runtimeId: string, provider: string) => {
+    const registration = harnesses.get(runtimeId);
+    return (
+      registration &&
+      resolveAgentHarnessAutoSelectionHint({ harness: registration.harness, provider })
+    );
+  };
   const resolveOverrides = createConfiguredModelCatalogOverridesResolver({
     cfg: params.cfg,
-    policy: routePolicy,
   });
   const projectRoute = (
     entry: ModelCatalogEntry,
@@ -116,13 +129,14 @@ export function createModelCatalogView(params: {
   return {
     logicalEntries: dedupeByKey(params.catalog, keyOf),
     variantsOf,
+    selectRuntimeEntry(selection: Parameters<typeof selectRuntimeEntry>[0]) {
+      return selectRuntimeEntry(selection, variantsOf(selection.entry) ?? []);
+    },
     readProjection(
       entry: ModelCatalogEntry,
       projection: ModelCatalogRouteProjection,
       identityKey?: string,
     ) {
-      // Reuse only paired metadata from this view's donor scope. Readiness stays with callers;
-      // configured overrides are captured lazily at the entry's first publication.
       let cached = projections.get(entry);
       if (!cached) {
         cached = { overrides: resolveOverrides(entry), rows: new Map() };
@@ -137,11 +151,14 @@ export function createModelCatalogView(params: {
       return row;
     },
     implicitNativeRuntime(entry: Pick<ModelCatalogEntry, "provider" | "id">) {
-      const variants = variantsOf(entry);
-      const runtime = variants?.[0]?.nativeRuntime;
-      return runtime && variants?.every((variant) => variant.nativeRuntime === runtime)
-        ? runtime
-        : undefined;
+      const runtimes = new Set(
+        variantsOf(entry)?.flatMap((variant) =>
+          variant.nativeRuntime && !isExplicitOnlyForProvider(variant.nativeRuntime, entry.provider)
+            ? [variant.nativeRuntime]
+            : [],
+        ),
+      );
+      return runtimes.size === 1 ? runtimes.values().next().value : undefined;
     },
     project(
       entry: ModelCatalogEntry,
@@ -155,10 +172,8 @@ export function createModelCatalogView(params: {
             ? {
                 kind: "selected",
                 route: evaluation.selectedRoute,
-                policy: routePolicy,
               }
-            : { kind: "unresolved", policy: routePolicy };
-      // Runtime selection can narrow donors without rebuilding the configured-row index.
+            : { kind: "unresolved" };
       return projectRoute(
         entry,
         projection,
@@ -169,7 +184,26 @@ export function createModelCatalogView(params: {
   };
 }
 
-export type ModelCatalogViewFacts = {
+export function createModelCatalogSnapshotView(
+  cfg: OpenClawConfig,
+  snapshot: ModelCatalogSnapshot,
+  pluginRegistry?: Pick<PluginRegistry, "agentHarnesses">,
+) {
+  return createModelCatalogView({
+    cfg,
+    catalog: snapshot.entries,
+    pluginRegistry,
+    routeVariants: snapshot.routeVariants.length > 0 ? snapshot.routeVariants : snapshot.entries,
+  });
+}
+
+export function listModelCatalogObservedRoutes(
+  variants: readonly Pick<ModelCatalogEntry, "api" | "baseUrl">[],
+): ProviderModelRouteSource[] {
+  return variants.map(({ api, baseUrl }) => ({ api, baseUrl }));
+}
+
+export function prepareModelCatalogView(params: {
   cfg: OpenClawConfig;
   agentId: string;
   agentDir?: string;
@@ -184,10 +218,9 @@ export type ModelCatalogViewFacts = {
   profileProvider?: string;
   view?: ModelCatalogBrowseView;
   retainedModel?: ModelRef;
-};
-
-/** Projects captured catalog facts while keeping native observations revocable. */
-export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
+  resolveOpenAIProviderRoutes?: ReturnType<typeof createProviderModelRoutesResolver>;
+}) {
+  let preparedOpenAIProviderRoutes = params.resolveOpenAIProviderRoutes;
   const defaultModel = resolveNativeModelPrimary(params.cfg, params.agentId);
   const agentDir = params.agentDir ?? resolveAgentDir(params.cfg, params.agentId);
   const catalog = [...params.snapshot.entries];
@@ -212,12 +245,21 @@ export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
           id: params.retainedModel.model,
         })
       : undefined;
+    let discovered: Set<string> | undefined;
+    if (params.view === "default" && params.snapshot.acceptedDiscoveryOrigins) {
+      for (const { provider } of params.snapshot.acceptedDiscoveryOrigins) {
+        (discovered ??= new Set<string>()).add(normalizeProviderId(provider));
+      }
+    }
     for (const entry of params.snapshot.staticEntries) {
       const key = keyOf(entry);
+      const explicit = policy.configuredKeys.has(key) || key === retainedKey;
       const include =
         params.view === "configured"
-          ? policy.configuredKeys.has(key) || key === retainedKey
-          : policy.allows({ provider: entry.provider, model: entry.id });
+          ? explicit
+          : explicit ||
+            (!discovered?.has(normalizeProviderId(entry.provider)) &&
+              policy.allows({ provider: entry.provider, model: entry.id }));
       if (!seen.has(key) && include) {
         seen.add(key);
         catalog.push(entry);
@@ -228,13 +270,18 @@ export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
   const routes = createModelCatalogView({
     cfg: params.cfg,
     catalog,
+    pluginRegistry:
+      params.pluginRegistry ?? (params.observationConfig ? undefined : getActivePluginRegistry()),
     routeVariants: params.snapshot.routeVariants,
   });
+  const runtimePolicies = new WeakMap<
+    ModelCatalogEntry,
+    { policy: ReturnType<typeof resolveAgentHarnessPolicy>; hostConfigured?: boolean }
+  >();
   const providerEndpoints = new Map<string, { endpoint?: string; api?: string }>();
   for (const [id, configured] of Object.entries(params.cfg.models?.providers ?? {})) {
     const provider = normalizeProviderId(id);
     if (!providerEndpoints.has(provider)) {
-      // Status headers describe provider configuration, not private per-model route provenance.
       providerEndpoints.set(provider, {
         endpoint: normalizeOptionalString(configured.baseUrl),
         api: normalizeOptionalString(configured.api),
@@ -243,6 +290,7 @@ export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
   }
   return {
     providerEndpoints,
+    variantsOf: routes.variantsOf,
     snapshot: params.snapshot,
     catalog,
     defaultModel,
@@ -252,20 +300,32 @@ export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
       host: ModelAuthAvailabilityEvaluation,
       runtimeId?: string,
     ): ModelAuthAvailabilityEvaluation => {
-      const policy = resolveAgentHarnessPolicy({
-        provider: entry.provider,
-        modelId: entry.id,
-        modelApi: entry.api,
-        modelBaseUrl: entry.baseUrl,
-        config: params.cfg,
-        agentId: params.agentId,
-      });
-      const runtime =
-        runtimeId ??
-        host.requestedRuntimeId ??
-        (!policy.forcedByEnvironment && policy.runtimeSource === "implicit"
-          ? (routes.implicitNativeRuntime(entry) ?? policy.runtime)
-          : policy.runtime);
+      let prepared = runtimePolicies.get(entry);
+      if (!prepared) {
+        let policy = resolveAgentHarnessPolicy({
+          provider: entry.provider,
+          modelId: entry.id,
+          modelApi: entry.api,
+          modelBaseUrl: entry.baseUrl,
+          config: params.cfg,
+          agentScope: { kind: "prepared", agentId: params.agentId },
+          resolveOpenAIProviderRoutes: (observed) =>
+            (preparedOpenAIProviderRoutes ??= createProviderModelRoutesResolver({
+              provider: "openai",
+              config: params.cfg,
+            }))(observed),
+        });
+        if (
+          !policy.forcedByEnvironment &&
+          policy.runtimeSource === "implicit" &&
+          policy.runtime === "auto"
+        ) {
+          policy = { ...policy, runtime: routes.implicitNativeRuntime(entry) ?? policy.runtime };
+        }
+        prepared = { policy };
+        runtimePolicies.set(entry, prepared);
+      }
+      const runtime = runtimeId ?? host.requestedRuntimeId ?? prepared.policy.runtime;
       if (runtime === "auto" || runtime === "openclaw") {
         return host;
       }
@@ -275,49 +335,68 @@ export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
       const provider = normalizeProviderId(entry.provider);
       const sameProvider =
         !params.profileProvider || normalizeProviderId(params.profileProvider) === provider;
-      const configured = resolveMergedModelProviderConfig(params.cfg, provider);
-      const modelKey = (id: string) =>
-        stripSelfProviderModelPrefix(provider, splitTrailingAuthProfile(id).model.trim()).trim();
-      // Native account evidence cannot satisfy an authored host route, key, profile,
-      // or request override. Those keep the prepared host evaluation.
-      if (
-        (sameProvider && params.preferredProfileId) ||
-        (sameProvider && params.pinnedProfileId) ||
-        (host.selectedAuthMode && (host.evidence !== "runtime" || !observedNative)) ||
-        configured?.api ||
-        configured?.baseUrl ||
-        configured?.apiKey ||
-        configured?.auth ||
-        configured?.models?.some(
-          (model) => modelKey(model.id) === modelKey(entry.id) && (model.api || model.baseUrl),
-        ) ||
-        Object.keys(params.cfg.auth?.order ?? {}).some(
-          (id) => normalizeProviderId(id) === provider,
-        ) ||
-        Object.values(params.cfg.auth?.profiles ?? {}).some(
-          (profile) => normalizeProviderId(profile.provider) === provider,
-        ) ||
-        createModelProviderRouteOverrideResolver({
-          authoredConfig: params.cfg,
-          provider,
-        })(entry.id) === "present" ||
-        hasAuthoredProviderRequestParams({
-          config: params.cfg,
-          provider,
-          modelId: entry.id,
-          agentId: params.agentId,
-        })
-      ) {
-        return host;
+      if (prepared.hostConfigured === undefined) {
+        const configured = resolveMergedModelProviderConfig(params.cfg, provider);
+        const modelKey = (id: string) =>
+          stripSelfProviderModelPrefix(provider, splitTrailingAuthProfile(id).model.trim()).trim();
+        prepared.hostConfigured = Boolean(
+          (sameProvider && params.preferredProfileId) ||
+          (sameProvider && params.pinnedProfileId) ||
+          configured?.api ||
+          configured?.baseUrl ||
+          configured?.apiKey ||
+          configured?.auth ||
+          configured?.models?.some(
+            (model) => modelKey(model.id) === modelKey(entry.id) && (model.api || model.baseUrl),
+          ) ||
+          Object.keys(params.cfg.auth?.order ?? {}).some(
+            (id) => normalizeProviderId(id) === provider,
+          ) ||
+          Object.values(params.cfg.auth?.profiles ?? {}).some(
+            (profile) => normalizeProviderId(profile.provider) === provider,
+          ) ||
+          createModelProviderRouteOverrideResolver({
+            authoredConfig: params.cfg,
+            provider,
+          })(entry.id) === "present" ||
+          hasAuthoredProviderRequestParams({
+            config: params.cfg,
+            provider,
+            modelId: entry.id,
+            agentId: params.agentId,
+          }),
+        );
       }
-      const resolveRegistry = () =>
-        params.observationConfig
-          ? params.pluginRegistry
-          : (params.pluginRegistry ?? getActivePluginRegistry());
-      const registry = resolveRegistry();
+      const registry = params.observationConfig
+        ? params.pluginRegistry
+        : (params.pluginRegistry ?? getActivePluginRegistry());
       const harness = registry?.agentHarnesses.find(
         (registration) => registration.harness.id === runtime,
       )?.harness;
+      const sharedLogin =
+        observedNative &&
+        (runtimeId === runtime ||
+          host.requestedRuntimeId === runtime ||
+          prepared.policy.runtimeSource !== "implicit") &&
+        harness !== undefined &&
+        resolveSharedNativeLoginRoute({
+          harness,
+          provider,
+          modelId: entry.id,
+          config: params.cfg,
+          agentId: params.agentId,
+        }) !== undefined;
+      if (sharedLogin && sameProvider && params.pinnedProfileId) {
+        return { ...host, availability: false };
+      }
+      if (
+        !sharedLogin &&
+        (prepared.hostConfigured ||
+          (host.selectedAuthMode &&
+            (host.selectedCredential?.source !== "harness" || !observedNative)))
+      ) {
+        return host;
+      }
       if (
         !harness?.readModelCatalogReadiness &&
         !observedNative &&
@@ -331,18 +410,17 @@ export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
         ready =
           isCurrent() &&
           harness?.authBootstrap === "harness" &&
-          harness.supports({
-            provider,
-            modelId: entry.id,
-            requestedRuntime: runtime,
-            modelProvider: {
-              preparedAuth: { source: "harness" },
-              endpointOverrides: "none",
-              requestTransportOverrides: "none",
-            },
-          }).supported &&
-          isCurrent() &&
-          resolveRegistry() === registry;
+          (sharedLogin ||
+            harness.supports({
+              provider,
+              modelId: entry.id,
+              requestedRuntime: runtime,
+              modelProvider: {
+                preparedAuth: { source: "harness" },
+                endpointOverrides: "none",
+                requestTransportOverrides: "none",
+              },
+            }).supported);
         const observation = ready
           ? harness?.readModelCatalogReadiness?.({
               config: params.observationConfig ?? params.cfg,
@@ -353,26 +431,27 @@ export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
               modelId: entry.id,
             })
           : undefined;
-        ready =
-          ready &&
-          (!harness?.readModelCatalogReadiness || observation !== undefined) &&
-          isCurrent() &&
-          resolveRegistry() === registry;
+        ready = ready && (!harness?.readModelCatalogReadiness || observation !== undefined);
         authMode = ready ? observation?.authMode : undefined;
       } catch {
-        // A failed/disposed owner supplies no account observation; do not infer host readiness.
         ready = false;
         authMode = undefined;
       }
-      // A native catalog owner without an observation is unknown, not missing host API auth.
-      const availability =
-        ready && !harness?.readModelCatalogReadiness && !observedNative ? undefined : ready;
+      const availability = observedNative
+        ? ready
+        : ready && harness?.readModelCatalogReadiness
+          ? true
+          : undefined;
       return {
         availability,
         availabilityAuthoritative: true,
         routeResolution: null,
         ...(host.requestedRuntimeId ? { requestedRuntimeId: host.requestedRuntimeId } : {}),
         runtimeAuth: { id: runtime, source: "native" },
+        selectedCredential: resolveSelectedModelCredential({
+          provider,
+          runtimeAuth: { id: runtime, source: "native" },
+        }),
         ...(authMode ? { selectedAuthMode: authMode } : {}),
       };
     },
@@ -395,11 +474,17 @@ export function prepareModelCatalogView(params: ModelCatalogViewFacts) {
         }),
       );
       const canonicalByKey = indexFirstByKey(canonicalEntries, keyOf);
-      // Authored config owns membership; captured catalog rows own route metadata.
-      const authored = buildProviderConfigModelCatalogForBrowse({
+      const authored = buildInventoryCatalog({
         cfg: sourceConfig,
         workspaceDir: params.workspaceDir,
-      }).map((entry) => canonicalByKey.get(keyOf(entry)) ?? entry);
+      })
+        .toSorted(
+          (a, b) =>
+            a.provider.localeCompare(b.provider) ||
+            a.name.localeCompare(b.name) ||
+            a.id.localeCompare(b.id),
+        )
+        .map((entry) => canonicalByKey.get(keyOf(entry)) ?? entry);
       return dedupeByKey(
         [
           ...authored,
@@ -437,7 +522,8 @@ type StatusModelCatalogViewRequest = {
 };
 
 type StatusModelCatalogView = ReturnType<typeof prepareModelCatalogView> & {
-  providerAuthLabels: Map<string, string>;
+  isUnconfiguredShadow: (provider: string, key: string) => boolean;
+  authLabelFor: (provider: string, visibleModels: readonly { id: string }[]) => string;
 };
 
 export function loadPreparedModelCatalogView(
@@ -446,7 +532,6 @@ export function loadPreparedModelCatalogView(
 export function loadPreparedModelCatalogView(
   params: StatusModelCatalogViewRequest,
 ): Promise<StatusModelCatalogView>;
-/** Acquires requested catalog facts before constructing a local view. */
 export async function loadPreparedModelCatalogView(
   params: PickerModelCatalogViewRequest | StatusModelCatalogViewRequest,
 ): Promise<StatusModelCatalogView | { snapshot: ModelCatalogSnapshot }> {
@@ -472,10 +557,10 @@ export async function loadPreparedModelCatalogView(
       throw new Error("Prepared model runtime omitted auth display facts");
     }
     const authContext = { cfg: owner.config, store, metadataSnapshot: owner.metadataSnapshot };
-    const providerAuthLabels = new Map<string, string>();
+    const providerCredentials = new Map<string, string | undefined>();
     for (const entry of params.entries) {
       const provider = normalizeProviderId(entry.provider);
-      if (providerAuthLabels.has(provider)) {
+      if (providerCredentials.has(provider)) {
         continue;
       }
       const runtime =
@@ -513,8 +598,18 @@ export async function loadPreparedModelCatalogView(
           label = `via ${runtime} runtime / ${authProvider} ${runtimeLabel}`;
         }
       }
-      providerAuthLabels.set(provider, label);
+      providerCredentials.set(provider, label === "missing" ? undefined : label);
     }
+    const keyOf = createModelCatalogIdentityKeyResolver();
+    const captured = indexFirstByKey(owner.modelCatalog.entries, keyOf);
+    const configuredModels = indexFirstByKey(
+      buildInventoryCatalog({
+        cfg: owner.config,
+        catalog: captured,
+        manifestPlugins: owner.metadataSnapshot,
+      }),
+      (entry) => pickerModelKey(entry.provider, entry.id),
+    );
     return {
       ...prepareModelCatalogView({
         cfg: owner.config,
@@ -528,7 +623,37 @@ export async function loadPreparedModelCatalogView(
         metadataSnapshot: owner.metadataSnapshot,
         isCurrent: owner.isCurrent,
       }),
-      providerAuthLabels,
+      isUnconfiguredShadow: (provider, key) =>
+        !configuredModels.has(key) && !providerCredentials.get(provider),
+      authLabelFor(provider, visibleModels) {
+        const credential = providerCredentials.get(provider);
+        if (credential) {
+          return credential;
+        }
+        const configured = resolveMergedModelProviderEntry(owner.config, provider);
+        if (
+          configured?.providerConfig.auth !== "none" ||
+          (getProviderOwnerIndex(owner.metadataSnapshot.manifestRegistry).authScopes.get(
+            provider,
+          ) ?? "agent") !== "agent"
+        ) {
+          return "missing";
+        }
+        const supported = new Set(
+          visibleModels.map(({ id }) =>
+            supportsExplicitNoAuthApi(
+              configuredModels.get(pickerModelKey(provider, id))?.api ??
+                captured.get(keyOf({ provider, id }))?.api ??
+                configured.providerConfig.api,
+            ),
+          ),
+        );
+        return supported.size > 1
+          ? "varies by model"
+          : supported.has(true)
+            ? `none (models.providers.${configured.providerKey}.auth)`
+            : "missing";
+      },
     };
   }
   const view = await acquirePickerModelCatalogView(params);
@@ -558,15 +683,12 @@ export async function loadPreparedModelCatalogView(
     catalog = catalog.filter((entry) => !deprecatedKeys.has(keyOf(entry)));
     configured = configured.filter((entry) => !staticKeys.has(keyOf(entry)));
   }
-  const entries = [...catalog];
-  const seen = new Set(catalog.map((entry) => pickerModelKey(entry.provider, entry.id)));
-  for (const entry of configured) {
-    const key = pickerModelKey(entry.provider, entry.id);
-    if (!seen.has(key)) {
-      seen.add(key);
-      entries.push(entry);
-    }
-  }
+  const keyOf = (entry: ModelCatalogEntry) => pickerModelKey(entry.provider, entry.id);
+  const seen = new Set(catalog.map(keyOf));
+  const entries = [
+    ...catalog,
+    ...dedupeByKey(configured, keyOf).filter((entry) => !seen.has(keyOf(entry))),
+  ];
   return {
     snapshot: {
       ...view.snapshot,

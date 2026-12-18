@@ -1,7 +1,7 @@
-/** Terminal identity rules used to reconcile live and durable assistant projections. */
-
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { asNullableRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
-import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { writeStableStringify } from "@openclaw/normalization-core/stable-stringify";
 import {
   hasDisplayableSessionMessage,
   readSessionMessageDisplayContent,
@@ -13,12 +13,8 @@ import {
   type SessionMessageIdentity,
 } from "./session-projection-message-identity.js";
 
-/**
- * The class of rows the #148297 relaxation newly admits as finals: persisted
- * with the run's terminal tool stop reason while carrying no tool-call
- * content. Both adoption directions and every position rule scope to this
- * predicate, so pre-existing match semantics stay untouched.
- */
+const contentIdentityEncoder = new TextEncoder();
+
 export function isToolUsePersistedFinalRow(message: unknown): boolean {
   const record = readRecord(message);
   return record?.["stopReason"] === "toolUse" && !isSessionProjectionToolContinuation(message);
@@ -36,7 +32,6 @@ type TerminalProjectionRun = {
   acceptedFinalMessageIdentities?: readonly string[];
 };
 
-/** Tool-bearing assistant rows are continuations even without a tool stop reason. */
 export function isSessionProjectionToolContinuation(message: unknown): boolean {
   const record = readRecord(message);
   if (
@@ -48,10 +43,6 @@ export function isSessionProjectionToolContinuation(message: unknown): boolean {
   ) {
     return true;
   }
-  // A tool stop reason alone marks a continuation only when the row carries no
-  // displayable text: a run's selected final answer is persisted with the
-  // run's terminal stop reason even when the row itself is pure text, and such
-  // a final must still reconcile with its unkeyed live projection (#148297).
   return record?.stopReason === "toolUse" && !hasDisplayableSessionMessage(message);
 }
 
@@ -113,22 +104,29 @@ export function readFinalContentIdentity(message: unknown): string | null {
   const identity = readSessionMessageIdentity(message);
   const record = readRecord(terminalMessage);
   const metadata = readRecord(record?.["__openclaw"]);
+  const hash = sha256.create();
   try {
-    return `content:${stableStringify([
-      identity?.role ?? "assistant",
-      display.text,
-      display.hasNonText ? (record?.content ?? null) : null,
-      metadata?.media ?? null,
-      identity?.isImported
-        ? [
-            metadata?.importedFrom ?? null,
-            metadata?.cliSessionId ?? null,
-            metadata?.externalId ?? null,
-          ]
-        : null,
-    ])}`;
+    writeStableStringify(
+      [
+        identity?.role ?? "assistant",
+        display.text,
+        display.hasNonText ? (record?.content ?? null) : null,
+        metadata?.media ?? null,
+        identity?.isImported
+          ? [
+              metadata?.importedFrom ?? null,
+              metadata?.cliSessionId ?? null,
+              metadata?.externalId ?? null,
+            ]
+          : null,
+      ],
+      (chunk) => hash.update(contentIdentityEncoder.encode(chunk)),
+    );
+    return `content:sha256:${bytesToHex(hash.digest())}`;
   } catch {
     return null;
+  } finally {
+    hash.destroy();
   }
 }
 
@@ -143,7 +141,6 @@ function hasTerminalStopReason(message: unknown): boolean {
   );
 }
 
-/** Read stable persisted identity first, falling back to canonical display content. */
 export function readSessionProjectionFinalMessageIdentity(message: unknown): string | null {
   if (!hasDisplayableSessionMessage(message)) {
     return null;
@@ -151,7 +148,6 @@ export function readSessionProjectionFinalMessageIdentity(message: unknown): str
   return readPersistedFinalIdentity(message) ?? readFinalContentIdentity(message);
 }
 
-/** Check whether a displayable terminal may recover a prior empty terminal. */
 export function canRecoverSessionProjectionFinal(
   currentMessage: unknown,
   incomingMessage: unknown,
@@ -165,7 +161,6 @@ export function canRecoverSessionProjectionFinal(
   );
 }
 
-/** Check whether a run has already accepted the same terminal reply. */
 export function hasSessionProjectionAcceptedFinal(
   run: TerminalProjectionRun | undefined,
   message: unknown,
@@ -179,7 +174,6 @@ export function hasSessionProjectionAcceptedFinal(
   );
 }
 
-/** Match an unsequenced live terminal to exactly one durable same-run terminal row. */
 export function findUniqueSnapshotTerminalMatch(
   current: TerminalProjectionEntry,
   matches: readonly TerminalProjectionEntry[],
@@ -213,7 +207,6 @@ export function findUniqueSnapshotTerminalMatch(
     if (runId) {
       snapshot.forEach((candidate, index) => {
         if (candidate.identity?.runId === runId) {
-          // Keep indexOf's first-occurrence identity when a snapshot repeats an entry.
           if (!indexes.has(candidate)) {
             indexes.set(candidate, index);
           }
@@ -227,7 +220,10 @@ export function findUniqueSnapshotTerminalMatch(
     }
     snapshotIndexes = indexes;
   };
-  const hasCompletedRunSnapshotContext = (entry: TerminalProjectionEntry): boolean => {
+  const hasTerminalSnapshotPosition = (
+    entry: TerminalProjectionEntry,
+    requireUser: boolean,
+  ): boolean => {
     const runId = current.identity?.runId;
     if (!runId || entry.identity?.runId !== runId) {
       return false;
@@ -236,22 +232,9 @@ export function findUniqueSnapshotTerminalMatch(
     const entryIndex = snapshotIndexes?.get(entry);
     return (
       entryIndex !== undefined &&
-      firstUserIndex >= 0 &&
-      firstUserIndex < entryIndex &&
-      lastAssistantIndex <= entryIndex
+      lastAssistantIndex <= entryIndex &&
+      (requireUser ? firstUserIndex >= 0 && firstUserIndex < entryIndex : lastAssistantIndex >= 0)
     );
-  };
-  // A toolUse-persisted row can only be the run's selected final when no later
-  // same-run assistant row exists in the snapshot: a following assistant or
-  // tool row proves the run continued past it, so the live terminal must stay.
-  const isLastSameRunAssistantRow = (entry: TerminalProjectionEntry): boolean => {
-    const runId = current.identity?.runId;
-    if (!runId || entry.identity?.runId !== runId) {
-      return false;
-    }
-    ensureRunIndexes();
-    const entryIndex = snapshotIndexes?.get(entry);
-    return entryIndex !== undefined && lastAssistantIndex >= 0 && entryIndex >= lastAssistantIndex;
   };
   const durableTerminalMatches = matches.filter((entry) => {
     const metadata = readRecord(readRecord(entry.message)?.["__openclaw"]);
@@ -259,16 +242,9 @@ export function findUniqueSnapshotTerminalMatch(
       (metadata?.runTerminal === true ||
         (entry.identity?.runId === current.identity?.runId &&
           (hasTerminalStopReason(entry.message) ||
-            // A row persisted with the run's terminal tool stop reason and no
-            // tool-call content is the run's selected final; it must reconcile
-            // with its unkeyed live projection (#148297). Unmarked rows stay
-            // separate — partial history must not adopt the terminal — and the
-            // row must be the run's last assistant row in the snapshot, since
-            // a later same-run row proves the run continued past it.
-            (readRecord(entry.message)?.["stopReason"] === "toolUse" &&
-              !isSessionProjectionToolContinuation(entry.message) &&
-              isLastSameRunAssistantRow(entry)))) ||
-        hasCompletedRunSnapshotContext(entry)) &&
+            (isToolUsePersistedFinalRow(entry.message) &&
+              hasTerminalSnapshotPosition(entry, false)))) ||
+        hasTerminalSnapshotPosition(entry, true)) &&
       readFinalContentIdentity(entry.message) === terminalContent
     );
   });
@@ -283,7 +259,6 @@ export function findUniqueSnapshotTerminalMatch(
   };
 }
 
-/** Check whether ordinary single-match promotion needs terminal-content verification. */
 export function isUnsequencedLiveTerminal(
   current: TerminalProjectionEntry,
   run: TerminalProjectionRun | undefined,

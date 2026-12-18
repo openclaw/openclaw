@@ -1,5 +1,14 @@
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
+import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
+import {
+  collectRegistryInvocationInstances,
+  PluginInvocationScope,
+} from "../plugins/plugin-invocation-scope.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
-import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
+import {
+  aggregatePluginRuntimeCloseErrors,
+  hasRetainedPluginRuntimeCloseError,
+} from "../plugins/runtime-close-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { capturePreparedModelRuntimeLifetime } from "./prepared-model-runtime.lifecycle.js";
@@ -22,7 +31,6 @@ const state = resolveGlobalSingleton(
   }),
 );
 
-/** The original view stays authoritative until ordinary retirement or explicit process close. */
 class PreparedRegistryResources {
   private readonly completion = createDeferredCore();
   private readonly releases = new Set<Promise<void>>();
@@ -36,10 +44,6 @@ class PreparedRegistryResources {
   ) {
     state.views.add(this);
     state.registries.set(acquired.registry, this);
-    void this.completion.promise.then(
-      () => state.views.delete(this),
-      () => {},
-    );
   }
 
   get primaryRegistry(): PluginRegistry {
@@ -64,7 +68,6 @@ class PreparedRegistryResources {
           release = completion.promise;
           const pending = this.trackRelease(claim.release);
           this.claims--;
-          // The final generation lease joins original-view and donor cleanup as well.
           void (this.claims === 0 ? this.close() : pending).then(
             completion.resolve,
             completion.reject,
@@ -78,7 +81,6 @@ class PreparedRegistryResources {
   close(): Promise<void> {
     if (!this.closed) {
       this.closed = true;
-      // This revokes the original view now; physical claims still protect admitted work.
       void this.trackRelease(this.acquired.releaseRegistry);
     }
     if (this.claims === 0 && !this.finishing) {
@@ -89,9 +91,13 @@ class PreparedRegistryResources {
         }
         if (this.failures.length > 0) {
           this.completion.reject(
-            new AggregateError(this.failures, "Prepared plugin resources failed to close"),
+            aggregatePluginRuntimeCloseErrors(
+              this.failures,
+              "Prepared plugin resources failed to close",
+            ),
           );
         } else {
+          state.views.delete(this);
           this.completion.resolve();
         }
       })();
@@ -116,7 +122,6 @@ class PreparedRegistryResources {
   }
 }
 
-/** Batch scopes retain selected sources through later catalog work; idle publication owns custody only. */
 export class PreparedModelRuntimeBuildResources {
   private readonly registries = new Set<PluginRegistry>();
   private readonly releases = new AsyncDisposableStack();
@@ -142,12 +147,10 @@ export class PreparedModelRuntimeBuildResources {
     let releaseWork = () => {};
     let completion: Promise<void> | undefined;
     const releaseClaim = () => (completion ??= releaseRuntimePluginWork(release, releaseWork));
-    // External registry owners keep physical custody, but construction still owns finite work.
     this.releases.defer(releaseClaim);
     try {
-      releaseWork = retainRuntimePluginWork([registry]);
+      releaseWork = retainRuntimePluginWork([registry], "prepared-construction");
     } catch (error) {
-      // Acquisition cleanup may wait for this claim; start it now and let the stack join it.
       void releaseClaim().catch(() => {});
       throw error;
     }
@@ -174,7 +177,6 @@ export class PreparedModelRuntimeBuildResources {
       try {
         assertLifetime();
         this.retainRegistry(acquired.registry);
-        // The build claim now owns finite work before producer custody crosses another await.
         acquired.releaseWork();
       } catch (error) {
         await releaseRuntimePluginWork(() => resources.close(), acquired.releaseWork);
@@ -195,7 +197,6 @@ export class PreparedModelRuntimeBuildResources {
   }
 }
 
-/** Borrow the immutable view's prepared owner, including its adopted donor registrations. */
 export function retainPreparedModelRuntimeSnapshotResources(
   snapshot: Pick<PreparedModelRuntimeSnapshot, "pluginRegistry">,
 ): (PreparedModelRuntimeResourceClaim & { assertOpen: () => void }) | undefined {
@@ -207,24 +208,62 @@ export function retainPreparedModelRuntimeSnapshotResources(
   return { release: claim.release, assertOpen: () => resources.assertOpen() };
 }
 
-/** Fence owned views before joining builds or the callers that still hold physical claims. */
+export function acquirePreparedModelRuntimeSnapshotInvocation(
+  snapshot: Pick<PreparedModelRuntimeSnapshot, "pluginRegistry">,
+) {
+  const registry = snapshot.pluginRegistry;
+  if (registry) {
+    state.registries.get(registry)?.assertOpen();
+  }
+  const overlapInstances = registry && collectRegistryInvocationInstances(registry, true);
+  const scope =
+    registry && overlapInstances?.size
+      ? new PluginInvocationScope(registry, overlapInstances, {
+          retained: true,
+          parent: pluginInvocationContext.getStore(),
+        })
+      : undefined;
+  let claim: ReturnType<typeof retainPreparedModelRuntimeSnapshotResources>;
+  try {
+    claim = retainPreparedModelRuntimeSnapshotResources(snapshot);
+  } catch (error) {
+    scope?.release();
+    throw error;
+  }
+  let release: Promise<void> | undefined;
+  const assertOpen = () => {
+    if (release) {
+      throw new Error("Prepared snapshot invocation has been released");
+    }
+    claim?.assertOpen();
+  };
+  return {
+    assertOpen,
+    run<T>(run: () => T): T {
+      assertOpen();
+      return scope ? scope.run(run) : run();
+    },
+    release() {
+      if (!release) {
+        scope?.release();
+        release = claim?.release() ?? Promise.resolve();
+      }
+      return release;
+    },
+  };
+}
+
 export async function closeEphemeralPreparedModelRuntimeResources(): Promise<void> {
   const results = await Promise.allSettled(
     [...state.views].map(async (view) => {
       try {
         await view.close();
       } catch (error) {
-        // Completed faults are observed once; required prerequisites still own their resources.
         if (hasRetainedPluginRuntimeCloseError(error) || state.views.delete(view)) {
           throw error;
         }
       }
     }),
   );
-  const failures = results.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
-  if (failures.length > 0) {
-    throw new AggregateError(failures, "Prepared plugin resources failed to close");
-  }
+  throwSettledAggregate(results, "Prepared plugin resources failed to close");
 }

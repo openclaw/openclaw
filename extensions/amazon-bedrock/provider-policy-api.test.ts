@@ -1,8 +1,58 @@
-// Amazon Bedrock tests cover provider policy api plugin behavior.
 import { describe, expect, it } from "vitest";
-import { resolveThinkingProfile } from "./provider-policy-api.js";
+import { resolveModelProfileClasses, resolveThinkingProfile } from "./provider-policy-api.js";
 
 describe("amazon-bedrock provider-policy-api", () => {
+  const cacheRoute = {
+    provider: "amazon-bedrock",
+    modelId: "anthropic.claude-sonnet-5",
+    runtime: "embedded",
+    task: "chat",
+    classes: ["fixture:other"],
+  } as const;
+  const cacheClass = "openclaw:amazon-bedrock-claude-cache";
+
+  it.each([
+    cacheRoute.modelId,
+    "anthropic.claude-opus-4.7-v1:0",
+    "anthropic.claude-opus-4.8-v1:0",
+    "us.anthropic.claude-opus-4.8-v1:0",
+    "global.anthropic.claude-opus-5",
+    "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "us-gov.anthropic.claude-sonnet-5-5",
+  ])("adds the Claude cache class just once for %s", (modelId) => {
+    const route = { ...cacheRoute, modelId };
+    const classes = [...cacheRoute.classes, cacheClass];
+    expect(resolveModelProfileClasses(route)).toEqual(classes);
+    expect(resolveModelProfileClasses({ ...route, classes })).toEqual(classes);
+  });
+
+  it.each([
+    { provider: "amazon-bedrock-custom" },
+    { runtime: "cli" },
+    { classes: ["openclaw:gpt-5-prompt"] },
+    { modelId: "amazon.nova-micro-v1:0" },
+    { modelId: "claude-sonnet-5" },
+    { modelId: "anthropic.claude-sonnet-5-v1:0/gpt-5.4" },
+    { modelId: "anthropic.claude-sonnet-5-v1preview" },
+    { modelId: "anthropic.claude-sonnet-5-v123abc" },
+    { modelId: "anthropic.claude-sonnet-5-20250929-preview" },
+    { catalogCanonicalModelId: "claude-sonnet-5-v1preview" },
+    { modelId: "anthropic.claude-opus-4-70" },
+    { modelId: "anthropic.claude-opus-4.80-v1:0" },
+    { modelId: "anthropic.claude-opus-4..8-v1:0" },
+    { modelId: "us.anthropic.claude-opus-4.8.v1:0" },
+    { modelId: "anthropic.claude-3-7-sonnet-20250219-v1:0" },
+    { modelId: "deployment", catalogCanonicalModelId: "claude-sonnet-5" },
+    { catalogCanonicalModelId: "claude-3-7-sonnet-20250219" },
+    { catalogCanonicalModelId: "" },
+    {
+      modelId: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/production",
+      catalogCanonicalModelId: "claude-sonnet-5",
+    },
+  ])("leaves unrelated, ambiguous and indirect routes alone %j", (overrides) => {
+    expect(resolveModelProfileClasses({ ...cacheRoute, ...overrides })).toBeUndefined();
+  });
+
   it("exposes adaptive thinking for Bedrock Claude 4.6 before runtime registration", () => {
     const profile = resolveThinkingProfile({
       provider: "amazon-bedrock",
@@ -21,7 +71,77 @@ describe("amazon-bedrock provider-policy-api", () => {
     expect(profile?.defaultLevel).toBe("adaptive");
   });
 
-  it("caps Bedrock Claude Sonnet 4.6 at high effort", () => {
+  it("offers only the five always-on Ergo efforts", () => {
+    const profile = resolveThinkingProfile({
+      provider: "amazon-bedrock",
+      modelId: "amazon-bedrock/global.amazon.ergo-1.0",
+    });
+    expect(profile?.levels.map(({ id }) => id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  });
+
+  const ergo = "amazon.ergo-1.0";
+  const ergoClass = "openclaw:amazon-bedrock-ergo";
+  const route = {
+    provider: "amazon-bedrock",
+    modelId: `us.${ergo}`,
+    agentRuntime: "openclaw",
+    api: "bedrock-converse-stream",
+    modelProfileDefaultThinkingLevel: "high",
+    reasoning: true,
+  } as const;
+
+  it.each([
+    { modelId: ergo },
+    { modelId: `global.${ergo}` },
+    { modelId: route.modelId },
+    { modelId: `amazon-bedrock/us.${ergo}` },
+    { modelId: `arn:aws:bedrock:us-east-1::foundation-model/${ergo}` },
+    { modelId: "deployment", catalogCanonicalModelId: ergo },
+  ])("recognizes $modelId without replacing other classes", (identity) => {
+    const ctx = { ...cacheRoute, ...identity };
+    const classes = [...cacheRoute.classes, ergoClass];
+    expect(resolveModelProfileClasses(ctx)).toEqual(classes);
+    expect(resolveModelProfileClasses({ ...ctx, classes })).toEqual(classes);
+    const params =
+      "catalogCanonicalModelId" in identity
+        ? { canonicalModelId: identity.catalogCanonicalModelId }
+        : undefined;
+    expect(resolveThinkingProfile({ ...route, modelId: identity.modelId, params })).toMatchObject({
+      defaultLevel: "medium",
+      requestedDefaultLevel: "high",
+      preserveWhenCatalogReasoningFalse: true,
+    });
+  });
+
+  it.each([
+    { modelId: "eu.amazon.ergo-1.0" },
+    { modelId: "amazon.ergo-1.0-preview" },
+    { modelId: "deployment" },
+    { catalogCanonicalModelId: "amazon.nova-micro-v1:0" },
+    { catalogCanonicalModelId: "" },
+    { provider: "other" },
+    { runtime: "native" },
+    { classes: ["openclaw:gpt-5-prompt"] },
+  ])("does not attach Ergo to a conflicting route %j", (change) => {
+    expect(
+      resolveModelProfileClasses({ ...cacheRoute, modelId: route.modelId, ...change }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    { api: "openai-completions" },
+    { agentRuntime: "native" },
+    { params: { canonicalModelId: "amazon.nova-micro-v1:0" } },
+    { thinkingLevelMap: { high: null } },
+    { modelProfileDefaultThinkingLevel: "off" as const },
+    { modelProfileDefaultThinkingLevel: "minimal" as const },
+  ])("preserves native omission for an ineligible request %j", (change) => {
+    const policy = resolveThinkingProfile({ ...route, ...change });
+    expect(policy?.defaultLevel).toBe("medium");
+    expect(policy).not.toHaveProperty("requestedDefaultLevel");
+  });
+
+  it("offers Bedrock Claude Sonnet 4.6 its native max effort", () => {
     const profile = resolveThinkingProfile({
       provider: "amazon-bedrock",
       modelId: "amazon-bedrock/global.anthropic.claude-sonnet-4-6",
@@ -34,73 +154,25 @@ describe("amazon-bedrock provider-policy-api", () => {
       "medium",
       "high",
       "adaptive",
-    ]);
-  });
-
-  it("defaults Bedrock Claude Opus 5 to high adaptive thinking", () => {
-    const profile = resolveThinkingProfile({
-      provider: "amazon-bedrock",
-      modelId: "global.anthropic.claude-opus-5",
-    });
-
-    expect(profile?.levels.map((level) => level.id)).toEqual([
-      "off",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "adaptive",
       "max",
     ]);
-    expect(profile?.defaultLevel).toBe("high");
   });
 
-  it("leaves Bedrock Claude Opus 4.8 thinking off by default with max effort available", () => {
-    const profile = resolveThinkingProfile({
-      provider: "amazon-bedrock",
-      modelId:
-        "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.anthropic.claude-opus-4-8",
-    });
+  it.each(["global.anthropic.claude-opus-4-70"])(
+    "does not treat numeric Opus version prefixes as supported models: %s",
+    (modelId) => {
+      const profile = resolveThinkingProfile({ provider: "amazon-bedrock", modelId });
 
-    expect(profile?.levels.map((level) => level.id)).toEqual([
-      "off",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "adaptive",
-      "max",
-    ]);
-    expect(profile?.defaultLevel).toBe("off");
-  });
-
-  it("exposes max thinking for Bedrock Claude Opus 4.7 refs", () => {
-    expect(
-      resolveThinkingProfile({
-        provider: "amazon-bedrock",
-        modelId:
-          "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.anthropic.claude-opus-4-7",
-      })?.levels.map((level) => level.id),
-    ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max"]);
-  });
-
-  it.each([
-    "global.anthropic.claude-opus-4-70",
-    "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.anthropic.claude-opus-4-80",
-  ])("does not treat numeric Opus version prefixes as supported models: %s", (modelId) => {
-    const profile = resolveThinkingProfile({ provider: "amazon-bedrock", modelId });
-
-    expect(profile?.levels.map((level) => level.id)).toEqual([
-      "off",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-    ]);
-    expect(profile?.defaultLevel).toBeUndefined();
-  });
+      expect(profile?.levels.map((level) => level.id)).toEqual([
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+      ]);
+      expect(profile?.defaultLevel).toBeUndefined();
+    },
+  );
 
   it.each([
     {
@@ -109,19 +181,9 @@ describe("amazon-bedrock provider-policy-api", () => {
       preservesCatalogOptOut: true,
     },
     {
-      canonicalModelId: "claude-fable-5-1",
-      defaultLevel: "medium",
-      preservesCatalogOptOut: true,
-    },
-    {
       canonicalModelId: "claude-mythos-5",
       defaultLevel: "high",
       preservesCatalogOptOut: true,
-    },
-    {
-      canonicalModelId: "claude-opus-5",
-      defaultLevel: "high",
-      preservesCatalogOptOut: false,
     },
     {
       canonicalModelId: "claude-opus-4-8",

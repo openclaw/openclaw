@@ -1,13 +1,7 @@
-/**
- * Channel allowlist resolution helpers.
- *
- * Dedupes allowFrom entries and canonicalizes user lookups into stable id additions.
- */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { mapAllowFromEntries } from "openclaw/plugin-sdk/channel-config-helpers";
 import type { RuntimeEnv } from "../../runtime.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { summarizeStringEntries } from "../../shared/string-sample.js";
@@ -29,14 +23,12 @@ export function mergeAllowlist(params: {
   existing?: Array<string | number>;
   additions: string[];
 }): string[] {
-  return dedupeAllowlistEntries([...mapAllowFromEntries(params.existing), ...params.additions]);
+  return dedupeAllowlistEntries([...(params.existing ?? []).map(String), ...params.additions]);
 }
 
-/** Splits lookup results into resolved mappings, unresolved display text, and id additions. */
 export function buildAllowlistResolutionSummary<T extends AllowlistUserResolutionLike>(
   resolvedUsers: T[],
   opts?: {
-    /** Return null to omit an entry from the logged mapping (e.g. identity lookups). */
     formatResolved?: (entry: T) => string | null;
     formatUnresolved?: (entry: T) => string;
   },
@@ -48,8 +40,6 @@ export function buildAllowlistResolutionSummary<T extends AllowlistUserResolutio
 } {
   const resolvedMap = new Map(resolvedUsers.map((entry) => [entry.input, entry]));
   const resolvedOk = (entry: T) => Boolean(entry.resolved && entry.id);
-  // An id that "resolves" to itself carries no information; skip it so startup
-  // summaries only mention lookups that actually translated something.
   const formatResolved =
     opts?.formatResolved ??
     ((entry: T) => (entry.id === entry.input ? null : `${entry.input}→${entry.id}`));
@@ -66,22 +56,6 @@ export function buildAllowlistResolutionSummary<T extends AllowlistUserResolutio
   return { resolvedMap, mapping, unresolved, additions };
 }
 
-function resolveAllowlistIdAdditions<T extends AllowlistUserResolutionLike>(params: {
-  existing: Array<string | number>;
-  resolvedMap: Map<string, T>;
-}): string[] {
-  const additions: string[] = [];
-  for (const entry of params.existing) {
-    const trimmed = normalizeOptionalString(entry) ?? "";
-    const resolved = params.resolvedMap.get(trimmed);
-    if (resolved?.resolved && resolved.id) {
-      additions.push(resolved.id);
-    }
-  }
-  return additions;
-}
-
-/** Replaces resolvable user entries with canonical ids while preserving unresolved entries and `*`. */
 export function canonicalizeAllowlistWithResolvedIds<
   T extends AllowlistUserResolutionLike,
 >(params: {
@@ -96,7 +70,6 @@ export function canonicalizeAllowlistWithResolvedIds<
       continue;
     }
     if (trimmed === "*") {
-      // Wildcard allowlists are a policy value, not a lookup target.
       canonicalized.push(trimmed);
       continue;
     }
@@ -106,7 +79,6 @@ export function canonicalizeAllowlistWithResolvedIds<
   return dedupeAllowlistEntries(canonicalized, params.entryKey);
 }
 
-/** Updates nested `{ users }` allowlist entries using merge or canonicalize semantics. */
 export function patchAllowlistUsersInConfigEntries<
   T extends AllowlistUserResolutionLike,
   TEntries extends Record<string, unknown>,
@@ -125,21 +97,25 @@ export function patchAllowlistUsersInConfigEntries<
     if (!Array.isArray(users) || users.length === 0) {
       continue;
     }
-    // `merge` keeps original user text and appends resolved ids; `canonicalize` replaces it.
-    const resolvedUsers =
-      params.strategy === "canonicalize"
-        ? canonicalizeAllowlistWithResolvedIds({
-            existing: users,
-            resolvedMap: params.resolvedMap,
-            entryKey: params.entryKey,
-          })
-        : mergeAllowlist({
-            existing: users,
-            additions: resolveAllowlistIdAdditions({
-              existing: users,
-              resolvedMap: params.resolvedMap,
-            }),
-          });
+    let resolvedUsers: string[];
+    if (params.strategy === "canonicalize") {
+      resolvedUsers = canonicalizeAllowlistWithResolvedIds({
+        existing: users,
+        resolvedMap: params.resolvedMap,
+        entryKey: params.entryKey,
+      });
+    } else {
+      const resolvedMap = params.resolvedMap;
+      const additions: string[] = [];
+      for (const entry of users) {
+        const trimmed = normalizeOptionalString(entry) ?? "";
+        const resolved = resolvedMap.get(trimmed);
+        if (resolved?.resolved && resolved.id) {
+          additions.push(resolved.id);
+        }
+      }
+      resolvedUsers = mergeAllowlist({ existing: users, additions });
+    }
     nextEntries[entryKey] = {
       ...entryConfig,
       users: resolvedUsers,
@@ -148,7 +124,6 @@ export function patchAllowlistUsersInConfigEntries<
   return nextEntries as TEntries;
 }
 
-/** Collects concrete user lookup targets from one config entry, excluding wildcard policy entries. */
 export function addAllowlistUserEntriesFromConfigEntry(target: Set<string>, entry: unknown): void {
   if (!entry || typeof entry !== "object") {
     return;
@@ -165,16 +140,12 @@ export function addAllowlistUserEntriesFromConfigEntry(target: Set<string>, entr
   }
 }
 
-/** Logs a compact resolved/unresolved allowlist lookup summary when there is anything to report. */
 export function summarizeMapping(
   label: string,
   mapping: string[],
   unresolved: string[],
   runtime: RuntimeEnv,
 ): void {
-  // One log call per line: the console logger only prefixes the first line of
-  // a message with timestamp/subsystem, so a joined multi-line summary leaves
-  // bare continuation lines in operator output.
   if (mapping.length > 0) {
     runtime.log?.(`${label} resolved: ${summarizeStringEntries({ entries: mapping, limit: 6 })}`);
   }

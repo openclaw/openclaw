@@ -20,7 +20,6 @@ import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { JsonFileReadError, readJsonSync } from "../infra/json-files.js";
 import { resolveUserPath } from "../utils.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
-import { findEnvPlaintextFindings } from "./audit-env.js";
 import {
   findSecretStorePlaintextResidueFindings,
   findSecretStoreRedactedValueFindings,
@@ -32,6 +31,7 @@ import { createSecretsConfigIO } from "./config-io.js";
 import { classifyConfigSecretTarget } from "./config-secret-target.js";
 import { getSkippedExecRefStaticError, selectRefsForExecPolicy } from "./exec-resolution-policy.js";
 import { isLikelySensitiveModelProviderHeaderName } from "./model-provider-header-policy.js";
+import { listKnownSecretEnvVarNames } from "./provider-env-vars.js";
 import { secretRefKey } from "./ref-contract.js";
 import { isSecretResolutionError } from "./resolve-errors.js";
 import {
@@ -41,11 +41,11 @@ import {
   type SecretRefResolveCache,
 } from "./resolve.js";
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
-import { isNonEmptyString, isRecord } from "./shared.js";
-import { listAgentModelsJsonPaths, listSecretsDotEnvPaths } from "./storage-scan.js";
+import { isNonEmptyString, isRecord, parseEnvValue } from "./shared.js";
+import { listSecretsDotEnvPaths } from "./storage-paths.js";
+import { listAgentModelsJsonPaths } from "./storage-scan.js";
 import { discoverConfigSecretTargets } from "./target-registry.js";
 
-/** Stable finding codes emitted by `openclaw secrets audit`. */
 type SecretsAuditCode =
   | "PLAINTEXT_FOUND"
   | "REF_UNRESOLVED"
@@ -54,10 +54,8 @@ type SecretsAuditCode =
   | "STORE_PLAINTEXT_RESIDUE"
   | "LEGACY_RESIDUE";
 
-/** Audit severity used for CLI output and check-mode exit behavior. */
 type SecretsAuditSeverity = "info" | "warn" | "error"; // pragma: allowlist secret
 
-/** One secret audit finding with file/path context. */
 type SecretsAuditFinding = {
   code: SecretsAuditCode;
   severity: SecretsAuditSeverity;
@@ -68,28 +66,9 @@ type SecretsAuditFinding = {
   profileId?: string;
 };
 
-/** Overall audit state derived from findings and unresolved refs. */
 type SecretsAuditStatus = "clean" | "findings" | "unresolved"; // pragma: allowlist secret
 
-/** Structured report returned by the secrets audit command. */
-type SecretsAuditReport = {
-  version: 1;
-  status: SecretsAuditStatus;
-  resolution: {
-    refsChecked: number;
-    skippedExecRefs: number;
-    resolvabilityComplete: boolean;
-  };
-  filesScanned: string[];
-  summary: {
-    plaintextCount: number;
-    unresolvedRefCount: number;
-    shadowedRefCount: number;
-    storeResidueCount: number;
-    legacyResidueCount: number;
-  };
-  findings: SecretsAuditFinding[];
-};
+type SecretsAuditReport = Awaited<ReturnType<typeof runSecretsAudit>>;
 
 type RefAssignment = {
   file: string;
@@ -99,7 +78,7 @@ type RefAssignment = {
   provider?: string;
 };
 
-type SecretDefaults = { env?: string; file?: string; exec?: string };
+type SecretDefaults = Parameters<typeof coerceSecretRef>[1];
 
 type AuditCollector = {
   findings: SecretsAuditFinding[];
@@ -112,10 +91,6 @@ type AuditCollector = {
 
 const REF_RESOLVE_FALLBACK_CONCURRENCY = 8;
 const MAX_AUDIT_MODELS_JSON_BYTES = 5 * 1024 * 1024;
-function addFinding(collector: AuditCollector, finding: SecretsAuditFinding): void {
-  collector.findings.push(finding);
-}
-
 function collectProviderRefPath(
   collector: AuditCollector,
   providerId: string,
@@ -175,7 +150,7 @@ function collectConfigSecrets(params: {
     if (!plaintext) {
       continue;
     }
-    addFinding(params.collector, {
+    params.collector.findings.push({
       code: "PLAINTEXT_FOUND",
       severity: "warn",
       file: params.configPath,
@@ -225,7 +200,7 @@ function collectAuthStoreSecrets(
         continue;
       }
       if (isNonEmptyString(entry.value)) {
-        addFinding(collector, {
+        collector.findings.push({
           code: "PLAINTEXT_FOUND",
           severity: "warn",
           file: authStorePath,
@@ -242,7 +217,7 @@ function collectAuthStoreSecrets(
       continue;
     }
     if (entry.hasAccess || entry.hasRefresh) {
-      addFinding(collector, {
+      collector.findings.push({
         code: "LEGACY_RESIDUE",
         severity: "info",
         file: authStorePath,
@@ -272,10 +247,9 @@ function collectModelsJsonSecrets(params: {
       return;
     }
     params.collector.filesScanned.add(params.modelsJsonPath);
-    // JSON parser causes can quote credential bytes from models.json.
     const detail =
       error instanceof JsonFileReadError && error.reason === "parse" ? error.message : error;
-    addFinding(params.collector, {
+    params.collector.findings.push({
       code: "REF_UNRESOLVED",
       severity: "error",
       file: params.modelsJsonPath,
@@ -292,62 +266,40 @@ function collectModelsJsonSecrets(params: {
     if (!isRecord(providerValue)) {
       continue;
     }
-    const apiKey = providerValue.apiKey;
-    if (coerceSecretRef(apiKey)) {
-      addFinding(params.collector, {
-        code: "REF_UNRESOLVED",
-        severity: "error",
+    const collectValue = (value: unknown, headerKey?: string) => {
+      const isHeader = headerKey !== undefined;
+      const ref = coerceSecretRef(value);
+      if (
+        !ref &&
+        (!isNonEmptyString(value) ||
+          (isHeader ? isSecretRefHeaderValueMarker(value) : isNonSecretApiKeyMarker(value)) ||
+          (isHeader && !isLikelySensitiveModelProviderHeaderName(headerKey)))
+      ) {
+        return;
+      }
+      params.collector.findings.push({
+        code: ref ? "REF_UNRESOLVED" : "PLAINTEXT_FOUND",
+        severity: ref ? "error" : "warn",
         file: params.modelsJsonPath,
-        jsonPath: `providers.${providerId}.apiKey`,
-        message: "models.json contains an unresolved SecretRef object; regenerate models.json.",
+        jsonPath: `providers.${providerId}.${isHeader ? `headers.${headerKey}` : "apiKey"}`,
+        message: ref
+          ? isHeader
+            ? "models.json contains an unresolved SecretRef object for provider headers; regenerate models.json."
+            : "models.json contains an unresolved SecretRef object; regenerate models.json."
+          : isHeader
+            ? "models.json provider header value is stored as plaintext."
+            : "models.json provider apiKey is stored as plaintext.",
         provider: providerId,
       });
-    } else if (isNonEmptyString(apiKey) && !isNonSecretApiKeyMarker(apiKey)) {
-      addFinding(params.collector, {
-        code: "PLAINTEXT_FOUND",
-        severity: "warn",
-        file: params.modelsJsonPath,
-        jsonPath: `providers.${providerId}.apiKey`,
-        message: "models.json provider apiKey is stored as plaintext.",
-        provider: providerId,
-      });
-    }
+    };
+    collectValue(providerValue.apiKey);
 
     const headers = isRecord(providerValue.headers) ? providerValue.headers : undefined;
     if (!headers) {
       continue;
     }
     for (const [headerKey, headerValue] of Object.entries(headers)) {
-      const headerPath = `providers.${providerId}.headers.${headerKey}`;
-      if (coerceSecretRef(headerValue)) {
-        addFinding(params.collector, {
-          code: "REF_UNRESOLVED",
-          severity: "error",
-          file: params.modelsJsonPath,
-          jsonPath: headerPath,
-          message:
-            "models.json contains an unresolved SecretRef object for provider headers; regenerate models.json.",
-          provider: providerId,
-        });
-        continue;
-      }
-      if (!isNonEmptyString(headerValue)) {
-        continue;
-      }
-      if (isSecretRefHeaderValueMarker(headerValue)) {
-        continue;
-      }
-      if (!isLikelySensitiveModelProviderHeaderName(headerKey)) {
-        continue;
-      }
-      addFinding(params.collector, {
-        code: "PLAINTEXT_FOUND",
-        severity: "warn",
-        file: params.modelsJsonPath,
-        jsonPath: headerPath,
-        message: "models.json provider header value is stored as plaintext.",
-        provider: providerId,
-      });
+      collectValue(headerValue, headerKey);
     }
   }
 }
@@ -359,21 +311,26 @@ function collectLegacyAuthSourceFindings(params: {
   collector: AuditCollector;
 }): void {
   const seen = new Set<string>();
+  const report = (source: { path: string; kind: string }, archived: boolean) => {
+    if (seen.has(source.path)) {
+      return;
+    }
+    seen.add(source.path);
+    params.collector.findings.push({
+      code: "LEGACY_RESIDUE",
+      severity: !archived && source.kind === "auth-state" ? "info" : "warn",
+      file: source.path,
+      jsonPath: "<root>",
+      message: archived
+        ? `Archived auth source ${source.kind} may contain plaintext credentials; retain it only as long as recovery requires.`
+        : `Retired auth source ${source.kind} is present; run openclaw doctor --fix to migrate and archive it.`,
+    });
+  };
   const targets = listAuthProfileStoreTargets(params.config, params.stateDir, params.env);
   for (const target of targets) {
     const agentDir = target.kind === "agent" ? target.agentDir : undefined;
     for (const source of listLegacyAuthProfileSources({ agentDir, env: params.env })) {
-      if (seen.has(source.path)) {
-        continue;
-      }
-      seen.add(source.path);
-      addFinding(params.collector, {
-        code: "LEGACY_RESIDUE",
-        severity: source.kind === "auth-state" ? "info" : "warn",
-        file: source.path,
-        jsonPath: "<root>",
-        message: `Retired auth source ${source.kind} is present; run openclaw doctor --fix to migrate and archive it.`,
-      });
+      report(source, false);
     }
   }
   const sharedMainDir = resolveSharedMainAuthAgentDir(params.env);
@@ -383,17 +340,7 @@ function collectLegacyAuthSourceFindings(params: {
       .concat(sharedMainDir),
     env: params.env,
   })) {
-    if (seen.has(archive.path)) {
-      continue;
-    }
-    seen.add(archive.path);
-    addFinding(params.collector, {
-      code: "LEGACY_RESIDUE",
-      severity: "warn",
-      file: archive.path,
-      jsonPath: "<root>",
-      message: `Archived auth source ${archive.kind} may contain plaintext credentials; retain it only as long as recovery requires.`,
-    });
+    report(archive, true);
   }
 }
 
@@ -462,11 +409,8 @@ async function collectUnresolvedRefFindings(params: {
         }
         continue;
       }
-      // Fall back to per-ref resolution for provider-specific pinpoint errors.
     }
 
-    // Batch resolution is cheaper, but individual fallback gives path-specific diagnostics when
-    // a provider returns mixed id failures.
     const tasks = selectedRefs.refsToResolve.map(
       (ref) => async (): Promise<{ key: string; resolved: unknown }> => ({
         key: secretRefKey(ref),
@@ -520,7 +464,7 @@ async function collectUnresolvedRefFindings(params: {
     } else {
       continue;
     }
-    addFinding(params.collector, {
+    params.collector.findings.push({
       code,
       severity: "error",
       file: assignment.file,
@@ -543,7 +487,7 @@ function collectShadowingFindings(collector: AuditCollector): void {
     }
     const modeText = [...modes].join("/");
     for (const configPath of paths) {
-      addFinding(collector, {
+      collector.findings.push({
         code: "REF_SHADOWED",
         severity: "warn",
         file: "openclaw.json",
@@ -555,7 +499,7 @@ function collectShadowingFindings(collector: AuditCollector): void {
   }
 }
 
-function summarizeFindings(findings: SecretsAuditFinding[]): SecretsAuditReport["summary"] {
+function summarizeFindings(findings: SecretsAuditFinding[]) {
   return {
     plaintextCount: findings.filter((entry) => entry.code === "PLAINTEXT_FOUND").length,
     unresolvedRefCount: findings.filter(
@@ -567,13 +511,12 @@ function summarizeFindings(findings: SecretsAuditFinding[]): SecretsAuditReport[
   };
 }
 
-/** Runs a secrets audit over config/auth stores and returns structured findings. */
 export async function runSecretsAudit(
   params: {
     env?: NodeJS.ProcessEnv;
     allowExec?: boolean;
   } = {},
-): Promise<SecretsAuditReport> {
+) {
   const env = params.env ?? process.env;
   const snapshot = await createSecretsConfigIO({ env }).readConfigFileSnapshot();
   const configPath = resolveUserPath(snapshot.path);
@@ -626,13 +569,13 @@ export async function runSecretsAudit(
     };
     collectShadowingFindings(collector);
     collector.findings.push(
-      ...findSecretStorePlaintextResidueFindings({
+      ...(await findSecretStorePlaintextResidueFindings({
         assignments: collector.configPlaintextAssignments,
         database: { env },
-      }),
+      })),
     );
   } else {
-    addFinding(collector, {
+    collector.findings.push({
       code: "REF_UNRESOLVED",
       severity: "error",
       file: configPath,
@@ -642,21 +585,38 @@ export async function runSecretsAudit(
   }
 
   for (const envPath of envPaths) {
-    const findings = findEnvPlaintextFindings(envPath);
-    if (findings) {
-      collector.filesScanned.add(envPath);
-      collector.findings.push(...findings);
+    if (!fs.existsSync(envPath)) {
+      continue;
+    }
+    collector.filesScanned.add(envPath);
+    const knownKeys = new Set(listKnownSecretEnvVarNames());
+    for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
+      const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+      if (!match) {
+        continue;
+      }
+      const key = match[1] ?? "";
+      if (!knownKeys.has(key) || !parseEnvValue(match[2] ?? "")) {
+        continue;
+      }
+      collector.findings.push({
+        code: "PLAINTEXT_FOUND",
+        severity: "warn",
+        file: envPath,
+        jsonPath: `$env.${key}`,
+        message: `Potential secret found in .env (${key}).`,
+      });
     }
   }
   collector.findings.push(
-    ...findSecretStoreRedactedValueFindings({
+    ...(await findSecretStoreRedactedValueFindings({
       database: { env },
       excludeNames: new Set(
         collector.refAssignments
           .filter((assignment) => assignment.ref.source === "store")
           .map((assignment) => assignment.ref.id),
       ),
-    }),
+    })),
   );
   collectLegacyAuthSourceFindings({ config, stateDir, env, collector });
   const summary = summarizeFindings(collector.findings);
@@ -668,7 +628,7 @@ export async function runSecretsAudit(
         : "clean";
 
   return {
-    version: 1,
+    version: 1 as const,
     status,
     resolution,
     filesScanned: [...collector.filesScanned].toSorted(),
@@ -677,7 +637,6 @@ export async function runSecretsAudit(
   };
 }
 
-/** Maps audit results to CLI exit codes. */
 export function resolveSecretsAuditExitCode(report: SecretsAuditReport, check: boolean): number {
   if (report.summary.unresolvedRefCount > 0) {
     return 2;

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { sha256File } from "../infra/crypto-digest.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { ensureAbsoluteDirectory } from "../infra/fs-safe.js";
 import { isCaseSensitiveDirectory, TRANSCRIPT_EXPORT_FILE_NAMES } from "./store-artifacts.js";
 import {
@@ -27,7 +27,6 @@ async function transcriptArtifactsMatchOwner(
 ): Promise<boolean> {
   const manifest = parseTranscriptExportManifest(owner.export_manifest_json);
   const pending = parseTranscriptPendingExports(owner.export_pending_json);
-  // Pending, altered, or symlinked artifacts must never establish aliased ownership.
   for (const { entry, canonicalName } of artifacts) {
     const artifactPath = path.join(sessionDir, entry.name);
     const stat = await fs.lstat(artifactPath);
@@ -106,10 +105,8 @@ export async function hasAliasedCanonicalTranscriptExportPathOwner(
   try {
     await fs.access(params.exportRootDir);
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return false;
-    }
-    throw error;
+    ignoreMissingPath(error);
+    return false;
   }
   if (await isCaseSensitiveDirectory(params.exportRootDir)) {
     return false;
@@ -119,10 +116,8 @@ export async function hasAliasedCanonicalTranscriptExportPathOwner(
   try {
     entries = await fs.readdir(sessionDir, { withFileTypes: true });
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return true;
-    }
-    throw error;
+    ignoreMissingPath(error);
+    return true;
   }
   const artifactCaseSensitive = await isCaseSensitiveDirectory(sessionDir);
   const artifacts = entries.flatMap((entry) => {

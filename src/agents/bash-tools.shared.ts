@@ -1,71 +1,61 @@
-/**
- * Shared helpers for bash exec/process tools.
- * Owns output slicing, environment coercion, and compact session labels.
- */
 import { parseStrictInteger } from "@openclaw/normalization-core/number-coercion";
+import { parseEnvValue as stripQuotes } from "../secrets/shared.js";
 import { sliceUtf16Safe } from "../utils.js";
-import type {
-  SandboxBackendExecSpec,
-  SandboxBackendHandle,
-  SandboxBackendWorkdirValidation,
-  SandboxBackendWorkdirValidator,
-} from "./sandbox/backend-handle.types.js";
+import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
+import type { ReadOnlyWorkspaceSkillMount } from "./sandbox/fs-bridge.types.js";
+import type { SandboxContext } from "./sandbox/types.js";
 
 const CHUNK_LIMIT = 8 * 1024;
-
-/** Sandbox metadata needed to map host workspaces into container exec calls. */
-type BashSandboxWorkdirMount = {
-  hostPath: string;
-  containerPath: string;
-};
 
 export type BashSandboxConfig = {
   containerName: string;
   workspaceDir: string;
   containerWorkdir: string;
-  workdirValidation?: SandboxBackendWorkdirValidation;
-  validateWorkdir?: SandboxBackendWorkdirValidator;
-  discardPreparedWorkdir?: (workdir: string) => void;
+  workdirValidation?: SandboxBackendHandle["workdirValidation"];
+  validateWorkdir?: SandboxBackendHandle["validateWorkdir"];
+  discardPreparedWorkdir?: SandboxBackendHandle["discardPreparedWorkdir"];
   workdirRoots?: readonly string[];
-  /** Approved read-only skill mounts that may be selected as an exec workdir. */
-  readOnlyWorkspaceSkillMounts?: readonly BashSandboxWorkdirMount[];
+  readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[];
   env?: Record<string, string>;
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
-  buildExecSpec?: (params: {
-    command: string;
-    workdir?: string;
-    env: Record<string, string>;
-    usePty: boolean;
-  }) => Promise<SandboxBackendExecSpec>;
-  finalizeExec?: (params: {
-    status: "completed" | "failed";
-    exitCode: number | null;
-    timedOut: boolean;
-    token?: unknown;
-  }) => Promise<void>;
+  buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
+  finalizeExec?: SandboxBackendHandle["finalizeExec"];
 };
 
-/** Builds the environment passed into sandboxed exec calls. */
+export function createBashSandboxConfig(
+  sandbox: SandboxContext,
+  readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[],
+): BashSandboxConfig {
+  const backend = sandbox.backend;
+  return {
+    containerName: sandbox.containerName,
+    workspaceDir: sandbox.workspaceDir,
+    containerWorkdir: sandbox.containerWorkdir,
+    workdirValidation: backend?.workdirValidation,
+    validateWorkdir: backend?.validateWorkdir?.bind(backend),
+    discardPreparedWorkdir: backend?.discardPreparedWorkdir?.bind(backend),
+    workdirRoots: backend?.workdirRoots,
+    readOnlyWorkspaceSkillMounts,
+    env: backend?.env ?? sandbox.docker.env,
+    prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
+    buildExecSpec: backend?.buildExecSpec.bind(backend),
+    finalizeExec: backend?.finalizeExec?.bind(backend),
+  };
+}
+
 export function buildSandboxEnv(params: {
   defaultPath: string;
   paramsEnv?: Record<string, string>;
   sandboxEnv?: Record<string, string>;
   containerWorkdir: string;
-}) {
-  const env: Record<string, string> = {
-    PATH: params.defaultPath,
-    HOME: params.containerWorkdir,
-  };
-  for (const [key, value] of Object.entries(params.sandboxEnv ?? {})) {
-    env[key] = value;
-  }
-  for (const [key, value] of Object.entries(params.paramsEnv ?? {})) {
-    env[key] = value;
-  }
-  return env;
+}): Record<string, string> {
+  return Object.assign(
+    { PATH: params.defaultPath, HOME: params.containerWorkdir },
+    params.sandboxEnv,
+    params.paramsEnv,
+  );
 }
 
-/** Coerces process/env-like records to string-only environment variables. */
 export function coerceEnv(env?: NodeJS.ProcessEnv | Record<string, string>) {
   const record: Record<string, string> = {};
   if (!env) {
@@ -79,9 +69,6 @@ export function coerceEnv(env?: NodeJS.ProcessEnv | Record<string, string>) {
   return record;
 }
 
-/**
- * Clamp a number within min/max bounds, using defaultValue if undefined or NaN.
- */
 export function clampWithDefault(
   value: number | undefined,
   defaultValue: number,
@@ -94,29 +81,23 @@ export function clampWithDefault(
   return Math.min(Math.max(value, min), max);
 }
 
-/** Reads a strict integer from the preferred env var or one legacy alias. */
 export function readEnvInt(key: string, legacyKey?: string) {
   const raw = process.env[key] || (legacyKey ? process.env[legacyKey] : undefined);
   return parseStrictInteger(raw);
 }
 
-/** Splits output into bounded chunks without splitting UTF-16 surrogate pairs. */
-export function chunkString(input: string, limit = CHUNK_LIMIT) {
+export function chunkString(input: string) {
   const chunks: string[] = [];
-  const chunkLimit = Number.isNaN(limit) ? CHUNK_LIMIT : Math.max(1, Math.floor(limit));
   let i = 0;
   while (i < input.length) {
-    const firstCodePointWidth = (input.codePointAt(i) ?? 0) > 0xffff ? 2 : 1;
-    // A code point is indivisible; a tiny limit may require one chunk to exceed it.
-    const chunk = sliceUtf16Safe(input, i, i + Math.max(chunkLimit, firstCodePointWidth));
+    const chunk = sliceUtf16Safe(input, i, i + CHUNK_LIMIT);
     chunks.push(chunk);
     i += chunk.length;
   }
   return chunks;
 }
 
-/** Truncates long labels in the middle while preserving UTF-16 boundaries. */
-export function truncateMiddle(str: string, max: number) {
+function truncateMiddle(str: string, max: number) {
   if (str.length <= max) {
     return str;
   }
@@ -124,7 +105,6 @@ export function truncateMiddle(str: string, max: number) {
   return `${sliceUtf16Safe(str, 0, half)}...${sliceUtf16Safe(str, -half)}`;
 }
 
-/** Returns a line-based log slice plus original line/character counts. */
 export function sliceLogLines(
   text: string,
   offset?: number,
@@ -153,15 +133,11 @@ export function sliceLogLines(
   return { slice: lines.slice(start, end).join("\n"), totalLines, totalChars };
 }
 
-/** Derives a compact human label from a shell command. */
 export function deriveSessionName(command: string): string | undefined {
   const tokens = tokenizeCommand(command);
-  if (tokens.length === 0) {
-    return undefined;
-  }
   const verb = tokens[0];
   if (!verb) {
-    return "";
+    return undefined;
   }
   let target = tokens.slice(1).find((t) => !t.startsWith("-"));
   if (!target) {
@@ -174,26 +150,13 @@ export function deriveSessionName(command: string): string | undefined {
   return `${stripQuotes(verb)} ${cleaned}`;
 }
 
+export function formatProcessListLabel(command: string): string {
+  const oneLine = command.replace(/\s+/g, " ").trim();
+  const name = deriveSessionName(oneLine);
+  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
+}
+
 function tokenizeCommand(command: string): string[] {
   const matches = command.match(/(?:[^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')+/g) ?? [];
   return matches.map((token) => stripQuotes(token)).filter(Boolean);
-}
-
-function stripQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-/** Right-pads a string for aligned plain-text process output. */
-export function padProcessStatus(str: string, width: number) {
-  if (str.length >= width) {
-    return str;
-  }
-  return str + " ".repeat(width - str.length);
 }

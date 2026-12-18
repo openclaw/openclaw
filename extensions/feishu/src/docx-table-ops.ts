@@ -3,9 +3,9 @@ import { assertFeishuApiSuccess } from "./api-response.js";
 import type { FeishuDocParams } from "./doc-schema.js";
 import type { FeishuDocxBlock } from "./docx-types.js";
 
-const MIN_COLUMN_WIDTH = 50; // Feishu API minimum
-const MAX_COLUMN_WIDTH = 400; // Reasonable maximum for readability
-const DEFAULT_TABLE_WIDTH = 730; // Approximate Feishu page content width
+const MIN_COLUMN_WIDTH = 50;
+const MAX_COLUMN_WIDTH = 400;
+const DEFAULT_TABLE_WIDTH = 730;
 
 function normalizeChildBlockIds(children: string[] | string | undefined): string[] {
   if (Array.isArray(children)) {
@@ -15,13 +15,10 @@ function normalizeChildBlockIds(children: string[] | string | undefined): string
 }
 
 function calculateAdaptiveColumnWidths(
-  blocks: FeishuDocxBlock[],
-  tableBlockId: string,
+  tableBlock: FeishuDocxBlock,
   getBlockMap: () => ReadonlyMap<string, FeishuDocxBlock>,
 ): number[] {
-  const tableBlock = blocks.find((b) => b.block_id === tableBlockId && b.block_type === 31);
-
-  if (!tableBlock?.table?.property) {
+  if (!tableBlock.table?.property) {
     return [];
   }
 
@@ -30,7 +27,6 @@ function calculateAdaptiveColumnWidths(
     return [];
   }
 
-  // Use original total width from Convert API, or fall back to default
   const totalWidth =
     originalWidths && originalWidths.length > 0
       ? originalWidths.reduce((a: number, b: number) => a + b, 0)
@@ -40,56 +36,29 @@ function calculateAdaptiveColumnWidths(
   const blockMap = getBlockMap();
 
   function getCellText(cellId: string): string {
-    const cell = blockMap.get(cellId);
-    let text = "";
-    const childIds = normalizeChildBlockIds(cell?.children);
-
-    for (const childId of childIds) {
-      const child = blockMap.get(childId);
-      if (child?.text?.elements) {
-        for (const elem of child.text.elements) {
-          if (elem.text_run?.content) {
-            text += elem.text_run.content;
-          }
-        }
-      }
-    }
-    return text;
+    return normalizeChildBlockIds(blockMap.get(cellId)?.children)
+      .flatMap((childId) => blockMap.get(childId)?.text?.elements ?? [])
+      .map((element) => element.text_run?.content ?? "")
+      .join("");
   }
 
-  // CJK (Chinese/Japanese/Korean) characters render ~2x wider than ASCII
   function getWeightedLength(text: string): number {
     let length = 0;
-    for (let index = 0; index < text.length; index += 1) {
-      const code = text.charCodeAt(index);
-      length += code > 255 ? 2 : 1;
-      if (code >= 0xd800 && code <= 0xdbff) {
-        const next = text.charCodeAt(index + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          index += 1;
-        }
-      }
+    for (const character of text) {
+      length += character.charCodeAt(0) > 255 ? 2 : 1;
     }
     return length;
   }
 
   const maxLengths = Array.from({ length: column_size }, () => 0);
 
-  for (let row = 0; row < row_size; row++) {
-    for (let col = 0; col < column_size; col++) {
-      const cellIndex = row * column_size + col;
-      const cellId = cellIds[cellIndex];
-      if (cellId) {
-        const content = getCellText(cellId);
-        const length = getWeightedLength(content);
-        maxLengths[col] = Math.max(maxLengths[col] ?? 0, length);
-      }
+  for (const [index, cellId] of cellIds.slice(0, row_size * column_size).entries()) {
+    if (cellId) {
+      const col = index % column_size;
+      maxLengths[col] = Math.max(maxLengths[col] ?? 0, getWeightedLength(getCellText(cellId)));
     }
   }
 
-  // Handle empty table: distribute width equally, clamped to [MIN, MAX] so
-  // wide tables (e.g. 15+ columns) don't produce sub-50 widths that Feishu
-  // rejects as invalid column_width values.
   const totalLength = maxLengths.reduce((a, b) => a + b, 0);
   if (totalLength === 0) {
     const equalWidth = Math.max(
@@ -106,7 +75,6 @@ function calculateAdaptiveColumnWidths(
     ),
   );
 
-  // Redistribute remaining space to fill total width
   let remaining = totalWidth - widths.reduce((a, b) => a + b, 0);
   while (remaining > 0) {
     const growable = widths.map((w, i) => (w < MAX_COLUMN_WIDTH ? i : -1)).filter((i) => i >= 0);
@@ -133,9 +101,7 @@ function calculateAdaptiveColumnWidths(
   return widths;
 }
 
-// Descendant creation rejects parent/merge metadata and needs normalized cell children.
 export function cleanBlocksForDescendant(blocks: FeishuDocxBlock[]): FeishuDocxBlock[] {
-  // Each batch owns its lookup; later conversions may reuse IDs with different content.
   let blockMap: Map<string, FeishuDocxBlock> | undefined;
   const getBlockMap = () => {
     if (!blockMap) {
@@ -148,25 +114,18 @@ export function cleanBlocksForDescendant(blocks: FeishuDocxBlock[]): FeishuDocxB
     }
     return blockMap;
   };
-  const tableWidths = new Map<string, number[]>();
-  for (const block of blocks) {
-    if (block.block_type === 31 && block.block_id) {
-      const widths = calculateAdaptiveColumnWidths(blocks, block.block_id, getBlockMap);
-      tableWidths.set(block.block_id, widths);
-    }
-  }
-
   return blocks.map((block) => {
     const cleanBlock = { ...block };
     delete cleanBlock.parent_id;
 
-    // Fix: Convert API sometimes returns children as string for TableCell
     if (cleanBlock.block_type === 32 && typeof cleanBlock.children === "string") {
       cleanBlock.children = [cleanBlock.children];
     }
 
     if (cleanBlock.block_type === 31 && cleanBlock.table) {
-      const adaptiveWidths = block.block_id ? tableWidths.get(block.block_id) : undefined;
+      const adaptiveWidths = block.block_id
+        ? calculateAdaptiveColumnWidths(block, getBlockMap)
+        : undefined;
       const { row_size, column_size } = cleanBlock.table.property || {};
       cleanBlock.table = {
         property: {
@@ -200,7 +159,6 @@ export async function patchTable(client: Lark.Client, params: TableAction) {
   const { doc_token, block_id } = params;
   let data: TablePatchData;
   const counts: { rows_deleted?: number; columns_deleted?: number } = {};
-  // Capture result counts before the request; defaults apply only to undefined inputs.
   switch (params.action) {
     case "insert_table_row": {
       const { row_index = -1 } = params;

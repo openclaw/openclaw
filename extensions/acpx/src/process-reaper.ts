@@ -1,11 +1,7 @@
-/**
- * ACPX process ownership checks and cleanup. The reaper only terminates
- * OpenClaw-owned wrapper trees after validating paths, packages, and lease ids.
- */
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isPidAlive, runExec } from "openclaw/plugin-sdk/process-runtime";
+import { isPidAlive, runExec, signalProcessTree } from "openclaw/plugin-sdk/process-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { CODEX_ACP_PACKAGE, LEGACY_CODEX_ACP_PACKAGE } from "./codex-adapter.js";
 import type { AcpxAgentCommand } from "./command-line.js";
@@ -21,8 +17,6 @@ const OPENCLAW_PLUGIN_DEPS_MARKER = "/plugin-runtime-deps/";
 const ACPX_PROCESS_LIST_TIMEOUT_MS = 2_000;
 const OWNED_ACP_PACKAGE_NAMES = [
   CODEX_ACP_PACKAGE,
-  // Shipped Zed adapter processes can survive a gateway upgrade. Keep cleanup
-  // recognition until their OpenClaw-owned wrapper/process tree is gone.
   LEGACY_CODEX_ACP_PACKAGE,
   "@zed-industries/codex-acp-darwin-arm64",
   "@zed-industries/codex-acp-darwin-x64",
@@ -42,8 +36,6 @@ const PLUGIN_DEPS_CODEX_PACKAGE_NAMES = [
   "@openai/codex-win32-arm64",
   "@openai/codex-win32-x64",
 ];
-// Codex app-server is also owned by the native Codex plugin. Recognize its
-// package only inside ACPX's isolated plugin-runtime-deps tree.
 const ACP_PACKAGE_MARKERS = [
   ...OWNED_ACP_PACKAGE_NAMES.map((packageName) => `/node_modules/${packageName}/`),
   ...PLUGIN_DEPS_CODEX_PACKAGE_NAMES.map((packageName) => `/node_modules/${packageName}/`),
@@ -56,18 +48,7 @@ type AcpxProcessInfo = {
   command: string;
 };
 
-/** Process inspection, termination, and caller-owned cleanup admission. */
-export type AcpxProcessCleanupDeps = {
-  listProcesses?: () => Promise<AcpxProcessInfo[]>;
-  killProcess?: (pid: number, signal: NodeJS.Signals) => void;
-  platform?: NodeJS.Platform;
-  sleep?: (ms: number) => Promise<void>;
-  /** Revalidate recovery ownership immediately before each process signal. */
-  assertCurrent?: () => void;
-};
-
 type AcpxProcessCleanupResult = {
-  inspectedPids: number[];
   terminatedPids: number[];
   skippedReason?:
     | "missing-root"
@@ -79,7 +60,6 @@ type AcpxProcessCleanupResult = {
 };
 
 type AcpxStartupReapResult = {
-  inspectedPids: number[];
   terminatedPids: number[];
   skippedReason?: "unsupported-platform" | "process-list-unavailable";
 };
@@ -120,7 +100,6 @@ function commandMentionsGeneratedWrapper(command: string): boolean {
 
 function commandContainsExactWrapperPath(command: string, wrapperPath: string): boolean {
   const expectedPath = normalizePathLike(wrapperPath);
-  // Process display paths can contain spaces and literal quote characters.
   return new RegExp(`(?:^|[\\s"'])${escapeRegExp(expectedPath)}(?=$|[\\s"'])`).test(
     normalizePathLike(command),
   );
@@ -135,12 +114,10 @@ function wrapperPathBelongsToRoot(wrapperPath: string, wrapperRoot: string): boo
   );
 }
 
-/** Check whether a command references an OpenClaw-generated ACPX wrapper path. */
 export function isOpenClawLeaseAwareAcpxProcessCommand(params: {
   command: AcpxAgentCommand | undefined;
   wrapperRoot?: string;
 }): boolean {
-  // Inspect literal paths; rendering argv would JSON-escape Windows separators.
   const command = normalizePathLike(
     Array.isArray(params.command) ? params.command.join(" ") : (params.command ?? ""),
   );
@@ -175,7 +152,6 @@ function liveCommandMatchesLeaseIdentity(params: {
   );
 }
 
-/** Check whether a command is owned by OpenClaw ACPX runtime packages or wrappers. */
 function isOpenClawOwnedAcpxProcessCommand(params: {
   command: string | undefined;
   wrapperRoot?: string;
@@ -221,16 +197,20 @@ function parseProcessList(stdout: string): AcpxProcessInfo[] {
   return processes;
 }
 
-async function listPlatformProcesses(): Promise<AcpxProcessInfo[]> {
+async function listPlatformProcesses(): Promise<AcpxProcessInfo[] | undefined> {
   if (process.platform === "win32") {
     return [];
   }
-  const { stdout } = await runExec("ps", ["-axo", "pid=,ppid=,command="], {
-    logOutput: false,
-    maxBuffer: 8 * 1024 * 1024,
-    timeoutMs: ACPX_PROCESS_LIST_TIMEOUT_MS,
-  });
-  return parseProcessList(stdout);
+  try {
+    const { stdout } = await runExec("ps", ["-axo", "pid=,ppid=,command="], {
+      logOutput: false,
+      maxBuffer: 8 * 1024 * 1024,
+      timeoutMs: ACPX_PROCESS_LIST_TIMEOUT_MS,
+    });
+    return parseProcessList(stdout);
+  } catch {
+    return undefined;
+  }
 }
 
 function collectProcessTree(processes: AcpxProcessInfo[], rootPid: number): AcpxProcessInfo[] {
@@ -241,8 +221,7 @@ function collectProcessTree(processes: AcpxProcessInfo[], rootPid: number): Acpx
     childrenByParent.set(processInfo.ppid, children);
   }
 
-  const byPid = new Map(processes.map((processInfo) => [processInfo.pid, processInfo]));
-  const root = byPid.get(rootPid);
+  const root = processes.find((processInfo) => processInfo.pid === rootPid);
   const collected: AcpxProcessInfo[] = [];
   if (root) {
     collected.push(root);
@@ -271,74 +250,87 @@ function uniquePids(processes: AcpxProcessInfo[]): number[] {
   );
 }
 
+async function childAcpxProcessTree(rootPid: number) {
+  const processes = await listPlatformProcesses();
+  if (!processes) {
+    return undefined;
+  }
+  return processes.some((entry) => entry.pid === rootPid && entry.ppid === process.pid)
+    ? uniquePids(collectProcessTree(processes, rootPid).toReversed())
+    : [];
+}
+
+export async function terminateChildAcpxProcessTree(rootPid: number): Promise<void> {
+  await terminatePids((await childAcpxProcessTree(rootPid)) ?? [], undefined);
+}
+
+export async function forceStopAcpxWorker(
+  rootPid: number,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const targets = process.platform === "darwin" ? await childAcpxProcessTree(rootPid) : [rootPid];
+  if (isCurrent()) {
+    for (const pid of targets ?? [rootPid]) {
+      signalProcessTree(pid, targets ? "SIGKILL" : "SIGTERM", { detached: false });
+    }
+  }
+}
+
 async function terminatePids(
   pids: number[],
-  deps: AcpxProcessCleanupDeps | undefined,
+  assertCurrent: (() => void) | undefined,
 ): Promise<number[]> {
-  const killProcess = deps?.killProcess ?? ((pid, signal) => process.kill(pid, signal));
-  const sleep = deps?.sleep ?? delay;
   const terminated: number[] = [];
 
   for (const pid of pids) {
-    deps?.assertCurrent?.();
+    assertCurrent?.();
     try {
-      killProcess(pid, "SIGTERM");
+      process.kill(pid, "SIGTERM");
       terminated.push(pid);
-    } catch {
-      // The process may already be gone.
-    }
+    } catch {}
   }
   if (terminated.length === 0) {
     return terminated;
   }
-  await sleep(750);
+  await delay(750);
   for (const pid of terminated) {
-    deps?.assertCurrent?.();
-    if (deps?.killProcess || isPidAlive(pid)) {
+    assertCurrent?.();
+    if (isPidAlive(pid)) {
       try {
-        killProcess(pid, "SIGKILL");
-      } catch {
-        // Best-effort cleanup only.
-      }
+        process.kill(pid, "SIGKILL");
+      } catch {}
     }
   }
   return terminated;
 }
 
-/** Terminate one validated OpenClaw-owned ACPX wrapper process tree. */
 export async function cleanupOpenClawOwnedAcpxProcessTree(params: {
   rootPid?: number;
   rootCommand?: string;
   expectedLeaseId?: string;
   expectedGatewayInstanceId?: string;
   wrapperRoot?: string;
-  deps?: AcpxProcessCleanupDeps;
+  assertCurrent?: () => void;
 }): Promise<AcpxProcessCleanupResult> {
   const rootPid = params.rootPid;
   if (!rootPid || rootPid <= 0 || rootPid === process.pid) {
-    return { inspectedPids: [], terminatedPids: [], skippedReason: "missing-root" };
+    return { terminatedPids: [], skippedReason: "missing-root" };
   }
-  if ((params.deps?.platform ?? process.platform) === "win32") {
-    return { inspectedPids: [], terminatedPids: [], skippedReason: "unsupported-platform" };
+  if (process.platform === "win32") {
+    return { terminatedPids: [], skippedReason: "unsupported-platform" };
   }
 
-  let processes: AcpxProcessInfo[];
-  try {
-    processes = await (params.deps?.listProcesses ?? listPlatformProcesses)();
-  } catch {
+  const processes = await listPlatformProcesses();
+  if (!processes) {
     return {
-      inspectedPids: [],
       terminatedPids: [],
       skippedReason: "process-list-unavailable",
     };
   }
 
   const listedTree = collectProcessTree(processes, rootPid);
-  // Session-store PIDs are stale data. If the live process table cannot prove
-  // that this PID still belongs to an OpenClaw-owned wrapper, fail closed to
-  // avoid killing an unrelated process after PID reuse.
   if (listedTree.length === 0) {
-    return { inspectedPids: [], terminatedPids: [], skippedReason: "unverified-root" };
+    return { terminatedPids: [], skippedReason: "unverified-root" };
   }
   const rootCommand = listedTree[0]?.command ?? params.rootCommand;
   const liveCommandWasGeneratedWrapper = commandMentionsGeneratedWrapper(
@@ -362,7 +354,6 @@ export async function cleanupOpenClawOwnedAcpxProcessTree(params: {
     })
   ) {
     return {
-      inspectedPids: listedTree.map((processInfo) => processInfo.pid),
       terminatedPids: [],
       skippedReason: "not-openclaw-owned",
     };
@@ -370,32 +361,27 @@ export async function cleanupOpenClawOwnedAcpxProcessTree(params: {
 
   const pids = uniquePids(listedTree.toReversed());
   return {
-    inspectedPids: uniquePids(listedTree),
-    terminatedPids: await terminatePids(pids, params.deps),
+    terminatedPids: await terminatePids(pids, params.assertCurrent),
   };
 }
 
-/** Recover a pending lease by matching its exact live wrapper identity. */
 export async function cleanupOpenClawOwnedAcpxPendingLease(params: {
   leaseId: string;
   gatewayInstanceId: string;
   wrapperRoot: string;
   wrapperPath: string;
-  deps?: AcpxProcessCleanupDeps;
+  assertCurrent?: () => void;
 }): Promise<AcpxProcessCleanupResult> {
-  if ((params.deps?.platform ?? process.platform) === "win32") {
-    return { inspectedPids: [], terminatedPids: [], skippedReason: "unsupported-platform" };
+  if (process.platform === "win32") {
+    return { terminatedPids: [], skippedReason: "unsupported-platform" };
   }
   if (!params.wrapperPath || !wrapperPathBelongsToRoot(params.wrapperPath, params.wrapperRoot)) {
-    return { inspectedPids: [], terminatedPids: [], skippedReason: "unverified-root" };
+    return { terminatedPids: [], skippedReason: "unverified-root" };
   }
 
-  let processes: AcpxProcessInfo[];
-  try {
-    processes = await (params.deps?.listProcesses ?? listPlatformProcesses)();
-  } catch {
+  const processes = await listPlatformProcesses();
+  if (!processes) {
     return {
-      inspectedPids: [],
       terminatedPids: [],
       skippedReason: "process-list-unavailable",
     };
@@ -411,11 +397,10 @@ export async function cleanupOpenClawOwnedAcpxPendingLease(params: {
       }),
   );
   if (matchingRoots.length === 0) {
-    return { inspectedPids: [], terminatedPids: [], skippedReason: "missing-root" };
+    return { terminatedPids: [], skippedReason: "missing-root" };
   }
   if (matchingRoots.length > 1) {
     return {
-      inspectedPids: uniquePids(matchingRoots),
       terminatedPids: [],
       skippedReason: "ambiguous-root",
     };
@@ -424,47 +409,35 @@ export async function cleanupOpenClawOwnedAcpxPendingLease(params: {
   const listedTree = collectProcessTree(processes, matchingRoots[0]!.pid);
   const pids = uniquePids(listedTree.toReversed());
   return {
-    inspectedPids: uniquePids(listedTree),
-    terminatedPids: await terminatePids(pids, params.deps),
+    terminatedPids: await terminatePids(pids, params.assertCurrent),
   };
 }
 
-/** Reap orphaned OpenClaw-owned ACPX wrapper trees during runtime startup. */
 export async function reapStaleOpenClawOwnedAcpxOrphans(params: {
   wrapperRoot: string;
-  deps?: AcpxProcessCleanupDeps;
+  assertCurrent?: () => void;
 }): Promise<AcpxStartupReapResult> {
-  if ((params.deps?.platform ?? process.platform) === "win32") {
-    return { inspectedPids: [], terminatedPids: [], skippedReason: "unsupported-platform" };
+  if (process.platform === "win32") {
+    return { terminatedPids: [], skippedReason: "unsupported-platform" };
   }
 
-  let processes: AcpxProcessInfo[];
-  try {
-    processes = await (params.deps?.listProcesses ?? listPlatformProcesses)();
-  } catch {
-    return { inspectedPids: [], terminatedPids: [], skippedReason: "process-list-unavailable" };
+  const processes = await listPlatformProcesses();
+  if (!processes) {
+    return { terminatedPids: [], skippedReason: "process-list-unavailable" };
   }
 
   const orphans = processes.filter(
     (processInfo) =>
       processInfo.ppid === 1 &&
-      // Lease-aware wrapper roots are recovered one lease at a time. This
-      // temporary marker fallback remains only for direct agents and
-      // reparented descendants that upstream acpx cannot identify yet.
       !readAcpxProcessLeaseIdentity(processInfo.command) &&
       isOpenClawOwnedAcpxProcessCommand({
         command: processInfo.command,
         wrapperRoot: params.wrapperRoot,
       }),
   );
-  // Startup reaping starts from currently visible orphan roots and then expands
-  // each tree, so adapter grandchildren do not survive as fresh orphans after
-  // the wrapper root exits.
   const orphanTrees = orphans.map((orphan) => collectProcessTree(processes, orphan.pid));
-  const inspectedPids = uniquePids(orphanTrees.flat());
   const pids = uniquePids(orphanTrees.flatMap((tree) => tree.toReversed()));
   return {
-    inspectedPids,
-    terminatedPids: await terminatePids(pids, params.deps),
+    terminatedPids: await terminatePids(pids, params.assertCurrent),
   };
 }

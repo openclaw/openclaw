@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,16 +33,18 @@ class RealtimePlayoutTest {
   private val acknowledgements = mutableListOf<String>()
   private val failures = mutableListOf<String>()
   private val statusOwner = Any()
+  private var playbackGain = 1f
   private val playout =
     RealtimePlayout(
       scope = CoroutineScope(job + StandardTestDispatcher(scheduler)),
       dispatcher = StandardTestDispatcher(scheduler),
       sampleRate = 24_000,
+      playbackGain = { playbackGain },
     )
 
   private fun session(id: String) =
     RealtimePlayout.Session(
-      onState = { _, _, _ -> },
+      onState = { _, _ -> },
       onMark = { mark -> acknowledgements += "$id/$mark" },
       onFailure = { error -> failures += "$id/$error" },
     )
@@ -202,7 +205,7 @@ class RealtimePlayoutTest {
     PlayoutAudioTrack.presentedFrames = 0
     var releasedAtAcknowledgement = false
     val owner =
-      RealtimePlayout.Session({ _, _, _ -> }, {
+      RealtimePlayout.Session({ _, _ -> }, {
         releasedAtAcknowledgement = PlayoutAudioTrack.track?.state == AudioTrack.STATE_UNINITIALIZED
       }, { error(it) })
     playout.audio(owner, ByteArray(100), statusOwner)
@@ -224,6 +227,21 @@ class RealtimePlayoutTest {
     scheduler.advanceTimeBy(20)
     scheduler.runCurrent()
     assertFalse(playout.isPlaying)
+    assertTrue(failures.isEmpty())
+  }
+
+  @Test
+  fun bufferedSpeechFollowsFocusGainWithoutNewWrites() {
+    playout.audio(session, ByteArray(48_000), statusOwner)
+    scheduler.runCurrent()
+    assertNull(PlayoutAudioTrack.volume)
+    for (gain in listOf(0.2f, 0f, 1f)) {
+      playbackGain = gain
+      scheduler.advanceTimeBy(20)
+      scheduler.runCurrent()
+      assertEquals(gain, PlayoutAudioTrack.volume)
+    }
+    assertTrue(playout.isPlaying)
     assertTrue(failures.isEmpty())
   }
 
@@ -385,7 +403,7 @@ class RealtimePlayoutTest {
   fun cancellationStopsAlreadyQueuedAcknowledgements() {
     val acknowledged = mutableListOf<String>()
     val owner =
-      RealtimePlayout.Session({ _, _, _ -> }, { name ->
+      RealtimePlayout.Session({ _, _ -> }, { name ->
         acknowledged += name
         job.cancel()
       }, { error(it) })
@@ -432,9 +450,11 @@ class PlayoutAudioTrack : ShadowAudioTrack() {
     var timestampFrames: Long? = null
     var timestampNanos: Long? = null
     var track: AudioTrack? = null
+    var volume: Float? = null
     var writes = 0
 
     fun reset() {
+      volume = null
       result = null
       acceptedChunkBytes = null
       presentedFrames = null
@@ -458,6 +478,14 @@ class PlayoutAudioTrack : ShadowAudioTrack() {
     if (acceptedChunkBytes != null && writes > 0) ShadowSystemClock.advanceBy(Duration.ofMillis(100))
     writes += 1
     return result ?: super.native_write_byte(audioData, offsetInBytes, minOf(sizeInBytes, acceptedChunkBytes ?: sizeInBytes), format, isBlocking)
+  }
+
+  @Implementation
+  fun native_setVolume(
+    leftVolume: Float,
+    rightVolume: Float,
+  ) {
+    volume = leftVolume
   }
 
   @Implementation(minSdk = 31)

@@ -16,8 +16,6 @@ export type SlackTarget = MessagingTarget & {
 
 export type SlackTargetParseOptions = MessagingTargetParseOptions;
 
-// Letter-leading folded IDs are indistinguishable from supported channel names.
-// Doctor reports that ambiguity; runtime repairs only the digit-leading form.
 const SLACK_CHANNEL_API_ID_RE = /^[CDG][0-9][A-Z0-9]{7,}$/i;
 const SLACK_USER_API_ID_RE = /^[BUW][A-Z0-9]{8,}$/i;
 const SLACK_QUALIFIED_TARGET_RE = /^team:([^:]+):(user|channel):([^:]+)$/i;
@@ -96,12 +94,10 @@ export function resolveWorkspaceQualifiedSlackTarget(
   }
 }
 
-function isUnambiguousSlackUserId(rawId: string): boolean {
-  const id = rawId.trim();
+function isUnambiguousSlackUserId(id: string): boolean {
   return /^[UW][A-Z0-9]+$/.test(id) || /^[uw][0-9][a-z0-9]{7,}$/.test(id);
 }
 
-/** Restores API casing for unambiguous normalized Slack conversation IDs. */
 export function canonicalizeSlackApiTargetId(
   kind: SlackTargetKind,
   rawId: string,
@@ -167,6 +163,17 @@ export function resolveSlackChannelId(raw: string): string {
 
 export function normalizeSlackMessagingTarget(raw: string): string | undefined {
   return parseSlackTarget(raw, { defaultKind: "channel" })?.normalized;
+}
+
+export function resolveSlackDeliveryTarget(params: {
+  conversationId: string;
+  parentConversationId?: string;
+}): { to?: string; threadId?: string } {
+  const parent = params.parentConversationId?.trim();
+  const child = params.conversationId.trim();
+  return parent && parent !== child
+    ? { to: normalizeSlackMessagingTarget(parent), threadId: child }
+    : { to: normalizeSlackMessagingTarget(child) };
 }
 
 export function slackTargetsMatch(left: string, right: string): boolean {
