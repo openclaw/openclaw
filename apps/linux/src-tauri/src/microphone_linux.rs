@@ -65,7 +65,6 @@ pub(crate) fn show_access(
                 }
             }
         }
-        // SAFETY: This is the last use of the dialog. Closing it would emit another response.
         unsafe { dialog.destroy() };
     });
     dialog.show_all();

@@ -127,7 +127,6 @@ pub async fn install_dashboard_microphone(
         use gtk::{gdk::ModifierType, prelude::*};
         let view = platform.inner();
         crate::microphone_linux::install(&view, admit, remember);
-        // Some Linux desktops have no tray host. Keep this shortcut local to the dashboard.
         view.connect_key_press_event(move |view, event| {
             if event.keyval().to_lower() == gtk::gdk::keys::constants::m
                 && event.state() & gtk::accelerator_get_default_mod_mask()

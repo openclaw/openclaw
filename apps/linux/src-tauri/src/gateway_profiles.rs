@@ -331,8 +331,6 @@ impl GatewayProfiles {
         Ok(self.load(&mut cache)?.microphone_access.clone())
     }
 
-    // Only native UI may enumerate grants, including previous Primary endpoints
-    // that no longer have an open dashboard.
     #[cfg(target_os = "linux")]
     pub fn microphone_choices(&self) -> Result<Vec<(String, String)>, String> {
         let mut cache = self.registry.lock().map_err(|_| CORRUPT)?;
