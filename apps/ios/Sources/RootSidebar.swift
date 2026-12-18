@@ -24,28 +24,8 @@ struct RootSidebar: View {
     var drawerFooterBottomInset: CGFloat = 0
 
     var body: some View {
-        let categories = self.sessionCategories
-        let familyScope = SidebarFamilyExpansion.scope(
-            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
-            profileID: self.appModel.sidebarProfileID ?? self.appModel.sidebarOwner?.profileID)
-        let rowPass = SessionRowPass(
-            selectedSessionKey: resolvedSelectedSessionKey,
-            mainSessionKey: resolvedMainSessionKey,
-            categories: categories,
-            familyScope: familyScope,
-            expandedParents: self.model.familyExpansion.parents(in: familyScope),
-            approvals: self.appModel.pendingApprovalAttentionRequests)
         ScrollView {
-            // Keep sections mounted when the keyboard pushes a row with a presented menu out of view.
-            VStack(alignment: .leading, spacing: 16) {
-                self.pagesSection(approvals: rowPass.approvals)
-                    .padding(.top, 2)
-                self.sessionArea(rowPass: rowPass)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 10)
-            .modifier(RootSidebarAnchoredContent(anchor: self.scrollAnchor))
+            SessionContent(sidebar: self)
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
         .modifier(RootSidebarPullToSearchTracking(tracker: self.pullToSearch, openSearch: self.openSearch))
@@ -72,6 +52,38 @@ struct RootSidebar: View {
                 self.presentedAttention = nil
             }
         }
+    }
+
+    private struct SessionContent: View {
+        let sidebar: RootSidebar
+
+        var body: some View {
+            self.sidebar.sessionContent
+        }
+    }
+
+    private var sessionContent: some View {
+        let categories = self.sessionCategories
+        let familyScope = SidebarFamilyExpansion.scope(
+            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+            profileID: self.appModel.sidebarProfileID ?? self.appModel.sidebarOwner?.profileID)
+        let rowPass = SessionRowPass(
+            selectedSessionKey: resolvedSelectedSessionKey,
+            mainSessionKey: resolvedMainSessionKey,
+            categories: categories,
+            familyScope: familyScope,
+            expandedParents: self.model.familyExpansion.parents(in: familyScope),
+            approvals: self.appModel.pendingApprovalAttentionRequests)
+        // Keep sections mounted when the keyboard pushes a row with a presented menu out of view.
+        return VStack(alignment: .leading, spacing: 16) {
+            self.pagesSection(approvals: rowPass.approvals)
+                .padding(.top, 2)
+            self.sessionArea(rowPass: rowPass)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .modifier(RootSidebarAnchoredContent(anchor: self.scrollAnchor))
     }
 
     private var pinnedPages: [RootTabs.SidebarDestination] {
