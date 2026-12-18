@@ -50,7 +50,10 @@ import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
 import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
-import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
+import {
+  hasIncompleteRecording,
+  normalizeRpcAttachmentsToChatAttachments,
+} from "./attachment-normalize.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
 import {
   normalizeExplicitChatSendOrigin,
@@ -345,15 +348,7 @@ export function normalizeChatSendRequest(params: {
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
-  if (
-    normalizedAttachments.some(
-      (item) =>
-        item.type === "native-audio" &&
-        (typeof item.content !== "string" ||
-          !item.content.trim() ||
-          item.videoUploadId !== undefined),
-    )
-  ) {
+  if (hasIncompleteRecording(normalizedAttachments)) {
     return reject("Remove the incomplete recording and record it again before sending.");
   }
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();

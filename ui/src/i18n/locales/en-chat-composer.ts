@@ -141,6 +141,8 @@ const catalog = {
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       recordAudio: "Record audio",
+      recordingMainChatOnly:
+        "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
       recordingAudio: "Recording…",
       stopRecording: "Stop recording",
       recordingLimit: "Recording stopped at the attachment size limit.",

@@ -188,7 +188,19 @@ suite.define(() => {
         );
         await page.reload();
         await preview.waitFor();
-        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        const question = "/btw What is making this sound?";
+        await draft.fill(question);
+        const send = page.getByRole("button", { name: "Send message", exact: true });
+        await send.click();
+        await page
+          .getByText(/Side chat cannot send recordings/)
+          .first()
+          .waitFor({ timeout: 5000 });
+        expect(await draft.inputValue()).toBe(question);
+        expect(await preview.count()).toBe(1);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await draft.fill("Keep this caption");
+        await send.click();
         expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
           message: "Keep this caption",
           attachments: [

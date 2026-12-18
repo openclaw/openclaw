@@ -15,20 +15,25 @@ import {
   prepareAttachmentFixture,
 } from "./chat-send-attachments.test-support.js";
 import { normalizeChatSendRequest } from "./chat-send-request.js";
+import { resolveSessionCreateInitialTurn } from "./session-create-initial-turn.js";
 
 it.each([false, true])(
   "refuses an empty recording instead of sending the rest (sibling: %s)",
   async (sibling) => {
     const params = attachmentParams("missing-recording", "note.txt", "kept", { message: "Listen" });
+    const attachments = [
+      ...(sibling ? params.attachments : []),
+      { type: "native-audio", mimeType: "audio/wav" },
+    ];
+    expect(
+      resolveSessionCreateInitialTurn({
+        message: sibling ? params.message : undefined,
+        attachments,
+      }),
+    ).toBeNull();
     const result = await normalizeChatSendRequest({
       client: null,
-      params: {
-        ...params,
-        attachments: [
-          ...(sibling ? params.attachments : []),
-          { type: "native-audio", mimeType: "audio/wav" },
-        ],
-      },
+      params: { ...params, attachments },
     });
     expect(result).toMatchObject({
       ok: false,

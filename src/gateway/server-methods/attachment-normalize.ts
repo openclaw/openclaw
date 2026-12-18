@@ -3,6 +3,16 @@ import type { ChatAttachment } from "../chat-attachments.js";
 
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
 
+export function hasIncompleteRecording(normalizedAttachments: readonly ChatAttachment[]): boolean {
+  return normalizedAttachments.some(
+    (item) =>
+      item.type === "native-audio" &&
+      (typeof item.content !== "string" ||
+        !item.content.trim() ||
+        item.videoUploadId !== undefined),
+  );
+}
+
 function normalizeAttachmentContent(content: unknown): string | undefined {
   if (typeof content === "string") {
     return content;
