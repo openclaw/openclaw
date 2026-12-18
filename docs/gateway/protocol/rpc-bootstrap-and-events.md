@@ -344,10 +344,12 @@ or protocol-version change.
   capability.
 - `agent.identity.changed`: `{ agentId }`. Published after an accepted write to
   that agent's identity document, covering `agents.files.set` and a session file
-  update whose target resolves to the identity file. The Gateway reloads the
-  identity cache before broadcasting, so a read issued after the event returns
-  the accepted name, avatar, and persona. Requires `operator.read`. A client
-  rendering an agent identity refreshes it rather than keeping the old one.
+  update whose target resolves to the identity file. The Gateway reloads its
+  identity cache before broadcasting, so any identity a client already holds is
+  stale as of this notice. Requires `operator.read`. Refetch the effective
+  identity through `agent.identity.get` rather than keeping the old one; that read
+  applies its own precedence, so a configured `identity.name`, `identity.avatar`,
+  or `identity.emoji` still wins over a value the write stored in the file.
 - `session.message`, `session.operation`, `session.tool`: transcript, in-flight
   session operation, and event-stream updates for a subscribed session.
   `session.tool` carries the tool event's run identity, session address, sequence,
