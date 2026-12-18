@@ -1,9 +1,11 @@
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
+use openclaw_gateway_client::{
+    build_device_auth_payload_v3, device_id_from_public_key, DeviceAuthPayloadV3,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
@@ -238,21 +240,18 @@ struct DeviceAuthPayloadFields<'a> {
 }
 
 fn build_device_auth_payload(fields: DeviceAuthPayloadFields<'_>) -> String {
-    // Byte layout mirrors DeviceAuthPayload.swift and gateway-client device-auth.ts.
-    [
-        "v3".to_string(),
-        fields.device_id.to_string(),
-        CLIENT_ID.to_string(),
-        CLIENT_MODE.to_string(),
-        CLIENT_ROLE.to_string(),
-        fields.scopes.join(","),
-        fields.signed_at_ms.to_string(),
-        fields.token.unwrap_or_default().to_string(),
-        fields.nonce.to_string(),
-        CLIENT_PLATFORM.trim().to_ascii_lowercase(),
-        CLIENT_DEVICE_FAMILY.trim().to_ascii_lowercase(),
-    ]
-    .join("|")
+    build_device_auth_payload_v3(DeviceAuthPayloadV3 {
+        device_id: fields.device_id,
+        client_id: CLIENT_ID,
+        client_mode: CLIENT_MODE,
+        role: CLIENT_ROLE,
+        scopes: fields.scopes,
+        signed_at_ms: fields.signed_at_ms,
+        token: fields.token,
+        nonce: fields.nonce,
+        platform: CLIENT_PLATFORM,
+        device_family: Some(CLIENT_DEVICE_FAMILY),
+    })
 }
 
 fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
@@ -288,7 +287,7 @@ fn generate_identity() -> Result<GatewayDeviceIdentity, String> {
     let public_key = signing_key.verifying_key().to_bytes();
     Ok(GatewayDeviceIdentity {
         version: IDENTITY_VERSION,
-        device_id: device_id(&public_key),
+        device_id: device_id_from_public_key(&public_key),
         public_key: STANDARD.encode(public_key),
         private_key: STANDARD.encode(signing_key.to_bytes()),
         created_at_ms: unix_time_ms()?,
@@ -320,7 +319,7 @@ fn decode_identity(bytes: &[u8]) -> Result<GatewayDeviceIdentity, DecodeIdentity
             "Gateway device identity keypair is invalid.".to_string(),
         ));
     }
-    if stored.device_id != device_id(&public_key) {
+    if stored.device_id != device_id_from_public_key(&public_key) {
         return Err(DecodeIdentityError::Malformed(
             "Gateway device identity fingerprint is invalid.".to_string(),
         ));
@@ -339,13 +338,6 @@ fn decode_key(encoded: &str, kind: &str) -> Result<[u8; 32], String> {
         .map_err(|_| format!("Gateway device {kind} key is invalid."))?
         .try_into()
         .map_err(|_| format!("Gateway device {kind} key has the wrong length."))
-}
-
-fn device_id(public_key: &[u8; 32]) -> String {
-    Sha256::digest(public_key)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn unix_time_ms() -> Result<u64, String> {

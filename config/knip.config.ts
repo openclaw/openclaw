@@ -168,8 +168,6 @@ const repositoryScriptEntries = [
   "apps/linux/tests/fixtures/onboarding-cli.mjs!",
   // The Linux onboarding proof builds its card fixture through Vite's --config option.
   "apps/linux/tests/fixtures/vite.onboarding.config.ts!",
-  // apps/linux/README.md invokes this live Windows native-browser proof driver by path.
-  "apps/linux/scripts/test-inline-browser.mjs!",
   // Linux App CI executes the injected native-auth bridge tests through Node.
   "apps/linux/scripts/test-native-control-auth.mjs!",
   // The proof-video skill invokes these image and video CLIs by path.

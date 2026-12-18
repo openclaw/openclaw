@@ -4,8 +4,8 @@ use thiserror::Error;
 
 use crate::reconnect::is_tls_configuration_error;
 use crate::{
-    ClientError, CommandRuntime, NodeSession, ReconnectAction, ReconnectPause, ReconnectPolicy,
-    RuntimeError,
+    ClientError, CommandRuntime, GatewayClientError, NodeSession, ReconnectAction, ReconnectPause,
+    ReconnectPolicy, RuntimeError,
 };
 
 const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -29,19 +29,28 @@ impl ClientErrorClass {
     #[must_use]
     pub fn of(error: &ClientError) -> Self {
         match error {
-            ClientError::InvalidUrl(_) | ClientError::InsecureRemoteGateway => Self::Configuration,
-            ClientError::Tls(reason) if is_tls_configuration_error(reason) => Self::Configuration,
-            ClientError::Tls(_)
-            | ClientError::Transport(_)
-            | ClientError::ConnectTimeout
-            | ClientError::ChallengeTimeout
-            | ClientError::WriteTimeout(_)
-            | ClientError::Closed(_) => Self::Transport,
-            ClientError::InvalidChallenge(_) | ClientError::InvalidFrame(_) => Self::Protocol,
-            ClientError::ConnectParams(_) | ClientError::Identity(_) => Self::Identity,
-            ClientError::Gateway { .. } => Self::Gateway,
-            ClientError::RequestTimeout(_) => Self::RequestTimeout,
-            ClientError::EventLagged(_) => Self::EventLagged,
+            ClientError::Gateway(error) => match error.as_ref() {
+                GatewayClientError::InvalidUrl(_)
+                | GatewayClientError::InvalidHeader(_)
+                | GatewayClientError::InsecureRemoteGateway => Self::Configuration,
+                GatewayClientError::Tls(reason) if is_tls_configuration_error(reason) => {
+                    Self::Configuration
+                }
+                GatewayClientError::Tls(_)
+                | GatewayClientError::Transport(_)
+                | GatewayClientError::ConnectTimeout
+                | GatewayClientError::ChallengeTimeout
+                | GatewayClientError::WriteTimeout(_)
+                | GatewayClientError::Closed(_) => Self::Transport,
+                GatewayClientError::InvalidChallenge(_)
+                | GatewayClientError::InvalidFrame(_)
+                | GatewayClientError::DispatchRejected(_) => Self::Protocol,
+                GatewayClientError::ConnectParams(_) => Self::Identity,
+                GatewayClientError::Gateway { .. } => Self::Gateway,
+                GatewayClientError::RequestTimeout(_) => Self::RequestTimeout,
+                GatewayClientError::EventLagged(_) => Self::EventLagged,
+            },
+            ClientError::Identity(_) => Self::Identity,
             ClientError::NotActivated => Self::Activation,
         }
     }
@@ -473,7 +482,9 @@ mod tests {
         .run(
             move || {
                 attempt_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                std::future::ready(Err(ClientError::Transport("test failure".into())))
+                std::future::ready(Err(
+                    GatewayClientError::Transport("test failure".into()).into()
+                ))
             },
             runtime(),
             move |event| {
@@ -520,7 +531,7 @@ mod tests {
         let observed = Arc::clone(&events);
         let result = NodeLifecycle::default()
             .run(
-                || std::future::ready(Err(ClientError::InvalidUrl("test".into()))),
+                || std::future::ready(Err(GatewayClientError::InvalidUrl("test".into()).into())),
                 runtime(),
                 move |event| observed.lock().unwrap().push(event),
                 |_| {},

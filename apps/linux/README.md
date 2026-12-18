@@ -300,35 +300,6 @@ Gateway or account is used. Add `--artifacts-dir DIRECTORY` to retain native
 screenshots and JSON results
 outside the repository. Screenshot capture also requires ImageMagick.
 
-### Inline browser live regression on Windows
-
-Start an isolated candidate app with a loopback WebView2 debugging endpoint and
-load its loopback Gateway dashboard. Once the dashboard is ready, run this from
-the repository root using the repository's supported Node version:
-
-```powershell
-node apps/linux/scripts/test-inline-browser.mjs --endpoint http://127.0.0.1:9223
-```
-
-The script uses the real dashboard bridge and native child WebViews. It serves
-synthetic pages on a separate loopback port and checks navigation, SPA history,
-conversation ownership and deduplication, popups, shared browser cookies,
-presentation scopes, snapshots, element inspection, dashboard reload persistence,
-and cleanup. It does not launch the app, change Gateway settings, or contact
-external sites. It closes only the tabs and scopes created by its run.
-
-Use `--dashboard-url http://127.0.0.1:PORT/` to select the candidate dashboard when
-multiple local dashboards are open. JSON results and PNG snapshots go to a unique
-OS temporary directory; `--output DIRECTORY` selects another proof location.
-Keep these generated proofs outside the repository.
-
-Add `--hold` to retain the synthetic pages for native screenshots and save-dialog
-checks. Create the printed `continue` file or press Ctrl+C to finish cleanup.
-Native visibility and download dialogs still need this UI verification; the
-automated scope checks verify the child viewport dimensions and retained tabs.
-The script exits nonzero on assertion or cleanup failure. `--help` describes all
-options without connecting to the app.
-
 ### Native title bar regression on Linux
 
 The first-run driver can exercise window movement and controls through real X11

@@ -1,8 +1,10 @@
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use sha2::{Digest, Sha256};
+use openclaw_gateway_client::{
+    build_device_auth_payload_v3, device_id_from_public_key, DeviceAuthPayloadV3,
+};
 use thiserror::Error;
 
 use crate::DeviceProof;
@@ -56,23 +58,18 @@ impl DeviceSigningRequest {
     ) -> Result<Self, IdentityError> {
         VerifyingKey::from_bytes(&public_key).map_err(|_| IdentityError::InvalidPublicKey)?;
         let device_id = device_id_from_public_key(&public_key);
-        let signed_at_text = signed_at.to_string();
-        let platform = normalize_metadata(platform);
-        let device_family = normalize_metadata(device_family.unwrap_or_default());
-        let payload = [
-            "v3",
-            &device_id,
-            "node-host",
-            "node",
-            "node",
-            "",
-            &signed_at_text,
-            signature_token.unwrap_or_default(),
+        let payload = build_device_auth_payload_v3(DeviceAuthPayloadV3 {
+            device_id: &device_id,
+            client_id: "node-host",
+            client_mode: "node",
+            role: "node",
+            scopes: &[],
+            signed_at_ms: signed_at,
+            token: signature_token,
             nonce,
-            &platform,
-            &device_family,
-        ]
-        .join("|");
+            platform,
+            device_family,
+        });
         Ok(Self {
             device_id,
             public_key,
@@ -182,19 +179,6 @@ impl NodeIdentity {
         let signature = self.signing_key.sign(request.payload().as_bytes());
         request.finish(signature.to_bytes())
     }
-}
-
-fn device_id_from_public_key(public_key: &[u8; 32]) -> String {
-    let digest = Sha256::digest(public_key);
-    let mut id = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        write!(id, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    id
-}
-
-fn normalize_metadata(value: &str) -> String {
-    value.trim().to_ascii_lowercase()
 }
 
 #[cfg(test)]

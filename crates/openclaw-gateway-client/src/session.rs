@@ -1458,15 +1458,33 @@ fn is_trusted_plaintext_host(url: &Url) -> bool {
     match url.host() {
         Some(Host::Ipv4(address)) => is_trusted_plaintext_address(&IpAddr::V4(address)),
         Some(Host::Ipv6(address)) => is_trusted_plaintext_address(&IpAddr::V6(address)),
-        Some(Host::Domain(host)) => {
-            let host = host.to_ascii_lowercase();
-            host == "localhost" || host.ends_with(".local") || host.ends_with(".ts.net")
-        }
+        Some(Host::Domain(host)) => is_trusted_plaintext_host_str(host),
         None => false,
     }
 }
 
-fn is_trusted_plaintext_address(address: &IpAddr) -> bool {
+/// Return whether a host string is trusted for plaintext `ws://` or `http://` connections.
+#[must_use]
+pub fn is_trusted_plaintext_host_str(host: &str) -> bool {
+    let normalized = host.to_ascii_lowercase();
+    if normalized == "localhost"
+        || normalized.ends_with(".local")
+        || normalized.ends_with(".ts.net")
+    {
+        return true;
+    }
+    let ip_candidate = normalized
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(&normalized);
+    ip_candidate
+        .parse::<IpAddr>()
+        .is_ok_and(|address| is_trusted_plaintext_address(&address))
+}
+
+/// Return whether an IP address is loopback, private, link-local, or CGNAT (`100.64.0.0/10`).
+#[must_use]
+pub fn is_trusted_plaintext_address(address: &IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => {
             let [first, second, _, _] = address.octets();

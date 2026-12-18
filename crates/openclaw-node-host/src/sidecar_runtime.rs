@@ -468,16 +468,7 @@ impl SidecarConfigurationExchange {
             return self.fail(channel, SidecarConfigurationError::UnexpectedMessage);
         }
         channel.lock_frame_limit();
-        if let Err(error) = validate_configuration(configuration, self.selection) {
-            return self.fail(channel, SidecarConfigurationError::Configuration(error));
-        }
-        if let Err(error) = validate_status_budget(
-            &self.runtime_version,
-            configuration.manifest_generation,
-            channel.max_payload_bytes(),
-        ) {
-            return self.fail(channel, SidecarConfigurationError::Configuration(error));
-        }
+        self.validate_configuration_for_channel(channel, configuration)?;
         let frame = match channel.seal(&SidecarRuntimeMessage::Configure {
             configuration: configuration.clone(),
         }) {
@@ -518,16 +509,7 @@ impl SidecarConfigurationExchange {
                 SidecarConfigurationState::AwaitingConfiguration,
                 SidecarRuntimeMessage::Configure { configuration },
             ) => {
-                if let Err(error) = validate_configuration(&configuration, self.selection) {
-                    return self.fail(channel, SidecarConfigurationError::Configuration(error));
-                }
-                if let Err(error) = validate_status_budget(
-                    &self.runtime_version,
-                    configuration.manifest_generation,
-                    channel.max_payload_bytes(),
-                ) {
-                    return self.fail(channel, SidecarConfigurationError::Configuration(error));
-                }
+                self.validate_configuration_for_channel(channel, &configuration)?;
                 self.configuration = Some(configuration.clone());
                 self.expected_manifest = Some(manifest_from_configuration(&configuration));
                 self.max_payload_bytes = Some(channel.max_payload_bytes());
@@ -608,6 +590,24 @@ impl SidecarConfigurationExchange {
             return self.fail(channel, SidecarConfigurationError::UnexpectedMessage);
         }
         self.state = SidecarConfigurationState::Configured;
+        Ok(())
+    }
+
+    fn validate_configuration_for_channel(
+        &mut self,
+        channel: &mut crate::AuthenticatedSidecarChannel,
+        configuration: &SidecarRuntimeConfiguration,
+    ) -> Result<(), SidecarConfigurationError> {
+        if let Err(error) = validate_configuration(configuration, self.selection) {
+            return self.fail(channel, SidecarConfigurationError::Configuration(error));
+        }
+        if let Err(error) = validate_status_budget(
+            &self.runtime_version,
+            configuration.manifest_generation,
+            channel.max_payload_bytes(),
+        ) {
+            return self.fail(channel, SidecarConfigurationError::Configuration(error));
+        }
         Ok(())
     }
 
@@ -878,51 +878,68 @@ fn build_command_runtime<A: SidecarCapabilityAdapter + ?Sized>(
     builder.build()
 }
 
+async fn evaluate_sidecar_exchange<T, Call>(
+    invocation: &NodeInvocation,
+    cancellation: CancellationToken,
+    max_payload_bytes: usize,
+    liveness: SidecarChannelLiveness,
+    request_message: for<'a> fn(SidecarInvocationRef<'a>) -> SidecarRuntimeMessageRef<'a>,
+    call: Call,
+    on_adapter_error: fn(HandlerError) -> T,
+) -> Result<T, HandlerError>
+where
+    Call: FnOnce(
+        SidecarInvocation,
+        CancellationToken,
+    ) -> SidecarAdapterFuture<Result<T, SidecarAdapterError>>,
+{
+    if liveness.is_retired() {
+        cancellation.cancel();
+        return Err(channel_retired());
+    }
+    if !node_invocation_is_portable(invocation) {
+        return Err(nonportable_json());
+    }
+    if !runtime_message_within_limit(
+        &request_message(SidecarInvocationRef::from(invocation)),
+        max_payload_bytes,
+    ) {
+        return Err(message_too_large());
+    }
+    let adapter_future = call(SidecarInvocation::from(invocation), cancellation.clone());
+    tokio::pin!(adapter_future);
+    tokio::select! {
+        biased;
+        () = liveness.retired() => {
+            cancellation.cancel();
+            Err(channel_retired())
+        },
+        result = &mut adapter_future => Ok(match result {
+            Ok(response) => response,
+            Err(error) => on_adapter_error(adapter_failure(&error)),
+        }),
+    }
+}
+
 async fn evaluate_sidecar_admission<A: SidecarCapabilityAdapter + ?Sized>(
     adapter: Arc<A>,
     context: crate::InvocationAdmissionContext,
     max_payload_bytes: usize,
     liveness: SidecarChannelLiveness,
 ) -> Result<(), HandlerError> {
-    if liveness.is_retired() {
-        context.cancellation.cancel();
-        return Err(channel_retired());
-    }
-    if !node_invocation_is_portable(&context.invocation) {
-        return Err(nonportable_json());
-    }
-    let invocation_ref = SidecarInvocationRef::from(&context.invocation);
-    if !runtime_message_within_limit(
-        &SidecarRuntimeMessageRef::AdmissionRequest {
-            invocation: invocation_ref,
-        },
+    let decision = evaluate_sidecar_exchange(
+        &context.invocation,
+        context.cancellation,
         max_payload_bytes,
-    ) {
-        return Err(message_too_large());
-    }
-    let cancellation = context.cancellation;
-    let adapter_future = adapter.admit(
-        SidecarInvocation::from(&context.invocation),
-        cancellation.clone(),
-    );
-    tokio::pin!(adapter_future);
-    let decision = tokio::select! {
-        biased;
-        () = liveness.retired() => {
-            cancellation.cancel();
-            return Err(channel_retired());
+        liveness,
+        |invocation| SidecarRuntimeMessageRef::AdmissionRequest { invocation },
+        |invocation, cancellation| adapter.admit(invocation, cancellation),
+        |error| SidecarAdmissionDecision::Deny {
+            code: error.code,
+            message: error.message,
         },
-        result = &mut adapter_future => match result {
-            Ok(decision) => decision,
-            Err(error) => {
-                let error = adapter_failure(&error);
-                SidecarAdmissionDecision::Deny {
-                    code: error.code,
-                    message: error.message,
-                }
-            }
-        },
-    };
+    )
+    .await?;
     if !runtime_message_within_limit(
         &SidecarRuntimeMessageRef::AdmissionDecision {
             invocation_id: &context.invocation.id,
@@ -944,45 +961,19 @@ async fn evaluate_sidecar_invocation<A: SidecarCapabilityAdapter + ?Sized>(
     max_payload_bytes: usize,
     liveness: SidecarChannelLiveness,
 ) -> Result<Value, HandlerError> {
-    if liveness.is_retired() {
-        context.cancellation.cancel();
-        return Err(channel_retired());
-    }
-    if !node_invocation_is_portable(&context.invocation) {
-        return Err(nonportable_json());
-    }
-    let invocation_ref = SidecarInvocationRef::from(&context.invocation);
-    if !runtime_message_within_limit(
-        &SidecarRuntimeMessageRef::Invoke {
-            invocation: invocation_ref,
-        },
+    let result = evaluate_sidecar_exchange(
+        &context.invocation,
+        context.cancellation,
         max_payload_bytes,
-    ) {
-        return Err(message_too_large());
-    }
-    let cancellation = context.cancellation;
-    let adapter_future = adapter.invoke(
-        SidecarInvocation::from(&context.invocation),
-        cancellation.clone(),
-    );
-    tokio::pin!(adapter_future);
-    let result = tokio::select! {
-        biased;
-        () = liveness.retired() => {
-            cancellation.cancel();
-            return Err(channel_retired());
+        liveness,
+        |invocation| SidecarRuntimeMessageRef::Invoke { invocation },
+        |invocation, cancellation| adapter.invoke(invocation, cancellation),
+        |error| SidecarInvocationResult::Failure {
+            code: error.code,
+            message: error.message,
         },
-        result = &mut adapter_future => match result {
-            Ok(result) => result,
-            Err(error) => {
-                let error = adapter_failure(&error);
-                SidecarInvocationResult::Failure {
-                    code: error.code,
-                    message: error.message,
-                }
-            }
-        },
-    };
+    )
+    .await?;
     if !invocation_result_is_portable(&result) {
         return Err(nonportable_json());
     }

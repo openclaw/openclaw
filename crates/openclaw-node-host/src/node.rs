@@ -1,9 +1,10 @@
 use openclaw_gateway_client::{
     protocol::{MIN_NODE_PROTOCOL_VERSION, PROTOCOL_VERSION},
-    ClientError as GatewayClientError, ConnectAttempt as GatewayConnectAttempt, GatewayClient,
-    GatewayClientConfig, GatewaySession, TlsTrust,
+    ConnectAttempt as GatewayConnectAttempt, GatewayClient, GatewaySession,
 };
-pub use openclaw_gateway_client::{Event, EventSubscription};
+pub use openclaw_gateway_client::{
+    ClientError as GatewayClientError, Event, EventSubscription, GatewayClientConfig,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -16,13 +17,6 @@ use std::{
 use thiserror::Error;
 
 use crate::identity::{DeviceSigningRequest, IdentityError, NodeIdentity};
-
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_CHALLENGE_TIMEOUT: Duration = Duration::from_secs(15);
-const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
-const DEFAULT_MAX_EVENT_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
 /// Node wire dialect selected for one Gateway session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,100 +42,6 @@ pub struct ConnectChallenge {
     pub nonce: String,
     pub issued_at_ms: u64,
     pub protocol: NodeProtocolVersion,
-}
-
-#[derive(Clone, Debug)]
-pub struct NodeClientConfig {
-    gateway_url: String,
-    tls_trust: TlsTrust,
-    headers: Vec<(String, String)>,
-    connect_timeout: Duration,
-    challenge_timeout: Duration,
-    request_timeout: Duration,
-    write_timeout: Duration,
-    max_message_bytes: usize,
-    max_event_buffer_bytes: usize,
-    event_capacity: usize,
-    max_in_flight: usize,
-}
-
-impl NodeClientConfig {
-    #[must_use]
-    pub fn new(gateway_url: impl Into<String>) -> Self {
-        Self {
-            gateway_url: gateway_url.into(),
-            tls_trust: TlsTrust::SystemRoots,
-            headers: Vec::new(),
-            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            challenge_timeout: DEFAULT_CHALLENGE_TIMEOUT,
-            request_timeout: DEFAULT_REQUEST_TIMEOUT,
-            write_timeout: DEFAULT_WRITE_TIMEOUT,
-            max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
-            max_event_buffer_bytes: DEFAULT_MAX_EVENT_BUFFER_BYTES,
-            event_capacity: 256,
-            max_in_flight: 64,
-        }
-    }
-
-    #[must_use]
-    pub fn tls_trust(mut self, trust: TlsTrust) -> Self {
-        self.tls_trust = trust;
-        self
-    }
-
-    #[must_use]
-    pub fn upgrade_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.push((name.into(), value.into()));
-        self
-    }
-
-    #[must_use]
-    pub fn challenge_timeout(mut self, timeout: Duration) -> Self {
-        self.challenge_timeout = timeout;
-        self
-    }
-
-    #[must_use]
-    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
-        self.connect_timeout = timeout;
-        self
-    }
-
-    #[must_use]
-    pub fn request_timeout(mut self, timeout: Duration) -> Self {
-        self.request_timeout = timeout;
-        self
-    }
-
-    #[must_use]
-    pub fn write_timeout(mut self, timeout: Duration) -> Self {
-        self.write_timeout = timeout;
-        self
-    }
-
-    #[must_use]
-    pub fn max_message_bytes(mut self, bytes: usize) -> Self {
-        self.max_message_bytes = bytes;
-        self
-    }
-
-    #[must_use]
-    pub fn max_event_buffer_bytes(mut self, bytes: usize) -> Self {
-        self.max_event_buffer_bytes = bytes;
-        self
-    }
-
-    #[must_use]
-    pub fn event_capacity(mut self, capacity: usize) -> Self {
-        self.event_capacity = capacity;
-        self
-    }
-
-    #[must_use]
-    pub fn max_in_flight(mut self, maximum: usize) -> Self {
-        self.max_in_flight = maximum;
-        self
-    }
 }
 
 #[derive(Clone, Serialize)]
@@ -583,45 +483,18 @@ impl InvocationResult {
 
 #[derive(Debug, Error)]
 pub enum ClientError {
-    #[error("invalid Gateway URL: {0}")]
-    InvalidUrl(String),
-    #[error("plaintext WebSocket is allowed only for trusted local or private Gateways")]
-    InsecureRemoteGateway,
-    #[error("Gateway connection failed: {0}")]
-    Transport(String),
-    #[error("Gateway TLS validation failed: {0}")]
-    Tls(String),
-    #[error("Gateway connection timed out")]
-    ConnectTimeout,
-    #[error("Gateway connect challenge timed out")]
-    ChallengeTimeout,
-    #[error("Gateway connect challenge was invalid: {0}")]
-    InvalidChallenge(String),
-    #[error("connect parameter callback failed: {0}")]
-    ConnectParams(String),
+    #[error(transparent)]
+    Gateway(Box<GatewayClientError>),
     #[error("node identity failed: {0}")]
     Identity(#[from] IdentityError),
-    #[error("Gateway rejected {method}: {code}: {message}")]
-    Gateway {
-        method: String,
-        code: String,
-        message: String,
-        details: Option<Value>,
-        retryable: Option<bool>,
-        retry_after_ms: Option<u64>,
-    },
-    #[error("Gateway request timed out: {0}")]
-    RequestTimeout(String),
-    #[error("Gateway write timed out: {0}")]
-    WriteTimeout(String),
-    #[error("Gateway session is closed: {0}")]
-    Closed(String),
-    #[error("Gateway frame was invalid: {0}")]
-    InvalidFrame(String),
-    #[error("event consumer fell behind by {0} events")]
-    EventLagged(u64),
     #[error("the embedding did not activate this node connection")]
     NotActivated,
+}
+
+impl From<GatewayClientError> for ClientError {
+    fn from(error: GatewayClientError) -> Self {
+        Self::Gateway(Box::new(error))
+    }
 }
 
 pub struct NodeClient;
@@ -689,24 +562,25 @@ impl NodeClient {
             }
             Ok(params)
         })
-        .await
-        .map_err(map_gateway_error)?;
+        .await?;
         // Hello reports the server version, which can exceed a compatible node's range.
         let server_protocol = gateway.hello()["protocol"].as_u64().unwrap_or(0);
         if server_protocol < offered_protocols.0 || server_protocol > u64::from(PROTOCOL_VERSION) {
             gateway.close().await;
-            return Err(ClientError::InvalidFrame(
+            return Err(GatewayClientError::InvalidFrame(
                 "hello protocol does not support the signed range".into(),
-            ));
+            )
+            .into());
         }
         let protocol = match server_protocol.min(offered_protocols.1) {
             version if version == u64::from(MIN_NODE_PROTOCOL_VERSION) => NodeProtocolVersion::V3,
             version if version == u64::from(PROTOCOL_VERSION) => NodeProtocolVersion::V4,
             _ => {
                 gateway.close().await;
-                return Err(ClientError::InvalidFrame(
+                return Err(GatewayClientError::InvalidFrame(
                     "unsupported node hello protocol".into(),
-                ));
+                )
+                .into());
             }
         };
         Ok(NodeSession {
@@ -723,7 +597,7 @@ impl NodeClient {
     ///
     /// Returns configuration, transport, identity, protocol, or Gateway rejection errors.
     pub async fn connect<F, Fut, E>(
-        config: NodeClientConfig,
+        config: GatewayClientConfig,
         make_options: F,
     ) -> Result<NodeSession, ClientError>
     where
@@ -731,22 +605,6 @@ impl NodeClient {
         Fut: Future<Output = Result<NodeConnectOptions, E>>,
         E: Error + Send + Sync + 'static,
     {
-        let mut gateway_config = GatewayClientConfig::new(&config.gateway_url)
-            .map_err(map_gateway_error)?
-            .tls_trust(config.tls_trust)
-            .connect_timeout(config.connect_timeout)
-            .challenge_timeout(config.challenge_timeout)
-            .request_timeout(config.request_timeout)
-            .write_timeout(config.write_timeout)
-            .max_message_bytes(config.max_message_bytes)
-            .max_event_buffer_bytes(config.max_event_buffer_bytes)
-            .event_capacity(config.event_capacity)
-            .max_in_flight(config.max_in_flight);
-        for (name, value) in config.headers {
-            gateway_config = gateway_config
-                .header(&name, &value)
-                .map_err(map_gateway_error)?;
-        }
         let connection_surface = Arc::new(Mutex::new((
             false,
             BTreeSet::new(),
@@ -755,7 +613,7 @@ impl NodeClient {
         let surface_for_connect = Arc::clone(&connection_surface);
         let mut make_options = make_options;
         let gateway = GatewayClient::connect_with_protocol_fallback(
-            gateway_config,
+            config,
             MIN_NODE_PROTOCOL_VERSION,
             move |challenge, attempt| {
                 let protocol = match attempt {
@@ -792,8 +650,7 @@ impl NodeClient {
                 }
             },
         )
-        .await
-        .map_err(map_gateway_error)?;
+        .await?;
 
         let (activated, advertised_commands, protocol) = connection_surface
             .lock()
@@ -802,9 +659,10 @@ impl NodeClient {
         if !gateway.hello()["protocol"].as_u64().is_some_and(|version| {
             (u64::from(protocol.number())..=u64::from(PROTOCOL_VERSION)).contains(&version)
         }) {
-            return Err(ClientError::InvalidFrame(
+            return Err(GatewayClientError::InvalidFrame(
                 "Gateway hello protocol does not support the node connect envelope".into(),
-            ));
+            )
+            .into());
         }
         Ok(NodeSession {
             gateway,
@@ -839,7 +697,7 @@ impl NodeSession {
     /// # Errors
     /// Returns timeout, transport, or closed-session failures.
     pub async fn ping(&self) -> Result<(), ClientError> {
-        self.gateway.ping().await.map_err(map_gateway_error)
+        self.gateway.ping().await.map_err(Into::into)
     }
     pub(crate) fn runtime_scope(&self) -> (usize, std::sync::Weak<()>) {
         (
@@ -888,7 +746,7 @@ impl NodeSession {
     ///
     /// Returns a lag, invalid-frame, transport, or closed-session error.
     pub async fn next_event(&self) -> Result<Event, ClientError> {
-        self.gateway.next_event().await.map_err(map_gateway_error)
+        self.gateway.next_event().await.map_err(Into::into)
     }
 
     /// Receive the next invocation, ordered input, or cancellation event for this node.
@@ -960,7 +818,7 @@ impl NodeSession {
         self.gateway
             .request(method, params)
             .await
-            .map_err(map_gateway_error)
+            .map_err(Into::into)
     }
 
     /// Send a request whose caller owns cancellation and any deadline.
@@ -975,7 +833,7 @@ impl NodeSession {
         self.gateway
             .request_until_cancelled(method, params)
             .await
-            .map_err(map_gateway_error)
+            .map_err(Into::into)
     }
 
     pub async fn close(&self) {
@@ -997,7 +855,7 @@ impl NodeSession {
     ///
     /// Returns the transport's terminal close reason.
     pub async fn wait_closed(&self) -> Result<(), ClientError> {
-        self.gateway.wait_closed().await.map_err(map_gateway_error)
+        self.gateway.wait_closed().await.map_err(Into::into)
     }
 }
 
@@ -1025,44 +883,6 @@ fn invocation_result_params(
     })
 }
 
-fn map_gateway_error(error: GatewayClientError) -> ClientError {
-    match error {
-        GatewayClientError::InvalidUrl(error) | GatewayClientError::InvalidHeader(error) => {
-            ClientError::InvalidUrl(error)
-        }
-        GatewayClientError::InsecureRemoteGateway => ClientError::InsecureRemoteGateway,
-        GatewayClientError::Transport(error) => ClientError::Transport(error),
-        GatewayClientError::Tls(error) => ClientError::Tls(error),
-        GatewayClientError::ConnectTimeout => ClientError::ConnectTimeout,
-        GatewayClientError::ChallengeTimeout => ClientError::ChallengeTimeout,
-        GatewayClientError::InvalidChallenge(error) => ClientError::InvalidChallenge(error),
-        GatewayClientError::ConnectParams(error) => ClientError::ConnectParams(error),
-        GatewayClientError::Gateway {
-            method,
-            code,
-            message,
-            details,
-            retryable,
-            retry_after_ms,
-        } => ClientError::Gateway {
-            method,
-            code,
-            message,
-            details,
-            retryable,
-            retry_after_ms,
-        },
-        GatewayClientError::RequestTimeout(method) => ClientError::RequestTimeout(method),
-        GatewayClientError::DispatchRejected(_) => {
-            unreachable!("node client only issues unguarded Gateway requests")
-        }
-        GatewayClientError::WriteTimeout(operation) => ClientError::WriteTimeout(operation),
-        GatewayClientError::Closed(error) => ClientError::Closed(error),
-        GatewayClientError::InvalidFrame(error) => ClientError::InvalidFrame(error),
-        GatewayClientError::EventLagged(count) => ClientError::EventLagged(count),
-    }
-}
-
 fn parse_invocation_input(payload: Value) -> Result<NodeSessionEvent, ClientError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1076,12 +896,13 @@ fn parse_invocation_input(payload: Value) -> Result<NodeSessionEvent, ClientErro
     }
 
     let payload: Payload = serde_json::from_value(payload).map_err(|error| {
-        ClientError::InvalidFrame(format!("invalid node.invoke.input: {error}"))
+        GatewayClientError::InvalidFrame(format!("invalid node.invoke.input: {error}"))
     })?;
     if payload.json.len() > crate::duplex::MAX_INPUT_FRAME_BYTES {
-        return Err(ClientError::InvalidFrame(
+        return Err(GatewayClientError::InvalidFrame(
             "node.invoke.input payloadJSON exceeds 16 KiB".into(),
-        ));
+        )
+        .into());
     }
     Ok(NodeSessionEvent::InvocationInput {
         invoke_id: require_non_empty_result_field("input invocation id", payload.id)?,
@@ -1100,7 +921,7 @@ fn parse_invocation_cancel(payload: Value) -> Result<NodeSessionEvent, ClientErr
     }
 
     let payload: Payload = serde_json::from_value(payload).map_err(|error| {
-        ClientError::InvalidFrame(format!("invalid node.invoke.cancel: {error}"))
+        GatewayClientError::InvalidFrame(format!("invalid node.invoke.cancel: {error}"))
     })?;
     Ok(NodeSessionEvent::InvocationCancelled {
         invoke_id: require_non_empty_result_field("cancelled invocation id", payload.invoke_id)?,
@@ -1171,18 +992,19 @@ fn decode_invocation(payload: Value) -> Result<DecodedInvocation, ClientError> {
     }
 
     let payload: Payload = serde_json::from_value(payload).map_err(|error| {
-        ClientError::InvalidFrame(format!("invalid node.invoke.request: {error}"))
+        GatewayClientError::InvalidFrame(format!("invalid node.invoke.request: {error}"))
     })?;
     if payload.extensions.contains_key("params") {
-        return Err(ClientError::InvalidFrame(
+        return Err(GatewayClientError::InvalidFrame(
             "invalid node.invoke.request: direct params are unsupported; use paramsJSON".into(),
-        ));
+        )
+        .into());
     }
     let (params, received_params_bytes) = match &payload.params_json {
         Some(value) => {
             let received_params_bytes = value.len();
             let params = serde_json::from_str(value).map_err(|error| {
-                ClientError::InvalidFrame(format!("invalid invocation paramsJSON: {error}"))
+                GatewayClientError::InvalidFrame(format!("invalid invocation paramsJSON: {error}"))
             })?;
             (params, Some(received_params_bytes))
         }
@@ -1203,9 +1025,7 @@ fn decode_invocation(payload: Value) -> Result<DecodedInvocation, ClientError> {
 
 fn require_non_empty_result_field(name: &str, value: String) -> Result<String, ClientError> {
     if value.is_empty() {
-        return Err(ClientError::InvalidFrame(format!(
-            "{name} must not be empty"
-        )));
+        return Err(GatewayClientError::InvalidFrame(format!("{name} must not be empty")).into());
     }
     Ok(value)
 }
@@ -1432,8 +1252,9 @@ mod tests {
     #[test]
     fn preserves_gateway_tls_failures() {
         assert!(matches!(
-            map_gateway_error(GatewayClientError::Tls("pin mismatch".into())),
-            ClientError::Tls(message) if message == "pin mismatch"
+            ClientError::from(GatewayClientError::Tls("pin mismatch".into())),
+            ClientError::Gateway(error)
+                if matches!(error.as_ref(), GatewayClientError::Tls(message) if message == "pin mismatch")
         ));
     }
 }

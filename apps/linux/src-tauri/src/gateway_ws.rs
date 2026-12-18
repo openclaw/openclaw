@@ -1099,22 +1099,35 @@ impl GatewayClient {
     }
 
     #[cfg(target_os = "linux")]
+    async fn suspend_request<T: DeserializeOwned + Send + 'static>(
+        &self,
+        route: GatewaySleepRoute,
+        build_request: impl FnOnce(GatewaySleepRoute) -> GatewayRequest,
+        timeout_error: &str,
+    ) -> Result<T, String> {
+        tokio::time::timeout(SUSPEND_REQUEST_TIMEOUT, async {
+            self.wait_for_sleep_connection(&route).await?;
+            self.request_with_budget(build_request(route), Some(SUSPEND_REQUEST_TIMEOUT))
+                .await
+        })
+        .await
+        .map_err(|_| timeout_error.to_string())?
+        .map_err(Into::into)
+    }
+
+    #[cfg(target_os = "linux")]
     pub async fn suspend_prepare(
         &self,
         request_id: String,
         route: GatewaySleepRoute,
     ) -> Result<SleepPrepareOutcome, String> {
-        let response: SuspendPrepareResponse =
-            tokio::time::timeout(SUSPEND_REQUEST_TIMEOUT, async {
-                self.wait_for_sleep_connection(&route).await?;
-                self.request_with_budget(
-                    GatewayRequest::SuspendPrepare { request_id, route },
-                    Some(SUSPEND_REQUEST_TIMEOUT),
-                )
-                .await
-            })
-            .await
-            .map_err(|_| "Gateway sleep preparation timed out.".to_string())??;
+        let response: SuspendPrepareResponse = self
+            .suspend_request(
+                route,
+                |route| GatewayRequest::SuspendPrepare { request_id, route },
+                "Gateway sleep preparation timed out.",
+            )
+            .await?;
         Ok(response.into_outcome())
     }
 
@@ -1124,20 +1137,16 @@ impl GatewayClient {
         suspension_id: String,
         route: GatewaySleepRoute,
     ) -> Result<bool, String> {
-        let response: SuspendResumeResponse =
-            tokio::time::timeout(SUSPEND_REQUEST_TIMEOUT, async {
-                self.wait_for_sleep_connection(&route).await?;
-                self.request_with_budget(
-                    GatewayRequest::SuspendResume {
-                        suspension_id,
-                        route,
-                    },
-                    Some(SUSPEND_REQUEST_TIMEOUT),
-                )
-                .await
-            })
-            .await
-            .map_err(|_| "Gateway sleep resume timed out.".to_string())??;
+        let response: SuspendResumeResponse = self
+            .suspend_request(
+                route,
+                |route| GatewayRequest::SuspendResume {
+                    suspension_id,
+                    route,
+                },
+                "Gateway sleep resume timed out.",
+            )
+            .await?;
         Ok(response.resumed)
     }
 
@@ -3615,7 +3624,7 @@ esac
     #[cfg(target_os = "linux")]
     mod sleep_route_ownership {
         use super::*;
-        use crate::gateway_sleep::GatewaySleepCycleController;
+        use crate::gateway_sleep::{GatewaySleepCycleController, GatewaySleepDriver, SleepFuture};
 
         fn remote_config(transport: &str, url: &str) -> GatewayWsConfig {
             let request = crate::remote_gateway::RemoteGatewayRequest {
@@ -3772,27 +3781,52 @@ esac
             }
         }
 
+        struct FixtureSleepDriver<D> {
+            client: GatewayClient,
+            retry_delay: D,
+        }
+
+        impl<D> GatewaySleepDriver for FixtureSleepDriver<D>
+        where
+            D: Fn(Duration) -> std::future::Ready<()> + Send + Sync + 'static,
+        {
+            fn current_route(&self) -> Option<GatewaySleepRoute> {
+                self.client.sleep_route()
+            }
+
+            fn prepare(
+                &self,
+                id: String,
+                route: GatewaySleepRoute,
+            ) -> SleepFuture<Result<SleepPrepareOutcome, String>> {
+                let client = self.client.clone();
+                Box::pin(async move { client.suspend_prepare(id, route).await })
+            }
+
+            fn resume(
+                &self,
+                id: String,
+                route: GatewaySleepRoute,
+            ) -> SleepFuture<Result<(), String>> {
+                let client = self.client.clone();
+                Box::pin(async move { client.suspend_resume(id, route).await.map(|_| ()) })
+            }
+
+            fn retry_delay(&self, delay: Duration) -> SleepFuture<()> {
+                Box::pin((self.retry_delay)(delay))
+            }
+        }
+
         fn controller(
             client: &GatewayClient,
             retry_delay: impl Fn(Duration) -> std::future::Ready<()> + Send + Sync + 'static,
         ) -> GatewaySleepCycleController {
-            let current = client.clone();
-            let prepare = client.clone();
-            let resume = client.clone();
             GatewaySleepCycleController::new(
                 "fixture-sleep".into(),
-                move || current.sleep_route(),
-                move |id, route| {
-                    let client = prepare.clone();
-                    async move { client.suspend_prepare(id, route).await }
-                },
-                move |id, route| {
-                    let client = resume.clone();
-                    async move { client.suspend_resume(id, route).await.map(|_| ()) }
-                },
-                || async {},
-                retry_delay,
-                |_| {},
+                Arc::new(FixtureSleepDriver {
+                    client: client.clone(),
+                    retry_delay,
+                }),
             )
         }
 
