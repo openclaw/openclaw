@@ -1,7 +1,6 @@
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { generateSecureUuid } from "./secure-random.js";
-import type { SystemEvent } from "./system-events.js";
 
 const log = createSubsystemLogger("system-events");
 const REPORT_INTERVAL_MS = 60_000;
@@ -46,7 +45,7 @@ function countSource(counts: Record<string, number>, source: string) {
 export function recordSystemEventRefusal(
   capacity: SystemEventCapacity,
   pool: Pool,
-  queued: readonly SystemEvent[],
+  queued: readonly { ts: number; contextKey?: string | null }[],
   request: {
     message: string;
     sessionKey: string;
@@ -104,10 +103,10 @@ export function recordSystemEventRefusal(
   });
 }
 
-export function recordSystemEventDeparture(
+export function recordSystemEventDeparture<T extends { id?: string }>(
   capacity: SystemEventCapacity | undefined,
-  events: readonly SystemEvent[],
-  wakeEvents: WeakSet<SystemEvent>,
+  events: readonly T[],
+  wakeEvents: WeakSet<T>,
   reason: SystemEventDeparture,
 ): void {
   if (!capacity) {
