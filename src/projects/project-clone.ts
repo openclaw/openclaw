@@ -43,6 +43,7 @@ type ProjectCloneOperationOptions = Pick<OpenClawStateDatabaseOptions, "path" | 
   timeoutMs?: number;
   leaseWaitMs?: number;
   token?: string;
+  offerNativeGitHubSearch?: boolean;
   assertCurrent?: () => void;
   startRun?: GitOperationStarter;
 };
@@ -75,7 +76,7 @@ export async function materializeProjectClone(
   } = {},
 ): Promise<ProjectRegistryRecord> {
   const { cfg, gitUrl, name, requiredCommit } = input;
-  const { signal, timeoutMs, token, assertCurrent, startRun } = options;
+  const { signal, timeoutMs, token, offerNativeGitHubSearch, assertCurrent, startRun } = options;
   const parsed = parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
   if (!parsed) {
     throw new ProjectCloneError(
@@ -145,6 +146,7 @@ export async function materializeProjectClone(
                   signal: checkoutLease.signal,
                   timeoutMs,
                   token,
+                  offerNativeGitHubSearch,
                   startRun: startCheckoutRun,
                   assertCurrent: () => {
                     assertCloneCurrent();
@@ -171,6 +173,7 @@ export async function materializeProjectClone(
           signal: lease.signal,
           timeoutMs,
           token,
+          offerNativeGitHubSearch,
           assertCurrent: assertCloneCurrent,
           startRun: startCloneRun,
         },
@@ -266,7 +269,7 @@ async function withCurrentProjectClone<T>(
     source: project.source,
     originUrl: project.originUrl,
   };
-  const { signal, timeoutMs, token, assertCurrent, startRun } = options;
+  const { signal, timeoutMs, token, offerNativeGitHubSearch, assertCurrent, startRun } = options;
   const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
   const context = captureOpenClawStateWorkerContext({ path: options.path, env });
   return await withProjectCheckoutLifecycle(
@@ -317,6 +320,7 @@ async function withCurrentProjectClone<T>(
           signal: lease.signal,
           timeoutMs,
           token,
+          offerNativeGitHubSearch,
           assertCurrent: assertCheckoutCurrent,
           startRun: startCheckoutRun,
         },

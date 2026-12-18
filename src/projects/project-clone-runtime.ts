@@ -34,6 +34,7 @@ type ProjectCloneOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
   token?: string;
+  offerNativeGitHubSearch?: boolean;
 };
 const PROJECT_FETCH_TIMEOUT_MS = 10 * 60_000;
 const log = createSubsystemLogger("projects/clone");
@@ -113,9 +114,10 @@ function cloneCommandEnv(
 function classifyProjectGitFailure(
   result: Awaited<ReturnType<typeof runCommandWithTimeout>>,
   operation: "clone" | "fetch",
-  tokenConfigured: boolean,
+  credential: Pick<ProjectCloneOptions, "token" | "offerNativeGitHubSearch">,
   timeoutMs: number,
 ): ProjectCloneError {
+  const tokenConfigured = Boolean(credential.token);
   if (result.termination === "timeout") {
     const limit = timeoutMs >= 60_000 ? `${timeoutMs / 60_000} minutes` : `${timeoutMs} ms`;
     return new ProjectCloneError(
@@ -146,7 +148,9 @@ function classifyProjectGitFailure(
       "auth_required",
       tokenConfigured
         ? "GitHub rejected the active Control UI credential. Update gateway.controlUi.github.token when set; otherwise update the shared Gateway process environment, then retry."
-        : "GitHub authentication is required. Configure gateway.controlUi.github.token or set GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment to clone private repositories.",
+        : credential.offerNativeGitHubSearch
+          ? "GitHub authentication is required; configure a GitHub token or enable gateway.projects.nativeGitHubSearch to use the Gateway host's GitHub sign-in. Set the token in gateway.controlUi.github.token or GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment."
+          : "GitHub authentication is required. Configure gateway.controlUi.github.token or set GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment to clone private repositories.",
     );
   }
   if (/repository not found|not found/u.test(detail)) {
@@ -157,7 +161,9 @@ function classifyProjectGitFailure(
         )
       : new ProjectCloneError(
           "auth_required",
-          "The repository was not found or is private. Check the URL, or configure gateway.controlUi.github.token (or the shared Gateway process environment) for private repositories.",
+          credential.offerNativeGitHubSearch
+            ? "The repository was not found or is private; check the URL, configure a GitHub token, or enable gateway.projects.nativeGitHubSearch to use the Gateway host's GitHub sign-in. Set the token in gateway.controlUi.github.token or GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment."
+            : "The repository was not found or is private. Check the URL, or configure gateway.controlUi.github.token (or the shared Gateway process environment) for private repositories.",
         );
   }
   return projectGitDiagnosticFailure(result, operation);
@@ -301,7 +307,7 @@ export async function cloneProjectCheckout(
     }
     return;
   }
-  throw classifyProjectGitFailure(result, "clone", Boolean(options.token), cloneTimeoutMs);
+  throw classifyProjectGitFailure(result, "clone", options, cloneTimeoutMs);
 }
 
 async function withProjectCheckoutTransport<T>(
@@ -425,7 +431,7 @@ export async function refreshProjectCheckout(
       ],
     );
     if (result.code !== 0 || result.termination !== "exit") {
-      throw classifyProjectGitFailure(result, "fetch", Boolean(options.token), result.timeoutMs);
+      throw classifyProjectGitFailure(result, "fetch", options, result.timeoutMs);
     }
     const fetchedRefs = await readProjectRemoteRefs({ target: staging }, stagingOptions);
     const updates = [
@@ -479,7 +485,7 @@ export async function unshallowProjectCheckout(
         { lowerPriority: true, env: { GIT_NO_LAZY_FETCH: "1" } },
       );
       if (result.code !== 0 || result.termination !== "exit") {
-        throw classifyProjectGitFailure(result, "fetch", Boolean(options.token), result.timeoutMs);
+        throw classifyProjectGitFailure(result, "fetch", options, result.timeoutMs);
       }
       if ((await fs.readdir(staging)).includes("shallow")) {
         return;
@@ -636,7 +642,7 @@ export async function ensureProjectCheckoutCommit(
     retry: fetch,
   });
   if (fetched.code !== 0 || fetched.termination !== "exit") {
-    throw classifyProjectGitFailure(fetched, "fetch", Boolean(options.token), fetched.timeoutMs);
+    throw classifyProjectGitFailure(fetched, "fetch", options, fetched.timeoutMs);
   }
   if (!fetchedCommitPresent && !(await hasCommit())) {
     throw new ProjectCloneError(
