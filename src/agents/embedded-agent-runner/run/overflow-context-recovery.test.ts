@@ -433,6 +433,10 @@ describe("request body too large (#194854)", () => {
     const manager = SessionManager.inMemory("/tmp/workspace");
     await seedViewImage(manager, 2);
     await manager.appendMessageAsync(makeTextToolResult("call-2", "read", "notes", false, 4));
+    await manager.appendMessageAsync({
+      ...makeTextToolResult("call-3", "view_image", "Loaded 3 images", false, 5),
+      content: [{ type: "text", text: "Loaded 3 images" }, image, image, image],
+    });
     await withRecovery(manager, "run-413-batch", async (input) => {
       await expect(
         recoverEmbeddedRunOverflow({
@@ -445,6 +449,7 @@ describe("request body too large (#194854)", () => {
       const sent = sentToolResults(manager);
       expect(JSON.stringify(sent)).not.toContain('"type":"image"');
       expect(JSON.stringify(sent[0])).toContain("2 images not sent");
+      expect(JSON.stringify(sent[2])).toContain("3 images not sent");
       expect(JSON.stringify(savedToolResults(manager)[0])).toContain('"type":"image"');
     });
   });
@@ -507,6 +512,11 @@ describe("request body too large (#194854)", () => {
 
   it.each([
     ["prompt error", new Error("413 Request too large: daily rate limit reached"), null],
+    [
+      "structured prompt-error code",
+      Object.assign(new Error("413 Request too large"), { code: "RATE_LIMIT_EXCEEDED" }),
+      null,
+    ],
     [
       "classified assistant error",
       null,

@@ -24,7 +24,7 @@ import {
   extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
-import { classifyFailoverReason } from "../../failover/classify.js";
+import { resolveFailoverClassificationFromError } from "../../failover-error.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import type { FailoverClassification } from "../../failover/signal.js";
@@ -426,8 +426,8 @@ async function recoverRequestTooLarge(
     !matchesContextOverflowMessage(errorText, "request-body-too-large") ||
     readProviderOverflowError(input) !== undefined ||
     (input.promptError
-      ? classifyFailoverReason(errorText) !== null
-      : Boolean(input.assistantOverflowCandidate?.classification))
+      ? resolveFailoverClassificationFromError(input.promptError, input.modelSelection.provider)
+      : input.assistantOverflowCandidate?.classification)
   ) {
     return undefined;
   }
@@ -466,10 +466,10 @@ async function recoverRequestTooLarge(
   const images = batch.reduce((sum, item) => sum + item.images, 0);
   const projected = turnStart >= 0 && images > 0;
   if (projected) {
-    const note =
-      `[${images} image${images === 1 ? "" : "s"} not sent: the provider rejected the request as too large ` +
-      `(HTTP 413). View fewer images per call or smaller crops.]`;
-    for (const { key, message } of batch) {
+    for (const { key, message, images: count } of batch) {
+      const note =
+        `[${count} image${count === 1 ? "" : "s"} not sent: the provider rejected the request as too large ` +
+        `(HTTP 413). View fewer images per call or smaller crops.]`;
       projection.replacements.set(key, {
         cacheTtl: "hard",
         content: [
