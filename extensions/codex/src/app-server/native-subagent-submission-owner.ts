@@ -284,6 +284,19 @@ export class CodexNativeSubagentSubmissionOwner {
     return order;
   }
 
+  pendingStartIndex(known: KnownChild, turnId: string, index = known.pendingTurns.length): number {
+    if (!index) {
+      return 0;
+    }
+    const order = this.pendingReceiptOrder(known);
+    const current = order.get(turnId);
+    if (current === undefined) {
+      return index;
+    }
+    const next = known.pendingTurns.findIndex((other) => (order.get(other.turnId) ?? -1) > current);
+    return next >= 0 && next < index ? next : index;
+  }
+
   hasEarlierReceipt(known: KnownChild, turnId: string, earlierTurnId?: string): boolean {
     const order = this.pendingReceiptOrder(known);
     const earlier = earlierTurnId ? order.get(earlierTurnId) : 0;
@@ -559,7 +572,9 @@ export class CodexNativeSubagentSubmissionOwner {
       return false;
     }
     const newStart = start && turnId && !known.observedTurns.has(turnId) && !deferred?.completion;
-    if (newStart && queued && !queued.byTurn.has(turnId)) {
+    const olderStart =
+      newStart && queued?.current && this.hasEarlierReceipt(known, queued.current, turnId);
+    if (newStart && queued && !queued.byTurn.has(turnId) && !olderStart) {
       queued.current = undefined;
     }
     if (typeof target === "boolean") {
@@ -577,7 +592,9 @@ export class CodexNativeSubagentSubmissionOwner {
       const starts = queued ?? { byTurn: new Map<string, DeferredActivity>(), current: turnId };
       if (starts.byTurn.get(turnId)?.custody !== custody) {
         starts.byTurn.set(turnId, { custody, completed: completion || undefined });
-        starts.current = turnId;
+        if (!olderStart) {
+          starts.current = turnId;
+        }
         this.deferredStarts.set(known, starts);
       }
     }
@@ -981,9 +998,6 @@ export class CodexNativeSubagentSubmissionOwner {
       { threadId: receipt.childThreadId, includeTurns: true },
       { timeoutMs: 30_000 },
     );
-    if (!this.isObserving(state, custody)) {
-      return undefined;
-    }
     const thread = isJsonObject(response.thread) ? response.thread : undefined;
     if (
       readString(thread, "id") !== receipt.childThreadId ||
@@ -999,14 +1013,38 @@ export class CodexNativeSubagentSubmissionOwner {
       receipt.predecessorNativeTurnId,
       receipt.submissionId,
     );
-    if (!turn) {
-      return undefined;
+    return turn ? { turn, turns } : undefined;
+  }
+
+  private async completePromotedTurn(
+    state: ParentState,
+    custody: SubmissionCustody,
+    turn: JsonObject,
+  ): Promise<void> {
+    const { childThreadId, submissionId } = custody.receipt;
+    const child = this.dependencies.currentChild(childThreadId);
+    if (
+      !child ||
+      child.terminal ||
+      child.cancellationRequested ||
+      child.settledWithoutCompletion ||
+      child.nativeTurnId !== submissionId ||
+      child.runId !== codexNativeSubagentRunId(childThreadId, submissionId) ||
+      this.dependencies.knownChildren.get(childThreadId)?.parent !== state ||
+      this.queuedCustody(state, custody.receipt) !== custody ||
+      !this.isCurrent(state) ||
+      custody.completionCustody?.isCurrent() === false ||
+      child.completionCustody?.isCurrent() === false
+    ) {
+      return;
     }
-    const previous = this.dependencies.currentChild(childThreadId);
-    if (previous && !previous.terminal && previous.nativeTurnId !== receipt.submissionId) {
-      await this.dependencies.recovery.reconcileRegisteredChild(previous);
+    const result = readTurnCompletion(turn, childThreadId);
+    if (result && !isNoFinalCompletion(result)) {
+      await this.dependencies.completeChild(
+        { method: "turn/completed", params: { threadId: childThreadId, turn } },
+        child,
+      );
     }
-    return this.isObserving(state, custody) ? { turn, turns } : undefined;
   }
 
   private async reconcile(state: ParentState, custody: SubmissionCustody): Promise<void> {
@@ -1016,7 +1054,21 @@ export class CodexNativeSubagentSubmissionOwner {
     try {
       const observed = await this.readSubmissionTurn(state, custody);
       if (observed) {
-        this.promote(state, custody, observed.turn, observed.turns);
+        const { childThreadId, submissionId } = custody.receipt;
+        const previous = this.dependencies.currentChild(childThreadId);
+        if (
+          previous &&
+          !previous.terminal &&
+          previous.nativeTurnId !== submissionId &&
+          this.isObserving(state, custody)
+        ) {
+          await this.dependencies.recovery.reconcileRegisteredChild(previous);
+        }
+        if (custody.phase === "promoting") {
+          await this.completePromotedTurn(state, custody, observed.turn);
+        } else {
+          this.promote(state, custody, observed.turn, observed.turns);
+        }
       }
     } catch (error) {
       embeddedAgentLog.warn("Failed to reconcile an accepted native follow-up receipt", {
@@ -1180,7 +1232,6 @@ export class CodexNativeSubagentSubmissionOwner {
         (candidate) => candidate.turnId === receipt.submissionId,
       );
       const index = pending ? known.pendingTurns.indexOf(pending) : known.pendingTurns.length;
-      let position = index;
       if (history && index > 0) {
         const later = new Set(
           history.slice(history.indexOf(turn) + 1).map((entry) => readString(entry, "id")),
@@ -1188,19 +1239,8 @@ export class CodexNativeSubagentSubmissionOwner {
         if (!known.pendingTurns.slice(0, index).every((other) => later.has(other.turnId))) {
           return false;
         }
-        position = 0;
-      } else if (index > 0) {
-        const order = this.pendingReceiptOrder(known);
-        const current = order.get(receipt.submissionId);
-        if (current !== undefined) {
-          const next = known.pendingTurns.findIndex(
-            (other) => (order.get(other.turnId) ?? -1) > current,
-          );
-          if (next >= 0 && next < index) {
-            position = next;
-          }
-        }
       }
+      const position = history ? 0 : this.pendingStartIndex(known, receipt.submissionId, index);
       if (!pending) {
         pending = { turnId: receipt.submissionId, state: nativeState };
         known.pendingTurns.splice(position, 0, pending);

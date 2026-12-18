@@ -1731,6 +1731,123 @@ it.each(["notification", "history"] as const)(
   },
 );
 
+it.each(["predecessor", "successor", "empty", "interrupted"] as const)(
+  "applies only a current final reply across promotion (%s)",
+  async (during) => {
+    const {
+      client,
+      read,
+      history,
+      custody,
+      expectBothDelivered,
+      runtime,
+      submissionStore,
+      readWorkerStatus,
+    } = await startQueuedWorker();
+    await startTurn(client, "turn-c");
+    const full = completedFollowupHistory("B", "C");
+    if (during === "empty") {
+      full.thread.turns?.splice(-1, 1, ...(threadRead({ turnId: "turn-c" }).thread.turns ?? []));
+    }
+    read.mockClear();
+    if (during === "predecessor") {
+      read.mockReturnValueOnce(full).mockReturnValueOnce(completedFollowupHistory("B"));
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(read.mock.calls.length).toBeGreaterThan(1);
+      client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    } else {
+      const hold = createDeferred<typeof history>();
+      const inflight = vi
+        .fn((): typeof history | Promise<typeof history> => history)
+        .mockReturnValueOnce(hold.promise);
+      client.setThreadReadFactory("child-thread", inflight);
+      try {
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(inflight).toHaveBeenCalled();
+        client.setThreadRead("child-thread", new Error("Worker unloaded"));
+        await completeTurn(client, "turn-b", "result B");
+        if (during === "interrupted") {
+          await client.notify(
+            childTurnCompletedNotification({ status: "interrupted", turnId: "turn-c" }),
+          );
+        }
+      } finally {
+        hold.resolve(full);
+      }
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    if (during === "interrupted") {
+      expect(readWorkerStatus()).toBe("interrupted");
+      expect(custody.executions.size).toBe(0);
+      expect(
+        runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => event.result),
+      ).not.toContain("result C");
+      expect((await submissionStore.read()).map((item) => item.submissionId)).toContain("turn-c");
+      return;
+    }
+    if (during === "empty") {
+      expect(readWorkerStatus()).not.toBe("completed");
+      await completeTurn(client, "turn-c", "result C");
+    }
+    await vi.advanceTimersByTimeAsync(7_000);
+
+    await expectBothDelivered();
+    expect(custody.live()).toEqual([]);
+  },
+);
+it.each(["late", "deferred", "both"] as const)(
+  "keeps the newer wait through a reordered start (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    let closed = false;
+    const custody = createCustody(() => (closed ? () => open.promise : true));
+    const { client, runtime, expectBothDelivered } = await queueFollowups(custody.root);
+    const emit = vi.fn();
+    runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    const wait = (flag: string) =>
+      client.notify({
+        method: "thread/status/changed",
+        params: { threadId: "child-thread", status: { type: "active", activeFlags: [flag] } },
+      });
+    if (mode === "deferred") {
+      closed = true;
+      await startTurn(client, "turn-b");
+    }
+    closed = mode === "both";
+    await startTurn(client, "turn-c");
+    await wait("waitingOnApproval");
+    if (mode !== "deferred") {
+      await startTurn(client, "turn-b");
+    }
+    if (mode === "both") {
+      await wait("waitingOnUserInput");
+    }
+    closed = false;
+    open.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode === "deferred") {
+      await wait("waitingOnUserInput");
+    }
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(emit).toHaveBeenLastCalledWith({
+      stream: "execution",
+      data: expect.objectContaining({
+        executionId: "turn-c",
+        state: "waiting",
+        wait: { kind: mode === "late" ? "approval" : "user_input" },
+      }),
+    });
+    await completeTurn(client, "turn-c", "result C");
+    await vi.advanceTimersByTimeAsync(0);
+    await expectBothDelivered();
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it.each(["unavailable", "duplicate"] as const)(
   "retains the only queued answer after an older predecessor read (%s)",
   async (later) => {

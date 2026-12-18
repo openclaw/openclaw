@@ -2354,11 +2354,12 @@ class Monitor {
       );
     }
     if (startsPendingTurn) {
+      const position = this.submissions.pendingStartIndex(known, turnId);
       const previousPending = known.pendingTurns.at(-1);
-      if (previousPending?.state === "active") {
+      if (position === known.pendingTurns.length && previousPending?.state === "active") {
         previousPending.state = undefined;
       }
-      known.pendingTurns.push({ turnId, state: "active" });
+      known.pendingTurns.splice(position, 0, { turnId, state: "active" });
       if (
         !previousPending &&
         previous &&
@@ -2376,7 +2377,7 @@ class Monitor {
         known.deliveryReceipts.track(codexNativeSubagentRunId(threadId, turnId), known.agentPaths),
       );
     }
-    known.turnId = turnId;
+    known.turnId = known.pendingTurns.at(-1)?.turnId ?? turnId;
     if (previous && !previous.terminal && known.pendingTurns.length === 0) {
       previous.nativeTurnId = turnId;
       known.assignment.nativeTurnId = turnId;
