@@ -232,7 +232,6 @@ async function runUpdateInBackground(
   };
   if (outcome.status === "pending") {
     try {
-      // The restart signal can close admission before an outstanding ledger write settles.
       await recordUpdateRunPhaseAsync(runId, "restarting", {
         step: { step: UPDATE_RESTART_WAIT_STEP, status: "in_progress", startedAtMs: Date.now() },
       });
