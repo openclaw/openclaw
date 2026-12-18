@@ -400,9 +400,14 @@ function createBundledControlUiE2eConfig(
 export async function buildProductionControlUiE2e(
   outDir: string,
   buildId: string,
-  options: ControlUiE2eBuildOptions = {},
+  options: ControlUiE2eBuildOptions & { precompressAssets?: boolean } = {},
 ): Promise<void> {
-  await buildControlUiE2e(outDir, buildId, options, "--production-build");
+  await buildControlUiE2e(
+    outDir,
+    buildId,
+    options,
+    options.precompressAssets === false ? "--production-preview-build" : "--production-build",
+  );
 }
 
 async function buildControlUiE2e(

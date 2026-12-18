@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, inject, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
+import { listDirectoryTreeStrict } from "../../../src/infra/directory-walk.js";
 import { createOpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
@@ -42,7 +43,13 @@ const suite = createControlUiE2eSuite({
       }
       await buildProductionControlUiE2e(obsoleteRoot, "obsolete-protocol-build", {
         protocolVersion: PROTOCOL_VERSION + 1,
+        // The obsolete client proves protocol recovery; current production assets retain compression.
+        precompressAssets: false,
       });
+      const obsoleteSidecars = (
+        await listDirectoryTreeStrict(path.join(obsoleteRoot, "assets"))
+      ).filter(({ relativePath }) => /\.(?:br|gz)$/u.test(relativePath));
+      expect(obsoleteSidecars.length, "obsolete fixture compression work").toBe(0);
       await cp(path.join(currentRoot, "assets"), path.join(obsoleteRoot, "assets"), {
         recursive: true,
       });
