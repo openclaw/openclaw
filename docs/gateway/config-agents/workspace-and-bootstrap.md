@@ -23,6 +23,8 @@ An explicit `agents.defaults.workspace` value takes precedence over `OPENCLAW_WO
 
 ## `agents.defaults.workspaceFileMode`
 
+OpenClaw `2026.12.15` and `2026.12.18-beta.1` still include the Dreaming writer. The compatibility behavior below applies to builds from `main` that [retire Dreaming](/concepts/memory#existing-dreaming-data).
+
 Optional octal string: `"0600"`, `"0620"`, `"0640"`, or `"0660"`. Per-agent override:
 `agents.entries.<agentId>.workspaceFileMode`.
 
