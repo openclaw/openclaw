@@ -277,6 +277,38 @@ it("retains history across worker reads, isolates stores, and recovers only an e
     await expectResult(result);
   }));
 
+it("includes legacy delivery confirmations before paging cron history", () =>
+  withHistoryDatabase((db, storeKey) => {
+    const entries: Partial<CronRunLogEntry>[] = [
+      { runId: "legacy", delivered: true },
+      { runId: "current", deliveryStatus: "delivered" },
+      { runId: "local", deliveryStatus: "not-requested" },
+      { runId: "explicit", delivered: true, deliveryStatus: "unknown" },
+    ];
+    for (const [i, entry] of entries.entries()) {
+      recordCronRunInDatabase(db, {
+        ...outcome(storeKey, String(i)),
+        endedAt: 20 + i,
+        detail: outcomeDetail(storeKey, entry),
+      });
+    }
+    const { records } = readCronRunHistoryCandidatesInDatabase(db, storeKey, "job");
+    const page = projectCronRunHistoryPage(records, {
+      storeKey,
+      deliveryStatus: "delivered",
+      limit: 1,
+      offset: 1,
+    });
+    expect(page.total).toBe(2);
+    expect(runIds(page.entries)).toEqual(["legacy"]);
+    expect(page.entries[0]?.deliveryStatus).toBe("delivered");
+    const unknown = projectCronRunHistoryPage(records, { storeKey, deliveryStatus: "unknown" });
+    expect(runIds(unknown.entries)).toEqual(["explicit"]);
+    expect(unknown.entries[0]?.deliveryStatus).toBe("unknown");
+    const local = projectCronRunHistoryPage(records, { storeKey, deliveryStatus: "not-requested" });
+    expect(runIds(local.entries)).toEqual(["local"]);
+  }));
+
 it("pages large history without reading off-page payloads or changing completion order", () =>
   withHistoryState(async (storeKey) => {
     const payload = "diagnostic-payload:" + "x".repeat(16 * 1024);
