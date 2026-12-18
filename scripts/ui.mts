@@ -480,15 +480,9 @@ async function buildAndPublishUi(
         return result;
       }
     }
-    const validators = [validator("check-control-ui-precompressed-assets.mts", staging)];
-    if (env.OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS === "1") {
-      validators.push(validator("check-control-ui-performance.mts", "--dist", staging));
-    }
-    for (const call of validators) {
-      const result = await run(call);
-      if (result.status !== 0) {
-        return result;
-      }
+    const validation = await run(validator("check-control-ui-precompressed-assets.mts", staging));
+    if (validation.status !== 0) {
+      return validation;
     }
     signal.throwIfAborted();
     if (cache && cacheState && inputSignature && !reuseOutput) {

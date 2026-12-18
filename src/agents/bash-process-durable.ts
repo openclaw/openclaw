@@ -422,7 +422,7 @@ export async function disposeDurableProcesses() {
 }
 
 export async function canStartDurableExecProcess(
-  session: ProcessSession,
+  session: Pick<ProcessSession, "agentId" | "sessionKey">,
   env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   if (

@@ -1,12 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi, type Mock } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
@@ -213,8 +209,7 @@ async function proveLocalWorkspaceCaptures(
       disposed = true;
     },
   });
-  const removing = createDeferred();
-  const releaseRemoval = createDeferred();
+  const removalGate = createEnteredGate();
   const nextProbe = createDeferred();
   let removalStarted = false;
   let refuseRemoval = deferredCleanup?.failRemoval ?? false;
@@ -325,8 +320,7 @@ async function proveLocalWorkspaceCaptures(
         expect(paused).toBe(false);
         if (deferredCleanup && path.basename(destination).startsWith("checkpoint-retired-")) {
           removalStarted = true;
-          removing.resolve();
-          await releaseRemoval.promise;
+          await removalGate.hold();
           options.commitGuard();
           if (refuseRemoval) {
             throw Object.assign(new Error("Retired capture removal refused"), { code: "EACCES" });
@@ -338,8 +332,7 @@ async function proveLocalWorkspaceCaptures(
   }
   const reconciler = await import("./workspace-reconcile.js");
   const apply = reconciler.applyStagedWorkerWorkspace;
-  const accepting = createDeferred();
-  const accept = createDeferred();
+  const acceptingGate = createEnteredGate();
   let recovering = false;
   let firstAcceptance = true;
   if (resumeAfterCapture) {
@@ -351,8 +344,7 @@ async function proveLocalWorkspaceCaptures(
         if (!atomicCapture) {
           await writeText(projection.workspaceDir, "source.txt", "later background edit\n");
         }
-        accepting.resolve();
-        await accept.promise;
+        await acceptingGate.hold();
         if (failAcceptance) {
           return apply({
             ...params,
@@ -449,14 +441,13 @@ async function proveLocalWorkspaceCaptures(
           });
       if (resumeAfterCapture && command === 3) {
         try {
-          await awaitGateBeforeSettlement(
-            accepting.promise,
+          await acceptingGate.waitForEntry(
             finalized,
             "Command finished before canonical acceptance",
           );
           await expectText(owner.worktree.path, "source.txt", "original\n");
         } finally {
-          accept.resolve();
+          acceptingGate.release();
         }
         if (failAcceptance) {
           await expect(finalized).rejects.toThrow("indeterminate");
@@ -473,7 +464,7 @@ async function proveLocalWorkspaceCaptures(
         }
       }
       if (deferredCleanup && command === 3) {
-        await removing.promise;
+        await removalGate.entered;
         await withinTest(finalized, deferredCleanup.signal);
         await expectText(owner.worktree.path, "source.txt", "modified\n");
         await withOpenClawStateLeaseAsync(
@@ -507,7 +498,7 @@ async function proveLocalWorkspaceCaptures(
         expect(captures).toBe(1);
         expect(paused).toBe(false);
         expect(await retiredCaptures()).toHaveLength(1);
-        releaseRemoval.resolve();
+        removalGate.release();
         if (deferredCleanup.failRemoval) {
           await expect(next).rejects.toMatchObject({ code: "EACCES" });
           expect(captures).toBe(1);
@@ -583,8 +574,8 @@ async function proveLocalWorkspaceCaptures(
       expect(pauses).toBe(before);
     }
   } finally {
-    accept.resolve();
-    releaseRemoval.resolve();
+    acceptingGate.release();
+    removalGate.release();
     checkpointLog.mockImplementation(() => {});
     await registry.removeRegistryEntry(containerName);
   }

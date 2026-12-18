@@ -46,7 +46,6 @@ import {
   type ModelFallbackAttemptProvenance,
   type ModelFallbackResultClassification,
 } from "./model-fallback.types.js";
-import { modelKey } from "./model-ref-shared.js";
 import { isCliRuntimeAlias } from "./model-runtime-aliases.js";
 import { isCliProvider } from "./model-selection-cli.js";
 import {
@@ -590,9 +589,9 @@ export function resolveLiveSessionModelSwitchRedirectIndex(params: {
   candidates: ModelCandidate[];
   currentIndex: number;
 }): number | null {
-  const targetKey = modelKey(params.error.provider, params.error.model);
+  const { provider, model } = params.error;
   const targetIndex = params.candidates.findIndex(
-    (candidate) => modelKey(candidate.provider, candidate.model) === targetKey,
+    (candidate) => candidate.provider === provider && candidate.model === model,
   );
   if (targetIndex === -1) {
     throw params.error;

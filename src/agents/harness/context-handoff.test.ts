@@ -45,9 +45,8 @@ const selectSwitchView = (params: Parameters<typeof selectView>[0]) => {
 
 it.each([
   [200_000, undefined, 64_000],
-  [400_000, undefined, 128_000],
-  [1_000_000, undefined, 320_000],
-  [2_000_000, undefined, 640_000],
+  [1_000_000, undefined, 64_000],
+  [2_000_000, undefined, 64_000],
   [32_000, undefined, 10_240],
   [200_000, 5_000, 5_000],
 ] as const)(
@@ -113,7 +112,7 @@ it("normalizes configured handoff byte sizes and active transcript limits", () =
   ).toBe(131_072);
 });
 
-it("scales default switch history by target context window and honors contextHandoff overrides", () => {
+it("keeps full switch history when contextHandoff.maxBytes raises or disables the cap", () => {
   const history: AgentMessage[] = [
     userTurn("initial goal"),
     reply("openai/gpt-5", "a".repeat(30_000)),
@@ -121,30 +120,21 @@ it("scales default switch history by target context window and honors contextHan
     reply("openai/gpt-5", "b".repeat(45_000)),
     userTurn("resume"),
   ];
-  const smallWindowCut = selectNativeSwitchHistory({
-    messages: history,
-    route: "google/gemini-3",
-    sessionKey: "agent:main:test",
-    historyTool: true,
-    contextTokens: 200_000,
-  });
-  expect(smallWindowCut?.record?.omitted).toBeGreaterThan(0);
-
-  const largeWindowDefault = selectNativeSwitchHistory({
+  const defaultCut = selectNativeSwitchHistory({
     messages: history,
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
     contextTokens: 1_000_000,
   });
-  expect(largeWindowDefault).toBeUndefined();
+  expect(defaultCut?.record?.omitted).toBeGreaterThan(0);
 
   const raised = selectNativeSwitchHistory({
     messages: history,
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
-    contextTokens: 200_000,
+    contextTokens: 1_000_000,
     config: { agents: { defaults: { contextHandoff: { maxBytes: "256kb" } } } },
   });
   expect(raised).toBeUndefined();
@@ -154,20 +144,10 @@ it("scales default switch history by target context window and honors contextHan
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
-    contextTokens: 200_000,
+    contextTokens: 1_000_000,
     config: { agents: { defaults: { contextHandoff: { maxBytes: 0 } } } },
   });
   expect(disabled).toBeUndefined();
-
-  const tightenedLarge = selectNativeSwitchHistory({
-    messages: history,
-    route: "google/gemini-3",
-    sessionKey: "agent:main:test",
-    historyTool: true,
-    contextTokens: 1_000_000,
-    config: { agents: { defaults: { contextHandoff: { maxBytes: "64kb" } } } },
-  });
-  expect(tightenedLarge?.record?.omitted).toBeGreaterThan(0);
 });
 
 let clock = 1_000;
@@ -353,6 +333,25 @@ it("prices every switch view from what it sends, after a held summary is gone to
     transcript.push(pending, measured(`reply ${turn} ${"b".repeat(5_000)}`));
   }
   expect(seen).toEqual({ repacked: true, appended: true, summaryGone: true });
+});
+
+it("keeps the conversation of a tool-heavy history ahead of older tool output", () => {
+  const history = Array.from({ length: 12 }, (_, index) => [
+    userTurn(`ASK ${index}`),
+    reply(A, `checking ${index}`, `call-${index}`),
+    toolResult(`call-${index}`, `out ${index} ${"r".repeat(3_500)}`),
+    reply(A, `DONE ${index}`),
+  ]).flat();
+  const view = viewOf(history, B)!;
+  const sent = JSON.stringify(view.messages);
+  expect(view.omitted).toBeGreaterThan(0);
+  for (let index = 0; index < 12; index++) {
+    expect(sent).toContain(`ASK ${index}`);
+    expect(sent).toContain(`DONE ${index}`);
+  }
+  // The newest tool work stays; the oldest is what gives way.
+  expect(sent).toContain("out 11 ");
+  expect(sent).not.toContain("out 0 ");
 });
 
 it("never splits a tool call from its result", () => {

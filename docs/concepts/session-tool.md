@@ -517,7 +517,7 @@ recover their tail.
 finish or time out. The send fails with an error explaining how to collect the result
 with `agents_wait` or start a new child, and no run starts.
 
-Sessions keep their addresses when execution moves between the Gateway, a paired device, and a cloud worker. An OpenClaw worker can send to an authorized parent, child, or sibling using its exact session key, including a target running on the Gateway. The Gateway validates the current session identities, visibility, and any per-agent send-only policy before admitting the target turn; target placement does not grant messaging access. Targets outside both the configured visibility scope and an authorized send-only rule, archived targets, and replaced targets remain denied.
+Sessions keep their addresses when execution moves between the Gateway, a paired device, and a cloud worker. An OpenClaw worker can send to an authorized parent, child, or sibling using its exact session key, including a target running on the Gateway. To send guidance to a busy sibling, use `timeoutSeconds: 0`. The worker uses its own Gateway connection; the parent does not need to forward the message. The Gateway validates the current session identities, visibility, and any per-agent send-only policy before admitting the target turn; target placement does not grant messaging access. Targets outside both the configured visibility scope and an authorized send-only rule, archived targets, and replaced targets remain denied.
 
 Raw `global` family keys resolve within the sending agent's store, or the configured fixed-store owner when agents share a store. A non-default agent's parent and siblings remain reachable under the same messaging policy.
 
@@ -633,12 +633,9 @@ The low-level Gateway `sessions.send` RPC has a different contract: its JSON
 to keep the receiver's configured budget; bound the CLI wait separately with
 [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
-An accepted result keeps target admission separate from reply delivery.
-`targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn;
-`delivery.status` describes only the later reply delivery as `pending` or `skipped`.
-Only a send to your own child, or a self-send, can be `pending`. An inline reply has
-`delivery.status: "skipped"` and starts no additional requester turn.
-Neither field is a target-completion receipt.
+An accepted result does not confirm completion. `targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn.
+Only sends to yourself or your own child can have `delivery.status: "pending"`. Inline replies report `skipped` and start no requester turn.
+For a busy automation, use the returned `sessionKey` with `sessions_history` to find the reply in the original run while its history remains visible.
 If the target accepts the message but the caller's role cannot observe the target's run
 (for example a session-scoped role without `operator.write`), the result is still
 `status: "accepted"`, with `delivery.status: "skipped"` and
