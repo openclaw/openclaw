@@ -152,7 +152,13 @@ describe("pw-role-snapshot", () => {
       '- button "RiverSpruce" [ref=e3]: Spruce now',
       '- button "RiverSpruce" [ref=e4]:',
       "  - text: Copy River",
+      "  - strong: Copy River",
+      "  - emphasis:",
+      "    - text: Spruce now",
       '  - link "Help" [ref=e5]: Support',
+      '  - button "Other" [ref=e7]:',
+      "    - strong: Keep this",
+      "  - strong: River again",
       '- textbox "RiverSpruce" [ref=e6]: Ordinary',
     ].join("\n");
     const result = await redactAiSnapshotFieldValues(raw, async (ref) => ({
@@ -163,6 +169,7 @@ describe("pw-role-snapshot", () => {
     expect(result).not.toMatch(/River|Spruce/);
     expect(result).toContain('link "Help" [ref=e5]: Support');
     expect(result).toContain("[ref=e6]: Ordinary");
+    expect(result).toContain("strong: Keep this");
   });
 
   it("masks sensitive and unreferenced AI snapshot field values", async () => {

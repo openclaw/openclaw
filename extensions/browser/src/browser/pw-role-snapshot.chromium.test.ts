@@ -415,6 +415,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <a href="/two" aria-labelledby="private-name">Spruce <span aria-hidden="true">↗</span></a>
           <button aria-label="RiverSpruce">Copy River</button>
           <button aria-label="RiverSpruce">Spruce now</button>
+          <button aria-label="RiverSpruce"><strong>Copy River</strong></button>
+          <button aria-label="RiverSpruce"><em>Spruce now</em></button>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>Riv</strong><em>er details</em></span><span role="group" aria-label="Spruce"><strong>Spr</strong><em>uce details</em></span></h2>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>River details</strong></span><span role="group" aria-label="Spruce"><em>Spruce details</em></span></h2>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>Details</strong></span><img alt="Spruce"></h2>

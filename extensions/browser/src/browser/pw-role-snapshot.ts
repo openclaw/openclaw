@@ -472,25 +472,38 @@ export async function redactAiSnapshotFieldValues(
     }
   }
   fragments.flush();
-  // Fragment matching can mask a name late. Only rewrite that control's own
-  // scalar and direct text rows, never another control's subtree or input value.
-  for (const { lineIndex, values } of fields) {
-    if (!maskedControls.has(lineIndex)) {
-      continue;
-    }
-    for (const { index, head } of values) {
-      if (ordinaryValueRows.has(index)) {
+  // Names can be masked during fragment flush. Inherit that decision through
+  // formatting, but start a fresh scope for every nested interactive control.
+  if (maskedControls.size) {
+    const controls: Array<{ depth: number; masked: boolean }> = [];
+    for (const [index, line] of lines.entries()) {
+      const depth = getIndentLevel(line);
+      while (controls.length && controls.at(-1)!.depth >= depth) {
+        controls.pop();
+      }
+      const parsed = parseSnapshotLine(line);
+      if (!parsed) {
         continue;
       }
-      const line = lines[index]!;
-      if (index !== lineIndex) {
-        lines[index] = head + REDACTED_FIELD_VALUE;
+      const control = INTERACTIVE_ROLES.has(parsed.role);
+      if (control) {
+        controls.push({ depth, masked: maskedControls.has(index) });
+      }
+      if (!controls.at(-1)?.masked || ordinaryValueRows.has(index)) {
         continue;
       }
-      const tail = parseSnapshotLine(line)?.tail;
-      if (tail?.startsWith(": ") && line.endsWith(tail)) {
-        lines[index] = line.slice(0, line.length - tail.length + 2) + REDACTED_FIELD_VALUE;
+      const { tail, nameToken, prefix } = parsed;
+      let maskedLine = line;
+      if (tail.startsWith(": ") && line.endsWith(tail)) {
+        maskedLine = line.slice(0, line.length - tail.length + 2) + REDACTED_FIELD_VALUE;
       }
+      if (!control && nameToken) {
+        const token = line.startsWith("'", prefix.length)
+          ? nameToken.replaceAll("'", "''")
+          : nameToken;
+        maskedLine = maskedLine.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
+      }
+      lines[index] = maskedLine;
     }
   }
   return lines.join("\n");
