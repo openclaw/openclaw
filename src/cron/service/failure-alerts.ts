@@ -751,6 +751,7 @@ function maybeEmitFailureAlert(
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...(plainOnly ? { plainOnly: true as const } : {}),
+    ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,

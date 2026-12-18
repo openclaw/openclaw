@@ -178,7 +178,9 @@ export async function inRun<T>(
 export function createCronFixture(
   listConfiguredChannels: () => Promise<string[]> = async () => [],
   config: OpenClawConfig = cfg,
-  deps: Partial<Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent">> = {},
+  deps: Partial<
+    Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent" | "sendCronFailureAlert">
+  > = {},
 ) {
   const storePath = path.join(stateDir, "cron", "jobs.json");
   cron = new CronService({
