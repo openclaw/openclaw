@@ -18,11 +18,16 @@ export function sdkWorkDeadline(root, sample, env = process.env) {
   if (
     env.GITHUB_REPOSITORY !== "openclaw/openclaw" ||
     env.GITHUB_WORKFLOW !== "CI Planner Benchmark" ||
-    !["sdk-producer", "sdk-consumer"].includes(env.GITHUB_JOB ?? "")
+    !["sdk-producer", "sdk-consumer", "sdk-root"].includes(env.GITHUB_JOB ?? "")
   ) {
     return undefined;
   }
-  if (!sdkBudgetSampleMatchesJob(env, sample)) {
+  const matchesJob =
+    env.GITHUB_JOB === "sdk-root"
+      ? ["baseline", "candidate"].includes(env.SDK_VARIANT ?? "") &&
+        ["cold", "warm"].some((cohort) => sample === `root-${env.SDK_VARIANT}-${cohort}`)
+      : sdkBudgetSampleMatchesJob(env, sample);
+  if (!matchesJob) {
     throw new Error("Invalid companion deadline sample");
   }
   const file = path.join(root, ".artifacts/ci-sdk-benchmark", sample, "deadline.txt");

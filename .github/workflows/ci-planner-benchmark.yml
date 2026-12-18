@@ -1132,6 +1132,7 @@ jobs:
           import os from 'node:os';
           import { pathToFileURL } from 'node:url';
           const root = process.cwd();
+          const workDeadline = Date.now() + 12 * 60_000;
           const harness = path.join(process.env.GITHUB_WORKSPACE, 'harness');
           const { measureSdkPhase } = await import(pathToFileURL(path.join(harness, 'scripts/perf/ci-sdk-phase-measure.mjs')));
           const { readSdkOutputIdentity } = await import(pathToFileURL(path.join(harness, 'scripts/perf/ci-sdk-run-report.mjs')));
@@ -1141,17 +1142,36 @@ jobs:
           const memory = readProcessMemoryCapacity({});
           const groups = readProcessCgroupV2Snapshot({}, { includeMemoryDetails: true, requireFullHierarchy: true });
           if (memory.unresolved || memory.capacityBytes < 7 * 1024 ** 3 || !groups?.length) throw new Error('Unqualified memory or cgroup hierarchy');
-          if (!/^SwapTotal:\s+0 kB$/m.test(fs.readFileSync('/proc/meminfo', 'utf8'))) throw new Error('Swap is enabled');
+          const readSwap = () => ({
+            hostTotal: Number(/^SwapTotal:\s+(\d+) kB$/m.exec(fs.readFileSync('/proc/meminfo', 'utf8'))?.[1]),
+            groups: groups.map(({ directory }) => {
+              const read = (name) => { try { return fs.readFileSync(path.join(directory, name), 'utf8').trim(); } catch { return null; } };
+              return { directory, max: read('memory.swap.max'), current: read('memory.swap.current') };
+            }),
+          });
+          const requireNoSwap = (swap) => {
+            if (swap.hostTotal !== 0 && !swap.groups.some((group) => group.max === '0' && group.current === '0')) throw new Error('Workload swap is enabled or unknown');
+          };
+          const initialSwap = readSwap();
+          requireNoSwap(initialSwap);
           if (fs.existsSync('packages/plugin-sdk/dist') || fs.existsSync('.artifacts/extension-package-boundary/plugin-sdk.json')) throw new Error('Unexpected warm SDK input');
           await ensureKyselyTypes(root);
           const output = '.artifacts/ci-sdk-root';
           fs.mkdirSync(output, { recursive: true });
-          const selection = { workloadSha: process.env.WORKLOAD_SHA, harnessSha: process.env.HARNESS_SHA, runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, variant: process.env.SDK_VARIANT, memory, groups, identities: {} };
+          const selection = { workloadSha: process.env.WORKLOAD_SHA, harnessSha: process.env.HARNESS_SHA, runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, variant: process.env.SDK_VARIANT, memory, groups, workDeadline, initialSwap, swap: {}, identities: {} };
           fs.writeFileSync(path.join(output, 'preflight.json'), JSON.stringify(selection) + String.fromCharCode(10));
           for (const cohort of ['cold', 'warm']) {
             const sample = 'root-' + process.env.SDK_VARIANT + '-' + cohort;
+            const sampleDir = path.join('.artifacts/ci-sdk-benchmark', sample);
+            fs.mkdirSync(sampleDir, { recursive: true });
+            fs.writeFileSync(path.join(sampleDir, 'deadline.txt'), String(workDeadline), { flag: 'wx' });
             for (const phase of ['prepare', 'validate']) {
+              const before = readSwap();
+              requireNoSwap(before);
               const status = await measureSdkPhase([phase, '1', sample]);
+              const after = readSwap();
+              selection.swap[cohort + '-' + phase] = { before, after };
+              requireNoSwap(after);
               if (status !== 0) throw new Error(phase + ' failed: ' + status);
               const receipt = JSON.parse(fs.readFileSync(path.join('.artifacts/ci-sdk-benchmark', sample, phase + '.json'), 'utf8'));
               if (!receipt.resourceCaptureComplete) throw new Error('Incomplete resource evidence');

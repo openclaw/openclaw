@@ -74,6 +74,20 @@ and validation, cold and exact-warm cohorts, and the provider's job timings.
 Use at least five interleaved baseline/candidate pairs. Preserve unsuccessful
 samples and stop when the acceptance rule is violated.
 
+The `sdk-roots` workflow mode captures one cold and one warm preparation for one
+pinned revision per dispatch. Alternate baseline and candidate dispatches until
+five complete A/B pairs are available. Each fresh runner prepares common
+database types before timing and validates SDK output after each preparation.
+The four phases share a 12-minute work deadline inside the 15-minute measurement
+step, leaving time to preserve failed receipts and upload evidence. Swap must be
+disabled either on the host or by an effective ancestor cgroup with no current
+swap use.
+
+This mode captures evidence; job success is not performance qualification.
+The collector must check quota, hierarchy and limit stability, zero OOM deltas,
+raw file hashes, work counts, and the declared source identities before comparing
+metrics. Different SDK revisions may intentionally have different output hashes.
+
 The existing **CI Planner Benchmark** workflow has an explicit `benchmark=sdk`
 mode. Select `sdk_variant=baseline` or `sdk_variant=candidate`; the workflow
 maps these to frozen commits. Each dispatch runs five cold stripes, followed by

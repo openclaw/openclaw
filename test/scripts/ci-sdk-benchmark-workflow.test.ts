@@ -65,12 +65,14 @@ describe("SDK root preparation", () => {
       try {
         const harness = path.join(root, "harness/scripts/perf");
         const workload = path.join(root, "workload");
+        const cgroup = path.join(root, "cgroup");
         mkdirSync(harness, { recursive: true });
+        mkdirSync(cgroup);
         mkdirSync(path.join(workload, "scripts/lib"), { recursive: true });
         const preload = path.join(root, "preload.mjs");
         writeFileSync(
           preload,
-          "import os from 'node:os';import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';Object.defineProperty(process,'arch',{value:'x64'});os.availableParallelism=()=>4;const read=fs.readFileSync;fs.readFileSync=(file,...args)=>file==='/proc/meminfo'?'SwapTotal: 0 kB\\n':read.call(fs,file,...args);syncBuiltinESMExports();",
+          "import os from 'node:os';import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';Object.defineProperty(process,'arch',{value:'x64'});os.availableParallelism=()=>4;const read=fs.readFileSync;fs.readFileSync=(file,...args)=>file==='/proc/meminfo'?'SwapTotal: '+(process.env.SDK_HOST_SWAP==='1'?'1024':'0')+' kB\\n':read.call(fs,file,...args);syncBuiltinESMExports();",
         );
         writeFileSync(
           path.join(workload, "scripts/generate-kysely-types.mts"),
@@ -78,7 +80,7 @@ describe("SDK root preparation", () => {
         );
         writeFileSync(
           path.join(workload, "scripts/lib/process-memory.mts"),
-          "export function readProcessMemoryCapacity(){return {capacityBytes:8*1024**3,unresolved:false};}export function readProcessCgroupV2Snapshot(){return [{}];}\n",
+          "export function readProcessMemoryCapacity(){return {capacityBytes:8*1024**3,unresolved:false};}export function readProcessCgroupV2Snapshot(){return [{directory:process.env.SDK_RESOURCE}];}\n",
         );
         writeFileSync(
           path.join(harness, "ci-sdk-run-report.mjs"),
@@ -103,8 +105,13 @@ export async function measureSdkPhase([phase,,sample]) {
             cwd: workload,
           }).status,
         ).toBe(0);
-        for (const failure of ["none", "gap", "rebuild"]) {
+        for (const failure of ["none", "gap", "rebuild", "cgroup-swap", "enabled-swap"]) {
           rmSync(path.join(workload, ".artifacts"), { recursive: true, force: true });
+          writeFileSync(
+            path.join(cgroup, "memory.swap.max"),
+            failure === "enabled-swap" ? "max" : "0",
+          );
+          writeFileSync(path.join(cgroup, "memory.swap.current"), "0");
           const trace = path.join(root, failure);
           const result = runWorkflowShellScript(step.run!, {
             cwd: workload,
@@ -114,10 +121,35 @@ export async function measureSdkPhase([phase,,sample]) {
               SDK_TRACE: trace,
               SDK_GAP: failure === "gap" ? "1" : "0",
               SDK_REBUILD: failure === "rebuild" ? "1" : "0",
+              SDK_HOST_SWAP: failure.endsWith("swap") ? "1" : "0",
+              SDK_RESOURCE: cgroup,
               NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
             },
           });
-          expect(result.status, result.stderr).toBe(failure === "none" ? 0 : 1);
+          const succeeds = failure === "none" || failure === "cgroup-swap";
+          expect(result.status, result.stderr).toBe(succeeds ? 0 : 1);
+          if (failure === "enabled-swap") {
+            expect(() => readFileSync(trace)).toThrow();
+            continue;
+          }
+          if (succeeds) {
+            const selected = JSON.parse(
+              readFileSync(path.join(workload, ".artifacts/ci-sdk-root/selection.json"), "utf8"),
+            );
+            for (const cohort of ["cold", "warm"]) {
+              expect(
+                Number(
+                  readFileSync(
+                    path.join(
+                      workload,
+                      `.artifacts/ci-sdk-benchmark/root-baseline-${cohort}/deadline.txt`,
+                    ),
+                    "utf8",
+                  ),
+                ),
+              ).toBe(selected.workDeadline);
+            }
+          }
           const calls = readFileSync(trace, "utf8").trim().split("\n");
           expect(calls).toEqual(
             failure === "gap"

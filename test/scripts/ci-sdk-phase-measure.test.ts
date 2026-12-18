@@ -57,7 +57,7 @@ export async function runManagedCommand(options) {
     child.emit('exit', 137);
     return 137;
   }
-  if (process.env.SDK_FIXTURE_OUTCOME === 'expired-consumer') {
+  if (['expired-consumer', 'expired-root'].includes(process.env.SDK_FIXTURE_OUTCOME)) {
     throw new Error('expired consumer must not spawn a native command');
   }
   if (process.env.SDK_FIXTURE_OUTCOME === 'boundary-timeout') {
@@ -108,6 +108,7 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
         ["timeout", "key", 124, null],
         ["boundary-timeout", "boundary-compile", 124, null],
         ["expired-consumer", "extensions", 124, null],
+        ["expired-root", "prepare", 124, null],
         ["killed", "restore", 137, 137],
         ["diagnostic", "core", 125, 1],
         ["missing-cgroup", "core", 137, 137],
@@ -116,8 +117,13 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
         ["timing-missing", "core", 137, 137],
         ["missing-clock", "core", 137, 137],
       ] as const) {
-        const sample = outcome === "expired-consumer" ? "sdk-consumer-central-exact" : outcome;
-        if (outcome === "expired-consumer") {
+        const sample =
+          outcome === "expired-consumer"
+            ? "sdk-consumer-central-exact"
+            : outcome === "expired-root"
+              ? "root-baseline-cold"
+              : outcome;
+        if (outcome === "expired-consumer" || outcome === "expired-root") {
           const output = path.join(root, ".artifacts/ci-sdk-benchmark", sample);
           mkdirSync(output, { recursive: true });
           writeFileSync(path.join(output, "deadline.txt"), String(Date.now() - 1));
@@ -162,6 +168,14 @@ process.exitCode = status;
             env: {
               ...process.env,
               SDK_FIXTURE_OUTCOME: outcome,
+              ...(outcome === "expired-root"
+                ? {
+                    GITHUB_REPOSITORY: "openclaw/openclaw",
+                    GITHUB_WORKFLOW: "CI Planner Benchmark",
+                    GITHUB_JOB: "sdk-root",
+                    SDK_VARIANT: "baseline",
+                  }
+                : {}),
               ...(outcome === "expired-consumer"
                 ? {
                     GITHUB_REPOSITORY: "openclaw/openclaw",
