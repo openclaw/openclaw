@@ -671,7 +671,7 @@ describe("sessions_send communication boundary", () => {
     ["unlinked without consent", false, false, false, ["send", "receive"], true],
   ] as const)(
     "consumes only each endpoint's explicit session consent: %s",
-    async (_name, sourceConsent, targetConsent, tightened, expected, automation = false) => {
+    async (_name, sourceConsent, targetConsent, tightened, expected, automation?: boolean) => {
       if (automation) {
         state.config = { session: { communication: { send: "ask", receive: "ask" } } };
       }
