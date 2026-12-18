@@ -85,7 +85,7 @@ function readWorktreeSlotCountInDatabase(db: EngineConnection): number {
   ).rows;
   return rows.reduce((count, row) => {
     if (row.id === null) {
-      return count + Number(row.live);
+      return count + row.live;
     }
     const slot = decodeSlot({ ...row, lease_key: row.id });
     return count + Number(slot.state === "pending");
