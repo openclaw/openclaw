@@ -404,7 +404,12 @@ export function registerStatusHealthSessionsCommands(program: Command) {
     .description("Export completed SQLite trajectory runs or acknowledge verified uploads")
     .option("--agent <id>", "Agent whose local trajectory store to use (required)")
     .option("--output-dir <path>", "Private destination directory for the archive")
-    .option("--raw", "Export unredacted runtime events as stored", false)
+    .option(
+      "--list",
+      "List pending run identifiers as JSON without writing artifacts (requires --raw)",
+      false,
+    )
+    .option("--raw", "Allow unredacted runtime events or private run identifiers", false)
     .option("--after <cursor>", "Resume after a cursor returned by the exporter")
     .option("--limit-runs <count>", "Maximum whole runs to export (default: 128)")
     .option("--max-logical-bytes <size>", "Maximum uncompressed bytes to export (default: 128mb)")

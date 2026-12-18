@@ -115,7 +115,7 @@ built, and calls a participant's cell makes are refused the same way. Under the 
 Code Mode, so a session that uses Code Mode lists different tools for the owner
 and a participant.
 
-An isolated cron run and a Side chat question each start their own request series.
+An isolated cron run starts its own request series. `/btw` and Side chat questions fork the session and reuse its request series.
 They list only the tools allowed for that run. A memory flush reuses matching
 session prompts and tools without widening what it can execute; overflow recovery
 and flushes without a usable pin keep their smaller request.

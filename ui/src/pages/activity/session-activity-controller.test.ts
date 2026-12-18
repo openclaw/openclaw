@@ -364,6 +364,23 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("reads a new recap revision only when recording its queued attempt", async () => {
+    const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
+    const next = row("agent:main:next");
+    await startBackfill([...first, next], updating(next));
+
+    const readRevision = vi.fn(() => 1);
+    Object.defineProperty(controller.result!.sessions[20]!.activitySummary!, "updatedAt", {
+      get: readRevision,
+    });
+    held.resolve(updating(...first));
+    await waitForSummary(20, "updating");
+
+    expect(readRevision).toHaveBeenCalledTimes(1);
+    expectEnsure(next);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("indexes only matching keys and keeps agents distinct in queued recap batches", async () => {
     const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
     const target = row("shared");
