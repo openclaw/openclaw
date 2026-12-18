@@ -87,6 +87,8 @@ vi.mock("./session-accessor.sqlite-reclamation.js", () => ({
 
 vi.mock("./session-cold-storage-worker.js", () => ({
   assertSessionColdSourceCurrent: () => {},
+  prepareColdBatchCommit: () => assert.fail("unexpected batch preparation"),
+  prepareColdSweepNavigation: () => assert.fail("unexpected sweep preparation"),
   mutateSessionColdTranscriptInWorker: () => ({
     archivedTranscripts: 0,
     externalizedTranscripts: 0,
