@@ -129,7 +129,10 @@ export function projectSessionMessagePayload(params: {
   }
   if (
     readChatHistoryReplyMessageId(message) ||
-    (messageRunId && isOpenClawDeliveryMirrorAssistantMessage(rawMessage))
+    (messageRunId &&
+      isOpenClawDeliveryMirrorAssistantMessage(rawMessage) &&
+      (params.sessionSnapshot?.hasActiveRun !== true ||
+        asOptionalRecord(message.openclawDeliveryMirror)?.final !== false))
   ) {
     return { projectionState, requiresHistoryReset: true };
   }
