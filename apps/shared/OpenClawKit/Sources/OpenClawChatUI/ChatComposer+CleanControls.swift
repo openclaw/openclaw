@@ -531,6 +531,7 @@ extension OpenClawChatComposer {
     }
 
     private var cleanInlineModelDisabledHint: String? {
+        if let reason = self.viewModel.composerDraftSettingsLockReason { return reason }
         if !self.viewModel.composerModelMutationAvailable {
             #if os(iOS)
             return String(localized: "You don’t have permission to change the model.")

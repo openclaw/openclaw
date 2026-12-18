@@ -30,6 +30,7 @@ extension OpenClawChatViewModel {
         var replacesStoredDraftKey: String?
         var insertingAttachmentIDs: Set<OpenClawPendingAttachment.ID> = []
         var isApplying = false
+        var moving = false
     }
 
     struct NewChatComposer {
@@ -172,6 +173,54 @@ extension OpenClawChatViewModel {
         self.applyComposerDraft(text: "", attachments: [])
     }
 
+    func moveComposerToFreshSession(_ fresh: NewChatDraft) {
+        guard let source = self.composerDraftKey, let store = self.composerDraftStore else {
+            let input = self.input
+            self.input = ""
+            self.newChatDraft = fresh
+            self.switchSession(to: fresh.key)
+            self.input = input
+            return
+        }
+        let destination = self.composerSessionKey(for: fresh.key)
+        self.flushComposerDraftText()
+        let savedAttachments = self.attachments
+        let storage = self.composerDraftStorage
+        self.composerDraftSync.moving = true
+        self.isSubmittingDraft = true
+        self.chainComposerDraftWrite { [weak self] in
+            guard let self else { return }
+            let revision = self.composerRevisionsBySession[source, default: 0]
+            let moved = await store.saveComposerDraftText(
+                key: destination,
+                text: self.input,
+                revision: revision,
+                movingFrom: (storage.key ?? source, savedAttachments.compactMap { storage.positions[$0.id] }))
+            if moved { storage.key = destination }
+            self.composerDraftSync.moving = false
+            self.isSubmittingDraft = false
+            guard !self.isTransportDetached, self.composerDraftKey == source else { return }
+            if moved {
+                let input = self.input
+                let attachments = self.attachments
+                let currentRevision = self.composerRevisionsBySession[source, default: 0]
+                self.composerDraftSync.savedRevision = currentRevision
+                self.newChatDraft = fresh
+                self.adoptCreatedSession(fresh.key)
+                self.cancelComposerDraftLoad()
+                self.composerDraftKey = destination
+                self.composerRevisionsBySession[destination] = currentRevision
+                self.composerDraftSync.savedRevision = revision
+                self.composerDraftStorage = storage
+                self.applyComposerDraft(text: input, attachments: attachments)
+            } else {
+                self.errorText = String(localized: "Couldn’t move this draft. Choose the project again to retry.")
+            }
+            self.composerAttachmentsChanged(from: savedAttachments)
+            self.flushComposerDraftText()
+        }
+    }
+
     func cancelComposerDraftLoad() {
         self.composerDraftSync.load?.cancel()
         self.composerDraftSync.load = nil
@@ -181,6 +230,7 @@ extension OpenClawChatViewModel {
     /// Saves now instead of after the typing pause, e.g. when iOS backgrounds
     /// the app, and retries attachments whose earlier save failed.
     public func flushComposerDraftText() {
+        guard !self.composerDraftSync.moving else { return }
         self.saveVisibleComposerDraft()
         guard let key = self.composerDraftKey, !self.isTransportDetached else { return }
         for attachment in self.attachments where self.composerDraftStorage.positions[attachment.id] == nil {
@@ -194,7 +244,8 @@ extension OpenClawChatViewModel {
     private func saveVisibleComposerDraft() -> (key: String, text: String, revision: UInt64)? {
         self.composerDraftSync.saveTimer?.cancel()
         self.composerDraftSync.saveTimer = nil
-        guard let store = self.composerDraftStore, let key = self.composerDraftKey, !self.isTransportDetached
+        guard !self.composerDraftSync.moving, let store = self.composerDraftStore,
+              let key = self.composerDraftKey, !self.isTransportDetached
         else { return nil }
         let revision = self.composerRevisionsBySession[key, default: 0]
         guard self.composerDraftSync.savedRevision != revision else { return nil }
@@ -444,7 +495,7 @@ extension OpenClawChatViewModel {
     }
 
     func composerAttachmentsChanged(from previous: [OpenClawPendingAttachment]) {
-        guard !self.composerDraftSync.isApplying else { return }
+        guard !self.composerDraftSync.isApplying, !self.composerDraftSync.moving else { return }
         self.clearComposerNotice()
         guard let store = self.composerDraftStore, !self.isTransportDetached,
               let key = self.composerDraftKey

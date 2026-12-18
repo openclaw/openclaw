@@ -300,6 +300,8 @@ final class TalkModeManager {
     private var interruptOnSpeech: Bool = true
     private var gatewaySpeechLocaleID: String?
     private var mainSessionKey: String = "main"
+    @ObservationIgnored
+    var newChatDraftProjectPreparation: (@MainActor (String) async -> Bool)?
     private var fallbackVoiceId: String?
     private var lastPlaybackWasPCM: Bool = false
     private var speechGeneration = 0
@@ -806,6 +808,10 @@ final class TalkModeManager {
         }
     }
 
+    private static var draftProjectFailureMessage: String {
+        String(localized: "Couldn’t start a chat in this project. Choose another project, or try again.")
+    }
+
     func start(afterNativeReply: Bool = false) async {
         #if DEBUG
         // The fixture has no microphone or Gateway behind it; a real start would replace its state.
@@ -857,9 +863,7 @@ final class TalkModeManager {
         let bypassRealtime = self.bypassRealtimeOnNextStart
         self.bypassRealtimeOnNextStart = false
         if self.runtimeRoute.usesRealtime, !bypassRealtime {
-            let realtimeStart = self.runtimeRoute == .realtimeRelay
-                ? await self.startRealtimeRelayIfAvailable(attemptID: attemptID)
-                : await self.startRealtimeIfAvailable(attemptID: attemptID)
+            let realtimeStart = await self.startRealtimeForCurrentDraft(attemptID: attemptID)
             switch realtimeStart {
             case .started, .ignored:
                 self.nativeSpeechActive = false
@@ -2197,6 +2201,15 @@ final class TalkModeManager {
             return
         }
         guard self.isCurrentTranscriptProcessing(generation) else { return }
+        if let preparation = self.newChatDraftProjectPreparation,
+           await !preparation(context.sessionKey)
+        {
+            guard self.isCurrentTranscriptProcessing(generation) else { return }
+            let status = Self.draftProjectFailureMessage
+            streamingOwner.terminalStatus = (status, .idle, .localized(status), .replyFailed)
+            GatewayDiagnostics.log("talk: project preparation failed; turn not sent")
+            return
+        }
         // The message is what the person said and nothing else: chat history shows it as their turn on every
         // client. chat.send has no per-turn instruction field, so the spoken-style note and the interruption
         // point stay off the wire (as in the Control UI's Talk) until the Gateway can carry them separately.
@@ -2396,6 +2409,22 @@ final class TalkModeManager {
         if let ownedTask {
             await ownedTask.value
         }
+    }
+
+    private func startRealtimeForCurrentDraft(attemptID: Int) async -> RealtimeStartResult {
+        if let prepare = self.newChatDraftProjectPreparation {
+            let key = self.mainSessionKey
+            let prepared = await prepare(key)
+            guard self.isCurrentStartAttempt(attemptID), self.mainSessionKey == key else { return .ignored }
+            guard prepared else {
+                let status = Self.draftProjectFailureMessage
+                self.setStatus(status, phase: .idle, watchPresentation: .localized(status), issue: .replyFailed)
+                return .ignored
+            }
+        }
+        return self.runtimeRoute == .realtimeRelay
+            ? await self.startRealtimeRelayIfAvailable(attemptID: attemptID)
+            : await self.startRealtimeIfAvailable(attemptID: attemptID)
     }
 
     private func startRealtimeIfAvailable(
@@ -2906,6 +2935,7 @@ final class TalkModeManager {
         shouldApply: @escaping @MainActor @Sendable () -> Bool = { true }) async
     {
         guard self.gatewayConnected,
+              !OpenClawChatViewModel.isProjectDraftKey(self.mainSessionKey),
               self.realtimeSession == nil,
               self.realtimeRelaySession == nil,
               !self.isEnabled
@@ -4698,6 +4728,10 @@ extension TalkModeManager {
 
     func _test_activeRealtimeVoiceSessionId() -> String? {
         self.activeRealtimeVoiceSessionId
+    }
+
+    func _test_waitForRealtimePrefetch() async {
+        await self.realtimePrefetchTask?.value
     }
 
     func _test_hasPrefetchedRealtimeSession() -> Bool {

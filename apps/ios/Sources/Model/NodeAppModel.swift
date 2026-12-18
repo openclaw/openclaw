@@ -827,6 +827,7 @@ final class NodeAppModel {
         self.watchChatStorageWarning ?? self.watchChatAdmissionWarning
     }
 
+    @ObservationIgnored private var lastWatchChatDeliveryContext: OpenClawWatchChatDeliveryContext?
     @ObservationIgnored private var watchReplyCoordinator: WatchReplyCoordinator?
     private(set) var heldWatchMessages: [OpenClawWatchMessageEntry] = []
     @ObservationIgnored private var preparedWatchJournal: OpenClawWatchMessageJournal?
@@ -1582,6 +1583,14 @@ final class NodeAppModel {
         self.watchMessagingService = watchMessagingService
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
+        self.talkMode.newChatDraftProjectPreparation = { [weak self] sessionKey in
+            if let viewModel = self?.chatPresentation.viewModel, viewModel.sessionKey == sessionKey {
+                return await viewModel.prepareNewChatDraftProjectForTurn(focusedSessionKey: sessionKey)
+            }
+            guard let self else { return false }
+            let target = IOSGatewayChatTransport.sessionTarget(for: sessionKey, selectedAgentID: self.chatAgentId)
+            return await self.hasRequiredProjectBinding(for: target.sessionKey)
+        }
         // Apply committed registry changes before another UI action can resolve chat ownership.
         let center = NotificationCenter.default
         let registryChanged = GatewaySettingsStore.gatewayRegistryDidChange
@@ -7199,6 +7208,7 @@ extension NodeAppModel {
     }
 
     private func retireWatchMessageJournal() {
+        self.lastWatchChatDeliveryContext = nil
         self.watchReplyCoordinator?.stop()
         self.watchReplyCoordinator = nil
         self.heldWatchMessages = []
@@ -7298,6 +7308,21 @@ extension NodeAppModel {
         kind == .quickReply ? "low" : nil
     }
 
+    private func hasRequiredProjectBinding(
+        for key: String,
+        watchTarget: OpenClawWatchChatDeliveryContext? = nil) async -> Bool
+    {
+        guard OpenClawChatViewModel.isProjectDraftKey(key) else { return true }
+        if let route = await self.operatorSession.currentRoute(ifGatewayID: watchTarget?.gatewayStableID) {
+            let bound = await OpenClawChatViewModel.projectBinding(for: key) {
+                try await self.operatorSession.request($0, ifCurrentRoute: route)
+            }
+            if let bound { return bound }
+        }
+        guard let watchTarget else { return false }
+        return self.lastWatchChatDeliveryContext == watchTarget
+    }
+
     private func makeWatchChatDeliveryContext(
         sessionKey: String,
         agentID: String?,
@@ -7330,6 +7355,8 @@ extension NodeAppModel {
                 deliverySessionKey: target.sessionKey,
                 sessionRoutingContract: route.routingIdentity.contract)
             try OpenClawWatchChatDeliveryCodec.validateContext(context)
+            guard await self.hasRequiredProjectBinding(for: target.sessionKey, watchTarget: context)
+            else { return nil }
             return context
         } catch {
             return nil
@@ -7361,6 +7388,7 @@ extension NodeAppModel {
         let message = self.makeWatchAppSnapshot(chatPreview: chatPreview, chatDeliveryContext: context)
         do {
             guard shouldContinue() else { return }
+            self.lastWatchChatDeliveryContext = context
             _ = try await self.watchMessagingService.syncAppSnapshot(message)
             if deliveryGeneration != self.gatewayConnectGeneration {
                 await self.syncWatchAppSnapshot(reason: "\(reason)_route_repair")

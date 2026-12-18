@@ -146,8 +146,11 @@ extension OpenClawChatViewModel {
         Task { await self.fetchSessions(limit: limit, sessionSnapshot: context) }
     }
 
-    func generatedNewSessionKey(agentID explicitAgentID: String? = nil) -> String {
-        let baseKey = "ios-\(UUID().uuidString.lowercased())"
+    static let projectDraftKeyPrefix = "ios-project-"
+
+    func generatedNewSessionKey(agentID explicitAgentID: String? = nil, forProject: Bool = false) -> String {
+        let prefix = forProject ? Self.projectDraftKeyPrefix : "ios-"
+        let baseKey = prefix + UUID().uuidString.lowercased()
         guard let agentID = explicitAgentID ??
             OpenClawChatSessionKey.agentID(from: sessionKey) ??
             explicitSessionAgentID ??
@@ -1201,12 +1204,26 @@ extension OpenClawChatViewModel {
     }
 }
 
+public struct OpenClawChatDraftProject: Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let worktree: Bool?
+
+    public init(id: String, name: String, worktree: Bool?) {
+        self.id = id
+        self.name = name
+        self.worktree = worktree
+    }
+}
+
 extension OpenClawChatViewModel {
     /// A new conversation has a stable local address before its first submission.
     /// Keeping it out of the roster avoids empty server-side sessions on navigation.
     struct NewChatDraft {
         let key: String
         let agentID: String?
+        var project: OpenClawChatDraftProject?
+        var projectApplied = false
         var settings = OpenClawChatSessionSettingsPatch()
         var settingsApplied = false
         var requestsComposerFocus = false
@@ -1227,9 +1244,93 @@ extension OpenClawChatViewModel {
         }
     }
 
+    public static func isProjectDraftKey(_ key: String) -> Bool {
+        guard let local = key.split(separator: ":").last,
+              local.hasPrefix(Self.projectDraftKeyPrefix)
+        else { return false }
+        return UUID(uuidString: String(local.dropFirst(Self.projectDraftKeyPrefix.count))) != nil
+    }
+
+    public var requiresNewChatDestination: Bool {
+        #if os(iOS)
+        self.newChatDraft?.key != self.sessionKey && self.projectBindingConfirmed != true &&
+            Self.isProjectDraftKey(self.sessionKey) &&
+            ChatPayloadDecoding.trimmedNonEmptyString(self.activeSessionEntry()?.projectId) == nil
+        #else
+        return false
+        #endif
+    }
+
+    public var restoredDraftBindingUnknown: Bool {
+        self.requiresNewChatDestination && self.projectBindingConfirmed == nil
+    }
+
+    public static func projectBinding(
+        for key: String,
+        request: (OpenClawChatGatewayRequest) async throws -> Data) async -> Bool?
+    {
+        struct Descriptor: Decodable {
+            let session: OpenClawChatSessionEntry?
+        }
+        let lookup = OpenClawChatGatewayRequest(
+            method: "sessions.describe",
+            params: ["key": .init(key)],
+            timeoutMs: 4000)
+        guard let data = try? await request(lookup),
+              let descriptor = try? JSONDecoder().decode(Descriptor.self, from: data)
+        else { return nil }
+        guard let entry = descriptor.session, entry.key == key else { return false }
+        return ChatPayloadDecoding.trimmedNonEmptyString(entry.projectId) != nil
+    }
+
+    func resolveRestoredDraftBinding(for session: SessionSnapshot) async {
+        guard self.requiresNewChatDestination, let gateway = self.transport as? any OpenClawChatGatewayTransport
+        else { return }
+        let confirmed = await Self.projectBinding(for: self.composerSessionKey(for: session.key)) {
+            try await gateway.requestChatGateway($0)
+        }
+        guard self.isCurrentSession(session), self.requiresNewChatDestination else { return }
+        self.projectBindingConfirmed = confirmed
+    }
+
     public var isNewChatDraft: Bool {
-        self.newChatDraft?.key == self.sessionKey &&
-            !self.messages.contains(where: { $0.role == "user" })
+        self.requiresNewChatDestination || (self.newChatDraft?.key == self.sessionKey &&
+            !self.messages.contains(where: { $0.role == "user" }))
+    }
+
+    public var newChatDraftProject: OpenClawChatDraftProject? {
+        self.newChatDraft?.key == self.sessionKey ? self.newChatDraft?.project : nil
+    }
+
+    public var canChangeNewChatDraftAgent: Bool {
+        !self.requiresNewChatDestination && !self.isSubmittingDraft && self.newChatDraftProject == nil
+    }
+
+    public var canSelectNewChatDraftProject: Bool {
+        guard !self.isSubmittingDraft, self.composerDraftStore == nil || self.composerDraftKey != nil
+        else { return false }
+        return (self.requiresNewChatDestination && !self.isLoading) ||
+            (self.isNewChatDraft && self.newChatDraft?.projectApplied == false)
+    }
+
+    public func selectNewChatDraftProject(_ project: OpenClawChatDraftProject?, for key: String) {
+        guard self.canSelectNewChatDraftProject, self.sessionKey == key else { return }
+        let draft: NewChatDraft
+        if self.requiresNewChatDestination {
+            draft = NewChatDraft(key: key, agentID: OpenClawChatSessionKey.agentID(from: key) ?? self.selectedAgentID)
+        } else {
+            guard let current = self.newChatDraft, current.project != project else { return }
+            draft = current
+        }
+        guard self.canCreateSessionForImmediateSwitch() else { return }
+        let freshKey = self.generatedNewSessionKey(agentID: draft.agentID, forProject: project != nil)
+        var fresh = NewChatDraft(
+            key: freshKey,
+            agentID: draft.agentID,
+            requestsComposerFocus: draft.requestsComposerFocus)
+        fresh.project = project
+        fresh.settings = draft.settings
+        self.moveComposerToFreshSession(fresh)
     }
 
     func newChatDraftSettingsLease(for target: ModelPatchTarget) -> OpenClawChatSessionSettingsRouteLease? {
@@ -1277,6 +1378,62 @@ extension OpenClawChatViewModel {
             verboseLevel: entry.verboseLevel,
             permissionMode: entry.permissionMode,
             toolOverrides: entry.toolOverrides)
+    }
+
+    func prepareNewChatDraftProject(
+        for session: SessionSnapshot,
+        attachments: [OpenClawPendingAttachment] = []) async -> Bool
+    {
+        if self.sessionKey == session.key, self.requiresNewChatDestination {
+            self
+                .errorText =
+                String(localized: "Choose a project or Agent workspace before sending this restored draft.")
+            return false
+        }
+        guard let draft = self.newChatDraft, draft.key == session.key,
+              let project = draft.project, !draft.projectApplied
+        else { return true }
+        guard self.isCurrentSession(session) else { return false }
+        if !self.healthOK {
+            await self.pollHealthIfNeeded(force: true, sessionSnapshot: session)
+        }
+        guard self.isCurrentSession(session) else { return false }
+        guard self.healthOK else {
+            self.errorText = String(localized: "Connect to start this chat in the selected project.")
+            return false
+        }
+        guard await self.validateAttachmentBudgetForSend(attachments, session: session),
+              self.newChatDraft?.key == draft.key, self.newChatDraft?.project == project
+        else { return false }
+        do {
+            try await self.transport.createDraftProjectSession(
+                key: draft.key,
+                agentID: session.deliveryAgentID,
+                projectID: project.id,
+                worktree: project.worktree)
+            guard self.isCurrentSession(session) else { return false }
+            self.projectBindingConfirmed = true
+            self.newChatDraft?.projectApplied = true
+            return true
+        } catch {
+            if self.isCurrentSession(session) {
+                self.reportFailure(
+                    String(localized: "Couldn’t start a chat in this project. Choose another project, or try again."),
+                    error,
+                    while: "create project chat")
+            }
+            return false
+        }
+    }
+
+    public func prepareNewChatDraftProjectForTurn(focusedSessionKey: String) async -> Bool {
+        guard self.sessionKey == focusedSessionKey,
+              self.requiresNewChatDestination || self.newChatDraft?.key == focusedSessionKey
+        else { return true }
+        guard !self.isSubmittingDraft else { return false }
+        self.isSubmittingDraft = true
+        defer { self.isSubmittingDraft = false }
+        return await self.prepareNewChatDraftProject(for: self.currentSessionSnapshot())
     }
 
     func prepareNewChatDraftSettings(for session: SessionSnapshot) async -> Bool {

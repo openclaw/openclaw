@@ -288,7 +288,8 @@ extension OpenClawChatViewModel {
     }
 
     private var hasUnsettledAttachments: Bool {
-        attachmentOwnerIsActive() ||
+        self.composerDraftSync.moving ||
+            attachmentOwnerIsActive() ||
             isSendingAttachmentDraft ||
             attachmentStagingCount > 0 ||
             attachments.contains { composerDraftStorage.positions[$0.id] == nil }

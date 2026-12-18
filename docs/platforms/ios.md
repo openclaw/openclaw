@@ -130,15 +130,21 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 ## Chat
 
-Chat is the single text-and-voice surface. Selecting a session opens its chat; tap the chat title and choose **Dashboard** to open its dashboard.
+Select a session for text and voice chat. Tap its title → **Dashboard**.
 
-- **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
-- **Not sent**: tap it or touch and hold the message for **Try Again**, **Edit**, or **Discard**. If the final attempt is rejected, the text returns to the composer with **Not sent: … Your message is back in the composer.** **May not have sent** means delivery is uncertain; retrying can send a duplicate.
-- **While a reply runs**: Send uses the Gateway's [queue mode](/concepts/queue) and `/steer` works as a slash command. Touch and hold Send for **Steer Now** or **Queue Next**.
-- **Message actions**: touch and hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, and **Rewind to Here**. **Listen** uses Gateway `tts.speak` and falls back to on-device speech. It is disabled during Talk, push-to-talk, dictation, or voice-note recording, and playback stops when one of them starts.
-- **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
-- **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
-- **Diagrams**: fenced `mermaid` blocks render as zoomable diagrams. Local source builds generate the renderer during `pnpm ios:gen`; run `pnpm install` from the repository root first.
+- **Offline outbox**: queues up to 50 text messages per Gateway for 48 hours and sends them in order on reconnect. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
+- **Not sent**: tap or hold the message for **Try Again**, **Edit**, or **Discard**. Final rejection returns the text to the composer: **Not sent: … Your message is back in the composer.** **May not have sent** means retrying could send a duplicate.
+- **While a reply runs**: Send follows Gateway [queue mode](/concepts/queue). Use `/steer`, or hold Send for **Steer Now** or **Queue Next**.
+- **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation, and voice-note recording stop and disable playback.
+- **Reasoning and tools**: reasoning requires `/reasoning on` and **Settings → Chat → Show reasoning & tool activity**. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
+- **Link icons**: the Gateway fetches site icons. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` for plain link icons.
+- **Diagrams**: fenced `mermaid` blocks are zoomable. For source builds, run `pnpm install` from the repository root before `pnpm ios:gen` generates the renderer.
+
+### Start a chat in a project
+
+In **New Chat → Choose project**, search Gateway projects, then choose **Current checkout** or **New worktree** if offered. **Agent workspace** skips project selection. Your first message uses this destination. Sidebar groups only organize chats.
+
+When reopening an unconfirmed project draft, even an empty one, choose again. If the Gateway can't verify the chat, reconnect and retry or select **New chat in Agent workspace**.
 
 ### Attachments
 
