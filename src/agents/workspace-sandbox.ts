@@ -16,10 +16,12 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import type { resolveSandboxContext } from "./sandbox/context.js";
 import {
   type resolveSandboxRuntimeStatus,
+  resolvePreparedSandboxRuntimeStatus,
   resolveSessionSandboxGrant,
   type SandboxExecutionGrant,
   withSandboxRuntimeStatusInWorker,
 } from "./sandbox/runtime-status.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { recordRegistryWorktreeActivity } from "./worktrees/registry.js";
@@ -143,6 +145,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   let fullAccessConsentSessionId: string | undefined;
   let grant: SandboxExecutionGrant | undefined;
   let placementRequired = false;
+  let placementToolPolicy: SandboxToolPolicy | undefined;
   if (params.sessionKey?.trim()) {
     const entry = await readSessionEntryReadOnlyInWorker(
       {
@@ -163,6 +166,18 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         sessionKey,
         entry,
       }) !== undefined;
+    if (params.nativePlacementSandbox) {
+      // A placed session keeps the sandbox tool policy it would get locally
+      // (the same policy tools.effective previews); otherwise it gets the
+      // placement's Gateway-local surface.
+      const ordinary = resolvePreparedSandboxRuntimeStatus({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        preparedSessionEntry: entry ?? null,
+      });
+      placementToolPolicy = ordinary.sandboxed ? ordinary.toolPolicy : undefined;
+    }
     if (sandboxSessionKey !== sessionKey) {
       grant = resolveSessionSandboxGrant({
         cfg: params.config,
@@ -213,8 +228,12 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
       assertCurrent();
       const sandbox =
         (params.nativePlacementSandbox &&
-          (placementRequired
-            ? { ...params.nativePlacementSandbox, required: true as const }
+          (placementRequired || placementToolPolicy
+            ? {
+                ...params.nativePlacementSandbox,
+                ...(placementRequired ? { required: true as const } : {}),
+                ...(placementToolPolicy ? { tools: placementToolPolicy } : {}),
+              }
             : params.nativePlacementSandbox)) ??
         (sandboxRuntime && sandboxRuntimeStatus
           ? await sandboxRuntime.resolveSandboxContext({
