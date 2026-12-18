@@ -30,7 +30,11 @@ import {
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
-import { matchesOpenClawIdJob, suspendedCronProfile } from "../service/openclaw-id-impact.js";
+import {
+  matchesOpenClawIdJob,
+  requiresCronRecreation,
+  suspendedCronProfile,
+} from "../service/openclaw-id-impact.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -104,7 +108,7 @@ export function planCronJobMutation(
         result.skipped.push({ id, reason: "changed" });
       } else if (job.state.runningAtMs !== undefined) {
         result.skipped.push({ id, reason: "running" });
-      } else if (job.streamSandbox || job.pluginCommand !== undefined) {
+      } else if (requiresCronRecreation(job) || job.pluginCommand !== undefined) {
         result.skipped.push({ id, reason: "approval-required" });
       } else {
         try {

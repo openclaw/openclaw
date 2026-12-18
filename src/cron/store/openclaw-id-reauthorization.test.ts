@@ -3,6 +3,7 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
 import { resolveCronOperatorExecutionRevision } from "../service/jobs-tool-policy.js";
+import { requiresCronRecreation } from "../service/openclaw-id-impact.js";
 import {
   makeCronStreamOperatorSnapshot,
   makeCronStreamSandboxTarget,
@@ -81,6 +82,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
     { ...original, id: "no-process-source", schedule: { kind: "stream", command: ["echo"] } },
     { ...original, id: "disabled", openClawIdSuspension: { ...lineage, wasEnabled: false } },
   ];
+  expect(jobs.filter(requiresCronRecreation).map((job) => job.id)).toEqual(["sandbox"]);
   const reviewed = jobs.map((job) => ({
     id: job.id,
     revision: resolveCronJobConfigRevision(job),

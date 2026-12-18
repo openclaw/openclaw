@@ -22,6 +22,10 @@ export function cronStreamRequester(job: CronStoredJob) {
   return source.kind === "gateway" ? source.snapshot : source;
 }
 
+export function requiresCronRecreation(job: CronStoredJob) {
+  return Boolean(job.streamSandbox);
+}
+
 export function suspendedCronProfile(job: CronStoredJob) {
   if (!job.openClawIdSuspension) {
     return undefined;
