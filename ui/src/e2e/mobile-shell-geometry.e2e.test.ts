@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import {
   waitForControlUiFrameLayout,
   waitForControlUiProofSurface,
@@ -230,6 +231,37 @@ async function visualViewport(
 }
 
 suite.define(() => {
+  it("keeps the full canvas when rotation leaves a negative visual viewport offset", async () => {
+    const viewport = { width: 867, height: 669 };
+    await suite.withPage(
+      { viewport, hasTouch: true, isMobile: true, colorScheme: "dark" },
+      async ({ page }) => {
+        const dir = createControlUiE2eArtifactDir("duo-rotation");
+        const sessionKey = "agent:main:rotation";
+        await installMockGateway(page, {
+          sessionKey,
+          historyMessages: [{ role: "assistant", content: "Ready to continue." }],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await page.getByText("Ready to continue.").first().waitFor();
+        await page.addStyleTag({ content: ":root { --safe-area-bottom: 34px; }" });
+        const shell = page.locator(".shell");
+        for (const offset of [0, -82, 0]) {
+          await page.evaluate((value) => {
+            const visual = window.visualViewport!;
+            Object.defineProperty(visual, "offsetTop", { configurable: true, value });
+            visual.dispatchEvent(new Event("resize"));
+          }, offset);
+          await waitForLayoutSettled(page, ".shell, .agent-chat__composer-shell");
+          if (offset < 0) {
+            await page.screenshot({ path: `${dir}/landscape.png`, animations: "disabled" });
+          }
+          expect((await shell.boundingBox())!.height).toBe(viewport.height - 34);
+        }
+      },
+    );
+  });
+
   it.each([false, true])(
     "keeps a shorter CSS canvas without promoting lvh (VisualViewport missing: %s)",
     async (missing) => {
