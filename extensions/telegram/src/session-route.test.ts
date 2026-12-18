@@ -349,11 +349,11 @@ describe("inspectTelegramConversationRouteOwner", () => {
         },
       ],
     });
-    const inspect = (peerId: string) =>
+    const inspect = (peerId: string, target = "telegram:456:topic:77") =>
       inspectTelegramConversationRouteOwner({
         cfg,
         accountId: "default",
-        conversation: { kind: "direct", peerId, threadId: "77", target: "telegram:456:topic:77" },
+        conversation: { kind: "direct", peerId, threadId: "77", target },
       });
     expect(await inspect("456")).toEqual({ kind: "agent", agentId: "invoices" });
     expect(await inspect("456:topic:77")).toEqual({ kind: "agent", agentId: "invoices" });
@@ -361,6 +361,11 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(await inspect("987:topic:77")).toBeNull();
     expect.soft(await inspect("987")).toBeNull();
     expect.soft(await inspect("tg:default:987")).toBeNull();
+    expect.soft(await inspect("tg:other:456")).toBeNull();
+    expect.soft(await inspect("tg:default:topic:456")).toBeNull();
+    expect.soft(await inspect("tg:default:456")).toEqual({ kind: "agent", agentId: "invoices" });
+    const reply = await inspect("456", "telegram:987");
+    expect.soft(reply).toEqual({ kind: "agent", agentId: "invoices" });
     expect.soft(await inspect("456:direct-topic:77")).toBeNull();
   });
 

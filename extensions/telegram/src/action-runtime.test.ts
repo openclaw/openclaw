@@ -1308,6 +1308,10 @@ describe("Telegram registered action authority and input contracts", () => {
     const addressed = { target: "telegram:456:topic:77", threadId: "77" };
     expect(observed.resolve({ ...addressed, peerId: "456" })?.target).toBe("456:topic:77");
     expect.soft(observed.resolve({ ...addressed, peerId: "654" })).toBeUndefined();
+    expect.soft(observed.resolve({ ...addressed, peerId: "tg:other:456" })).toBeUndefined();
+    expect.soft(observed.resolve({ ...addressed, peerId: "@default:456" })).toBeUndefined();
+    const qualified = observed.resolve({ ...addressed, peerId: "telegram:DEFAULT:456" });
+    expect.soft(qualified?.target).toBe("456:topic:77");
     expect.soft(observed.resolve({ ...addressed, peerId: "456:direct-topic:77" })).toBeUndefined();
     expect(observed.resolve(topic)).toMatchObject({ target: "456:topic:77", name: "Confirmed" });
     expect(observed.resolve({ ...bare, threadId: "78" })).toBeUndefined();
