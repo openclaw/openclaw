@@ -101,9 +101,23 @@ it("retries completion when the ledger skips optional bookkeeping", async () => 
   const report = await createSandboxWorkspaceUpdateReporter(context, undefined, true);
   const done = { state: "completed" as const, completed: 1, remaining: 0, warnings: [] };
   mocks.write.mockResolvedValueOnce(undefined);
-  await expect(report?.(done)).rejects.toThrow("history was not recorded");
   await report?.(done);
   expect(mocks.write).toHaveBeenCalledTimes(2);
+  expect(mocks.wake).toHaveBeenCalledTimes(1);
+});
+
+it("bounds final history retries and remains available for a later publication", async () => {
+  const report = await createSandboxWorkspaceUpdateReporter(context, undefined, true);
+  const done = { state: "completed" as const, completed: 1, remaining: 0, warnings: [] };
+  mocks.write
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined);
+  await expect(report?.(done)).rejects.toThrow("history was not recorded");
+  expect(mocks.write).toHaveBeenCalledTimes(3);
+  expect(mocks.wake).not.toHaveBeenCalled();
+  await report?.(done);
+  expect(mocks.write).toHaveBeenCalledTimes(4);
   expect(mocks.wake).toHaveBeenCalledTimes(1);
 });
 

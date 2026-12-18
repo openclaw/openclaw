@@ -1,5 +1,6 @@
 import { attachSharedWorkspaceProgressReporter } from "../agents/sandbox/shared-workspace-progress.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
+import { retryAsync } from "../infra/retry.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import {
@@ -55,25 +56,37 @@ export async function createSandboxWorkspaceUpdateReporter(
       return;
     }
     startedAtMs ??= Date.now();
-    const recorded = await recordUpdateRunStepAsync(
-      trial.runId,
-      {
-        step: SANDBOX_WORKSPACE_PREPARATION_STEP,
-        status:
-          status.state === "completed"
-            ? "completed"
-            : status.state === "pending"
-              ? "pending"
-              : "in_progress",
-        startedAtMs,
-        ...(status.state === "completed" ? { endedAtMs: Date.now() } : {}),
-        detail: `${SANDBOX_WORKSPACE_PREPARATION_NOTICE}\n${formatSandboxWorkspacePreparation(status)}`,
+    const skipped = new Error("Sandbox workspace preparation history was not recorded");
+    await retryAsync(
+      async () => {
+        const recorded = await recordUpdateRunStepAsync(
+          trial.runId,
+          {
+            step: SANDBOX_WORKSPACE_PREPARATION_STEP,
+            status:
+              status.state === "completed"
+                ? "completed"
+                : status.state === "pending"
+                  ? "pending"
+                  : "in_progress",
+            startedAtMs,
+            ...(status.state === "completed" ? { endedAtMs: Date.now() } : {}),
+            detail: `${SANDBOX_WORKSPACE_PREPARATION_NOTICE}\n${formatSandboxWorkspacePreparation(status)}`,
+          },
+          options,
+        );
+        if (!recorded) {
+          throw skipped;
+        }
       },
-      options,
+      {
+        attempts: 3,
+        minDelayMs: 250,
+        maxDelayMs: 1_000,
+        jitter: 0,
+        shouldRetry: (error) => status.state === "completed" && error === skipped,
+      },
     );
-    if (!recorded) {
-      throw new Error("Sandbox workspace preparation history was not recorded");
-    }
     finished = status.state === "completed";
     wakeUpdateRunWatcher(trial.runId);
   };
