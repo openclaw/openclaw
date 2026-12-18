@@ -100,6 +100,7 @@ const repositoryScriptEntries = [
   "src/gateway/legacy-schema40-driver.test-support.ts!",
   // Their source headers document standalone benchmark and measurement commands.
   "scripts/bench-ci-lint-plan.mts!",
+  "scripts/perf/ci-sdk-root-pairs.mjs!",
   "scripts/bench-ci-planner.mts!",
   "scripts/bench-android-release-history.mts!",
   "scripts/bench-ios-release-note-overlap.mjs!",

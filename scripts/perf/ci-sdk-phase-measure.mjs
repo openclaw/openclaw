@@ -140,8 +140,8 @@ export function createSdkLogCapture(write) {
   };
 }
 
-/** @param {string[]} args */
-export async function measureSdkPhase(args) {
+/** @param {string[]} args @param {{deadline?:number}} [options] */
+export async function measureSdkPhase(args, options = {}) {
   const [phase, stripeText, sample] = args;
   const stripe = Number(stripeText);
   const command = sdkPhaseCommand(phase ?? "", stripe);
@@ -218,7 +218,17 @@ export async function measureSdkPhase(args) {
   });
   try {
     fs.writeFileSync(timePath, "", { flag: "wx", mode: 0o600 });
-    const deadline = sdkWorkDeadline(root, sample);
+    const jobDeadline = sdkWorkDeadline(root, sample);
+    if (
+      options.deadline !== undefined &&
+      (!Number.isSafeInteger(options.deadline) || options.deadline <= 0)
+    ) {
+      throw new Error("Invalid SDK phase deadline");
+    }
+    const deadline =
+      options.deadline === undefined
+        ? jobDeadline
+        : Math.min(options.deadline, jobDeadline ?? Infinity);
     const remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
