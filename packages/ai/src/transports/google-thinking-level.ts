@@ -10,3 +10,16 @@ export function googleFlashSupportsMinimalThinking(modelId: string): boolean {
   }
   return Number.parseInt(match[1] ?? "0", 10) < 7;
 }
+
+export function googleModelSupportsMinimalThinking(model: {
+  id: string;
+  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
+}): boolean {
+  if (model.thinkingLevelMap?.minimal === "minimal") {
+    return true;
+  }
+  if (model.thinkingLevelMap?.minimal === null) {
+    return false;
+  }
+  return googleFlashSupportsMinimalThinking(model.id);
+}

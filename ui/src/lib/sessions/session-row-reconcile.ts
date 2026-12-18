@@ -117,19 +117,22 @@ export function preserveRosterPresentationMetadata(
   ) {
     return incoming;
   }
-  const incomingAgentId = sessionAgentId(incoming, null);
-  const existingAgentId = sessionAgentId(existing, null);
-  if (incomingAgentId && existingAgentId && incomingAgentId !== existingAgentId) {
-    return incoming;
-  }
   let row = incoming;
   for (const field of ["derivedTitle", "lastMessagePreview", "lastAssistantMessage"] as const) {
-    if (incoming[field] === undefined && existing[field] !== undefined) {
-      if (row === incoming) {
-        row = { ...incoming };
-      }
-      Object.assign(row, { [field]: existing[field] });
+    const value = incoming[field] === undefined ? existing[field] : undefined;
+    if (value === undefined) {
+      continue;
     }
+    if (row === incoming) {
+      const incomingAgentId = sessionAgentId(incoming, null);
+      const existingAgentId = sessionAgentId(existing, null);
+      if (incomingAgentId && existingAgentId && incomingAgentId !== existingAgentId) {
+        return incoming;
+      }
+      row = { ...incoming };
+    }
+    const values: Record<string, unknown> = row;
+    values[field] = value;
   }
   return row;
 }
