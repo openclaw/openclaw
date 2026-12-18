@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { installQueueRuntimeErrorSilencer } from "../../auto-reply/reply/queue.test-helpers.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-accessor.js";
@@ -284,8 +285,7 @@ it(
     const replyText = "Accepted prompt completed after its read acknowledgement";
     mockGetReplyFromConfigOnce(async () => ({ text: replyText }));
 
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const markerQueued = createDeferred();
     const entries = await import("../../config/sessions/session-accessor.sqlite-entry.js");
     const read = entries.loadSessionEntryForAdmission;
@@ -293,8 +293,7 @@ it(
       .spyOn(entries, "loadSessionEntryForAdmission")
       .mockImplementationOnce(async (...args) => {
         const result = await read(...args);
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
         return result;
       });
     const lifecycle = await import("../../sessions/session-controller.lifecycle.js");
@@ -324,10 +323,10 @@ it(
         idempotencyKey: runId,
       });
       expect(accepted).toMatchObject({ ok: true, payload: { status: "started", runId } });
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       patch = rpcReq(ws, "sessions.patch", { key: sessionKey, unread: false });
       await withinTest(markerQueued.promise, signal);
-      resume.resolve();
+      gate.release();
       expect(await withinTest(patch, signal)).toMatchObject({ ok: true });
       expect((await withinTest(final, signal)).payload).toMatchObject({
         message: { content: [{ text: expect.stringContaining(replyText) }] },
@@ -352,7 +351,7 @@ it(
         }),
       ).toMatchObject({ total: 0 });
     } finally {
-      resume.resolve();
+      gate.release();
       await Promise.allSettled([patch, final]);
       readSpy.mockRestore();
       mutationSpy.mockRestore();
