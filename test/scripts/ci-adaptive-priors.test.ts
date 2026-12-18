@@ -215,7 +215,7 @@ describe("adaptive CI prior restore", () => {
     const f = fixture();
     const runs = [
       { ...f.run, id: 30, status: "in_progress", conclusion: null, created_at: cutoff },
-      ...[24, 23, 22, 21].map((id) => ({ ...f.run, id })),
+      ...[24, 23, 22, 21].map((id) => Object.assign({}, f.run, { id })),
       f.run,
     ];
     const fetchImpl: typeof fetch = async (input, init) => {
@@ -253,9 +253,9 @@ describe("adaptive CI prior restore", () => {
     const f = fixture({ ...state, updatedAt: later, producerJobId: 1000 });
     const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
     expect(bundle.candidates).toHaveLength(2);
-    expect(bundle.candidates.map((candidate) => candidate.observations)).toEqual([
-      f.exported,
-      f.exported,
+    expect(bundle.candidates).toEqual([
+      expect.objectContaining({ observations: f.exported }),
+      expect.objectContaining({ observations: f.exported }),
     ]);
     expect(bundle.fallbackReasons).toEqual([]);
   });
@@ -343,7 +343,7 @@ describe("adaptive CI prior restore", () => {
       };
       const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
       expect(bundle.candidates).toHaveLength(2);
-      expect(bundle.candidates.every((candidate) => candidate.runId === 20)).toBe(true);
+      expect(bundle.candidates).toMatchObject([{ runId: 20 }, { runId: 20 }]);
       expect(bundle.restoreFailure).toBeNull();
       expect(newer.requests.filter((request) => request.includes("/actions/jobs/"))).toHaveLength(
         reason === "unfinished" ? 2 : 0,
@@ -377,7 +377,9 @@ describe("adaptive CI prior restore", () => {
     const after: string[] = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
-      if (stopped) after.push(url.pathname);
+      if (stopped) {
+        after.push(url.pathname);
+      }
       if (url.pathname.endsWith("/artifacts/100")) {
         stopped = true;
         return new Response("backoff", { status: 429, headers: { "retry-after": "60" } });
@@ -411,7 +413,7 @@ describe("adaptive CI prior restore", () => {
     };
     const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
     expect(bundle.candidates).toHaveLength(2);
-    expect(bundle.candidates.every((candidate) => candidate.artifactId === 100)).toBe(true);
+    expect(bundle.candidates).toMatchObject([{ artifactId: 100 }, { artifactId: 100 }]);
     expect(bundle.restoreFailure).toBeNull();
     expect(f.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(2);
   });
@@ -433,7 +435,9 @@ describe("adaptive CI prior restore", () => {
     const after: string[] = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
-      if (stopped) after.push(url.pathname);
+      if (stopped) {
+        after.push(url.pathname);
+      }
       if (url.pathname.endsWith(`/actions/${endpoint}`)) {
         stopped = true;
         return new Response("unavailable", {
