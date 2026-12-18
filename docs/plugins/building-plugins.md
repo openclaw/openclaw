@@ -286,6 +286,13 @@ account, thread, and media access policy; local media follows the requesting
 room and sender tool policy of the calling tool. The capability expires when
 the turn ends.
 
+For a verified live Discord request, `readVerifiedDiscordSource?.()` may return
+the Discord account, sender, native channel, guild, and exact channel type.
+Read it inside the tool's `execute` callback. If it returns `undefined`, do not
+infer proof from the destination, saved session metadata, or tool arguments.
+Do not cache the result across calls. These facts do not grant permission or
+replace the invocation's authorization checks.
+
 A tool can retrieve the original wording of a quote with `toolContext.resolveUserMessageExcerpt?.(excerpt)`.
 It returns the matching passage from the authored input for the active model step, including consumed steering. Punctuation and whitespace can differ in the submitted excerpt. Unmatched text returns `undefined`.
 During a tools-based memory flush, the check uses the user messages from the

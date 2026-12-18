@@ -179,6 +179,10 @@ export type GroupHistorySnapshot = {
 };
 
 export type GetReplyOptions = {
+  /** Live adapter facts for this dispatch only. Never copy into saved follow-ups. */
+  verifiedDiscordSource?: import("../channels/inbound-event/verified-requester-source.js").VerifiedDiscordRequesterSource;
+  /** Process-local quiet history, distinct from this request. Only matched, rendered rows
+   * can move to a surviving request in the same group, queue, authority scope and channel buffer. */
   pendingGroupHistory?: {
     owner: symbol;
     key: string;

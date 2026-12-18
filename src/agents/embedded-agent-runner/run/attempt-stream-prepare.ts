@@ -94,6 +94,8 @@ function prepareStream(
     | { assistant: AssistantHistoryMessage; presentation: MessagePresentation }
     | undefined;
   let activeQueueAdmissions = 0;
+  let activeQuestionAdmissions = 0;
+  const sourceScope = attempt.verifiedDiscordSourceScope;
   const isRunStoppedState = (state: ReturnType<typeof input.getRunState>) =>
     !admission.accepting || state.aborted || input.runAbortController.signal.aborted;
   const isRunStopped = () => isRunStoppedState(input.getRunState());
@@ -571,32 +573,56 @@ function prepareStream(
         canInjectMessage,
         questionAuthority(assertCurrent, authorityKind, toolAuthorityPreparation),
         prepareCurrent,
-        supportsUserReplyPromotion ? () => recordUserReply(options) : undefined,
+        sourceScope || supportsUserReplyPromotion
+          ? () => {
+              // Runs synchronously before the queued input is announced to the model loop.
+              sourceScope?.close();
+              if (supportsUserReplyPromotion) {
+                recordUserReply(options);
+              }
+            }
+          : undefined,
         admission,
       );
+    } catch (error) {
+      // A failure is not proof that the queue or pending question never took custody.
+      sourceScope?.close();
+      throw error;
     } finally {
       activeQueueAdmissions--;
     }
   };
-  const claimPendingUserInputAnswer = (
+  const claimPendingUserInputAnswer = async (
     text: string,
     options?: EmbeddedAgentQueueMessageOptions,
     assertCurrent?: () => void,
     authorityKind: InputAuthority["kind"] = assertCurrent ? "source-bound" : "run",
     preparation?: ReplyToolAuthorityPreparation,
-  ) =>
-    claimEmbeddedPendingUserInputAnswer(
-      text,
-      options,
-      attempt.sessionKey,
-      composeInjectionGuard(assertCurrent),
-      questionAuthority(assertCurrent, authorityKind, preparation),
-    ).then((accepted) => {
-      if (accepted && supportsUserReplyPromotion) {
-        recordUserReply(options);
+  ) => {
+    activeQuestionAdmissions++;
+    try {
+      const accepted = await claimEmbeddedPendingUserInputAnswer(
+        text,
+        options,
+        attempt.sessionKey,
+        composeInjectionGuard(assertCurrent),
+        questionAuthority(assertCurrent, authorityKind, preparation),
+      );
+      if (accepted) {
+        sourceScope?.close();
+        if (supportsUserReplyPromotion) {
+          recordUserReply(options);
+        }
       }
       return accepted;
-    });
+    } catch (error) {
+      // If settlement failed, the answer may already be visible. Fail closed.
+      sourceScope?.close();
+      throw error;
+    } finally {
+      activeQuestionAdmissions--;
+    }
+  };
   const cancelPendingUserInput = (
     resolvedBy: string,
     assertCurrent?: () => void,
@@ -736,6 +762,14 @@ function prepareStream(
       throw error;
     }
   }
+
+  sourceScope?.attach(
+    () =>
+      activeQueueAdmissions === 0 &&
+      activeQuestionAdmissions === 0 &&
+      isSteeringAdmissionOpen() &&
+      isCurrentRegistration(),
+  );
 
   return {
     subscription,

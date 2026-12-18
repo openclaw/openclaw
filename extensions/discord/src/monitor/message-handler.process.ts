@@ -672,6 +672,7 @@ async function processDiscordMessageWithHistory(
           },
       replyOptions: {
         pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
+        ...(ctx.verifiedDiscordSource ? { verifiedDiscordSource: ctx.verifiedDiscordSource } : {}),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
         ...(turnAdoptionLifecycle ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle) : {}),
         abortSignal,

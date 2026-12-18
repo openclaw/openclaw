@@ -12,6 +12,7 @@ import {
 } from "../agents/tool-operation-identity.js";
 import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
+import { bindVerifiedDiscordRequesterSource } from "../channels/inbound-event/verified-requester-source.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
@@ -560,6 +561,95 @@ describe("resolvePluginTools optional tools", () => {
       expect(getEventListeners(work.signal, "abort")).toHaveLength(0);
     },
   );
+
+  it("reads verified Discord facts only inside the exact tool invocation", async () => {
+    const source = {
+      version: 1,
+      provider: "discord",
+      accountId: "test-account",
+      senderId: "owner",
+      channelId: "new-channel",
+      guildId: "test-guild",
+      channelType: 0,
+    } as const;
+    let retainedRead: (() => unknown) | undefined;
+    let detachedRead: (() => unknown) | undefined;
+    let sourceIsCurrent = true;
+    let invocationIsCurrent = true;
+    const requester = {
+      accountId: source.accountId as string,
+      nativeChannelId: source.channelId as string,
+    };
+    const entered = createDeferred();
+    const resume = createDeferred();
+    let afterRevocation: unknown = source;
+    setRegistry([
+      createNamedToolEntry("multi", "owned_tool", {
+        factory: (context) => {
+          retainedRead = context.readVerifiedDiscordSource;
+          expect(retainedRead?.()).toBeUndefined();
+          return {
+            ...makeTool("owned_tool"),
+            async execute(callId) {
+              if (callId === "revoked") {
+                expect(retainedRead?.()).toBe(source);
+                entered.resolve();
+                await resume.promise;
+                afterRevocation = retainedRead?.();
+              }
+              await Promise.resolve();
+              detachedRead = AsyncLocalStorage.bind(() => retainedRead?.());
+              return { content: [], details: retainedRead?.() };
+            },
+          };
+        },
+      }),
+    ]);
+    const tool = expectDefined(
+      resolvePluginTools({
+        ...createResolveToolsParams(),
+        assertInvocationCurrent: () => {
+          if (!invocationIsCurrent) throw new Error("fixture invocation closed");
+        },
+        readVerifiedDiscordSource: () =>
+          bindVerifiedDiscordRequesterSource({
+            ...requester,
+            source: sourceIsCurrent ? source : undefined,
+            senderId: source.senderId,
+            provider: "discord",
+            trigger: "user",
+            liveDispatch: true,
+          }),
+      })[0],
+      "Expected the resolved tool",
+    );
+    expect(retainedRead).toBeTypeOf("function");
+    expect(retainedRead?.()).toBeUndefined();
+    await expect(tool.execute("live", { guildId: "untrusted" })).resolves.toMatchObject({
+      details: source,
+    });
+    expect(detachedRead?.()).toBeUndefined();
+    requester.accountId = "wrong-account";
+    await expect(tool.execute("wrong-account", {})).resolves.toMatchObject({ details: undefined });
+    requester.accountId = source.accountId;
+    requester.nativeChannelId = "wrong-channel";
+    await expect(tool.execute("wrong-channel", {})).resolves.toMatchObject({ details: undefined });
+    requester.nativeChannelId = source.channelId;
+    const rejected = expect(tool.execute("revoked", {})).rejects.toThrow(
+      "fixture invocation closed",
+    );
+    await Promise.race([entered.promise, rejected]);
+    invocationIsCurrent = false;
+    resume.resolve();
+    await rejected;
+    expect(afterRevocation).toBeUndefined();
+    invocationIsCurrent = true;
+    sourceIsCurrent = false;
+    await expect(tool.execute("closed", {})).resolves.toEqual({
+      content: [],
+      details: undefined,
+    });
+  });
 
   it("refuses managed tool admission after the captured work owner closes", async () => {
     const execute = vi.fn(async () => ({ content: [] }));

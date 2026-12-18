@@ -3,6 +3,7 @@ import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
+import type { OpenClawPluginToolContext } from "../plugins/tool-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -46,6 +47,8 @@ export type OpenClawSharedToolsOptions = {
   memoryAudience?: MemoryAudience;
   memoryFlush?: Pick<MemoryFlushToolRunContext, "flushId" | "resolveUserMessageExcerpt">;
   nativeChannelId?: string;
+  readVerifiedDiscordSource?: OpenClawPluginToolContext["readVerifiedDiscordSource"];
+  /** Producer-authored bare upload handles mapped to exact sandbox paths. */
   stagedMediaPaths?: ReadonlyMap<string, string>;
   runSessionKey?: string;
   sessionId?: string;

@@ -52,6 +52,7 @@ export function bindPluginToolCallbacks(
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
   runId?: string,
   readActions?: readonly string[],
+  runWithSource?: <T>(execute: () => Promise<T>, signal?: AbortSignal) => Promise<T>,
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
@@ -102,7 +103,8 @@ export function bindPluginToolCallbacks(
             executor
               ? executor(toolCallId, params, executionSignal, onUpdate)
               : tool.execute(toolCallId, params, executionSignal, onUpdate);
-          return signal ? runWithTrackedCancellation(signal, execute) : execute();
+          const call = () => (signal ? runWithTrackedCancellation(signal, execute) : execute());
+          return runWithSource ? runWithSource(call, signal) : call();
         }),
       registry,
     );

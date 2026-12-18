@@ -1,6 +1,7 @@
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
+import type { VerifiedDiscordSourceScope } from "../../../channels/inbound-event/verified-requester-source.js";
 import type {
   SessionContextBudgetStatus,
   SessionSystemPromptReport,
@@ -110,6 +111,8 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 type HarnessAttemptBase = Omit<EmbeddedRunAttemptBase, "toolsAllow"> & ToolGrantOptions;
 
 export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
+  verifiedDiscordSourceScope?: VerifiedDiscordSourceScope;
+  /** The detached source prefix; unlike a side question this never replays a prepared transport. */
   memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
     dispatcher?: "tool-search" | "code-mode";
   };
