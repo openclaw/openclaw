@@ -282,14 +282,9 @@ export function prepareSandboxRegistryClose() {
   const owner = lifetime(context);
   const gateway = owner.retainGateway();
   const detachProgress = attachSharedWorkspaceProgressReporter(context, () =>
-    import("../../update/sandbox-workspace-progress.js")
-      .then(({ createSandboxWorkspaceUpdateReporter }) =>
-        createSandboxWorkspaceUpdateReporter(context),
-      )
-      .catch((error: unknown) => {
-        log.warn(`Could not attach sandbox workspace progress: ${String(error)}`);
-        return undefined;
-      }),
+    import("../../update/sandbox-workspace-progress.js").then(
+      ({ createSandboxWorkspaceUpdateReporter }) => createSandboxWorkspaceUpdateReporter(context),
+    ),
   );
   owner.startHousekeeping(
     async (cursor) =>

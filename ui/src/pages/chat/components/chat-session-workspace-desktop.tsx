@@ -503,7 +503,7 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
     );
   };
   const WorkspaceLoading = () => (
-    <PanelLoadingSkeleton variant="files" label={t("chat.workspaceFiles.loading")} />
+    <PanelLoadingSkeleton variant="files" label={t("chat.workspaceFiles.loading")} showLabel />
   );
   return (
     <aside

@@ -66,7 +66,35 @@ describe("shared workspace preparation progress", () => {
     const progress = createSharedWorkspaceProgress(publish);
     const finish = await progress.begin("root", "Moving shared workspace files");
     await finish({ completed: true });
+    await progress.plan([], ["root"]);
     expect(progress.snapshot()?.state).toBe("completed");
-    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledTimes(3);
+  });
+
+  it("waits for discovery before publishing terminal preparation", async () => {
+    const publish = vi.fn().mockResolvedValue(undefined);
+    const progress = createSharedWorkspaceProgress(publish);
+    const finish = await progress.begin("first", "Moving shared workspace files");
+    await finish({ completed: true });
+    expect(progress.snapshot()).toMatchObject({ state: "pending", completed: 1, remaining: 0 });
+    await progress.plan(["second"], ["first"]);
+    expect(progress.snapshot()).toMatchObject({ state: "pending", completed: 1, remaining: 1 });
+    await progress.complete("second");
+    expect(progress.snapshot()).toMatchObject({ state: "completed", completed: 2, remaining: 0 });
+  });
+
+  it("retries an unchanged completion after publication fails", async () => {
+    const publish = vi.fn().mockResolvedValue(undefined);
+    const progress = createSharedWorkspaceProgress(publish);
+    await progress.plan(["root"], []);
+    publish.mockRejectedValueOnce(new Error("update ledger unavailable"));
+    await progress.complete("root");
+    await progress.plan([], ["root"]);
+    expect(publish).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({ state: "completed", completed: 1, remaining: 0 }),
+    );
+    await progress.plan([], ["root"]);
+    expect(publish).toHaveBeenCalledTimes(3);
   });
 });

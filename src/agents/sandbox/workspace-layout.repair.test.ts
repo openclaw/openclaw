@@ -506,6 +506,7 @@ it.each([false, true])(
       "Retiring sandbox retained-shared-checkout",
     );
     await finish();
+    await captureSharedWorkspaceProgress().plan([await fs.realpath(workspaceDir)], []);
     await ensureSandboxWorkspaceLayout(
       { config, workspaceDir, assertCurrent: owner.assertCurrent },
       await selectSandbox(config),

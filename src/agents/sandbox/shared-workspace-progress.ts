@@ -19,6 +19,7 @@ const log = createSubsystemLogger("sandbox");
 export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter) {
   const roots = new Map<string, Root>();
   let announced = false;
+  let discovered = false;
   let published = "";
   let tail = Promise.resolve();
   const root = (key: string) => {
@@ -30,7 +31,7 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
     return value;
   };
   const snapshot = (): SandboxWorkspacePreparation | undefined => {
-    if (!roots.size) {
+    if (!roots.size && !announced) {
       return undefined;
     }
     const entries = [...roots.values()];
@@ -44,7 +45,7 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
     return {
       state: active.length
         ? "running"
-        : remaining
+        : remaining || !discovered
           ? entries.some((entry) => !entry.ready && entry.warning)
             ? "blocked"
             : "pending"
@@ -55,22 +56,28 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
       warnings,
     };
   };
-  const emit = async () => {
-    const status = snapshot();
+  const emit = async (force = false) => {
+    const status =
+      snapshot() ??
+      (discovered
+        ? { state: "completed" as const, completed: 0, remaining: 0, warnings: [] }
+        : undefined);
     if (!status) {
       return;
     }
     const key = JSON.stringify(status);
-    if (key === published) {
-      return tail;
-    }
-    published = key;
     if (!announced && status.remaining) {
       announced = true;
       log.info(SANDBOX_WORKSPACE_PREPARATION_NOTICE);
     }
     tail = tail
-      .then(() => publish(status))
+      .then(async () => {
+        if (!force && key === published) {
+          return;
+        }
+        await publish(status);
+        published = key;
+      })
       .catch((error: unknown) => {
         log.warn(`Could not publish sandbox workspace preparation: ${formatErrorMessage(error)}`);
       });
@@ -78,6 +85,8 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
   };
   return {
     snapshot,
+    hasWork: () => announced,
+    republish: () => emit(true),
     async plan(
       pending: readonly string[],
       completed: readonly string[],
@@ -98,6 +107,7 @@ export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressRe
       for (const key of pending) {
         root(key).ready = false;
       }
+      discovered = true;
       await emit();
     },
     async begin(key: string, operation: string) {
@@ -176,12 +186,17 @@ export function readSharedWorkspaceProgress(): SandboxWorkspacePreparation | und
 
 export function attachSharedWorkspaceProgressReporter(
   context: OpenClawStateWorkerContext,
-  createReporter: () => Promise<SharedWorkspaceProgressReporter | undefined>,
+  createReporter: (hasWork: boolean) => Promise<SharedWorkspaceProgressReporter | undefined>,
 ) {
   const owner = progressOwner(context);
   let pending: Promise<SharedWorkspaceProgressReporter | undefined> | undefined;
-  const reporter = () => (pending ??= createReporter());
+  const reporter = () =>
+    (pending ??= createReporter(owner.progress.hasWork()).catch((error: unknown) => {
+      pending = undefined;
+      throw error;
+    }));
   owner.reporter = reporter;
+  void owner.progress.republish();
   return () => {
     if (owner.reporter === reporter) {
       owner.reporter = undefined;

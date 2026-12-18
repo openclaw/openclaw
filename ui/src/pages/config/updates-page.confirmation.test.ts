@@ -24,12 +24,14 @@ function mountUpdates(request: RequestFn, version: string, overrides: { nowMs?: 
     },
   });
   const overlays = createApplicationOverlays(harness.gateway);
-  const context = completeConfigContext({
-    gateway: harness.gateway,
+  const context: ApplicationContext = {
+    ...completeConfigContext({
+      gateway: harness.gateway,
+      config: { current: { serverVersion: "1.0.0" }, subscribe: () => () => undefined },
+    } as unknown as ApplicationContext),
     overlays,
-    config: { current: { serverVersion: "1.0.0" }, subscribe: () => () => undefined },
     nativeDeviceSettings: null,
-  } as unknown as ApplicationContext);
+  };
   const mounted = mountSolid(() =>
     createComponent(UpdatesPage, {
       ...createUpdatesViewProps({ configObject: {} }),

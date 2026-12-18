@@ -154,7 +154,7 @@ export async function migrateSharedWorkspaceFiles(params: {
   const destinationRelative = path.relative(source.rootReal, destination.rootReal);
   const key = migrationKey(source.rootReal, destination.rootReal);
   if (await sharedWorkspaceFilesMigrated(key)) {
-    return;
+    return undefined;
   }
   return await withFileLock(
     `${context.admission.databasePath}.${key.replace(":", "-")}`,
@@ -166,7 +166,7 @@ export async function migrateSharedWorkspaceFiles(params: {
     async () => {
       assertCurrent();
       if (await sharedWorkspaceFilesMigrated(key)) {
-        return;
+        return undefined;
       }
       const config = params.config ?? (await captureRuntimeConfigAsyncReader({ assertCurrent })());
       const sourceRoot = resolveSandboxHostPathViaExistingAncestor(source.rootReal);

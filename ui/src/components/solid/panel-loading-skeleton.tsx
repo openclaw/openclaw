@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import panelStyles from "../../styles/panel-loading-skeleton.css?inline";
 
 export type PanelLoadingSkeletonVariant =
@@ -116,6 +116,7 @@ function skeletonNodes(nodes: readonly SkeletonNode[]): JSX.Element {
 export function PanelLoadingSkeleton(props: {
   variant?: PanelLoadingSkeletonVariant;
   label: string;
+  showLabel?: boolean;
   compact?: boolean;
   overlay?: boolean;
 }) {
@@ -130,7 +131,14 @@ export function PanelLoadingSkeleton(props: {
         </div>
       );
     }
-    return skeletonNodes(layouts[current] ?? layouts.files);
+    return (
+      <>
+        <Show when={props.showLabel}>
+          <p class="panel-loading-label">{props.label}</p>
+        </Show>
+        {skeletonNodes(layouts[current] ?? layouts.files)}
+      </>
+    );
   };
 
   return (

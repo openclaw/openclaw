@@ -1,3 +1,4 @@
+import { attachSharedWorkspaceProgressReporter } from "../agents/sandbox/shared-workspace-progress.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
@@ -7,12 +8,25 @@ import {
   SANDBOX_WORKSPACE_PREPARATION_STEP,
   type SandboxWorkspacePreparation,
 } from "../shared/sandbox-workspace-preparation.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
-import { readTrial, resolvePrefix } from "./store.js";
+import { readTrial, resolvePrefix, type Trial } from "./store.js";
 
-export async function createSandboxWorkspaceUpdateReporter(context: OpenClawStateWorkerContext) {
-  const trial = await readTrial(resolvePrefix(context.environment));
+export function attachSandboxWorkspaceUpdateTrial(trial: Trial) {
+  const context = captureOpenClawStateWorkerContext();
+  const captured = { ...trial };
+  attachSharedWorkspaceProgressReporter(context, (hasWork) =>
+    createSandboxWorkspaceUpdateReporter(context, captured, hasWork),
+  );
+}
+
+export async function createSandboxWorkspaceUpdateReporter(
+  context: OpenClawStateWorkerContext,
+  captured?: Trial,
+  includeCompleted = false,
+) {
+  const trial = captured ?? (await readTrial(resolvePrefix(context.environment)));
   if (
     !trial ||
     !["trial", "committed"].includes(trial.phase) ||
@@ -33,7 +47,11 @@ export async function createSandboxWorkspaceUpdateReporter(context: OpenClawStat
   let startedAtMs = previous?.startedAtMs;
   let finished = false;
   return async (status: SandboxWorkspacePreparation) => {
-    if (finished || (!startedAtMs && status.state === "completed")) {
+    if (finished) {
+      return;
+    }
+    if (!startedAtMs && status.state === "completed" && !includeCompleted) {
+      finished = true;
       return;
     }
     startedAtMs ??= Date.now();

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { createSandboxWorkspaceUpdateReporter } from "./sandbox-workspace-progress.js";
+import type { Trial } from "./store.js";
 
 const mocks = vi.hoisted(() => ({ trial: vi.fn(), read: vi.fn(), write: vi.fn(), wake: vi.fn() }));
 vi.mock("./store.js", async (original) => ({
@@ -86,6 +87,35 @@ it("does not rewrite completed history on a later restart", async () => {
   });
   expect(await createSandboxWorkspaceUpdateReporter(context)).toBeUndefined();
   expect(mocks.write).not.toHaveBeenCalled();
+});
+
+it("keeps an update with no preparation work closed to later configuration changes", async () => {
+  const report = await createSandboxWorkspaceUpdateReporter(context);
+  await report?.({ state: "completed", completed: 0, remaining: 0, warnings: [] });
+  await report?.({ state: "running", completed: 0, remaining: 1, warnings: [] });
+  expect(mocks.write).not.toHaveBeenCalled();
+});
+
+it("records work that finished before the active trial attached", async () => {
+  const captured: Trial = {
+    v: 2,
+    runId: "current",
+    phase: "committed",
+    target: "current",
+    previous: "previous",
+    version: "test-version",
+    buildId: "test-build",
+    createdAt: 1,
+    attempts: 1,
+  };
+  mocks.trial.mockResolvedValue({ ...captured, reported: true });
+  const report = await createSandboxWorkspaceUpdateReporter(context, captured, true);
+  await report?.({ state: "completed", completed: 2, remaining: 0, warnings: [] });
+  expect(mocks.write).toHaveBeenCalledWith(
+    "current",
+    expect.objectContaining({ status: "completed", endedAtMs: expect.any(Number) }),
+    expect.anything(),
+  );
 });
 
 it("resumes recorded unfinished maintenance after a restart", async () => {

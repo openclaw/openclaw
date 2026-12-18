@@ -10,6 +10,7 @@ import {
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { captureSharedWorkspaceProgress } from "../agents/sandbox/shared-workspace-progress.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
@@ -226,6 +227,42 @@ async function bootReady(): Promise<void> {
     log: { info: vi.fn() },
   }).finally(dispose);
 }
+
+it("keeps delayed sandbox preparation on its original successful update", async () => {
+  await useState("openclaw-workspace-progress-");
+  openOpenClawStateDatabase();
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  const progress = captureSharedWorkspaceProgress();
+  const first = await progress.begin("first", "Moving shared workspace files");
+  await first({ completed: true });
+  await writeTrial({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at: Date.now() },
+  });
+  await announceReady(null);
+  expect((await readTrial())?.reported).toBe(true);
+  expect((await getUpdateRunAsync(run.runId))?.status).toBe("succeeded");
+  await progress.plan(["second"], ["first"]);
+  const second = await progress.begin("second", "Checking existing sandbox runtimes");
+  await second({ error: new Error("Restore original engine") });
+  expect((await getUpdateRunAsync(run.runId))?.steps).toContainEqual(
+    expect.objectContaining({
+      step: "sandbox-workspaces",
+      status: "in_progress",
+      detail: expect.stringContaining("Restore original engine"),
+    }),
+  );
+  await progress.plan([], ["first", "second"]);
+  const finished = (await getUpdateRunAsync(run.runId))?.steps.find(
+    (step) => step.step === "sandbox-workspaces",
+  );
+  expect(finished).toMatchObject({ status: "completed", endedAtMs: expect.any(Number) });
+  await announceReady(null);
+  expect(
+    (await getUpdateRunAsync(run.runId))?.steps.find((step) => step.step === "sandbox-workspaces"),
+  ).toEqual(finished);
+  expect((await getUpdateRunAsync(run.runId))?.status).toBe("succeeded");
+});
 
 it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(
   "attaches a stuck installer Git wrapper at committed readiness from a %s, outside the service PATH",

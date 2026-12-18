@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { SandboxWorkspacePreparation } from "../../../src/shared/sandbox-workspace-preparation.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -33,6 +34,22 @@ const states: SandboxWorkspacePreparation[] = [
   { state: "completed", completed: 3, remaining: 0, warnings: [] },
 ];
 
+async function saveFrame(
+  name: string,
+  page: Page,
+  frame: Awaited<ReturnType<typeof takeControlUiScreenshotFrame>>,
+) {
+  await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.png);
+  await writeFile(
+    path.join(suite.artifactDir, `${name}.json`),
+    JSON.stringify({
+      viewport: page.viewportSize(),
+      scale: await page.evaluate(() => window.devicePixelRatio),
+      bounds: frame.elements.map((element) => element.bounds),
+    }),
+  );
+}
+
 suite.define(() => {
   it("keeps the Updates page quiet when no preparation is recorded", async () => {
     await suite.withPage(
@@ -47,47 +64,55 @@ suite.define(() => {
         ).toBe(0);
         const frame = await takeControlUiScreenshotFrame(page, timeline, [], {
           animations: "disabled",
+          elements: [timeline],
         });
-        await writeFile(path.join(suite.artifactDir, "no-preparation.png"), frame.png);
+        await saveFrame("no-preparation", page, frame);
       },
     );
   });
 
-  it("explains a first-access wait while Files is preparing", async () => {
-    await suite.withPage(
-      { ...createControlUiE2eContextOptions(), viewport: { width: 390, height: 844 } },
-      async ({ page }) => {
-        const gateway = await installMockGateway(page, {
-          historyMessages: [],
-          heldMethods: ["sessions.files.list"],
-          methodResponses: {
-            "artifacts.list": { artifacts: [] },
-            "sessions.files.list": {
-              sessionKey: "main",
-              root: "/workspace",
-              files: [],
-              browser: { path: "", entries: [] },
-            },
+  it.each([
+    { layout: "mobile", width: 390, height: 844 },
+    { layout: "desktop", width: 1280, height: 900 },
+  ])("explains a first-access wait while Files is preparing ($layout)", async (viewport) => {
+    await suite.withPage({ ...createControlUiE2eContextOptions(), viewport }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        historyMessages: [],
+        heldMethods: ["sessions.files.list"],
+        methodResponses: {
+          "artifacts.list": { artifacts: [] },
+          "sessions.files.list": {
+            sessionKey: "main",
+            root: "/workspace",
+            files: [],
+            browser: { path: "", entries: [] },
           },
-        });
-        await page.goto(`${suite.server.baseUrl}chat`);
-        await openChatSidePanelType(page, "Files");
-        await gateway.waitForRequest("sessions.files.list");
-        const panel = page.locator(".chat-workspace-mobile");
-        const loading = panel.getByText(
-          "Loading workspace files… First access after an upgrade may prepare the workspace.",
-          { exact: true },
-        );
-        await loading.waitFor();
-        const frame = await takeControlUiScreenshotFrame(page, panel, [loading], {
-          animations: "disabled",
-          elements: [panel],
-        });
-        await writeFile(path.join(suite.artifactDir, "first-access.png"), frame.png);
-        await gateway.resolveDeferred("sessions.files.list");
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Files");
+      await gateway.waitForRequest("sessions.files.list");
+      const panel = page.locator(
+        viewport.layout === "mobile" ? ".chat-workspace-mobile" : ".workspace-desktop",
+      );
+      const message =
+        "Loading workspace files… First access after an upgrade may prepare the workspace.";
+      const loading = panel.getByRole("status", { name: message, exact: true });
+      await loading.waitFor();
+      await loading.getByText(message, { exact: true }).waitFor();
+      const frame = await takeControlUiScreenshotFrame(page, panel, [loading], {
+        animations: "disabled",
+        elements: [loading],
+      });
+      await saveFrame(`first-access-${viewport.layout}`, page, frame);
+      await gateway.resolveDeferred("sessions.files.list");
+      await loading.waitFor({ state: "hidden" });
+      if (viewport.layout === "mobile") {
         await panel.getByText("No files match this filter.", { exact: true }).waitFor();
-      },
-    );
+      } else {
+        await panel.locator(".workspace-desktop__catalog").waitFor();
+      }
+    });
   });
 
   it("shows direct-restart maintenance, recovery, and quiet completion", async () => {
@@ -115,7 +140,7 @@ suite.define(() => {
             [section.getByRole("status")],
             { animations: "disabled", elements: [section], scrollTo: section },
           );
-          await writeFile(path.join(suite.artifactDir, `${status.state}.png`), frame.png);
+          await saveFrame(status.state, page, frame);
         }
         expect(await section.textContent()).toContain("doctor --fix");
         await gateway.setMethodResponse("status", {
@@ -136,7 +161,7 @@ suite.define(() => {
           [section.getByRole("status")],
           { animations: "disabled", elements: [section], scrollTo: section },
         );
-        await writeFile(path.join(suite.artifactDir, "recovery.png"), recoveryFrame.png);
+        await saveFrame("recovery", page, recoveryFrame);
         await gateway.setMethodResponse("status", { sandboxWorkspacePreparation: states[3] });
         await expect.poll(() => section.count()).toBe(0);
         expect(await page.locator(".updates-timeline").count()).toBe(1);
@@ -144,9 +169,9 @@ suite.define(() => {
           page,
           page.locator(".updates-timeline"),
           [],
-          { animations: "disabled" },
+          { animations: "disabled", elements: [page.locator(".updates-timeline")] },
         );
-        await writeFile(path.join(suite.artifactDir, "completed.png"), frame.png);
+        await saveFrame("completed", page, frame);
       },
     );
   });
