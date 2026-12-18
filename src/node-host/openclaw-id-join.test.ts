@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   prepare: vi.fn(),
   enroll: vi.fn(),
+  enrollV2: vi.fn(),
   run: vi.fn(),
   install: vi.fn(),
   key: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock("./runtime.js", () => ({ prepareNodeHostRuntime: mocks.prepare }));
 vi.mock("./runner.js", () => ({ runNodeHost: mocks.run }));
 // mock-isolation: signed enrollment is covered against a real HTTP fixture in its own suite.
 vi.mock("./openclaw-id-enrollment.js", () => ({ enrollNode: mocks.enroll }));
+vi.mock("./openclaw-id-v2-enrollment.js", () => ({ enrollNodeV2: mocks.enrollV2 }));
 // mock-isolation: never read or create a real node key from this suite.
 vi.mock("./openclaw-id-transport.js", () => ({ loadNodeTunnelKey: mocks.key }));
 // mock-isolation: never install a real OS service from this suite.
@@ -146,5 +148,55 @@ test("uses the link's Discovery origin when no flag is given, and the flag still
 test("does not install after a runner exits without a successful first hello", async () => {
   mocks.run.mockResolvedValueOnce(undefined);
   await expect(runNodeJoin(link, { service: true })).rejects.toThrow("service was not installed");
+  expect(mocks.install).not.toHaveBeenCalled();
+});
+
+const v2Link = `openclaw-node://build.example/join#${new URLSearchParams({ v: "2", clawId: "c:build", generation: "g2", bindingDigest: "A".repeat(43), inviteId: "fbcf4bfb-3a7f-46b8-b817-22218c9f69bf", secret: "B".repeat(42) + "A" })}`;
+
+test("v2 service join passes the selected manifest and does not hand off the invitation or request capability", async () => {
+  const enrolled = { v: 2, requestId: "synthetic-request-capability" };
+  mocks.enrollV2.mockResolvedValueOnce(enrolled);
+  await runNodeJoin(v2Link, {
+    displayName: "Build",
+    service: true,
+    commands: ["system.run"],
+    discoveryUrl: "https://v2.example/",
+  });
+  expect(mocks.enrollV2).toHaveBeenCalledWith(
+    expect.objectContaining({
+      link: expect.objectContaining({ clawId: "c:build", generation: "g2" }),
+      description: { display_name: "Build", platform: process.platform, ...prepared.manifest },
+      discoveryUrl: "https://v2.example",
+    }),
+  );
+  expect(mocks.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      gatewayTarget: { kind: "openclaw-id", openclawId: enrolled },
+      preparedRuntime: prepared,
+      stopAfterFirstConnect: true,
+    }),
+  );
+  expect(mocks.install).toHaveBeenCalledWith({
+    displayName: "Build",
+    commands: ["system.run"],
+    allCommands: undefined,
+    force: true,
+  });
+  expect(mocks.enroll).not.toHaveBeenCalled();
+  expect(mocks.key).not.toHaveBeenCalled();
+});
+
+test("v2 never falls back to legacy enrollment or service install on refusal", async () => {
+  mocks.enrollV2.mockRejectedValueOnce(new Error("Denied"));
+  await expect(runNodeJoin(v2Link, { service: true })).rejects.toThrow("Denied");
+  await expect(runNodeJoin(v2Link + "&v=1", {})).rejects.toThrow("Invalid");
+  mocks.load.mockResolvedValueOnce({
+    gateway: { kind: "openclaw-id", openclawId: { v: 2, discoveryUrl: "https://v2.example" } },
+  });
+  await expect(runNodeJoin(link, {})).rejects.toThrow("requires a v2 invitation");
+  expect(mocks.enrollV2).toHaveBeenCalledTimes(1);
+  expect(mocks.key).not.toHaveBeenCalled();
+  expect(mocks.enroll).not.toHaveBeenCalled();
+  expect(mocks.run).not.toHaveBeenCalled();
   expect(mocks.install).not.toHaveBeenCalled();
 });

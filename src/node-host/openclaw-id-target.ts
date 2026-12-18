@@ -10,8 +10,10 @@ import {
   type ClawPin,
   type FreshnessState,
 } from "../../packages/openclaw-id-protocol/src/index.js";
+import { parseNodeV2Target, type NodeV2Target } from "./openclaw-id-v2-target.js";
 
-export type NodeHostOpenClawIdTarget = {
+export type NodeV1Target = {
+  v?: never;
   hostname: string;
   pin: ClawPin & { claw_id: string };
   evidence: BindingEvidence;
@@ -20,9 +22,12 @@ export type NodeHostOpenClawIdTarget = {
   freshness?: FreshnessState;
 };
 
-export type SavedNodeHostOpenClawIdTarget = Omit<NodeHostOpenClawIdTarget, "discoveryUrl"> & {
+export type NodeHostOpenClawIdTarget = NodeV1Target | NodeV2Target;
+export type SavedNodeV1Target = Omit<NodeV1Target, "discoveryUrl"> & {
   discoveryUrl?: string;
 };
+
+export type SavedNodeHostOpenClawIdTarget = SavedNodeV1Target | NodeV2Target;
 
 export function parseNodeHostOpenClawIdTarget(value: unknown): NodeHostOpenClawIdTarget {
   return dialableNodeHostOpenClawIdTarget(parseSavedNodeHostOpenClawIdTarget(value));
@@ -41,6 +46,9 @@ export function dialableNodeHostOpenClawIdTarget(
 }
 
 export function parseSavedNodeHostOpenClawIdTarget(value: unknown): SavedNodeHostOpenClawIdTarget {
+  if (isRecord(value) && value.v !== undefined) {
+    return parseNodeV2Target(value);
+  }
   if (
     !isRecord(value) ||
     typeof value.hostname !== "string" ||
@@ -150,6 +158,22 @@ export function sameNodeHostOpenClawIdIdentity(
   a: SavedNodeHostOpenClawIdTarget,
   b: SavedNodeHostOpenClawIdTarget,
 ): boolean {
+  if (a.v === 2 || b.v === 2) {
+    return (
+      a.v === 2 &&
+      b.v === 2 &&
+      a.hostname === b.hostname &&
+      a.clawId === b.clawId &&
+      a.generation === b.generation &&
+      a.bindingDigest === b.bindingDigest &&
+      a.inviteId === b.inviteId &&
+      a.requestId === b.requestId &&
+      a.grantId === b.grantId &&
+      a.scopeDigest === b.scopeDigest &&
+      a.peerKey === b.peerKey &&
+      a.nodeKeyId === b.nodeKeyId
+    );
+  }
   return (
     a.hostname === b.hostname && a.pin.claw_id === b.pin.claw_id && a.pin.root_fp === b.pin.root_fp
   );
