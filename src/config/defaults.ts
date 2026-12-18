@@ -15,6 +15,11 @@ import {
   mergeConfiguredThinkingLevelMap,
 } from "../agents/model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import { SELF_HOSTED_DEFAULT_CONTEXT_WINDOW } from "../agents/self-hosted-provider-defaults.js";
+import {
+  projectOpenAICompatibleDefaults,
+  resolveVendorAlias,
+} from "../agents/vendor-model-alias.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import {
@@ -233,10 +238,19 @@ export function applyModelDefaults(
     const modelIdNormalizationPolicies = manifestRegistry
       ? collectManifestModelIdNormalizationPolicies(manifestRegistry.plugins)
       : undefined;
+    const catalogProviders = new Set(Object.keys(providerConfig).map(normalizeProviderId));
+    for (const provider of Object.values(providerConfig)) {
+      for (const model of provider.models ?? []) {
+        const vendor = resolveVendorAlias(model.id);
+        if (vendor) {
+          catalogProviders.add(vendor.provider);
+        }
+      }
+    }
     const resolveCatalogModel = buildManifestCatalogModelLookup(
       manifestRegistry,
       modelIdNormalizationPolicies,
-      new Set(Object.keys(providerConfig).map(normalizeProviderId)),
+      catalogProviders,
     );
     for (const [providerId, provider] of Object.entries(providerConfig)) {
       const normalizedProvider = materializeConfiguredProviderModelRows(
@@ -266,7 +280,20 @@ export function applyModelDefaults(
         const raw = model as ModelDefinitionLike;
         const id = raw.id;
 
-        const catalogModel = resolveCatalogModel(providerId, id);
+        const api = raw.api ?? providerApi;
+        const exact = resolveCatalogModel(providerId, id);
+        const vendor = !exact && api === "openai-completions" ? resolveVendorAlias(id) : undefined;
+        const defaults =
+          vendor &&
+          projectOpenAICompatibleDefaults(resolveCatalogModel(vendor.provider, vendor.id));
+        const catalogModel: Partial<CatalogSeedModel> | undefined =
+          exact ??
+          (defaults && {
+            ...defaults,
+            api,
+            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
+            ...(raw.reasoning === false && { compat: undefined, thinkingLevelMap: undefined }),
+          });
         const reasoning =
           typeof raw.reasoning === "boolean" ? raw.reasoning : (catalogModel?.reasoning ?? false);
 
@@ -282,7 +309,10 @@ export function applyModelDefaults(
           raw.cost.tieredPricing !== cost.tieredPricing;
         const contextWindow =
           asPositiveFiniteNumber(raw.contextWindow) ??
-          asPositiveFiniteNumber(catalogModel?.contextWindow);
+          asPositiveFiniteNumber(catalogModel?.contextWindow) ??
+          (vendor && ["sglang", "vllm"].includes(normalizeProviderId(providerId))
+            ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW
+            : undefined);
         const contextTokens =
           asPositiveFiniteNumber(raw.contextTokens) ??
           asPositiveFiniteNumber(catalogModel?.contextTokens);
@@ -304,8 +334,6 @@ export function applyModelDefaults(
           contextWindow: maxTokenContextWindow,
           rawMaxTokens,
         });
-        const api = raw.api ?? providerApi;
-
         const matchingCatalog =
           catalogModel &&
           (raw.compat === undefined || raw.thinkingLevelMap === undefined) &&

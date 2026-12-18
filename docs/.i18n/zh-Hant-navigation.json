@@ -449,8 +449,7 @@
                   ]
                 },
                 "zh-TW/plugins/codex-native-plugins",
-                "zh-TW/plugins/codex-supervision",
-                "zh-TW/specs/codex-supervision"
+                "zh-TW/plugins/codex-supervision"
               ]
             },
             "zh-TW/plugins/copilot",
@@ -1014,7 +1013,6 @@
             {
               "group": "設定",
               "pages": [
-                "zh-TW/platforms/mac/dev-setup",
                 "zh-TW/platforms/mac/menu-bar",
                 "zh-TW/platforms/mac/icon",
                 "zh-TW/platforms/mac/permissions",
@@ -1400,7 +1398,6 @@
             "zh-TW/web/notifications",
             "zh-TW/web/dashboard",
             "zh-TW/web/dashboards",
-            "zh-TW/web/dashboard-architecture",
             "zh-TW/web/urls",
             "zh-TW/web/webchat",
             "zh-TW/web/tui",
@@ -1803,8 +1800,6 @@
         {
           "group": "技術參考",
           "pages": [
-            "zh-TW/agent-runtime-architecture",
-            "zh-TW/openclaw-agent-runtime",
             "zh-TW/reference/openclaw-ai",
             "zh-TW/reference/token-use",
             "zh-TW/reference/api-usage-costs",
@@ -1854,8 +1849,7 @@
         {
           "group": "專案與貢獻",
           "pages": [
-            "zh-TW/reference/credits",
-            "zh-TW/reference/pull-request-review-flow"
+            "zh-TW/reference/credits"
           ]
         }
       ]
@@ -1901,21 +1895,6 @@
         {
           "group": "發布流程",
           "pages": [
-            "zh-TW/reference/RELEASING",
-            "zh-TW/reference/full-release-validation",
-            {
-              "group": "完整版本驗證",
-              "pages": [
-                "zh-TW/reference/full-release-validation/dispatch",
-                "zh-TW/reference/full-release-validation/continuation",
-                "zh-TW/reference/full-release-validation/extended-stable",
-                "zh-TW/reference/full-release-validation/stages",
-                "zh-TW/reference/full-release-validation/release-checks",
-                "zh-TW/reference/full-release-validation/profiles",
-                "zh-TW/reference/full-release-validation/evidence"
-              ]
-            },
-            "zh-TW/reference/release-performance-sweep",
             "zh-TW/gateway/security/dependency-locking"
           ]
         }
