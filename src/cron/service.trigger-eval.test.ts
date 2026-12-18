@@ -813,26 +813,12 @@ describe("cron trigger evaluation", () => {
           status,
           completionStatus,
         }));
-      const historyBeforeSecond = completed();
-      expect(historyBeforeSecond).toEqual([{ status: "ok", completionStatus: "succeeded" }]);
-      vi.setSystemTime(saved?.state.nextRunAtMs ?? Date.now() + 60_000);
-      const secondDueRun = await h.cron.run(jobId, "due");
-      expect(
-        {
-          enabledAfterFirst: saved?.enabled,
-          nextRunAtMs: saved?.state.nextRunAtMs,
-          historyBeforeSecond,
-          secondDueRun,
-          historyAfterSecond: completed(),
-        },
-        "alert-only metadata must not repeat a successful once task",
-      ).toMatchObject({
-        enabledAfterFirst: false,
-        nextRunAtMs: undefined,
-        historyBeforeSecond: [{ status: "ok", completionStatus: "succeeded" }],
-        secondDueRun: { ok: true, ran: false },
-        historyAfterSecond: [{ status: "ok", completionStatus: "succeeded" }],
-      });
+      expect(saved?.enabled).toBe(false);
+      expect(saved?.state.nextRunAtMs).toBeUndefined();
+      expect(completed()).toEqual([{ status: "ok", completionStatus: "succeeded" }]);
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(await h.cron.run(jobId, "due")).toEqual({ ok: true, ran: false });
+      expect(completed()).toEqual([{ status: "ok", completionStatus: "succeeded" }]);
     },
   );
 

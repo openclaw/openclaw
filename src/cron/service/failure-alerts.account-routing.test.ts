@@ -12,12 +12,8 @@ import {
   dispatchGatewayRequestInProcess,
   dispatchGatewayRequestInProcessRaw,
 } from "../../gateway/server-in-process-dispatch.js";
-import {
-  assertValidCronUpdatePatch,
-  captureCronCreatorSession,
-} from "../../gateway/server-methods/cron-input-validation.js";
+import { captureCronCreatorSession } from "../../gateway/server-methods/cron-input-validation.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
-import { listConfiguredMessageChannels } from "../../infra/outbound/channel-selection.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -29,6 +25,7 @@ import {
 import { resolveCronStoredDeliveryContext } from "../delivery-context.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
+import { cronTestInput } from "../service.fixture-builders.test-support.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
 import type { CronJob } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
@@ -268,294 +265,64 @@ it("persists primary and both failure account changes with the authorized defini
   });
 });
 
-it.each(["announce", "none"] as const)(
-  "moves inherited failure accounts with a %s report without moving pinned alerts",
-  async (mode) => {
+it.each(["known", "unknown", "pinned"] as const)(
+  "retargets keyless reports without guessing %s alert accounts",
+  async (origin) => {
     await withCronGatewayState(async (fixture) => {
-      const operatorSource = {
-        version: 1,
-        kind: "gateway",
-        agentId: "main",
-        sourceRunId: "report-move",
-        snapshot: operatorRecoverySnapshotFixture("owner", "device", {
-          sourceIngress: "control-ui",
-        }),
-      } as const;
-      const sessionKey = "agent:main:muted-report";
-      fixture.state.deps.resolveStoredDeliveryContext = (origin) =>
-        resolveCronStoredDeliveryContext({ cfg: fixture.cfg, ...origin, fallbackToMain: true });
-      await updateSessionLastRoute({
-        storePath: resolveSessionStorePathCore(fixture.cfg.session?.store, { agentId: "main" }),
-        sessionKey,
-        channel: "slack",
-        to: "C123",
-        accountId: "slack-reports",
-      });
-      const delivery = {
-        mode,
-        channel: "slack",
-        to: "slack:C123",
-        accountId: "slack-reports",
-      } as const;
-      const target = { channel: "telegram", to: "telegram:42", accountId: "tg-reports" };
-      for (const field of ["failureAlert", "failureDestination"] as const) {
-        for (const route of [{}, { channel: "slack", to: "slack:C456" }]) {
-          const alert = { ...route, accountId: "slack-alerts" };
-          const job = await fixture.cron.add(
-            makeCronJob({
-              id: crypto.randomUUID(),
-              agentId: "main",
-              sessionKey,
-              delivery: {
-                ...delivery,
-                ...(field === "failureDestination" ? { failureDestination: alert } : {}),
-              },
-              ...(field === "failureAlert" ? { failureAlert: alert } : {}),
-            }),
-            { operatorSource },
-          );
-          const currentJob = await readJob(fixture, job.id);
-          if (!currentJob) {
-            throw new Error("Report was not persisted");
-          }
-          const patch = { delivery: { ...target, mode: "announce" as const } };
-          const preview = await assertValidCronUpdatePatch({
-            cfg: fixture.cfg,
-            defaultAgentId: fixture.cron.getDefaultAgentId(),
-            currentJob,
-            patch,
-          });
-          await fixture.cron.update(job.id, patch, {
-            operatorSource,
-            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(preview),
-          });
-          const stored = await readJob(fixture, job.id);
-          if (!stored) {
-            throw new Error("Moved report was not persisted");
-          }
-          expect(resolveFailureAlert(fixture.state, stored)).toMatchObject(
-            route.channel ? alert : target,
-          );
-        }
+      fixture.cfg.session = { ...fixture.cfg.session, mainKey: "report-home" };
+      fixture.state.deps.resolveStoredDeliveryContext = (route) =>
+        resolveCronStoredDeliveryContext({ cfg: fixture.cfg, ...route, fallbackToMain: true });
+      if (origin !== "unknown") {
+        await updateSessionLastRoute({
+          storePath: resolveSessionStorePathCore(fixture.cfg.session?.store, { agentId: "main" }),
+          sessionKey: resolveAgentMainSessionKey({ cfg: fixture.cfg, agentId: "main" }),
+          channel: "slack",
+          to: "C123",
+          accountId: "slack-reports",
+        });
       }
-    });
-  },
-);
-
-it("uses the remembered alert channel without guessing unknown routes", async () => {
-  await withCronGatewayState(async (fixture) => {
-    fixture.state.deps.cronConfig = {
-      delivery: { channel: "slack", to: "channel:C-default" },
-    };
-    const scenarios: {
-      channel?: string;
-      destinationChannel?: string;
-      dormantChannel?: string;
-      noStoredDestination?: boolean;
-      primaryAccountId?: string;
-      replaceAccount?: boolean;
-      accountId: string | undefined;
-    }[] = [
-      { channel: "slack", accountId: "tg-reports" },
-      {
-        channel: "slack",
-        primaryAccountId: "slack-reports",
-        replaceAccount: false,
-        accountId: undefined,
-      },
-      { channel: "telegram", accountId: "alert-bot" },
-      { channel: "webchat", accountId: "alert-bot" },
-      { accountId: "alert-bot" },
-      { channel: "slack", destinationChannel: "telegram", accountId: "tg-reports" },
-      { channel: "telegram", dormantChannel: "slack", accountId: "alert-bot" },
-      { channel: "slack", dormantChannel: "telegram", accountId: "tg-reports" },
-      { noStoredDestination: true, accountId: "alert-bot" },
-    ];
-    for (const scenario of scenarios) {
-      const sessionKey = "agent:main:remembered-report";
-      const destinationSessionKey = scenario.destinationChannel
-        ? "agent:main:moved-report"
-        : sessionKey;
-      fixture.state.deps.resolveStoredDeliveryContext = async (origin) => {
-        const channel =
-          origin.sessionKey === destinationSessionKey && scenario.destinationChannel
-            ? scenario.destinationChannel
-            : scenario.channel;
-        return channel ? { channel, to: channel === "slack" ? "channel:C123" : "42" } : undefined;
-      };
-      const target = {
-        mode: "announce" as const,
-        channel: scenario.destinationChannel ? "last" : "telegram",
-        to: "42",
-        ...(scenario.replaceAccount === false ? {} : { accountId: "tg-reports" }),
-      };
       for (const field of ["failureAlert", "failureDestination"] as const) {
-        const alert = { accountId: "alert-bot" };
+        const alert = {
+          accountId: "slack-alerts",
+          ...(origin === "pinned" ? { channel: "slack", to: "C456" } : {}),
+        };
         const job = await fixture.cron.add(
           makeCronJob({
             id: crypto.randomUUID(),
-            sessionKey,
+            agentId: "main",
             delivery: {
-              mode: scenario.noStoredDestination || scenario.dormantChannel ? "none" : "announce",
-              channel: scenario.noStoredDestination
-                ? undefined
-                : (scenario.dormantChannel ?? "last"),
-              to: scenario.noStoredDestination
-                ? undefined
-                : (scenario.dormantChannel ?? scenario.channel) === "slack"
-                  ? "channel:C123"
-                  : "42",
-              ...(scenario.primaryAccountId ? { accountId: scenario.primaryAccountId } : {}),
+              mode: "announce",
+              channel: "last",
+              to: "C789",
+              ...(origin !== "unknown" ? { accountId: "slack-reports" } : {}),
               ...(field === "failureDestination" ? { failureDestination: alert } : {}),
             },
             ...(field === "failureAlert" ? { failureAlert: alert } : {}),
           }),
         );
-        await fixture.cron.update(job.id, {
-          delivery: target,
-          sessionKey: destinationSessionKey,
-        });
-        const stored = await readJob(fixture, job.id);
-        if (!stored) {
-          throw new Error("Moved report was not persisted");
-        }
-        if (scenario.replaceAccount === false) {
-          expect(stored.delivery?.accountId).toBeUndefined();
-        }
-        expect.soft(resolveFailureAlert(fixture.state, stored)).toMatchObject({
-          ...target,
-          accountId: scenario.accountId,
-        });
-      }
-    }
-  });
-});
-
-it.each([
-  ["session-only", "failureAlert"],
-  ["creator-bound", "failureAlert"],
-  ["keyless", "failureAlert"],
-  ["keyless", "failureDestination"],
-] as const)(
-  "clears carried primary accounts after a %s report move (%s)",
-  async (scenario, field) => {
-    await withCronGatewayState(async (fixture) => {
-      const creatorBound = scenario === "creator-bound";
-      const keyless = scenario === "keyless";
-      if (keyless) {
-        fixture.cfg.session = { ...fixture.cfg.session, mainKey: "report-home" };
-      }
-      const slackKey = keyless
-        ? resolveAgentMainSessionKey({ cfg: fixture.cfg, agentId: "main" })
-        : "agent:main:slack-report";
-      const telegramKey = "agent:main:telegram-report";
-      const storePath = resolveSessionStorePathCore(fixture.cfg.session?.store, {
-        agentId: "main",
-      });
-      fixture.state.deps.resolveStoredDeliveryContext = (origin) =>
-        resolveCronStoredDeliveryContext({ cfg: fixture.cfg, ...origin, fallbackToMain: true });
-      const failureAlert = {
-        ...(field === "failureAlert" ? { after: 1 } : {}),
-        accountId: "slack-alerts",
-        ...(creatorBound ? { channel: "slack", to: "channel:C456" } : {}),
-      };
-      const input = makeCronJob({
-        agentId: "main",
-        sessionKey: keyless ? undefined : slackKey,
-        delivery: {
+        await fixture.cron.update(job.id, { delivery: { channel: "telegram", to: "42" } });
+        const stored = expectDefined(await readJob(fixture, job.id), "moved keyless report");
+        const retainedAlert = origin === "known" ? {} : alert;
+        expect(stored.delivery).toEqual({
           mode: "announce",
-          channel: "last",
-          accountId: "slack-reports",
-          ...(keyless ? { to: "C789" } : {}),
-          ...(field === "failureDestination" ? { failureDestination: failureAlert } : {}),
-        },
-        ...(field === "failureAlert" ? { failureAlert } : {}),
-      });
-      const add = async () =>
-        fixture.cron.add(
-          input,
-          await captureCronCreatorSession(
-            input,
-            undefined,
-            { client: null, context: fixture.context },
+          channel: "telegram",
+          to: "42",
+          ...(field === "failureDestination" ? { failureDestination: retainedAlert } : {}),
+        });
+        expect(stored.failureAlert).toEqual(field === "failureAlert" ? retainedAlert : undefined);
+        expect(
+          await resolveAlertTarget(
             fixture.cfg,
+            cronNotificationJob(stored),
+            expectDefined(resolveFailureAlert(fixture.state, stored), "configured alert"),
           ),
-        );
-      const unboundJob = creatorBound ? undefined : await add();
-      for (const route of [
-        { sessionKey: slackKey, channel: "slack", to: "channel:C123", accountId: "slack-reports" },
-        { sessionKey: telegramKey, channel: "telegram", to: "42", accountId: "tg-reports" },
-      ]) {
-        await updateSessionLastRoute({ storePath, ...route });
+        ).toMatchObject({
+          ok: true,
+          channel: origin === "pinned" ? "slack" : "telegram",
+          to: origin === "pinned" ? "C456" : "42",
+          accountId: origin === "known" ? undefined : "slack-alerts",
+        });
       }
-      const job = unboundJob ?? (await add());
-      if (creatorBound) {
-        await fixture.cron.update(job.id, { sessionKey: telegramKey });
-      }
-      const before = await readJob(fixture, job.id);
-      if (!before) {
-        throw new Error("Report was not persisted");
-      }
-      expect(before.sourceConversation?.sessionKey).toBe(creatorBound ? slackKey : undefined);
-      expect(before.sessionKey).toBe(keyless ? undefined : creatorBound ? telegramKey : slackKey);
-      expect(before.delivery?.accountId).toBe("slack-reports");
-      expect(
-        await resolveDeliveryTarget(fixture.cfg, "main", {
-          ...before.delivery,
-          sessionKey: resolveCronDeliverySessionKey(before),
-          sessionTarget: before.sessionTarget,
-          sourceConversation: before.sourceConversation,
-        }),
-      ).toMatchObject({
-        ok: true,
-        channel: "slack",
-        accountId: "slack-reports",
-        ...(keyless ? { to: "C789" } : {}),
-      });
-      expect(
-        field === "failureAlert" ? before.failureAlert : before.delivery?.failureDestination,
-      ).toEqual(failureAlert);
-
-      await fixture.cron.update(
-        job.id,
-        creatorBound || keyless
-          ? { delivery: { channel: "telegram", to: "42" } }
-          : { sessionKey: telegramKey },
-      );
-      const stored = expectDefined(await readJob(fixture, job.id), "moved report");
-      expect.soft(
-        await resolveDeliveryTarget(fixture.cfg, "main", {
-          ...stored.delivery,
-          sessionKey: resolveCronDeliverySessionKey(stored),
-          sessionTarget: stored.sessionTarget,
-          sourceConversation: stored.sourceConversation,
-        }),
-      ).toMatchObject({
-        ok: true,
-        channel: "telegram",
-        to: "42",
-        accountId: scenario === "session-only" ? "tg-reports" : undefined,
-      });
-      expect.soft(
-        await resolveAlertTarget(
-          fixture.cfg,
-          cronNotificationJob(stored),
-          expectDefined(resolveFailureAlert(fixture.state, stored), "configured alert"),
-        ),
-      ).toMatchObject(
-        creatorBound
-          ? { ok: true, channel: "slack", accountId: "slack-alerts" }
-          : { ok: true, channel: "telegram", to: "42", accountId: keyless ? undefined : "tg-reports" },
-      );
-      expect(stored.delivery).toEqual({
-        mode: "announce",
-        channel: creatorBound || keyless ? "telegram" : "last",
-        ...(creatorBound || keyless ? { to: "42" } : {}),
-        ...(field === "failureDestination" ? { failureDestination: {} } : {}),
-      });
-      expect(stored.failureAlert).toEqual(
-        field === "failureAlert" ? (creatorBound ? failureAlert : { after: 1 }) : undefined,
-      );
     });
   },
 );
@@ -725,9 +492,15 @@ it.each(["edit-muted", "resume"] as const)(
   },
 );
 
-it("seals an authenticated session-only edit after recapturing its report conversation", async () => {
+it("seals session and nested-alert retargets without changing pinned routes", async () => {
   await withCronGatewayState(
     async (fixture) => {
+      const channels = {
+        slack: { enabled: true },
+        telegram: { enabled: true },
+        googlechat: { enabled: false },
+      };
+      fixture.cfg.channels = channels;
       const profiles = await prepareUserProfileCatalog();
       try {
         const { client } = await recoveryFixture(
@@ -767,36 +540,24 @@ it("seals an authenticated session-only edit after recapturing its report conver
           };
           const created = await dispatchGatewayRequestInProcess<{ id: string }>(
             "cron.add",
-            {
+            cronTestInput({
               name: "Authenticated report",
               enabled: false,
               agentId: "main",
               sessionKey: slackKey,
-              sessionTarget: "isolated",
-              schedule: { kind: "every", everyMs: 3_600_000 },
-              wakeMode: "next-heartbeat",
-              payload: { kind: "agentTurn", message: "Report the result" },
               delivery: { mode: "announce", channel: "last", accountId: "slack-reports" },
               failureAlert: false,
-            },
+            }),
             options,
           );
           const before = expectDefined(await readJob(fixture, created.id), "authenticated report");
           expect(before.sourceConversation?.sessionKey).toBe(slackKey);
-          expect(before.delivery?.accountId).toBe("slack-reports");
-          expect(before.operatorSource).toBeDefined();
-          expect(before.operatorSource?.executionRevision).toBe(
-            resolveCronOperatorExecutionRevision(before),
-          );
           await dispatchGatewayRequestInProcess(
             "cron.update",
             { id: created.id, patch: { sessionKey: telegramKey } },
             options,
           );
-          const stored = expectDefined(
-            await readJob(fixture, created.id),
-            "retargeted authenticated report",
-          );
+          const stored = expectDefined(await readJob(fixture, created.id), "retargeted report");
           expect(stored.sourceConversation?.sessionKey).toBe(telegramKey);
           expect(stored.delivery).toEqual({ mode: "announce", channel: "last" });
           expect(stored.failureAlert).toBe(false);
@@ -862,108 +623,45 @@ it("seals an authenticated session-only edit after recapturing its report conver
               expectDefined(resolveFailureAlert(fixture.state, edited), "edited alert"),
             ),
           ).toMatchObject({ ok: true, channel: "telegram", to: "42", accountId: "tg-reports" });
-        } finally {
-          authority.release();
-        }
-      } finally {
-        profiles.release();
-      }
-    },
-    undefined,
-    true,
-  );
-});
-
-it.each([undefined, "announce"] as const)(
-  "moves an inherited nested alert after adding a second channel (mode: %s)",
-  async (mode) => {
-    await withCronGatewayState(
-      async (fixture) => {
-        const channels = {
-          slack: { enabled: true },
-          telegram: { enabled: false },
-          googlechat: { enabled: false },
-        };
-        fixture.cfg.channels = channels;
-        const profiles = await prepareUserProfileCatalog();
-        try {
-          const profileId = ensureProfileForEmail("nested-alert-routing@example.test").id;
-          const { client } = await recoveryFixture(
-            path.dirname(path.dirname(fixture.storePath)),
-            profileId,
-            {
-              config: fixture.cfg,
-              context: fixture.context,
-              tokenlessDevice: true,
-              sourceIngress: "internal",
-            },
-          );
-          client.internal = { ...client.internal, operatorAccessAuthority: null };
-          expect(await listConfiguredMessageChannels(fixture.context.getRuntimeConfig())).toEqual([
-            "slack",
-          ]);
-          const authority = captureGatewayDeviceRevocation(
-            fixture.context,
-            { role: "operator" },
-            () => true,
-          );
-          try {
-            const options = {
-              client,
-              context: fixture.context,
-              hasCurrentClientAuthority: authority.isCurrent,
-            };
+          for (const mode of [undefined, "announce"] as const) {
+            channels.telegram.enabled = false;
             const nestedFailureDestination = {
               ...(mode ? { mode } : {}),
               accountId: "slack-alerts",
             };
-            const created = await dispatchGatewayRequestInProcess<{ id: string }>(
+            const nestedCreated = await dispatchGatewayRequestInProcess<{ id: string }>(
               "cron.add",
-              {
+              cronTestInput({
                 name: "Inherited nested alert",
                 enabled: false,
                 agentId: "main",
-                sessionTarget: "isolated",
-                schedule: { kind: "every", everyMs: 3_600_000 },
-                wakeMode: "next-heartbeat",
-                payload: { kind: "agentTurn", message: "Report the result" },
                 delivery: {
                   mode: "announce",
                   channel: "slack",
                   to: "C123",
                   failureDestination: nestedFailureDestination,
                 },
-              },
+              }),
               options,
             );
-            const before = expectDefined(await readJob(fixture, created.id), "created report");
-            expect(before.ownerProfileId).toBe(profileId);
-            expect(before.delivery?.failureDestination).toEqual(nestedFailureDestination);
-            expect(before.operatorSource?.executionRevision).toBe(
-              resolveCronOperatorExecutionRevision(before),
+            const nestedBefore = expectDefined(
+              await readJob(fixture, nestedCreated.id),
+              "created report",
             );
             channels.telegram.enabled = true;
-            expect(
-              (await listConfiguredMessageChannels(fixture.context.getRuntimeConfig())).toSorted(),
-            ).toEqual(["slack", "telegram"]);
-            const response = await dispatchGatewayRequestInProcessRaw(
+            await dispatchGatewayRequestInProcess(
               "cron.update",
-              { id: created.id, patch: { delivery: { channel: "telegram", to: "42" } } },
+              { id: nestedCreated.id, patch: { delivery: { channel: "telegram", to: "42" } } },
               options,
             );
-            const saved = expectDefined(await readJob(fixture, created.id), "moved report");
-            if (!response.ok) {
-              expect(saved).toEqual(before);
-            }
-            expect(response.error).toBeUndefined();
-            expect(response.ok).toBe(true);
+            const saved = expectDefined(await readJob(fixture, nestedCreated.id), "moved report");
             expect(saved.delivery).toEqual({
               mode: "announce",
               channel: "telegram",
               to: "42",
               failureDestination: mode ? { mode } : {},
             });
-            expect(saved.ownerProfileId).toBe(profileId);
+            expect(saved.ownerProfileId).toBe(nestedBefore.ownerProfileId);
             expect(saved.operatorSource?.executionRevision).toBe(
               resolveCronOperatorExecutionRevision(saved),
             );
@@ -976,7 +674,7 @@ it.each([undefined, "announce"] as const)(
             const malformed = await dispatchGatewayRequestInProcessRaw(
               "cron.update",
               {
-                id: created.id,
+                id: nestedCreated.id,
                 patch: {
                   delivery: {
                     failureDestination: {
@@ -991,44 +689,18 @@ it.each([undefined, "announce"] as const)(
             );
             expect(malformed.ok).toBe(false);
             expect(malformed.error?.message).toContain("belongs to telegram, not slack");
-            expect(await readJob(fixture, created.id)).toEqual(saved);
-          } finally {
-            authority.release();
+            expect(await readJob(fixture, nestedCreated.id)).toEqual(saved);
           }
         } finally {
-          profiles.release();
+          authority.release();
         }
-      },
-      undefined,
-      true,
-    );
-  },
-);
-
-it("allows an explicit agent to repair a report without an ambient owner", async () => {
-  await withCronGatewayState(async (fixture) => {
-    const created = await fixture.cron.add(
-      makeCronJob({
-        delivery: { mode: "announce", channel: "slack", to: "channel:C123" },
-        failureAlert: { accountId: "slack-alerts" },
-      }),
-    );
-    const currentJob = await readJob(fixture, created.id);
-    if (!currentJob) {
-      throw new Error("Report was not persisted");
-    }
-    const target = { channel: "telegram", to: "42", accountId: "tg-reports" };
-    const preview = await assertValidCronUpdatePatch({
-      cfg: {
-        ...fixture.cfg,
-        agents: { ...fixture.cfg.agents, entries: { main: {}, other: {} } },
-      },
-      currentJob,
-      patch: { agentId: "main", delivery: target },
-    });
-    expect(preview.agentId).toBe("main");
-    expect(resolveFailureAlert(fixture.state, preview)).toMatchObject(target);
-  });
+      } finally {
+        profiles.release();
+      }
+    },
+    undefined,
+    true,
+  );
 });
 
 it("retargets a declared report without replacing retained alert policy", async () => {

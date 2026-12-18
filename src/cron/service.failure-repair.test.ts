@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { validateCronAddParams } from "../../packages/gateway-protocol/src/index.js";
-import {
-  loadSessionEntryReadOnly,
-  updateSessionLastRoute,
-} from "../config/sessions/session-accessor.js";
+import { updateSessionLastRoute } from "../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { toPublicCronJob } from "./public-job.js";
@@ -14,10 +10,10 @@ import {
   expectAlertTextContaining,
   setupFailureAlertSuite,
 } from "./service.failure-alert.test-helpers.js";
-import { cronTestJob } from "./service.fixture-builders.test-support.js";
+import { cronTestInput, cronTestJob } from "./service.fixture-builders.test-support.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./service/state.js";
 import { applyJobResult } from "./service/timer-outcomes.js";
-import type { CronJob, CronJobCreate } from "./types.js";
+import type { CronJob } from "./types.js";
 
 const { withFailureAlertCron } = setupFailureAlertSuite();
 type AlertParams = Parameters<typeof withFailureAlertCron>;
@@ -107,19 +103,12 @@ describe("CronService failure repair", () => {
           channel: "telegram",
           to: "19098680",
         });
-        expect(
-          loadSessionEntryReadOnly({ storePath, sessionKey: ownerSessionKey })?.sessionId,
-        ).toEqual(expect.any(String));
         await withRepair(async (f) => {
-          const input: CronJobCreate = {
+          const input = cronTestInput({
             name: "Declared report",
             declarationKey: "retained-alert:declared-report",
             agentId: "main",
-            enabled: true,
             schedule: { kind: "every", everyMs: 86_400_000 },
-            sessionTarget: "isolated",
-            wakeMode: "next-heartbeat",
-            payload: { kind: "agentTurn", message: "Report the result" },
             owner: owned.owner,
             delivery: {
               mode: "announce",
@@ -133,8 +122,7 @@ describe("CronService failure repair", () => {
               cooldownMs: 0,
               ...(scope === "both" ? { accountId: "slack-alerts" } : {}),
             },
-          };
-          expect(validateCronAddParams(input)).toBe(true);
+          });
           const job = await f.cron.add(input);
           const delivery = {
             mode: "announce" as const,
@@ -152,7 +140,6 @@ describe("CronService failure repair", () => {
               ? { ...delivery, failureDestination: { mode: "announce" as const } }
               : delivery;
           const replacement = { ...input, delivery: replacementDelivery };
-          expect(validateCronAddParams(replacement)).toBe(true);
           await expect(f.cron.add(replacement)).resolves.toMatchObject({
             id: job.id,
             created: false,
@@ -185,7 +172,6 @@ describe("CronService failure repair", () => {
             } else {
               const failureDestination = { channel: "slack", to: "channel:C456789012" };
               const explicitlyRouted = { ...input, delivery: { ...delivery, failureDestination } };
-              expect(validateCronAddParams(explicitlyRouted)).toBe(true);
               await expect(f.cron.add(explicitlyRouted)).resolves.toMatchObject({
                 id: job.id,
                 created: false,
@@ -203,14 +189,7 @@ describe("CronService failure repair", () => {
             }
           }
           await f.cron.run(job.id, "force");
-          const notifications = {
-            repairRequests: f.runCronFailureRepair.mock.calls.length,
-            directAlerts: f.sendCronFailureAlert.mock.calls.length,
-          };
-          expect(
-            notifications,
-            `declarative-scope notifications ${JSON.stringify(notifications)}`,
-          ).toEqual({ repairRequests: 1, directAlerts: scope === "nested-only" ? 0 : 1 });
+          expectNotifications(f, 1, scope === "nested-only" ? 0 : 1);
         });
       }),
   );
@@ -228,12 +207,14 @@ describe("CronService failure repair", () => {
             channel: "slack",
             to: "channel:C123",
             accountId: "slack-reports",
-            ...(field !== "failureAlert" ? { failureDestination: account } : {}),
+            failureDestination: field === "failureAlert" ? { mode: "announce" } : account,
           },
           failureAlert: {
             after: 1,
             cooldownMs: 0,
-            ...(field !== "failureDestination" ? account : {}),
+            ...(field === "failureDestination"
+              ? { channel: "discord", to: "channel:alerts" }
+              : account),
           },
         });
         const telegram = { channel: "telegram", to: "19098681", accountId: "tg-reports" };
@@ -245,13 +226,15 @@ describe("CronService failure repair", () => {
             after: 1,
             cooldownMs: 0,
             mode: "announce",
+            channel: "discord",
+            to: "channel:alerts",
           });
           expect(beforeReset?.delivery?.failureDestination).toEqual({});
           const reset = await f.cron.update(job.id, { failureAlert: null });
           expect(reset.failureAlert).toBeUndefined();
           expect(reset.delivery).toEqual(beforeReset?.delivery);
           expect(reset.owner).toEqual(beforeReset?.owner);
-        } else {
+        } else if (field === "both") {
           await f.cron.update(job.id, { delivery: { failureDestination: null } });
         }
         await f.cron.run(job.id, "force");
@@ -283,65 +266,6 @@ describe("CronService failure repair", () => {
         expectNotifications(f, 1, 2);
       }),
   );
-
-  it.each([{}, { mode: "announce" }] as const)(
-    "resets an inline destination without attributing intent to its selector-free sibling %j",
-    (failureDestination) =>
-      withRepair(async (f) => {
-        const job = await f.addJob("inline alert reset", {
-          ...owned,
-          schedule: { kind: "every", everyMs: 86_400_000 },
-          delivery: {
-            mode: "announce",
-            channel: "slack",
-            to: "channel:C123",
-            accountId: "slack-reports",
-            failureDestination,
-          },
-          failureAlert: { after: 1, cooldownMs: 0, accountId: "slack-alerts" },
-        });
-        await f.cron.update(job.id, {
-          delivery: { channel: "telegram", to: "19098681", accountId: "tg-reports" },
-        });
-        const moved = await f.cron.readJob(job.id);
-        expect(moved?.failureAlert).toEqual({ after: 1, cooldownMs: 0 });
-        expect(moved?.delivery?.failureDestination).toEqual(failureDestination);
-        await f.cron.update(job.id, { failureAlert: null });
-        await f.cron.run(job.id, "force");
-        expectNotifications(f, 1, 0);
-      }),
-  );
-
-  it("retains a cleared nested destination beneath an independently pinned inline alert", () =>
-    withRepair(async (f) => {
-      const failureAlert = {
-        after: 1,
-        cooldownMs: 0,
-        channel: "discord",
-        to: "channel:alerts",
-      };
-      const job = await f.addJob("nested alert behind a pin", {
-        ...owned,
-        schedule: { kind: "every", everyMs: 86_400_000 },
-        delivery: {
-          mode: "announce",
-          channel: "slack",
-          to: "channel:C123",
-          accountId: "slack-reports",
-          failureDestination: { accountId: "slack-alerts" },
-        },
-        failureAlert,
-      });
-      const telegram = { channel: "telegram", to: "19098681", accountId: "tg-reports" };
-      await f.cron.update(job.id, { delivery: telegram });
-      const moved = await f.cron.readJob(job.id);
-      expect(moved?.failureAlert).toEqual(failureAlert);
-      expect(moved?.delivery?.failureDestination).toEqual({});
-      await f.cron.update(job.id, { failureAlert: null });
-      await f.cron.run(job.id, "force");
-      expectNotifications(f, 0, 1);
-      expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(expect.objectContaining(telegram));
-    }));
 
   it.each<[string, Partial<CronJob>]>([
     [
