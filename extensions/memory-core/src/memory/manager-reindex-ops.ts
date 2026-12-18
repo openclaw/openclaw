@@ -111,14 +111,13 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         this.runInPlaceReindex(progress, stage),
       );
     }
-    // Build outside the shared agent DB, then publish only memory-owned tables
-    // in one short transaction so failed rebuilds leave the current index usable.
     const dbPath = resolveUserPath(this.settings.store.databasePath);
     const resuming = this.reindexState;
     const tempDbPath = resuming?.tempDbPath ?? `${dbPath}.memory-reindex-${randomUUID()}`;
     const originalDatabase = resuming?.originalDatabase ?? this.database;
     const originalRetryState = resuming?.originalRetryState ?? this.snapshotReindexRetryState();
     const withEmbeddings = this.syncProviderGeneration?.kind === "semantic";
+    const weightsChanged = this.syncProviderGeneration?.provider?.weightsChanged;
     const shouldRetryMemoryOnFailure = this.sources.has("memory");
     const shouldRetrySessionsOnFailure = this.shouldSyncSessions(undefined, true);
     let suspended = false;
@@ -155,8 +154,6 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         shadow.vector.extensionPath = this.vector.extensionPath;
         shadow.fts.enabled = this.fts.enabled;
       }
-      // Only the awaited rebuild inherits the shadow. Concurrent searches and
-      // status keep the published handle and its vector/FTS/metadata state.
       const rebuilt = await this.withReindexDatabase(shadow, async () => {
         if (!resuming) {
           await shadow.admitSchema({
@@ -173,8 +170,6 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
             shouldSyncMemory:
               shouldRetryMemoryOnFailure && (!state.progress.memoryComplete || this.dirty),
             shouldSyncSessions: shouldRetrySessionsOnFailure,
-            // The private index is initially empty. On resume its own rows
-            // preserve completed memory work, including a partial batch.
             needsFullReindex: false,
             needsFullSessionReindex: true,
             progress,
@@ -192,7 +187,6 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         const syncProvider = this.syncProviderGeneration
           ? this.syncProviderGeneration.provider
           : this.provider;
-        // Empty rebuilds have no missing vectors, even before the extension is needed.
         const vectorIndexComplete =
           syncProvider === null || !shadow.facts.hasIndexedChunks || this.vector.available === true;
         const nextMeta: MemoryIndexMeta = {
@@ -212,8 +206,6 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
           ftsTokenizer: this.settings.store.fts.tokenizer,
           provenanceVersion: MEMORY_INDEX_PROVENANCE_VERSION,
         };
-        // Canonical chunk vectors also need an identity-bound size when the
-        // optional search projection is disabled or unavailable.
         const embeddingDimensions =
           this.syncProviderGeneration?.kind === "semantic"
             ? this.syncProviderGeneration.embeddingDimensions
@@ -233,26 +225,31 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       if (!rebuilt) {
         return;
       }
-      // Publication attaches the finished file only after its writer closes.
       await shadow.closeShadow();
 
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
         await withMemoryIndexGeneration(dbPath, "write", async () => {
+          const assertCurrent = () => {
+            weightsChanged?.throwIfAborted();
+            if (
+              this.closed ||
+              this.publishedDatabase !== originalDatabase ||
+              !originalDatabase.isOpen ||
+              (!postgresStage && originalDatabase.readOnly)
+            ) {
+              throw new Error("Memory publication owner changed before reindex publication");
+            }
+            if (!postgresStage) {
+              shadow.assertShadowPath();
+            }
+          };
           if (postgresStage) {
             await publishPostgresMemoryStage(
               this.publishedDatabase,
               postgresStage,
               originalRevision,
               rebuilt.vectorIndexComplete,
-              () => {
-                if (
-                  this.closed ||
-                  this.publishedDatabase !== originalDatabase ||
-                  !originalDatabase.isOpen
-                ) {
-                  throw new Error("Memory publication owner changed before reindex publication");
-                }
-              },
+              assertCurrent,
             );
             return;
           }
@@ -266,18 +263,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               vectorIndexComplete: rebuilt.vectorIndexComplete,
               extensionPath: shadow.vector.extensionPath,
             },
-            () => {
-              if (
-                this.closed ||
-                this.publishedDatabase.closed ||
-                this.publishedDatabase.readOnly ||
-                this.publishedDatabase !== originalDatabase ||
-                !originalDatabase.isOpen
-              ) {
-                throw new Error("Memory publication owner changed before reindex publication");
-              }
-              shadow.assertShadowPath();
-            },
+            assertCurrent,
           );
         });
       });
@@ -286,17 +272,14 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       this.fts.available = shadow.fts.available;
       this.fts.loadError = shadow.fts.loadError;
       this.vector.dims = rebuilt.nextMeta.vectorDims;
-      // The replacement index rewrote every chunk, so any cached vector it now serves is a
-      // duplicate: first the rows this rebuild wrote, then the rows written before it began.
       await this.retirePublishedEmbeddingCacheRows({ writtenSince: state.startedAt });
       await this.retirePublishedEmbeddingCacheRows({ writtenBefore: state.startedAt });
-      // Rebuild writes must not evict unread hits. After publication the ordinary
-      // policy can prefer vectors no longer referenced by the replacement index.
       await this.pruneEmbeddingCacheIfNeeded(true);
       state.progress.cachePrunePending = false;
       this.clearFullReindexRetryBackoff();
     } catch (err) {
       this.adoptReindexRetryState(originalRetryState);
+      weightsChanged?.throwIfAborted();
       this.markFailedFullReindexRetry({
         memory: shouldRetryMemoryOnFailure,
         sessions: shouldRetrySessionsOnFailure,

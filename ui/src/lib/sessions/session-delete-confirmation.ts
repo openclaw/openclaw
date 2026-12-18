@@ -4,7 +4,6 @@ import { registerSessionDeletionEnglish } from "../../i18n/locales/en-session-de
 
 registerSessionDeletionEnglish();
 
-/** Match the Gateway's transcript-retention distinction without changing deletion authority. */
 export function sessionDeleteConfirmationMessage(
   sessions: readonly { key: string; incognito?: boolean }[],
 ): string {

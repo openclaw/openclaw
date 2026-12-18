@@ -68,7 +68,9 @@ async function expectSearch(
   match: Record<string, unknown>,
   after?: number,
 ) {
-  expect((await gateway.waitForRequest("skills.search", { match, after })).params).toEqual(match);
+  expect(
+    (await gateway.waitForRequest("skills.search", { match, after, exactParams: true })).params,
+  ).toEqual(match);
 }
 const row = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
 
@@ -158,6 +160,46 @@ suite.define(() => {
       }
     }));
 
+  it.each([
+    [390, 844],
+    [820, 1180],
+    [1180, 820],
+    [1440, 900],
+  ])(
+    "keeps the registry identity inspectable beside the import action at %i × %i",
+    async (width, height) => {
+      await suite.withPage({ viewport: { width, height } }, async ({ page }) => {
+        const gateway = await openCatalog(page);
+        const name = "regional-accessibility-and-interpretation-service-field-notebook";
+        const owner = {
+          displayName: "International Research Operations and Regulatory Reporting",
+          handle: "international-research-operations-team",
+        };
+        await page.goto(suite.server.baseUrl + "skills");
+        await gateway.waitForRequest("skills.status");
+        await gateway.setMethodResponse("skills.detail", {
+          skill: { ...notebook, displayName: name, createdAt: 1, updatedAt: 2 },
+          owner,
+        });
+        await page.getByRole("link", { name: "Open Field Notebook details", exact: true }).click();
+        const hero = page.locator(".skill-page .plugin-catalog-detail__hero"),
+          title = hero.locator("h1");
+        await title.waitFor();
+        expect(await title.textContent()).toBe(name);
+        await page.evaluate(() => document.fonts.ready);
+        expect(await title.evaluate((el) => el.getBoundingClientRect().height)).toBeLessThan(40);
+        const publisher = hero.locator(".skill-page__publisher");
+        await publisher.locator("summary").press("Enter");
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered visible text.
+        expect(await publisher.innerText()).toContain(name);
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered visible text.
+        expect(await publisher.innerText()).toContain(owner.displayName);
+        await publisher.locator("summary").press("Enter");
+        expect(await gateway.getRequests("skills.install")).toHaveLength(0);
+      });
+    },
+  );
+
   for (const [size, dimensions] of [
     ["desktop", viewport],
     ["narrow", { width: 390, height: 844 }],
@@ -182,7 +224,6 @@ suite.define(() => {
         await gateway.resolveDeferred("skills.categories");
         await row(page, notebook.displayName).waitFor();
         await frames(page);
-        // Include recent-input entries: fast navigation must not mask directory-arrival shifts.
         expect(await shifts.evaluate((probe) => probe.read().entries)).toEqual([]);
         await shifts.dispose();
         const research = button(page, "Research");
@@ -232,6 +273,8 @@ suite.define(() => {
         results: [atlas],
         nextCursor: "research:page-2",
       });
+      const next = { category: "research", limit: 20, cursor: "research:page-2" };
+      await gateway.deferNext("skills.search", next);
       await shelf(page, "Research").getByRole("button", { name: "View all", exact: true }).click();
       const category = { category: "research", limit: 20 };
       await expectSearch(gateway, category);
@@ -240,9 +283,7 @@ suite.define(() => {
       await capture(page, "research-skills", atlas.displayName);
 
       const more = button(page, "Load more");
-      const next = { ...category, cursor: "research:page-2" };
-      await gateway.deferNext("skills.search", next);
-      await more.click();
+      expect(await more.count()).toBe(0);
       await expectSearch(gateway, next);
       const failure = { code: "UNAVAILABLE", message: "Next page unavailable" };
       await gateway.rejectDeferred("skills.search", failure, { match: next });
@@ -255,7 +296,8 @@ suite.define(() => {
       await row(page, ledger.displayName).waitFor();
       expect(await row(page, atlas.displayName).isVisible()).toBe(true);
       expect(await more.count()).toBe(0);
-      await button(page, "Open Source Ledger details").click();
+      await capture(page, "research-skills-filled", ledger.displayName);
+      await page.getByRole("link", { name: "Open Source Ledger details", exact: true }).click();
       const detail = await gateway.waitForRequest("skills.detail");
       expect(detail.params).toEqual({ slug: ledger.installRef });
       await row(page, ledger.displayName).waitFor();
@@ -268,18 +310,15 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl + "skills");
       await row(page, index.displayName).waitFor();
       const scoped = { category: "research", limit: 20 };
-      // Clearing text keeps the category, but returning to All retires its in-flight read.
       const search = page.getByRole("searchbox", { name: "Search skills" });
       await search.focus();
       await page.keyboard.type("cit");
       await gateway.waitForRequest("skills.search", { match: { query: "cit" } });
       await shelf(page, "ClawHub").getByRole("heading", { name: notebook.displayName }).waitFor();
-      // Use the keyboard, not locator.fill/type: those would silently refocus a replacement input.
       await page.keyboard.type("ations");
       expect(await search.inputValue()).toBe("citations");
       expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
       await gateway.waitForRequest("skills.search", { match: { query: "citations" } });
-      // The registry found this semantic match even though neither its copy nor the category contains the query.
       await gateway.setMethodResponse("skills.search", { results: [atlas] });
       await button(page, "Research").click();
       const query = { ...scoped, query: "citations" };
@@ -296,7 +335,7 @@ suite.define(() => {
       const retired = { results: [ledger], nextCursor: "retired" };
       await gateway.resolveDeferred("skills.search", retired, { match: scoped });
       await button(page, "Installed").click();
-      await button(page, "Open Daily Brief details").waitFor();
+      await page.getByRole("link", { name: "Open Daily Brief details", exact: true }).waitFor();
       expect(await row(page, index.displayName).count()).toBe(0);
       await button(page, "All").click();
       await shelf(page, "Development").getByRole("heading", { name: index.displayName }).waitFor();

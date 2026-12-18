@@ -1,4 +1,3 @@
-// Github Copilot tests cover connection bound ids plugin behavior.
 import { describe, expect, it } from "vitest";
 import { sanitizeCopilotReplayResponsePayload } from "./connection-bound-ids.js";
 

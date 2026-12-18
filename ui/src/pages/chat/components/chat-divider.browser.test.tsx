@@ -2,6 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import { TranscriptSearchState } from "./chat-transcript-search-state.ts";
@@ -67,10 +68,8 @@ it.each([
   expect(body.textContent?.trim()).toBe("Check the rollback path before continuing.");
   expect(body.querySelector("strong")?.textContent).toBe("rollback path");
   const chevron = row.querySelector<HTMLElement>(".chat-notice-inline__chevron")!;
-  // The rotating chevron extends past the summary mid-transition at narrow widths.
   await Promise.all(chevron.getAnimations().map((animation) => animation.finished));
   expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
-  // The row reads as part of the agent's turn: body text starts at the row's left edge, not centered.
   expect(getComputedStyle(body).textAlign).not.toBe("center");
 
   await userEvent.click(summary);
@@ -91,7 +90,7 @@ it("offers notice text to transcript search highlighting", async () => {
   const search = new TranscriptSearchState();
   const stop = watchChatSearchHighlight(view.container, search);
   search.toggle();
-  search.setQuery("the rollback");
+  search.setQuery(compileTranscriptSearch("the rollback"));
   try {
     await expect
       .poll(() =>

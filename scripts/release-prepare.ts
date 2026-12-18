@@ -1,4 +1,3 @@
-// Release Prepare provides one bounded entrypoint for version alignment and generated metadata.
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -262,8 +261,6 @@ export async function readWorktreeState(rootDir: string) {
   const head = git(rootDir, ["rev-parse", "HEAD"]);
   const status = git(rootDir, ["status", "--porcelain=v1", "--untracked-files=all"]);
   const fingerprint = crypto.createHash("sha256").update(`${head}\0${status}\0`);
-  // Generated locale diffs can exceed buffered child-output limits. Hash every
-  // byte as it arrives, and publish the digest only after Git closes successfully.
   const diffExit = await runManagedCommand({
     bin: "git",
     args: ["diff", "--binary", "HEAD"],
@@ -310,7 +307,6 @@ function git(cwd: string, args: string[]): string {
     cwd,
     encoding: "utf8",
     env: process.env,
-    // Bound metadata capture; the larger generated diff is streamed separately.
     maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
     stdio: ["ignore", "pipe", "pipe"],
   });

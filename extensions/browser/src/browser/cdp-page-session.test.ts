@@ -1,4 +1,3 @@
-// Browser tests cover CDP committed page-session URL observation.
 import { describe, expect, it } from "vitest";
 import { prepareCdpTargetSession, readCdpDocumentIdentities } from "./cdp-page-session.js";
 import type { CdpSendFn } from "./cdp.helpers.js";
@@ -16,7 +15,7 @@ describe("prepareCdpTargetSession", () => {
     expect(first.frameTree).toBeTypeOf("string");
     children.reverse();
     frame.url = "https://example.test#same-document";
-    expect(await readCdpDocumentIdentities(send)).toEqual(first);
+    expect(await readCdpDocumentIdentities(send)).toEqual({ ...first, url: frame.url });
     children[0]!.frame.loaderId = "replacement-loader";
     const navigated = await readCdpDocumentIdentities(send);
     expect(navigated.mainFrame).toBe(first.mainFrame);

@@ -1,3 +1,5 @@
+export const PASSKEY_DISMISSAL_MESSAGE = "The operation either timed out or was not allowed.";
+
 const BROWSER_ENDPOINT_BLOCKED_MESSAGE = "browser endpoint blocked by policy";
 const BROWSER_NAVIGATION_BLOCKED_MESSAGE = "browser navigation blocked by policy";
 
@@ -57,6 +59,8 @@ export type BrowserErrorPayload = WithBrowserErrorMetadata<{
   unrecognizedCode?: true;
 }>;
 
+export class BrowserControlUnavailableError extends Error {}
+
 export class BrowserError extends Error {
   status: number;
 
@@ -67,17 +71,10 @@ export class BrowserError extends Error {
   }
 }
 
-/** A browser interaction failed without establishing a service outage. */
 export class BrowserActionError extends BrowserError {
   readonly code = BROWSER_ACT_ERROR_CODES.operationFailed;
 }
 
-/**
- * Raised when a browser CDP endpoint (the cdpUrl itself) fails the
- * configured SSRF policy. Distinct from a blocked navigation target so
- * callers see "fix your browser endpoint config" rather than "fix your
- * navigation URL".
- */
 export class BrowserCdpEndpointBlockedError extends BrowserError {
   constructor(options?: ErrorOptions) {
     super(BROWSER_ENDPOINT_BLOCKED_MESSAGE, 400, options);
@@ -160,7 +157,6 @@ export function toBrowserErrorResponse(err: unknown): BrowserErrorResponse | nul
   if (err instanceof BrowserError) {
     return { status: err.status, message: err.message };
   }
-  // Playwright can observe a crash during an action and append a multiline call log.
   if (
     err instanceof Error &&
     /^(?:[a-z][\w.]*: )?Target crashed[ \t]*(?:\r?\n|$)/.test(err.message)
@@ -171,11 +167,6 @@ export function toBrowserErrorResponse(err: unknown): BrowserErrorResponse | nul
     return { status: 409, message: err.message, reason: BROWSER_ERROR_REASONS.navigationBlocked };
   }
   if (err instanceof Error && err.name === "SsrFBlockedError") {
-    // SsrFBlockedError from this point is from a navigation-target check
-    // (assertBrowserNavigationAllowed / resolvePinnedHostnameWithPolicy on a
-    // requested URL). CDP endpoint blocks are rethrown as
-    // BrowserCdpEndpointBlockedError by assertCdpEndpointAllowed and handled
-    // by the BrowserError branch above.
     return {
       status: 400,
       message: BROWSER_NAVIGATION_BLOCKED_MESSAGE,
@@ -212,7 +203,6 @@ function parseNoDisplayDetails(value: unknown): BrowserNoDisplayErrorDetails | n
   };
 }
 
-/** Parse only the closed browser error metadata contract from a route payload. */
 export function parseBrowserErrorPayload(value: unknown): BrowserErrorPayload | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;

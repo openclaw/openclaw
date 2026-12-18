@@ -23,7 +23,6 @@ import { resolveGatewayRestartDeferralTimeoutMs } from "../infra/restart-budget.
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
-import * as leaseInspection from "../state/openclaw-agent-db-lease-inspection.js";
 import { claimOpenClawAgentDatabaseLease } from "../state/openclaw-agent-db-lease.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
@@ -33,9 +32,9 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { beginDoctorRepair } from "./doctor-maintenance.admission.test-support.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
+import { mockDoctorMaintenancePollClock } from "./doctor-maintenance.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-// With no recorded rehearsal, waits end 30 min after Doctor started, less the 10 min floor.
 const FALLBACK_DEADLINE_MS = 1_200_000;
 
 afterEach(() => {
@@ -58,9 +57,7 @@ function holdForeignLease(options: { update: boolean; externalPolicy?: boolean; 
   });
   closeOpenClawStateDatabaseForTest();
   const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
-  // Doctor and its worker threads share process.pid; a lease there is Doctor's own.
   const holderPid = options.own ? process.pid : process.ppid;
-  // The claim API records the caller; rewrite it as the other process's row.
   const raw = new DatabaseSync(databasePath);
   raw
     .prepare(
@@ -72,7 +69,6 @@ function holdForeignLease(options: { update: boolean; externalPolicy?: boolean; 
     databasePath,
     holderPid,
     ownerPath: resolveGatewayStateOwnerPath(databasePath),
-    // The holder records its close through its own shared-state connection.
     release() {
       const holder = new DatabaseSync(databasePath);
       holder.prepare("DELETE FROM agent_database_leases WHERE lease_id = ?").run(leaseId);
@@ -97,10 +93,7 @@ function holdState(databasePath: string, gateway = false) {
 }
 
 function startDoctor(waitForMaintenance = false, assertCurrent?: () => void) {
-  const leaseReads = vi.spyOn(leaseInspection, "readActiveOpenClawAgentDatabaseLeasesReadOnly");
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
-  let now = 0;
-  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const advancePoll = mockDoctorMaintenancePollClock();
   const listeners = new Set<(message: string) => void>();
   const log = vi.fn((message: unknown) =>
     listeners.forEach((listener) => listener(String(message))),
@@ -122,7 +115,6 @@ function startDoctor(waitForMaintenance = false, assertCurrent?: () => void) {
       return { error };
     },
   );
-  // Settles once Doctor logs a matching line, or once admission settles without one.
   const logged = (fragment: string) =>
     Promise.race([
       new Promise<void>((resolve) => {
@@ -133,16 +125,7 @@ function startDoctor(waitForMaintenance = false, assertCurrent?: () => void) {
   return {
     log,
     result,
-    advanceTo: async (ms = now) => {
-      now = ms;
-      await vi.advanceTimersToNextTimerAsync();
-      // A poll now awaits a real child read before it can log or arm its next timer.
-      await Promise.allSettled(
-        leaseReads.mock.results.flatMap((attempt) =>
-          attempt.type === "return" ? [attempt.value] : [],
-        ),
-      );
-    },
+    advanceTo: (ms?: number) => advancePoll(result, ms),
     logged,
     firstWait: logged("Waiting"),
     isSettled: () => settled,
@@ -167,7 +150,6 @@ it.each([
     const holder = holdForeignLease({ update, externalPolicy });
     const doctor = startDoctor(waitForMaintenance);
     await doctor.firstWait;
-    // The holder must write shared state to close; Doctor's ownership would refuse it.
     expect(fs.existsSync(holder.ownerPath)).toBe(false);
     await doctor.advanceTo(45_000);
     expect(doctor.log).toHaveBeenCalledWith(expect.stringContaining("Still waiting"));
@@ -244,8 +226,9 @@ it.each([false, true])(
       if (stateHolder) {
         await doctor.logged("Waiting up to 1200 s for the OpenClaw agent-embedded process");
         stateHolder.release();
+        const agentWait = doctor.logged("to close an agent database");
         await doctor.advanceTo(900_000);
-        await doctor.logged("to close an agent database");
+        await agentWait;
       } else {
         await doctor.firstWait;
       }
@@ -256,7 +239,6 @@ it.each([false, true])(
         message: expect.stringContaining(`Waited 1200 s; database held by PID ${holder.holderPid}`),
         refusal: { kind: "deferred", reason: "agent-database-in-use" },
       });
-      // A failed admission releases ownership for the holder and the next Doctor.
       expect(fs.existsSync(holder.ownerPath)).toBe(false);
     } finally {
       stateHolder?.release();
@@ -273,7 +255,6 @@ it.each([
   "refuses active agent leases immediately (%s)",
   async (_name, update, own, gateway, waitForMaintenance) => {
     const holder = holdForeignLease({ update, own, externalPolicy: gateway });
-    // The serving Gateway may own the lease; its lifecycle lock would mask the refusal.
     const serving = gateway ? holdState(holder.databasePath, true) : undefined;
     try {
       const doctor = startDoctor(waitForMaintenance);
@@ -400,7 +381,6 @@ it.each(["slow-released", "authority-lost", "rowless-released"] as const)(
       }
       const completed = await doctor.result;
       await ("maintenance" in completed ? completed.maintenance?.release() : undefined);
-      // Lease release is synchronous; its requested heartbeat shutdown still owns a deadline.
       await Promise.all(heartbeatStops);
       if (outcome === "rowless-released") {
         expect(vi.getTimerCount()).toBe(0);

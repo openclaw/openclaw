@@ -45,7 +45,6 @@ export function buildSavedMediaAttachment<T extends "image" | "audio" | "video">
   };
 }
 
-/** Projects generated attachments into the common foreground and completion result contract. */
 export async function buildMediaGenerateToolExecutionResult(params: {
   kind: "image" | "music" | "video";
   result: {

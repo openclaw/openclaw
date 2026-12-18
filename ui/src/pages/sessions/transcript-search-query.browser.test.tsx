@@ -26,14 +26,15 @@ it("submits the entire trimmed transcript query and keeps an over-limit draft ed
   const submit = form.getByRole("button", { name: "Search chats" });
   await submit.click();
   const input = form.getByRole("searchbox");
-  // The sprout takes two UTF-16 units. Leading whitespace only counts in the draft.
   const query = "🌱".padEnd(4092, " ") + "pear";
   const draft = ` ${query}`;
   await input.fill(draft);
   await userEvent.keyboard("{Enter}");
-  expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query }));
+  expect(search).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ query, scope: expect.objectContaining({ excludeSubagents: true }) }),
+  );
   await expect.element(input).toHaveValue(draft);
-  const hit = page.getByRole("button", { name: /Cedar pear harvest/ });
+  const hit = page.getByRole("link", { name: /Cedar pear harvest/ });
   await expect.element(hit).toBeVisible();
 
   const overflow = query + "s";

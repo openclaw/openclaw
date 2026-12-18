@@ -42,7 +42,6 @@ const runSuite = (allowFailures = false) =>
 
 beforeEach(() => {
   previousExitCode = process.exitCode;
-  // Bun does not clear a previous failure when assigned undefined.
   process.exitCode = 0;
   vi.clearAllMocks();
   vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_OPENCLAW_COMMAND", undefined);

@@ -156,8 +156,7 @@ Add `health.summary` to `gateway.nodes.commands.allow`. Also check that
 ### `HEALTH_ACCESS_DISABLED`
 
 The app-side sharing switch is off. Turn on **Health summaries** under
-**Settings** -> **Device** (or **Device Settings** in the native fallback) on
-the iOS device.
+**Settings** -> **Permissions** on the iOS device.
 
 ### Summary succeeds but metrics are missing
 

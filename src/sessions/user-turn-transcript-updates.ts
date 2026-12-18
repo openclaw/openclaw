@@ -142,8 +142,7 @@ type ModelPromptProjectionParams = {
   text: string;
   assertCurrent: () => void;
   assertWritable: () => void;
-  /** The turn already reached a provider: with no projection, its transcript text is frozen. */
-  dispatched: boolean;
+  externalDispatch: boolean;
   onCommitted: (
     admission: UserTurnTranscriptAdmissionReceipt,
     message: PersistedUserTurnMessage,
@@ -157,7 +156,7 @@ export function preparePersistedModelPromptProjection(
     prepareModelPromptProjection(params.message, params.text);
     return undefined;
   }
-  if (params.dispatched) {
+  if (params.externalDispatch) {
     return undefined;
   }
   params.assertWritable();

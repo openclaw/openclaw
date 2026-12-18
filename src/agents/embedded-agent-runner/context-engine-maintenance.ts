@@ -100,7 +100,7 @@ function scheduleDeferredTurnMaintenance(
 
   const activeRun = activeDeferredTurnMaintenanceRuns.get(sessionKey);
   if (activeRun) {
-    if (activeRun.closing) {
+    if (activeRun.closing || activeRun.maintenance.signal.aborted) {
       params.onDeferredMaintenanceFailure?.(
         new Error("Deferred maintenance is finishing cleanup; try again on the next turn"),
       );
@@ -124,6 +124,7 @@ function scheduleDeferredTurnMaintenance(
   const schedulerAbort = createDeferredTurnMaintenanceAbortSignal();
   const maintenance = createSessionMaintenanceOwner({
     sessionKey,
+    preemptible: true,
     abortSignal: schedulerAbort.abortSignal,
   });
   const completion = createDeferredCore();
@@ -192,14 +193,15 @@ function scheduleDeferredTurnMaintenance(
       );
     } catch (error) {
       params.onDeferredMaintenanceFailure?.(error);
-      log.warn(
-        "Failed to schedule deferred context engine maintenance: " + formatErrorMessage(error),
-      );
+      if (!isContextEngineAbortRejection(error, maintenance.signal)) {
+        log.warn(
+          "Failed to schedule deferred context engine maintenance: " + formatErrorMessage(error),
+        );
+      }
     }
   };
   void (async () => {
     try {
-      // Preparation descendants belong to maintenance, and must join before resource disposal.
       await params.runInContext(() => runContextEngineMaintenanceWork(run, maintenance.signal));
     } finally {
       try {
@@ -259,8 +261,6 @@ export async function runContextEngineMaintenance(
     return undefined;
   }
 
-  // Caller memory cannot be reopened by a deferred worker. Keep its manager,
-  // rewrite lock, and lifetime together even when background work is requested.
   const ownsMemoryTranscript =
     params.sessionManager !== undefined && params.sessionManager.getSessionTarget() === undefined;
   const executionMode = ownsMemoryTranscript
@@ -281,7 +281,6 @@ export async function runContextEngineMaintenance(
         );
         return undefined;
       }
-      // The scheduler takes resource custody synchronously before the foreground transfer callback.
       const deferred = scheduleDeferredTurnMaintenance({
         ...params,
         contextEngine,

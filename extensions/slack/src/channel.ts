@@ -56,6 +56,7 @@ import { getSlackWriteClient } from "./client.js";
 import { slackConversationBindings } from "./conversation-binding-route.js";
 import { slackConversationRouteOwners } from "./conversation-route-owner.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
+import { resolveSlackAccountDirectTarget } from "./direct-target.js";
 import { resolveSlackEnterpriseUserTeamId } from "./enterprise-user-route.js";
 import { formatSlackError } from "./errors.js";
 import { shouldSuppressLocalSlackExecApprovalPrompt } from "./exec-approvals.js";
@@ -80,6 +81,7 @@ import {
   looksLikeSlackTargetId,
   normalizeSlackMessagingTarget,
   parseSlackTarget,
+  resolveSlackDeliveryTarget,
 } from "./target-parsing.js";
 import { slackContextTargetsMatch } from "./targets.js";
 import {
@@ -218,7 +220,6 @@ const slackChannelOutbound: ChannelOutboundAdapter = {
     kind === "block" && typeof text === "string" && text.trim().length > 0,
   preferFinalAssistantVisibleText: true,
   shouldSuppressLocalPayloadPrompt: shouldSuppressLocalSlackExecApprovalPrompt,
-  // Core sees this facade, not its lazy owner; forward finalization or question cards stay live.
   afterDeliverPayload: bindSlackOutbound(({ slackOutbound }) => slackOutbound.afterDeliverPayload!),
   presentationCapabilities: SLACK_PRESENTATION_CAPABILITIES,
   ...createRuntimeOutboundDelegates({
@@ -337,16 +338,9 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
       directTargetStyle: "user-prefixed",
       targetIdComparison: "lowercase",
       normalizeTarget: normalizeSlackMessagingTarget,
-      // Session and delivery identities stay folded; Slack API boundaries restore ID casing.
-      resolveDeliveryTarget: ({ conversationId, parentConversationId }) => {
-        const parent = parentConversationId?.trim();
-        const child = conversationId.trim();
-        return parent && parent !== child
-          ? { to: normalizeSlackMessagingTarget(parent), threadId: child }
-          : { to: normalizeSlackMessagingTarget(child) };
-      },
+      resolveDirectTarget: resolveSlackAccountDirectTarget,
+      resolveDeliveryTarget: resolveSlackDeliveryTarget,
       resolveSessionTarget: ({ id }) => {
-        // Session identities stay folded; send.ts restores unambiguous IDs at the API boundary.
         return normalizeSlackMessagingTarget(`channel:${id}`);
       },
       inferTargetChatType: ({ to }) => resolveSlackRouteTarget(to)?.chatType,
@@ -451,7 +445,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
           replyToId: params.replyToId,
           threadId: params.threadId,
           currentSessionKey: params.currentSessionKey,
-          // Shared DM sessions do not encode the peer, so prior threads can belong to another DM.
           canRecoverCurrentThread: () =>
             peerKind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
         });
@@ -656,7 +649,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
           runtime: ctx.runtime,
           channelRuntime: ctx.channelRuntime,
           abortSignal: ctx.abortSignal,
-          mediaMaxMb: account.config.mediaMaxMb,
           slashCommand: account.config.slashCommand,
           setStatus: ctx.setStatus as (next: Record<string, unknown>) => void,
         });
@@ -735,4 +727,3 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
   },
   outbound: slackChannelOutbound,
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -26,7 +26,6 @@ suite.define(() => {
       const self = sessionPerson("profile-ada", "Ada Owner");
       const other = sessionPerson("profile-bob", "Bob Collaborator");
       const actor = scenario === "another-owner" ? other : self;
-      // The producer excludes the owner and serializes empty participant facts away.
       const row = {
         key: "agent:main:ada",
         sessionId: "synthetic-personal-planning",
@@ -36,6 +35,11 @@ suite.define(() => {
         workspaceReadDisabledReason: null,
         owner: { actor },
         createdActor: actor,
+        ...(scenario === "self-only"
+          ? {
+              worktree: { id: "planning", repoRoot: "/workspace/plans", branch: "weekly-plan" },
+            }
+          : {}),
         ...(scenario === "multiple-people"
           ? { participants: [other], expandedParticipants: [other], participantCount: 1 }
           : {}),
@@ -69,7 +73,6 @@ suite.define(() => {
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, row.key));
-      // Only the describe response has this title: do not assert absence before hydration.
       await expectBrowser(
         page.getByText("Personal planning", { exact: true }).filter({ visible: true }).first(),
       ).toBeVisible();

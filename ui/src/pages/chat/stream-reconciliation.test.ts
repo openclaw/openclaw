@@ -1,5 +1,6 @@
-// @vitest-environment node
 import { expect, it } from "vitest";
+// @vitest-environment node
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   appendTerminalAssistantMessage as appendTerminal,
   historyReplacedVisibleStream,
@@ -354,12 +355,7 @@ it("reconciles a stream segment only inside its persisted ordinary-user interval
   });
   const messages = [
     user("Original prompt", 2, "active-run:user"),
-    {
-      role: "assistant",
-      content: "Before steer.",
-      timestamp: 100,
-      __openclaw: { idempotencyKey: "active-run" },
-    },
+    nativeMessage("assistant", "Before steer.", 100, { idempotencyKey: "active-run" }),
     user("Steer prompt", 1, "steer-run:user"),
   ];
   expect(reconcileHistory(messages, state)).toBe(false);

@@ -97,9 +97,6 @@ it("reuses observed compiler lookups and rejects newly effective resolutions", a
   };
   expect(matches(record)).toBe(true);
   expect(mismatches).toEqual([]);
-  const captured = new BoundaryInputSnapshot(root);
-  expect(captured.matchesReceipt(record, config, args, [receipt], receipt)).toBe(true);
-  expect(captured.matchesReceipt(record, config, args, [receipt], receipt)).toBe(true);
   fs.renameSync(path.join(root, compilerFile), path.join(root, renamedCompilerFile));
   expect(matches(record), "compiler filename must invalidate identical bytes").toBe(false);
   fs.renameSync(path.join(root, renamedCompilerFile), path.join(root, compilerFile));

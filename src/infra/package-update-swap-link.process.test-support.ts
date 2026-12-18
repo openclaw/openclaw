@@ -7,8 +7,6 @@ import { resolvePackageSwapFixture } from "./package-update-swap.test-support.js
 const [root] = process.argv.slice(2);
 assert(root, "Crash fixture requires the prepared fixture root");
 const fixture = resolvePackageSwapFixture(root);
-// Die at the first instant the package path is empty: the link has left it and
-// the staged package has not arrived.
 const rename = fsp.rename.bind(fsp);
 fsp.rename = async (from, to) => {
   await rename(from, to);

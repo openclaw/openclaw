@@ -1,4 +1,3 @@
-/** Offline synthetic backlog, then unmodified chat.history over a real Gateway socket. */
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -65,7 +64,6 @@ const sessionId = (index: number) => `projection-${String(index).padStart(4, "0"
 const sessionKey = (index: number) => `agent:main:${sessionId(index)}`;
 
 async function seed() {
-  // This subprocess owns a new, offline state directory. No live Gateway exists yet.
   const { setRuntimeConfigSnapshot } = await import("../src/config/runtime-snapshot.js");
   const { upsertSessionEntryCore, resolveSessionTranscriptDatabasePath } =
     await import("../src/config/sessions/session-accessor.js");
@@ -124,7 +122,6 @@ async function seed() {
 if (values["seed-only"]) {
   await seed();
 } else {
-  // Exclusive output creation prevents accidentally borrowing an existing/live state directory.
   mkdirSync(output);
   mkdirSync(path.join(fixture, "workspace"), { recursive: true });
   const config: OpenClawConfig = structuredClone(BASE_GATEWAY_BENCH_CONFIG);
@@ -183,7 +180,6 @@ if (values["seed-only"]) {
   const seeded: unknown = JSON.parse(readFileSync(seedFile, "utf8"));
   assert(isRecord(seeded) && typeof seeded.databasePath === "string", "Invalid synthetic fixture");
   const databasePath = seeded.databasePath;
-  // These read-only proof snapshots run outside the Gateway and the measured SQL stream.
   const pendingProjections = () => {
     const database = new DatabaseSync(databasePath, { readOnly: true });
     try {
@@ -420,7 +416,6 @@ if (values["seed-only"]) {
             projectionRequests: 0,
           });
           count.requests++;
-          // Frozen causality.cjs passes { cause, operation, nativeId } to observer.onRequest.
           if (
             isRecord(row.cause) &&
             Array.isArray(row.cause.payloadDiscriminators) &&
@@ -460,7 +455,6 @@ if (values["seed-only"]) {
     };
     writeFileSync(path.join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
     if (gateway?.pid) {
-      // Reuse the frozen successful-execution and multi-statement accounting verbatim.
       const result = await promisify(execFile)("python3", [
         path.join(path.dirname(path.resolve(values.observer)), "analyze.py"),
         output,

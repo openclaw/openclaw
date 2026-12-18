@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Rejects wildcard plugin SDK re-exports in extension API barrels.
 import {
   createExtensionWildcardReexportScanner,
   type ExtensionWildcardReexportPolicy,
@@ -9,7 +8,6 @@ import {
 const WILDCARD_PLUGIN_SDK_REEXPORT_PATTERN =
   /^\s*export\s+(?:type\s+)?\*\s+(?:as\s+[$\w]+\s+)?from\s+["']openclaw\/plugin-sdk\//u;
 const policy = {
-  // SDK wildcard exposure is only a public extension-root barrel policy.
   fileScope: "extension-root-api-files",
   pattern: WILDCARD_PLUGIN_SDK_REEXPORT_PATTERN,
   successMessage: "No plugin-sdk wildcard re-exports found in extension API barrels.",

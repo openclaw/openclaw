@@ -8,6 +8,7 @@ import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
+import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveChatComposerRoutingOwner
@@ -105,16 +106,47 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun lateForkPreservesTheEntireDraftAlreadyStartedInTheChild() {
+    val child = ChatComposerOwner("gateway", "main", "child")
+    val image = PendingAttachment("mine", "mine.jpg", "image/jpeg", "YQ==")
+    for (textOnly in listOf(true, false)) {
+      val state = ChatComposerStateStore()
+      if (textOnly) state.textDrafts[child] = "new caption" else state.addAttachments(child, listOf(image))
+      state.seedForkDraft(child, "forked prompt", emptyList())
+      assertEquals(if (textOnly) "new caption" else "", state.textDrafts[child])
+      assertEquals(if (textOnly) emptyList() else listOf(image), state.attachments.value[child].orEmpty())
+    }
+  }
+
+  @Test
   fun restoredAttachmentsReplaceTheCurrentComposerSet() {
     val owner = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "agent:main:first")
     val state = ChatComposerStateStore()
     val existing = PendingAttachment("existing", "existing.jpg", "image/jpeg", "YQ==")
-    val restored = PendingAttachment("restored", "image-1", "image/png", "Yg==")
+    val guard = state.textDrafts.captureForRestore(owner)
     state.addAttachments(owner, listOf(existing))
 
-    state.replaceAttachments(owner, listOf(restored))
+    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("application/pdf", "Yg==", "report.pdf")))
 
-    assertEquals(listOf(restored), state.attachments.value[owner])
+    val restored = requireNotNull(state.attachments.value[owner]).single()
+    assertEquals("application/pdf", restored.mimeType)
+    assertEquals("report.pdf", restored.fileName)
+    assertEquals("Yg==", restored.base64)
+  }
+
+  @Test
+  fun restoredDocumentsShareTheMessageLimitAndReportAnAttachmentOmission() {
+    val owner = ChatComposerOwner("gateway", "main", "child")
+    val state = ChatComposerStateStore()
+    val encoder = java.util.Base64.getEncoder()
+
+    fun pdf(mib: Int) = SessionEditorAttachment("application/pdf", encoder.encodeToString(ByteArray(mib * 1024 * 1024)), "$mib.pdf")
+
+    state.seedForkDraft(owner, "Review", listOf(pdf(6), pdf(3)))
+
+    val restored = requireNotNull(state.attachments.value[owner]).single()
+    assertEquals("6.pdf", restored.fileName)
+    assertEquals(ChatComposerAttachmentNotice.Attachment, state.attachmentNotices.value[owner])
   }
 
   @Test
@@ -576,28 +608,25 @@ class ChatComposerDraftTest {
 
   @Test
   fun guardedReplacementPreservesComposerEditsMadeWhileActionWasInFlight() {
-    val draft =
-      ChatDraft(
-        text = "rewound text",
-        placement = ChatDraftPlacement.Replace,
-        expectedExistingText = "before",
-      )
-
-    assertEquals(null, mergeChatDraft(draft, "typed while waiting"))
-    assertEquals("rewound text", mergeChatDraft(draft, "before"))
+    val owner = ChatComposerOwner("gateway", "main", "first")
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "before"
+    val guard = state.textDrafts.captureForRestore(owner)
+    state.textDrafts[owner] = "typed while waiting"
+    state.restoreSessionEditor(guard, "rewound text", emptyList())
+    assertEquals("typed while waiting", state.textDrafts[owner])
   }
 
   @Test
   fun rewindReplacementCanIntentionallyClearTheComposer() {
-    val draft =
-      ChatDraft(
-        text = "",
-        placement = ChatDraftPlacement.Replace,
-        expectedExistingText = "before",
-        acceptsEmptyText = true,
-      )
-
-    assertEquals("", mergeChatDraft(draft, "before"))
+    val owner = ChatComposerOwner("gateway", "main", "first")
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "before"
+    val guard = state.textDrafts.captureForRestore(owner)
+    state.textDrafts[owner.copy(sessionKey = "second")] = "another draft"
+    state.textDrafts[owner] = "before"
+    state.restoreSessionEditor(guard, null, emptyList())
+    assertEquals("", state.textDrafts[owner])
   }
 
   @Test
@@ -757,9 +786,36 @@ class ChatComposerDraftTest {
   fun attachmentAdmissionUsesPerKindDecodedBudgets() {
     assertEquals(CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES, chatComposerAttachmentDecodedByteLimit("image/png"))
     assertEquals(CHAT_COMPOSER_MAX_AUDIO_DECODED_BYTES, chatComposerAttachmentDecodedByteLimit("audio/mpeg"))
-    assertEquals(CHAT_COMPOSER_MAX_VIDEO_DECODED_BYTES, chatComposerAttachmentDecodedByteLimit("video/mp4"))
+    assertEquals(12_386_304L, chatComposerAttachmentDecodedByteLimit("video/mp4"))
     assertEquals(CHAT_COMPOSER_MAX_DOCUMENT_DECODED_BYTES, chatComposerAttachmentDecodedByteLimit("application/pdf"))
-    assertEquals(20L * 1024L * 1024L, CHAT_COMPOSER_MAX_VIDEO_DECODED_BYTES)
+  }
+
+  @Test
+  fun draftsShareSixtyMiBIndependentOfTheVideoLimit() {
+    val state = ChatComposerStateStore()
+    val owner = ChatComposerOwner("gateway", "main", "main")
+    val sixMiB =
+      java.util.Base64
+        .getEncoder()
+        .encodeToString(ByteArray(6 * 1024 * 1024))
+    val pdf = PendingAttachment("pdf", "draft.pdf", "application/pdf", sixMiB)
+
+    repeat(10) {
+      assertEquals(0, state.addAttachments(owner.copy(sessionKey = "agent:main:$it"), listOf(pdf)))
+    }
+    assertEquals(1, state.addAttachments(owner, listOf(pdf.copy(base64 = "YQ=="))))
+  }
+
+  @Test
+  fun separatelyPaddedFilesFitTheDecodedVideoBudget() {
+    val encoder = java.util.Base64.getEncoder()
+    val video = PendingAttachment("video", "clip.mp4", "video/mp4", encoder.encodeToString(ByteArray(8 * 1024 * 1024)))
+
+    fun document(bytes: Int) = PendingAttachment("document", "file.pdf", "application/pdf", encoder.encodeToString(ByteArray(bytes)))
+
+    val remaining = 12_386_304 - 8 * 1024 * 1024
+    assertEquals(0, admitChatAttachments(listOf(video), listOf(document(remaining))).omittedCount)
+    assertEquals(1, admitChatAttachments(listOf(video), listOf(document(remaining + 1))).omittedCount)
   }
 
   @Test

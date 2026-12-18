@@ -25,6 +25,4 @@ export type SlackBasePostMessagePayload = (
   unfurl_media?: boolean;
 };
 
-// Every payload built here carries accessible text even though Slack's upstream
-// argument type is a union where some members do not expose `text` or `blocks`.
 export type SlackPostMessagePayload = ChatPostMessageArguments & SlackBasePostMessagePayload;

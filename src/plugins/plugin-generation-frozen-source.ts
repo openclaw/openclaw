@@ -14,7 +14,6 @@ import { markPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 import type { PluginNativeRecovery } from "./plugin-native-admission.js";
 import { PluginSnapshotDependencyError } from "./plugin-snapshot-dependency-error.js";
 
-/** Rebuild every runtime owner independently from the complete immutable source closure. */
 export function capturePluginSnapshotGeneration(
   snapshot: Parameters<typeof createPluginFrozenGenerationSteps>[0],
   _entryFile?: string | readonly string[],
@@ -33,6 +32,7 @@ export function capturePluginSnapshotGeneration(
         undefined,
         undefined,
         undefined,
+        undefined,
         true,
         false,
         resolveInput,
@@ -41,7 +41,6 @@ export function capturePluginSnapshotGeneration(
   );
 }
 
-/** Own immutable source mapping and recovery policy independently of the capture engine. */
 export function* createPluginFrozenGenerationSteps(
   snapshot: PluginFrozenSourceSnapshot,
   create: (
@@ -158,7 +157,6 @@ export function* createPluginFrozenGenerationSteps(
       new Set([...snapshot.sourceHardlinks].map(runtimeFor)),
     );
   const recover = () => freezeCapturedRecovery(artifact.captureRecoverySource());
-  // Complete receipt facts stay with the capture owner until custody is explicitly requested.
   const runtimeArtifact = { ...artifact };
   delete runtimeArtifact.sourceSnapshotFacts;
   return {

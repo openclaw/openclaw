@@ -23,7 +23,6 @@ const checkBoundary = (baseDir: string, candidatePath: string) =>
 const resolveDir = (id: string) =>
   resolveSafeInstallDir({ baseDir: "/tmp/plugins", id, invalidNameMessage: "invalid plugin name" });
 
-// Vitest evaluates skipIf while declaring tests, so probe before describe().
 const canCreateDirectorySymlinks = (() => {
   const probeDir = fsSync.mkdtempSync(
     path.join(os.tmpdir(), "openclaw-install-safe-dir-symlink-probe-"),

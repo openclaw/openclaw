@@ -102,7 +102,6 @@ async function callPluginToolsMcp(params: {
   );
   try {
     await client.connect(transport, { timeout: MCP_REQUEST_TIMEOUT_MS });
-    // Preserve V1's single-page catalog and its one-request timeout budget.
     const listed = await client.request(
       { method: "tools/list", params: {} },
       { timeout: MCP_REQUEST_TIMEOUT_MS },

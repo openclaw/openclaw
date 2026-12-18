@@ -8,11 +8,8 @@ import { gatewayDirectStopEntrypoints } from "../cli-entrypoint.test-support.js"
 import { createProcessFixture } from "./run-loop.process.test-support.js";
 
 const fixtures = createProcessFixture();
-// This synthetic native deadline keeps the real-process proof independent of
-// the generated service policy, whose full drain takes several minutes.
 const stopTimeoutSeconds = 10;
 const stopTimeoutMs = stopTimeoutSeconds * 1_000;
-// Short native deadlines reserve a quarter for supervisor exit.
 const shutdownTimeoutMs = 7_500;
 
 it
@@ -24,8 +21,6 @@ it
     const root = fixtures.make("openclaw-model-shutdown-");
     const bin = path.join(root, "bin");
     await fs.mkdir(bin);
-    // Only the native service query is synthetic. Budget selection, timers,
-    // cancellation, Gateway close, and process exit all run unchanged.
     await fs.writeFile(
       path.join(bin, "systemctl"),
       `#!/bin/sh\nprintf 'LoadState=loaded\\nTimeoutStopUSec=${stopTimeoutSeconds}s\\n'\n`,
@@ -52,8 +47,6 @@ it
     );
     const { closed } = observed;
     try {
-      // Native queries may run through the spawn broker, so their parent PID is
-      // not necessarily the Gateway PID that the loaded job must identify.
       await fs.writeFile(path.join(bin, "launchctl.pid"), String(child.pid));
       await observed.waitForOutput("process proof: gateway-ready-degraded");
       expect(observed.output).toContain(
@@ -67,8 +60,6 @@ it
       expect(exit, output).toEqual(mode === "cooperative" ? [0, null] : [null, "SIGKILL"]);
       expect(elapsed, output).toBeLessThan(stopTimeoutMs);
       expect(output).toContain("process proof: acquisition-cancelled");
-      // The synthetic manager's loaded deadline must govern the actual stop,
-      // including on macOS where native inspection happens only after SIGTERM.
       expect(output).toMatch(
         new RegExp(`shutdown budget at shutdown:.*source=.*=${stopTimeoutMs}ms`),
       );
@@ -88,7 +79,6 @@ it
         expect(output).not.toContain("process proof: acquisition-joined");
         expect(output).toContain("shutdown deadline reached");
         expect(elapsed, output).toBeGreaterThanOrEqual(shutdownTimeoutMs);
-        // Unsettled acquisition keeps cleanup joined until the native watchdog exits.
         expect(output).not.toContain("process-exit:");
       }
     } finally {

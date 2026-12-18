@@ -18,6 +18,7 @@ import {
 import { historicalWorkshopChangesSchema } from "../skills/test-support/workshop-schema.test-support.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -217,7 +218,6 @@ async function fixture(run: (state: OpenClawTestState, config: OpenClawConfig) =
       } finally {
         await seedLock.release();
       }
-      // The Gateway serves skills.workshop.* from the plugin it loaded at startup.
       const plugins = await activateWorkshopPluginForTest(config);
       try {
         await run(state, config);
@@ -246,7 +246,6 @@ async function persistedChanges(state: OpenClawTestState) {
   }
 }
 
-// The skill-workshop plugin owns `openclaw skills workshop`; it must reach the mocked transport.
 beforeAll(shareCoreWithWorkshopPluginForTest);
 
 afterEach(() => {
@@ -258,6 +257,30 @@ afterEach(() => {
 });
 
 describe("openclaw skills workshop persisted CLI contract", () => {
+  it.each([undefined, "remote"])("lists skills from the selected Gateway: %s", async (agentId) => {
+    await fixture(async (state, config) => {
+      const gatewayConfig: OpenClawConfig = {
+        ...config,
+        agents: { entries: { remote: { agentDir: state.agentDir("writer") } } },
+      };
+      const lock = await claimState("gateway");
+      transport.call.mockImplementation(({ method, params }) =>
+        lock.run(() => dispatch(gatewayConfig, method, params)),
+      );
+      try {
+        const listed = await withEnvAsync({ OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:18789" }, () =>
+          runProgram(["list", ...(agentId ? ["--agent", agentId] : []), "--json"]),
+        );
+        expect(JSON.parse(listed)).toMatchObject({
+          agentId: "remote",
+          skills: [{ name: "release-notes" }],
+        });
+      } finally {
+        await lock.release();
+      }
+    });
+  });
+
   it.each([
     ["text", "500"],
     ["json", "501"],
@@ -427,7 +450,6 @@ describe("openclaw skills workshop persisted CLI contract", () => {
           actor: "user",
           summary: "archived: superseded",
         });
-        // Recreate and archive a different bundle under the same name before using the first Undo.
         const recreated = skill.replace("Use the merged changelog.", "Use the new release plan.");
         await fs.mkdir(live);
         await fs.writeFile(path.join(live, "SKILL.md"), recreated);
@@ -467,7 +489,6 @@ describe("openclaw skills workshop persisted CLI contract", () => {
             throw new Error("Expected a saved archive version");
           }
           expect(restoreArgs.slice(-2)).toEqual(["--version", archiveId]);
-          // Model expiration while the newer archive remains available.
           await fs.rm(path.join(path.dirname(live), ".archive", "release-notes", archiveId), {
             recursive: true,
           });

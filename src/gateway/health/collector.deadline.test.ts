@@ -71,8 +71,6 @@ function collect(audience: "public" | "admin" = "admin") {
 }
 
 async function flushHealthPreparation(collecting: Promise<unknown>) {
-  // Channel planning follows both heartbeat and session preparation; neither read
-  // alone proves real I/O has settled before advancing the fake deadline.
   await awaitGateBeforeSettlement(channelPlanning.promise, collecting, "Early health settlement");
   await vi.advanceTimersByTimeAsync(0);
   await flushImmediate();
@@ -198,7 +196,6 @@ it.each([
     );
     readSummary.mockImplementation(() => {
       vi.advanceTimersByTime(elapsed);
-      // Date changes independently of the monotonic deadline.
       vi.setSystemTime(Date.now() + step);
       return emptySummary();
     });

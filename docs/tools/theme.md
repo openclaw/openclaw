@@ -23,6 +23,8 @@ available before that point. These fields add no Gateway configuration options
 or configuration migrations.
 
 The tool is available in the coding and messaging profiles and `group:ui`.
+It is not offered when `gateway.controlUi.enabled` is `false`. Saved theme
+selections are kept.
 It does not require a connected browser. Personal changes require a trusted
 participant profile.
 

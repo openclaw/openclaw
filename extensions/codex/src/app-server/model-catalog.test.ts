@@ -225,6 +225,20 @@ describe("Codex app-server model catalog", () => {
     },
   );
 
+  it.each([
+    [[], undefined],
+    [["-c", 'model_catalog_json="/fixture/models.json"'], []],
+    [['--config=model_catalog_json = "/fixture/models.json"'], []],
+  ] as const)("publishes a tier ceiling only for pinned catalogs: %j", async (args, expected) => {
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+    });
+    const catalog = await loadCodexAppServerModelCatalog(catalogParams, {
+      appServer: { args: ["app-server", ...args] },
+    });
+    expect(catalog[0]?.compat?.supportedServiceTiers).toEqual(expected);
+  });
+
   it("uses the SIWC provider catalog after switching from a native API-key profile", async () => {
     const authOrder = ["openai:work", "openai:sharing"];
     profiles.store = {
@@ -397,6 +411,25 @@ describe("Codex app-server model catalog", () => {
       clock.mockRestore();
     }
     expect(listModelsMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("lists again for each account an unowned app-server switches to without notifying", async () => {
+    const accounts = {
+      a: { account: { type: "chatgpt", email: "a@example.test" }, requiresOpenaiAuth: true },
+      b: { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+    };
+    const listed: string[] = [];
+    let current: keyof typeof accounts = "a";
+    rpc.request.mockImplementation(async () => accounts[current]);
+    listModelsMock.mockImplementation(async () => {
+      listed.push(current);
+      return opaqueCatalog();
+    });
+    for (const account of ["a", "a", "b", "b", "a"] as const) {
+      current = account;
+      await owner.load(catalogParams, undefined);
+    }
+    expect(listed).toEqual(["a", "b", "a"]);
   });
 
   it("revokes prior readiness on failed or disabled refresh", async () => {

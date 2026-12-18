@@ -28,8 +28,6 @@ const connection = typeof configured === "string" ? configured : undefined;
 const prefix = `resetwindow_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 const directories = useAutoCleanupTempDirTracker(afterAll);
 
-// Retained-tail pages select positions through a JSON array binding, which must expand on
-// PostgreSQL as well as SQLite. The public reader runs the full worker and projection path.
 describe.skipIf(!connection)("PostgreSQL context-engine reset-window reads", () => {
   let root: string;
   let suiteEnv: NodeJS.ProcessEnv;
@@ -42,7 +40,6 @@ describe.skipIf(!connection)("PostgreSQL context-engine reset-window reads", () 
     storePath: path.join(root, "shared", "shared.sqlite"),
   });
 
-  // Drains every page the way a context engine would, returning entry ids.
   async function drain(params: SessionTranscriptVisibleMessageDeltaParams) {
     const ids: string[] = [];
     let cursor = params.cursor;
@@ -131,7 +128,6 @@ describe.skipIf(!connection)("PostgreSQL context-engine reset-window reads", () 
     ] as const) {
       await appendSessionTranscriptMessageByIdentity({ ...target, eventId, message });
     }
-    // A reset that keeps the tail from old-4, as a preserve-tail session reset records it.
     const manager = await SessionManager.openAsync(target, root);
     await manager.appendResetBoundaryAsync("idle", "old-4");
     await appendSessionTranscriptMessageByIdentity({
@@ -140,7 +136,6 @@ describe.skipIf(!connection)("PostgreSQL context-engine reset-window reads", () 
       message: { role: "user", content: "new" },
     });
 
-    // The default start is unchanged and still includes pre-reset history.
     await expect(drain({ ...target, maxMessages: 4 })).resolves.toEqual([
       "old-0",
       "old-1",
@@ -155,8 +150,6 @@ describe.skipIf(!connection)("PostgreSQL context-engine reset-window reads", () 
       "old-10",
       "new-user",
     ]);
-    // Same scenario as the SQLite SDK test: the retained tail (without the orphan result),
-    // then the suffix. Small pages force retained positions through the array binding.
     await expect(drain({ ...target, maxMessages: 4, start: "reset-window" })).resolves.toEqual([
       "old-4",
       "old-5",

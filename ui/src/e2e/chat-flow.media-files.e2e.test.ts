@@ -107,8 +107,6 @@ suite.define(() => {
       ...createControlUiE2eContextOptions(),
       hasTouch: true,
     });
-    // Each wrapped line must fit the 320 px title with or without CJK fonts installed;
-    // hosts differ in how wide they render these ideographs.
     const filename = "测试 Q3 notes.pdf";
     const source = `/tmp/openclaw/${filename}`;
     const mediaUrl = `/__openclaw__/assistant-media?source=${encodeURIComponent(source)}&mediaTicket=ticket-download`;
@@ -262,7 +260,6 @@ suite.define(() => {
     const pendingDownload = await downloads.first().elementHandle();
     expect(pendingDownload).not.toBeNull();
     await downloads.first().focus();
-    // Ancestor entrance animations must settle before comparing viewport rectangles.
     const openButtons = cards.locator(".chat-assistant-attachment-card__expand");
     await waitForControlUiProofSurface(cards.first(), [openButtons.first()]);
     const pendingOpenSize = await rectangle(openButtons.first());
@@ -401,7 +398,7 @@ suite.define(() => {
           );
       }
       if (previewFails) {
-        const retry = page.getByRole("button", { name: "Retry", exact: true });
+        const retry = page.getByRole("button", { name: "Retry Attached image.png", exact: true });
         await retry.waitFor();
         expect(await page.getByRole("button", { name: "Open original", exact: true }).count()).toBe(
           0,
@@ -450,7 +447,6 @@ suite.define(() => {
           ),
         ).toBe(true);
       } else {
-        // Legacy local sources retain original bytes, without a second upgrade read.
         expect(await display.getAttribute("src")).toBe(
           new URL(inlineSource!, suite.server.baseUrl).href,
         );
@@ -463,7 +459,6 @@ suite.define(() => {
 
   it("copies a code block over a non-secure context via the execCommand fallback", async () => {
     const page = await newChatPage(suite);
-    // Simulate a plain-HTTP deployment where navigator.clipboard is unavailable.
     await installPlainHttpClipboardCapture(page);
     const code = "const hello = 1;";
     const gateway = await installMockGateway(page, {
@@ -484,7 +479,6 @@ suite.define(() => {
     const scrollTopBefore = await thread.evaluate((element) =>
       Math.round((element as HTMLElement).scrollTop),
     );
-    // The copied class clears after 1500ms, so click and read it in one browser step.
     const copied = await copyButton.evaluate(
       (element) =>
         new Promise<boolean>((resolve) => {

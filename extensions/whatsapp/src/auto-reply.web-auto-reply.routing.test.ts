@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import "./test-helpers.js";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +52,7 @@ describe("web auto-reply routing", () => {
     };
     const backgroundTasks = new Set<Promise<unknown>>();
     const handler = createWebOnMessageHandler({
+      buildContext: buildChannelInboundEventContext,
       cfg,
       verbose: false,
       connectionId: "test",

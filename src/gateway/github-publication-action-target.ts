@@ -8,7 +8,6 @@ import { prepareGitHubPublicationSession } from "./github-publication-availabili
 
 type SessionRead = Awaited<ReturnType<typeof prepareGitHubPublicationSession>>;
 
-/** Keep every selected parent alive; a reparented child cannot redirect a retained action. */
 export async function preparePublishingSession(
   params: { sessionKey: string; agentId?: string; publishingSessionKey?: string },
   assertCurrent: () => void,
@@ -129,10 +128,14 @@ export function pullRequestState(
           ? ("draft" as const)
           : ("open" as const),
     headCommit: value.head.sha,
-    // Open PRs can expose a synthetic test-merge SHA, not a landed commit.
     mergeCommit: value.merged ? value.merge_commit_sha : null,
     mergeable: value.mergeable,
     mergeState: value.mergeable_state,
+    assignees: Array.isArray(value.assignees)
+      ? value.assignees.flatMap((assignee: unknown) =>
+          isRecord(assignee) && typeof assignee.login === "string" ? [assignee.login] : [],
+        )
+      : undefined,
     title: value.title,
     body: value.body ?? "",
   };

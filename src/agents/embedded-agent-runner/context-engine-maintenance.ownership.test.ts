@@ -63,7 +63,6 @@ async function createTranscriptOwners(stateDir: string) {
   };
   const target = { ...identity, storePath: path.join(stateDir, "sessions.json") };
   await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
-  // Matching IDs model copied history; ownership must not be inferred from identity.
   const durableEntries = structuredClone(memory.getEntries());
   for (const entry of durableEntries) {
     if (entry.type === "message") {
@@ -88,7 +87,7 @@ async function createTranscriptOwners(stateDir: string) {
     runs,
     published,
     unsubscribe,
-    runMaintenance(maintain: Maintain, overrides: Partial<ContextEngineMaintenanceParams> = {}) {
+    runMaintenance(maintain: Maintain, overrides: Partial<ContextEngineMaintenanceParams>) {
       const run = runContextEngineMaintenance({
         ...target,
         sessionTarget: target,

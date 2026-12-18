@@ -3,7 +3,6 @@ import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-r
 import { expectTypeOf } from "vitest";
 import type { ErrorShape, MentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 
-// Preserve the synchronous Mention Inbox caller contract released in v2026.9.8.
 type Client = GatewayRequestHandlerOptions["client"];
 type Inbox = NonNullable<GatewayRequestHandlerOptions["context"]["mentionInbox"]>;
 type InboxResult = Result<MentionsListResult, ErrorShape>;

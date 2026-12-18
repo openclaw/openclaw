@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-// Synthetic commands for the registered Docker driver lifecycle regression, never package acceptance.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -94,7 +93,6 @@ if (role === "npm") {
     );
     trace("doctor");
   } else if (args[0] === "gateway" && args[1] === "call") {
-    // Lifecycle tests model RPC replies only; the update cell uses real packages.
     const file = "/fixture/sessions.json";
     const sessions = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
     const params = JSON.parse(args[args.indexOf("--params") + 1]);

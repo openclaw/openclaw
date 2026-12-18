@@ -1,18 +1,13 @@
-// Verifies package-owned catalog categories at the native plugin manifest boundary.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadPluginManifest } from "./manifest.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  cleanupTrackedTempDirs(tempDirs);
-});
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-manifest-categories");
 
 function loadWithCategories(categories?: unknown) {
-  const rootDir = makeTrackedTempDir("openclaw-manifest-categories", tempDirs);
+  const rootDir = makePluginDir();
   fs.writeFileSync(
     path.join(rootDir, "openclaw.plugin.json"),
     JSON.stringify({

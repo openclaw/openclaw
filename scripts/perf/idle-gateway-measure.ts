@@ -1,10 +1,3 @@
-// One real connected client; optional config reloads precede the idle window.
-// --fs-census records per-thread filesystem API calls, stream creation/read sizes,
-// and worker births (including retired nested workers). API calls are not native
-// syscall totals; readFile/open can overlap and SQLite bypasses these wrappers.
-// --compile-cache enables the launcher's worker cache and native read diagnostics.
-// Keep both counting options separate from uninstrumented CPU/latency acceptance.
-// --write-interval-ms exercises real shared-state commits through voicewake.set.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
@@ -132,7 +125,7 @@ if (state) {
 const config: OpenClawConfig = state
   ? JSON.parse(readFileSync(path.join(state, "openclaw.json"), "utf8"))
   : { ...BASE_GATEWAY_BENCH_CONFIG };
-mkdirSync(output); // Never overwrite artifacts from an earlier run.
+mkdirSync(output);
 mkdirSync(path.join(output, "tmp"));
 const censusDirectory = values["fs-census"] ? path.join(output, "fs-census") : undefined;
 if (censusDirectory) {
@@ -185,8 +178,6 @@ const env = createGatewayBenchEnv(path.join(state ?? output, "home"), configPath
       ? {
           NODE_COMPILE_CACHE: path.join(output, "compile-cache"),
           NODE_DEBUG_NATIVE: "COMPILE_CACHE",
-          // Enter the launcher's post-respawn state: cache worker isolates while
-          // preserving this fixture's IPC descriptor and uncached main thread.
           NODE_DISABLE_COMPILE_CACHE: "1",
           OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: "gateway",
         }
@@ -276,7 +267,6 @@ async function sample() {
     load: loadavg(),
     processTreeCpuMs: readProcessTreeCpuMs(child!.pid),
     rows,
-    // Files retain final snapshots from workers that exited between samples.
     fsCensus: censusDirectory
       ? readdirSync(censusDirectory)
           .filter((name) => name.endsWith(".json"))
@@ -420,7 +410,6 @@ try {
     writeFileSync(pendingPath, JSON.stringify(nextConfig));
     renameSync(pendingPath, configPath);
     if (forceFailure) {
-      // Observe after the bounded first recovery, without adding latency-dependent RPC polling.
       await wait(2000);
     }
     let requests = 0;
@@ -615,8 +604,6 @@ try {
               p95Ms: sortedWriteLatencies[Math.ceil(sortedWriteLatencies.length * 0.95) - 1],
             }
           : undefined,
-        // Native compile-cache reads bypass JS filesystem wrappers. This diagnostic
-        // count covers the measured log byte range and excludes boot/shutdown.
         compileCache: values["compile-cache"]
           ? {
               reads: (

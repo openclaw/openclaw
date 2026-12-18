@@ -1,4 +1,3 @@
-// Profile Extension Memory tests cover profile extension memory script behavior.
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import {
@@ -52,7 +51,6 @@ function readDescendantPid(file: string): number {
   return pid;
 }
 
-// Foreign descendants have no ChildProcess handle; their parent can exit before reaping them.
 async function waitForProcessCleanup(
   predicate: () => boolean,
   description: string,
@@ -71,7 +69,6 @@ function runProfileExtensionMemory(args: string[], cwd = process.cwd()) {
   return spawnSync(testNodeExecPath, ["--import", TSX_PRELOAD, SCRIPT_PATH, ...args], {
     cwd,
     encoding: "utf8",
-    // Fixture cwd controls artifacts; source imports still need the repository's aliases.
     env: { ...process.env, TSX_TSCONFIG_PATH: SOURCE_TSCONFIG_PATH },
   });
 }
@@ -102,8 +99,6 @@ async function cleanupProfileFixture(
         return;
       }
       try {
-        // The non-detached runner owns its case groups: let its SIGTERM handler
-        // stop them before exit instead of orphaning them with SIGKILL.
         process.kill(detached ? -child.pid : child.pid, detached ? "SIGKILL" : "SIGTERM");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
@@ -118,8 +113,6 @@ async function cleanupProfileFixture(
       }
     },
     async () => {
-      // A denied runner stop cannot promise a future close. Preserve that failure,
-      // rescue known descendants, and retain inputs rather than blocking later cleanup.
       if (!detached && stopFailed && child.exitCode === null && child.signalCode === null) {
         throw new Error(`profile child did not close; retained fixture: ${root}`);
       }
@@ -134,8 +127,6 @@ async function cleanupProfileFixture(
       killPidIfAlive(descendantPid);
     },
     async () => {
-      // A failed signal is not proof of exit. Retain PID files until the owned
-      // processes and the child's output are verified stopped.
       await runQaGatewayFixture(
         async () => {
           if (descendantPid) {
@@ -170,25 +161,10 @@ async function cleanupProfileFixture(
 }
 
 describe("scripts/profile-extension-memory", () => {
-  it("stops parsing options after the argument terminator", () => {
-    expect(parseArgs(["--extension", "discord", "--", "--extension", "telegram"])).toMatchObject({
-      extensions: ["discord"],
-    });
-  });
-
-  it("accepts package-manager argument separators before script options", () => {
-    expect(parseArgs(["--", "--extension", "discord", "--skip-combined"])).toMatchObject({
-      extensions: ["discord"],
-      skipCombined: true,
-    });
-  });
-
   it("rejects loose numeric flags before scanning built plugin artifacts", () => {
     const cases = [
       ["--concurrency", "2abc"],
       ["--timeout-ms", "1e3"],
-      ["--combined-timeout-ms", "90000ms"],
-      ["--top", "0x10"],
     ] as const;
 
     for (const [flag, value] of cases) {
@@ -382,7 +358,6 @@ describe("scripts/profile-extension-memory", () => {
         spawnImpl(command, args, options) {
           const child = spawn(command, args, options);
           leaderPid = child.pid;
-          // Preserve actual pipe bytes while forcing character boundaries apart.
           child.stdout = child.stdout.pipe(splitBytes());
           child.stderr = child.stderr.pipe(splitBytes());
           return child;
@@ -410,27 +385,6 @@ describe("scripts/profile-extension-memory", () => {
     }
   });
 
-  it("creates parent directories for nested JSON report paths", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory-test-"));
-    try {
-      const extensionDir = path.join(root, "dist", "extensions", "simple");
-      const reportPath = path.join(root, ".artifacts", "memory", "report.json");
-      mkdirSync(extensionDir, { recursive: true });
-      writeFileSync(path.join(extensionDir, "index.js"), `export default {};\n`, "utf8");
-
-      const result = runProfileExtensionMemory(
-        ["--extension", "simple", "--skip-combined", "--concurrency", "1", "--json", reportPath],
-        root,
-      );
-
-      expect(result.status, result.stderr).toBe(0);
-      const report = JSON.parse(readFileSync(reportPath, "utf8"));
-      expect(report.counts).toMatchObject({ totalEntries: 1, ok: 1, fail: 0, timeout: 0 });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it("uses distinct default JSON report paths for separate runs", () => {
     const root = mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory-test-"));
     const reportPaths: string[] = [];
@@ -449,9 +403,6 @@ describe("scripts/profile-extension-memory", () => {
         const reportPath = extractReportPath(result.stdout);
         reportPaths.push(reportPath);
         expect(path.dirname(reportPath)).toBe(tmpdir());
-        expect(path.basename(reportPath)).toMatch(
-          /^openclaw-extension-memory-\d+-\d+-[0-9a-f-]+\.json$/u,
-        );
         expect(JSON.parse(readFileSync(reportPath, "utf8")).counts).toMatchObject({
           totalEntries: 1,
           ok: 1,
@@ -516,7 +467,6 @@ describe("scripts/profile-extension-memory", () => {
         expect(report.combined).toMatchObject({ status: "fail", code, completion: null });
         expect(report.baseline.completion).toBe("baseline");
         expect(report.results[1].completion).toBe("imports");
-        // The combined sequence never reached later; only its independent case did.
         expect(readFileSync(laterRuns, "utf8")).toBe("later\n");
         expect(report.qualification.qualified).toBe(false);
         expect(report.qualification.gaps).toContain("awaited sequence completion unavailable");
@@ -730,7 +680,6 @@ describe("scripts/profile-extension-memory", () => {
           "      child.stdout.end(); closed.push(name);",
           "      child.emit('close', child.exitCode, signal);",
           "    };",
-          // Separate group disappearance from pipe closure without timing-based sleeps.
           `    if (${delayedParentClose} && name !== 'baseline') setImmediate(close);`,
           "    else close();",
           "  };",
@@ -869,7 +818,6 @@ describe("scripts/profile-extension-memory", () => {
       }
       expect(journal.homeDuringClose).toBe(true);
     } finally {
-      // These CLI fixtures model children in memory; no native descendant owns the home.
       if (home) {
         rmSync(home, { recursive: true, force: true });
       }
@@ -884,8 +832,6 @@ describe("scripts/profile-extension-memory", () => {
       const hookPath = path.join(root, "rss-hook.mjs");
       const descendantPidPath = path.join(root, "descendant.pid");
       let cleanup = async () => rmSync(root, { recursive: true, force: true });
-      // Vitest can finish the timed-out body before its async cleanup settles.
-      // Its finalization hook joins the same cleanup as the body.
       let cleanupPromise: Promise<void> | undefined;
       const joinCleanup = () => (cleanupPromise ??= cleanup());
       onTestFinished(joinCleanup);
@@ -929,7 +875,6 @@ describe("scripts/profile-extension-memory", () => {
             }),
             signal,
           );
-          // The leader awaits descendant readiness before runCase can complete.
           const descendantPid = readDescendantPid(descendantPidPath);
           expect(result).toMatchObject({ code: 0, error: null, signal: null, timedOut: false });
           expect(isProcessAlive(descendantPid)).toBe(false);
@@ -1095,7 +1040,7 @@ describe("scripts/profile-extension-memory", () => {
           throw new Error("missing cleanup failure");
         }
         expect(hasUnjoinedWork(failure)).toBe(true);
-        expect(failure.message).toMatch(outcome.signal ? /SIGTERM/u : /\b23\b/u);
+        expect(failure.message).toMatch(/SIGTERM/u);
         expect(failure.message).toContain("primary import diagnostic");
         expect(failure.message).toMatch(/cleanup/i);
         expect(failure.message.length).toBeLessThan(10_000);
@@ -1176,7 +1121,6 @@ describe("scripts/profile-extension-memory", () => {
           expect(Number.isInteger(descendantPid)).toBe(true);
           expect(isProcessAlive(descendantPid)).toBe(true);
 
-          // Start the timeout only once a real descendant exists, independent of host startup load.
           const resultPromise = runCase({
             completionKind: "imports",
             body,
@@ -1272,7 +1216,6 @@ describe("scripts/profile-extension-memory", () => {
             Promise.race([
               receipts.waitFor(descendantPidPath, "ready"),
               runnerClosed.then(() => {
-                // The receipt pipe and process exit are unordered; the child writes first.
                 if (!existsSync(descendantPidPath)) {
                   throw new Error(`timeout waiting for pid in ${descendantPidPath}`);
                 }

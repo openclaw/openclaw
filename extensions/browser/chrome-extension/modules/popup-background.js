@@ -2,7 +2,6 @@ import { ACCESS_MODE_ALL, ACCESS_MODE_SELECTED, parsePairingString } from "./rel
 import { isTabSelected } from "./relay-tab-groups.js";
 import { isValidTabId } from "./tab-eligibility.js";
 
-/** Own manual/native pairing transactions and compact popup/options messages. */
 export function createPopupMessageHandler({
   pairingConfigStore,
   policy,
@@ -122,8 +121,6 @@ export function createPopupMessageHandler({
           policy.endTransition();
         }
         if (source === "native" && !isCurrent()) {
-          // A dispatched storage write can finish after opt-out. This serialized
-          // transaction still owns that unadopted pairing, so remove it before exit.
           policy.setEnabled(false);
           closeRelaySocket();
           setBadge("off");

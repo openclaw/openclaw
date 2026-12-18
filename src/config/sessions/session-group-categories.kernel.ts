@@ -8,7 +8,6 @@ import {
 } from "./session-accessor.sqlite-entry-read.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 
-// Small groups are cheaper through the connection's already compiled point reads.
 const MIN_BATCHED_CATEGORY_KEYS = 10;
 
 export function applySessionGroupCategoryMutation(

@@ -10,9 +10,7 @@ const probabilitySemantics = z.enum([
 ]);
 const question = z
   .object({
-    /** Meaning of the supplied numbers, not a claim of calibrated accuracy. */
     probabilities: probabilitySemantics,
-    /** The selected answer may be absent even when probabilities are present. */
     abstention: z.boolean(),
     minOptions: positiveInteger.optional(),
     maxOptions: positiveInteger.optional(),
@@ -36,9 +34,7 @@ const questions = z
   })
   .refine((value) => Object.values(value).some(Boolean));
 
-/** Answer interpretation without route, credentials, execution or billing metadata. */
 export const DecisionAnswerCapabilitiesSchema = z.object({
-  /** Absent means undeclared kinds/semantics, not an invented support claim. */
   questions: questions.optional(),
   confidence: z.enum(["provider-specific", "none"]).optional(),
 });

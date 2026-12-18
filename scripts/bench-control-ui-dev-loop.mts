@@ -1,5 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/bench-control-ui-dev-loop.mts --out-dir <proof-dir> --samples 5 --mode warm
-// Bounded development-only workload: real chat skeleton, actual ui:dev, visible HMR.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -103,7 +101,6 @@ try {
     if (edited === original) {
       throw new Error("Chat skeleton workload changed: update the explicit 82% → 42% edit.");
     }
-    // Reuse these fixture paths for every sample so optimizer inputs stay unchanged.
     await fs.writeFile(
       html,
       `<!doctype html><html><body style="width:800px;--text:#222;--accent-subtle:#ddd"><main id="root"></main><script type="module" src="/${name}.tsx"></script></body></html>`,
@@ -178,7 +175,6 @@ try {
       let componentWasEdited = false;
       const stopChild = () => {
         if (child.exitCode === null && child.signalCode === null && child.pid) {
-          // Signal only this workload's private process group, including pnpm and Vite.
           try {
             if (process.platform === "win32") {
               child.kill("SIGTERM");

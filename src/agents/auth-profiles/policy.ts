@@ -15,7 +15,6 @@ export function assertNoOAuthSecretRefPolicyViolations(params: {
     if (profileFilter && !profileFilter.has(profileId)) {
       continue;
     }
-    // OAuth credentials mutate during refresh, so their material cannot live in SecretRefs.
     if (credential.type === "oauth") {
       const record = credential as Record<string, unknown>;
       for (const field of ["access", "refresh", "token", "tokenRef", "key", "keyRef"] as const) {

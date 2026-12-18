@@ -1,5 +1,3 @@
-// Reconstruct exact publication descriptors from authenticated producer receipts.
-// Shared by recovery and historical selection; never builds or adopts new bytes.
 import { parse as parseYaml } from "yaml";
 import { validateArtifactProducerRun } from "../full-release-artifacts.mjs";
 import { inspectActionsArtifactZip } from "./actions-artifact-archive.mjs";
@@ -20,8 +18,6 @@ export function one(values, label) {
   return values[0];
 }
 
-// Contents are discovery indexes, not authority. The receipt owner authenticates
-// every selected descriptor before the operator can send a POST.
 export async function artifactJson(client, run, name, file) {
   const metadata = one(
     (await client.getRunArtifacts(String(run.id))).filter((entry) => entry.name === name),
@@ -75,8 +71,6 @@ export async function witnessedRun(client, jobs, jobName, workflow, allowReuse =
   return { run: await client.getRun(match[4]), log, reused: match[1] === "Reused" };
 }
 
-// Both slots execute the same producer. Select from the authenticated request
-// and reject a conflicting live row before reading any dispatch log or receipt.
 export function artifactProducerSlots(workflow, inputs, attemptJobs) {
   const jobs = Object.values(workflow.jobs ?? {});
   const variants = jobs.filter(

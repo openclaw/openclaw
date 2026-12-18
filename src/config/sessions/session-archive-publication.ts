@@ -25,7 +25,6 @@ import {
   type ResolvedSqliteReadScope,
 } from "./session-accessor.sqlite-scope.js";
 
-/** Publish committed archives through the caller's canonical physical owner and live authority. */
 export function publishSessionStateArchivesInWorker(params: {
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "databaseAgentId" | "env" | "ownerStorePath"> & {
     path: string;
@@ -33,6 +32,7 @@ export function publishSessionStateArchivesInWorker(params: {
   requested: readonly SessionLifecycleArchivedTranscript[];
   databaseIdentity?: string;
   retainedExecution?: OpenClawAgentDatabaseExecution;
+  recoverySessionKeys?: readonly string[];
   signal?: AbortSignal;
   assertCurrent(): void;
 }): Promise<SessionLifecycleArchivedTranscript[]> {
@@ -86,6 +86,7 @@ export function publishSessionStateArchivesInWorker(params: {
             input: {
               archiveDirectory: resolveSqliteTranscriptArchiveDirectory(params.scope),
               requested,
+              recoverySessionKeys: params.recoverySessionKeys,
             },
           }),
         );
@@ -112,6 +113,7 @@ export function publishSessionStateArchivesInWorker(params: {
         ),
     },
     params.signal,
+    params.recoverySessionKeys !== undefined,
   );
 }
 
@@ -127,6 +129,7 @@ export async function publishPreparedSessionStateArchives(
   requested: readonly SessionLifecycleArchivedTranscript[],
   storage: SessionArchivePublicationStorage,
   signal?: AbortSignal,
+  returningRecoveredArchives = false,
 ): Promise<SessionLifecycleArchivedTranscript[]> {
   const requestedArchives = uniqueTranscriptArchives(requested);
   const requestedIdentitySet = new Set(
@@ -135,6 +138,7 @@ export async function publishPreparedSessionStateArchives(
     ),
   );
   let includeRequested = true;
+  const recovered: SessionLifecycleArchivedTranscript[] = [];
   while (true) {
     storage.assertCurrent?.();
     const requestedForPass = includeRequested ? requestedArchives : [];
@@ -153,25 +157,27 @@ export async function publishPreparedSessionStateArchives(
     const planByIdentity = new Map(
       plans.map((plan) => [transcriptArchiveIdentityKey(plan.sessionId, plan.generation), plan]),
     );
-    emitArchivedTranscriptUpdates(
-      results.flatMap((result) => {
-        const identity = transcriptArchiveIdentityKey(result.sessionId, result.generation);
-        if (!result.archivedPath || requestedIdentitySet.has(identity)) {
-          return [];
-        }
-        const plan = planByIdentity.get(identity);
-        return plan
-          ? [
-              {
-                archivedPath: result.archivedPath,
-                generation: result.generation,
-                sessionId: result.sessionId,
-                sourcePath: path.join(plan.archiveDirectory, `${result.sessionId}.jsonl`),
-              },
-            ]
-          : [];
-      }),
-    );
+    const publishedPending = results.flatMap((result) => {
+      const identity = transcriptArchiveIdentityKey(result.sessionId, result.generation);
+      if (!result.archivedPath || requestedIdentitySet.has(identity)) {
+        return [];
+      }
+      const plan = planByIdentity.get(identity);
+      return plan
+        ? [
+            {
+              archivedPath: result.archivedPath,
+              generation: result.generation,
+              sessionId: result.sessionId,
+              sourcePath: path.join(plan.archiveDirectory, `${result.sessionId}.jsonl`),
+            },
+          ]
+        : [];
+    });
+    emitArchivedTranscriptUpdates(publishedPending);
+    if (returningRecoveredArchives) {
+      recovered.push(...publishedPending);
+    }
     const failedIds = results.flatMap((result) => (result.archivedPath ? [] : [result.sessionId]));
     if (failedIds.length > 0) {
       throw new Error(
@@ -179,5 +185,5 @@ export async function publishPreparedSessionStateArchives(
       );
     }
   }
-  return [...requested];
+  return returningRecoveredArchives ? recovered : [...requested];
 }

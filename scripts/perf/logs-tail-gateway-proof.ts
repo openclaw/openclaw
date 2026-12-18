@@ -1,4 +1,3 @@
-// After pnpm build:runtime: node --import ./scripts/tsx.mjs scripts/perf/logs-tail-gateway-proof.ts <new fixture directory>
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";

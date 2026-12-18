@@ -2,10 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
 import { getEnvApiKey, streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  resolveProviderEndpoint,
-  supportsClaude1MContext,
-} from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   applyAnthropicPayloadPolicyToParams,
   composeProviderStreamWrappers,
@@ -13,7 +10,6 @@ import {
   createPayloadPatchStreamWrapper,
   isAnthropicOAuthApiKey,
   resolveAnthropicPayloadPolicy,
-  resolveAnthropicServerCompactionPlan,
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -32,7 +28,6 @@ import {
 const log = createSubsystemLogger("anthropic-stream");
 
 const ANTHROPIC_CONTEXT_1M_BETA_LEGACY = "context-1m-2025-08-07";
-const ANTHROPIC_COMPACTION_BETA = "compact-2026-01-12";
 const ANTHROPIC_FAST_MODE_BETA = "fast-mode-2026-02-01";
 const ANTHROPIC_FAST_MODE_COST_MULTIPLIER = 2;
 const OPENCLAW_DEFAULT_ANTHROPIC_BETAS = [
@@ -47,11 +42,6 @@ const OPENCLAW_OAUTH_ANTHROPIC_BETAS = [
 
 type DynamicFastMode = boolean | (() => boolean | undefined);
 
-/**
- * Publish the newest known Claude Code version (installed CLI or the version
- * Anthropic last required) and collect new requirements; the transport owns
- * the floor, the retry, and the billing snapshot.
- */
 export function createAnthropicClaudeCodeIdentityWrapper(
   baseStreamFn: StreamFn | undefined,
   identity: {
@@ -150,8 +140,6 @@ export function resolveAnthropicBetas(
     typeof configured === "string" ? [configured] : Array.isArray(configured) ? configured : [];
   const betas = new Set(values.flatMap(parseHeaderList));
 
-  // Newer Claude 4.x 1M context is GA. Keep context1m as a context-sizing
-  // opt-in, but do not send the retired beta even if it remains in older config.
   betas.delete(ANTHROPIC_CONTEXT_1M_BETA_LEGACY);
 
   return betas.size > 0 ? [...betas] : undefined;
@@ -238,30 +226,6 @@ export function createAnthropicFastModeWrapper(
   }
 }
 
-function createAnthropicCompactionWrapper(
-  baseStreamFn: StreamFn | undefined,
-  extraParams: Record<string, unknown> | undefined,
-): StreamFn {
-  const underlying = baseStreamFn ?? streamSimple;
-  return (model, context, options) => {
-    const compaction = resolveAnthropicServerCompactionPlan(
-      model,
-      extraParams,
-      options?.apiKey ?? getEnvApiKey(model.provider),
-    );
-    if (!compaction.enabled) {
-      return underlying(model, context, options);
-    }
-    const requestOptions = {
-      ...options,
-      anthropicServerCompaction: true,
-      anthropicCompactThreshold: compaction.threshold,
-      headers: mergeAnthropicBetaHeader(options?.headers, [ANTHROPIC_COMPACTION_BETA]),
-    };
-    return underlying(model, context, requestOptions);
-  };
-}
-
 export function createAnthropicServiceTierWrapper(
   baseStreamFn: StreamFn | undefined,
   serviceTier: AnthropicServiceTier,
@@ -316,9 +280,7 @@ export function resolveAnthropicServiceTier(
 export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const anthropicBetas = resolveAnthropicBetas(ctx.extraParams, ctx.modelId);
   const needsAnthropicBetaWrapper =
-    anthropicBetas !== undefined ||
-    hasConfiguredAnthropicBeta(ctx.extraParams) ||
-    (ctx.extraParams?.context1m === true && supportsClaude1MContext({ id: ctx.modelId }));
+    anthropicBetas !== undefined || hasConfiguredAnthropicBeta(ctx.extraParams);
   const serviceTier = resolveAnthropicServiceTier(ctx.extraParams);
   const hasFastModeParam =
     ctx.extraParams !== undefined &&
@@ -339,8 +301,6 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
             ctx.extraParams,
           )
       : undefined,
-    // The shared plan owns the default, opt-out, and per-request auth/route gates.
-    (streamFn) => createAnthropicCompactionWrapper(streamFn, ctx.extraParams),
   );
   return createAnthropicThinkingPrefillWrapper(wrapped);
 }

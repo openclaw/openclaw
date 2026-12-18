@@ -1,6 +1,3 @@
-// Steering between two signed-in people on one Gateway. People authenticate through a
-// trusted proxy so the Gateway attributes each message to a distinct requester; a
-// shared-token Gateway has a single owner identity and cannot express these scenarios.
 import { expect, it } from "vitest";
 import {
   BOB,
@@ -40,7 +37,6 @@ it(
         const history = await session.history();
         expect(roleTexts(history, "user")).toEqual(["Alice asks a question."]);
         expect(roleTexts(history, "assistant").at(-1)).toBe("Alice's answer.");
-        // Settled without executable custody: it never runs after Alice's turn.
         expect(history.pendingInputs).toMatchObject({
           total: 1,
           items: [{ state: "cancelled", runId: attempt.runId }],
@@ -71,7 +67,6 @@ it(
       expect(session.executedRuns()).toEqual([original.runId]);
       expect(session.executedRuns()).not.toContain(steered.runId);
       expect(deliveries(session, bobText).filter((count) => count > 0)).toEqual([1]);
-      // Bob stays the author of his message; the run keeps Alice as its requester.
       const delivered = session.requests().at(-1)!;
       expect(userTexts(delivered).find((text) => text.includes(bobText))).toContain('"name":"bob"');
       expect(userTexts(delivered).find((text) => text.includes("Alice asks"))).toContain(
@@ -90,7 +85,6 @@ it(
     withPeopleGateway({}, async (gateway) => {
       const session = gateway.session();
       const first = gateway.held("Alice's answer.");
-      // Bob's queued turn must never reach the model, so no response is scripted for it.
       gateway.model.script(first.turn);
       const original = await session.send("Alice works while Bob queues.");
       await first.entered;
@@ -107,15 +101,18 @@ it(
 
       first.release();
       expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
-      expect(await session.wait(queued.runId)).toMatchObject({ status: "error" });
-      expect(session.chatStates(queued.runId).at(-1)).toBe("aborted");
+      expect(await session.wait(queued.runId)).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("The sign-in it was started with is no longer valid."),
+      });
+      expect(session.chatStates(queued.runId).at(-1)).toBe("error");
+      expect(gateway.model.requests).toHaveLength(1);
       expect(deliveries(session, "Bob queued before losing access.")).toEqual([0]);
       expect(session.executedRuns()).toEqual([original.runId]);
-      // Cancellation stays readable; it must retain no executable queue custody.
       expect((await session.history()).pendingInputs).toMatchObject({
         total: 1,
         queuedCount: 0,
-        items: [{ state: "cancelled", runId: queued.runId }],
+        items: [{ state: "cancelled", endCause: "policy-refused", runId: queued.runId }],
       });
     }),
 );

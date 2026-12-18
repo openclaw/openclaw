@@ -444,7 +444,7 @@ internal fun ChatReaderState.onTimelineChanged(
     timeline.latestUserMessageVersion != null && timeline.latestUserMessageVersion != latestUserMessageVersion
   if (hasNewUserTurn && followTarget != null) {
     // A live turn follows the bottom so the reply streams into view (parity with the
-    // iOS reader, #108692/#108693). Re-pinning the prompt here would hide the reply
+    // iOS reader). Re-pinning the prompt here would hide the reply
     // below the fold behind a jump pill.
     return updated.jumpToLatest(timeline)
   }

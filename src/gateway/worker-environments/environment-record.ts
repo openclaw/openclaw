@@ -14,7 +14,6 @@ import type { WorkerSessionPlacementDispatchIdentity } from "./placement-record.
 import type { WorkerEnvironmentLeasedState, WorkerEnvironmentUnleasedState } from "./state.js";
 
 export type WorkerEnvironmentBootstrapReceipt = WorkerAdmissionHandshake & {
-  /** Provenance only; admission authority remains the exact stored build identity. */
   installKind?: "bundle" | "local";
 };
 export type WorkerEnvironmentTeardownTerminalState = "destroyed" | "failed";
@@ -48,7 +47,6 @@ type RecordBase = RecordIdentity & {
   profileSnapshot: WorkerProfile;
   preparation: WorkerEnvironmentPreparation | null;
   provisionOperationId: string;
-  /** Original caller evidence; absent only for independently owned internal acquisition. */
   provisionSource?: QueuedOperatorRecoverySource;
   resourceReceipt: WorkerResourceReceipt | null;
   retention: WorkerEnvironmentRetention | null;

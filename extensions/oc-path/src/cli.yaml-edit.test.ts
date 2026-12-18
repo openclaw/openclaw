@@ -1,0 +1,59 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, describe, expect, it } from "vitest";
+import { createTestRuntime, pathSetCommand, stderrText, stdoutText } from "./cli.test-support.js";
+
+describe("openclaw path set YAML byte fidelity", () => {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it.each([
+    { encoding: "BOM", bom: "\uFEFF", separator: "LF", eol: "\n" },
+    { encoding: "BOM", bom: "\uFEFF", separator: "CRLF", eol: "\r\n" },
+    { encoding: "no BOM", bom: "", separator: "LF", eol: "\n" },
+    { encoding: "no BOM", bom: "", separator: "CRLF", eol: "\r\n" },
+  ])(
+    "writes only the selected YAML value bytes with $encoding and $separator",
+    async ({ bom, eol }) => {
+      const filePath = join(tempDirs.make("oc-path-yaml-edit-"), "workflow.yaml");
+      const initialSeed = 0x7a11b0;
+      let seed = initialSeed;
+      function next() {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed >>> 16;
+      }
+
+      const labels = ["café", "珊瑚", "🦞"];
+      for (let sample = 0; sample < 6; sample++) {
+        const count = 2 + (next() % 4);
+        const selected = next() % count;
+        const suffix = next();
+        const rows = Array.from({ length: count }, (_, index) => {
+          const label = labels[next() % labels.length];
+          return `  step-${index}: ${label}-${next()}`;
+        });
+        const replacement = `updated-${suffix}`;
+        const header = [
+          `# plan ${labels[sample % labels.length]}`,
+          `id: 900719925474099${1 + 2 * (suffix % 5)}`,
+          "steps:",
+        ];
+        const before = bom + [...header, ...rows, ""].join(eol);
+        const afterRows = rows.with(selected, `  step-${selected}: ${replacement}`);
+        const expected = bom + [...header, ...afterRows, ""].join(eol);
+        const address = `oc://workflow.yaml/steps/step-${selected}`;
+        writeFileSync(filePath, before);
+        const runtime = createTestRuntime();
+        await pathSetCommand(address, replacement, { file: filePath, json: true }, runtime);
+
+        const context = `seed=0x${initialSeed.toString(16)} sample=${sample} ${address} input=${JSON.stringify(before)}`;
+        expect(runtime.exitCode, `${context}: ${stdoutText(runtime)}${stderrText(runtime)}`).toBe(
+          0,
+        );
+        expect(readFileSync(filePath).toString("hex"), context).toBe(
+          Buffer.from(expected).toString("hex"),
+        );
+      }
+    },
+  );
+});

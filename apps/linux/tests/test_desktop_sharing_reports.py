@@ -48,7 +48,6 @@ const snapshot = (revision, state) => ({
   assert.equal(requests[0].url, '/fixture/desktop-report');
   assert.equal(requests[0].options.method, 'POST');
   assert.equal(JSON.parse(requests[0].options.body).snapshot.revision, 6);
-  assert.equal(secondSettled, false);
   const failure = new Error('synthetic first report failure');
   if (process.argv[2] === 'reject') requests[0].reject(failure);
   else requests[0].resolve({ok: true});

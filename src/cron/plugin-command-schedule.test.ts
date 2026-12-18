@@ -81,11 +81,9 @@ it("stores no runnable legacy payload, so a reader without the envelope quaranti
   });
   expect(JSON.stringify(definition)).not.toContain(PLUGIN_COMMAND_SCHEDULE_MESSAGE);
   expect(invalidReason(definition)).toBeNull();
-  // A host that predates command schedules ignores `pluginCommand` and sees an unknown kind.
   const { pluginCommand: _ignored, ...withoutEnvelope } = definition;
   expect(invalidReason(withoutEnvelope)).toBe("invalid-payload");
   expect(rowToCronJob(row, withoutEnvelope)).toBeNull();
-  // A stored agentTurn copy with the envelope (the form older candidates wrote) is not run.
   expect(rowToCronJob(row, { ...definition, payload: reservedPayload })).toBeNull();
   expect(rowToCronJob(row, definition)).toMatchObject({ payload: reservedPayload });
 });
@@ -100,7 +98,6 @@ it("requires a known Gateway process before any charge", () => {
   const job = commandJob();
   const host = currentPluginCommandHostProcessId();
   expect(getPluginCommandRunBudgetError(job, now, host)).toBeUndefined();
-  // A drain that does not name its Gateway process cannot prove the bound instance survives.
   expect(getPluginCommandRunBudgetError(job, now, undefined)).toBe(
     "cron: plugin command schedule ended with its Gateway process",
   );

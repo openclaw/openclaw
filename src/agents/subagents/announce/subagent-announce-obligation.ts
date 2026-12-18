@@ -1,12 +1,14 @@
-/** Completion policy. Transports execute these decisions without classifying them again. */
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isGatewayRestartUnavailableError } from "../../../../packages/gateway-protocol/src/restart-unavailable.js";
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import { sourceDeliveryTargetsMatch } from "../../../infra/outbound/source-delivery-plan.js";
 import { deriveSessionChatTypeFromKey } from "../../../sessions/session-chat-type-shared.js";
 import { isNonTerminalAgentRunStatus } from "../../../shared/agent-run-status.js";
@@ -34,7 +36,7 @@ import {
 } from "../../internal-event-contract.js";
 import type { ReplyExpectation } from "../../reply-completion.js";
 import {
-  isIncompleteAnnounceAgentResultError,
+  failedBeforeVisibleReply,
   summarizeDeliveryError,
 } from "./subagent-announce-delivery-retry.js";
 import type {
@@ -52,6 +54,7 @@ export type DirectAnnounceResponseContext = {
   };
   parentOnly: boolean;
   requesterSessionBound: boolean;
+  boundReview?: PreparedSessionRun;
   replyExpectation: ReplyExpectation | undefined;
   deliveryTarget: Parameters<typeof hasMessagingToolDeliveryToSource>[1];
   shouldDeliverAgentFinal: boolean;
@@ -86,17 +89,23 @@ export function resolveDirectAnnounceResponse(
     hasSuccessfulTrustedSubagentNoOutputCompletion,
   } = context;
   if (isGatewayAgentRunPending(directAnnounceResponse)) {
-    // The requester mailbox owns a private or settle turn that has not run yet.
     return parentOnly || params.sourceTool === "subagent_settle"
       ? { delivered: false, path: "queued", reason: "requester_turn_pending" }
       : { delivered: true, path: "direct" };
   }
 
   if (parentOnly) {
-    return resolvePrivateCompletionDeliveryResult(
+    const delivery = resolvePrivateCompletionDeliveryResult(
       asOptionalRecord(directAnnounceResponse),
       params.requesterIsSubagent ? undefined : effectiveDirectOrigin,
     );
+    if (delivery.delivered && context.boundReview) {
+      delivery.requesterReview = readAnnounceResponseFacts(
+        context,
+        directAnnounceResponse,
+      ).requesterReview;
+    }
+    return delivery;
   }
   const facts = readAnnounceResponseFacts(context, directAnnounceResponse);
   const {
@@ -114,8 +123,6 @@ export function resolveDirectAnnounceResponse(
     terminalDelivery,
     automaticFinalDelivered,
   } = facts;
-  // Automatic-delivery diagnostics and a committed source message are independent facts.
-  // Once the message tool delivered the owed final, the task must settle as delivered.
   if (
     directDeliveryFailure &&
     !(requiresAutomaticFinalReceipt ? hasFinalMessagingToolDelivery : hasMessagingToolDelivery)
@@ -124,7 +131,6 @@ export function resolveDirectAnnounceResponse(
       delivered: false,
       path: "direct",
       error: directDeliveryFailure,
-      // A completed turn's answer did not reach the requester's channel.
       ...(requesterCompletedSuccessfully ? { finalAssistantVisibleText: "" } : {}),
     };
   }
@@ -133,7 +139,6 @@ export function resolveDirectAnnounceResponse(
     facts.requesterFinished &&
     !hasVisibleNonSilentGatewayPayload
   ) {
-    // Consuming child findings settles delivery; the parent owns any later answer.
     return buildRequesterCompletionDeliveryResult(
       hasFinalMessagingToolDelivery,
       directAnnounceResult?.meta?.finalAssistantVisibleText,
@@ -143,8 +148,6 @@ export function resolveDirectAnnounceResponse(
     requiresAutomaticFinalReceipt &&
     !hasFinalMessagingToolDelivery &&
     terminalDelivery?.status === "suppressed" &&
-    // Only genuinely empty output can fall back; another payload may have
-    // been sent or intentionally cancelled by policy.
     (automaticEvidence.mayHaveSent || automaticEvidence.suppressionReason !== "no_visible_payload")
   ) {
     if (
@@ -160,7 +163,6 @@ export function resolveDirectAnnounceResponse(
       delivered: false,
       path: "direct",
       reason: automaticEvidence.mayHaveSent ? undefined : "delivery_suppressed",
-      // Consumption cannot credit a completed answer with an unconfirmed channel receipt.
       ...(requesterCompletedSuccessfully ? { finalAssistantVisibleText: "" } : {}),
       error: automaticEvidence.mayHaveSent
         ? "automatic completion delivery could not be confirmed"
@@ -177,8 +179,6 @@ export function resolveDirectAnnounceResponse(
       !hasFinalMessagingToolDelivery &&
       !hasVisibleNonSilentGatewayPayload
     ) {
-      // Core owns the next wave or observed it complete. Real final evidence
-      // still follows its normal path below.
       return { delivered: true, path: "direct" };
     }
     if (
@@ -187,7 +187,6 @@ export function resolveDirectAnnounceResponse(
       requiresMessageToolDelivery &&
       !hasMessagingToolDelivery
     ) {
-      // A yielded requester still owns pending work, not a tool-running fallback.
       return { delivered: false, path: "queued", reason: "completion_handoff_pending" };
     }
   }
@@ -212,7 +211,6 @@ export function resolveDirectAnnounceResponse(
   return resolveVisibleAnnounceResponse(context, facts);
 }
 
-/** A failed requester run may still have a complete child result available to send. */
 export function resolveFailedAnnounceResponse(
   context: Pick<
     DirectAnnounceResponseContext,
@@ -228,11 +226,14 @@ export function resolveFailedAnnounceResponse(
     path: "direct",
     error: summarizeDeliveryError(error),
   };
+  if (context.params.sourceTool === "subagent_settle" && isGatewayRestartUnavailableError(error)) {
+    return { ...failure, reason: "gateway_restarting" };
+  }
   return context.params.expectsCompletionMessage &&
     (context.shouldDeliverAgentFinal ||
       context.subagentDirectMessageCompletionRequiresMessageTool) &&
     context.isSubagentCompletion &&
-    isIncompleteAnnounceAgentResultError(error)
+    failedBeforeVisibleReply(error)
     ? { action: "send-text", unavailable: failure }
     : failure;
 }
@@ -243,7 +244,6 @@ export type SubagentAnnounceFlowOutcome =
   | "requester_waiting"
   | "undelivered";
 
-/** A queued handoff is not a durable receipt for a detached completion. */
 export function isDurableAnnounceDelivery(delivery: SubagentAnnounceDeliveryResult): boolean {
   if (!delivery.delivered) {
     return false;
@@ -263,7 +263,6 @@ export function isDurableAnnounceDelivery(delivery: SubagentAnnounceDeliveryResu
   );
 }
 
-/** Durable delivery evidence takes precedence over a later transport failure or handoff. */
 export function resolveAnnounceCleanupOutcome(
   outcome: SubagentAnnounceFlowOutcome,
   facts: { delivered: boolean; handedOff: boolean },
@@ -280,7 +279,6 @@ type AnnounceCleanupAction =
   | "history"
   | "wait_for_descendants";
 
-/** The history and queue adapters execute this plan; neither chooses a new outcome. */
 export function planAnnounceCleanup(params: {
   expectsCompletionMessage: boolean | undefined;
   skipRequesterDelivery: boolean;
@@ -310,7 +308,6 @@ export function planAnnounceCleanup(params: {
   return params.activeDescendants === undefined ? "inspect_descendants" : "wait_for_descendants";
 }
 
-/** A late failed attempt cannot reclaim delivery already settled or transferred. */
 export function acceptsAnnounceDeliveryResult(
   delivery: SubagentAnnounceDeliveryResult,
   facts: { delivered: boolean; handedOff: boolean },
@@ -335,8 +332,6 @@ export function resolvePrivateCompletionDeliveryResult(
       error: "private requester continuation was cancelled",
     };
   }
-  // Successful internal consumption may be silent or start the next child.
-  // Queue acceptance alone is not consumption, and no external receipt is owed.
   const delivery: SubagentAnnounceDeliveryResult =
     response?.status === "ok" && response.inputProcessingCompleted === true
       ? { delivered: true, path: "direct" }
@@ -370,13 +365,11 @@ function buildRequesterCompletionDeliveryResult(
   return {
     delivered: true,
     path: "direct",
-    // A canceled partial payload or accepted handoff is not a visible final receipt.
     ...(finalCommitted ? { requesterVisibleFinalDelivered: true } : {}),
     ...(finalAssistantVisibleText ? { finalAssistantVisibleText } : {}),
   };
 }
 
-/** Prepare one reply obligation before either steering or starting a requester turn. */
 export function planDirectAnnounceDelivery(
   params: SubagentAnnounceDirectParams,
   facts: {
@@ -499,7 +492,6 @@ function readAnnounceResponseFacts(
   const hasCompletionSideEffect = Boolean(
     directAnnounceResult && hasCommittedOutboundDeliveryEvidence(directAnnounceResult),
   );
-  // Consuming child findings settles delivery; the parent owns any later answer.
   const missingVisibleReplyResult = (): SubagentAnnounceDeliveryResult =>
     requesterCompletedSuccessfully
       ? buildRequesterCompletionDeliveryResult(
@@ -544,6 +536,19 @@ function readAnnounceResponseFacts(
     hasVisibleNonSilentGatewayPayload,
     requesterCompletedSuccessfully,
     requesterFinished,
+    requesterReview:
+      requesterFinished &&
+      hasVisibleNonSilentGatewayPayload &&
+      context.boundReview &&
+      typeof directAnnounceRecord?.runId === "string" &&
+      matchesPersistedClientRunId(directAnnounceRecord.runId, context.boundReview.runId)
+        ? {
+            ...context.boundReview,
+            spawnedChildren:
+              Array.isArray(directAnnounceResult?.acceptedSessionSpawns) &&
+              directAnnounceResult.acceptedSessionSpawns.length > 0,
+          }
+        : undefined,
     automaticEvidence,
     hasCompletionSideEffect,
     missingVisibleReplyResult,
@@ -594,7 +599,6 @@ function resolveVisibleAnnounceResponse(
       subagentDirectMessageCompletionRequiresMessageTool ||
       hasRequiredSubagentNoOutputCompletion)
   ) {
-    // The parent answered without the message tool: send the result text where we can.
     return subagentDirectMessageCompletionRequiresMessageTool &&
       !hasSuccessfulTrustedSubagentNoOutputCompletion &&
       !hasIntentionalSilentCompletionReply
@@ -610,8 +614,6 @@ function resolveVisibleAnnounceResponse(
   const hasVisibleCompletionReply =
     hasRequesterVisibleFinalDelivery ||
     (!shouldDeliverAgentFinal && hasMessagingToolDelivery) ||
-    // Nested requesters and internal sessions observe the final in their transcript.
-    // Unresolved external origins still require delivery evidence.
     (!requiresMessageToolDelivery &&
       hasVisibleNonSilentGatewayPayload &&
       (!requesterSessionBound || requesterCompletedSuccessfully) &&
@@ -639,10 +641,14 @@ function resolveVisibleAnnounceResponse(
         directAnnounceRecord?.status === "ok" &&
         hasVisibleNonSilentGatewayPayload &&
         hasVisibleCompletionReply));
-  return buildRequesterCompletionDeliveryResult(
+  const delivered = buildRequesterCompletionDeliveryResult(
     requesterVisibleFinalCommitted,
     directAnnounceResult?.meta?.finalAssistantVisibleText,
   );
+  if (hasVisibleCompletionReply && facts.requesterReview) {
+    delivered.requesterReview = facts.requesterReview;
+  }
+  return delivered;
 }
 
 export function isDirectMessageDeliveryTarget(
@@ -684,7 +690,6 @@ function hasMessagingToolDeliveryToSource(
     }
     // SAFETY: Agent runners produce MessagingToolSend records; the guard excludes non-records.
     const record = target as Parameters<typeof sourceDeliveryTargetsMatch>[0];
-    // Older source receipts omit `to`; explicit off-target sends must never satisfy it.
     const sourceTarget =
       typeof record.to === "string" && record.to.trim()
         ? record
@@ -695,8 +700,6 @@ function hasMessagingToolDeliveryToSource(
     const hasCommittedSourceDelivery =
       hasCommittedSourceReplyDeliveryEvidence(result) ||
       (hasMessagingToolDeliveryEvidence(result) && sourceTargets.length > 0);
-    // Only current-source final markers count; another target's final cannot
-    // turn a source progress update into the owed requester reply.
     return (
       hasCommittedSourceDelivery &&
       resolveExplicitFinalSourceReplyDeliveryEvidence({

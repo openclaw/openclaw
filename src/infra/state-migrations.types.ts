@@ -38,6 +38,7 @@ type LegacyFileDetection = {
 
 export type LegacyStateDetection = Pick<MigrationMessages, "warningDisposition" | "outcome"> & {
   doctorOnlyStateMigrations?: boolean;
+  invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   targetAgentId: string;
   targetMainKey: string;
   targetScope?: SessionScope;
@@ -57,6 +58,7 @@ export type LegacyStateDetection = Pick<MigrationMessages, "warningDisposition" 
     sources: Array<{ legacyDir: string; standalone: boolean; boundaryRoot: string }>;
     targetDir?: string;
     hasLegacy: boolean;
+    hasInspectionFailures?: boolean;
   };
   pluginPlans?: {
     hasLegacy: boolean;
@@ -118,7 +120,6 @@ export type MigrationLogger = {
 
 export type DetectedPluginDoctorStateMigrationPlan = {
   pluginId: string;
-  /** Only bundled/trusted-official owners may reach durable channel ingress queues. */
   trustedForDurableStores?: boolean;
   channelIds: string[];
   migration: PluginDoctorStateMigration;
@@ -130,18 +131,12 @@ export type MigrationMessages = {
   warnings: string[];
   leaseLoss?: StateLeaseLoss;
   notices?: string[];
-  /** Active plugin owners whose required migration phases were inspected and completed. */
   completedPluginIds?: readonly string[];
-  /** Declared or loaded migration obligations, independent of detector or writer success. */
   requiredPluginIds?: readonly string[];
-  /** These owners must finish inspection or migration on a later Doctor pass. */
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
-  /** Successful contract inspection found no state actions; this is not completion proof. */
   statelessPluginIds?: readonly string[];
   rehearsal?: { outsideRootLegacyFileCount: number };
-  /** The owner classified every warning as advisory, including a source-preserving skip. */
   warningDisposition?: "recoverable";
-  /** An intentional non-outcome can carry advisory warnings without becoming a refusal. */
   outcome?: "skipped" | "deferred";
   deferred?: Array<{
     reason: "owner-mismatch";
@@ -156,9 +151,7 @@ export type MigrationMessages = {
     outcome: "deferred";
     reason: "sqlite-family";
   }>;
-  /** Every blocking warning is an ownership refusal confined to these agent databases. */
   refusedAgentDatabasePaths?: readonly string[];
-  /** Wrong-owner copies successfully quarantined by this pass, after verifying the original. */
   recoveredAgentDatabasePaths?: readonly string[];
 };
 
@@ -197,7 +190,6 @@ export type LegacyStateMigrationStepReceipt = Omit<LegacyStateMigrationStepPlan,
   recoveredAgentDatabasePaths?: readonly string[];
   rehearsal?: MigrationMessages["rehearsal"];
   refusal?: { code: string; message: string };
-  /** The first refused step that prevented this step's mutation. */
   originatingRefusal?: { stepId: string; code: string; message: string };
 };
 
@@ -206,7 +198,6 @@ export type PlannedPluginDoctorAction = {
   id: string;
 };
 
-/** Immutable authority prepared before state mutation for the later session repair writer. */
 export type PreparedPostSessionPluginMigration = {
   step: Omit<LegacyStateMigrationStepPlan, "outcome">;
   plannedActions: readonly PlannedPluginDoctorAction[];
@@ -242,7 +233,6 @@ export type LegacyStateMigrationPlan = {
 };
 
 export type LegacyStateMigrationStep = Omit<LegacyStateMigrationStepPlan, "outcome"> & {
-  /** Read-only input validation may explain an independently refused, blocked writer. */
   inspectRefusal?: () => LegacyStateMigrationStepPlan["refusal"];
   runWithoutFileDetection?: boolean;
   collectNotices?: boolean;

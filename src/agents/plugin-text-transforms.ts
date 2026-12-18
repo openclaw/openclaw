@@ -1,18 +1,14 @@
+import {
+  getRuntimeContextDataRanges,
+  getRuntimeContextDataText,
+  setRuntimeContextDataRanges,
+  type RuntimeContextDataRange,
+} from "@openclaw/llm-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/**
- * Plugin-defined text replacement transforms for stream boundaries.
- *
- * Provider and CLI plugins can rewrite prompt/event text without owning the transport implementation.
- */
 import type { AssistantMessage, AssistantMessageEvent } from "../llm/types.js";
 import { mapAssistantMessageStream } from "../llm/utils/stream-wrapper.js";
 import type { PluginTextReplacement, PluginTextTransforms } from "../plugins/cli-backend.types.js";
 import { mapNestedStrings } from "../shared/map-nested-strings.js";
-import {
-  getRuntimeContextDataRanges,
-  setRuntimeContextDataRanges,
-  type RuntimeContextDataRange,
-} from "./runtime-context-data-ranges.js";
 import type { StreamFn } from "./runtime/index.js";
 import type { MutableAssistantMessageEventStream } from "./stream-compat.js";
 import { createStreamIteratorWrapper } from "./stream-iterator-wrapper.js";
@@ -43,8 +39,6 @@ export function applyPluginTextReplacements(
   for (const { from, to } of replacements) {
     if (!dataRanges?.length || to.includes("$")) {
       const rewritten = next.replace(from, to);
-      // Native substitution templates can copy text from outside the match. Preserve
-      // the provider's exact output, but do not guess its provenance.
       if (dataRanges?.length && rewritten !== next) {
         dataRanges.length = 0;
       }
@@ -53,7 +47,6 @@ export function applyPluginTextReplacements(
     }
     let shift = 0;
     next = next.replace(from, (match: string, ...args: unknown[]) => {
-      // In a native replacer the only numeric argument is the UTF-16 match offset.
       const start = args.findLast((arg): arg is number => typeof arg === "number")! + shift;
       const end = start + match.length;
       const delta = to.length - match.length;
@@ -67,7 +60,6 @@ export function applyPluginTextReplacements(
             if (start >= range.start && end <= range.end && range.end + delta > range.start) {
               range.end += delta;
             } else {
-              // A single replacement straddles the label boundary or removes the quote.
               dataRanges.splice(i, 1);
             }
           }
@@ -135,7 +127,6 @@ function transformAssistantEventText(
     isRecord(next.toolCall) &&
     Object.hasOwn(next.toolCall, "arguments")
   ) {
-    // Tool names are routing identifiers; only argument values are text.
     next.toolCall = {
       ...next.toolCall,
       arguments: transformContentText(next.toolCall.arguments, replacements, "arguments"),
@@ -160,8 +151,6 @@ function wrapStreamTextTransforms(
   stream.result = async () =>
     transformContentText(await originalResult(), replacements, "message") as AssistantMessage;
 
-  // Wrap async iteration so streamed deltas and the final result receive the
-  // same output replacement policy.
   const originalAsyncIterator = stream[Symbol.asyncIterator].bind(stream);
   stream[Symbol.asyncIterator] = function () {
     return createStreamIteratorWrapper({
@@ -195,11 +184,16 @@ export function wrapStreamFnTextTransforms(params: {
               ? applyPluginTextReplacements(context.systemPrompt, params.input)
               : context.systemPrompt,
           messages: context.messages.map((message) => {
-            if (message.role === "user" && typeof message.content === "string") {
+            if (message.role === "user") {
+              const text = getRuntimeContextDataText(message);
               const ranges = getRuntimeContextDataRanges(message);
-              if (ranges?.length) {
+              if (text !== undefined && ranges?.length) {
                 const mapped = ranges.map(({ start, end }) => ({ start, end }));
-                const content = applyPluginTextReplacements(message.content, params.input, mapped);
+                const replacement = applyPluginTextReplacements(text, params.input, mapped);
+                const content =
+                  typeof message.content === "string"
+                    ? replacement
+                    : [{ type: "text" as const, text: replacement }];
                 const rewritten = { ...message, content };
                 setRuntimeContextDataRanges(rewritten, mapped);
                 return rewritten;

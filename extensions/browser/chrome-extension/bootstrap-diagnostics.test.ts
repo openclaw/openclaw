@@ -28,7 +28,7 @@ function observerFixture(sink = () => true) {
   const original = bridge.attachCdpClientSocket;
   diagnostic.watchRelay(bridge);
   const send = vi.fn();
-  const callbacks = bridge.attachCdpClientSocket({ send, close: vi.fn() });
+  const callbacks = bridge.attachCdpClientSocket({ bufferedAmount: 0, send, close: vi.fn() });
   diagnostic.arm("private-selected", "private-unrelated");
   const respond = (raw: string) => reply?.(raw);
   return { output, diagnostic, bridge, original, receive, send, callbacks, respond };

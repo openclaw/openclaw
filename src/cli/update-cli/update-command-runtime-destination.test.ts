@@ -78,36 +78,52 @@ function expectRefusalMessage(result: unknown, message: string) {
   expect(result).toHaveProperty("failedStep.stderrTail", expect.stringContaining(message));
 }
 
-it("keeps npm updates on the resolved installation when another npm prefix is occupied", async () => {
-  vi.mocked(packageDestination.inspectNpmGlobalDestination).mockRestore();
-  vi.mocked(updateGlobal.resolveGlobalInstallTarget).mockRestore();
-  const base = path.dirname(fixture.root);
-  const originalPrefix = path.join(base, ".npm-global");
-  const foreignPrefix = path.join(base, ".nvm", "versions", "node", "v24.21.0");
-  fixture.root = packageRoot(originalPrefix);
-  const foreignRoot = packageRoot(foreignPrefix);
-  for (const [prefix, root, label] of [
-    [originalPrefix, fixture.root, "original"],
-    [foreignPrefix, foreignRoot, "unrelated"],
-  ] as const) {
-    await writePackage(root, "2026.9.3", label);
-    await writeLauncher(prefix, root);
-  }
-  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) =>
-    createCommandResult({
-      stdout: argv.includes("prefix") ? `${foreignPrefix}\n` : "11.10.0\n",
-    }),
-  );
-  vi.spyOn(plugins, "preflightConfiguredNpmPluginTargets").mockResolvedValue([]);
+it.each(["package", "git"] as const)(
+  "previews a %s update without selecting a separate npm installation",
+  async (installKind) => {
+    vi.mocked(packageDestination.inspectNpmGlobalDestination).mockRestore();
+    vi.mocked(updateGlobal.resolveGlobalInstallTarget).mockRestore();
+    const base = path.dirname(fixture.root);
+    const originalPrefix = path.join(base, ".npm-global");
+    const foreignPrefix = path.join(base, ".nvm", "versions", "node", "v24.21.0");
+    fixture.root =
+      installKind === "git" ? path.join(base, "checkout") : packageRoot(originalPrefix);
+    const prepare = expectDefined(
+      vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation(),
+      "prepareUpdateCommand fixture",
+    );
+    vi.mocked(commandRun.prepareUpdateCommand).mockImplementation(async (...args) => ({
+      ...(await prepare(...args)),
+      installKind,
+    }));
+    const foreignRoot = packageRoot(foreignPrefix);
+    for (const [prefix, root, label] of [
+      [originalPrefix, fixture.root, "original"],
+      [foreignPrefix, foreignRoot, "unrelated"],
+    ] as const) {
+      await writePackage(root, "2026.9.3", label);
+      await writeLauncher(prefix, root);
+    }
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) =>
+      createCommandResult({
+        stdout: argv.includes("prefix")
+          ? `${foreignPrefix}\n`
+          : argv.includes("root")
+            ? `${path.dirname(foreignRoot)}\n`
+            : "11.10.0\n",
+      }),
+    );
+    vi.spyOn(plugins, "preflightConfiguredNpmPluginTargets").mockResolvedValue([]);
 
-  await updateCommand({ ...opts, dryRun: true });
+    await updateCommand({ ...opts, channel: "stable", dryRun: true });
 
-  expect(lastJson()).toMatchObject({ dryRun: true, root: fixture.root });
-  expect([await contents(fixture.root), await contents(foreignRoot)]).toEqual([
-    "// original deployment\n",
-    "// unrelated deployment\n",
-  ]);
-});
+    expect(lastJson()).toMatchObject({ dryRun: true, root: fixture.root });
+    expect([await contents(fixture.root), await contents(foreignRoot)]).toEqual([
+      "// original deployment\n",
+      "// unrelated deployment\n",
+    ]);
+  },
+);
 
 it.each([
   "foreign",
@@ -239,7 +255,7 @@ it.each([
         failedStep: { failureFacts: [{ code: refusal, destination: destinationFacts }] },
       });
       expect(JSON.stringify(result)).toContain(
-        "https://docs.openclaw.ai/install/update-troubleshooting#node-and-global-install-permissions",
+        "https://docs.openclaw.ai/cli/update/repair-and-recovery#node-and-global-install-permissions",
       );
     } else {
       expect(result).toMatchObject({ dryRun: true, root: oldRoot });
@@ -276,7 +292,6 @@ it("previews the retry of an interrupted link replacement without moving the lin
   const backup = path.join(path.dirname(newRoot), ".openclaw.package-backup-1-1");
   await fs.mkdir(path.dirname(newRoot), { recursive: true });
   await fs.writeFile(entrypoint(fixture.root), "// original deployment\n");
-  // A killed update left this installation's npm link under its backup name.
   await fs.symlink(fixture.root, backup, process.platform === "win32" ? "junction" : "dir");
   await writeLauncher(selected, newRoot);
   vi.mocked(updateGlobal.resolveGlobalInstallTarget).mockResolvedValue({

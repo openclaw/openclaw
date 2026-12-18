@@ -10,7 +10,6 @@ export type DoctorCaptureProbe = {
   failure?: string;
 };
 
-/** Pause only after the real guarded opener has admitted the synthetic source file. */
 export function installDoctorCaptureProbe(probe: DoctorCaptureProbe, host: boolean) {
   const read = fs.readSync;
   const stat = fs.fstatSync;
@@ -40,7 +39,6 @@ export function installDoctorCaptureProbe(probe: DoctorCaptureProbe, host: boole
   };
 }
 
-/** JS filesystem calls only; native helpers may perform additional operating-system calls. */
 export const doctorFsOperations = [
   "openSync",
   "closeSync",

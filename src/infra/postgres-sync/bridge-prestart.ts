@@ -108,7 +108,6 @@ export function takePreparedPostgresBridge(
   return bridge;
 }
 
-/** Load the bridge during its owner's imports; connecting remains the constructor's job. */
 export function preparePostgresBridge(params: PostgresBridgeParameters, signal?: AbortSignal) {
   const key = preparedBridgeKey(params);
   const inherited = findPreparedBridge(key);
@@ -126,7 +125,6 @@ export function preparePostgresBridge(params: PostgresBridgeParameters, signal?:
     }
   };
   const abort = () => {
-    // The awaited disposer still reports retirement failures to the scope owner.
     void dispose().catch(() => {});
   };
   if (

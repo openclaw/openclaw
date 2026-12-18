@@ -75,7 +75,6 @@ export function assertUpdateCommandRecoveryState(
   return undefined;
 }
 
-/** Policy observation inside an already-admitted child interval. This never authorizes effects. */
 export function assertUpdateCommandRecoveryObservation(
   opts: UpdateCommandOptions,
   admittedInstallKey: string | undefined,
@@ -117,7 +116,6 @@ export function assertUpdateCommandRecoveryObservation(
   }
 }
 
-/** Package-only finalization cannot adopt a retained full-state claim. */
 export async function assertUpdateCommandPackageFinalization(
   params: Pick<FinishUpdateParams, "opts" | "result" | "ownedManagedUpdateEnv">,
 ): Promise<void> {
@@ -134,7 +132,6 @@ export async function assertUpdateCommandPackageFinalization(
     const env = cloneEnvWithPlatformSemantics(
       params.ownedManagedUpdateEnv ?? params.opts.run?.env ?? process.env,
     );
-    // Keep the first target stable if selectors change during admission.
     const targetPath = resolveOpenClawStateSqlitePath(env);
     const pluginCohort = run && executor ? { runId: run.runId, fence: executor } : undefined;
     const selected = { env, path: targetPath, pluginCohort };
@@ -160,7 +157,6 @@ export async function assertUpdateCommandPackageFinalization(
   }
 }
 
-/** Hold the originally admitted executor through package finalization awaits. */
 export function createUpdateCommandFinalizationFence(
   params: Pick<FinishUpdateParams, "opts" | "result">,
 ): () => void {

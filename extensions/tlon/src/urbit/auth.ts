@@ -29,7 +29,6 @@ export async function authenticate(
       throw new UrbitAuthError(`Login failed with status ${response.status}`);
     }
 
-    // Finish normal login responses for connection reuse, but cancel as soon as the cap is reached.
     await readResponseTextLimited(response, MAX_AUTH_BODY_DRAIN_BYTES).catch(() => undefined);
     const cookie = response.headers.get("set-cookie");
     if (!cookie) {

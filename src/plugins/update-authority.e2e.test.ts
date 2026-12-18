@@ -221,7 +221,6 @@ describe("plugin update publication authority", () => {
                   publicationProbeReached = true;
                   fence.assertCurrent();
                   if (revoke) {
-                    // Revoke at publication's await; snapshot only canonical projects, not staging.
                     publishedProjectsAtRevocation = await readPublishedProjects();
                     fence.assertCurrent();
                     releaseUpdateCommandPreflightForHandoff(fence);

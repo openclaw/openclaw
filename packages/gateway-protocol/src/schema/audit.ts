@@ -2,7 +2,6 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
-// Gateway Protocol schema module defines metadata-only audit query payloads.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 const AuditEventKindSchema = stringLiteralUnion(["agent_run", "tool_action"]);
@@ -36,7 +35,6 @@ const AuditEventErrorCodeSchema = stringLiteralUnion([
   "tool_outcome_unknown",
 ]);
 
-/** One content-free run/tool audit record. */
 export const AuditEventSchema = closedObject({
   eventId: NonEmptyString,
   sequence: Type.Integer({ minimum: 1 }),
@@ -59,7 +57,6 @@ export const AuditEventSchema = closedObject({
   redaction: Type.Literal("metadata_only"),
 });
 
-/** Bounded newest-first audit query filters. */
 export const AuditListParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
@@ -72,14 +69,11 @@ export const AuditListParamsSchema = closedObject({
   cursor: Type.Optional(NonEmptyString),
 });
 
-/** Stable sequence-cursor page suitable for bounded JSON export. */
 export const AuditListResultSchema = closedObject({
   events: Type.Array(AuditEventSchema),
   nextCursor: Type.Optional(NonEmptyString),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type AuditEvent = Static<typeof AuditEventSchema>;
 export type AuditListParams = Static<typeof AuditListParamsSchema>;
 export type AuditListResult = Static<typeof AuditListResultSchema>;

@@ -1,10 +1,9 @@
-// Safe recursive removal without coupling the file-access surface to log redaction.
 import fsSync, { type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
-import { isMissingPathError } from "./errno.js";
+import { ignoreMissingPath, isMissingPathError } from "./errno.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 
 type PinnedPath = { path: string; stat: BigIntStats };
@@ -48,7 +47,6 @@ function filesystemCode(error: unknown): string | undefined {
   return undefined;
 }
 
-/** Cleanup callers may retain ordinary I/O failures, but never a refused path proof. */
 export function isRemovalIoError(error: unknown): boolean {
   return filesystemCode(error) !== undefined;
 }
@@ -86,16 +84,20 @@ function assertPinnedPath(pinned: PinnedPath, allowMissing = false): boolean {
   return true;
 }
 
-/** Retain a planned cleanup leaf without following links or adopting a replacement. */
 export function capturePathRemovalGuard(filePath: string): (() => void) | undefined {
   const stat = fsSync.lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
-  if (!stat) {
-    return undefined;
-  }
-  const pinned = { path: filePath, stat };
-  return () => {
-    assertPinnedPath(pinned, true);
-  };
+  return stat && capturePinnedRemovalPath({ path: filePath, stat });
+}
+
+export async function capturePathRemovalGuardAsync(
+  filePath: string,
+): Promise<(() => void) | undefined> {
+  const stat = await fs.lstat(filePath, { bigint: true }).catch(ignoreMissingPath);
+  return stat && capturePinnedRemovalPath({ path: filePath, stat });
+}
+
+function capturePinnedRemovalPath(pinned: PinnedPath): () => void {
+  return () => void assertPinnedPath(pinned, true);
 }
 
 function assertPinnedDirectory(pinned: PinnedPath): void {
@@ -112,7 +114,6 @@ export async function removePathWithinRoot(params: {
   force?: boolean;
   assertBeforeMutation?: () => void;
   signal?: AbortSignal;
-  /** Package trees contain links; unlink their leaves without traversing their targets. */
   symlinks?: "reject" | "unlink";
 }): Promise<void> {
   const assertOwner = retainMutationAuthority(params.assertBeforeMutation ?? (() => {}));
@@ -127,13 +128,10 @@ export async function removePathWithinRoot(params: {
       assertReady();
       return value;
     } catch (error) {
-      // Preserve a refused owner before missing-path handling can hide it.
       assertReady();
       throw error;
     }
   };
-  // Recursive fs-safe removal inspects sibling names lazily. Pin every sibling
-  // before mutation so later visits cannot adopt replacement objects.
   const removeEntry = async (entry: PinnedPath, parents: readonly PinnedPath[]): Promise<void> => {
     const assertParents = () => assertCurrent(() => parents.forEach(assertPinnedDirectory));
     const inspectEntry = () => {
@@ -145,8 +143,6 @@ export async function removePathWithinRoot(params: {
       return present;
     };
     const assertEntry = () => {
-      // A peer may already have removed this leaf. Keep that ordinary absence
-      // outside the sticky receipt; owner, parent, and replacement refusals stay sticky.
       if (!inspectEntry()) {
         throw new FsSafeError("not-found", "file not found");
       }
@@ -154,16 +150,12 @@ export async function removePathWithinRoot(params: {
     try {
       assertEntry();
       const relativePath = path.relative(root.rootReal, entry.path);
-      // Root operations require relative paths; the "." prefix prevents home
-      // expansion from reinterpreting an already-canonical literal "~" directory.
       const operationPath = `.${path.sep}${relativePath}`;
       if (entry.stat.isSymbolicLink() && params.symlinks !== "unlink") {
         throw new FsSafeError("symlink", `symlink not allowed: ${relativePath}`);
       }
       if (params.recursive && entry.stat.isDirectory()) {
         const names = (await run(() => root.list(operationPath), assertEntry)).toSorted();
-        // Public directory entries use numeric identities. Capture bigint receipts
-        // before awaits instead of adopting replacement objects on later visits.
         const children: PinnedPath[] = [];
         for (const name of names) {
           try {
@@ -180,8 +172,6 @@ export async function removePathWithinRoot(params: {
         }
         assertEntry();
       }
-      // Root's native removal owns Windows read-only handling. This walk owns
-      // the admitted link policy and canonical parent pins through that call.
       await run(
         () =>
           root.remove(operationPath, {
@@ -209,8 +199,6 @@ export async function removePathWithinRoot(params: {
       () => root.resolve(path.dirname(params.relativePath)),
       assertCurrent,
     );
-    // An explicitly selected parent may be an in-root alias. Bind its canonical
-    // directory once; recursive traversal still never follows symlink children.
     const parent = await run(
       async () => root.resolve(await fs.realpath(resolvedParent)),
       assertCurrent,

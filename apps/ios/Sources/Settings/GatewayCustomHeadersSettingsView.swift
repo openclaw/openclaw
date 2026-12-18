@@ -11,6 +11,7 @@ struct GatewayCustomHeadersSettingsView: View {
     @State private var newName = ""
     @State private var newValue = ""
     @State private var loaded = false
+    @State private var saveFailed = false
 
     private struct HeaderEntry: Identifiable, Equatable {
         let id = UUID()
@@ -20,6 +21,13 @@ struct GatewayCustomHeadersSettingsView: View {
 
     var body: some View {
         Form {
+            if self.saveFailed {
+                Section {
+                    Text("Couldn’t save custom headers. Check for a conflicting proxy login, then try again.")
+                        .font(OpenClawType.footnote)
+                        .foregroundStyle(OpenClawBrand.danger)
+                }
+            }
             if !self.entries.isEmpty {
                 Section {
                     ForEach(self.$entries) { $entry in
@@ -35,13 +43,11 @@ struct GatewayCustomHeadersSettingsView: View {
                         .font(OpenClawType.captionSemiBold)
                 } footer: {
                     // Keep the extraction key contiguous for the native localization inventory.
-                    // swiftlint:disable line_length
                     Text(
                         String(
                             localized:
                             "Sent over trusted TLS connections to this Gateway, including Share extension delivery. Reconnect OpenClaw after changes to update Share access."))
                         .font(OpenClawType.caption)
-                    // swiftlint:enable line_length
                 }
             }
 
@@ -111,15 +117,24 @@ struct GatewayCustomHeadersSettingsView: View {
         return !name.isEmpty && !GatewayCustomHeaders.isValidName(name)
     }
 
+    private var newNameConflictsWithProxyLogin: Bool {
+        self.trimmedNewName.caseInsensitiveCompare("Authorization") == .orderedSame &&
+            GatewaySettingsStore.loadGatewayBasicProxyLogin(gatewayStableID: self.gatewayStableID) != nil
+    }
+
     private var canAddEntry: Bool {
         !self.trimmedNewName.isEmpty
             && !self.newNameIsReserved
             && !self.newNameIsDuplicate
             && !self.newNameIsCredential
             && !self.newNameIsInvalidToken
+            && !self.newNameConflictsWithProxyLogin
     }
 
     private var addFooterText: String {
+        if self.newNameConflictsWithProxyLogin {
+            return String(localized: "Authorization is managed by this Gateway’s proxy login.")
+        }
         if self.newNameIsReserved {
             return String(localized: "This header is managed by the connection and can’t be changed.")
         }
@@ -127,7 +142,6 @@ struct GatewayCustomHeadersSettingsView: View {
             return String(localized: "A header with this name already exists.")
         }
         // Keep the extraction key contiguous for the native localization inventory.
-        // swiftlint:disable line_length
         if GatewayCustomHeaderNames.credential(named: self.trimmedNewName) == .clientId {
             return String(
                 localized: "This looks like a Cloudflare Access Client ID. Put it in Header value and enter CF-Access-Client-Id as Header name.")
@@ -140,7 +154,6 @@ struct GatewayCustomHeadersSettingsView: View {
         }
         return String(
             localized: "Sent only over secure connections. For a Cloudflare Access service token, add two headers: Header name CF-Access-Client-Id with your Client ID as Header value, then Header name CF-Access-Client-Secret with your Client Secret as Header value.")
-        // swiftlint:enable line_length
     }
 
     private func headerValueField(_ title: LocalizedStringKey, text: Binding<String>) -> some View {
@@ -175,6 +188,7 @@ struct GatewayCustomHeadersSettingsView: View {
             guard !name.isEmpty else { continue }
             headers[name] = entry.value
         }
-        GatewaySettingsStore.saveGatewayCustomHeaders(headers, gatewayStableID: self.gatewayStableID)
+        self.saveFailed = !GatewaySettingsStore.saveGatewayCustomHeaders(
+            headers, gatewayStableID: self.gatewayStableID)
     }
 }

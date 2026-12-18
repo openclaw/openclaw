@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSpawnBroker } from "../../process/spawn-broker/context.js";
@@ -47,7 +47,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 `,
     );
     const children = async (): Promise<Array<{ server: string; pids: number[] }>> => {
-      // Do not count the shared host/broker as a server-owned process.
       const hosts = new Set([process.pid, getSpawnBroker()?.pid]);
       return (await fs.readFile(pidPath, "utf8"))
         .split("\n")
@@ -108,16 +107,18 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             expectedServers,
           );
           if (!denied) {
-            // Retained catalogs let preparation finish before background connection startup.
             for (const server of expectedServers) {
               expect(await runtime!.callTool(server, "read_note", {})).toMatchObject({
                 content: [{ type: "text", text: "session tool is still connected" }],
               });
             }
             const started = (await children()).slice(before);
-            const retained = started.filter((child) => child.server !== "excluded");
-            expect(retained.map((child) => child.server).toSorted()).toEqual(expectedServers);
-            expect(retained.flatMap((child) => child.pids).every(isPidAlive)).toBe(true);
+            const liveServers = () =>
+              started
+                .filter((child) => child.server !== "excluded" && child.pids.every(isPidAlive))
+                .map((child) => child.server)
+                .toSorted();
+            await vi.waitFor(() => expect(liveServers()).toEqual(expectedServers));
             const excluded = started.filter((child) => child.server === "excluded");
             expect(excluded.flatMap((child) => child.pids).filter(isPidAlive)).toEqual([]);
           } else {
@@ -130,7 +131,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
           });
           expect((await children()).flatMap((child) => child.pids).filter(isPidAlive)).toEqual([]);
         }
-        expect((await children()).filter((child) => child.server !== "excluded")).toHaveLength(6);
+        expect((await children()).filter((child) => child.server !== "excluded")).toHaveLength(8);
       } finally {
         for (const sessionId of sessions) {
           await retireSessionMcpRuntime({ sessionId, reason: "discovery-test-cleanup" });

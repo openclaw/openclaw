@@ -158,8 +158,6 @@ suite.define(() => {
             await confirmation.getByRole("button", { name: /^Switch to /u }).click();
 
             const openWherePicker = async () => {
-              // The first hello invalidates any picker opened on the offline draft.
-              // Wait for this browser's connection, not the separate operator client.
               await waitForControlUiGatewayReady(page);
               await page.locator("#new-session-where-trigger").click();
             };
@@ -169,7 +167,6 @@ suite.define(() => {
             const disabledReason = async (deviceId: string) => tooltipTitleText(row(deviceId));
             const capture = async (name: string) => {
               if (captureUiProof) {
-                // Preserve the viewport: full-page captures resize the shared screencast surface.
                 await page.screenshot({
                   animations: "disabled",
                   path: path.join(suite.artifactDir, name),

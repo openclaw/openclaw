@@ -1,7 +1,3 @@
-/**
- * Routes Codex app-server plugin approval prompts through OpenClaw's gateway
- * approval tool and maps gateway decisions back to Codex outcomes.
- */
 import type {
   EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   ExecApprovalDecision,
@@ -10,12 +6,13 @@ import { isApprovalNotFoundError, toErrorObject } from "openclaw/plugin-sdk/erro
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
-type AgentHarnessHostCapabilities = EmbeddedRunAttemptParams["hostCapabilities"];
+type AgentHarnessHostCapabilities = Pick<
+  EmbeddedRunAttemptParams["hostCapabilities"],
+  "requestApproval" | "waitForApproval"
+>;
 
 const DEFAULT_CODEX_APPROVAL_TIMEOUT_MS = 120_000;
 const MAX_PLUGIN_APPROVAL_TITLE_LENGTH = 80;
-// Matches the gateway protocol's PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH; the card
-// must fit the MCP server line, the operator remedy, and the tool parameters.
 const MAX_PLUGIN_APPROVAL_DESCRIPTION_LENGTH = 512;
 const ANSI_OSC_SEQUENCE_RE = new RegExp(
   String.raw`(?:\u001b]|\u009d)[^\u001b\u009c\u0007]*(?:\u0007|\u001b\\|\u009c)`,
@@ -55,12 +52,12 @@ export type AppServerApprovalOutcome =
 
 export type PluginApprovalOutcome = AppServerApprovalOutcome | "timed-out";
 
-/** Starts a two-phase plugin approval request through the OpenClaw gateway. */
 export async function requestPluginApproval(params: {
   hostCapabilities: AgentHarnessHostCapabilities;
   signal?: AbortSignal;
   title: string;
   description: string;
+  reviewEvidence?: string;
   severity: "info" | "warning";
   toolName: string;
   toolCallId?: string;
@@ -77,6 +74,7 @@ export async function requestPluginApproval(params: {
       MAX_PLUGIN_APPROVAL_DESCRIPTION_LENGTH,
     ),
     severity: params.severity,
+    ...(params.reviewEvidence !== undefined ? { reviewEvidence: params.reviewEvidence } : {}),
     toolName: params.toolName,
     toolCallId: params.toolCallId,
     ...(params.mcpTool
@@ -88,7 +86,6 @@ export async function requestPluginApproval(params: {
   });
 }
 
-/** Waits for the gateway's final approval decision, respecting turn aborts. */
 export async function waitForPluginApprovalDecision(params: {
   hostCapabilities: AgentHarnessHostCapabilities;
   approvalId: string;
@@ -128,7 +125,6 @@ export function mapExecDecisionToOutcome(
   }
 }
 
-/** Runs one complete host approval request and maps transport failures to a closed outcome. */
 export async function requestPluginApprovalOutcome(
   params: Omit<Parameters<typeof requestPluginApproval>[0], "severity">,
 ): Promise<PluginApprovalOutcome> {

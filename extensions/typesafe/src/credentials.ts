@@ -4,15 +4,12 @@ import { resolveSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import { getPreparedPluginSecretInput } from "openclaw/plugin-sdk/secret-input-runtime";
 import { providerBaseUrl, runtimeConfig, type RuntimeConfig } from "./config.js";
 
-/** Read the active host snapshot only; never resolve refs or discover fallback credentials. */
 export function resolveRuntimeConfig(
   snapshot: ReturnType<OpenClawPluginApi["runtime"]["config"]["current"]>,
 ): RuntimeConfig {
   const configured = snapshot.plugins?.entries?.typesafe?.config;
   const provider = findNormalizedProviderValue(snapshot.models?.providers, "typesafe");
   if (provider) {
-    // Explicit provider configuration owns the entire route. In particular, do not
-    // read the hosted plugin credential or inherit it when a server requires auth.
     const { timeoutMs } = runtimeConfig({ timeoutMs: configured?.timeoutMs });
     const credential = resolveSecretInputString({
       value: provider.apiKey,

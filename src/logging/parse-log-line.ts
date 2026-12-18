@@ -41,7 +41,6 @@ function parseMetaName(raw?: unknown): LogContext {
   };
 }
 
-/** Parses a raw log line into compact metadata and message text, or null for non-JSON lines. */
 export function parseLogLine(raw: string): ParsedLogLine | null {
   try {
     const parsed = JSON.parse(raw) as unknown;

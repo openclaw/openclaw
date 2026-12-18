@@ -29,6 +29,7 @@ import {
   readVisibleSessionTranscriptMessageEntries,
 } from "../../../plugin-sdk/session-transcript-runtime.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import type { AgentHarness } from "../../harness/types.js";
 import { createResolvedEmbeddedRunnerModel } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { prepareTerminalWithSettledTurnFinalization } from "./settled-turn-finalization.js";
 import {
@@ -190,7 +191,6 @@ it.each(["HTTP", "WebSocket", "terminated"])("finalizes after %s failure", async
     const stream: StreamFn = websocket
       ? (requestModel, context, options) =>
           streamOpenAICodexResponses(
-            // Responses-specific compat settings do not belong to the ChatGPT API.
             { ...requestModel, api: "openai-chatgpt-responses", compat: undefined },
             context,
             { ...options, transport: "websocket" },
@@ -224,8 +224,6 @@ it.each(["HTTP", "WebSocket", "terminated"])("finalizes after %s failure", async
     expect(assistant.stopReason).toBe("error");
     const error = Object.assign(new Error(assistant.errorMessage), { code: assistant.errorCode });
     if (failure === "terminated") {
-      // The bare transport message reaches the transcript unclassified; the
-      // recovery below must therefore come from the exact `terminated` match.
       expect(assistant.errorMessage).toBe("terminated");
     }
     expect(isTransientNetworkError(error)).toBe(failure !== "terminated");
@@ -265,7 +263,7 @@ it.each(["HTTP", "WebSocket", "terminated"])("finalizes after %s failure", async
       promptCacheKey: conversationCacheKey,
       authProfileStore: { version: 1, profiles: {} },
     });
-    const finalize = vi.fn<NonNullable<typeof input.finalization.harness.finalizeSettledTurn>>(
+    const finalize = vi.fn<NonNullable<AgentHarness["finalizeSettledTurn"]>>(
       async ({ attempt: prepared, settledAttempt }) => {
         expect(prepared).toMatchObject({
           disableTools: true,

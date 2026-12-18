@@ -1,7 +1,15 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
 
-/** Memory and deep native rows share the model-only payload projection. */
+export function isRetiredCompactionReplay(replay: unknown): boolean {
+  const type = replay && typeof replay === "object" ? Reflect.get(replay, "type") : undefined;
+  return (
+    type === "anthropic-compaction" ||
+    type === "openai-responses-compaction" ||
+    type === "openai-responses-retained-compaction"
+  );
+}
+
 export function projectSessionModelContextEntry(
   original: SessionTreeEntry,
   {

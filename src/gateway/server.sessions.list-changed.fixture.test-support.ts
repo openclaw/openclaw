@@ -56,7 +56,6 @@ export async function registerSessionListRpcSourceForTest(
     executionStarted || metadata.projectSessionActive === false
       ? await createActiveRpcSourceForTest(metadata, identity)
       : createRpcSourceForTest(metadata, identity);
-  // Unaccepted preparation reserves custody without publishing a queued RPC source.
   if (executionStarted !== false) {
     rpcSourceTesting.set("run-1", source);
   }

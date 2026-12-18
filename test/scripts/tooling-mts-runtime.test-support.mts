@@ -1,10 +1,15 @@
-// Keep CLI main guards and lazy-import probes on physical prepared modules.
 export const toolingMtsEntrypoints = {
   updateGatewayBuild: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "../../scripts/update-gateway-build",
     sourceExtension: ".mts",
     distWorkerPath: "legacy-finalizer/scripts/update-gateway-build.js",
+  },
+  sourceUpdateBuild: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../../scripts/lib/source-update-build",
+    sourceExtension: ".mts",
+    distWorkerPath: "legacy-finalizer/scripts/lib/source-update-build.js",
   },
   sourceUpdateArtifactPreflight: {
     currentModuleUrl: import.meta.url,

@@ -31,7 +31,6 @@ import {
 import { requestSessionRow } from "./session-row-projection.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => {
   vi.useRealTimers();

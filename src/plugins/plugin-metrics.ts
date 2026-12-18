@@ -1,7 +1,6 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { PluginLogger } from "./types.js";
 
-/** One metric family a plugin declares up front; label names cannot change later. */
 export type PluginMetricFamilyDeclaration =
   | { name: string; type: "counter" | "gauge"; help: string; labels?: readonly string[] }
   | {
@@ -9,28 +8,22 @@ export type PluginMetricFamilyDeclaration =
       type: "histogram";
       help: string;
       labels?: readonly string[];
-      /** Finite, strictly ascending upper bounds; `+Inf` is added by the exporter. */
       buckets: readonly number[];
     };
 
 export type PluginMetricLabels = Readonly<Record<string, string>>;
 
-/** Recorders for the families from one `register()` call. */
 export type PluginMetrics = {
   counter: (name: string) => { inc: (labels?: PluginMetricLabels, amount?: number) => void };
   gauge: (name: string) => { set: (labels: PluginMetricLabels, value: number) => void };
   histogram: (name: string) => { observe: (labels: PluginMetricLabels, value: number) => void };
 };
 
-/** Requires operator opt-in for this plugin; only active exporters receive samples. */
 export type PluginMetricsApi = {
-  /** Families are exported as `openclaw_plugin_<plugin id>_<name>`. Throws on invalid input. */
   register: (params: { families: readonly PluginMetricFamilyDeclaration[] }) => PluginMetrics;
 };
 
-/** Host-admitted family as exporters see it. */
 export type PluginMetricFamily = Readonly<{
-  /** Full exported name, including the host-owned plugin prefix. */
   name: string;
   type: "counter" | "gauge" | "histogram";
   help: string;
@@ -38,28 +31,21 @@ export type PluginMetricFamily = Readonly<{
   buckets?: readonly number[];
 }>;
 
-/** Synchronous exporter callbacks; `labels` is borrowed until `record` returns. */
 export type PluginMetricsListener = {
   record: (family: PluginMetricFamily, labels: PluginMetricLabels, value: number) => void;
-  /** Names no live registration declares, or whose shape changed; drop their series and headers. */
   retire: (names: readonly string[]) => void;
 };
 
-/** Families from one `register()` call, live until replaced or its instance is disposed. */
 type Registration = {
   pluginId: string;
-  /** Declared name to admitted family. */
   families: ReadonlyMap<string, PluginMetricFamily>;
-  /** Plugin lifecycle authority captured at registration; false while the instance is not current. */
   isCurrent: () => boolean;
-  /** True only while this instance is the published one; gates sample delivery. */
   isPublished: () => boolean;
 };
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.pluginMetrics"), () => ({
   listeners: new Set<PluginMetricsListener>(),
   registrations: new Set<Registration>(),
-  /** Family shape exporters last received per exported name. */
   exported: new Map<string, PluginMetricFamily>(),
 }));
 
@@ -71,7 +57,6 @@ export function onPluginMetrics(listener: PluginMetricsListener): () => void {
 }
 
 const METRIC_NAME = /^[a-z][a-z0-9_]*$/u;
-// Same low-cardinality policy as diagnostic reason codes; other values export as "other".
 const LABEL_VALUE = /^[A-Za-z0-9_.:-]{1,120}$/u;
 const LABEL_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
 
@@ -82,16 +67,10 @@ function notifyRetired(names: readonly string[]): void {
   for (const listener of state.listeners) {
     try {
       listener.retire(names);
-    } catch {
-      // An exporter cannot break plugin registration or disposal.
-    }
+    } catch {}
   }
 }
 
-/**
- * Retire `released` families that no remaining registration of `pluginId` still declares, or
- * that every remaining holder declares with a different shape than the exporter last received.
- */
 function retireUnheld(pluginId: string, released: Iterable<PluginMetricFamily>): void {
   const held = new Map<string, PluginMetricFamily[]>();
   for (const registration of state.registrations) {
@@ -116,7 +95,6 @@ function retireUnheld(pluginId: string, released: Iterable<PluginMetricFamily>):
   notifyRetired(names);
 }
 
-/** Exposition names a family occupies; histograms also own their derived series names. */
 function claimedNames(family: PluginMetricFamily): readonly string[] {
   return family.type === "histogram"
     ? [family.name, `${family.name}_bucket`, `${family.name}_sum`, `${family.name}_count`]
@@ -194,26 +172,11 @@ function admitFamily(prefix: string, input: PluginMetricFamilyDeclaration): Plug
 }
 
 export type PluginMetricsApiOptions = {
-  /** Binds teardown to the plugin instance; may throw when the instance is already retiring. */
   onDispose?: (dispose: () => void) => void;
-  /**
-   * Mints the plugin lifecycle authority for this instance, or undefined when it cannot act.
-   * Omitted only by standalone callers, which are always current.
-   */
   captureAuthority?: () => (() => boolean) | undefined;
-  /**
-   * True while this instance is the published one. Registration (including during reload
-   * preparation) only admits declarations; samples reach exporters only while this holds.
-   */
   isPublished?: () => boolean;
 };
 
-/**
- * Build one plugin instance's `api.metrics`; families are admitted once and passed by reference.
- * Instances of the same plugin may hold the same family names side by side (for example during
- * a reload); samples reach exporters only while the recording instance is published, and a
- * family is retired only when no remaining registration of the plugin declares it.
- */
 export function createPluginMetricsApi(
   pluginId: string,
   logger: PluginLogger,
@@ -236,7 +199,6 @@ export function createPluginMetricsApi(
       if (!Array.isArray(families) || families.length === 0) {
         throw new Error("plugin metrics: families must be a non-empty array");
       }
-      // Every exposition name in use, including histogram _bucket/_sum/_count series.
       const claims = new Map<string, { pluginId: string; family: PluginMetricFamily }>();
       for (const other of state.registrations) {
         if (other !== registration) {
@@ -255,7 +217,6 @@ export function createPluginMetricsApi(
         }
         for (const name of claimedNames(family)) {
           const claim = claims.get(name);
-          // Another instance of this plugin may hold the same family; nothing else may overlap.
           if (claim && !(claim.pluginId === pluginId && claim.family.name === family.name)) {
             throw new Error(
               claim.family.name === family.name
@@ -270,7 +231,6 @@ export function createPluginMetricsApi(
         admitted.set(declaration.name, family);
       }
       if (!disposeBound && options.onDispose) {
-        // Throws when the instance is already retiring, before any state changes.
         options.onDispose(() => {
           disposed = true;
           const owned = registration;
@@ -281,8 +241,6 @@ export function createPluginMetricsApi(
         });
         disposeBound = true;
       }
-      // Re-registration by this instance replaces its own families only; other instances of
-      // the plugin keep theirs until their own disposal.
       const previous = registration;
       const current: Registration = {
         pluginId,
@@ -336,7 +294,6 @@ export function createPluginMetricsApi(
         }
         const shown = state.exported.get(family.name);
         if (shown !== family) {
-          // A reload that changed this family's type, help, labels or buckets starts it clean.
           if (shown && !sameShape(shown, family)) {
             notifyRetired([family.name]);
           }
@@ -345,9 +302,7 @@ export function createPluginMetricsApi(
         for (const listener of state.listeners) {
           try {
             listener.record(family, safeLabels, value);
-          } catch {
-            // An exporter cannot break the plugin that records a metric.
-          }
+          } catch {}
         }
       };
       return {

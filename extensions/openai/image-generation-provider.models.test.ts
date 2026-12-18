@@ -112,3 +112,63 @@ describe("OpenAI GPT Image 2.6 models", () => {
     expect(body.get("quality")).toBe("max");
   });
 });
+
+describe("direct OpenAI image token usage", () => {
+  type Request = Parameters<typeof provider.generateImage>[0];
+  const generateDirectImage = (overrides: Partial<Request> = {}) =>
+    provider.generateImage({
+      provider: "openai",
+      model: "gpt-image-1",
+      prompt: "Account for image tokens",
+      cfg: {},
+      ...overrides,
+    });
+
+  function mockPngUsageResponse(usage?: Record<string, unknown>) {
+    const result = {
+      response: Response.json({ data: [{ b64_json: "cG5nLWJ5dGVz" }], usage }),
+      release: async () => {},
+    };
+    postJsonRequest.mockResolvedValue(result);
+    postMultipartRequest.mockResolvedValue(result);
+  }
+
+  it.each([false, true])("preserves image usage and size metadata (edit=%s)", async (edit) => {
+    const usage = {
+      input_tokens: 0,
+      output_tokens: 92,
+      total_tokens: 92,
+      input_tokens_details: { text_tokens: 0, image_tokens: 0 },
+      output_tokens_details: { text_tokens: 0, image_tokens: 92 },
+    };
+    mockPngUsageResponse(usage);
+    const result = await generateDirectImage({
+      model: "gpt-image-1",
+      size: "2048x1152",
+      ...(edit
+        ? { inputImages: [{ buffer: Buffer.from("reference"), mimeType: "image/png" }] }
+        : {}),
+    });
+    expect(result.metadata).toEqual({
+      requestedSize: "2048x1152",
+      normalizedSize: "1536x1024",
+      usage,
+    });
+    expect(edit ? postMultipartRequest : postJsonRequest).toHaveBeenCalledOnce();
+  });
+
+  it("keeps only valid documented image token counters", async () => {
+    mockPngUsageResponse({
+      input_tokens: -1,
+      output_tokens: 1.5,
+      total_tokens: Number.MAX_SAFE_INTEGER + 1,
+      input_tokens_details: { text_tokens: 0, image_tokens: 9, cached_tokens: 3 },
+      output_tokens_details: { text_tokens: "4", image_tokens: null },
+      provider_metadata: "unsupported",
+    });
+    const result = await generateDirectImage();
+    expect(result.metadata).toEqual({
+      usage: { input_tokens_details: { text_tokens: 0, image_tokens: 9 } },
+    });
+  });
+});

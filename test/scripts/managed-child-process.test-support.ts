@@ -65,7 +65,6 @@ export function runFixtureCommand(options: Omit<Parameters<typeof runManagedComm
     bin: "fixture",
     shell: false,
     stdio: "ignore",
-    // Synthetic children own no filesystem resources unless a case supplies a root.
     env: { TMPDIR: process.cwd() },
     ...options,
   });

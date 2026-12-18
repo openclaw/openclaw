@@ -60,7 +60,6 @@ function hasUnquotedShellExpansionSource(value: string): boolean {
       previousUnescapedDollar = false;
       continue;
     }
-    // Each $$ pair is a complete PID parameter; only an unmatched $ starts $'...'.
     previousUnescapedDollar = char === "$" && !previousUnescapedDollar;
     if (char === '"') {
       quote = "double";
@@ -144,7 +143,6 @@ function replacementForCandidate(params: {
   if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate)) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
   }
-  // Shell builtins must stay in the shell; rewriting them to paths changes their semantics.
   const shouldRewrite =
     params.mode === "enforced"
       ? params.satisfiedBy !== "safeBuiltins"
@@ -152,7 +150,9 @@ function replacementForCandidate(params: {
   if (!shouldRewrite) {
     return null;
   }
-  const plannedArgv = resolvePlannedSegmentArgv(params.candidate.sourceSegment);
+  const plannedArgv = resolvePlannedSegmentArgv(params.candidate.sourceSegment, {
+    safeBin: params.satisfiedBy === "safeBins",
+  });
   if (!plannedArgv) {
     return { ok: false, reason: "segment execution plan unavailable" };
   }
@@ -254,7 +254,6 @@ export function buildAuthorizedShellCommandFromPlan(params: {
   });
 }
 
-/** Pins reviewed dispatches while retaining argument expansion and wrapper semantics. */
 export function buildReviewedShellCommandFromPlan(params: {
   plan: ExecAuthorizationPlan;
   binding: SystemRunMutableFileBinding;
@@ -326,7 +325,6 @@ export function buildReviewedShellCommandFromPlan(params: {
         params.plan.originalCommand,
         span,
         sourceStepSlice({ candidate, span }),
-        // Quote even ordinary paths: aliases can themselves be named absolute paths.
         shellEscapeSingleArg(operand.invocationPath),
       );
       if ("ok" in replacement) {

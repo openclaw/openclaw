@@ -59,7 +59,6 @@ function buildSetupMigrationSnapshotConfig(config: OpenClawConfig): Record<strin
       snapshot[key] = value;
       continue;
     }
-    // Risk acknowledgement can be accepted between retries; freshness already ignores it.
     const wizard = Object.fromEntries(
       Object.entries(value).filter(([wizardKey]) => wizardKey !== "securityAcknowledgedAt"),
     );
@@ -98,7 +97,6 @@ export async function inspectSetupMigrationFreshness(params: {
   return { fresh: reasons.length === 0, reasons };
 }
 
-/** Preserve interactive consent decisions made before the import lock rereads config. */
 export function preserveSetupMigrationOnboardingConsents(
   config: OpenClawConfig,
   inMemoryConfig: OpenClawConfig,
@@ -178,7 +176,6 @@ async function hashSnapshotPath(
   hash.update(`other:${snapshotPath}\0`);
 }
 
-/** Hashes migration-owned target state without persisting raw paths or values. */
 export async function buildSetupMigrationTargetSnapshot(params: {
   config: OpenClawConfig;
   stateDir: string;
@@ -194,7 +191,6 @@ export async function buildSetupMigrationTargetSnapshot(params: {
   return hash.digest("hex");
 }
 
-/** Hashes only source paths represented by the provider's concrete migration plan. */
 export async function buildSetupMigrationPlanSourceSnapshot(plan: MigrationPlan): Promise<string> {
   const hash = crypto.createHash("sha256");
   const sources = [
@@ -217,7 +213,6 @@ export async function buildSetupMigrationPlanSourceSnapshot(plan: MigrationPlan)
   return hash.digest("hex");
 }
 
-/** Rechecks planning inputs immediately before the provider-side-effect boundary. */
 export async function prepareSetupMigrationAttemptBoundary(params: {
   currentConfig: OpenClawConfig;
   stateDir: string;
@@ -242,7 +237,6 @@ export async function prepareSetupMigrationAttemptBoundary(params: {
   }
 }
 
-/** Serializes onboarding writes that share one OpenClaw state target. */
 export async function withSetupMigrationTargetLock<T>(
   stateDir: string,
   fn: () => Promise<T>,

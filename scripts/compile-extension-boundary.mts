@@ -4,7 +4,6 @@ import { portableRelativePath } from "./lib/build-artifact-cache.mts";
 import { createDeclarationInputBoundary } from "./lib/local-check-runtime.mts";
 import { compileNativeProject } from "./lib/native-declaration-emitter.mts";
 
-// Private worker: its caller owns cancellation, output inventory, and cache publication.
 const request: unknown = JSON.parse(process.argv[2] ?? "null");
 if (
   !request ||
@@ -59,7 +58,6 @@ const result = await compileNativeProject({
   compilerOptions,
   roots,
   diagnostics: "all",
-  // The compiler owns physical input confinement; this worker adds no narrower input policy.
   assertInput: (file) => file,
   emit: request.emit,
 });

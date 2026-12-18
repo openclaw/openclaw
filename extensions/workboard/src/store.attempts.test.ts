@@ -94,7 +94,6 @@ it("keeps a released managed attempt blocked after its card is requeued", async 
   const requeued = await store.promote(card.id);
 
   await expect(end(store, sessionKey, runId, requeued.updatedAt + 1)).resolves.toBe(0);
-  // Recovery sweeps have session identity but no run ID.
   await expect(
     sync(store, { ...requeued, sessionKey, runId }, requeued.updatedAt + 2),
   ).resolves.toBe(false);
@@ -108,7 +107,6 @@ it("keeps a released managed attempt blocked after its card is requeued", async 
   const retryClaim = await store.claim(card.id, { ownerId: "workboard-dispatcher" });
   expect(retryClaim.card.status).toBe("running");
   const retry = await prepare(store, retryClaim);
-  // A pending retry still carries a provisional run ID; the old hook must not adopt it.
   await expect(end(store, sessionKey, runId, retry.card.updatedAt + 1)).resolves.toBe(0);
   await expect(store.get(card.id)).resolves.toEqual(retry.card);
   await accept(store, retry, sessionKey, "retry-run");

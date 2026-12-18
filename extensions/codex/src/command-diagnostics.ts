@@ -492,8 +492,6 @@ function createCodexDiagnosticsTarget(
   binding: Parameters<typeof resolveCodexDiagnosticsTarget>[1],
   authProfileId: string | undefined,
 ): CodexDiagnosticsTarget {
-  // Confirmation re-resolution receives the previous target. Rebuild the candidate so a
-  // stale private connection scope or auth profile can never survive a binding change.
   const candidate: CodexDiagnosticsCandidate = {
     identity: target.identity,
     agentDir: target.agentDir,

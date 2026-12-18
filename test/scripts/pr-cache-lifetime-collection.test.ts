@@ -417,6 +417,27 @@ process.kill(process.pid, "SIGKILL");`,
     }
   });
 
+  it("recovers when the metadata owner dies before opening its lease", () => {
+    const f = fixture();
+    const killed = child(
+      f,
+      `
+const open = fs.default.openSync;
+fs.default.openSync = function(path, ...args) {
+  if (path === cache + "/.metadata-lock/lifetime") process.kill(process.pid, "SIGKILL");
+  return open.call(this, path, ...args);
+};
+syncBuiltinESMExports();
+withDependencyCacheLock(cache, () => {});
+`,
+    );
+    expect(killed.signal, killed.stderr).toBe("SIGKILL");
+    const lock = join(f.cache, ".metadata-lock");
+    expect(readdirSync(lock)).toEqual([expect.stringMatching(/^owner-/)]);
+    sweep(f.cache);
+    expect(existsSync(lock)).toBe(false);
+  });
+
   it("recovers a collector killed after anchor removal but before settlement commits", () => {
     const f = fixture();
     const installed = child(

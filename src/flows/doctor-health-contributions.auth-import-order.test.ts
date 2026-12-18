@@ -149,7 +149,6 @@ describe("interactive Doctor auth migration", () => {
       });
       recordAuthProfileMigrationImported(receipt);
       if (outcome === "failed") {
-        // A persisted receipt with an invalid target cannot be safely resumed.
         openOpenClawStateDatabase({ env: state.env })
           .db.prepare("UPDATE migration_sources SET target_table = ? WHERE source_key = ?")
           .run("invalid_target", receipt.sourceKey);

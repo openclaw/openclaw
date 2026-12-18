@@ -1,0 +1,41 @@
+import fs from "node:fs";
+import {
+  classifyGatewayOwnerProcessNamespace,
+  GATEWAY_OWNER_HEARTBEAT_STALE_MS,
+  readLockHeartbeat,
+} from "./gateway-lock-payload.js";
+import { isLockOwnerDefinitelyStale } from "./stale-lock-file.js";
+
+export function classifyGatewayLockProcessNamespace(
+  holder:
+    | {
+        processNamespace?: unknown;
+        machineIdentity?: unknown;
+        pid?: unknown;
+        startTime?: unknown;
+      }
+    | null
+    | undefined,
+  lockPath?: string,
+): "same" | "dead" | "unknown" {
+  if (
+    (process.platform === "win32" || process.platform === "darwin") &&
+    holder &&
+    holder.processNamespace === undefined &&
+    lockPath
+  ) {
+    try {
+      if (
+        Date.now() - fs.statSync(lockPath).mtimeMs > GATEWAY_OWNER_HEARTBEAT_STALE_MS &&
+        isLockOwnerDefinitelyStale({ payload: { pid: holder.pid, starttime: holder.startTime } })
+      ) {
+        return "dead";
+      }
+    } catch {}
+    return "unknown";
+  }
+  return classifyGatewayOwnerProcessNamespace(holder?.processNamespace, {
+    machineIdentity: holder?.machineIdentity,
+    readGatewayHeartbeat: lockPath ? () => readLockHeartbeat(lockPath) : undefined,
+  });
+}

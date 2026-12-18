@@ -10,10 +10,7 @@ vi.mock("../../system-prompt-params.js", () => ({
 
 // mock-isolation: Session fixtures keep compaction policy deterministic without loading runtime settings.
 vi.mock("../../agent-settings.js", () => ({
-  applyAgentAutoCompactionGuard: () => {},
   applyAgentCompactionSettingsFromConfig: () => {},
-  isSilentOverflowProneModel: () => false,
-  resolveEffectiveCompactionMode: () => "default",
 }));
 
 vi.mock("../../transcript-policy.js", async (importOriginal) => ({
@@ -31,7 +28,6 @@ vi.mock("../../../config/sessions/session-entry-read-runtime.js", async (importO
     _scope,
     assertCurrent,
   ) => {
-    // These attempt fixtures have no quota-recovery entry; retain the async admission boundary.
     assertCurrent?.();
     await Promise.resolve();
     assertCurrent?.();

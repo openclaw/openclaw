@@ -36,7 +36,6 @@ export async function seedPluginConversationBindingApprovalForTest(params: {
         ),
     );
   });
-  // Seeded rows must become visible even if another test loaded the process cache first.
   await drainGlobalSingletonLifecycleState();
 }
 

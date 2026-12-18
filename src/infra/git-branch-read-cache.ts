@@ -16,7 +16,6 @@ type Entry = {
   watches: ReturnType<typeof observeOwnedDirectory>[];
 };
 
-/** Picker facts survive reader-worker retirement; Git metadata events invalidate them. */
 export function createBranchReadCache(environment: () => unknown) {
   const entries = new Map<string, Entry>();
   return {
@@ -71,7 +70,6 @@ export function createBranchReadCache(environment: () => unknown) {
               selected.watches = [];
               selected.observation = observationKey;
               const invalidate = (_filename?: string, event?: string) => {
-                // Reconciliation ticks do not expire recorded refs. A lost native watch does.
                 if (event || selected.watches.some((watch) => !watch.isWatching())) {
                   selected.dirty = true;
                 }
@@ -96,7 +94,6 @@ export function createBranchReadCache(environment: () => unknown) {
                 );
               }
               if (observation) {
-                // A nearer repository can appear anywhere between the requested folder and root.
                 for (
                   let directory = path.resolve(input.repoRoot);
                   ;
@@ -129,7 +126,6 @@ export function createBranchReadCache(environment: () => unknown) {
               value.repositoryStatus === "unavailable" || value.branchesUnavailable
                 ? { ...(selected.value ?? value), branchesUnavailable: true }
                 : value;
-            // A later request must discover Git initialized in an unwatched ancestor.
             selected.retryAt =
               value.repositoryStatus === "not_git" ||
               value.repositoryStatus === "unavailable" ||
@@ -141,7 +137,6 @@ export function createBranchReadCache(environment: () => unknown) {
               ...(selected.value ?? { branches: [], repositoryStatus: "unavailable" }),
               branchesUnavailable: true,
             };
-            // A later user request can retry a failed read; there is no background polling.
             selected.retryAt = monotonicNow() + 5_000;
           } finally {
             clearTimeout(timeout);

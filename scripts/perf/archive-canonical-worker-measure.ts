@@ -1,25 +1,3 @@
-/**
- * Canonical validation through the real archive pool, with 10k synthetic pending rows.
- * node --import ./scripts/tsx.mjs scripts/perf/archive-canonical-worker-measure.ts \
- *   --output .local/canonical-candidate --sessions 10000 --iterations 5
- * --operation reclaim deletes one freshly seeded transcript-bearing target among
- * the 10k background rows, samples its retained worker, then closes its database.
- * --entry-mib adds synthetic entry payload for reclamation retention; --snapshot
- * captures the idle worker after forced GC, outside task timing.
- * Add --owner-dir <source-overlay> for baseline bytes at repository-relative paths.
- * Or use --entry <built-repo>/dist/config/sessions/session-accessor.sqlite-archive.worker.js
- * to measure its built worker with package aliases disabled, as in Gateway stress.
- * Run fresh baseline/candidate processes serially in AB/BA order. Every iteration
- * creates a fresh pool, certifies the same rows, samples its idle heap, then joins it.
- * Startup counters begin after the loader/probe prelude, before worker entry imports.
- * Task latency/CPU/allocation stop before forced GC; allocation uses Node 26.12+ counters.
- * Worker CPU/allocation includes entry imports and the real certification task.
- * Owner latency includes the identical preload counter-start handshake. RSS is
- * process-wide. Instrumented owner/isolate durations include post-task probes and
- * forced GC, so they are not production lifetime comparisons. Heap code
- * statistics identify code bytes, not all module-retained objects. This is an owner
- * probe, not whole-Gateway stress. Output directories must be new and task-owned.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -59,7 +37,6 @@ async function probe(
 if (!isMainThread) {
   const output = process.env.OPENCLAW_BENCH_RETAINED_WORKER_DIR;
   assert(output);
-  // This script is a preload only for the measured archive worker, never its entrypoint.
   await probe(path.join(output, `worker-${process.pid}-${threadId}`), "startup-start", "start");
 } else {
   const { values } = parseArgs({
@@ -221,7 +198,6 @@ if (!isMainThread) {
               : {}),
           },
         );
-        // Empty transcripts use the ordinary writer, so seed real reclamation work.
         agentDb.runOpenClawAgentWriteTransaction(({ db }) => {
           db.prepare(
             "INSERT INTO transcript_rewrite_watermarks (session_id,generation,updated_at) VALUES (?,?,1)",
@@ -280,7 +256,6 @@ if (!isMainThread) {
             0,
           );
         });
-        // Close the real retained owner and its native lease, never terminate for success.
         await agentDb.closeOpenClawAgentDatabasesAsync();
       }
       const observation = observations[previous]!;

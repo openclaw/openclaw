@@ -1,7 +1,8 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import "./service-http-mock.test-support.js";
 import "./session-authority.test-support.js";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { buffer as consumeBuffer } from "node:stream/consumers";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { resolveClickClackAccount } from "../accounts.js";
@@ -127,6 +128,7 @@ it("keeps one remote room and delivers inbound after archive, reset, deletion, a
 
   const history = await service.readLatestMessages(sessionKey, 30);
   await handleClickClackInbound({
+    buildContext: buildChannelInboundEventContext,
     account: resolveClickClackAccount({ cfg: config }),
     config,
     message: {

@@ -23,7 +23,6 @@ type CliExecutableFileIdentity = Readonly<{
   contentSha256: string;
 }>;
 
-/** Immutable executable projection bound to one successful CLI process. */
 export type CliExecutableIdentity = Readonly<{
   command: string;
   resolvedPath: string;
@@ -138,13 +137,9 @@ function resolveCommandPath(params: {
   env: NodeJS.ProcessEnv;
 }): string | undefined {
   if (!hasPathSeparator(params.command) && !pathEntriesAreAbsolute(params.env)) {
-    // A relative PATH entry resolves against the child cwd. That cwd is not a
-    // durable route fact, so it cannot safely back a persistent owner proof.
     return undefined;
   }
   if (hasPathSeparator(params.command) && !isDurableRootedCommand(params.command)) {
-    // The setup probe and later OpenClaw turns intentionally use different
-    // workspaces. A cwd-relative executable cannot name one durable owner.
     return undefined;
   }
   const command =
@@ -152,7 +147,6 @@ function resolveCommandPath(params: {
       ? resolveWindowsExecutablePath(params.command, params.env)
       : params.command;
   if (process.platform === "win32" && !isDurableRootedCommand(command)) {
-    // The Windows resolver returns the raw command when PATH lookup misses.
     return undefined;
   }
   const options = {
@@ -210,9 +204,7 @@ async function resolvePackageTreeArtifact(params: {
         rootPath = await fs.realpath(directory);
         break;
       }
-    } catch {
-      // Continue through parent package scopes.
-    }
+    } catch {}
     const parent = path.dirname(directory);
     if (parent === directory) {
       return undefined;
@@ -237,8 +229,6 @@ async function resolvePackageTreeArtifact(params: {
             Object.keys(dependencies).length > 0),
       )
     ) {
-      // The package-tree contract is intentionally self-contained. Required
-      // dependencies or peers may be hoisted outside this root and escape hashing.
       return undefined;
     }
   } catch {
@@ -256,8 +246,6 @@ async function resolvePackageTreeArtifact(params: {
     } catch {
       return false;
     }
-    // Locale collation can differ across hosts. Artifact bytes must have one
-    // process- and locale-independent traversal order.
     for (const entry of entries.toSorted((left, right) =>
       left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
     )) {
@@ -273,7 +261,6 @@ async function resolvePackageTreeArtifact(params: {
         continue;
       }
       if (!entry.isFile()) {
-        // Symlinks and special files can redirect outside the declared package.
         return false;
       }
       let size: bigint;
@@ -381,12 +368,6 @@ function dedupeFileIdentities(
   );
 }
 
-/**
- * Resolve and fingerprint the exact program a CLI child will execute.
- *
- * Call only while minting or revalidating verified setup authority: content
- * hashing is deliberate and must not enter the normal CLI request hot path.
- */
 export async function resolveCliExecutableIdentity(params: {
   command: string;
   cwd?: string;
@@ -419,8 +400,6 @@ export async function resolveCliExecutableIdentity(params: {
     if (candidate.resolution === "unresolved-wrapper") {
       return undefined;
     }
-    // The Windows adapter binds supported scripts to Node; PATHEXT only governs
-    // commands that still need native executable admission.
     if (
       candidate.resolution !== "node-entrypoint" &&
       !resolveExecutablePath(resolvedPath, { env })
@@ -494,7 +473,6 @@ export async function resolveCliExecutableIdentity(params: {
     return undefined;
   }
   if (shebang && shebang.args.length > 0) {
-    // Interpreter flags can load code outside the declared package tree.
     return undefined;
   }
   const packageEntrypoint = shebang ? commandFile.identity : undefined;
@@ -535,8 +513,6 @@ export async function resolveCliExecutableIdentity(params: {
     };
   } else {
     invocation = {
-      // Execute the exact file opened and hashed, while preserving a symlink's
-      // invocation name for runtimes that dispatch from argv0.
       command: canonicalPath,
       ...(resolvedPath !== canonicalPath ? { argv0: resolvedPath } : {}),
       leadingArgv: [],

@@ -24,7 +24,6 @@ import { readPluginCohortPublishedArtifactIdentity } from "./update-cohort-artif
 import { settleUpdatePluginCohort } from "./update-cohort-recovery.js";
 import { config, fence, generation, packageName } from "./update-cohort-recovery.test-support.js";
 
-// Install records are keyed by installation owner; snapshots by plugin ID.
 afterEach(() => vi.restoreAllMocks());
 
 function beginOwnerCohortRecovery(
@@ -59,7 +58,6 @@ function beginOwnerCohortRecovery(
       revision: 0,
       disposition: "pending",
       installKey: state.root,
-      // Both payloads are intact, so only the later state can stop the restore.
       priorArtifacts: [
         {
           pluginId: "package-owner",
@@ -102,7 +100,6 @@ it.each(["install record", "source snapshot"] as const)(
       { label: "cohort-owner-key", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async (state) => {
         await state.writeConfig(config);
-        // Install records are keyed by installation owner; snapshots by plugin ID.
         const original = generation(state, "1.0.0", "demo");
         const latest = generation(state, "2.0.0", "demo");
         const digests = { contentDigest: "c".repeat(64), dependencyClosureDigest: "d".repeat(64) };
@@ -156,7 +153,6 @@ it.each(["install record", "source snapshot"] as const)(
             after: snapshot(latest, published.revision),
           },
         ]);
-        // A later writer replaced the installation, or only refreshed demo's snapshot.
         const current =
           laterChange === "install record"
             ? { ...latest.record, version: "independent" }
@@ -205,7 +201,6 @@ it("keeps every plugin snapshot of an installation when one of them changed late
       await state.writeConfig(config);
       const plugins = ["pack/a", "pack/b"];
       const digests = { contentDigest: "c".repeat(64), dependencyClosureDigest: "d".repeat(64) };
-      // One npm installation that exposes two plugins.
       const pack = (version: string) => {
         const installed = generation(state, version, "pack");
         const manifest = path.join(installed.packageDir, "package.json");
@@ -278,7 +273,6 @@ it("keeps every plugin snapshot of an installation when one of them changed late
           after: snapshot(latest, published.revision),
         })),
       );
-      // Only pack/a's snapshot is refreshed later; the installation keeps both plugins.
       await publish(["pack/a"], "independent");
       await settleUpdatePluginCohort({ runId, env: state.env, fence, action: "rollback" });
       expect(

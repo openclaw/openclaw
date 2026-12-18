@@ -32,8 +32,7 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
-import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
-import { assertSqliteIntegrity } from "./sqlite-integrity.js";
+import { isSqliteLockError, sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import {
@@ -85,13 +84,6 @@ function assertPrivateAcl(pathname: string): void {
   }
 }
 
-/**
- * Read-only: whether opening the existing store for migration custody would refuse it (an
- * unsafe directory or file, a missing store, a wrong journal mode, schema or version, or
- * failed integrity), the checks the custody below runs before admitting it. When it would
- * admit, `inspect` decides from the same committed rows. Opens the file read-only and never
- * creates, locks for writing or changes it.
- */
 export function hasClientCredentialStoreMigrationWork(
   env: NodeJS.ProcessEnv,
   inspect: (database: DatabaseSync) => boolean,
@@ -122,7 +114,6 @@ export function hasClientCredentialStoreMigrationWork(
   }
   try {
     assertSqliteSchemaContains(database, "Client credentials", CLIENT_CREDENTIAL_SCHEMA_SQL);
-    assertSqliteIntegrity(database, "Client credentials");
   } catch {
     return true;
   }
@@ -147,7 +138,6 @@ type CredentialAdmissionStep = {
   admit(this: void): void;
 };
 
-/** One admitted handle retains SQLite exclusion across individual commits. */
 export function openClientCredentialCustody(
   ...args: Parameters<typeof openClientCredentialCustodySteps>
 ): ClientCredentialCustody | undefined {
@@ -164,7 +154,6 @@ export function openClientCredentialCustody(
   return step.value;
 }
 
-/** Doctor awaits generation admission before the same synchronous native transaction. */
 export async function openClientCredentialCustodyAsync(
   ...args: Parameters<typeof openClientCredentialCustodySteps>
 ): Promise<ClientCredentialCustody | undefined> {
@@ -186,7 +175,6 @@ export async function openClientCredentialCustodyAsync(
   return step.value;
 }
 
-/** Retain custody across its asynchronous observation and settle the native write synchronously. */
 export function runClientCredentialTransactionAsync<T>(
   owner: ClientCredentialCustody,
   operation: () => T,
@@ -206,11 +194,6 @@ function* openClientCredentialCustodySteps(
   options: {
     createIfMissing?: boolean;
     readOnly?: boolean;
-    /**
-     * Inspection reads committed rows under a shared lock: a read-only connection, no
-     * exclusive custody and no write transaction. A hot rollback journal needs a writer,
-     * so that store is still admitted through read-only custody.
-     */
     inspect?: boolean;
     migration?: boolean;
     timeoutMs?: number;
@@ -220,7 +203,7 @@ function* openClientCredentialCustodySteps(
   const readOnly = options.readOnly === true || options.inspect === true;
   const createIfMissing = (options.createIfMissing ?? false) && !readOnly;
   const pathname = resolveClientCredentialStorePath(env);
-  const inspect = options.inspect === true && !fs.existsSync(`${pathname}-journal`);
+  const inspect = options.inspect === true;
   const directory = path.dirname(pathname);
   const custodyKey = resolveDatabasePathKey(pathname);
   if (retainedPaths.has(custodyKey)) {
@@ -332,7 +315,6 @@ function* openClientCredentialCustodySteps(
       admit: () =>
         transaction(() => {
           if (!inspect) {
-            // Acquire custody before retaining locks so competing openers can release their shared locks.
             database.exec("PRAGMA locking_mode=EXCLUSIVE"); // sqlite-allow-raw -- Retain owner custody across operation commits.
           }
           if (
@@ -362,7 +344,6 @@ function* openClientCredentialCustodySteps(
                 "Client credentials",
                 CLIENT_CREDENTIAL_SCHEMA_SQL,
               );
-              assertSqliteIntegrity(database, "Client credentials");
             }
             publishSqliteDatabaseAdmission(database, schemaAdmission, true);
           }
@@ -375,13 +356,11 @@ function* openClientCredentialCustodySteps(
             });
             needsMetadataUpgrade = receipt.sharedFile !== null && receipt.source === null;
           }
-          // Bounded callers join admission and row work in this same exclusive transaction.
           if (!initialized) {
             execute?.(database);
           }
         }),
     };
-    // First-use schema creation survives cancellation of the caller's row write.
     if (initialized && execute) {
       yield {
         database,
@@ -452,22 +431,31 @@ export function runClientCredentialOperation(
     throw new Error("Client credential custody is read-only.");
   }
   let result!: ClientCredentialResult;
-  using owner = openClientCredentialCustody(
-    env,
-    {
-      createIfMissing: clientCredentialOperationCreatesStore(operation),
-      readOnly: options.readOnly,
-      inspect: options.inspect,
-    },
-    (database) => {
-      result = performClientCredentialOperation(database, operation, resolveStateDir(env));
-      options.beforeCommit?.();
-    },
-  );
-  return owner ? result : missingClientCredentialResult(env, operation);
+  try {
+    using owner = openClientCredentialCustody(
+      env,
+      {
+        createIfMissing: clientCredentialOperationCreatesStore(operation),
+        readOnly: options.readOnly,
+        inspect: options.inspect,
+      },
+      (database) => {
+        result = performClientCredentialOperation(database, operation, resolveStateDir(env));
+        options.beforeCommit?.();
+      },
+    );
+    return owner ? result : missingClientCredentialResult(env, operation);
+  } catch (error) {
+    if (options.inspect && sqliteExtendedResultCode(error) === 776) {
+      return runClientCredentialOperation(env, operation, {
+        beforeCommit: options.beforeCommit,
+        readOnly: true,
+      });
+    }
+    throw error;
+  }
 }
 
-/** Doctor retains this native owner while awaiting attribution; runtime uses its worker adapter. */
 export async function runClientCredentialOperationForDoctor(
   env: NodeJS.ProcessEnv,
   operation: ClientCredentialOperation,
@@ -491,7 +479,6 @@ export async function runClientCredentialOperationForDoctor(
   return owner ? result : missingClientCredentialResult(env, operation);
 }
 
-/** A noncreating lookup can settle without opening any database. */
 function missingClientCredentialResult(
   env: NodeJS.ProcessEnv,
   operation: ClientCredentialOperation,

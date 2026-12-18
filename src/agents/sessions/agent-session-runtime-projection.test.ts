@@ -93,7 +93,6 @@ it.for([
       "real receipt preparer",
     );
     let cancelAtReady = () => {};
-    // Observe the real preparer's returned handle; never substitute its launch/disposal work.
     attachInternalToolExecutionPreparer(definition, async (params) => {
       const prepared = await prepare(params);
       order.push(prepared.kind);

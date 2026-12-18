@@ -1,4 +1,3 @@
-/** Detect repeated external CLI restarts across Gateway process lifetimes. */
 import fs from "node:fs";
 import { resolveGatewayRestartLogPath } from "./restart-logs.js";
 import type { GatewayServiceEnv } from "./service-types.js";
@@ -58,8 +57,6 @@ export function readGatewayForcedRestartSummary(
           body,
         )
       ) {
-        // Reloads record bootout then bootstrap; count only the disruptive step.
-        // Safe RPC and managed-tree handoffs have distinct source/mode fields.
         summary.count += 1;
         if (!summary.lastRestartAt || at > summary.lastRestartAt) {
           summary.lastRestartAt = at;
@@ -67,7 +64,6 @@ export function readGatewayForcedRestartSummary(
       }
     }
   } catch {
-    // Missing or unreadable diagnostic history must not prevent Gateway startup.
   } finally {
     if (fd !== undefined) {
       fs.closeSync(fd);
@@ -76,7 +72,6 @@ export function readGatewayForcedRestartSummary(
   return summary;
 }
 
-/** Emit once per window, retaining the warning in the existing restart log. */
 export async function warnAboutGatewayRestartStorm(
   env: GatewayServiceEnv,
   warn: (message: string) => void,
@@ -105,8 +100,6 @@ export async function warnAboutGatewayRestartStorm(
       `[${new Date().toISOString()}] ${WARNING_PREFIX}${message}\n`,
       "utf8",
     );
-  } catch {
-    // Still surface the warning when the diagnostic log cannot be written.
-  }
+  } catch {}
   warn(message);
 }

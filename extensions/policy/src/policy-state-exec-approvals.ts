@@ -24,7 +24,6 @@ export function scanPolicyExecApprovals(raw: string): readonly PolicyExecApprova
     ),
   );
 
-  // Snapshot admission leaves legacy agent and allowlist migration to Doctor.
   for (const [agentId, value] of Object.entries(asNonArrayRecord(parsed.value.agents)).toSorted(
     ([a], [b]) => a.localeCompare(b),
   )) {

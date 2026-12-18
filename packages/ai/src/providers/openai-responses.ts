@@ -3,11 +3,11 @@ import { getEnvApiKey } from "../env-api-keys.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
+import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
 import { resolveProviderSimpleCompletionHeaders } from "../transports/provider-transport-turn-state.js";
 import type { SimpleStreamOptions, StreamFunction } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { requireApiKey } from "../utils/required-api-key.js";
-import { resolveCacheRetention } from "./cache-retention.js";
 import { buildCopilotDynamicHeaders } from "./github-copilot-headers.js";
 import {
   clampOpenAIPromptCacheKey,
@@ -17,6 +17,7 @@ import {
   resolveOpenAISimpleReasoningEffort,
   type OpenAIRequestReasoningEffort,
 } from "./openai-request-reasoning.js";
+import { resolveOpenAIResponsesCacheRetention } from "./openai-responses-cache-retention.js";
 import {
   applyCommonResponsesParams,
   applyResponsesServiceTierPricing,
@@ -59,7 +60,7 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
     options,
     createClient: async () => {
       const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
-      const cacheRetention = resolveCacheRetention(options?.cacheRetention);
+      const cacheRetention = resolveOpenAIResponsesCacheRetention(model, options);
       const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
       if (!apiKey) {
         throw new Error(`No API key for provider: ${model.provider}`);
@@ -84,6 +85,7 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
         headers,
         resolveProviderSimpleCompletionHeaders(model, options),
         options?.onResponse,
+        { formatJsonSseData: formatResponsesJsonSseData },
       );
     },
     buildParams: (_requestModel, replayMode) => {
@@ -94,9 +96,8 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
         replayMode,
       });
 
-      const cacheRetention = resolveCacheRetention(options?.cacheRetention);
       const compat = resolveOpenAICompletionsCompat(model);
-      // The API supports 12h before the pinned SDK exposes that TTL. Keep other SDK fields strict.
+      const cacheRetention = resolveOpenAIResponsesCacheRetention(model, options, compat);
       const params: Omit<ResponseCreateParamsStreaming, "prompt_cache_options"> &
         OpenAIResponsesRequestParams = {
         model: model.id,
@@ -126,11 +127,11 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
 
       return params;
     },
-    processStreamOptions: {
+    processStreamOptions: (baseUrl) => ({
       serviceTier: options?.serviceTier,
       applyServiceTierPricing: (usage, serviceTier) =>
-        applyResponsesServiceTierPricing(usage, serviceTier, model),
-    },
+        applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
+    }),
   });
 
   return stream;

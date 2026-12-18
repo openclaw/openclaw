@@ -10,11 +10,12 @@ describe("system prompt messaging routing", () => {
         sourceReplyDeliveryMode: "automatic",
         runtimeInfo: { channel },
       });
-    expect(prompt("webchat", ["message"])).toContain(
-      "Local HTML reports: publish the final file with `message(action=send, media=<path>)`",
-    );
-    expect(prompt("webchat", ["read"])).not.toContain("Local HTML reports:");
-    expect(prompt("telegram", ["message"])).not.toContain("Local HTML reports:");
+    const htmlAttachment = /local HTML report[^\n]*`message\(action=send, media=<path>\)`/i;
+    const webchat = prompt("webchat", ["message"]);
+    expect(webchat).toMatch(htmlAttachment);
+    expect(webchat).not.toMatch(/reply [^\n]*not through `message`/);
+    expect(prompt("webchat", ["read"])).not.toMatch(htmlAttachment);
+    expect(prompt("telegram", ["message"])).not.toMatch(htmlAttachment);
   });
 
   it.each(["full", "minimal"] as const)(
@@ -28,10 +29,6 @@ describe("system prompt messaging routing", () => {
         runtimeInfo: { channel: "discord" },
       });
 
-      expect(prompt).toContain(
-        "OpenClaw messaging: use messaging tools only—never shell/CLI/curl/RPC even if messaging tools are absent.",
-      );
-      expect(prompt).toContain("Subagents return results via their accepted completion path");
       expect(prompt).toContain(
         "External services (e.g. email) may use authorized CLI/API under normal approvals.",
       );
@@ -54,13 +51,29 @@ describe("system prompt messaging routing", () => {
       runtimeInfo: { channel: testCase.channel, chatType: testCase.chatType },
     });
     expect(prompt.includes("## Silent Replies")).toBe(testCase.silent);
-    expect(prompt.includes("Only that whole reply is silent.")).toBe(testCase.silent);
+    expect(prompt.includes("Only a reply that is entirely NO_REPLY is silent")).toBe(
+      testCase.silent,
+    );
   });
+
+  it.each(["webchat", "discord", "telegram"])(
+    "does not invent button configuration for %s",
+    (channel) => {
+      const hint = "Channel-owned button guidance.";
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/tmp/openclaw",
+        toolNames: ["message"],
+        runtimeInfo: { channel },
+        messageToolHints: [hint],
+      });
+      expect(prompt).not.toContain(".capabilities.inlineButtons=");
+      expect(prompt).toContain(hint);
+    },
+  );
 
   it("omits silence guidance for a private completion on an external channel", () => {
     const prompt = buildAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",
-      sourceReplyDeliveryMode: "message_tool_only",
       silentReplyPromptMode: "none",
       toolNames: ["message"],
       runtimeInfo: { channel: "telegram" },

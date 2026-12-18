@@ -14,7 +14,7 @@ import {
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveThreadBindingExpiry } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
-import { getDiscordRuntime } from "../runtime.js";
+import { getDiscordRuntime, getOptionalDiscordRuntime } from "../runtime.js";
 import type {
   ThreadBindingManager,
   ThreadBindingRecord,
@@ -35,11 +35,9 @@ type ThreadBindingsGlobalState = {
   lastPersistedAtMs: number;
   mutationTail: Promise<void>;
   accountOperationTails: WeakMap<ThreadBindingManager, Promise<void>>;
+  ownerRuntime?: ReturnType<typeof getDiscordRuntime>;
 };
 
-// Plugin hooks can load this module through a separate runtime path while core
-// imports it via ESM. Store mutable state on globalThis so both paths share one
-// registry.
 const THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.discordThreadBindingsState");
 
 function createThreadBindingsGlobalState(): ThreadBindingsGlobalState {
@@ -96,15 +94,19 @@ export function shouldDefaultPersist(): boolean {
   return !(process.env.VITEST || process.env.NODE_ENV === "test");
 }
 
+export function getThreadBindingsRuntime() {
+  return getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime ?? getDiscordRuntime();
+}
+
 export function openThreadBindingsStore() {
-  return getDiscordRuntime().state.openSyncKeyedStore<ThreadBindingRecord>({
+  return getThreadBindingsRuntime().state.openSyncKeyedStore<ThreadBindingRecord>({
     namespace: THREAD_BINDINGS_NAMESPACE,
     maxEntries: THREAD_BINDINGS_MAX_ENTRIES,
   });
 }
 
 export function openThreadBindingsStoreAsync() {
-  return getDiscordRuntime().state.openKeyedStoreV2<ThreadBindingRecord>({
+  return getThreadBindingsRuntime().state.openKeyedStoreV2<ThreadBindingRecord>({
     namespace: THREAD_BINDINGS_NAMESPACE,
     maxEntries: THREAD_BINDINGS_MAX_ENTRIES,
   });
@@ -293,8 +295,6 @@ export function refreshUnboundThreadWebhookIdentity(record: ThreadBindingRecord)
   if (!sourceId) {
     return;
   }
-  // The generic source identity keeps in-flight webhook echoes suppressed for
-  // a fresh window after the plugin removes its bound-thread preflight route.
   recordOutboundMessageIdentity({
     channel: "discord",
     accountId: record.accountId,
@@ -374,7 +374,6 @@ async function loadBindingsAsync() {
     }
     return;
   }
-  // A synchronous compatibility caller can initialize and mutate the registry while we wait.
   if (THREAD_BINDINGS_STATE.loadedBindings) {
     return;
   }

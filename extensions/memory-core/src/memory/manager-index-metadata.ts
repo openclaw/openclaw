@@ -38,7 +38,6 @@ export function readMemoryEmbeddingRefusal(database: EngineConnection) {
   return parseMemoryEmbeddingRefusal(row?.value);
 }
 
-/** The refusal describes the endpoint, not index content; null forgets it. */
 export function writeMemoryEmbeddingRefusal(
   database: EngineConnection,
   refusal: MemoryEmbeddingRefusal | null,
@@ -61,7 +60,6 @@ export function writeMemoryEmbeddingRefusal(
   );
 }
 
-/** The publication owner holds one transaction for metadata and its cache namespace. */
 export function upgradeMemoryIndexProviderKey(
   database: EngineConnection,
   { meta, providerKey }: { meta: MemoryIndexMeta; providerKey: string },

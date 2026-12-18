@@ -60,8 +60,6 @@ function prepare(params: Omit<Parameters<typeof prepareImpl>[0], "apiRegistry">)
 
 describe("prepareModelForSimpleCompletion", () => {
   beforeAll(async () => {
-    // Dynamic import lets the mocked transport/provider modules settle before
-    // the unit under test captures custom stream registration helpers.
     ({ prepareModelForSimpleCompletion: prepareImpl } =
       await import("./simple-completion-transport.js"));
   });
@@ -102,7 +100,7 @@ describe("prepareModelForSimpleCompletion", () => {
 
   afterAll(() => configureAiTransportHost(initialHost));
 
-  it("keeps each selected auth and agent policy when completions share a model registry", () => {
+  it("keeps each selected auth and agent scope when completions share a model registry", () => {
     registerApi.mockImplementation(registerSynchronousTestApi);
     wrapStream.mockImplementation(
       ({ context }) =>
@@ -112,6 +110,7 @@ describe("prepareModelForSimpleCompletion", () => {
             headers: {
               "x-test-auth-policy": `${context.auth.mode}:${context.auth.authFlow ?? ""}`,
               "x-test-agent-policy": context.agentId ?? "unscoped",
+              "x-test-agent-dir": context.agentDir ?? "unscoped",
             },
           }),
     );
@@ -125,6 +124,8 @@ describe("prepareModelForSimpleCompletion", () => {
       { auth: { mode: "oauth", authFlow: "test-identity" } },
       { auth: { mode: "api-key" } },
       { auth: { mode: "api-key" }, agentId: "alpha" },
+      { auth: { mode: "api-key" }, agentId: "alpha", agentDir: "alpha-dir" },
+      { auth: { mode: "api-key" }, agentId: "alpha", agentDir: "separate-alpha-dir" },
       { auth: { mode: "api-key" }, agentId: "beta" },
     ].map((selection) => prepare({ model, ...selection }));
 
@@ -144,16 +145,79 @@ describe("prepareModelForSimpleCompletion", () => {
       pluginStreamFn.mock.calls.map((call) => [
         call[2]?.headers?.["x-test-auth-policy"],
         call[2]?.headers?.["x-test-agent-policy"],
+        call[2]?.headers?.["x-test-agent-dir"],
       ]),
     ).toEqual([
-      ["oauth:test-subscription", "unscoped"],
-      ["oauth:test-identity", "unscoped"],
-      ["api-key:", "unscoped"],
-      ["api-key:", "alpha"],
-      ["api-key:", "beta"],
-      ["oauth:test-subscription", "unscoped"],
+      ["oauth:test-subscription", "unscoped", "unscoped"],
+      ["oauth:test-identity", "unscoped", "unscoped"],
+      ["api-key:", "unscoped", "unscoped"],
+      ["api-key:", "alpha", "unscoped"],
+      ["api-key:", "alpha", "alpha-dir"],
+      ["api-key:", "alpha", "separate-alpha-dir"],
+      ["api-key:", "beta", "unscoped"],
+      ["oauth:test-subscription", "unscoped", "unscoped"],
     ]);
   });
+
+  it.each(["source", "wrapper", "both"] as const)(
+    "keeps the prepared %s policy on one reused API",
+    (mode) => {
+      registerApi.mockImplementation(registerSynchronousTestApi);
+      const model = makeModel({
+        api: "openai-completions",
+        provider: "fixture",
+        baseUrl: "https://fixture.example/v1",
+      });
+      const seen: string[] = [];
+      const capture =
+        (source: string): StreamFn =>
+        (incoming, _context, options) => {
+          expect(incoming.api).toBe(model.api);
+          expect(Object.getOwnPropertySymbols(incoming)).toEqual(
+            Object.getOwnPropertySymbols(model),
+          );
+          seen.push(source + "/" + (options?.headers?.["x-wrapper"] ?? "plain"));
+          return createAssistantMessageEventStream();
+        };
+      registerSynchronousTestApi(apiRegistry, model.api, capture("builtin"));
+      resolveStream.mockImplementation(({ config }) =>
+        mode === "wrapper" ? undefined : capture(config.label),
+      );
+      if (mode !== "source") {
+        wrapStream.mockImplementation(
+          ({ context, config }) =>
+            ((selected, messages, options) =>
+              context.streamFn(selected, messages, {
+                ...options,
+                headers: { "x-wrapper": config.label },
+              })) satisfies StreamFn,
+        );
+      }
+      const pick = (label: string) =>
+        prepare({ model, cfg: { label }, auth: { mode: "api-key" }, agentId: "main" });
+      const first = pick("alpha");
+      const count = apiRegistry.getApiProviders().length;
+      const second = pick("beta");
+      expect(second.api).toBe(first.api);
+      const route = apiRegistry.getApiProvider(first.api);
+      if (!route) {
+        throw new Error("Missing prepared API");
+      }
+      for (const target of [first, second, first, pick("gamma"), second]) {
+        route.streamSimple({ ...target }, { messages: [] }, {});
+      }
+      expect(apiRegistry.getApiProviders()).toHaveLength(count);
+      expect(seen).toEqual(
+        ["alpha", "beta", "alpha", "gamma", "beta"].map((label) =>
+          [mode === "wrapper" ? "builtin" : label, mode === "source" ? "plain" : label].join("/"),
+        ),
+      );
+      expect(JSON.stringify(first)).toBe(JSON.stringify({ ...model, api: first.api }));
+      expect(() => route.streamSimple({ ...model, api: first.api }, { messages: [] }, {})).toThrow(
+        "missing its prepared stream",
+      );
+    },
+  );
 
   it("registers the configured Ollama transport and keeps the original api", () => {
     const secret = TEST_SECRET;
@@ -186,7 +250,7 @@ describe("prepareModelForSimpleCompletion", () => {
     expect(registerApi).toHaveBeenCalledWith(apiRegistry, "ollama", expect.any(Function));
     const registeredStream = registerApi.mock.calls[0]?.[2] as StreamFn;
     void registeredStream(
-      { ...model, headers: { Authorization: `Bearer ${sentinel}` } } as never,
+      { ...result, headers: { Authorization: `Bearer ${sentinel}` } } as never,
       {} as never,
       { apiKey: sentinel, headers: { "X-Managed": `Bearer ${sentinel}` } } as never,
     );
@@ -195,7 +259,9 @@ describe("prepareModelForSimpleCompletion", () => {
       {},
       { apiKey: secret, headers: { "X-Managed": `Bearer ${secret}` } },
     );
-    expect(result).toBe(model);
+    expect(result).not.toBe(model);
+    expect(result.api).toBe(model.api);
+    expect(JSON.stringify(result)).toBe(JSON.stringify(model));
   });
 
   it("aliases a provider-owned stream while preserving its null auth-header marker", async () => {
@@ -223,7 +289,7 @@ describe("prepareModelForSimpleCompletion", () => {
       }),
     );
     expect(registerApi).toHaveBeenCalledWith(apiRegistry, expectedApi, expect.any(Function));
-    expect(result).toEqual({ ...model, api: expectedApi });
+    expect(JSON.stringify(result)).toBe(JSON.stringify({ ...model, api: expectedApi }));
     apiRegistry.getApiProvider("openai-completions")?.stream(model, { messages: [] });
     expect(builtInStream).toHaveBeenCalledOnce();
     expect(pluginStreamFn).not.toHaveBeenCalled();

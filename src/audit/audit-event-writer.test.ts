@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +10,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -78,6 +80,22 @@ afterEach(async () => {
 });
 
 describe("audit event writer", () => {
+  it("creates absent state only when an audit record is accepted", async () => {
+    const database = databaseFixture();
+    const databasePath = resolveOpenClawStateSqlitePath(database.env);
+    const { writer, errors } = startWriter(database);
+    try {
+      await writer.ready;
+      expect(existsSync(databasePath)).toBe(false);
+      expect(writer.record({ ...input(), sourceId: "first", runId: "first" })).toBe(true);
+    } finally {
+      await writer.stop();
+    }
+    expect(errors).toEqual([]);
+    expect(existsSync(databasePath)).toBe(true);
+    expect(await runIds(database)).toEqual(["first"]);
+  });
+
   it("rejects one uncloneable event without disabling later audit records", async () => {
     const database = databaseFixture();
     const { writer, errors } = startWriter(database);

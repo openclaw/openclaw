@@ -39,7 +39,7 @@ function activeState(
 ) {
   return resolveActiveFallbackState({ selectedModelRef, activeModelRef, state, config: {} });
 }
-function transition(overrides: Partial<Parameters<typeof resolveFallbackTransition>[0]> = {}) {
+function transition(overrides: Partial<Parameters<typeof resolveFallbackTransition>[0]>) {
   return resolveFallbackTransition({
     ...pair("primary", "a", "fallback", "b"),
     attempts: [attempt],
@@ -117,6 +117,22 @@ it("refreshes a changed reason without reactivating the fallback", () => {
   });
 });
 
+it.each([
+  ["primary", undefined, "sign-in failed"],
+  ["primary", "expired", "primary sign-in expired"],
+  ["p".repeat(100), "expired", `${"p".repeat(79)}…`],
+] as const)("formats sign-in failures for %s (%s)", (provider, authProfileReason, expected) => {
+  const attempts = [{ ...attempt, provider, reason: "auth" as const, authProfileReason }];
+  expect(transition({ attempts }).reasonSummary).toBe(expected);
+  expect(
+    buildFallbackNotice({
+      ...pair("primary", "a", "fallback", "b"),
+      attempts,
+      includeErrorDetails: false,
+    }),
+  ).toContain(`; ${expected})`);
+});
+
 it.each([false, true])("recognizes CLI aliases with setup discovery=%s", (setup) => {
   const backend = {
     id: "claude-cli",
@@ -180,4 +196,41 @@ it.each([
     fallbackActive: true,
     nextState: { selectedModel: selected, activeModel: activeModelRef },
   });
+});
+
+it.each(["PROVIDER_REFUSAL", "OPENAI_CYBER_POLICY_REFUSAL"])(
+  "says the selected model's safety filter declined for %s instead of an unknown reason",
+  (code) => {
+    expect(
+      buildFallbackNotice({
+        ...pair("primary", "a", "fallback", "b"),
+        attempts: [
+          {
+            provider: "primary",
+            model: "a",
+            error: "primary/a was refused by the provider safety filter",
+            reason: "unknown",
+            code,
+          },
+        ],
+      }),
+    ).toBe("↪️ Model Fallback: fallback/b (selected primary/a; provider safety filter declined)");
+  },
+);
+
+it("keeps the safety filter reason on a later turn that starts on the fallback", () => {
+  expect(
+    buildFallbackNotice({
+      ...pair("primary", "a", "fallback", "b"),
+      attempts: [
+        {
+          provider: "primary",
+          model: "a",
+          error: "Trying fallback/b first after the provider safety filter declined this session",
+          reason: "unknown",
+          code: "MODEL_FALLBACK_SKIPPED",
+        },
+      ],
+    }),
+  ).toBe("↪️ Model Fallback: fallback/b (selected primary/a; provider safety filter declined)");
 });
