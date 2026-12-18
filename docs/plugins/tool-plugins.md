@@ -21,8 +21,8 @@ or [Provider Plugins](/plugins/sdk-provider-plugins) instead.
 ## Requirements
 
 - [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe
-  linked SQLite library. Node 26 is recommended. For security, Node 24.22.1+
-  on 24.x or Node 26.12.1+ is strongly recommended.
+  linked SQLite library. Node 26 is recommended. For security, Node 24.24.0+
+  on 24.x or Node 26.15.1+ is strongly recommended.
 - TypeScript ESM package output.
 - `typebox` in `dependencies` (not just `devDependencies` - the generated
   plugin imports it at runtime).
@@ -64,12 +64,12 @@ Plugin stock-quotes is valid.
 
 `openclaw plugins init <id>` options:
 
-| Flag                 | Default            | Effect                                 |
-| -------------------- | ------------------ | -------------------------------------- |
-| `--directory <path>` | `<id>`             | Output directory                       |
-| `--name <name>`      | Title-cased `<id>` | Display name                           |
-| `--type <type>`      | `tool`             | Plugin type: `tool` or `provider`      |
-| `--force`            | off                | Overwrite an existing output directory |
+| Flag                 | Default            | Effect                                        |
+| -------------------- | ------------------ | --------------------------------------------- |
+| `--directory <path>` | `<id>`             | Output directory                              |
+| `--name <name>`      | Title-cased `<id>` | Display name                                  |
+| `--type <type>`      | `tool`             | Plugin type: `tool`, `provider`, or `feature` |
+| `--force`            | off                | Overwrite an existing output directory        |
 
 ## Write a tool
 

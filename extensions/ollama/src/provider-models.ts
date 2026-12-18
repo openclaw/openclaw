@@ -656,6 +656,7 @@ export async function buildOllamaProvider(
     quiet?: boolean;
     discoveryMode?: "strict";
     onListedModels?: (names: string[]) => void;
+    selectModel?: (models: readonly OllamaTagModel[]) => OllamaTagModel | undefined;
   },
 ): Promise<ModelProviderConfig> {
   const apiBase = resolveOllamaApiBase(configuredBaseUrl);
@@ -667,7 +668,9 @@ export async function buildOllamaProvider(
   if (reachable) {
     opts?.onListedModels?.(models.map((model) => model.name));
   }
-  const discovered = await enrichOllamaCompletionModels(apiBase, models, auth);
+  const match = opts?.selectModel?.(models);
+  const candidates = opts?.selectModel ? (match ? [match] : []) : models;
+  const discovered = await enrichOllamaCompletionModels(apiBase, candidates, auth);
   return {
     baseUrl: apiBase,
     api: "ollama",
