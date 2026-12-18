@@ -8,7 +8,12 @@ import {
 import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { modelAccountLabel } from "../../lib/model-account-label.ts";
+import {
+  canonicalModelAuthProviderId,
+  hasDirectAccountRecovery,
+  needsAccountReconnect,
+} from "../../lib/model-auth.ts";
 import { buildModelProviderCards } from "./data.ts";
 import { hasProviderAccounts } from "./profiles-view.tsx";
 
@@ -31,11 +36,13 @@ export function buildLoginProviders({
   pluginId,
   authStatus,
   allowQuickApiKey,
+  oauthOnly,
 }: {
   providers?: string[];
   pluginId?: string;
   authStatus?: ModelAuthStatusResult | null;
   allowQuickApiKey: boolean;
+  oauthOnly?: boolean;
 }): LoginProvider[] {
   const groups = new Map<string, LoginProvider>();
   const labels = new Map<string, Set<string>>();
@@ -65,7 +72,7 @@ export function buildLoginProviders({
     const groupId = capability.groupId?.trim();
     const loginOptions = capability.loginOptions ?? [];
     for (const option of loginOptions) {
-      if (pluginId && option.pluginId !== pluginId) {
+      if ((pluginId && option.pluginId !== pluginId) || (oauthOnly && option.kind === "secret")) {
         continue;
       }
       const group = ensureGroup(groupId || option.brandId, capability.provider, option.groupLabel);
@@ -79,7 +86,7 @@ export function buildLoginProviders({
         ? loginOptions.map((option) => option.brandId)
         : [groupId || capability.provider],
     );
-    if (!pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
+    if (!oauthOnly && !pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
       for (const id of brands) {
         const group = ensureGroup(id, capability.provider, capability.quickApiKeyGroupLabel);
         if (!group.apiKeyProviders.includes(capability.provider)) {
@@ -115,7 +122,7 @@ export function buildLoginProviders({
 
 type ModelConnectionIntent = Pick<
   import("./route.ts").ModelProvidersRouteData,
-  "connect" | "pluginId" | "provider"
+  "connect" | "pluginId" | "provider" | "connectProfile"
 >;
 
 export function pendingModelConnection<T extends ModelConnectionIntent>(
@@ -125,6 +132,7 @@ export function pendingModelConnection<T extends ModelConnectionIntent>(
 ): T | null {
   return next.connect !== previous?.connect ||
     next.pluginId !== previous?.pluginId ||
+    next.connectProfile !== previous?.connectProfile ||
     next.provider !== previous?.provider
     ? next.connect
       ? next
@@ -137,15 +145,37 @@ export function connectAction(
   login: Pick<import("./login-controller.ts").ModelProviderLogin, "busy" | "open">,
   search: HTMLInputElement | undefined,
   authStatus: ModelAuthStatusResult | null | undefined,
+  openApiKey: (provider: string, profileId: string) => void,
 ): (() => void) | undefined {
   if (!intent) {
     return undefined;
   }
-  const { pluginId, provider: providerId } = intent;
-  if (pluginId) {
+  const { pluginId, provider: providerId, connectProfile } = intent;
+  if (connectProfile !== undefined) {
+    if (login.busy || !authStatus || authStatus.unavailable) {
+      return undefined;
+    }
+    const providers = authStatus.providers.filter(
+      (entry) => canonicalModelAuthProviderId(entry.provider) === providerId,
+    );
+    for (const provider of providers) {
+      const profile = provider.profiles.find((entry) => entry.profileId === connectProfile);
+      if (!profile || !needsAccountReconnect(profile) || !hasDirectAccountRecovery(profile)) {
+        continue;
+      }
+      if (profile.type === "api_key") {
+        return () => openApiKey(provider.provider, profile.profileId);
+      }
+      const signInAs = modelAccountLabel(
+        profile,
+        providers.flatMap((entry) => entry.profiles),
+      );
+      return () => void login.open([provider.provider], { signInAs });
+    }
+  } else if (pluginId) {
     return login.busy ? undefined : () => void login.open(undefined, { pluginId });
   }
-  if (providerId) {
+  if (providerId && connectProfile === undefined) {
     const provider = canonicalModelAuthProviderId(providerId);
     const groups = buildLoginProviders({ authStatus, allowQuickApiKey: true });
     const group =

@@ -129,10 +129,11 @@ type SystemAgentReply = {
 };
 
 export type GatewaySystemAgentSession = {
+  workerSession?: import("../../system-agent/worker-session.js").SystemAgentWorkerSession;
   engine: {
     handle: (
       message: string,
-      options?: { uiContext?: { page: string } },
+      options?: import("../../system-agent/chat-engine.js").SystemAgentChatTurnOptions,
     ) => Promise<SystemAgentReply>;
     answerWizard: (answer: WizardAnswer) => Promise<SystemAgentReply>;
     cancelWizard: (cancel: SystemAgentWizardCancel) => Promise<SystemAgentReply>;
@@ -357,6 +358,7 @@ type GatewayTransportContext = {
   }) => void;
   disconnectClientsUsingSharedGatewayAuth?: () => void;
   terminalSessions?: TerminalSessionManager;
+  gatewayLocalTerminalBlockReason?: string;
   subscribeSessionEvents: (connId: string) => void;
   unsubscribeSessionEvents: (connId: string) => void;
   forgetConnectionAncestors: (connId: string) => void;

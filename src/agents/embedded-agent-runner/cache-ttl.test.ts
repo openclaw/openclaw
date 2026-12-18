@@ -84,6 +84,8 @@ describe("resolvePromptCacheLifetimeMs", () => {
     expect(resolve([])).toBeUndefined();
     providerLifetime.mockReset().mockReturnValue(5 * 60_000);
     expect(resolve([], "none")).toBeUndefined();
+    expect(resolve([...wrote({ cacheWrite5m: 5 }), ...wrote({})], "none")).toBeUndefined();
+    expect(resolve([...wrote({ cacheWrite1h: 5 }), ...wrote({})], "none")).toBeUndefined();
     expect(providerLifetime).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -13,6 +14,7 @@ import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import {
   beginReplyMessageInjectionTarget,
   finalizeReplyMessageInjectionAttempt,
@@ -27,6 +29,7 @@ import {
   getSessionControllerOperation as getOperation,
 } from "../../sessions/session-controller.js";
 import { captureCurrentReplyMessageInjectionTarget as captureInjectionTarget } from "../../sessions/session-controller.message-injection.js";
+import { ownerContext } from "../../sessions/session-controller.owner-context.js";
 import * as controllerQueries from "../../sessions/session-controller.queries.js";
 import { waitForReplyRunEndBySessionId } from "../../sessions/session-controller.settlement.js";
 import {
@@ -160,6 +163,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("observes another run's settlement without retaining the waiting reply owner", async () => {
+  const target = runningOperation();
+  const caller = runningOperation({ sessionKey: "agent:main:caller", sessionId: "caller" });
+  const trace = new AsyncLocalStorage<string>();
+  const settlement = target.ownerSettlement;
+  const then = settlement.then.bind(settlement);
+  const observe = vi.spyOn(settlement, "then").mockImplementation((resolve, reject) => {
+    expect(ownerContext.getStore()).toBeUndefined();
+    expect(trace.getStore()).toBe("trace");
+    return then(resolve, reject);
+  });
+  await trace.run("trace", () =>
+    withSessionControllerOwner(caller, async () => {
+      const store = ownerContext.getStore();
+      expect(store?.operation).toBe(caller);
+      const wait = waitForReplyRunEndBySessionId(target.sessionId, 100);
+      expect(observe).toHaveBeenCalledOnce();
+      observe.mockRestore();
+      target.complete();
+      expect(await wait).toBe(true);
+      expect(ownerContext.getStore()).toBe(store);
+      expect(trace.getStore()).toBe("trace");
+    }),
+  );
+  caller.complete();
+});
+
 it("distinguishes queued ownership from started execution, including lane waits", () => {
   const operation = createTestReplyOperation({ sessionId: "session-queued" });
   const executing = () =>
@@ -273,13 +303,26 @@ it("keeps a reply alive while the saturated global lane waits past the stale thr
 
 it("runs completeThen callbacks after active state clears", () => {
   const operation = createTestReplyOperation({ sessionId: "session-complete" });
-  const afterClear = vi.fn(() => {
-    expect(controllerQueries.isSessionRunActiveForKey("agent:main:main")).toBe(false);
-    expect(controllerQueries.isSessionRunActive("session-complete")).toBe(false);
-  });
+  const afterClear = vi.fn(() => [
+    controllerQueries.isSessionRunActiveForKey(operation.key),
+    controllerQueries.isSessionRunActive(operation.sessionId),
+  ]);
   operation.completeThen(afterClear);
   expect(operation.result).toEqual({ kind: "completed" });
   expect(afterClear).toHaveBeenCalledTimes(1);
+  expect(afterClear).toHaveReturnedWith([false, false]);
+});
+
+it("isolates late after-clear failures even if the warning fails", () => {
+  const operation = createTestReplyOperation();
+  operation.complete();
+  using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {
+    throw new Error("unavailable sink");
+  });
+  runAfterReplyOperationClear(operation, () => {
+    throw new Error("late cleanup");
+  });
+  expect(warning).toHaveBeenCalledOnce();
 });
 
 it(

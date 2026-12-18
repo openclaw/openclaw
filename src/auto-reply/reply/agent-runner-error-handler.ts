@@ -10,6 +10,7 @@ import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-f
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
+  appendFailoverErrorDetail,
   renderContextOverflowReplyCopy,
   renderSpecificProviderAccessFailureCopy,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
@@ -48,6 +49,7 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -164,9 +166,20 @@ export async function handleAgentExecutionError(params: {
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    const errorNotice = summaryAsTitle
+      ? payload.text
+      : appendFailoverErrorDetail(payload.text, err);
+    if (!summaryAsTitle) {
+      payload.text = appendAudienceFailureDetail(
+        payload.text,
+        err,
+        turn.sessionCtx,
+        params.runtimeConfig,
+      );
+    }
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
-        errorNotice: payload.text,
+        errorNotice,
         ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
         ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
           ? { providerAuthoredErrorNotice: true }

@@ -477,6 +477,11 @@ resulting run id and session key back onto the card. Each linked
 execution also records an attempt summary (engine, mode, model, run id,
 timestamps, status, rolling failure count) so repeated failures stay visible.
 
+If a worker starts but Workboard cannot immediately save its run and session
+link, the start action still opens the session that accepted the work. The
+card keeps its last recorded identity until Workboard reconciles it with
+worker activity. A pending link does not mean you need to start another worker.
+
 The Control UI reads lifecycle from the card's linked session. Card status changes are persisted by the Gateway-side Workboard
 plugin using the linked run and session lifecycle (see
 [Session lifecycle sync](#session-lifecycle-sync)).
@@ -910,6 +915,10 @@ first-party UI with live data — no sandbox frame or capability grant:
   counts plus the top ready/running cards, and links to the full board page.
   Without `boardId` it aggregates every board. With `boardId` it scopes to that
   board (cards created without an explicit board id live on `default`).
+
+Granted HTML dashboard widgets can use the read bindings `workboard.cards.list`,
+`workboard.stats`, and `workboard.boards.list`, and the action verb
+`workboard.dispatch` (see [plugin capability declarations](/web/dashboard-architecture#plugin-capability-declarations)).
 
 ## Diagnostics
 

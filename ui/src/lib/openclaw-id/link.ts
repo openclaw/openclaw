@@ -29,7 +29,7 @@ export type OpenClawIdKit = {
   rootPub: Ed25519PublicKey;
 };
 
-export type OpenClawIdLinkStatements = {
+type OpenClawIdLinkStatements = {
   rootPub: Ed25519PublicKey;
   ownerDevice: SignedStatement<"MembershipChange">;
   binding: SignedStatement<"ServerBinding">;

@@ -23,6 +23,7 @@ import {
 import {
   approvalTitle,
   ExecApprovalCard,
+  type ExecApprovalCardProps,
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
 import { activeElement } from "./focus-navigation.ts";
@@ -37,7 +38,7 @@ export type ExecApprovalProps = {
   nodeNames?: ReadonlyMap<string, string>;
   sessions?: readonly GatewaySessionRow[];
   currentSessionKey?: string;
-  onDecision: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
+  onDecision: ExecApprovalCardProps["onDecision"];
 };
 
 function renderApprovalQueueList(params: {

@@ -107,6 +107,12 @@ export function nodeRuntimePathEntries(value) {
     .filter(Boolean);
 }
 
+export function resolveSystemdUserUnitDir(home, configHome) {
+  const root =
+    configHome && path.posix.isAbsolute(configHome) ? configHome : path.posix.join(home, ".config");
+  return path.posix.join(root, "systemd", "user");
+}
+
 /** Keep lifecycle children on the explicitly selected runtime without changing npm config. */
 export function withNodeRuntimePath(env, nodePath, platform = process.platform) {
   const paths = platform === "win32" ? path.win32 : path.posix;

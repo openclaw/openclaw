@@ -29,6 +29,7 @@ import {
 import { createMcpAppStandaloneTicket } from "../mcp-app-standalone.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE, resolveSandboxView } from "../sandbox-view.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
@@ -166,13 +167,15 @@ function mcpAppHandler(
         undefined,
         error instanceof McpAppRequestError
           ? error.shape
-          : errorShape(
-              ErrorCodes.UNAVAILABLE,
-              formatErrorMessage(error),
-              error instanceof McpAppViewExpiredError
-                ? { details: { code: GatewayErrorDetailCodes.MCP_APP_VIEW_EXPIRED } }
-                : undefined,
-            ),
+          : error instanceof SessionMutationAuthorizationChangedError
+            ? error.error
+            : errorShape(
+                ErrorCodes.UNAVAILABLE,
+                formatErrorMessage(error),
+                error instanceof McpAppViewExpiredError
+                  ? { details: { code: GatewayErrorDetailCodes.MCP_APP_VIEW_EXPIRED } }
+                  : undefined,
+              ),
       );
     }
   };

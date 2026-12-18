@@ -10,8 +10,10 @@ import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { executeGitCommand, requireGitCommand as requireGit } from "../infra/git-exec.js";
 import * as gitExec from "../infra/git-exec.js";
+import * as privateMode from "../infra/private-mode.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { redactSensitiveText } from "../logging/redact.js";
+import * as logging from "../logging/subsystem.js";
 import { spawnCommand } from "../process/exec-spawn.js";
 import { readBackupRunFreshness } from "../state/backup-run-records.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
@@ -325,6 +327,59 @@ it.skipIf(process.platform === "win32")(
     await fs.chmod(repositoryPath, 0o770);
 
     await expect(init()).rejects.toThrow(/chmod 700/u);
+    expect((await fs.stat(repositoryPath)).mode & 0o777).toBe(0o770);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "makes adopted roots readable by other users private",
+  async () => {
+    const { repositoryPath, init } = await repositoryFixture();
+    await fs.mkdir(repositoryPath, { mode: 0o700 });
+    await fs.chmod(repositoryPath, 0o755);
+
+    await init();
+
+    expect((await fs.stat(repositoryPath)).mode & 0o777).toBe(0o700);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps the mode of a folder nested in another repository when it is rejected",
+  async () => {
+    const { root, repositoryPath, init } = await repositoryFixture(path.join("outer", "backups"));
+    await requireGit(root, ["init", path.dirname(repositoryPath)]);
+    await fs.mkdir(repositoryPath, { mode: 0o700 });
+    await fs.chmod(repositoryPath, 0o755);
+
+    await expect(init()).rejects.toThrow(/must be the Git worktree root/u);
+    expect((await fs.stat(repositoryPath)).mode & 0o777).toBe(0o755);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "warns and still backs up when the filesystem ignores chmod on the root",
+  async () => {
+    const { repositoryPath, init, create, configureIdentity } = await backupFixture(
+      "chmod-ignored-repository",
+    );
+    await fs.mkdir(repositoryPath, { mode: 0o700 });
+    await fs.chmod(repositoryPath, 0o755);
+    const applyPrivateMode = privateMode.applyPrivateModeSync;
+    vi.spyOn(privateMode, "applyPrivateModeSync").mockImplementation((target, mode) =>
+      target === repositoryPath ? { applied: true } : applyPrivateMode(target, mode),
+    );
+    const logger = logging.createSubsystemLogger("backup");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.spyOn(logging, "createSubsystemLogger").mockReturnValue(logger);
+
+    await init();
+    await configureIdentity();
+    const result = await create();
+
+    expect(result.commit).toMatch(/^[a-f0-9]{40}$/u);
+    expect((await fs.stat(repositoryPath)).mode & 0o777).toBe(0o755);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("chmod 700"));
   },
 );
 

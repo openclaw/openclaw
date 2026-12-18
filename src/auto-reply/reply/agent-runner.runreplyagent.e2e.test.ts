@@ -7,9 +7,16 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "../../agents/embedded-agent-runner/result-fallback-classifier.js";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { coerceToFailoverError, resolveFailoverStatus } from "../../agents/failover-error.js";
+import {
+  CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+  FailoverError,
+} from "../../agents/failover/error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
   runFallbackModelAttempt,
@@ -3411,7 +3418,41 @@ describe("runReplyAgent typing", () => {
       streamed: false,
       persisted: true,
     },
-    { label: "no payloads", payload: undefined, opts: undefined, streamed: false },
+    {
+      label: "no payloads after confirmed overload",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "providerOverload" as const,
+    },
+    {
+      label: "no payloads after local CLI host memory refusal",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "localMemory" as const,
+    },
+    {
+      label: "Claude synthetic output",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "cliSynthetic" as const,
+    },
+    {
+      label: "generic external failure",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "genericExternal" as const,
+    },
+    {
+      label: "ambiguous overload",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "ambiguousOverload" as const,
+    },
     {
       label: "NO_REPLY",
       payload: { text: "NO_REPLY" },
@@ -3463,11 +3504,70 @@ describe("runReplyAgent typing", () => {
         },
       };
     });
+    let attempts: FallbackAttempt[] | undefined;
+    if (testCase.selectedFailure) {
+      const candidate = { provider: "lmstudio", model: "gemma-4-e4b-it" };
+      let failure: Error;
+      switch (testCase.selectedFailure) {
+        case "providerOverload":
+          failure = Object.assign(new Error("529 Overloaded"), { status: 529 });
+          break;
+        case "localMemory":
+          failure = new FailoverError("Host memory is too low for another CLI live session.", {
+            ...candidate,
+            reason: "overloaded",
+            code: CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+          });
+          break;
+        case "cliSynthetic":
+          failure = new FailoverError("Claude CLI returned a synthetic no-response result.", {
+            ...candidate,
+            reason: "format",
+            status: resolveFailoverStatus("format"),
+            code: "cli_synthetic_no_response",
+            rawError: "Claude CLI returned a synthetic no-response result.",
+          });
+          break;
+        case "genericExternal": {
+          const classification = classifyEmbeddedAgentRunResultForModelFallback({
+            ...candidate,
+            result: { payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }], meta: {} },
+          });
+          if (!classification || "error" in classification || !classification.reason) {
+            throw new Error("Expected the external failure payload to produce fallback facts");
+          }
+          failure = new FailoverError(classification.message, {
+            ...candidate,
+            reason: classification.reason,
+            code: classification.code,
+            rawError: classification.rawError,
+          });
+          break;
+        }
+        case "ambiguousOverload":
+          failure = new FailoverError("CLI reported service unavailable.", {
+            ...candidate,
+            reason: "overloaded",
+            status: resolveFailoverStatus("overloaded"),
+            rawError: "Service unavailable",
+          });
+          break;
+      }
+      const { appendFailedCandidateAttempt } = await vi.importActual<
+        typeof import("../../agents/model-fallback-attempt.js")
+      >("../../agents/model-fallback-attempt.js");
+      attempts = [];
+      appendFailedCandidateAttempt({
+        attempts,
+        candidate,
+        error: expectDefined(coerceToFailoverError(failure, candidate), "classified failure"),
+      });
+    }
     const fallbackSpy = testCase.persisted
       ? undefined
       : vi
           .spyOn(modelFallbackModule, "runWithModelFallback")
-          .mockImplementationOnce(makeCompletedFallbackRunner());
+          .mockImplementationOnce(makeCompletedFallbackRunner({ attempts }));
 
     try {
       const { run } = createMinimalRun({
@@ -3494,9 +3594,13 @@ describe("runReplyAgent typing", () => {
         expect(onAgentRunTerminalOutcome).not.toHaveBeenCalledWith("failed");
       } else {
         expect(payload?.isError).toBe(true);
-        expect(payload?.text).toContain("configured model backend lmstudio/gemma-4-e4b-it");
-        expect(payload?.text).toContain("Fallback used openai/gpt-5.5");
-        expect(payload?.text).toContain("no visible reply");
+        const primary =
+          testCase.selectedFailure === "providerOverload"
+            ? "The provider reported that lmstudio/gemma-4-e4b-it was too busy to respond."
+            : "OpenClaw couldn’t confirm a usable reply from lmstudio/gemma-4-e4b-it.";
+        expect(payload?.text).toBe(
+          `⚠️ ${primary} The backup model openai/gpt-5.5 returned no visible reply.`,
+        );
         expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
       }
     } finally {
@@ -3636,8 +3740,8 @@ describe("runReplyAgent typing", () => {
 
       expect(payload).toMatchObject({ isError: true, text: expect.any(String) });
       expect(payload?.text).not.toContain("NO_REPLY");
-      expect(payload?.text).toContain("configured model backend lmstudio/gemma-4-e4b-it");
-      expect(payload?.text).toContain("Fallback used openai/gpt-5.5");
+      expect(payload?.text).toContain("a usable reply from lmstudio/gemma-4-e4b-it");
+      expect(payload?.text).toContain("The backup model openai/gpt-5.5");
     } finally {
       fallbackSpy.mockRestore();
     }
@@ -3680,16 +3784,30 @@ describe("runReplyAgent typing", () => {
   });
 
   it.each([
-    ["direct chats", "direct", "whatsapp", true, "on", undefined],
-    ["direct chats with verbosity off", "direct", "whatsapp", true, "off", undefined],
-    ["the owner's direct chat", "direct", "whatsapp", true, "on", "owner"],
-    ["a non-owner's direct chat", "direct", "whatsapp", false, "on", "member"],
-    ["internal clients", "direct", "webchat", true, "on", undefined],
-    ["group chats", "group", "whatsapp", false, "on", undefined],
-    ["channels", "channel", "whatsapp", false, "on", undefined],
+    ["direct chats", "direct", "whatsapp", true, "on", undefined, undefined],
+    ["direct chats with verbosity off", "direct", "whatsapp", true, "off", undefined, undefined],
+    ["the owner's direct chat", "direct", "whatsapp", true, "on", "owner", undefined],
+    ["a non-owner's direct chat", "direct", "whatsapp", false, "on", "member", undefined],
+    ["internal clients", "direct", "webchat", true, "on", undefined, undefined],
+    ["group chats", "group", "whatsapp", false, "on", undefined, undefined],
+    ["channels", "channel", "whatsapp", false, "on", undefined, undefined],
+    ["opted-in groups", "group", "whatsapp", true, "on", undefined, "all"],
+    ["opted-in channels", "channel", "whatsapp", true, "on", undefined, "all"],
+    ["opted-in members", "group", "whatsapp", true, "on", "member", "all"],
+    ["disabled direct notices", "direct", "whatsapp", false, "on", "owner", "off"],
+    ["synthetic turns", "direct", "whatsapp", false, "on", undefined, "all", true],
   ] as const)(
     "controls fallback notices for %s without changing state or lifecycle",
-    async (_label, chatType, messageProvider, noticeVisible, verbose, audience) => {
+    async (
+      _label,
+      chatType,
+      messageProvider,
+      noticeVisible,
+      verbose,
+      audience,
+      noticeMode,
+      synthetic?: boolean,
+    ) => {
       const { sessionStore, storePath } = await makeSessionFixture();
       let callCount = 0;
 
@@ -3699,7 +3817,7 @@ describe("runReplyAgent typing", () => {
         .mockImplementation(async (params: TestModelFallbackRunnerParams) => {
           const { provider, model } = params;
           callCount += 1;
-          if (callCount <= 2 || callCount === 5) {
+          if (callCount <= 5 || callCount === 8) {
             return {
               outcome: "completed" as const,
               result: await runFallbackModelAttempt(
@@ -3709,6 +3827,14 @@ describe("runReplyAgent typing", () => {
                 "rate_limit",
               ),
               ...fireworksCooldownFallback(),
+              attempts: [
+                {
+                  provider: "anthropic",
+                  model: "claude",
+                  reason: callCount <= 3 ? "auth" : "rate_limit",
+                  error: `429 sensitive provider diagnostic ${callCount === 5 ? "changed" : "original"}`,
+                },
+              ],
             };
           }
           return {
@@ -3734,7 +3860,11 @@ describe("runReplyAgent typing", () => {
               ChatType: chatType,
               MessageSid: `fallback-${++turnIndex}`,
             },
-            runOverrides: { messageProvider },
+            runOverrides: {
+              messageProvider,
+              config: { messages: { modelFallbackNotices: noticeMode } },
+              inputProvenance: synthetic ? { kind: "internal_system" } : undefined,
+            },
           });
           minimal.followupRun.providerFailureAudience = audience;
           return minimal.run();
@@ -3751,11 +3881,28 @@ describe("runReplyAgent typing", () => {
           kind: "active" as const,
           selectedModel: "anthropic/claude",
           activeModel: "deepinfra/moonshotai/Kimi-K2.5",
-          reason: "rate limit",
+          reason: "sign-in failed",
         };
         expect(sessionStore.main.fallbackNotice).toEqual(activeFallback);
         expect(requireStoredSessionEntry(storePath).fallbackNotice).toEqual(activeFallback);
         const repeated = await run();
+        const repeatedAgain = await run();
+        const reasonChanged = await run();
+        const reasonChangedText = (Array.isArray(reasonChanged) ? reasonChanged[0] : reasonChanged)
+          ?.text;
+        expect(reasonChangedText?.includes("Model Fallback:")).toBe(noticeVisible);
+        expect(
+          (Array.isArray(repeatedAgain) ? repeatedAgain[0] : repeatedAgain)?.text,
+        ).not.toContain("Model Fallback:");
+        if (chatType !== "direct") {
+          expect(reasonChangedText).not.toContain("sensitive provider diagnostic");
+        }
+        const detailsChanged = await run();
+        expect(
+          (Array.isArray(detailsChanged) ? detailsChanged[0] : detailsChanged)?.text?.includes(
+            "Model Fallback:",
+          ),
+        ).toBe(noticeVisible && chatType === "direct");
         const second = await run();
         const third = await run();
 
@@ -3778,7 +3925,9 @@ describe("runReplyAgent typing", () => {
           expect(firstText).toBe("final");
           expect(secondText).toBe("final");
         }
-        expect(phases.filter((phase) => phase === "fallback").length).toBe(1);
+        expect(phases.filter((phase) => phase === "fallback").length).toBe(
+          chatType === "direct" ? 3 : 2,
+        );
         expect(phases.filter((phase) => phase === "fallback_cleared").length).toBe(1);
         expect(sessionStore.main.fallbackNotice).toBeUndefined();
         expect(requireStoredSessionEntry(storePath).fallbackNotice).toBeUndefined();
@@ -3787,7 +3936,9 @@ describe("runReplyAgent typing", () => {
         expect(
           (Array.isArray(resumed) ? resumed[0] : resumed)?.text?.includes("Model Fallback:"),
         ).toBe(noticeVisible);
-        expect(phases.filter((phase) => phase === "fallback")).toHaveLength(2);
+        expect(phases.filter((phase) => phase === "fallback")).toHaveLength(
+          chatType === "direct" ? 4 : 3,
+        );
       } finally {
         fallbackSpy.mockRestore();
       }

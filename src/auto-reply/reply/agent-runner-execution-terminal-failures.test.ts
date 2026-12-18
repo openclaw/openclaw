@@ -195,7 +195,7 @@ it("records a revoked queued request for the owner without channel delivery", as
     await seed();
     const secret = "synthetic-revoked-request-secret";
     const notice =
-      "I did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.";
+      "OpenClaw did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.";
     state.runWithModelFallbackMock.mockRejectedValueOnce(
       new ChannelRunAuthorizationError(
         new Error("private policy detail", { cause: new Error(secret) }),
@@ -287,7 +287,9 @@ it("preserves disabled retry exhaustion through returned provider payloads", asy
   const text = JSON.stringify(result);
   expect(text).toContain("recovery is disabled");
   assert(result.kind === "success");
-  expect(result.runResult.payloads?.[0]?.text).not.toContain("221ms");
+  expect(result.runResult.payloads?.[0]?.text).toMatch(
+    /\n\nError details: rate limit exceeded\. Please try again in 221ms\.$/u,
+  );
 });
 
 it("preserves retry exhaustion through external thrown failures", async () => {

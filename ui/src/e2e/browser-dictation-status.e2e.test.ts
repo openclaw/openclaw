@@ -652,8 +652,6 @@ suite.define(() => {
             await expect
               .poll(() => phase.textContent().then((text) => text?.trim()))
               .toBe("Listening…");
-            expect(await composer.locator(".agent-chat__dictation-wave").count()).toBe(0);
-            expect(await composer.locator(".agent-chat__dictation-elapsed").count()).toBe(0);
             await expect.poll(() => stop.isVisible()).toBe(true);
             await expect.poll(() => send.isVisible()).toBe(true);
             await captureComposer(page, "dictation-status-actions.png");

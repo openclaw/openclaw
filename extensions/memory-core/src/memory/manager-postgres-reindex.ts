@@ -44,6 +44,7 @@ export async function publishPostgresMemoryStage(
   expectedRevision: number,
   vectorIndexComplete: boolean,
   assertCurrent: () => void,
+  signal?: AbortSignal,
 ) {
   const stageId = stage.postgresStageId;
   if (!stageId) {
@@ -56,6 +57,7 @@ export async function publishPostgresMemoryStage(
         input: { stageId, expectedRevision, vectorIndexComplete },
       },
       assertCurrent,
+      signal ? { signal } : undefined,
     ),
   );
 }

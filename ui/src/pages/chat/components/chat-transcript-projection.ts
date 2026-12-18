@@ -132,6 +132,7 @@ export function projectChatTranscript(
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
+    liveContextHandoff: props.contextHandoff,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;
@@ -368,7 +369,7 @@ export function projectChatTranscript(
     questionPrompts,
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
-  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs);
+  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);
     return {
@@ -671,6 +672,7 @@ export function projectChatTranscript(
         presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
+        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;

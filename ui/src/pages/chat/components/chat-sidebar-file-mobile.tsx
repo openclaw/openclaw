@@ -23,7 +23,7 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 registerCodeBlocksEnglish();
 registerFilePreviewEnglish();
 
-export type MobileFileMenuAction = {
+type MobileFileMenuAction = {
   id: string;
   label: string;
   icon: IconName;

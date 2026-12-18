@@ -235,6 +235,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const startedAt = Date.now();
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
+      const approvalDetails: Pick<ExecToolDetails, "approvalNote"> = {};
       let approvalReview: ExecToolApprovalReview | undefined;
       const yieldWindow = launchesBackground
         ? params.background === true
@@ -395,7 +396,28 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const finish = (
         result: Parameters<typeof attachExecApprovalReview>[0],
         session?: ExecProcessHandle["session"],
-      ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
+      ) => {
+        const { approvalNote } = approvalDetails;
+        if (approvalNote) {
+          result.details.approvalNote = approvalNote;
+          if (approvalNote.decision === "deny") {
+            result.content.push({
+              type: "text",
+              text: `User feedback on the denied command: ${approvalNote.text}`,
+            });
+          } else {
+            result.content.unshift({
+              type: "text",
+              text: `User note sent with approval: ${approvalNote.text}\n\nCommand result:\n`,
+            });
+          }
+        }
+        return markShellCallResult(
+          attachExecApprovalReview(result, approvalReview),
+          receipt,
+          session,
+        );
+      };
       let run: ExecProcessHandle;
       let subagentSession: boolean | undefined;
       let returnAfterMs: number | undefined;
@@ -421,21 +443,27 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
-        const { env, requestedEnv, hostAddedEnvKeys, legacyScratchRequestedEnv, executionContext } =
-          resolvePreparedExecEnvironment({
-            execParams: params,
-            host,
-            sandbox,
-            channelContext: defaults?.channelContext,
-            subagentExecution,
-            defaultPathPrepend,
-            pluginEnv: resolvedExecEnvState?.pluginEnv,
-            storeEnv: host === "gateway" ? storeEnv.env : undefined,
-            storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
-            ...preparedRunEnvironment,
-            scratchEnv: await requestPreparation.prepareScratchEnv(host),
-            warnings,
-          });
+        const {
+          env,
+          shellPathBaseline,
+          requestedEnv,
+          hostAddedEnvKeys,
+          legacyScratchRequestedEnv,
+          executionContext,
+        } = resolvePreparedExecEnvironment({
+          execParams: params,
+          host,
+          sandbox,
+          channelContext: defaults?.channelContext,
+          subagentExecution,
+          defaultPathPrepend,
+          pluginEnv: resolvedExecEnvState?.pluginEnv,
+          storeEnv: host === "gateway" ? storeEnv.env : undefined,
+          storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
+          ...preparedRunEnvironment,
+          scratchEnv: await requestPreparation.prepareScratchEnv(host),
+          warnings,
+        });
 
         const hostApprovalParams = () => ({
           admitShellDispatch,
@@ -444,6 +472,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           command: params.command,
           runId: defaults?.runId,
           toolCallId,
+          approvalDetails:
+            defaults?.approvalFollowupMode === undefined ? approvalDetails : undefined,
           onApprovalReview: (review: ExecToolApprovalReview) => (approvalReview = review),
           env,
           requestedEnv,
@@ -531,6 +561,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            shellPathBaseline,
             title,
             legacyScratchRequestedEnv,
             hostAddedEnvKeys,
@@ -580,6 +611,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           execCommand: execCommandOverride,
           workdir,
           env,
+          shellPathBaseline,
           secretEgressBindings,
           durable: durable ? durableNotifications : undefined,
           sessionId: defaults?.sessionId,

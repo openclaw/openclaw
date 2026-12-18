@@ -43,7 +43,7 @@ export async function acquireTestPortBlock(params: {
   const seen = new Set<number>();
   while (true) {
     signal?.throwIfAborted();
-    const port = await getDeterministicFreePortBlock({ offsets });
+    const port = await getDeterministicFreePortBlock({ offsets, signal });
     signal?.throwIfAborted();
     if (seen.has(port)) {
       throw new Error("no unclaimed test Gateway port block available");

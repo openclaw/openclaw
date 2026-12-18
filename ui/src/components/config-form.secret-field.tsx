@@ -112,7 +112,7 @@ export function createSecretFieldHold(read: () => SecretFieldSource) {
   };
 }
 
-export type SecretFieldHold = ReturnType<typeof createSecretFieldHold>;
+type SecretFieldHold = ReturnType<typeof createSecretFieldHold>;
 
 function SecretFieldActions(props: {
   hold: SecretFieldHold;

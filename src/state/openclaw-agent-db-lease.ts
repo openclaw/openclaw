@@ -10,7 +10,6 @@ import {
 import { LruCache } from "../infra/lru-cache.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
-import type { SqliteIntegrityCheck } from "../infra/sqlite-integrity.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
 import {
@@ -253,11 +252,7 @@ function claimAgentDatabaseLeaseInDatabase(
 export function releaseOpenClawAgentDatabaseLease(
   leaseId: string,
   options: OpenClawStateDatabaseOptions = {},
-  closeOutcome?:
-    | { path: string; publishSeal: () => boolean }
-    | "read-only"
-    | "uncheckpointed"
-    | "postgres-closed",
+  closeOutcome?: { path: string } | "read-only" | "uncheckpointed" | "postgres-closed",
   timing?: OpenClawAgentDatabase["closeTiming"],
 ): string {
   const leaseStartedAt = performance.now();
@@ -297,11 +292,7 @@ export function releaseOpenClawAgentDatabaseLease(
       receipt = "path-mismatch";
     } else {
       blockingLease = findAgentDatabasePathLease(database, closeOutcome.path);
-      receipt = blockingLease
-        ? "active-leases"
-        : closeOutcome.publishSeal()
-          ? "written"
-          : "verification-missing";
+      receipt = blockingLease ? "active-leases" : "clean";
     }
     const publish = () => {
       const blockingLeaseKind =
@@ -476,12 +467,6 @@ export function prepareOpenClawAgentDatabaseWorkerLease(
   validation?: OpenClawAgentDatabaseValidation;
   existingIdentity?: DatabaseFileIdentity;
   integrityRevoked?: boolean;
-  startupIntegrityRequired?: boolean;
-  startupRepair?: (
-    check: SqliteIntegrityCheck,
-    error: unknown,
-    assertCurrent: () => void,
-  ) => boolean;
   claim(onVerification?: OpenClawAgentIntegrityVerificationReceiver): string;
 } {
   const database = { ...sharedDatabase };

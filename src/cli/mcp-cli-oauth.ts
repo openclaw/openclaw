@@ -1,10 +1,10 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/schema/wizard.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import type { McpOAuthLoginLifecycle } from "../agents/mcp-oauth-provider.js";
+import { describeMcpOAuthSignInFailure } from "../agents/mcp-oauth-sign-in-failure.js";
 import {
   clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
@@ -21,7 +21,6 @@ import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runti
 import { defaultRuntime } from "../runtime.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { formatCliCommand } from "./command-format.js";
-import { shouldShowDebugDetails } from "./failure-output.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 
 const MCP_OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
@@ -58,7 +57,9 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
             ...(opts.callbackUrl ? { callbackUrl: opts.callbackUrl } : {}),
           });
           if (result.status === "redirect") {
-            defaultRuntime.log(terminalText`Open this URL to authorize "${name}":`);
+            defaultRuntime.log(
+              terminalText`Open this URL to connect the Gateway's shared account for "${name}":`,
+            );
             defaultRuntime.log(result.authorizationUrl);
             defaultRuntime.log(
               "After the page says you're connected, the next MCP call can use this account.",
@@ -163,16 +164,11 @@ async function loginMcpServer(
     owner.assertCurrent();
     const session = await startMcpOAuthAuthorization(identity, resolved, {}).catch(
       async (error: unknown) => {
-        const { OAuthErrorCode, RegistrationRejectedError } =
-          await import("@modelcontextprotocol/client");
-        if (!(error instanceof RegistrationRejectedError) || shouldShowDebugDetails()) {
-          throw error;
+        const diagnosis = await describeMcpOAuthSignInFailure(error);
+        if (diagnosis) {
+          return fail(diagnosis.message);
         }
-        const providerCode = safeParseJsonRecord(error.body)?.error;
-        const oauthCode = Object.values(OAuthErrorCode).find((value) => value === providerCode);
-        return fail(
-          `OAuth server rejected dynamic client registration for "${name}" (HTTP ${error.status})${oauthCode ? `: ${oauthCode}` : ""}. Check the provider's client registration settings before retrying.`,
-        );
+        throw error;
       },
     );
     owner.assertCurrent();
@@ -194,7 +190,9 @@ async function loginMcpServer(
         );
       }
     }
-    defaultRuntime.log(`Open this URL to authorize "${name}":`);
+    defaultRuntime.log(
+      terminalText`Open this URL to connect the Gateway's shared account for "${name}":`,
+    );
     defaultRuntime.log(session.authorizationUrl);
     const interactive = process.stdin.isTTY;
     if (!interactive) {

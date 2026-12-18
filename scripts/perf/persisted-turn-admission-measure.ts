@@ -8,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -153,8 +153,7 @@ try {
     const threadUsage = process.threadCpuUsage(threadCpu);
     let allocatedBytes: number | undefined;
     if (values.allocation) {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
       inspector.disconnect();
     }
     assert.equal(admitted, failure ? 0 : 1);

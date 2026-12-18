@@ -21,7 +21,7 @@ type SessionAutomationTarget = {
   hasAutomation?: boolean;
 };
 
-export type BoundAutomationNotice = {
+type BoundAutomationNotice = {
   action: "archive" | "delete";
   message: string;
   jobs?: readonly CronCompactJob[];
@@ -32,7 +32,7 @@ function hasBoundAutomation(sessions: readonly SessionAutomationTarget[]): boole
   return sessions.some((session) => session.hasAutomation === true);
 }
 
-export type BoundAutomationRequest = {
+type BoundAutomationRequest = {
   action: "archive" | "delete";
   sessions: readonly SessionAutomationTarget[];
   gateway: { snapshot: ApplicationGatewaySnapshot };

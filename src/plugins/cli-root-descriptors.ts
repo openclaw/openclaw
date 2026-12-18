@@ -1,5 +1,6 @@
 import { collectUniqueCommandDescriptors } from "../cli/program/command-descriptor-utils.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { omitRetiredDreamingConfig } from "./config-normalization-shared.js";
 import { normalizePluginsConfig, resolveMemorySlotDecision } from "./config-state.js";
 import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
@@ -51,7 +52,7 @@ export async function getPluginCliCommandDescriptors(
           origin: plugin.origin,
           schema: plugin.configSchema,
           cacheKey: plugin.schemaCacheKey,
-          value: pluginConfig,
+          value: omitRetiredDreamingConfig(plugin, pluginConfig),
           sourceValue: plugin.configContracts?.secretInputs
             ? sourceConfig.entries[normalizePluginPolicyId(plugin.id)]?.config
             : undefined,
@@ -60,6 +61,7 @@ export async function getPluginCliCommandDescriptors(
         continue;
       }
       const memoryDecision = resolveMemorySlotDecision({
+        origin: plugin.origin,
         id: plugin.id,
         kind: plugin.kind,
         slot: memorySlot,

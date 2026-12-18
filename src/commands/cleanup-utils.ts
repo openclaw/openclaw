@@ -1,4 +1,4 @@
-import type { BigIntStats } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -74,6 +74,7 @@ type StateCleanupPaths = Pick<CleanupResolvedPaths, "configPath" | "stateDir" | 
 type AgentSessionCleanup = StateCleanupPaths & { cfg: OpenClawConfig };
 
 type RemovalOptions = {
+  configFile?: boolean;
   dryRun?: boolean;
   label?: string;
   env?: NodeJS.ProcessEnv;
@@ -270,6 +271,14 @@ async function withStateCleanupOwnership<T>(
   }
 }
 
+function assertConfigFile(stat: Stats) {
+  if (!stat.isFile() && !stat.isSymbolicLink()) {
+    throw new Error(
+      "Cannot remove the selected config because it is not a file or symlink. Check OPENCLAW_CONFIG_PATH and retry with the config file path.",
+    );
+  }
+}
+
 async function removePathPreserving(
   target: string,
   preservePaths: readonly string[],
@@ -294,14 +303,27 @@ async function removePathPreserving(
   const nestedPreservedPaths = [...new Set([...preservePaths, ...preserveEntries])].filter(
     (preservePath) => isCleanupEntryInside(resolved, preservePath),
   );
-  if (opts?.dryRun) {
-    const suffix = nestedPreservedPaths.length
-      ? ` preserving ${nestedPreservedPaths.map((preservePath) => shortenHomeInString(preservePath)).join(", ")}`
-      : "";
-    runtime.log(`[dry-run] remove ${displayLabel}${suffix}`);
-    return { ok: true };
-  }
   try {
+    if (opts?.configFile) {
+      const stat = await lstatIfExists(resolved, "ENOENT");
+      if (stat) {
+        assertConfigFile(stat);
+      }
+      if (!opts.dryRun) {
+        if (stat) {
+          await fs.unlink(resolved);
+        }
+        runtime.log(stat ? `Removed ${displayLabel}` : `Not found: ${displayLabel}`);
+        return { ok: true };
+      }
+    }
+    if (opts?.dryRun) {
+      const suffix = nestedPreservedPaths.length
+        ? ` preserving ${nestedPreservedPaths.map((preservePath) => shortenHomeInString(preservePath)).join(", ")}`
+        : "";
+      runtime.log(`[dry-run] remove ${displayLabel}${suffix}`);
+      return { ok: true };
+    }
     if (
       (keepEntry || nestedPreservedPaths.length > 0) &&
       (await fs.lstat(resolved)).isDirectory()
@@ -325,6 +347,10 @@ async function removePathPreserving(
     }
     return { ok: true };
   } catch (err) {
+    if (opts?.configFile && hasNodeErrorCode(err, "ENOENT")) {
+      runtime.log(`Not found: ${displayLabel}`);
+      return { ok: true };
+    }
     runtime.error(`Failed to remove ${displayLabel}: ${String(err)}`);
     return { ok: false };
   }
@@ -488,10 +514,7 @@ async function resolveSelectedStateEntries(
   const configEntry = await resolveLinkedCleanupEntry(cleanup.configPath, lockPaths);
   const config = configEntry?.entry;
   if (config) {
-    const stat = await fs.lstat(config);
-    if (!stat.isFile() && !stat.isSymbolicLink()) {
-      throw new Error("Cannot remove the selected config because it is not a file or symlink.");
-    }
+    assertConfigFile(await fs.lstat(config));
     if ([...dependencyEntries, ...workspaceEntries].includes(config)) {
       throw new Error(
         "Cannot remove the selected config because a preserved workspace needs that path. Select a separate config file and retry.",
@@ -1382,7 +1405,12 @@ export async function removeConfigCredentialsAndSessions(
         }
         lock.assertCurrent();
       }
-      const result = await removePath(entry, runtime, { dryRun, label: target, env: cleanup.env });
+      const result = await removePath(entry, runtime, {
+        dryRun,
+        label: target,
+        env: cleanup.env,
+        configFile: target === cleanup.configPath,
+      });
       removed &&= result.ok;
     }
     return removed;

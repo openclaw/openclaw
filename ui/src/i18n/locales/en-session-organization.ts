@@ -186,9 +186,9 @@ const enSessionOrganization = {
     automationPauseArchiveOther:
       "Automations are bound to {count} of these conversations. Archiving a conversation pauses its automations.",
     automationDeleteWarningOne:
-      'Automations linked to "{session}" may keep running after deletion. Disable or remove them separately.',
+      'Automations linked to "{session}" may keep running after deletion. In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.',
     automationDeleteWarningOther:
-      "Automations linked to {count} of these conversations may keep running after deletion. Disable or remove them separately.",
+      "Automations linked to {count} of these conversations may keep running after deletion. In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.",
     automationPauseUnlisted: "Automation names are unavailable right now.",
     automationPauseMore: "+{count} more",
     archiveAnyway: "Archive anyway",

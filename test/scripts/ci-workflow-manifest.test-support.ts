@@ -14,7 +14,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { createChangedCiLintPlan } from "../../scripts/check-changed.mts";
 import { SOURCE_CHANNEL_TEST_POLICY } from "../../scripts/lib/ci-node-test-plan.mts";
 import { startupCorpusTestFiles } from "../vitest/vitest.startup-corpus-paths.mjs";
-import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import {
   evaluateWorkflowExpression,
   quoteShell,
@@ -28,7 +28,7 @@ import {
 export const CI_MANIFEST_FIXTURE_TARGETS = {
   ui: ["ui/src/fixture-1.test.ts", "ui/src/fixture-2.test.ts", "ui/src/fixture-3.test.ts"],
   mocked: Array.from({ length: 12 }, (_, index) => `ui/src/e2e/fixture-${index + 1}.e2e.test.ts`),
-  real: uiE2eRealGatewayTestFiles.slice(0, 2),
+  real: getUiE2eRealGatewayTestFiles().slice(0, 2),
   browser: ["extensions/browser/chrome-extension/bootstrap.chromium.test.ts"],
   windows: Array.from({ length: 5 }, (_, index) => `test/windows-part-${index + 1}.test.ts`),
 };
@@ -415,11 +415,8 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
       ...(macosNodeParts
         ? (macosNodeParts === 2 ? [1, 2] : [1, 2, 3]).map((part) => `test:macos:ci:${part}`)
         : []),
-      "check:assertion-safety",
-      "check:env-var-count",
       "check:lint-disables",
-      "check:test-timeout-race-ratchet",
-      "check:test-mock-exports",
+      "check:repository-checks",
     ];
     const packageScripts = options.bundledPlanner
       ? Object.fromEntries(scriptNames.map((name) => [name, "true"]))
@@ -609,6 +606,7 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
       "ci-node-test-capacity.mts",
       "vitest-shard-metadata.mts",
       "ci-skills-python-plan.mjs",
+      "ci-test-observation-paths.mts",
       "ci-test-observations.mjs",
       "changed-path-facts.mjs",
     ]) {

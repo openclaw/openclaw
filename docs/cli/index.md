@@ -155,7 +155,13 @@ openclaw [--dev] [--profile <name>] <command>
     validate
   database
     prepare-state
+    migration-capture
+      capabilities
+      create
+      restore
     port
+    restore-session-dependencies
+    restore-migration-backup
     preflight
     preflight-agent
     verify-preservation
@@ -560,7 +566,7 @@ Completed ports retain exact original captures and an archived manifest under
 `<stateDir>/recovery/database-port/<operation-id>/`. To keep later writes when
 returning to SQLite, run a new `--to sqlite` port; completed manifests are not an
 undo mechanism. Reverse-port before a raw package-manager downgrade. See the
-[port runbook](/reference/database-engines#port-existing-stores) for
+[port runbook](/gateway/postgresql#migrate-an-existing-installation) for
 backup contents, interruption recovery, and restart guidance.
 
 ### Prepare exact PostgreSQL shared state
@@ -594,7 +600,7 @@ Only a namespace that is entirely absent is bootstrapped with the installed
 schema. An existing namespace, even an empty or incomplete one, is never treated
 as new: it must pass existing-only identity, metadata, catalog, and current
 schema-version validation. This command does not migrate or repair existing state.
-See [anchors and catalog admission](/reference/database-engines#anchors-and-backups).
+See [anchors](/gateway/postgresql#what-stays-local).
 
 Success reports `prepared` after bootstrap or `ready` for an already valid store.
 With `--json`, the result includes `ok`, `status`, `path` (the local anchor),

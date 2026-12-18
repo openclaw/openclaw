@@ -161,8 +161,20 @@ export function createMockGatewayControls(
             },
             { polling: 25, timeout: Math.max(1, deadline - Date.now()) },
           );
-          const matching = await getRequests(method, match, { exactParams });
-          const request = after === undefined ? matching.at(-1) : matching.at(after);
+          const request = await page.evaluate(
+            ({ targetMethod, requestMatch, requestOptions, index }) => {
+              const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway;
+              const matching =
+                gateway?.findRequests(targetMethod, requestMatch, requestOptions) ?? [];
+              return matching.at(index ?? -1);
+            },
+            {
+              targetMethod: method,
+              requestMatch: match,
+              requestOptions: { exactParams },
+              index: after,
+            },
+          );
           if (request) {
             return request;
           }

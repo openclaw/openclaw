@@ -1,4 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { validRange } from "semver";
+import { parseDocument } from "yaml";
+import { pnpmLockfileDocuments } from "../lib/pnpm-lockfile-documents.mjs";
 import { parseReleaseVersion } from "../lib/release-version.mjs";
 import { GitHubDiffDataError } from "./guard-shared.mjs";
 import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
@@ -7,11 +10,15 @@ import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
  * @typedef {{ path: string, fields: string[], previousPath?: string, maintainerUpdateOnly?: boolean }} DependencyManifestChange
  */
 
-const dependencyManifestFields = [
+const dependencyDeclarationFields = [
   "dependencies",
   "devDependencies",
   "optionalDependencies",
   "peerDependencies",
+];
+
+const dependencyManifestFields = [
+  ...dependencyDeclarationFields,
   "peerDependenciesMeta",
   "bundleDependencies",
   "bundledDependencies",
@@ -62,7 +69,7 @@ function registryDependencySource(specifier) {
       : "registry";
 }
 
-function isDependencyUpdateOrRemoval(base = {}, head = {}) {
+async function isDependencyUpdateOrRemoval(base = {}, head = {}, isExistingDependency = null) {
   if (
     !base ||
     typeof base !== "object" ||
@@ -73,44 +80,74 @@ function isDependencyUpdateOrRemoval(base = {}, head = {}) {
   ) {
     return false;
   }
-  return Object.entries(head).every(([name, version]) => {
+  for (const [name, version] of Object.entries(head)) {
     if (!Object.hasOwn(base, name)) {
-      return false;
+      if (!isExistingDependency || !(await isExistingDependency(name, version))) {
+        return false;
+      }
+      continue;
     }
     if (base[name] === version) {
-      return true;
+      continue;
     }
     const source = registryDependencySource(base[name]);
-    return source !== null && source === registryDependencySource(version);
-  });
+    if (source === null || source !== registryDependencySource(version)) {
+      return false;
+    }
+  }
+  return true;
 }
 
-function isMaintainerUpdateOnly(path, baseManifest, headManifest, fields) {
+async function isMaintainerUpdateOnly(
+  path,
+  baseManifest,
+  headManifest,
+  fields,
+  isExistingDependency,
+) {
   const { isReleaseManifest } = loadSecurityReviewPolicy();
   if (!baseManifest || !headManifest) {
     return false;
   }
-  return fields.every((field) => {
+  for (const field of fields) {
     const base = baseManifest[field];
     const head = headManifest[field];
     if (field === "version") {
-      return (
-        isReleaseManifest(path) &&
-        typeof base === "string" &&
-        typeof head === "string" &&
-        parseReleaseVersion(base) !== null &&
-        parseReleaseVersion(head) !== null
-      );
+      if (
+        !isReleaseManifest(path) ||
+        typeof base !== "string" ||
+        typeof head !== "string" ||
+        parseReleaseVersion(base) === null ||
+        parseReleaseVersion(head) === null
+      ) {
+        return false;
+      }
+      continue;
     }
-    if (
-      ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].includes(
-        field,
-      )
-    ) {
-      return isDependencyUpdateOrRemoval(base, head);
+    if (!dependencyDeclarationFields.includes(field)) {
+      return false;
     }
-    return false;
-  });
+    if (!(await isDependencyUpdateOrRemoval(base, head, isExistingDependency))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseYamlMapping(text) {
+  if (!text) {
+    return null;
+  }
+  const document = parseDocument(text);
+  if (document.errors.length > 0 || document.warnings.length > 0) {
+    return null;
+  }
+  try {
+    const value = document.toJS({ maxAliasCount: 0 });
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 function decodeContentFile(payload) {
@@ -179,6 +216,59 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
   /** @type {DependencyManifestChange[]} */
   const changes = [];
   let mergeBaseSha;
+  const baseManifests = new Map();
+  let importers;
+  async function readBaseManifest(path) {
+    if (!baseManifests.has(path)) {
+      baseManifests.set(
+        path,
+        await readJsonFileAtRef(api, { owner, repo, path, ref: mergeBaseSha }),
+      );
+    }
+    return baseManifests.get(path);
+  }
+  async function isExistingDependency(name, version) {
+    const source = registryDependencySource(version);
+    if (source === null) {
+      return false;
+    }
+    const matches = (manifest) =>
+      dependencyDeclarationFields.some(
+        (field) => registryDependencySource(manifest?.[field]?.[name]) === source,
+      );
+    if ([...baseManifests.values()].some(matches)) {
+      return true;
+    }
+    if (!importers) {
+      const contents = await readBase64FileAtRef(api, {
+        owner,
+        repo,
+        path: "pnpm-lock.yaml",
+        ref: mergeBaseSha,
+      });
+      try {
+        const { dependencies } = pnpmLockfileDocuments(
+          Buffer.from(contents ?? "", "base64").toString("utf8"),
+        );
+        importers = parseYamlMapping(dependencies)?.importers ?? {};
+      } catch {
+        importers = {};
+      }
+    }
+    for (const [importer, dependencies] of Object.entries(importers)) {
+      const path = importer === "." ? "package.json" : `${importer}/package.json`;
+      if (
+        !isDependencyManifest(path) ||
+        !dependencyDeclarationFields.some((field) => dependencies?.[field]?.[name])
+      ) {
+        continue;
+      }
+      if (matches(await readBaseManifest(path))) {
+        return true;
+      }
+    }
+    return false;
+  }
   for (const file of files) {
     const basePath = file.previous_filename ?? file.filename;
     const headPath = file.filename;
@@ -188,9 +278,7 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
     if (!mergeBaseSha) {
       mergeBaseSha = await readDependencyMergeBase(api, { owner, repo, pullRequest });
     }
-    const baseManifest = isDependencyManifest(basePath)
-      ? await readJsonFileAtRef(api, { owner, repo, path: basePath, ref: mergeBaseSha })
-      : null;
+    const baseManifest = isDependencyManifest(basePath) ? await readBaseManifest(basePath) : null;
     const headManifest = isDependencyManifest(headPath)
       ? await readJsonFileAtRef(api, { owner, repo, path: headPath, ref: pullRequest.head?.sha })
       : null;
@@ -201,10 +289,88 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
         fields,
         maintainerUpdateOnly:
           basePath === headPath &&
-          isMaintainerUpdateOnly(headPath, baseManifest, headManifest, fields),
+          (await isMaintainerUpdateOnly(
+            headPath,
+            baseManifest,
+            headManifest,
+            fields,
+            isExistingDependency,
+          )),
         ...(basePath !== headPath ? { previousPath: basePath } : {}),
       });
     }
   }
   return changes;
+}
+
+export async function collectDependencyWorkspaceChanges(api, { owner, repo, pullRequest, files }) {
+  const workspacePath = "pnpm-workspace.yaml";
+  if (
+    !files.some(
+      (file) =>
+        file.filename === workspacePath && file.status === "modified" && !file.previous_filename,
+    )
+  ) {
+    return null;
+  }
+  const mergeBase = await readDependencyMergeBase(api, { owner, repo, pullRequest });
+  const workspaces = await Promise.all(
+    [mergeBase, pullRequest.head?.sha].map(async (ref) => {
+      const text = decodeContentFile(
+        await readContentFileMetadataAtRef(api, { owner, repo, path: workspacePath, ref }),
+      );
+      return parseYamlMapping(text);
+    }),
+  );
+  if (workspaces.some((value) => !value || typeof value !== "object" || Array.isArray(value))) {
+    return null;
+  }
+  const [base, head] = workspaces;
+  const {
+    patchedDependencies: basePatches = {},
+    overrides: baseOverrides = {},
+    ...basePolicy
+  } = base;
+  const {
+    patchedDependencies: headPatches = {},
+    overrides: headOverrides = {},
+    ...headPolicy
+  } = head;
+  if (
+    !isDeepStrictEqual(basePolicy, headPolicy) ||
+    !(await isDependencyUpdateOrRemoval(baseOverrides, headOverrides)) ||
+    Object.keys(baseOverrides).length !== Object.keys(headOverrides).length ||
+    [basePatches, headPatches].some(
+      (value) => !value || typeof value !== "object" || Array.isArray(value),
+    ) ||
+    Object.entries(basePatches).some(
+      ([, path]) =>
+        typeof path !== "string" || !path.startsWith("patches/") || !path.endsWith(".patch"),
+    ) ||
+    Object.entries(headPatches).some(
+      ([name, path]) => !Object.hasOwn(basePatches, name) || basePatches[name] !== path,
+    )
+  ) {
+    return null;
+  }
+  const removed = Object.entries(basePatches)
+    .filter(([name]) => !Object.hasOwn(headPatches, name))
+    .map(([specifier, path]) => ({ specifier, path }));
+  const removedPaths = new Set(removed.map(({ path }) => path));
+  const retainedPaths = new Set(Object.values(headPatches));
+  if (
+    files.some(
+      (file) =>
+        [file.filename, file.previous_filename].some((path) => path?.startsWith("patches/")) &&
+        (file.status !== "removed" ||
+          file.previous_filename ||
+          !removedPaths.has(file.filename) ||
+          retainedPaths.has(file.filename)),
+    )
+  ) {
+    return null;
+  }
+  return removed.length > 0 || !isDeepStrictEqual(baseOverrides, headOverrides)
+    ? { patchRemovals: removed }
+    : null;
 }
