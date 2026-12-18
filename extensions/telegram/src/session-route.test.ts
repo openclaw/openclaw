@@ -757,7 +757,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect.soft(await inspect("-1001:direct-topic:77")).toEqual(mainOwner);
   });
 
-  it("excludes deleted topics from saved routes while preserving inboxes and other bots", async () => {
+  it("shares forum deletion across saved routes while preserving inboxes and private bots", async () => {
     const store = openTelegramTopicProgress();
     const inspect = (target: string, accountId = "default", botToken = tokenConfig.botToken) =>
       inspectTelegramConversationRouteOwner({
@@ -778,7 +778,8 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect.soft(await inspect(forum)).toBeNull();
     expect.soft(await inspect("-100123")).toBeNull();
     expect.soft(await inspect("-100123:direct-topic:42")).toEqual(mainOwner);
-    expect.soft(await inspect(forum, "other")).toEqual(mainOwner);
+    expect.soft(await inspect(forum, "other", "654321:other")).toBeNull();
+    expect.soft(await inspect("456:topic:42", "other", "654321:other")).toEqual(mainOwner);
     expect.soft(await inspect("456:topic:42", "default", "123456:rotated")).toBeNull();
     expect.soft(await inspect("456:topic:42", "default", "654321:replacement")).toEqual(mainOwner);
   });

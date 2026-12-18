@@ -322,6 +322,31 @@ describe("telegram thread bindings", () => {
     ).toBe("agent:main:subagent:child-shared");
   });
 
+  it("shares forum deletion with a binding being published on another account", async () => {
+    const { retireTelegramForumBindings } = await import("./thread-bindings-state.js");
+    const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+      await import("./topic-discovery-state.js");
+    const accountId = "other";
+    const conversation = conversationFor(accountId, "-1001:topic:77");
+    const manager = await createManager({ accountId });
+    const attach = () =>
+      bind(accountId, "agent:main:subagent:pending", { conversation, placement: "current" });
+    const paused = pauseRegistration(true);
+    const result = attach();
+    try {
+      await Promise.race([paused.entered.promise, result]);
+      const key = telegramTopicDeletionKey("default", "-1001", 77);
+      await openTelegramTopicProgress().register(key, true);
+      retireTelegramForumBindings(key);
+    } finally {
+      paused.release.resolve();
+    }
+    await expect(result).rejects.toThrow(/topic was deleted/);
+    await expect(attach()).rejects.toThrow(/topic was deleted/);
+    expect(manager.listBindings()).toEqual([]);
+    expect(await storedBindings()).toHaveLength(1);
+  });
+
   it("requires a numeric forum for a new topic binding", async () => {
     const accountId = "default";
     const manager = await createManager({ accountId });

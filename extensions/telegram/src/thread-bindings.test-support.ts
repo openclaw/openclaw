@@ -57,8 +57,20 @@ export function useTelegramThreadBindingsFixture() {
       }
       return stateRuntime.createPluginStateSyncKeyedStoreForTests<T>("telegram", options);
     };
-    // SAFETY: This fixture serves only the thread-binding namespace and its canonical record type.
-    runtime.state.openKeyedStoreV2 = (() => store) as TelegramRuntime["state"]["openKeyedStoreV2"];
+    runtime.state.openKeyedStoreV2 = <T>(
+      options: Parameters<TelegramRuntime["state"]["openKeyedStoreV2"]>[0],
+      authority?: Parameters<TelegramRuntime["state"]["openKeyedStoreV2"]>[1],
+    ) => {
+      if (options.namespace === TELEGRAM_THREAD_BINDINGS_NAMESPACE) {
+        // SAFETY: Only this namespace uses the canonical binding record fixture.
+        return store as unknown as PluginStateKeyedStore<T, 2>;
+      }
+      return stateRuntime.createPluginStateKeyedStoreV2ForTests<T>(
+        "telegram",
+        options,
+        authority ?? { assertCurrent() {} },
+      );
+    };
     setTelegramRuntime(runtime);
   };
   beforeEach(async () => {
