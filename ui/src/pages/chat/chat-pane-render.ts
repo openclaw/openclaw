@@ -348,8 +348,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : null);
     const offlinePendingReason = state.connected ? null : pendingReason;
     const composerAvailability = {
-      canCompose: composerAccess && available,
-      canSend: composerAccess && available,
+      canCompose: composerAccess && available && !persistence.restorePending,
+      canSend: composerAccess && available && !persistence.restorePending,
+      draftRestoring: persistence.restorePending,
       modelRequiredReason: catalog || suggestionViewer ? undefined : requiredReason,
       disabledReason: blockingComposerReason ?? offlinePendingReason,
       disabledReasonExpandable: blockingComposerReason === null && offlinePendingReason !== null,

@@ -126,6 +126,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   offline?: boolean;
   canSend: boolean;
   canCompose?: boolean;
+  draftRestoring?: boolean;
   modelRequiredReason?: string | null;
   submitDisabledReason?: string | null;
   submitPending?: boolean;

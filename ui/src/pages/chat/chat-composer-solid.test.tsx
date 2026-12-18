@@ -412,18 +412,29 @@ it.each(["Cancel goal entry", "Save goal"])(
   },
 );
 
-it("restores the conversation draft when a restored goal edit is cancelled", async () => {
-  const { state, view } = mountOwnedComposer({
+it("waits for the restored draft before allowing goal actions", async () => {
+  const submit = vi.fn(async () => false);
+  const { state, view, enter } = mountOwnedComposer({
     draft: "Edit this objective",
+    draftRestoring: true,
+    canCompose: false,
     goalDraftMode: {
       action: "edit",
       goalId: "goal-one",
       previousDraft: { chatMessage: "Conversation draft" },
     },
-    onGoalSubmit: vi.fn(async () => false),
+    onGoalSubmit: submit,
   });
   await waitForSolid(() => expect(view.goal()?.querySelector("button")).toBeTruthy());
   const cancel = view.goal()!.querySelector<HTMLButtonElement>("button")!;
+  expect(cancel.disabled).toBe(true);
+  expect(findComposerButton(view.container, "Save goal").disabled).toBe(true);
+  cancel.click();
+  enter();
+  expect(state.chatGoalDraftMode?.action).toBe("edit");
+  expect(submit).not.toHaveBeenCalled();
+  view.update({ draftRestoring: false, canCompose: true });
+  await waitForSolid(() => expect(cancel.disabled).toBe(false));
   cancel.click();
   flush();
   expect(state.chatGoalDraftMode).toBeNull();

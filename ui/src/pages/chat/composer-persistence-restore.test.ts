@@ -248,7 +248,9 @@ it("reports a failed draft read without consuming the warning for a later failed
   vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
   const state = createState();
   const persistence = persistenceFor(state);
+  expect(persistence.restorePending).toBe(true);
   await settleStorage();
+  expect(persistence.restorePending).toBe(false);
   expect(state.chatError).toContain("Couldn’t access your saved messages.");
   expect(write).not.toHaveBeenCalled();
   state.chatMessage = "Keep my edit";
@@ -261,15 +263,19 @@ it("reports a failed draft read without consuming the warning for a later failed
 it("retires pending restoration on stop and restores again after restart", async () => {
   const state = createState();
   const { pending, persistence } = pendingRestore(state);
+  expect(persistence.restorePending).toBe(true);
   await settleStorage();
   persistence.stop();
+  expect(persistence.restorePending).toBe(false);
   pending.resolve(foundDraft("Saved draft"));
   await settleStorage();
   expect(state.chatMessage).toBe("");
   expect(load(state, state.sessionKey).snapshot).toBeNull();
 
   persistence.start();
+  expect(persistence.restorePending).toBe(true);
   await settleStorage();
+  expect(persistence.restorePending).toBe(false);
   expect(state.chatMessage).toBe("Saved draft");
   expect(load(state, state.sessionKey).snapshot?.draft).toBe("Saved draft");
 });

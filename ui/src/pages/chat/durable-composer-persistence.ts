@@ -194,11 +194,13 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
 export class DurableChatComposerPersistence {
   private restoreGeneration = 0;
   private restoredScopeKey = "";
+  restorePending = false;
   restoring: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly onStorageError: (operation: "save" | "restore") => void,
     private readonly onConflict: () => void,
+    private readonly onRestoreChanged: () => void = () => {},
   ) {}
 
   private reportSaveError(scope: DurableComposerDraftScope) {
@@ -208,6 +210,7 @@ export class DurableChatComposerPersistence {
   resetRestoreScope() {
     this.restoreGeneration += 1;
     this.restoredScopeKey = "";
+    this.restorePending = false;
   }
 
   async persist(snapshot: DurableChatComposerSnapshot) {
@@ -252,6 +255,7 @@ export class DurableChatComposerPersistence {
     const baseline = { scope, ...prepared };
     this.restoredScopeKey = scopeIdentity;
     const generation = ++this.restoreGeneration;
+    this.restorePending = true;
     const isCurrent = () => {
       const active = current();
       return (
@@ -336,6 +340,12 @@ export class DurableChatComposerPersistence {
         ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
       });
-    })();
+    })().finally(() => {
+      if (generation === this.restoreGeneration) {
+        this.restorePending = false;
+        this.onRestoreChanged();
+      }
+    });
+    this.onRestoreChanged();
   }
 }

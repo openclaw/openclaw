@@ -119,17 +119,21 @@ export class ChatComposerPersistence {
       reportChatComposerDraftStorageError(state, operation);
     },
     () => this.persistChangedState(),
+    () => this.#onRestoreChanged(),
   );
 
   readonly #getState: () => DurableChatComposerPersistenceState | undefined;
   readonly #onRestored: () => void;
+  readonly #onRestoreChanged: () => void;
 
   constructor(
     getState: () => DurableChatComposerPersistenceState | undefined,
     onRestored: () => void = () => {},
+    onRestoreChanged: () => void = () => {},
   ) {
     this.#getState = getState;
     this.#onRestored = onRestored;
+    this.#onRestoreChanged = onRestoreChanged;
   }
 
   get active(): boolean {
@@ -147,6 +151,10 @@ export class ChatComposerPersistence {
 
   get restoring(): Promise<void> {
     return this.#durablePersistence.restoring;
+  }
+
+  get restorePending(): boolean {
+    return this.#durablePersistence.restorePending;
   }
 
   get draftRevision(): number {

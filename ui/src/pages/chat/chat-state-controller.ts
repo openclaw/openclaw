@@ -97,6 +97,11 @@ export function createChatState<TState extends ChatPageHost>(
       publishComposerDraft();
       onStateChange?.();
     },
+    () => {
+      if (!disposed && stateValue) {
+        onStateChange?.();
+      }
+    },
   );
   let privateDraftReview: { controller: AbortController; isCurrent: () => boolean } | undefined;
   let previousChatLoading = false;

@@ -20,7 +20,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     (props.draftSource ? props.draftSource.read().goalDraftMode : props.goalDraftMode) ?? null;
   const [pending, setPending] = state.goalPending;
   const pendingNow = (current: ChatGoalDraftMode | null) =>
-    current !== null && setPending((value) => value) === current;
+    readProps().draftRestoring || (current !== null && setPending((value) => value) === current);
   const replaceDraft = (draft: string) => {
     commitComposerDraft(readProps(), draft);
     const textarea = state.composerTextarea;
@@ -134,7 +134,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       return liveMode(readProps()) !== null;
     },
     get pending() {
-      return Boolean(mode() && pending() === mode());
+      return Boolean(readProps().draftRestoring || (mode() && pending() === mode()));
     },
     get submissionLabel() {
       const current = mode();
@@ -160,7 +160,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       const current = liveMode(props);
       const key = composerDraftKey(props);
       const objective = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
-      if (!current || !props.onGoalSubmit) {
+      if (!current || !props.onGoalSubmit || props.draftRestoring) {
         return;
       }
       if (
