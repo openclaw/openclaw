@@ -9,6 +9,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
+import { messageHasToolResultShape } from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessagesWithState,
   type ChatDisplayProjectionOptions,
@@ -241,7 +242,7 @@ function isNewHistoryTurn(message: unknown): boolean {
     row &&
     isChatHistoryRecoveryUserBoundary(row) &&
     !isSteeredTurnInput(row) &&
-    !isChatTurnActivity(row),
+    !messageHasToolResultShape(row),
   );
 }
 

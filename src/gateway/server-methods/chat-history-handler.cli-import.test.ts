@@ -183,8 +183,13 @@ it("keeps an imported command visible when its delivery is on an earlier page", 
         "intro",
         "assistant",
         [
-          { type: "text", text: "Reading." },
-          { ...tool, id: "first" },
+          { type: "text", text: "Sending an update." },
+          {
+            type: "tool_use",
+            name: "mcp__openclaw__message",
+            id: "first",
+            input: { action: "send", final: false, message: "Delivered answer" },
+          },
         ],
         timestamp + 2,
         "question",
@@ -192,7 +197,18 @@ it("keeps an imported command visible when its delivery is on an earlier page", 
       native(
         "result",
         "user",
-        [{ type: "tool_result", tool_use_id: "first", content: "Ready" }],
+        [
+          {
+            type: "tool_result",
+            tool_use_id: "first",
+            content: [
+              {
+                type: "text",
+                text: "Sent visible reply to the current source conversation via internal-ui.",
+              },
+            ],
+          },
+        ],
         timestamp + 3,
         "intro",
       ),
