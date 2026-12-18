@@ -33,6 +33,7 @@ type Restoration = {
   scan?: Promise<void>;
   failed?: Map<string, CodexNativeSubagentPendingAssignment[]>;
   detachedRetries?: Set<string>;
+  awaitingInitial?: Set<string>;
   resumeExecution?: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
   cancelRetry?: () => void;
 };
@@ -510,6 +511,30 @@ export class CodexNativeSubagentAssignmentInventory {
     });
   }
 
+  // A completion can arrive before the next poll and just before detach.
+  // Request a new read under the original custody, never bind from the event.
+  async observeUnboundCompletion(childThreadId: string): Promise<void> {
+    for (const [state, batch] of this.restorations) {
+      if (
+        !batch.awaitingInitial?.delete(childThreadId) ||
+        !this.canRetryWorker(state, batch, childThreadId)
+      ) {
+        continue;
+      }
+      batch.cancelRetry?.();
+      batch.cancelRetry = undefined;
+      if (batch.scan) {
+        // The event source can be waiting on the read that triggered it.
+        // Invalidate stale active history without joining that read here.
+        if (state.owners.size) {
+          batch.refresh = true;
+        }
+        continue;
+      }
+      await this.scan(state, batch);
+    }
+  }
+
   hasRestoration(state: ParentState, childThreadId?: string): boolean {
     const batch = this.restorations.get(state);
     return Boolean(
@@ -619,6 +644,7 @@ export class CodexNativeSubagentAssignmentInventory {
       void this.scan(state, batch);
     };
     if (wait) {
+      batch.awaitingInitial = undefined;
       // Unregister waits for the scan to finish. Keep admission outside it
       // and preserve the history backoff while the Gateway is suspended.
       const stop = new AbortController();
@@ -638,8 +664,12 @@ export class CodexNativeSubagentAssignmentInventory {
       batch.cancelRetry = () => stop.abort();
     } else {
       const timer = setTimeout(
-        retry,
-        delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt++),
+        () => {
+          // Only a poll that actually fires spends a backoff step.
+          batch.attempt++;
+          retry();
+        },
+        delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt),
       ).unref();
       batch.cancelRetry = () => clearTimeout(timer);
     }
@@ -694,6 +724,7 @@ export class CodexNativeSubagentAssignmentInventory {
         const retries = batch.refresh ? undefined : priorFailures;
         batch.failed = retries;
         batch.refresh = false;
+        batch.awaitingInitial = undefined;
         if (!store || !current || !active() || (retries && !this.canRetry(state, batch))) {
           return;
         }
@@ -772,6 +803,10 @@ export class CodexNativeSubagentAssignmentInventory {
             priorFailures?.get(childThreadId),
             savedRows.filter((row) => row.childThreadId === childThreadId),
           ).filter((row) => row.nativeParentThreadId === assignment.nativeParentThreadId);
+          const unbound = !assignment.nativeTurnId && !assignment.recordedCompletion;
+          if (unbound && !scanned.has(saved)) {
+            (batch.awaitingInitial ??= new Set()).add(childThreadId);
+          }
           let recovery: ThreadRecovery | undefined;
           try {
             recovery =
@@ -788,6 +823,9 @@ export class CodexNativeSubagentAssignmentInventory {
                 ),
               ));
           } catch (error) {
+            if (unbound) {
+              batch.awaitingInitial?.delete(childThreadId);
+            }
             defer(assignment);
             embeddedAgentLog.warn("Native assignment history unavailable", {
               error: formatErrorMessage(error),
@@ -825,9 +863,16 @@ export class CodexNativeSubagentAssignmentInventory {
           if (!active()) {
             return;
           }
-          if (this.hasWrites(state) || revision !== batch.writeRevision) {
+          if (batch.refresh || this.hasWrites(state) || revision !== batch.writeRevision) {
             batch.refresh = true;
             break;
+          }
+          if (
+            unbound &&
+            (recovery?.parentThreadId !== assignment.nativeParentThreadId ||
+              recovery.awaitingTurn !== "history")
+          ) {
+            batch.awaitingInitial?.delete(childThreadId);
           }
           // Collapse two names for the interrupted turn before retiring it.
           // A third, independently saved successor cannot retire both aliases.

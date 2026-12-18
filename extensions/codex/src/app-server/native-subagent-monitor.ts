@@ -1276,6 +1276,9 @@ class Monitor {
       !notificationState &&
       (!threadId || (!this.parentStates.has(threadId) && !this.currentChild(threadId)))
     ) {
+      if (threadId && notification.method === "turn/completed") {
+        await this.assignments.observeUnboundCompletion(threadId);
+      }
       return;
     }
     const notificationTurnId =

@@ -400,6 +400,142 @@ describe("native pending assignment inventory through registered monitor admissi
   );
 
   it.each([
+    "unverified",
+    "verified active",
+    "verified ended",
+    "other",
+    "fork",
+    "empty",
+    "summary",
+    "unloaded",
+    "interrupted",
+    "different parent",
+  ] as const)(
+    "anchors a live initial completion during a history outage (%s)",
+    async (scenario) => {
+      const f = await fixture({ sqlite: true });
+      const { first } = initialAndRecorded(f);
+      expect(await f.record(first)).toBe(true);
+      const client = createClient();
+      const metadata = emptyHistory(
+        scenario === "different parent" ? "another-parent" : "parent-thread",
+      );
+      if (scenario === "fork") {
+        metadata.thread.forkedFromId = "source-thread";
+      }
+      client.setThreadReadFactory(first.childThreadId, ({ includeTurns }) => {
+        if (includeTurns && scenario !== "empty") {
+          throw new Error("history unavailable");
+        }
+        return metadata;
+      });
+      const verified = scenario.startsWith("verified") || scenario === "empty";
+      const turnId = scenario === "other" ? "later-turn" : "child-turn";
+      const message = "Original result";
+      const full = finalHistory("child-turn", message);
+      if (scenario === "verified active" || scenario === "empty" || scenario === "fork") {
+        setOldestTurn(client, "child-turn", "inProgress");
+      }
+      if (scenario === "interrupted") {
+        setOldestTurn(client, "child-turn", "interrupted");
+      }
+      const parent = await f.register(client);
+      try {
+        await parent.ready;
+        if (
+          scenario === "verified ended" ||
+          scenario === "summary" ||
+          scenario === "unloaded" ||
+          scenario === "different parent"
+        ) {
+          const itemsView =
+            scenario === "summary" ? "summary" : scenario === "unloaded" ? "notLoaded" : "full";
+          const text = itemsView === "full" ? message : "Display text";
+          const items =
+            itemsView === "notLoaded" ? [] : [agentMessage("message-1", text, "final_answer")];
+          client.setThreadTurns(first.childThreadId, {
+            data: [{ id: turnId, status: "completed", itemsView, items }],
+            nextCursor: null,
+          });
+        }
+        await client.startTurn(turnId);
+        await completeChild(client, scenario === "other" ? "Unrelated result" : message, turnId);
+        if (!verified) {
+          expect(f.deliver).not.toHaveBeenCalled();
+          expect(await f.assignments()).toEqual([first]);
+          if (scenario === "different parent") {
+            expect(
+              client.request.mock.calls.some(([method]) => method === "thread/turns/list"),
+            ).toBe(false);
+            await parent.unregister();
+            client.setThreadRead(first.childThreadId, full);
+            await f.settle(client);
+          } else {
+            const later = finalHistory("later-turn", "Unrelated result");
+            client.setThreadRead(first.childThreadId, prependHistory(later, full));
+            await vi.advanceTimersByTimeAsync(2_000);
+          }
+        }
+        await parent.unregister();
+        expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ childSessionKey: first.runId, result: message }),
+        );
+        expect(await f.assignments()).toEqual([]);
+      } finally {
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
+  it("checks again if a worker completes between the oldest page and registration", async () => {
+    const f = await fixture({ sqlite: true });
+    const { first } = initialAndRecorded(f);
+    expect(await f.record(first)).toBe(true);
+    const client = createClient();
+    let metadata = false;
+    client.setThreadReadFactory(first.childThreadId, ({ includeTurns }) => {
+      if (includeTurns) {
+        throw new Error("history unavailable");
+      }
+      metadata = true;
+      return emptyHistory();
+    });
+    setOldestTurn(client, "child-turn", "inProgress");
+    const read = f.store.readNativeSubagentAssignments!.bind(f.store);
+    const release = createDeferred<void>();
+    let suspended = false;
+    vi.spyOn(f.store, "readNativeSubagentAssignments").mockImplementation(async (...args) => {
+      const rows = await read(...args);
+      if (metadata && !suspended) {
+        suspended = true;
+        await release.promise;
+      }
+      return rows;
+    });
+    const parent = await f.register(client);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(suspended).toBe(true);
+      const items = [agentMessage("message-1", "Verified result", "final_answer")];
+      client.setThreadTurns(first.childThreadId, {
+        data: [{ id: "child-turn", status: "completed", itemsView: "full", items }],
+        nextCursor: null,
+      });
+      await completeChild(client, "Live signal", "child-turn");
+      release.resolve();
+      await parent.ready;
+      await parent.unregister();
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ childSessionKey: first.runId, result: "Verified result" }),
+      );
+      expect(await f.assignments()).toEqual([]);
+    } finally {
+      release.resolve();
+      await closeAssignment(parent, client);
+    }
+  });
+
+  it.each([
     "first",
     "followup",
     "later start",
@@ -496,8 +632,12 @@ describe("native pending assignment inventory through registered monitor admissi
   it("retries just the unresolved assignment while restoring siblings immediately", async () => {
     const f = await fixture();
     const client = createClient();
-    const unavailable = vi.fn(() => {
-      if (unavailable.mock.calls.length < 3) {
+    let attempts = 0;
+    const unavailable = vi.fn(({ includeTurns }: { includeTurns?: boolean }) => {
+      if (includeTurns) {
+        attempts++;
+      }
+      if (!includeTurns || attempts < 3) {
         throw new Error("temporarily unavailable");
       }
       return finalHistory("first-turn", "first", { childThreadId: "first" });
@@ -520,11 +660,28 @@ describe("native pending assignment inventory through registered monitor admissi
       await recovered.ready;
       expect(recovered.listPendingChildren()).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(unavailable).toHaveBeenCalledTimes(2);
+      expect(unavailable.mock.calls.map(([q]) => q.includeTurns)).toEqual([
+        true,
+        false,
+        true,
+        false,
+      ]);
       await vi.advanceTimersByTimeAsync(4_999);
-      expect(unavailable).toHaveBeenCalledTimes(2);
+      expect(unavailable.mock.calls.map(([q]) => q.includeTurns)).toEqual([
+        true,
+        false,
+        true,
+        false,
+      ]);
       await vi.advanceTimersByTimeAsync(1);
       expect(recovered.listPendingChildren()).toHaveLength(2);
+      expect(unavailable.mock.calls.map(([q]) => q.includeTurns)).toEqual([
+        true,
+        false,
+        true,
+        false,
+        true,
+      ]);
       expect(available).toHaveBeenCalledOnce();
       await recovered.unregister();
       expect(f.deliver.mock.calls.map(([input]) => input.result).toSorted()).toEqual([
@@ -542,9 +699,11 @@ describe("native pending assignment inventory through registered monitor admissi
     async (action) => {
       const f = await detachedAssignment(false);
       const client = createClient();
-      const read = vi.fn(() => {
+      const modes: (boolean | undefined)[] = [];
+      const read = ({ includeTurns }: { includeTurns?: boolean }) => {
+        modes.push(includeTurns);
         throw new Error("history not ready");
-      });
+      };
       client.setThreadReadFactory("child-thread", read);
       const gate = createDeferred<void>();
       const initial = createDeferred<void>();
@@ -561,7 +720,7 @@ describe("native pending assignment inventory through registered monitor admissi
       onTestFinished(() => closeAssignment(parent, client));
       await parent.ready;
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(read).toHaveBeenCalledOnce();
+      expect(modes).toEqual([true, false]);
       expect(wait).toHaveBeenCalledOnce();
       const [signal] = wait.mock.calls[0]!;
       expect(signal?.aborted).toBe(false);
@@ -577,7 +736,7 @@ describe("native pending assignment inventory through registered monitor admissi
         expect(wait).toHaveBeenCalledTimes(2);
         initial.reject(new Error("superseded admission"));
         await vi.advanceTimersByTimeAsync(0);
-        expect(read).toHaveBeenCalledOnce();
+        expect(modes).toEqual([true, false]);
         expect(wait.mock.calls[1]?.[0]?.aborted).toBe(false);
         await peer.unregister();
       }
@@ -589,12 +748,12 @@ describe("native pending assignment inventory through registered monitor admissi
       }
       await vi.advanceTimersByTimeAsync(0);
       if (action === "reopen" || action === "refresh") {
-        expect(read).toHaveBeenCalledTimes(2);
+        expect(modes).toEqual([true, false, true, false]);
         await vi.advanceTimersByTimeAsync(5_000);
-        expect(read).toHaveBeenCalledTimes(3);
+        expect(modes).toEqual([true, false, true, false, true, false]);
       } else {
         await vi.advanceTimersByTimeAsync(5_000);
-        expect(read).toHaveBeenCalledOnce();
+        expect(modes).toEqual([true, false]);
       }
       await parent.unregister();
       expect(source.live()).toEqual([]);
@@ -607,14 +766,16 @@ describe("native pending assignment inventory through registered monitor admissi
     async (reason) => {
       const f = await detachedAssignment(false);
       const client = createClient();
-      const request = vi.fn(() => {
+      const modes: (boolean | undefined)[] = [];
+      const request = ({ includeTurns }: { includeTurns?: boolean }) => {
+        modes.push(includeTurns);
         throw new Error("history not ready");
-      });
+      };
       client.setThreadReadFactory("child-thread", request);
       const recovered = await f.register(client);
       try {
         await recovered.ready;
-        expect(request).toHaveBeenCalledOnce();
+        expect(modes).toEqual([true, false]);
         if (reason === "closed") {
           client.close();
         } else if (reason === "retired") {
@@ -627,7 +788,7 @@ describe("native pending assignment inventory through registered monitor admissi
           await recovered.unregister();
         }
         await vi.advanceTimersByTimeAsync(7_000);
-        expect(request).toHaveBeenCalledOnce();
+        expect(modes).toEqual([true, false]);
         expect(f.deliver).not.toHaveBeenCalled();
       } finally {
         await closeAssignment(recovered, client);
@@ -2742,6 +2903,62 @@ describe("native pending assignment inventory through registered monitor admissi
           await f.settle(restart);
           expect(f.deliver).toHaveBeenCalledTimes(expected.length);
           expect(await f.assignments()).toEqual([]);
+        } finally {
+          restart.close();
+        }
+      } finally {
+        history.resolve(emptyHistory());
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
+  it.each(["earlier", "later"] as const)(
+    "uses the only visible turn order when the %s saved reply lost its predecessor",
+    async (position) => {
+      const f = await fixture({ sqlite: true });
+      const { recorded, submission, save } = submittedReply(f);
+      const earlier = position === "earlier";
+      const peerId = earlier ? "third-turn" : "other-turn";
+      const peer = {
+        ...recorded,
+        nativeTurnId: peerId,
+        runId: "codex-thread:child-thread:turn:" + peerId,
+      };
+      const paired = { ...recorded, submission };
+      const [first, last] = earlier ? [paired, peer] : [peer, paired];
+      expect(await save()).toBe(true);
+      // The peer supplies metadata only. Only the submitted turn's read can
+      // locate the wait, even though it cannot verify the original send.
+      await f.record(peer);
+      await f.record(paired);
+      const { client, parent, history } = await pauseRecovery(f);
+      try {
+        parent.bindTurn("parent-turn");
+        const message = recorded.recordedCompletion.result;
+        await observeWait(client, "one-wait", { status: "completed", message });
+        const ordered = prependHistory(
+          finalHistory(last.nativeTurnId, earlier ? message : "Raw answer"),
+          finalHistory(first.nativeTurnId, earlier ? "Raw answer" : message),
+        );
+        let reads = 0;
+        client.setThreadReadFactory("child-thread", () =>
+          ++reads === 1 ? ordered : emptyHistory(),
+        );
+        history.resolve(emptyHistory());
+        await parent.ready;
+        await parent.unregister();
+        expect(reads).toBeGreaterThan(0);
+        expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ childSessionKey: last.runId, result: message }),
+        );
+        expect(await f.assignments()).toEqual([]);
+        expect(storedReceipts(f)).toEqual([]);
+        const restart = createClient();
+        try {
+          restart.setThreadRead("child-thread", ordered);
+          await f.settle(restart);
+          expect(f.deliver).toHaveBeenCalledTimes(1);
         } finally {
           restart.close();
         }

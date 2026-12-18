@@ -45,6 +45,23 @@ export class CodexNativeSubagentHistoryRecovery {
     );
   }
 
+  private async firstTurn(childThreadId: string, itemsView: "notLoaded" | "full") {
+    const page = await this.client
+      .request(
+        "thread/turns/list",
+        {
+          threadId: childThreadId,
+          sortDirection: "asc",
+          limit: 1,
+          itemsView,
+        },
+        { timeoutMs: THREAD_READ_TIMEOUT_MS },
+      )
+      .catch(() => undefined);
+    const [first] = Array.isArray(page?.data) && page.data.length === 1 ? page.data : [];
+    return isJsonObject(first) ? first : undefined;
+  }
+
   async isNativeChildThread(threadId: string): Promise<boolean> {
     if (this.knownChildren.has(threadId)) {
       return true;
@@ -54,7 +71,7 @@ export class CodexNativeSubagentHistoryRecovery {
   }
 
   async read(
-    assignment: NativeSubagentAssignment,
+    assignment: NativeSubagentAssignment & Pick<ChildState, "nativeParentThreadId">,
     options: {
       resumeInterrupted: boolean;
       predecessorNativeTurnId?: string;
@@ -67,10 +84,7 @@ export class CodexNativeSubagentHistoryRecovery {
     const { childThreadId } = assignment;
     const { recordedCompletion } = options;
     const response = await this.requestThreadRead(childThreadId, true).catch((error: unknown) => {
-      if (
-        !recordedCompletion &&
-        (options.predecessorNativeTurnId || (options.initialAssignment && !assignment.nativeTurnId))
-      ) {
+      if (!recordedCompletion && options.predecessorNativeTurnId) {
         throw error;
       }
       return this.requestThreadRead(childThreadId, false);
@@ -83,7 +97,60 @@ export class CodexNativeSubagentHistoryRecovery {
       parentThreadId: readThreadParentThreadId(thread),
       agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
     };
-    const rawTurns = Array.isArray(thread.turns) ? thread.turns : [];
+    let rawTurns = Array.isArray(thread.turns) ? thread.turns : [];
+    const needsInitial =
+      options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion;
+    const forkedFromId = readString(thread, "forkedFromId");
+    let initialTurnId = forkedFromId
+      ? undefined
+      : readString(
+          rawTurns.find((turn) => readString(turn, "id")),
+          "id",
+        );
+    // A notification can be for a later request on this worker. Require
+    // independent oldest-turn evidence before binding the initial row.
+    const initialPage =
+      needsInitial &&
+      !initialTurnId &&
+      !forkedFromId &&
+      identity.parentThreadId === assignment.nativeParentThreadId
+        ? await this.firstTurn(childThreadId, "full")
+        : undefined;
+    if (initialPage) {
+      const status = readNativeTurnState(initialPage);
+      const terminal = status === "completed" || status === "failed";
+      if (
+        status === "active" ||
+        (terminal && initialPage.itemsView === "full" && Array.isArray(initialPage.items))
+      ) {
+        initialTurnId = readString(initialPage, "id");
+        rawTurns = [initialPage];
+      }
+    }
+    if (needsInitial && !initialTurnId) {
+      return {
+        parentThreadId: identity.parentThreadId,
+        awaitingTurn: forkedFromId ? "fork" : "history",
+        resumable: false,
+        threadState: "unavailable",
+        observedPendingTurns: [],
+      };
+    }
+    const turnId = assignment.nativeTurnId ?? (needsInitial ? initialTurnId : undefined);
+    const pendingTurnIds = new Set(
+      this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
+    );
+    const unresolvedAssignment = options.resumeInterrupted && !turnId && pendingTurnIds.size > 0;
+    for (const id of options.savedTurnIds ?? []) {
+      pendingTurnIds.add(id);
+    }
+    const observedPendingTurns: ThreadRecovery["observedPendingTurns"] = [];
+    for (const turn of rawTurns) {
+      const pendingTurnId = readString(turn, "id");
+      if (pendingTurnId && pendingTurnIds.has(pendingTurnId)) {
+        observedPendingTurns.push({ turnId: pendingTurnId, state: readNativeTurnState(turn) });
+      }
+    }
     if (options.predecessorNativeTurnId) {
       const turns = rawTurns.filter(isJsonObject);
       if (
@@ -108,7 +175,7 @@ export class CodexNativeSubagentHistoryRecovery {
             completion: recordedCompletion,
             resumable: false,
             threadState: "other",
-            observedPendingTurns: [],
+            observedPendingTurns,
           };
         }
         return {
@@ -122,39 +189,6 @@ export class CodexNativeSubagentHistoryRecovery {
           threadState: "unavailable",
           observedPendingTurns: [],
         };
-      }
-    }
-    const needsInitial =
-      options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion;
-    const forkedFromId = readString(thread, "forkedFromId");
-    const initialTurnId = forkedFromId
-      ? undefined
-      : readString(
-          rawTurns.find((turn) => readString(turn, "id")),
-          "id",
-        );
-    if (needsInitial && !initialTurnId) {
-      return {
-        parentThreadId: identity.parentThreadId,
-        awaitingTurn: forkedFromId ? "fork" : "history",
-        resumable: false,
-        threadState: "unavailable",
-        observedPendingTurns: [],
-      };
-    }
-    const turnId = assignment.nativeTurnId ?? (needsInitial ? initialTurnId : undefined);
-    const pendingTurnIds = new Set(
-      this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
-    );
-    const unresolvedAssignment = options.resumeInterrupted && !turnId && pendingTurnIds.size > 0;
-    for (const id of options.savedTurnIds ?? []) {
-      pendingTurnIds.add(id);
-    }
-    const observedPendingTurns: ThreadRecovery["observedPendingTurns"] = [];
-    for (const turn of rawTurns) {
-      const pendingTurnId = readString(turn, "id");
-      if (pendingTurnId && pendingTurnIds.has(pendingTurnId)) {
-        observedPendingTurns.push({ turnId: pendingTurnId, state: readNativeTurnState(turn) });
       }
     }
     const threadStatus = isJsonObject(thread.status)
@@ -291,19 +325,7 @@ export class CodexNativeSubagentHistoryRecovery {
           recovery.nativeTurnId === initialTurnId &&
           recovery.nativeTurnState))
     ) {
-      const page = await this.client
-        .request(
-          "thread/turns/list",
-          {
-            threadId: childThreadId,
-            sortDirection: "asc",
-            limit: 1,
-            itemsView: "notLoaded",
-          },
-          { timeoutMs: THREAD_READ_TIMEOUT_MS },
-        )
-        .catch(() => undefined);
-      const oldest = Array.isArray(page?.data) && page.data.length === 1 ? page.data[0] : undefined;
+      const oldest = initialPage ?? (await this.firstTurn(childThreadId, "notLoaded"));
       const expected = interruptedTurnIds?.has(initialTurnId)
         ? "interrupted"
         : recovery.nativeTurnState;
