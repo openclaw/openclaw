@@ -44,7 +44,7 @@ it("refuses Markdown preparation cancelled while waiting for compute dispatch", 
   const release = createDeferred<void>();
   // oxlint-disable-next-line typescript/unbound-method -- Invoked with the intercepted worker pool.
   const run = WorkerTaskPool.prototype.run;
-  using _delayed = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(function (
+  using delayed = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(function (
     this: WorkerTaskPool<MemoryIndexTask, MemoryIndexTaskResult>,
     task,
     options,
@@ -67,6 +67,7 @@ it("refuses Markdown preparation cancelled while waiting for compute dispatch", 
     controller.abort(reason);
     release.resolve();
     await expect(pending).rejects.toBe(reason);
+    delayed.mockRestore();
     expect((await prepareMemoryIndexInWorker(preparation)).chunks[0]?.text).toBe(
       preparation.content,
     );
