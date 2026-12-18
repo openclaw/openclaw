@@ -79,7 +79,10 @@ is_probe() {
           arg=$1; shift
           if [ "$skip_value" = 1 ]; then skip_value=; continue; fi
           if [ -n "$fetch_remote" ]; then
-            case $arg in refs/*:?*|+refs/*:?*) fetch_ref_update=1 ;; esac
+            case $arg in
+              -*) ;;
+              ?*:?*) fetch_ref_update=1 ;;
+            esac
           fi
           if [ -n "$fetch_separator" ]; then
             [ -n "$fetch_remote" ] || fetch_remote=$arg
