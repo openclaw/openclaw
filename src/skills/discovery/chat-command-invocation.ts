@@ -109,9 +109,14 @@ export function resolveSkillCommandInvocation(params: {
   const command =
     commandName === "skill"
       ? findSkillCommand(params.skillCommands, invocation[1] ?? "")
-      : params.skillCommands.find(
+      : (params.skillCommands.find(
           (entry) => normalizeOptionalLowercaseString(entry.name) === commandName,
-        );
+        ) ??
+        // Skill command names are sanitized to snake_case, so `/add-alias` reaches `add_alias`.
+        params.skillCommands.find(
+          (entry) =>
+            normalizeSkillCommandLookup(entry.name) === normalizeSkillCommandLookup(commandName),
+        ));
   return command ? { command, args: invocation[2]?.trim() || undefined } : null;
 }
 
