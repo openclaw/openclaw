@@ -1143,6 +1143,10 @@
       "destination": "/cli/update/repair-and-recovery"
     },
     {
+      "source": "/cli/update/status-and-history",
+      "destination": "/cli/update#update-status"
+    },
+    {
       "source": "/voicewake",
       "destination": "/nodes/voicewake"
     },
@@ -3158,7 +3162,6 @@
                       {
                         "group": "Update",
                         "pages": [
-                          "cli/update/status-and-history",
                           "cli/update/repair-and-recovery",
                           "cli/update/how-updates-run"
                         ]
