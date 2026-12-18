@@ -22,8 +22,9 @@ export function isGoogleGemini3ThinkingLevelModel(modelId: string): boolean {
   );
 }
 
-function isGoogleThinkingBudgetModel(modelId: string): boolean {
-  return /(?:^|\/)gemini-[12](?:[-.]|$)/.test(normalizeLowercaseStringOrEmpty(modelId));
+function isGoogleMappedThinkingLevelFamily(modelId: string): boolean {
+  const normalized = normalizeLowercaseStringOrEmpty(modelId);
+  return /(?:^|\/)gemini-/.test(normalized) && !/(?:^|\/)gemini-[12](?:[-.]|$)/.test(normalized);
 }
 
 export function isGoogleThinkingLevelModel(model: {
@@ -34,7 +35,7 @@ export function isGoogleThinkingLevelModel(model: {
     return true;
   }
   return (
-    !isGoogleThinkingBudgetModel(model.id) &&
+    isGoogleMappedThinkingLevelFamily(model.id) &&
     Object.values(model.thinkingLevelMap ?? {}).some((level) => typeof level === "string")
   );
 }
