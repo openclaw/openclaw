@@ -1,4 +1,9 @@
+import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
+import {
+  PROVIDER_DEFERRED_TOOL_NAMES,
+  type ProviderStreamOptions,
+} from "@openclaw/ai/provider-types";
 import type {
   AssistantMessage,
   Message,
@@ -9,6 +14,7 @@ import type {
 } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -26,7 +32,11 @@ import {
   projectSessionContextMessage,
 } from "../../../../packages/agent-core/src/harness/session/session.js";
 import { classifyToolPairingFacts } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
-import { collectToolPairingMessageFact } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import {
+  collectToolPairingMessageFact,
+  isStoppedRunToolResultText,
+  isSyntheticMissingToolResult,
+} from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -539,6 +549,126 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
   };
 }
 
+type HistoryEntry = { id: string; message: AgentMessage };
+
+function isPlaceholderResult(message: AgentMessage): boolean {
+  if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
+    return false;
+  }
+  const [block] = message.content;
+  return !(
+    message.content.length === 1 &&
+    block?.type === "text" &&
+    isStoppedRunToolResultText(block.text)
+  );
+}
+
+function nativeResultFrames(
+  messages: readonly AgentMessage[],
+  isNative: (name: string) => boolean,
+) {
+  const facts = messages.map((message) => collectToolPairingMessageFact(message));
+  return classifyToolPairingFacts(facts).map((frame) => {
+    const call = messages[frame.startIndex];
+    const content = call?.role === "assistant" && Array.isArray(call.content) ? call.content : [];
+    return {
+      frame,
+      results: frame.occurrences.flatMap((occurrence) => {
+        const block = content[occurrence.contentIndex];
+        return occurrence.result &&
+          !occurrence.result.synthetic &&
+          block?.type === "toolCall" &&
+          !block.async &&
+          isNative(block.name)
+          ? [occurrence.result.index]
+          : [];
+      }),
+    };
+  });
+}
+
+// A result recorded after a delivery message must still follow its call on native replay;
+// otherwise the transport adds a placeholder and strict endpoints reject both. Before
+// fitting, drop only placeholders that a real result for the same call occurrence
+// supersedes, so fitting cannot shorten one into something that looks real and so
+// results keep their recorded priority. Calls the transport quotes keep recorded order.
+function dropSupersededPlaceholders(
+  history: readonly HistoryEntry[],
+  isNative: (name: string) => boolean,
+): readonly HistoryEntry[] {
+  const messages = history.map(({ message }) => message);
+  const frames = nativeResultFrames(messages, isNative);
+  const selected = new Set(
+    frames.flatMap(({ frame }) => frame.occurrences.flatMap((item) => item.result?.index ?? [])),
+  );
+  const settled = new Set(
+    frames.flatMap(({ results }) =>
+      results.map((index) => (messages[index] as { toolCallId?: string }).toolCallId),
+    ),
+  );
+  const kept = history.filter(
+    ({ message }, index) =>
+      selected.has(index) ||
+      !isPlaceholderResult(message) ||
+      !settled.has((message as { toolCallId?: string }).toolCallId),
+  );
+  return kept.length === history.length ? history : kept;
+}
+
+// After fitting, move each natively replayed call's result next to that call occurrence,
+// after any results already beside it, in recorded order.
+function pairNativeToolResults(
+  messages: AgentMessage[],
+  isNative: (name: string) => boolean,
+): AgentMessage[] {
+  const moved = new Set<number>();
+  const placed = new Map<number, number[]>();
+  for (const { frame, results } of nativeResultFrames(messages, isNative)) {
+    let adjacent = frame.startIndex + 1;
+    while (messages[adjacent]?.role === "toolResult") {
+      adjacent += 1;
+    }
+    for (const index of results) {
+      if (index >= adjacent) {
+        moved.add(index);
+        placed.set(adjacent - 1, [...(placed.get(adjacent - 1) ?? []), index]);
+      }
+    }
+  }
+  if (!moved.size) {
+    return messages;
+  }
+  return messages.flatMap((message, index) => [
+    ...(moved.has(index) ? [] : [message]),
+    ...(placed.get(index) ?? []).toSorted((a, b) => a - b).map((result) => messages[result]!),
+  ]);
+}
+
+function nativeToolNames(
+  model: Pick<Model, "api" | "compat">,
+  tools: readonly Tool[] | undefined,
+  deferred: ReadonlySet<string> | undefined,
+): ((name: string) => boolean) | undefined {
+  if (model.api !== "openai-completions") {
+    return () => true;
+  }
+  const compat = isRecord(model.compat) ? model.compat : undefined;
+  if (compat?.supportsTools === false || compat?.strictMessageKeys === true) {
+    return undefined;
+  }
+  // Chat Completions quotes calls to tools the request does not declare.
+  if (!tools?.length) {
+    return () => true;
+  }
+  // Use the catalog serialization sends: tools with rejected schemas are quoted too.
+  const projection = projectOpenAITools(tools);
+  if (!projection.inputToolCount) {
+    return () => true;
+  }
+  const declared = new Set([...projection.tools.map((tool) => tool.name), ...(deferred ?? [])]);
+  return (name) => declared.has(name);
+}
+
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
   model: Model;
@@ -547,6 +677,7 @@ export function createColdCheckpointRequest(params: {
   systemPrompt: string;
   tools?: Tool[];
   options: SimpleStreamOptions;
+  getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
@@ -565,16 +696,28 @@ export function createColdCheckpointRequest(params: {
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    const { messages, dropped } = fitColdHistory(
-      history,
+    // Pin the deferred catalog so selection and serialization see the same one.
+    const deferred =
+      (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
+      params.getDeferredToolNames?.();
+    const isNative = nativeToolNames(params.model, params.tools, deferred);
+    const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
+    const { messages: fitted, dropped } = fitColdHistory(
+      paired,
       Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
     );
-    if (messages.length === 0 && history.length > 0) {
+    const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    if (messages.length === 0 && paired.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
     }
-    const options = { ...params.options, signal, toolChoice: "none" as const };
+    const options = {
+      ...params.options,
+      signal,
+      toolChoice: "none" as const,
+      ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
+    };
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,

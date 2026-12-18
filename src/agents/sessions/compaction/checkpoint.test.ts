@@ -4,6 +4,7 @@ import {
   type AssistantMessage,
   type Model,
   type StreamFn,
+  type Tool,
 } from "@openclaw/llm-core";
 import {
   CHARS_PER_TOKEN_ESTIMATE,
@@ -15,7 +16,10 @@ import {
   createFileOps,
   mergeSummaryFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
-import { makeMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import {
+  LEGACY_MISSING_TOOL_RESULT_TEXT,
+  makeMissingToolResult,
+} from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
@@ -699,6 +703,371 @@ describe("checkpoint compaction", () => {
     expect(estimate).toBeLessThanOrEqual(window - outputReserve);
     expect(sent.at(-2)).toMatchObject({ role: "user", content: expect.stringMatching(/^Ask 11:/) });
     expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
+  it.each([
+    ["native", undefined, ["user", "assistant", "toolResult", "assistant", "user"]],
+    [
+      "text-only",
+      { supportsTools: false },
+      ["user", "assistant", "assistant", "toolResult", "user"],
+    ],
+  ] as const)(
+    "pairs a result recorded after a delivery message with its call for %s replay",
+    async (_label, compat, roles) => {
+      const messages: AgentMessage[] = [
+        { role: "user", content: "Send the screenshot.", timestamp: 1 },
+        makeAgentAssistantMessage({
+          content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+          stopReason: "toolUse",
+          timestamp: 2,
+        }),
+        makeAgentAssistantMessage({
+          content: [{ type: "text", text: "Screenshot sent." }],
+          timestamp: 3,
+        }),
+        {
+          role: "toolResult",
+          toolCallId: "call_1",
+          toolName: "read",
+          content: [{ type: "text", text: "REAL_RESULT" }],
+          isError: false,
+          timestamp: 4,
+        },
+      ];
+      const pathEntries = messages.map((message, index) => ({
+        type: "message",
+        id: `e${index}`,
+        parentId: index > 0 ? `e${index - 1}` : null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message,
+      })) as SessionEntry[];
+      let sent: AgentMessage[] = [];
+      const streamFn: StreamFn = (model, context) => {
+        sent = context.messages as AgentMessage[];
+        const stream = createAssistantMessageEventStream();
+        const message = {
+          role: "assistant",
+          content: [{ type: "text", text: checkpointText() }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          stopReason: "stop",
+          timestamp: 5,
+        } as AssistantMessage;
+        stream.push({ type: "done", reason: "stop", message });
+        stream.end(message);
+        return stream;
+      };
+      const cold = createColdCheckpointRequest({
+        pathEntries,
+        model: { api: "openai-completions", provider: "fixture", id: "fixture", compat } as Model,
+        streamFn,
+        convertToLlm: (history) => history as never,
+        systemPrompt: "",
+        options: {},
+        promptTokens: 100_000,
+      });
+
+      await run({ cold });
+
+      expect(sent.map((message) => message.role)).toEqual(roles);
+      expect(sent.filter((message) => message.role === "toolResult")).toHaveLength(1);
+    },
+  );
+
+  async function sendCold(
+    messages: AgentMessage[],
+    options: {
+      compat?: Record<string, unknown>;
+      tools?: string[];
+      parameters?: Record<string, Record<string, unknown>>;
+      promptTokens?: number;
+    } = {},
+  ) {
+    const pathEntries = messages.map((message, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message,
+    })) as SessionEntry[];
+    let sent: AgentMessage[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent = context.messages as AgentMessage[];
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: 9,
+      } as AssistantMessage;
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: {
+        api: "openai-completions",
+        provider: "fixture",
+        id: "fixture",
+        compat: options.compat,
+      } as Model,
+      streamFn,
+      convertToLlm: (history) => history as never,
+      systemPrompt: "",
+      tools: options.tools?.map(
+        (name) =>
+          ({ name, description: name, parameters: options.parameters?.[name] ?? {} }) as Tool,
+      ),
+      options: {},
+      promptTokens: options.promptTokens ?? 100_000,
+    });
+    await run({ cold });
+    return sent;
+  }
+
+  const toolCall = (name: string, timestamp: number) =>
+    makeAgentAssistantMessage({
+      content: [{ type: "toolCall", id: "call_1", name, arguments: {} }],
+      stopReason: "toolUse",
+      timestamp,
+    });
+  const toolOutput = (name: string, text: string, timestamp: number): AgentMessage => ({
+    role: "toolResult",
+    toolCallId: "call_1",
+    toolName: name,
+    content: [{ type: "text", text }],
+    isError: false,
+    timestamp,
+  });
+
+  it("keeps recorded order for a retired tool that Chat Completions quotes", async () => {
+    const followUp: AgentMessage = { role: "user", content: "Also check tomorrow.", timestamp: 3 };
+    const sent = await sendCold(
+      [
+        { role: "user", content: "Search the web.", timestamp: 1 },
+        toolCall("web_search", 2),
+        followUp,
+        toolOutput("web_search", "REAL_RESULT", 4),
+      ],
+      { tools: ["read"] },
+    );
+    expect(sent.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "toolResult",
+      "user",
+    ]);
+    expect(sent[2]).toBe(followUp);
+  });
+
+  it("keeps the real result when a legacy placeholder would fit only after shortening", async () => {
+    const placeholder: AgentMessage = {
+      role: "toolResult",
+      toolCallId: "call_1",
+      toolName: "read",
+      content: [{ type: "text", text: LEGACY_MISSING_TOOL_RESULT_TEXT }],
+      isError: true,
+      timestamp: 3,
+    };
+    const history = [
+      { role: "user", content: "Send the screenshot.", timestamp: 1 } as AgentMessage,
+      toolCall("read", 2),
+      placeholder,
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Screenshot sent." }],
+        timestamp: 4,
+      }),
+      toolOutput("read", `REAL_RESULT ${"detail ".repeat(400)}`, 5),
+    ];
+    const cost = (messages: AgentMessage[]) =>
+      messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+    const roomy = await sendCold(history, { tools: ["read"] });
+    const request = cost([roomy.at(-1)!]);
+    const paired = cost(roomy.slice(0, -1));
+    // Just under the recorded cost, then too tight for the full real result.
+    for (const promptTokens of [request + cost(history) - 1, request + paired - 1]) {
+      const sent = await sendCold(history, { tools: ["read"], promptTokens });
+      const results = sent.filter((message) => message.role === "toolResult");
+      expect(results).toHaveLength(1);
+      expect(JSON.stringify(results[0])).toMatch(/REAL_RESULT|message e4/u);
+      expect(JSON.stringify(sent)).not.toContain(LEGACY_MISSING_TOOL_RESULT_TEXT);
+      expect(sent.map((message) => message.role)).toEqual([
+        "user",
+        "assistant",
+        "toolResult",
+        "assistant",
+        "user",
+      ]);
+    }
+  });
+
+  it("shortens the older of two relocated results first", async () => {
+    const calls = makeAgentAssistantMessage({
+      content: ["call_A", "call_B"].map((id) => ({
+        type: "toolCall" as const,
+        id,
+        name: "read",
+        arguments: {},
+      })),
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    const output = (id: string, timestamp: number): AgentMessage => ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "read",
+      content: [{ type: "text", text: `OUTPUT_${id} ${"detail ".repeat(2_000)}` }],
+      isError: false,
+      timestamp,
+    });
+    const history = [
+      { role: "user", content: "Read both files.", timestamp: 1 } as AgentMessage,
+      calls,
+      output("call_B", 3),
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Screenshot sent." }],
+        timestamp: 4,
+      }),
+      output("call_A", 5),
+    ];
+    const cost = (messages: AgentMessage[]) =>
+      messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+    const roomy = await sendCold(history, { tools: ["read"] });
+    expect(roomy.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "toolResult",
+      "toolResult",
+      "assistant",
+      "user",
+    ]);
+    // Room for one full result: the older recorded one (B) is shortened.
+    const sent = await sendCold(history, {
+      tools: ["read"],
+      promptTokens: cost(roomy) - estimateMessageTokenPressure(history[2]!) / 2,
+    });
+    const results = sent.filter((message) => message.role === "toolResult");
+    expect(results.map((message) => message.toolCallId)).toEqual(["call_B", "call_A"]);
+    expect(JSON.stringify(results[0])).toContain("[tool result omitted: read, message e2]");
+    expect(JSON.stringify(results[1])).toContain("OUTPUT_call_A");
+  });
+
+  it("keeps recorded order for a call whose tool schema Chat Completions rejects", async () => {
+    const followUp: AgentMessage = { role: "user", content: "Also check tomorrow.", timestamp: 3 };
+    const sent = await sendCold(
+      [
+        { role: "user", content: "Look it up.", timestamp: 1 },
+        toolCall("unusable", 2),
+        followUp,
+        toolOutput("unusable", "REAL_RESULT", 4),
+      ],
+      {
+        tools: ["read", "unusable"],
+        parameters: {
+          unusable: { type: "object", properties: { count: { type: "integer", default: 1n } } },
+        },
+      },
+    );
+    expect(sent.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "toolResult",
+      "user",
+    ]);
+    expect(sent[2]).toBe(followUp);
+  });
+
+  it("keeps both outputs of two calls that reuse one ID", async () => {
+    const calls = makeAgentAssistantMessage({
+      content: [0, 1].map(() => ({
+        type: "toolCall" as const,
+        id: "exec_0",
+        name: "read",
+        arguments: {},
+      })),
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    const output = (text: string, timestamp: number): AgentMessage => ({
+      role: "toolResult",
+      toolCallId: "exec_0",
+      toolName: "read",
+      content: [{ type: "text", text }],
+      isError: false,
+      timestamp,
+    });
+    const sent = await sendCold(
+      [
+        { role: "user", content: "Run it twice.", timestamp: 1 },
+        calls,
+        output("first", 3),
+        output("second", 4),
+      ],
+      { tools: ["read"] },
+    );
+    const results = sent.filter((message) => message.role === "toolResult");
+    expect(results.map((message) => JSON.stringify(message.content))).toEqual([
+      expect.stringContaining("first"),
+      expect.stringContaining("second"),
+    ]);
+  });
+
+  it("shortens the older result first when a delayed result crosses a later call", async () => {
+    const call = (id: string, timestamp: number) =>
+      makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+        stopReason: "toolUse",
+        timestamp,
+      });
+    const output = (id: string, timestamp: number): AgentMessage => ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "read",
+      content: [{ type: "text", text: `OUTPUT_${id} ${"detail ".repeat(2_000)}` }],
+      isError: false,
+      timestamp,
+    });
+    const history = [
+      { role: "user", content: "Read both files.", timestamp: 1 } as AgentMessage,
+      call("call_A", 2),
+      call("call_B", 3),
+      output("call_B", 4),
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Screenshot sent." }],
+        timestamp: 5,
+      }),
+      output("call_A", 6),
+    ];
+    const cost = (messages: AgentMessage[]) =>
+      messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+    const roomy = await sendCold(history, { tools: ["read"] });
+    expect(roomy.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "toolResult",
+      "assistant",
+      "toolResult",
+      "assistant",
+      "user",
+    ]);
+    const sent = await sendCold(history, {
+      tools: ["read"],
+      promptTokens: cost(roomy) - estimateMessageTokenPressure(history[3]!) / 2,
+    });
+    const results = sent.filter((message) => message.role === "toolResult");
+    expect(results.map((message) => message.toolCallId)).toEqual(["call_A", "call_B"]);
+    expect(JSON.stringify(results[0])).toContain("OUTPUT_call_A");
+    expect(JSON.stringify(results[1])).toContain("[tool result omitted: read, message e3]");
   });
 
   it("sends earlier images to the cold request as text stubs", async () => {
