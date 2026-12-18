@@ -234,16 +234,20 @@ it.each([undefined, "tg-alerts"])(
     Object.assign(state.cronForm, {
       deliveryChannel: "telegram",
       deliveryTo: "42",
-      deliveryAccountId: "tg-reports",
-      ...(replacement ? { failureAlertAccountId: replacement } : {}),
+      ...(replacement
+        ? { deliveryAccountId: "tg-reports", failureAlertAccountId: replacement }
+        : {}),
     });
     const patch = patchOf(await submit());
     expect(patch.delivery).toMatchObject({
       mode: "announce",
       channel: "telegram",
       to: "42",
-      accountId: "tg-reports",
+      ...(replacement ? { accountId: "tg-reports" } : {}),
     });
+    if (!replacement) {
+      expect(patch.delivery).not.toHaveProperty("accountId");
+    }
     expect(patch.delivery).not.toHaveProperty("failureDestination");
     expect(patch.failureAlert).toEqual({
       after: 1,

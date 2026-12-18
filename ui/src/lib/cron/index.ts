@@ -264,7 +264,8 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const selectedDeliveryMode = form.deliveryMode;
     const normalizedDeliveryAccountId = form.deliveryAccountId.trim();
     const deliveryAccountId =
-      selectedDeliveryMode === "announce"
+      selectedDeliveryMode === "announce" &&
+      normalizedDeliveryAccountId !== editingJob?.delivery?.accountId
         ? normalizedDeliveryAccountId || (editingJob?.delivery?.accountId ? null : undefined)
         : undefined;
     let failureDestination = form.deliveryFailureDestination;
