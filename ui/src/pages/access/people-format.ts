@@ -67,6 +67,18 @@ export function deviceApprover(
   memberDevices: readonly MemberDevice[],
   ownerDevices: readonly OwnerDevice[],
 ): string {
+  if (device.approval === "kit") {
+    return "Added with a recovery kit";
+  }
+  if (device.approval === "owner") {
+    return "Approved by the owner";
+  }
+  if (device.approvedByPeerKey) {
+    const parent = memberDevices.find(
+      (candidate) => candidate.peerKey === device.approvedByPeerKey,
+    );
+    return parent ? `Approved by ${parent.label}` : "Approver unavailable";
+  }
   const approver = device.approvedBy;
   if (!approver) {
     return "Approver unavailable";

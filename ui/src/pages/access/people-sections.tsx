@@ -288,13 +288,14 @@ export function MemberRow(props: {
         </div>
       </Show>
       <MemberDevices
-        member={props.member}
+        devices={props.member.devices ?? []}
+        label={`${memberName(props.member)}'s devices`}
         ownerDevices={props.ownerDevices}
         motion={props.motion}
         disabled={props.disabled}
         readOnly={props.readOnly}
         nowMs={props.nowMs}
-        onRemove={props.onRemoveDevice}
+        onRemove={(device) => props.onRemoveDevice(props.member, device)}
         selectedDevice={props.selectedDevice}
       />
       <div class="ocid-access__row-error">

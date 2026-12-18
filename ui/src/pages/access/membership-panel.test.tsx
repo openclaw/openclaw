@@ -130,6 +130,32 @@ it("approves the displayed member, code and revision without re-reading or signi
   expect(request.mock.calls.map(([method]) => method)).not.toContain("openclawId.authority");
 });
 
+it("offers both service commands for a v2 node invitation", async () => {
+  const { container, mutate } = setup();
+  const url = "openclaw-node://claw.example.test/join#v=2&inviteId=node";
+  mutate.mockResolvedValue({
+    inviteId: "node",
+    url,
+    version: "1.2.3",
+    discoveryUrl: "https://discovery.example.test",
+  });
+  await waitForSolid(() => expect(button(container, "Add node")).toBeDefined());
+  button(container, "Add node")!.click();
+  await waitForSolid(() =>
+    expect(document.querySelector(".ocid-node-dialog input")).not.toBeNull(),
+  );
+  const input = document.querySelector<HTMLInputElement>(".ocid-node-dialog input")!;
+  input.value = "Builder";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  button(document.body, "Create invite")!.click();
+  const suffix = `node join '${url}' --discovery-url 'https://discovery.example.test' --service`;
+  await waitForSolid(() =>
+    expect(document.body.textContent).toContain(`npx -y 'openclaw@1.2.3' ${suffix}`),
+  );
+  expect(document.body.textContent).toContain(`openclaw ${suffix}`);
+});
+
 it("reviews the node’s full code and commands and submits the reviewed node request", async () => {
   const { container, mutate } = setup(false, "node:inv-b");
   await waitForSolid(() => expect(button(container, "Review node")).toBeDefined());

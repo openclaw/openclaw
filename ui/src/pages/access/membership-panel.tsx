@@ -4,6 +4,7 @@ import { openMemberKit } from "../../lib/openclaw-id/member-kit.ts";
 import {
   changeMembership,
   type Membership,
+  type MembershipDevice,
   type MembershipInvite,
   type MembershipMutation,
 } from "../../lib/openclaw-id/membership.ts";
@@ -13,6 +14,8 @@ import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import { InviteForm } from "./invite-form.tsx";
 import { createMembershipInvite } from "./invites.ts";
+import { MemberDevices } from "./member-devices.tsx";
+import { buildNodeJoinCommands } from "./node-commands.ts";
 import { NodeSection } from "./node-section.tsx";
 import { peopleError, type PeopleError } from "./people-error.ts";
 import { formatDay, memberDeviceRemovalKeys, roleName } from "./people-format.ts";
@@ -30,28 +33,33 @@ function memberTarget(pending: NonNullable<MembershipInvite["pending"]>) {
   return target.role === "member" ? target : undefined;
 }
 
+function devicesOf(rows: MembershipDevice[], currentPeerKey?: string): MemberDevice[] {
+  const devices: MemberDevice[] = rows.map((device) => ({
+    ...device,
+    current: device.peerKey === currentPeerKey,
+    deviceFp: null,
+    approvedBy: null,
+    lastSeen: null,
+    lastSeenAt: device.lastSeenAt ?? null,
+    connections: device.connections ?? 0,
+    runs: device.runs ?? [],
+  }));
+  if (currentPeerKey) {
+    for (const device of devices) {
+      if (memberDeviceRemovalKeys(devices, device).has(currentPeerKey)) {
+        device.removable = false;
+      }
+    }
+  }
+  return devices;
+}
+
 function membersOf(inventory: Membership): Member[] {
   const self = inventory.role === "member";
   return inventory.members
     .filter((row) => !self || row.accountId === inventory.accountId)
     .map((row) => {
-      const devices: MemberDevice[] = row.devices.map((device) => ({
-        ...device,
-        current: device.peerKey === inventory.currentPeerKey,
-        deviceFp: null,
-        approvedBy: null,
-        lastSeen: null,
-        lastSeenAt: device.lastSeenAt ?? null,
-        connections: device.connections ?? 0,
-        runs: device.runs ?? [],
-      }));
-      if (self && inventory.currentPeerKey) {
-        for (const device of devices) {
-          if (memberDeviceRemovalKeys(devices, device).has(inventory.currentPeerKey)) {
-            device.removable = false;
-          }
-        }
-      }
+      const devices = devicesOf(row.devices, self ? inventory.currentPeerKey : undefined);
       return {
         accountId: row.accountId,
         role: row.role,
@@ -61,6 +69,7 @@ function membersOf(inventory: Membership): Member[] {
         email: row.email,
         displayName: row.displayName,
         recoveryKit: row.hasKit,
+        approvedAt: row.approvedAt,
         devices,
         peerKeys: devices.map((device) => device.peerKey),
       };
@@ -181,6 +190,12 @@ export function MembershipPanel(props: {
   });
   const owner = () => props.inventory.role === "owner";
   const members = createMemo(() => membersOf(props.inventory));
+  const ownerDevices = createMemo(() =>
+    devicesOf(props.inventory.ownerDevices ?? [], props.inventory.currentPeerKey),
+  );
+  const toolDeviceKeys = createMemo(
+    () => new Set(props.inventory.nodes.flatMap((n) => (n.parentPeerKey ? [n.parentPeerKey] : []))),
+  );
   const nodes = createMemo(() =>
     nodesOf({
       ...props.inventory,
@@ -289,6 +304,23 @@ export function MembershipPanel(props: {
         <p role="status" class="ocid-access__notice">
           {notice()}
         </p>
+      </Show>
+      <Show when={owner() && !props.params?.member && !request() && ownerDevices().length}>
+        <section class="ocid-access__section">
+          <h3>{roleText("yourDevices")}</h3>
+          <Show keyed when={version()}>
+            <MemberDevices
+              devices={ownerDevices()}
+              label={roleText("yourDevices")}
+              toolDeviceKeys={toolDeviceKeys()}
+              ownerDevices={[]}
+              motion={props.motion}
+              disabled={disabled()}
+              nowMs={now()}
+              onRemove={(device) => void apply({ action: "removeDevice", peerKey: device.peerKey })}
+            />
+          </Show>
+        </section>
       </Show>
       <Show when={owner() && !props.params?.member}>
         <Show
@@ -605,7 +637,13 @@ export function MembershipPanel(props: {
                 inviteId: made.inviteId,
                 joinLink: made.url,
                 expiresAt: expiresAtMs / 1000,
-                commands: undefined,
+                commands: made.version
+                  ? buildNodeJoinCommands({
+                      joinLink: made.url,
+                      discoveryUrl: made.discoveryUrl ?? null,
+                      version: made.version,
+                    })
+                  : undefined,
               };
             })
           }

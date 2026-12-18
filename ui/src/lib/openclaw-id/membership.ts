@@ -18,6 +18,18 @@ export type MembershipInvite = {
   pending?: { code: string; request: JoinRequest; requestedAtMs?: number };
 };
 
+export type MembershipDevice = {
+  peerKey: string;
+  label: string;
+  enrolledAtMs: number;
+  approvedByPeerKey?: string;
+  approval?: "kit" | "owner";
+  removable?: boolean;
+  lastSeenAt?: number | null;
+  connections?: number;
+  runs?: { runId: string; sessionKey: string }[];
+};
+
 export type Membership = {
   revision: number;
   digest: string;
@@ -29,6 +41,7 @@ export type Membership = {
   role: "member" | "owner";
   accountId: string;
   currentPeerKey?: string;
+  ownerDevices?: MembershipDevice[];
   roles?: Role[];
   existingProfiles?: ExistingProfile[];
   recoveryUses?: MemberRecoveryUse[];
@@ -39,16 +52,8 @@ export type Membership = {
     email?: string | null;
     displayName?: string | null;
     hasKit: boolean;
-    devices: {
-      peerKey: string;
-      label: string;
-      enrolledAtMs: number;
-      approvedByPeerKey?: string;
-      removable?: boolean;
-      lastSeenAt?: number | null;
-      connections?: number;
-      runs?: { runId: string; sessionKey: string }[];
-    }[];
+    approvedAt?: number | null;
+    devices: MembershipDevice[];
   }[];
   nodes: {
     peerKey: IrohEndpointKey;
@@ -79,7 +84,13 @@ type Change =
 
 export type MembershipMutation = Exclude<Change, { action: "inviteMember" | "inviteNode" }>;
 
-type Created = { url: string; inviteId: string; profileId?: string };
+type Created = {
+  url: string;
+  inviteId: string;
+  profileId?: string;
+  version?: string;
+  discoveryUrl?: string | null;
+};
 
 export function usesMembership(link: { linked: boolean; clawId?: string; rootPub?: string }) {
   return Boolean(link.linked && link.clawId && !link.rootPub);

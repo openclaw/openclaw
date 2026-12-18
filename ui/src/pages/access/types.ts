@@ -21,6 +21,7 @@ export type MemberDevice = {
   deviceFp: KeyFingerprint | null;
   enrolledAtMs?: number;
   approvedByPeerKey?: string;
+  approval?: "kit" | "owner";
   removable?: boolean;
   current?: boolean;
   label: string;

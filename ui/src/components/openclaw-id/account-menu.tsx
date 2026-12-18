@@ -240,6 +240,13 @@ export function openClawIdMenuEntries(
     canManageDevices && status.channel
       ? [renderSidebarMenuAction(ENROLL, t("openclawId.approveAnotherDevice"), "plus")]
       : [];
+  const membershipDevices =
+    usesMembership(status.link) &&
+    (isTunnelMember(status) ||
+      (status.channel === "tunnel" && status.owner) ||
+      (status.channel === "local_operator" && canManageDevices))
+      ? [renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor")]
+      : [];
   const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
     const blocker = !status.accountSignIn
@@ -296,6 +303,7 @@ export function openClawIdMenuEntries(
         ),
       },
       ...enrollment,
+      ...membershipDevices,
       ...(reset ? [reset] : []),
       ...unlinkEntries(status),
     ];
@@ -424,9 +432,7 @@ export function openClawIdMenuEntries(
     entries.push(...keyAttentionEntries(status, publication ?? status.publication));
   }
   if (usesMembership(status.link)) {
-    if (isTunnelMember(status)) {
-      entries.push(renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor"));
-    }
+    entries.push(...membershipDevices);
   } else if (isTunnelMember(status)) {
     entries.push(
       renderSidebarMenuAction(APPROVE_DEVICE, t("openclawId.approveNewDevice"), "plus"),
@@ -548,7 +554,7 @@ export function selectOpenClawIdMenuValue(
       );
       await showEnrollmentDialog({ client, gateway, revision });
     });
-  } else if (value === DEVICES && usesMembership(status.link) && isTunnelMember(status)) {
+  } else if (value === DEVICES && usesMembership(status.link)) {
     window.location.assign(accessPageHref(context.basePath));
   } else if ((value === APPROVE_DEVICE || value === DEVICES) && isTunnelMember(status)) {
     window.location.assign(
