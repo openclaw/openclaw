@@ -355,7 +355,14 @@ Use **Import memory → From past sessions** or [`openclaw memory session-backfi
 
 ## Existing Dreaming data
 
-Dreaming is removed in unreleased builds from `main`. As of December 18, 2026, no published release includes the removal. Stable `2026.12.15` and beta `2026.12.18-beta.1` still support Dreaming when enabled. See the [stable Dreaming guide](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/dreaming.md) or [beta Dreaming guide](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/concepts/dreaming.md) for those releases.
+Dreaming is removed in unreleased builds from `main`. As of December 18, 2026, no published release includes the removal. Stable `2026.12.15` and beta `2026.12.18-beta.1` still support Dreaming when enabled.
+
+Use these direct links for release-specific setup and reference details. Some links within the archived guides do not work on GitHub.
+
+- Dreaming: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/dreaming.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/concepts/dreaming.md).
+- Configuration: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/reference/memory-config.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/reference/memory-config.md).
+- Memory commands: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/cli/memory.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/cli/memory.md).
+- File permissions: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode).
 
 The retirement and cleanup below apply only to builds with the removal. OpenClaw ignores old bundled settings and retires recognized scheduled sweeps. It removes the settings when it can safely update the file. Read-only files and shared includes can keep them. It does not install a replacement plugin. Your `MEMORY.md`, including earlier promotions, daily notes, editable `DREAMS.md`, and original session transcripts stay in place.
 
