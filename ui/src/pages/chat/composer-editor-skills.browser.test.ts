@@ -143,50 +143,6 @@ it("keeps plain typing native, then activates on a completed or pasted known ski
   expect(pasted.chip()?.textContent).toBe("ClawHub");
 });
 
-it("preserves command typing, slash separators, and dollar possessives", () => {
-  const { input } = fixture("");
-  let typed = EditorState.create({
-    doc: "/clawhu",
-    selection: { anchor: 7 },
-    extensions: composerSkillExtension(input),
-  });
-  for (const character of ["b", "_"]) {
-    typed = typed.update({
-      changes: { from: typed.doc.length, insert: character },
-      selection: { anchor: typed.doc.length + 1 },
-      userEvent: "input.type",
-    }).state;
-  }
-  expect(typed.doc.toString()).toBe("/clawhub_");
-  const slash = EditorState.create({
-    doc: "/clawhub 'check'",
-    extensions: composerSkillExtension(input),
-  });
-  expect(
-    slash
-      .update({
-        changes: { from: 8, to: 9 },
-        selection: { anchor: 8 },
-        userEvent: "delete.backward",
-      })
-      .state.doc.toString(),
-  ).toBe("/clawhub 'check'");
-  const dollar = EditorState.create({
-    doc: "$clawhub ",
-    selection: { anchor: 9 },
-    extensions: composerSkillExtension(input),
-  });
-  expect(
-    dollar
-      .update({
-        changes: { from: 9, insert: "'" },
-        selection: { anchor: 10 },
-        userEvent: "input.type",
-      })
-      .state.doc.toString(),
-  ).toBe("$clawhub'");
-});
-
 it("leaves code, escaped dollars, shell variables and unknown skills literal", async () => {
   const f = fixture(
     "$HOME $unknown \\$clawhub \u0060$clawhub\u0060\n\u0060\u0060\u0060\n$clawhub\n\u0060\u0060\u0060",

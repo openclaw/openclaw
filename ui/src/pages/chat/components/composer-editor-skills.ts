@@ -43,35 +43,33 @@ const noSkillDecorations = {
   maxCommandNameLength: 0,
 };
 
+export function readComposerSkillChips(
+  value: string,
+  editingAt?: number,
+): ComposerSkillReference[] {
+  const leading = /^\s*\/(s_[a-z0-9_]{1,9}_[a-f0-9]{20})(?=\s|$)/u.exec(value);
+  const start = value.search(/\S/u);
+  const end = leading?.[0].length ?? -1;
+  const command = leading
+    ? SLASH_COMMANDS.find(
+        (entry) =>
+          entry.name === leading[1] && entry.source === "skill" && entry.skillReferenceable,
+      )
+    : undefined;
+  return command && (editingAt === undefined || editingAt <= start || editingAt > end)
+    ? [{ start, end, name: command.name, label: getSkillDisplayName(command) }]
+    : readComposerSkillReferences(value, editingAt);
+}
+
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
   if (!value.includes("$") && !value.includes("/")) {
     return noSkillDecorations;
   }
   const firstContent = value.search(/\S/u);
-  const leading = /^\s*\/(\S*)/u.exec(value);
-  const leadingName = leading?.[1];
-  const leadingEnd = leading?.[0].length ?? -1;
-  const command = leadingName
-    ? SLASH_COMMANDS.find(
-        (entry) =>
-          entry.name === leadingName && entry.source === "skill" && entry.skillReferenceable,
-      )
-    : undefined;
-  const references = leading
-    ? command
-      ? [
-          {
-            start: firstContent,
-            end: leadingEnd,
-            name: command.name,
-            label: getSkillDisplayName(command),
-          },
-        ]
-      : []
-    : readComposerSkillReferences(value);
+  const leadingEnd = /^\s*\/\S*/u.exec(value)?.[0].length ?? -1;
   let editing: ComposerSkillReference | undefined;
   const ranges = Decoration.set(
-    references.flatMap((reference) => {
+    readComposerSkillChips(value).flatMap((reference) => {
       const { start, end, name, label } = reference;
       if (editingAt !== undefined && start < editingAt && editingAt <= end) {
         editing = reference;

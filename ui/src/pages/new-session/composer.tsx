@@ -80,9 +80,6 @@ function submitNewSession(
   options: NewSessionComposerOptions,
   textarea: NewSessionComposerTextarea,
 ) {
-  if (textarea.slashMenu.state.pendingSkillPick) {
-    return;
-  }
   textarea.emojiMenu.close();
   textarea.mentionMenu.close();
   textarea.skillMenu.reset();
@@ -150,7 +147,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     if (!background && (event.shiftKey || (options.requiresModifier && !hasSubmitModifier))) {
       return;
     }
-    if (event.repeat || slashMenuState.pendingSkillPick) {
+    if (event.repeat) {
       event.preventDefault();
       return;
     }
@@ -544,9 +541,6 @@ export function NewSessionComposer(props: {
           },
         ]}
         onOpenclaw-composer-dismiss-invocations={() => {
-          if (textarea.slashMenu.state.pendingSkillPick) {
-            textarea.slashMenu.reset();
-          }
           textarea.mentionMenu.close();
           textarea.emojiMenu.dismiss(textarea.getTextarea());
           options().onChange();
@@ -706,11 +700,7 @@ export function NewSessionComposer(props: {
                   when={options().onStartTalk}
                   fallback={
                     <StartControl
-                      options={{
-                        ...options(),
-                        canSubmit:
-                          options().canSubmit && !textarea.slashMenu.state.pendingSkillPick,
-                      }}
+                      options={options()}
                       onSubmit={() => submitNewSession(options(), textarea)}
                     />
                   }

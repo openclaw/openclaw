@@ -1,13 +1,12 @@
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { readHumanMentions } from "../../../lib/chat/human-mentions.ts";
-import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
 import {
   mountMentionComposerEditor,
   type ComposerMentionSnapshot,
 } from "./composer-editor-mentions.tsx";
 import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
-import { composerSkillExtension } from "./composer-editor-skills.ts";
+import { composerSkillExtension, readComposerSkillChips } from "./composer-editor-skills.ts";
 
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
@@ -24,7 +23,7 @@ export function mountReferenceComposerEditor(
   if (
     !reason &&
     !people.length &&
-    !readComposerSkillReferences(input.value, editingAt).length &&
+    !readComposerSkillChips(input.value, editingAt).length &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
     return undefined;

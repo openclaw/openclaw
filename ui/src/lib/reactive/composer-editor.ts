@@ -105,13 +105,15 @@ export function createReferenceComposerBinding(
       if (editor) {
         editor.sync();
       } else if (!composing) {
+        const slashSkill = node.value.trimStart().startsWith("/s_");
         if (
           mentions().length ||
           node.value.includes("/chat?session=") ||
+          (skillProbe && slashSkill) ||
           skillProbe?.hasReferences(editingSkillValue)
         ) {
           void activate();
-        } else if (!skillProbe && node.value.includes("$")) {
+        } else if (!skillProbe && (node.value.includes("$") || slashSkill)) {
           void skillsLoader.load().catch(() => undefined);
         }
       }

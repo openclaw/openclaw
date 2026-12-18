@@ -1657,8 +1657,6 @@ describe("chat slash menu accessibility", () => {
     replaceSkillCommands({ key: "weather", description: "Check the weather." });
     const onSlashCommand = vi.fn();
     const { container, readDraft } = createReactiveDraftHarness({ onSlashCommand });
-    document.body.append(container);
-    onTestFinished(() => container.remove());
 
     inputDraftAtEnd(container, "Please use /weather:");
     await waitForSolid(() =>
@@ -1666,8 +1664,8 @@ describe("chat slash menu accessibility", () => {
     );
     keydownComposer(container, "Enter");
 
-    await waitForSolid(() => expect(readDraft()).toBe("Please use $weather "));
     expect(onSlashCommand).not.toHaveBeenCalled();
+    expect(readDraft()).toBe("Please use $weather ");
   });
 
   it("serializes a selected inline /exec host argument canonically", () => {
