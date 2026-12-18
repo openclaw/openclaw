@@ -246,13 +246,21 @@ describe("plugin SDK registration CLI", () => {
     expectStableSync(root);
   });
 
-  it("removes redundant private aliases when the wildcard provides workspace declarations", () => {
-    const root = createFixture();
+  it("removes redundant and conflicting private aliases when the wildcard provides workspace declarations", () => {
+    const root = createFixture({
+      entries: ["public-entry", "private-entry", "stale-entry"],
+      privateEntries: ["private-entry", "stale-entry"],
+    });
+    expect(runSync(root).status).toBe(0);
     for (const { file, prefix } of declarationConfigs) {
-      const paths = declarationPaths(prefix, ["private-entry"]);
-      paths["openclaw/plugin-sdk/*"] = [`${prefix}packages/plugin-sdk/dist/src/plugin-sdk/*.d.ts`];
+      const paths = {
+        ...declarationPaths(prefix, ["private-entry"]),
+        "openclaw/plugin-sdk/*": [`${prefix}packages/plugin-sdk/dist/src/plugin-sdk/*.d.ts`],
+        "openclaw/plugin-sdk/stale-entry": [`${prefix}dist/plugin-sdk/stale-entry.d.ts`],
+      };
       writeJsonFile(path.join(root, file), { compilerOptions: { paths } });
     }
+    expect(runSync(root, "--check").status).toBe(1);
     const result = runSync(root);
     expect(result.status, result.stderr).toBe(0);
     for (const { file, prefix } of declarationConfigs) {
