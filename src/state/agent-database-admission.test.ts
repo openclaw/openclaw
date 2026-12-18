@@ -510,7 +510,7 @@ it("opens an unconfigured external store without reconstructing unknown deletion
   expect(await generation.run(generation.source, async () => "opened")).toBe("opened");
   await generation.close();
   expect(fs.readFileSync(pathname)).toEqual(bytes);
-  expect(fs.readdirSync(external).toSorted()).toEqual(["retained.sqlite", "retained.sqlite.seal"]);
+  expect(fs.readdirSync(external).toSorted()).toEqual(["retained.sqlite"]);
   using shared = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath(env), { readOnly: true });
   expect(
     shared.prepare("SELECT name FROM sqlite_schema WHERE name = 'agent_deletion_journal'").get(),

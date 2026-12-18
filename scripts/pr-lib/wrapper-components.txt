@@ -391,6 +391,7 @@ src/agents/sandbox/host-paths.ts
 src/agents/sandbox/network-mode.ts
 src/agents/sandbox/state-owner-path.ts
 src/agents/sanitize-for-prompt.ts
+src/agents/self-hosted-provider-defaults.ts
 src/agents/session-dirs.ts
 src/agents/session-slug.ts
 src/agents/core-tool-facts.ts
@@ -408,6 +409,7 @@ src/agents/tools/automations-tool-name.ts
 src/agents/utility-model-setting.ts
 src/agents/utility-model-selection.ts
 src/agents/utils/git.ts
+src/agents/vendor-model-alias.ts
 src/agents/workspace-access.ts
 src/agents/workspace-default-path.ts
 src/agents/workspace-default.ts
@@ -1340,7 +1342,6 @@ src/infra/sqlite-audit-record-store.ts
 src/infra/sqlite-audit-record.kernel.ts
 src/infra/sqlite-backup.ts
 src/infra/sqlite-busy-timeout.ts
-src/infra/sqlite-clean-close-seal.ts
 src/infra/sqlite-commit-receipt.ts
 src/infra/sqlite-database-admission-context.ts
 src/infra/sqlite-database-admission-descriptor.ts
@@ -1348,7 +1349,6 @@ src/infra/sqlite-database-admission-key.ts
 src/infra/sqlite-database-admission-read.ts
 src/infra/sqlite-database-admission-delta.ts
 src/infra/sqlite-database-admission-record.ts
-src/infra/sqlite-database-admission-seal.ts
 src/infra/sqlite-database-admission-turn.ts
 src/infra/sqlite-database-admission-wait.ts
 src/infra/sqlite-database-admission.ts
@@ -2028,6 +2028,7 @@ src/plugins/status-dependencies-core.ts
 src/plugins/toggle-config.ts
 src/plugins/update-cohort-artifacts.ts
 src/plugins/web-search-install-catalog.ts
+src/process/bounded-line-framer.ts
 src/process/child-memory.ts
 src/process/child-process-tree.ts
 src/process/child-process.ts
@@ -2036,6 +2037,7 @@ src/process/command-process-identity.ts
 src/process/command-reservation-census.ts
 src/process/command-stdin-file.ts
 src/process/darwin-process-inspection.ts
+src/process/decoded-output.ts
 src/process/exec-output.ts
 src/process/exec-result.ts
 src/process/exec-runner.ts
@@ -2053,8 +2055,10 @@ src/process/linux-exec-cgroup.ts
 src/process/linux-oom-score-spawn.ts
 src/process/linux-oom-score.ts
 src/process/output-drain.ts
+src/process/pipe-output.ts
 src/process/process-deadline.ts
 src/process/process-execution-witness.ts
+src/process/release-stdin.ts
 src/process/scoped-child-reaper.ts
 src/process/small-kernel-file.ts
 src/process/spawn-broker/child-completion.ts
@@ -2072,6 +2076,7 @@ src/process/spawn-broker/host.ts
 src/process/spawn-broker/ipc.ts
 src/process/spawn-broker/pipe.ts
 src/process/spawn-broker/protocol.ts
+src/process/spawn-broker/relay-integration.ts
 src/process/spawn-broker/resource-authority.ts
 src/process/spawn-broker/resource-client.ts
 src/process/spawn-broker/resource-host.ts
@@ -2079,11 +2084,30 @@ src/process/spawn-broker/resource-protocol.ts
 src/process/spawn-broker/resource-socket.ts
 src/process/spawn-broker/socket-directory.ts
 src/process/spawn-diagnostics.ts
+src/process/spawn-secret-input.ts
 src/process/spawn-to-file.ts
 src/process/spawn-utils.ts
+src/process/supervisor/adapters/child-stdin.ts
+src/process/supervisor/adapters/env.ts
+src/process/supervisor/adapters/process-events.ts
 src/process/supervisor/cancellation-policy.ts
 src/process/supervisor/darwin-process-command.ts
+src/process/supervisor/inherited-process-lineage.ts
+src/process/supervisor/service-child-cleanup-deadline.ts
+src/process/supervisor/service-child-cleanup-trace.ts
+src/process/supervisor/service-child-control-reader.ts
+src/process/supervisor/service-child-group-anchor-io.ts
+src/process/supervisor/service-child-group-anchor.ts
 src/process/supervisor/service-child-group-ownership.ts
+src/process/supervisor/service-child-output-relay.ts
+src/process/supervisor/service-child-protocol.ts
+src/process/supervisor/service-child-relay-hand-off.ts
+src/process/supervisor/service-child-relay-host.ts
+src/process/supervisor/service-child-relay-preparation.ts
+src/process/supervisor/service-child-relay-retirement.ts
+src/process/supervisor/service-child-relay.ts
+src/process/supervisor/service-child-stdio.ts
+src/process/supervisor/service-child-windows-job-anchor.ts
 src/process/windows-command-line.ts
 src/process/windows-command.ts
 src/projects/project-checkout.ts
@@ -2354,7 +2378,6 @@ src/state/openclaw-database-preflight-state-path.ts
 src/state/openclaw-database-preflight-targets.ts
 src/state/openclaw-database-preflight.messages.ts
 src/state/openclaw-database-preflight.ts
-src/state/openclaw-database-seal-schema.ts
 src/state/openclaw-quarantine-error.ts
 src/state/openclaw-quarantine-store.ts
 src/state/openclaw-schema-versions.ts
