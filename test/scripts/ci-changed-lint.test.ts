@@ -46,7 +46,6 @@ vi.mock("../../scripts/test-projects.test-support.mts", async (importOriginal) =
     await importOriginal<typeof import("../../scripts/test-projects.test-support.mts")>();
   return {
     ...original,
-    // Repository cases prove stripe placement; synthetic workspaces prove real reachability.
     resolveImportGraphDependents: (
       ...args: Parameters<typeof original.resolveImportGraphDependents>
     ) =>
@@ -165,7 +164,6 @@ describe("CI changed lint", () => {
     ]) {
       expect(() => createOxlintFileScope(files, cwd)).toThrow("canonical source paths");
     }
-    // Existing selections carry admitted facts; a later worker must reject a missing source.
     unlinkSync(path.join(cwd, "packages/example/callee.ts"));
     expect(
       fileScope
@@ -317,7 +315,6 @@ describe("CI changed lint", () => {
       write("src/changed.ts", "export const changed = 1;\n");
       mkdirSync(path.join(cwd, "ui"));
       mkdirSync(path.join(cwd, "packages"));
-      // This preexisting violation belongs to the full lane, outside the changed dependency graph.
       write(`${consumerDir}/unrelated.ts`, "Promise.resolve(1);\n");
       const sourceUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
       const driver = `
@@ -525,12 +522,12 @@ describe("CI changed lint", () => {
     "extensions/whatsapp/browser/settings.tsx",
     "extensions/clawrouter/src/control-ui.tsx",
     "extensions/x/src/control-ui.tsx",
-    "config/plugin-ui-createEffect-baseline.txt",
+    "scripts/check-control-ui-controllers.mts",
   ])("retains the controller guard and staged scope when CI splits lint for %s", (file) => {
     for (const staged of [false, true]) {
       expect(controllerCommand(file, "unavailable-base", staged)?.args).toEqual([
         "check:control-ui-controllers",
-        ...(staged ? ["--staged"] : ["--base", "unavailable-base", "--no-merge-base"]),
+        ...(staged ? ["--staged"] : []),
       ]);
     }
   });
@@ -552,21 +549,6 @@ describe("CI changed lint", () => {
           },
         ).trim();
       write("ui/src/view.ts", "export {};\n");
-      for (const pattern of [
-        "createEffect",
-        "untrack",
-        "addEventListener",
-        "querySelector",
-        "flush",
-        "getOwner",
-        "runWithOwner",
-        "onCleanup",
-        "manualImport",
-      ]) {
-        for (const surface of ["control-ui", "plugin-ui"]) {
-          write(`config/${surface}-${pattern}-baseline.txt`, "");
-        }
-      }
       git(source, ["init"]);
       git(source, ["add", "."]);
       git(source, ["commit", "-m", "base"]);

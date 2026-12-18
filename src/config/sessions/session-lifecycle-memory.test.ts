@@ -136,6 +136,7 @@ function harness(failCommit = false) {
     }),
   };
   const hook: NonNullable<AgentHarness["withSessionDeletion"]> = async (params, run) => {
+    expect(params.sessionKey).toBe(sessionKey);
     params.assertCurrent();
     return run(mutation);
   };
@@ -220,10 +221,11 @@ describe("memory lifecycle production acquisition", () => {
     async (failCommit) => {
       const owner = await fixture();
       const externalOwner = harness(failCommit);
+      const requested = sessionKey.toUpperCase();
       const remove = () =>
         deleteSessionEntryLifecycle({
           ...scope,
-          target,
+          target: { canonicalKey: requested, storeKeys: [requested] },
           archiveTranscript: false,
           expectedSessionId: "session-1",
         });

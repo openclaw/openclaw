@@ -129,7 +129,7 @@ export class SessionManagerHydration extends SessionManagerCore {
 
   private async hydrateSessionTarget(
     target: SessionTranscriptRuntimeTarget,
-    mode: "retarget" | "reload" | "complete" | SessionManagerTranscriptCohort,
+    mode: "retarget" | "reload" | "complete" | "compaction" | SessionManagerTranscriptCohort,
     signal?: AbortSignal,
   ): Promise<boolean> {
     const cohort = typeof mode === "object" ? mode : undefined;
@@ -144,7 +144,12 @@ export class SessionManagerHydration extends SessionManagerCore {
     const prior = recovery ? undefined : this.captureTranscriptView();
     const hydration = prepareSessionManagerHydration(capturedTarget, {
       caller: mode === "complete" ? "model-complete" : "model-reload",
-      limits: mode === "complete" ? undefined : this.boundedContextLimits,
+      limits:
+        mode === "complete"
+          ? undefined
+          : mode === "compaction"
+            ? { compaction: true }
+            : this.boundedContextLimits,
       signal,
       manager: this,
       retarget:
@@ -239,6 +244,12 @@ export class SessionManagerHydration extends SessionManagerCore {
       return;
     }
     await this.hydrateSessionTarget(this.persistenceTarget, "reload", signal);
+  }
+
+  async loadCompactionHistory(signal?: AbortSignal): Promise<void> {
+    if (this.persistenceTarget) {
+      await this.hydrateSessionTarget(this.persistenceTarget, "compaction", signal);
+    }
   }
 
   protected async ensureCompletePersistedHistoryAsync(): Promise<void> {

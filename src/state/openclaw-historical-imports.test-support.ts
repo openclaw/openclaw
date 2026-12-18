@@ -50,6 +50,10 @@ export function agentV19Schema(): string {
     .replace("  legacy_acp_migration_json TEXT,\n", "")
     .replace(/CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_label[^;]*;\n\n/u, "")
     .replace(/CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_entry_not_valid[^;]*;\n\n/u, "")
+    .replace(
+      /CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references[^;]*;\n\n/u,
+      "",
+    )
     .replace("  canonical_ready TEXT,\n", "")
     .replace(/\n-- Processing completion is separate from input consumption;[\s\S]*$/u, "");
   return omitFrozenSqlSection(

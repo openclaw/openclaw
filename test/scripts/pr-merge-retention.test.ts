@@ -227,7 +227,6 @@ describePosix("native merge resource retention", () => {
       }
       if (entry === "finalized") {
         f.git(["remote", "set-url", "origin", "https://github.com/fixture/repo.git"]);
-        // Finalized-task admission reads the advertised origin, not a fixture transport URL.
         f.git(["config", "--unset-all", `url.file://${f.remote}.insteadOf`]);
       }
       try {

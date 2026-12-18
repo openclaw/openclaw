@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -12,6 +13,7 @@ import {
   registerPluginInteractiveHandler,
 } from "openclaw/plugin-sdk/plugin-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
   clearRuntimeConfigSnapshot,
@@ -1392,8 +1394,9 @@ describe("createTelegramBot", () => {
         const payload = requireValue(replySpy.mock.calls[0]?.[0], "rich mention payload");
         expect(payload.RawBody).toBe(`/not_a_command **hello**\n${label}${typed}`);
         expect(payload.BodyForAgent).toContain(label);
+        // A forwarded burst is someone else's text: it reaches the agent but is never command text.
         expect(payload.commandText).toBe(
-          `/not_a_command **hello**\n${" ".repeat(label.length)}${typed}`,
+          forwarded ? "" : `/not_a_command **hello**\n${" ".repeat(label.length)}${typed}`,
         );
       } finally {
         flush?.();
@@ -1587,6 +1590,50 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-plugin-1");
   });
 
+  it.each(["tgcmd:/usage cost", "/usage: cost"])(
+    "keeps a Cost button pending until its replay key is saved (%s)",
+    async (data) => {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const writing = createDeferred<void>();
+      const saved = createDeferred<void>();
+      const commit = messageDispatchDedupe.commitTelegramMessageDispatchReplay;
+      using save = vi.spyOn(messageDispatchDedupe, "commitTelegramMessageDispatchReplay");
+      save.mockImplementationOnce(async (params) => {
+        writing.resolve();
+        await saved.promise;
+        await commit(params);
+      });
+      replySpy.mockImplementation(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const turn = opts?.turnAdoptionLifecycle;
+        readReplyInputLane(turn)?.release();
+        await turn?.onAdopted();
+        return undefined;
+      });
+      const press = (id: string, update_id: number) => {
+        const ctx = makeCallbackRetryContext({ id, data, messageId: 10 });
+        const update = { update_id, callback_query: ctx.callbackQuery };
+        return runWithTelegramSpooledReplayUpdate(update, () =>
+          getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
+        );
+      };
+      const replay = await press("cost", 7821);
+      try {
+        await writing.promise;
+        expect(replay.deferredWork?.isSettled()).toBe(false);
+      } finally {
+        saved.resolve();
+      }
+      await expect(replay.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+      await (
+        await press("cost", 7822)
+      ).deferredWork?.task;
+      await (
+        await press("new-cost", 7823)
+      ).deferredWork?.task;
+      expect(replySpy).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("respects native command callback ownership", async () => {
     const pluginHandler = vi.fn(async () => ({ handled: true }));
     expect(
@@ -1597,9 +1644,27 @@ describe("createTelegramBot", () => {
       }),
     ).toEqual({ ok: true });
     await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
-    await getCallbackHandler()(
-      makeCallbackRetryContext({ id: "cbq-command-1", data: "tgcmd:/fast status", messageId: 10 }),
+    const events: string[] = [];
+    replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      const turn = opts?.turnAdoptionLifecycle;
+      turn?.onDeferred?.();
+      await setImmediate();
+      events.push("adopt");
+      await turn?.onAdopted();
+      return undefined;
+    });
+    const ctx = makeCallbackRetryContext({
+      id: "cbq-command-1",
+      data: "tgcmd:/fast status",
+      messageId: 10,
+    });
+    const update = { update_id: 7824, callback_query: ctx.callbackQuery };
+    const replay = await runWithTelegramSpooledReplayUpdate(update, () =>
+      getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
     );
+    events.push("return");
+    await replay.deferredWork?.task;
+    expect(events).toEqual(["adopt", "return"]);
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-command-1");
     expect(replySpy).toHaveBeenCalledTimes(1);
     const payload = requireValue(replySpy.mock.calls.at(0), "replySpy call")[0];

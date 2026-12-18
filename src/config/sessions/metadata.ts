@@ -109,6 +109,7 @@ export function deriveSessionMetaPatch(params: {
   existing?: SessionEntry;
   groupResolution?: GroupKeyResolution | null;
   skipSystemEventOrigin?: boolean;
+  keepDeliveryRoute?: boolean;
 }): Partial<SessionEntry> | null {
   return projectSessionMetaPatch({
     ...params,
@@ -120,6 +121,7 @@ export function prepareSessionMetaPatch(params: {
   ctx: MsgContext;
   groupResolution?: GroupKeyResolution | null;
   skipSystemEventOrigin?: boolean;
+  keepDeliveryRoute?: boolean;
 }): PreparedSessionMetaPatch {
   const sourceChannel = normalizeMessageChannel(
     params.ctx.Provider ?? params.ctx.Surface ?? params.ctx.OriginatingChannel,
@@ -153,9 +155,11 @@ export function prepareSessionMetaPatch(params: {
         ? normalizeOptionalString(params.ctx.ThreadLabel)
         : undefined,
     clearAvatar: params.ctx.ConversationAvatar === "",
-    origin: deriveSessionOrigin(params.ctx, {
-      skipSystemEventOrigin: params.skipSystemEventOrigin,
-    }),
+    origin: params.keepDeliveryRoute
+      ? undefined
+      : deriveSessionOrigin(params.ctx, {
+          skipSystemEventOrigin: params.skipSystemEventOrigin,
+        }),
     internalTurn:
       params.ctx.InternalTurnSource !== undefined ||
       sourceChannel === INTERNAL_MESSAGE_CHANNEL ||

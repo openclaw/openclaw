@@ -179,7 +179,6 @@ syncBuiltinESMExports();
           "test/vitest/vitest.ui-e2e.config.ts",
           "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts",
         ],
-        // This preload replaces only I/O; it does not install a TypeScript loader.
         fixtureEnv({ NODE_OPTIONS: `--import=${preload}` }),
       );
       expect(result.error, result.stderr).toBeUndefined();
@@ -226,7 +225,6 @@ it("case ${index}", () => {
         );
       }
       if (outcome === "bootstrap-failure") {
-        // Reject the first CLI import before assertions; infrastructure must stop admission.
         files.write(
           "preload.mjs",
           `import fs from "node:fs";
@@ -272,7 +270,6 @@ registerHooks({load(url, context, nextLoad) {
         expect(result.signal === "SIGTERM" || result.status === 143, result.stderr).toBe(true);
         expect(receipts).toHaveLength(1);
       } else {
-        // The first shard fails, later shards pass: success must not erase that failure.
         expect(result.status, result.stderr).toBe(1);
         expect(receipts.map(({ index }) => index).toSorted((left, right) => left - right)).toEqual([
           0, 1, 2, 3,

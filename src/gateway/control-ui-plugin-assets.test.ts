@@ -732,60 +732,57 @@ it("serves profile-bound cookie assets with a replaced profile catalog", async (
   });
 });
 
-it.each(["response closure"] as const)(
-  "refuses asset disclosure after %s during profile preparation",
-  async () => {
-    await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
-      await withConfig(async () => {
-        activateFixture();
-        const entry = (await listControlUiPluginCatalog()).plugins[0]!;
-        const profile = ensureProfileForEmail("reader@example.test");
-        const prepared = createDeferred();
-        const resume = createDeferred();
-        const prepare = userProfileCatalog.prepareUserProfileCatalog;
-        const preparation = vi
-          .spyOn(userProfileCatalog, "prepareUserProfileCatalog")
-          .mockImplementationOnce(async () => {
-            const catalog = await prepare();
-            prepared.resolve();
-            await resume.promise;
-            return catalog;
-          });
-        const currentAuth = AUTH_TOKEN;
-        const request = createRequest({
-          path: entry.entryUrl,
-          headers: { cookie: cookieForGrant({ profileId: profile.id }) },
+it("refuses asset disclosure after response closure during profile preparation", async () => {
+  await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
+    await withConfig(async () => {
+      activateFixture();
+      const entry = (await listControlUiPluginCatalog()).plugins[0]!;
+      const profile = ensureProfileForEmail("reader@example.test");
+      const prepared = createDeferred();
+      const resume = createDeferred();
+      const prepare = userProfileCatalog.prepareUserProfileCatalog;
+      const preparation = vi
+        .spyOn(userProfileCatalog, "prepareUserProfileCatalog")
+        .mockImplementationOnce(async () => {
+          const catalog = await prepare();
+          prepared.resolve();
+          await resume.promise;
+          return catalog;
         });
-        const response = makeMockHttpResponse();
-        const operation = handleControlUiPluginAssetRequest(request, response.res, {
-          auth: currentAuth,
-          getResolvedAuth: () => currentAuth,
-          basePath: "",
-        });
-        try {
-          await awaitGateBeforeSettlement(
-            prepared.promise,
-            operation,
-            "asset request completed before profile preparation",
-          );
-          response.res.destroy();
-          resume.resolve();
-          expect(await operation).toBe(true);
-          expect(response.end).not.toHaveBeenCalled();
-        } finally {
-          resume.resolve();
-          try {
-            await operation;
-          } finally {
-            preparation.mockRestore();
-            response.res.destroy();
-            request.destroy();
-          }
-        }
+      const currentAuth = AUTH_TOKEN;
+      const request = createRequest({
+        path: entry.entryUrl,
+        headers: { cookie: cookieForGrant({ profileId: profile.id }) },
       });
+      const response = makeMockHttpResponse();
+      const operation = handleControlUiPluginAssetRequest(request, response.res, {
+        auth: currentAuth,
+        getResolvedAuth: () => currentAuth,
+        basePath: "",
+      });
+      try {
+        await awaitGateBeforeSettlement(
+          prepared.promise,
+          operation,
+          "asset request completed before profile preparation",
+        );
+        response.res.destroy();
+        resume.resolve();
+        expect(await operation).toBe(true);
+        expect(response.end).not.toHaveBeenCalled();
+      } finally {
+        resume.resolve();
+        try {
+          await operation;
+        } finally {
+          preparation.mockRestore();
+          response.res.destroy();
+          request.destroy();
+        }
+      }
     });
-  },
-);
+  });
+});
 
 it("retains advertised revisions and receipts only for the exact backend owner", async () => {
   const fixture = activateFixture();

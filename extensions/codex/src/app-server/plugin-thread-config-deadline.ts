@@ -106,16 +106,18 @@ async function buildCodexPluginThreadConfigWithinDeadline(
   signal.throwIfAborted();
   const timeoutMs = resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs);
   const deadlineMs = performance.now() + timeoutMs;
+  const searchDeadlineMs = deadlineMs - timeoutMs / 2;
   let requestTimedOut = false;
   const boundedRequest: CodexPluginRuntimeRequest = async (method, requestParams) => {
-    const remainingTimeoutMs = deadlineMs - performance.now();
+    const search = method === "plugin/search";
+    const remainingTimeoutMs = (search ? searchDeadlineMs : deadlineMs) - performance.now();
     if (requestTimedOut || remainingTimeoutMs <= 0) {
       throw new CodexPluginThreadConfigDeadlineError();
     }
     try {
       return await request(method, requestParams, { timeoutMs: remainingTimeoutMs, signal });
     } catch (error) {
-      requestTimedOut ||= isCodexPluginThreadConfigTimeoutError(error);
+      requestTimedOut ||= !search && isCodexPluginThreadConfigTimeoutError(error);
       throw error;
     }
   };
@@ -126,6 +128,7 @@ async function buildCodexPluginThreadConfigWithinDeadline(
       promise: (async () => {
         const config = await buildCodexPluginThreadConfig({
           ...buildParams,
+          searchDeadlineMs,
           request: boundedRequest,
         });
         const result = transform ? await transform(config, boundedRequest) : config;

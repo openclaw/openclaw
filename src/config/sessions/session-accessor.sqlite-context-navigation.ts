@@ -23,6 +23,7 @@ export function readBoundedRetentionRanges(
   projection: CurrentTranscriptProjection,
   rows: Array<{ event: TranscriptEvent; seq: number }>,
   headerOffset: number,
+  detachedSequences?: ReadonlySet<number>,
 ): SessionTranscriptBoundedActiveContext["firstKeptRanges"] {
   const sequences = new Map<string, number>();
   const cuts = rows.flatMap(({ event, seq }, endIndex) => {
@@ -90,6 +91,9 @@ export function readBoundedRetentionRanges(
       } else {
         end = middle;
       }
+    }
+    while (start < cut.endIndex && detachedSequences?.has(rows[start]!.seq)) {
+      start++;
     }
     ranges.set(cut.id, {
       startIndex: start + headerOffset,

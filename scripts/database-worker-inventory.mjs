@@ -5,16 +5,13 @@ import path from "node:path";
 import { format } from "oxfmt";
 import * as ts from "typescript/ast";
 import { normalizeChangedPath } from "./lib/changed-path-facts.mjs";
+import { loadCheckSources } from "./lib/check-sources.mts";
 import { inspectDatabaseWorkerBoundaries } from "./lib/database-worker-compat.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import {
-  createNativeTypeScriptParser,
-  reportNativeTypeScriptPhase,
-} from "./lib/native-typescript.mts";
-import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
+import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 
 const defaultRoot = path.resolve(import.meta.dirname, "..");
-const outputPath = "docs/reference/database-schemas/worker-access-inventory.md";
+const outputPath = "contributing/reference/database-schemas/worker-access-inventory.md";
 const primitives = new Map([
   ["executeSqliteQuerySync", "Q"],
   ["executeSqliteQueryTakeFirstSync", "F"],
@@ -461,6 +458,23 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/templates/script-review.kernel.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readTemplateScriptsInDatabase", "saveTemplateScriptsInDatabase"],
+        evidence:
+          "Only templateScripts.read and templateScripts.save in the agent execution worker call these queries. The script review adapter imports the receipt type only.",
+      },
+      {
+        tier: "T3",
+        operations: ["deleteTemplateScriptsInDatabase"],
+        evidence:
+          "Only commitSessionAgentPurgeInDatabase calls this cleanup in the same transaction as deleteAgentToolUsageInDatabase, under the agent worker or native maintenance owner.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/tool-usage.kernel.ts",
     [
       {
@@ -707,7 +721,13 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["readRawDeltaInTransaction"],
         evidence:
-          "The database wrapper is called by session-history-read-operation.worker.ts and the execution-worker rawDelta operation. The projection wrapper is called only by history-query within the transcript worker reader lifetime. The unused native facade has only internal reexports; SDK delta readers use the async reader owner.",
+          "The database wrapper is called by session-history-read-operation.worker.ts and the execution-worker rawDelta operation. The projection wrapper is called by readTranscriptDisplayDeltaFromProjection in this module within the transcript worker reader lifetime. The unused native facade has only internal reexports; SDK delta readers use the async reader owner.",
+      },
+      {
+        tier: "T3",
+        operations: ["readTranscriptDisplayDeltaFromProjection"],
+        evidence:
+          "Projection callers are the readonly history reader and transcript-read-kernel selection reader. The latter is constructed only by the former, whose sole production constructor is gateway/session-history-worker-reader.ts inside session-transcript.worker.ts.",
       },
     ],
   ],
@@ -757,7 +777,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["readTranscriptDisplayDeltaFromProjection"],
         evidence:
-          "Projection callers are the readonly history reader and transcript-read-kernel selection reader. The latter is constructed only by the former, whose sole production constructor is gateway/session-history-worker-reader.ts inside session-transcript.worker.ts.",
+          "Historical snapshots before the raw-delta owner move keep this helper in history-query. Both snapshots use the current analyzer: preserve its worker-only classification here as well as at the current path. Its readonly history reader and transcript-read-kernel callers run inside the session-transcript worker reader lifetime.",
       },
     ],
   ],
@@ -1201,6 +1221,17 @@ const reviewedOperations = new Map([
         operations: ["persistAgentSchemaMetadata"],
         evidence:
           "Only openclaw-agent-db-schema-helpers.ts and openclaw-agent-db-schema.ts call this schema admission/migration writer.",
+      },
+    ],
+  ],
+  [
+    "src/state/openclaw-agent-session-window-repair.ts",
+    [
+      {
+        tier: "T2",
+        operations: ["hasSessionWindowOrphans", "repairSessionWindowOrphans"],
+        evidence:
+          "Version migration and Doctor repair only: openclaw-agent-db-schema.ts ensureAgentSchema calls both only when a pending migration crosses the session_windows validation version; doctor-migration-backup.ts probes before its pre-migration backup; state-migrations.session-window-repair.ts and state-migrations.media-persistence.ts repair under Doctor maintenance.",
       },
     ],
   ],
@@ -2486,9 +2517,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["loadMemorySourceFileState", "refreshMemorySessionSourceState"],
+        operations: [
+          "loadMemorySourceFileState",
+          "refreshMemorySourceState",
+          "restoreMemoryFileProvenance",
+        ],
         evidence:
-          "manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata are the only runtime callers. Source synchronization and inspection await MemoryIndexDatabase.readSourceState; the kernel remains directly callable only by isolated tests.",
+          "manager-publication.worker.ts and the reviewed PostgreSQL publication worker own source.refresh and source.restoreFileProvenance; manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata own reads. Source synchronization and inspection await MemoryIndexDatabase operations; the kernels remain directly callable only by isolated tests.",
       },
     ],
   ],
@@ -3603,11 +3638,9 @@ const reviewedOperations = new Map([
         operations: [
           "appendSqliteTrajectoryRuntimeEventsWithWriter",
           "prepareSqliteTrajectoryRuntimeWindow",
-          "trimGuardedTrajectoryWindow",
-          "trajectoryWindowBytes",
         ],
         evidence:
-          "Durable sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. Its append kernel is the sole caller of the private window preparation helper. Incognito sinks append through the session actor memory backend without SQLite. Synchronous fixture append and retention exist only in runtime-store.test-support.ts.",
+          "PostgreSQL sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. SQLite capture and retention use session logs. SQL fixtures seed legacy events in runtime-store.test-support.ts.",
       },
       {
         tier: "T3",
@@ -3653,7 +3686,6 @@ const workerModules = new Set([
   "src/config/sessions/session-cold-storage-payload-read.ts",
   "src/boards/sqlite-board-store.kernel.ts",
   "src/infra/session-cost-usage-cache.kernel.ts",
-  "src/trajectory/runtime-retention.sqlite.ts",
   "src/config/sessions/session-reaction-store.read.ts",
   "src/config/sessions/session-sharing-store.native.ts",
   "src/config/sessions/session-participation-queue.kernel.ts",
@@ -4105,15 +4137,12 @@ function findCalls(source) {
   return calls;
 }
 
-export function loadInventorySources(root = defaultRoot, ref = "", staged = false) {
+export function loadInventorySources(root = defaultRoot, staged = false) {
   const roots = ["src", "extensions", "packages", "scripts"];
-  const snapshot = ref !== "" || staged;
   const result = spawnSync(
-    snapshot ? "git" : "rg",
-    snapshot
-      ? ref
-        ? ["ls-tree", "-r", "--name-only", "-z", ref, "--", ...roots]
-        : ["ls-files", "-z", "--", ...roots]
+    staged ? "git" : "rg",
+    staged
+      ? ["ls-files", "-z", "--", ...roots]
       : [
           "--files",
           "--null",
@@ -4126,7 +4155,7 @@ export function loadInventorySources(root = defaultRoot, ref = "", staged = fals
         ],
     { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   );
-  if (result.error || (result.status !== 0 && result.status !== 1)) {
+  if (result.error || (result.status !== 0 && (staged || result.status !== 1))) {
     throw result.error ?? new Error(result.stderr || "SQLite inventory source scan failed");
   }
   const sourceFiles = result.stdout
@@ -4138,52 +4167,34 @@ export function loadInventorySources(root = defaultRoot, ref = "", staged = fals
         !excluded.test(file) &&
         !testSuites.has(file),
     );
-  return snapshot
-    ? loadRatchetSources(root, sourceFiles, ref)
+  return staged
+    ? loadCheckSources(root, sourceFiles)
     : new Map(sourceFiles.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
 }
 
-/** @param {{ observer?: import("./lib/native-typescript.mts").NativeTypeScriptObserver }} [options] */
-export function inventory(
-  root = defaultRoot,
-  ref = "",
-  staged = false,
-  texts = loadInventorySources(root, ref, staged),
-  options = {},
-) {
-  const { observer } = options;
-  using parser = createNativeTypeScriptParser({
-    cwd: root,
-    observer: observer && ((phase, facts) => observer(`syntax.${phase}`, facts)),
-  });
-  const pattern = new RegExp([...primitives.keys()].join("|"));
+export function inventory(root = defaultRoot, texts = loadInventorySources(root)) {
   const compatibility = inspectDatabaseWorkerBoundaries(
     root,
     texts,
     (file, operation) => classify(file, operation).tier !== "T1",
     classifyKnownEntry,
-    !ref,
-    observer && ((phase, facts) => observer(`semantic.${phase}`, facts)),
   );
-  if (!ref && compatibility.violations.length > 0) {
-    throw new Error(
-      "Deprecated synchronous SQLite compatibility guard failed:\n" +
-        compatibility.violations.join("\n"),
-    );
+  if (compatibility.violations.length > 0) {
+    throw new Error("SQLite worker boundary check failed:\n" + compatibility.violations.join("\n"));
   }
+  const pattern = new RegExp([...primitives.keys()].join("|"));
   const files = [...texts.keys()].filter((file) => pattern.test(texts.get(file)));
-  reportNativeTypeScriptPhase(observer, "syntax.inputs", { files: files.length });
+  using parser = createNativeTypeScriptParser({ cwd: root });
   const sources = parser.parseSourceFiles(
     files.map((fileName) => ({ fileName, text: texts.get(fileName) })),
   );
   const invalidSource = parser.getSyntacticDiagnostics()[0];
-  parser.checkpoint?.("diagnostics");
   if (invalidSource) {
     throw new Error(
       `Cannot inventory invalid syntax in ${path.relative(root, invalidSource.fileName ?? root)}`,
     );
   }
-  const rows = files
+  return files
     .flatMap((file, index) => {
       const calls = findCalls(sources[index]);
       /** @type {Map<string, {
@@ -4243,8 +4254,6 @@ export function inventory(
         a.owner.localeCompare(b.owner, "en") ||
         a.file.localeCompare(b.file, "en"),
     );
-  parser.checkpoint?.("walk-classify");
-  return rows;
 }
 
 function totals(rows) {
@@ -4370,23 +4379,11 @@ function render(rows) {
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const args = process.argv.slice(2);
-  const snapshot = args.length === 2 && args[0] === "--json" && args[1] === "--snapshot";
-  if (!snapshot && (args.length !== 1 || !["--write", "--check", "--json"].includes(args[0]))) {
-    console.error(
-      "Usage: node scripts/database-worker-inventory.mjs --write|--check|--json [--snapshot]",
-    );
+  if (args.length !== 1 || !["--write", "--check", "--json"].includes(args[0])) {
+    console.error("Usage: node scripts/database-worker-inventory.mjs --write|--check|--json");
     process.exitCode = 2;
   } else {
-    /** @type {{ root: string; ref: string; staged: boolean; sources: [string, string][]; trace: boolean } | undefined} */
-    const request = snapshot ? JSON.parse(fs.readFileSync(0, "utf8")) : undefined;
-    const rows = request
-      ? inventory(request.root, request.ref, request.staged, new Map(request.sources), {
-          observer: request.trace
-            ? (phase, facts) =>
-                console.error("[inventory-phase] " + JSON.stringify({ phase, facts }))
-            : undefined,
-        })
-      : inventory();
+    const rows = inventory();
     if (args[0] === "--json") {
       console.log(
         JSON.stringify(

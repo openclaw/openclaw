@@ -10,7 +10,6 @@ import {
 import { LruCache } from "../infra/lru-cache.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
-import type { SqliteIntegrityCheck } from "../infra/sqlite-integrity.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
 import {
@@ -277,7 +276,7 @@ export function releaseOpenClawAgentDatabaseLease(
     );
     if (closeOutcome === undefined) {
       if (held) {
-        clearAgentDatabaseLeaseVerifications(database, held.path);
+        clearAgentDatabaseLeaseVerifications(database, held.path, "unhealthy-close");
       }
       executeSqliteQuerySync(
         database,
@@ -476,12 +475,6 @@ export function prepareOpenClawAgentDatabaseWorkerLease(
   validation?: OpenClawAgentDatabaseValidation;
   existingIdentity?: DatabaseFileIdentity;
   integrityRevoked?: boolean;
-  startupIntegrityRequired?: boolean;
-  startupRepair?: (
-    check: SqliteIntegrityCheck,
-    error: unknown,
-    assertCurrent: () => void,
-  ) => boolean;
   claim(onVerification?: OpenClawAgentIntegrityVerificationReceiver): string;
 } {
   const database = { ...sharedDatabase };
@@ -589,7 +582,7 @@ export function assertNoOpenClawAgentDatabaseLeases(
     for (const row of readAgentDatabaseLeases(database.db)) {
       const staleReason = staleReasonFor(row);
       if (staleReason) {
-        clearAgentDatabaseLeaseVerifications(database.db, row.path);
+        clearAgentDatabaseLeaseVerifications(database.db, row.path, "exited");
         executeSqliteQuerySync(
           database.db,
           db.deleteFrom("agent_database_leases").where("lease_id", "=", row.lease_id),
@@ -623,7 +616,7 @@ function assertNoExistingAgentDatabaseLeases(
     for (const row of readAgentDatabaseLeases(db)) {
       const staleReason = staleReasonFor(row);
       if (staleReason) {
-        clearAgentDatabaseLeaseVerifications(db, row.path);
+        clearAgentDatabaseLeaseVerifications(db, row.path, "exited");
         executeSqliteQuerySync(
           db,
           query.deleteFrom("agent_database_leases").where("lease_id", "=", row.lease_id),

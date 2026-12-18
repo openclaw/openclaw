@@ -88,7 +88,30 @@ suite.define(() => {
           await expect.poll(() => follow.isChecked()).toBe(true);
           await stream.hover();
           const tailRow = await readingPosition();
-          await page.mouse.wheel(0, -1200);
+          const wheel = await stream.evaluateHandle((element) => {
+            const state = { settled: false };
+            element.addEventListener(
+              "wheel",
+              () => {
+                const start = element.scrollTop;
+                const onScrollEnd = () => {
+                  if (element.scrollTop < start) {
+                    state.settled = true;
+                    element.removeEventListener("scrollend", onScrollEnd);
+                  }
+                };
+                element.addEventListener("scrollend", onScrollEnd);
+              },
+              { once: true },
+            );
+            return state;
+          });
+          try {
+            await page.mouse.wheel(0, -1200);
+            await expect.poll(() => wheel.evaluate((state) => state.settled)).toBe(true);
+          } finally {
+            await wheel.dispose();
+          }
           await expect.poll(() => follow.isChecked()).toBe(false);
           let previous: Awaited<ReturnType<typeof readingPosition>>;
           await expect
@@ -135,6 +158,7 @@ suite.define(() => {
         await page.waitForURL("**/settings/about", { waitUntil: "commit" });
         await page.locator("openclaw-about-page").waitFor();
         await stream.waitFor({ state: "detached" });
+        await page.requestGC();
         await page.goBack({ waitUntil: "commit" });
         await page.waitForURL("**/logs", { waitUntil: "commit" });
         await expectReader(beforeBack);
@@ -149,6 +173,7 @@ suite.define(() => {
         await page.waitForURL("**/settings/about", { waitUntil: "commit" });
         await page.locator("openclaw-about-page").waitFor();
         await stream.waitFor({ state: "detached" });
+        await page.requestGC();
         await page.goForward({ waitUntil: "commit" });
         await page.waitForURL("**/logs", { waitUntil: "commit" });
         await expectReader(beforeForward);

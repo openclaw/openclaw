@@ -235,7 +235,7 @@ export async function applySystemAgentSetup(
       config: onboardingSourceConfig,
       workspace: setupWorkspace,
       baseConfig: onboardingSourceConfig,
-      firstAgent: params.firstAgent ?? { name: "main" },
+      firstAgent: params.firstAgent,
       expectedConfigHash: configHashBefore ?? null,
       beforePersistentApply,
     });

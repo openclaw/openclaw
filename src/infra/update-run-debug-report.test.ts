@@ -11,7 +11,6 @@ function build(steps: Parameters<typeof createUpdateRunRecordFixture>[1]["steps"
   return buildUpdateRunDebugReport(
     createUpdateRunRecordFixture(runId, {
       trigger: "control-ui",
-      status: "failed",
       createdAtMs: 0,
       finishedAtMs: 60_000,
       target: { channel: "stable", kind: "package", installationMethod: "npm-global" },

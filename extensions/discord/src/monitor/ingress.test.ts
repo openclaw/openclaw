@@ -10,10 +10,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { APIMessage } from "discord-api-types/v10";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { ChannelIngressQueue } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -21,8 +18,10 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAsyncGate } from "../../../test-support/async-gate.test-support.js";
+import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import * as ingressRuntime from "./ingress.js";
 import type { DiscordIngressLifecycle } from "./ingress.js";
 const createDiscordIngressMonitor = ingressRuntime.createDiscordIngressMonitor;
@@ -69,14 +68,39 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
+  const errors: unknown[] = [];
+  const stopped = await Promise.allSettled(
+    Array.from(monitors, async (monitor) => {
+      await monitor.stop();
+    }),
+  );
+  errors.push(
+    ...stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+  );
+  monitors.clear();
   try {
-    await Promise.all(Array.from(monitors, (monitor) => monitor.stop()));
-  } finally {
-    monitors.clear();
     resetGlobalHookRunner();
-    closeOpenClawStateDatabaseForTest();
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    await sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+      path.join(stateDir, "state", "openclaw.sqlite"),
+    );
     await fs.rm(stateDir, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
     vi.restoreAllMocks();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Discord ingress fixture cleanup failed");
   }
 });
 
@@ -372,4 +396,33 @@ describe("Discord durable ingress", () => {
       expect(recoveredDispatch).toHaveBeenCalledTimes(owner === "replacement" ? 1 : 0);
     },
   );
+});
+
+describe("Discord ingress fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  async function exerciseFixture(fail: boolean) {
+    const entry = observeFixture(stateDir);
+    const delivered = createDeferred<void>();
+    const monitor = createMonitor(async (_event, lifecycle) => {
+      await lifecycle.onAdopted();
+      delivered.resolve();
+    });
+    const stop = monitor.stop;
+    monitor.stop = async () => {
+      await stop();
+      entry.stopped();
+    };
+    await monitor.accept(createRawMessage(fail ? "cleanup-failure" : "cleanup-success"));
+    await delivered.promise;
+    await entry.finish(fail ? new Error("expected fixture body failure") : undefined);
+  }
+
+  it("closes its database before removing a successful fixture", async () => {
+    await exerciseFixture(false);
+  });
+
+  it.fails("closes its database before removing a failed fixture", async () => {
+    await exerciseFixture(true);
+  });
 });

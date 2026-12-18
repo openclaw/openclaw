@@ -3,7 +3,11 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { requireGit } from "../agents/worktrees/git.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { importCarriedWork, listCarryCheckouts } from "./session-workspace-carry.js";
+import {
+  CarryWorkRefusedError,
+  importCarriedWork,
+  listCarryCheckouts,
+} from "./session-workspace-carry.js";
 
 const commit = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit"];
 
@@ -21,15 +25,18 @@ it("refuses an unrelated branch even when its clone has the project tip", async 
     await requireGit(checkout, [...commit, "--allow-empty", "-m", "Unrelated work"]);
 
     const refName = "refs/openclaw/carry/review";
-    await expect(
+    const carry = (checkoutPath: string) =>
       importCarriedWork({
         source: { kind: "host", workspaceDir: state.workspaceDir },
-        checkout: "checkout",
+        checkout: checkoutPath,
         projectRoot: project,
         refName,
         assertCurrent() {},
-      }),
-    ).rejects.toThrow("shares no history");
+      });
+    const unrelated = carry("checkout");
+    await expect(unrelated).rejects.toBeInstanceOf(CarryWorkRefusedError);
+    await expect(unrelated).rejects.toThrow("shares no history");
+    await expect(carry("../project")).rejects.toBeInstanceOf(CarryWorkRefusedError);
     expect(await requireGit(project, ["for-each-ref", "--format=%(refname)", refName])).toBe("");
   });
 });
@@ -75,15 +82,15 @@ it.each(routes)(
       try {
         expect(await requireGit(checkout, ["rev-parse", "HEAD"])).toBe(secret);
 
-        await expect(
-          importCarriedWork({
-            source: { kind: "host", workspaceDir: state.workspaceDir },
-            checkout: "checkout",
-            projectRoot: project,
-            refName: "refs/openclaw/carry/review",
-            assertCurrent() {},
-          }),
-        ).rejects.toThrow("outside this conversation's workspace");
+        const refused = importCarriedWork({
+          source: { kind: "host", workspaceDir: state.workspaceDir },
+          checkout: "checkout",
+          projectRoot: project,
+          refName: "refs/openclaw/carry/review",
+          assertCurrent() {},
+        });
+        await expect(refused).rejects.toBeInstanceOf(CarryWorkRefusedError);
+        await expect(refused).rejects.toThrow("outside this conversation's workspace");
         await expect(
           requireGit(project, ["cat-file", "-e", `${secret}^{commit}`]),
         ).rejects.toThrow();

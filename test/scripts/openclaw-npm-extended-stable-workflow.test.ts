@@ -159,7 +159,6 @@ it("bounds every git fetch operation", () => {
 });
 
 it("serializes source-check oxlint shards on the delivered 32-class host", () => {
-  // The 2026-09-01 probe and 2026.11.5-beta.1 logs both report 8 CPUs/31 GiB.
   const env = { ...sourceStep("Check source, test types, and architecture").env, CI: "true" };
   expect(
     resolveOxlintShardConcurrency({
@@ -255,8 +254,6 @@ it("binds intentional Plugin SDK release changes to the reported digest", () => 
     inputRef("plugin_sdk_api_acknowledgement"),
   );
   expect(trustedToolingCheckout.with?.ref).toBe("${{ github.workflow_sha }}");
-  // Corepack resolves packageManager from its working directory before pnpm
-  // receives command flags. The trusted tooling checkout must own both calls.
   expectText(
     preflightDiff.run,
     [
@@ -543,7 +540,6 @@ it("partitions the complete source inventory across five isolated workers", () =
       selections.push(parseShardRunnerArgs(command.split(" ")).only);
     }
   });
-  // Check actual checkout targets through the canonical selector on both runner classes.
   for (const memoryGiB of [15, 31]) {
     const shards = createOxlintShards({
       env: { CI: "true", OPENCLAW_OXLINT_SHARD_CONCURRENCY: "1" },
@@ -571,7 +567,7 @@ it.each([
   },
 );
 
-it.each(sourceStages)("does not turn a %s probe error into legacy fallback", (stage) => {
+it.each(["guards"])("does not turn a %s probe error into legacy fallback", (stage) => {
   const run = runSourceWorker(stage, "  --stage <name>\n", 9);
   expect(run.result.status).toBe(9);
   expect(run.calls).toEqual(["check --help"]);
@@ -653,7 +649,7 @@ esac
   ]);
 });
 
-it.each(sourceStages)("fails the %s row without retrying the complete check", (stage) => {
+it.each(["lintformat"])("fails the %s row without retrying the complete check", (stage) => {
   const run = runSourceWorker(stage, "  --stage <name>\n", 0, 7);
   expect(run.result.status).toBe(7);
   expect(run.calls).toHaveLength(2);

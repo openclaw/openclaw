@@ -523,6 +523,10 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         timestamp: message.timestampMs,
         body: rawBody,
       });
+      const capturedHistory =
+        isGroup && historyKey && historyLimit > 0
+          ? channelHistory.capture({ historyKey, limit: historyLimit })
+          : [];
       const combinedBody =
         isGroup && historyKey
           ? channelHistory.buildPendingContext({
@@ -811,6 +815,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       });
       if (isGroup && historyKey) {
         channelHistory.clear({
+          capturedEntries: capturedHistory,
           historyKey,
           limit: historyLimit,
         });

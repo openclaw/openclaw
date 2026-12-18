@@ -352,6 +352,7 @@ export function createSessionActivitySummaries(deps: {
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
+        cfg: deps.getConfig(),
         scope: { ...scope(state), sessionId: state.sessionId },
         previous: readSessionActivitySummary(state.entry),
         assertCurrent,
@@ -451,6 +452,7 @@ export function createSessionActivitySummaries(deps: {
               assertCurrent: assertRequestCurrent,
               answerTokenBudget: 240,
               streamParams: { temperature: 0.2 },
+              streamParamsMode: "preferred",
             });
             assertRequestCurrent();
             return result.text;

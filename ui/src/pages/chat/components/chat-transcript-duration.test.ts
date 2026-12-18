@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
 import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
+import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
@@ -146,8 +147,9 @@ it("keeps consecutive plain replies tied to their own timing facts", async () =>
   ];
   const props = propsFor("second", messages);
   props.selectedSession = session("second", 20_000);
-  const { container, rerender } = mount(props);
-  await flushDeferredRowPrune();
+  const { container, transcript, rerender } = mount(props);
+  // Initial placement starts at the last row and can yield before mounting earlier replies.
+  await expect.poll(() => transcript.isPositionSettled).toBe(true);
   const durations = () =>
     [...container.querySelectorAll(".msg-meta__duration")].map((node) => node.textContent);
   expect(durations()).toEqual(["Worked for 8s", "Worked for 5s"]);
@@ -313,6 +315,7 @@ it("keeps progress after accepted steers and before queued input", async () => {
   expect(container.querySelectorAll(".chat-working-indicator")).toHaveLength(1);
   expect(progress.textContent).toContain("5.6k output tokens");
   expect(progress.querySelector("openclaw-elapsed-time")?.textContent).toBe("30s");
+  await settleToolBridges(container);
   await vi.waitFor(() => expect(container.querySelector(".chat-activity-group")).not.toBeNull());
   vi.mocked(Date.now).mockReturnValue(31_250);
   await vi.waitFor(() => {

@@ -304,7 +304,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
           blobs,
           "--config",
           config,
-          "--configLoader=runner",
           "--fsModuleCache=false",
           `--outputFile.json=${staged}`,
         ];

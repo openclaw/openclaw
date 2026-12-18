@@ -74,12 +74,10 @@ describe("docker E2E watchdog entrypoint", () => {
 
   it("arms the timeout the CLI duration names", () => {
     const watchdogUrl = pathToFileURL(path.resolve("scripts/lib/docker-e2e-watchdog.mjs")).href;
-    // Files, not `-e` flags: the Bun lane runs this test with Bun as process.execPath.
     const root = harness.createTempDir("openclaw-watchdog-durations-");
     const child = path.join(root, "child.mjs");
     const probe = path.join(root, "probe.mjs");
     fs.writeFileSync(child, "");
-    // Record the armed delay; the trivial child exits first and settles the watchdog.
     fs.writeFileSync(
       probe,
       `

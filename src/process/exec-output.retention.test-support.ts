@@ -15,7 +15,10 @@ const advancePool = () => {
   }
 };
 for (const mode of ["head", "combined-head", "tail", "combined-tail"] as const) {
-  let clipped: WeakRef<ArrayBufferLike> | undefined;
+  const tail = mode.endsWith("tail");
+  const boundary = tail ? emittedBytes - cap : cap;
+  const discardedSources: Array<WeakRef<ArrayBufferLike>> = [];
+  const intactSources: Array<WeakRef<ArrayBufferLike>> = [];
   let pool: WeakRef<ArrayBufferLike> | undefined;
   let bytes = 0;
   const output = createDeferred();
@@ -31,18 +34,17 @@ for (const mode of ["head", "combined-head", "tail", "combined-tail"] as const) 
       baseEnv: {},
       timeoutMs: 10_000,
       signal: abort.signal,
-      outputCapture: mode.endsWith("tail") ? "tail" : "head",
+      outputCapture: tail ? "tail" : "head",
       maxOutputBytes: mode.startsWith("combined") ? emittedBytes : cap,
       ...(mode.startsWith("combined") ? { maxCombinedOutputBytes: cap } : {}),
       onOutputChunk(chunk, stream) {
         assert.equal(stream, "stdout");
-        if (bytes < cap || mode.endsWith("tail")) {
+        if (bytes < cap || tail) {
           advancePool();
           pool = new WeakRef(Buffer.from("unrelated-pool-marker").buffer);
         }
-        if (bytes < cap && bytes + chunk.byteLength > cap) {
-          clipped = new WeakRef(chunk.buffer);
-        }
+        const intact = tail ? bytes >= boundary : bytes + chunk.byteLength <= boundary;
+        (intact ? intactSources : discardedSources).push(new WeakRef(chunk.buffer));
         bytes += chunk.byteLength;
         if (bytes === emittedBytes) {
           output.resolve();
@@ -57,17 +59,27 @@ for (const mode of ["head", "combined-head", "tail", "combined-tail"] as const) 
         throw new Error("Command finished before the retention checkpoint");
       }),
     ]);
-    assert.ok(clipped, "The child must emit a buffer crossing the capture boundary");
+    assert.ok(discardedSources.length, "The child must emit output beyond the capture boundary");
     assert.ok(pool);
+    const slabTurnover = await runUtf8CommandWithTimeout(
+      [process.execPath, "-e", 'process.stdout.write("slab-marker")'],
+      { baseEnv: {}, timeoutMs: 10_000 },
+    );
+    assert.equal(slabTurnover.stdout, "slab-marker");
     advancePool();
     for (let pass = 0; pass < 8; pass += 1) {
       await setImmediate();
       gc();
     }
     assert.equal(control.deref(), undefined, "The uncached GC control must be collected");
+    // Intact chunks can keep backing storage shared with discarded bytes alive.
+    const intactBackings = new Set(intactSources.map((source) => source.deref()));
     observed.push({
       mode,
-      retained: clipped.deref() !== undefined,
+      retained: discardedSources.some((source) => {
+        const backing = source.deref();
+        return backing !== undefined && !intactBackings.has(backing);
+      }),
       poolRetained: pool.deref() !== undefined,
     });
   } finally {

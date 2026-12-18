@@ -22,7 +22,6 @@ import {
   systemAgentRuntimeFailureGuidance,
   systemAgentTerminalFailureGuidance,
 } from "./inference-run-errors.js";
-import type { SystemAgentOperation } from "./operation-types.js";
 import type { SystemAgentProposalRef } from "./operator-approval.js";
 import { createSystemAgentUserTurnRecorder } from "./user-turn-transcript.js";
 import {
@@ -39,7 +38,6 @@ export type SystemAgentTurnDirective =
 type SystemAgentTurnReply = {
   text: string;
   directive?: SystemAgentTurnDirective;
-  stagedProposal?: SystemAgentOperation;
 };
 
 export type SystemAgentTurnRunner = (params: {
@@ -264,7 +262,6 @@ export async function runSystemAgentTurn(
     disableTrajectory: true,
   };
   const directiveRef: { current?: SystemAgentTurnDirective } = {};
-  const proposalBefore = params.session.proposalRef.current;
   const systemAgentTool = {
     agentId: plan.agentId,
     surface: params.surface,
@@ -356,13 +353,9 @@ export async function runSystemAgentTurn(
     if (!text) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
-    const proposal = params.session.proposalRef;
     return {
       text,
       ...(directiveRef.current ? { directive: directiveRef.current } : {}),
-      ...(!params.operatorApprovalOnly && proposal.current !== proposalBefore && proposal.operation
-        ? { stagedProposal: proposal.operation }
-        : {}),
     };
   } catch (error) {
     const failures =

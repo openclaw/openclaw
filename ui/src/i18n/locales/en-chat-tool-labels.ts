@@ -211,7 +211,7 @@ const enChatToolLabels = {
         subagentsPending: "Subagent launches",
         subagentsPendingContinuation: "subagent launches",
         failedSummary: "Some actions failed",
-        blockedSummary: "Blocked",
+        blockedSummary: "Has blocked activity",
         skippedSummary: "Skipped actions",
         unknownSummary: "Outcome unknown",
         titleOne: "1 operation",

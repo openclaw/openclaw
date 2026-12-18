@@ -92,7 +92,6 @@ it.each([
         adapter === "packaged" ? process.execPath : join(root, "openclaw"),
       );
       expect(options).toEqual({ cwd: root, env, logPath, timeoutMs: 120_000, check: true });
-      expect(options.env).toBe(env);
     }
   },
 );

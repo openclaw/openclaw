@@ -1,6 +1,5 @@
 import Foundation
 
-/// Synchronous invocation ownership, isolated by the containing GatewayNodeSession actor.
 struct GatewayNodeInvocationRegistry {
     typealias Cleanup = (id: UUID, task: Task<BridgeInvokeResponse, Never>)
 
@@ -48,8 +47,6 @@ struct GatewayNodeInvocationRegistry {
         return id
     }
 
-    /// The synchronous factory retains the session's actor isolation when creating
-    /// its task; cancellation cannot interleave between admission and registration.
     mutating func start(
         id: UUID,
         makeTask: () -> Task<BridgeInvokeResponse, Never>) -> Task<BridgeInvokeResponse, Never>?
@@ -65,8 +62,6 @@ struct GatewayNodeInvocationRegistry {
     }
 
     mutating func discardPending(_ id: UUID?) {
-        // A joined computer receipt never starts another operation. Its pending
-        // admission ends here; running operations retain cleanup ownership.
         if let id, self.invocations[id]?.task == nil {
             self.finish(id)
         }
@@ -80,8 +75,6 @@ struct GatewayNodeInvocationRegistry {
                 self.invocations[id] = invoke
                 cleanup.append((id, task))
             } else {
-                // Notification permission callbacks can ignore cancellation. Fence
-                // their effect, but never make them hold replacement routes open.
                 self.finish(id)
             }
         }

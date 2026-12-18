@@ -722,6 +722,9 @@ export function createHookRunner(
     return firstError ? { status: "error", error: firstError } : { status: "declined" };
   }
 
+  const isInitialPromptBuildHook = (registration: PluginHookRegistration<"before_prompt_build">) =>
+    !registration.requiresToolAuthority;
+
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
@@ -729,7 +732,7 @@ export function createHookRunner(
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: (registration) => !registration.requiresToolAuthority,
+      includeRegistration: isInitialPromptBuildHook,
       projectMemoryBudget,
     });
   }
@@ -1012,6 +1015,8 @@ export function createHookRunner(
       mergeResults: mergeAgentTurnPrepare,
     }),
     runBeforePromptBuild,
+    hasBeforePromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+      getHooksForName(registry, "before_prompt_build", ctx).some(isInitialPromptBuildHook),
     runAuthorizedPromptBuild,
     hasAuthorizedPromptBuildHooks: (
       ctx?: Partial<HookContext<"before_prompt_build">>,
@@ -1096,6 +1101,10 @@ export function createHookRunner(
     ) => runVoidHook("after_tool_call", event, ctx, {}, event.toolName),
     runToolResultPersist,
     runBeforeMessageWrite,
+    runPublicSessionPublished: bindVoidHook("public_session_published"),
+    runPublicSessionCardMedia: bindModifyingHook("public_session_card_media", {
+      shouldStop: () => true,
+    }),
     runSessionStart: bindVoidHook("session_start"),
     runSessionEnd: (event: HookEvent<"session_end">, ctx: HookContext<"session_end">) =>
       runVoidHook("session_end", event, ctx, {}, undefined, (hook, context) =>

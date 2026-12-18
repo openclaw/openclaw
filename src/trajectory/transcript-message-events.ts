@@ -1,7 +1,7 @@
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { readOwnNestedToolActivity } from "../sessions/nested-tool-activity.js";
 
-type TranscriptMessageEvent = [type: string, data: Record<string, unknown>];
+type TranscriptMessageEvent = [type: string, data: Record<string, unknown>, timestamp?: number];
 
 function resolveMessageEventType(message: AgentMessage): string {
   if (message.role === "user") {
@@ -67,6 +67,7 @@ export function transcriptMessageEvents(
       [
         "tool.call",
         { toolCallId, name: toolName, arguments: nested.input, assistantEntryId, parentToolCallId },
+        nested.startedAt,
       ],
       [
         "tool.result",
@@ -81,6 +82,7 @@ export function transcriptMessageEvents(
             timestamp: nested.timestamp,
           },
         },
+        nested.timestamp,
       ],
     ];
   }

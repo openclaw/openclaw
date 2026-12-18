@@ -317,7 +317,7 @@ export async function createGatewayHttpTransport(params: {
   const httpServers: HttpServer[] = [];
   const gatewayHttpServers: HttpServer[] = [];
   const httpBindHosts: string[] = [];
-  const portalService = createGatewayPortalService({
+  const portalService = createPortalServiceForTransport({
     httpBindHosts,
     httpServers,
     getGatewayIdentityHeaders: () => {
@@ -642,5 +642,45 @@ export async function createGatewayHttpTransport(params: {
     ensureSandboxHostPort,
     dispatchHookAgentTurn: async (pluginId, hookParams) =>
       await (await getHookDispatcher()).dispatchHookAgentTurn(hookParams, pluginId),
+  };
+}
+
+function createPortalServiceForTransport(
+  options: Parameters<typeof createGatewayPortalService>[0],
+): ReturnType<typeof createGatewayPortalService> {
+  if (options.ingress || Object.keys(options.permanent ?? {}).length > 0) {
+    return createGatewayPortalService(options);
+  }
+  let service: GatewayPortalService | undefined;
+  let closed = false;
+  return {
+    startIngress: () => Promise.resolve(),
+    startPermanent: () => undefined,
+    isPermanentPort: () => false,
+    listClosedPermanent: () => [],
+    list: () => service?.list() ?? [],
+    listWorkerPortals: (...args) => service?.listWorkerPortals(...args) ?? [],
+    async open(input) {
+      if (closed && !service) {
+        await input.onClose?.();
+        throw new Error("portals unavailable");
+      }
+      service ??= createGatewayPortalService(options);
+      return service.open(input);
+    },
+    async close(id, assertCurrent) {
+      if (!service) {
+        assertCurrent?.();
+        return;
+      }
+      await service.close(id, assertCurrent);
+    },
+    async closeWorkerPortals(...args) {
+      await service?.closeWorkerPortals(...args);
+    },
+    async closeAll() {
+      closed = true;
+      await service?.closeAll();
+    },
   };
 }

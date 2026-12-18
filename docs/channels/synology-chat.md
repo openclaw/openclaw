@@ -96,6 +96,7 @@ Config values override env vars.
 
 - Supported `dmPolicy` values: `allowlist` (default), `open`, and `disabled`. Synology Chat has no pairing flow; approve senders by adding their numeric Synology user IDs to `allowedUserIds`.
 - `allowedUserIds` accepts a list (or comma-separated string) of Synology user IDs.
+- If an older config uses `dmPolicy: "pairing"`, run `openclaw doctor --fix` to switch it to `allowlist` without changing `allowedUserIds`.
 - In `allowlist` mode, an empty `allowedUserIds` list is treated as misconfiguration and the webhook route will not start.
 - `dmPolicy: "open"` allows public DMs only when `allowedUserIds` includes `"*"`; with restrictive entries, only matching users can chat. `open` with an empty `allowedUserIds` list also refuses to start the route.
 - `dmPolicy: "disabled"` blocks DMs.
@@ -115,7 +116,9 @@ openclaw message send --channel synology-chat --target synology:123456 --message
 
 Outbound text is chunked at 2000 characters, and ordinary links remain intact. Attachment captions share the same limit; longer captions continue as text messages after the attachment. Keep **Hide URL previews in conversations and channels** enabled in Synology Chat Admin Console on a supported Chat Server release.
 
-When Synology returns the recipient's post ID in `data.succ.user_id_post_map`, OpenClaw uses it to confirm text and attachment delivery. Split text is confirmed only when every chunk has an ID. Acknowledgments without usable recipient-matched IDs remain unconfirmed even if the message appears in Chat; OpenClaw does not invent message IDs.
+Synology Chat bots deliver direct messages. The numeric user ID identifies the recipient. It never creates a thread.
+
+When Synology returns the recipient's post ID in `data.succ.user_id_post_map`, OpenClaw uses it to confirm text and attachment delivery. Split text is confirmed only when every chunk has an ID. Acknowledgments without usable recipient-matched IDs remain unconfirmed even if the message appears in Chat.
 
 For attachments, OpenClaw loads the source under its guarded outbound-media policy, freezes the resulting bytes in bounded plugin-scoped SQLite state, and gives Synology a short-lived opaque HTTPS capability on the configured webhook route. The NAS receives only this OpenClaw-hosted URL, never the original remote or local media reference. Capabilities are account- and route-scoped, reusable for delayed `GET` or `HEAD` requests during their ten-minute lifetime, and expire automatically. Files are limited to 32 MB. Each account can serve at most four attachment responses concurrently and 128 MB per minute; stalled responses are closed after two minutes. Byte-range responses are not advertised.
 

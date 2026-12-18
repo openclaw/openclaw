@@ -32,6 +32,17 @@ function selectTab(page: Element, tab: "text" | "summary") {
     .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 }
 
+function selectedTab(page: Element) {
+  return page.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+}
+
+function enterDraft(page: Element, name: string, value: string) {
+  const input = page.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  return input;
+}
+
 describe("meeting transcript library", () => {
   it("opens capture settings through the router while preserving modified link activation", async () => {
     const request = vi.fn(async () => ({ sessions: [], nextCursor: null }));
@@ -75,22 +86,16 @@ describe("meeting transcript library", () => {
     });
     const { page } = mount(request, "?selector=meeting");
     await waitForSolid(() => expect(page.querySelector(".transcripts-summary")).not.toBeNull());
-    expect(page.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(
-      "Summary",
-    );
+    expect(selectedTab(page)).toContain("Summary");
     selectTab(page, "text");
     flush();
-    expect(page.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(
-      "Transcript",
-    );
+    expect(selectedTab(page)).toContain("Transcript");
     await waitForSolid(() =>
       expect(page.querySelector(".transcripts-reader")?.textContent).toContain(
         "Waiting for speech",
       ),
     );
-    const filter = page.querySelector<HTMLInputElement>('input[name="query"]')!;
-    filter.value = "unsubmitted filter";
-    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    const filter = enterDraft(page, "query", "unsubmitted filter");
     const selectedRow = page.querySelector(".transcripts-list__entry");
     hold = true;
     await vi.advanceTimersByTimeAsync(3_000);
@@ -117,9 +122,7 @@ describe("meeting transcript library", () => {
     );
     detail = { ...detail, session: { ...detail.session, active: false } };
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(page.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(
-      "Transcript",
-    );
+    expect(selectedTab(page)).toContain("Transcript");
     selectTab(page, "summary");
     flush();
     detail = {
@@ -573,11 +576,13 @@ describe("meeting transcript library", () => {
     });
     const blob = vi.spyOn(globalThis, "Blob");
     const { page } = mount(request, "?selector=meeting");
-    await waitForSolid(() =>
-      expect(page.querySelector(".transcripts-summary")?.textContent ?? "").toContain(
-        "Previously saved large notes.",
-      ),
-    );
+    const waitForSavedNotes = () =>
+      waitForSolid(() =>
+        expect(page.querySelector(".transcripts-summary")?.textContent ?? "").toContain(
+          "Previously saved large notes.",
+        ),
+      );
+    await waitForSavedNotes();
     const notes = page.querySelector(".meetings-notes")!;
     expect([...notes.querySelectorAll("h2")].map((heading) => heading.textContent)).toEqual([
       "Overview",
@@ -606,11 +611,7 @@ describe("meeting transcript library", () => {
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(page.textContent).toContain("Download started");
     selectTab(page, "summary");
-    await waitForSolid(() =>
-      expect(page.querySelector(".transcripts-summary")?.textContent ?? "").toContain(
-        "Previously saved large notes.",
-      ),
-    );
+    await waitForSavedNotes();
     expect(page.textContent).not.toContain("Transcript page exceeds its byte limit");
   });
 
@@ -630,9 +631,7 @@ describe("meeting transcript library", () => {
       startedBefore: "2026-09-01",
     };
     for (const [key, value] of Object.entries(drafts)) {
-      const input = page.querySelector<HTMLInputElement>(`input[name="${key}"]`)!;
-      input.value = value;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      enterDraft(page, key, value);
     }
     pending.resolve({ sessions: [meetingEntry], nextCursor: null });
     await waitForSolid(() => expect(page.textContent).toContain("Design review"));
@@ -674,9 +673,7 @@ describe("meeting transcript library", () => {
     });
     const { page, setSearch } = mount(request, "?tab=transcript&selector=meeting");
     await waitForSolid(() => expect(page.textContent).toContain("Keep the reader quiet"));
-    const input = page.querySelector<HTMLInputElement>('input[name="find"]')!;
-    input.value = "draft search";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
+    enterDraft(page, "find", "draft search");
     flush();
     expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     more.resolve({ ...meetingPage, nextCursor: null });
@@ -756,9 +753,7 @@ describe("meeting transcript library", () => {
     await waitForSolid(() => expect(page.querySelector(".transcripts-list__entry")).not.toBeNull());
     (page.querySelector(".transcripts-list__entry") as HTMLElement).click();
     await waitForSolid(() => expect(page.textContent).toContain("Reader layout discussed."));
-    expect(page.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(
-      "Summary",
-    );
+    expect(selectedTab(page)).toContain("Summary");
     selectTab(page, "text");
     await waitForSolid(() =>
       expect(page.textContent).toContain("Keep the reader quiet and readable."),

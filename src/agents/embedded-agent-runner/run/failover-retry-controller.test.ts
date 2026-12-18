@@ -23,6 +23,7 @@ import {
   createRetryController,
   type RetryRunParams,
 } from "./failover-retry-controller.test-support.js";
+import { createProviderRetryState } from "./retry-budget.js";
 
 const { sleepWithAbort: sleep } = mocks;
 
@@ -319,6 +320,24 @@ it("waits for the provider floor before exhausting recovery and rotating credent
     status: 429,
   });
   expect(advance).toHaveBeenCalledTimes(1);
+});
+
+it("drops the shared TPM deadline but not the spent retry when a refresh removes fallback", async () => {
+  const advanceTime = clock();
+  const retryState = createProviderRetryState();
+  controller = createRetryController({ retryState, fallbackConfigured: true });
+  await checkRetry({
+    reason: "rate_limit",
+    message: "429 Rate limit reached in organization org-example on tokens per min (TPM).",
+  });
+  const deadline = controller.sharedTpmRetryDeadline;
+  expect(deadline).toBeDefined();
+  advanceTime(16_000);
+  const retained = createRetryController({ retryState, fallbackConfigured: true });
+  expect(retained.sharedTpmRetryDeadline).toBe(deadline);
+  const removed = createRetryController({ retryState, fallbackConfigured: false });
+  expect(removed.sharedTpmRetryDeadline).toBeUndefined();
+  expect(removed.transientRetryCount).toBe(1);
 });
 
 it.each([-90_000, 0, 90_000])(

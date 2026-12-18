@@ -1,4 +1,3 @@
-// Parallels macOS Discord tests cover host-side Discord API requests.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";

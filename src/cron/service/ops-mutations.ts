@@ -146,6 +146,7 @@ export async function add(
         createdActor: opts?.createdActor,
         sourceConversation: opts?.sourceConversation,
         operatorSource: opts?.operatorSource,
+        directGatewayCapture: opts?.directGatewayCapture,
         skillLibrarySelections: opts?.skillLibrarySelections,
         scheduledToolPolicy: opts?.scheduledToolPolicy,
         toolsAllowProvenance: opts?.toolsAllowProvenance,
@@ -157,12 +158,17 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot).catch(
-      (error: unknown) => {
+    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot)
+      .then((prepared) => {
+        if (prepared.job) {
+          opts?.validateJob?.(prepared.job);
+        }
+        return prepared;
+      })
+      .catch((error: unknown) => {
         opts?.onPlanRejected?.();
         throw error;
-      },
-    );
+      });
     if (!plan.job) {
       throw new Error("Cron add produced no job");
     }
@@ -295,6 +301,7 @@ async function updateLoadedJob(params: {
       streamSandbox: opts?.streamSandbox,
       streamOperatorSource: opts?.streamOperatorSource,
       operatorSource: opts?.operatorSource,
+      directGatewayCapture: opts?.directGatewayCapture,
       operatorSourceExecutionRevision: opts?.operatorSourceExecutionRevision,
       sourceConversation: opts?.sourceConversation,
       inferenceBinding: opts?.inferenceBinding,
@@ -391,6 +398,7 @@ async function updateLoadedJob(params: {
     state,
     previousJob,
     nextJob,
+    editorProfileId: opts?.editorProfileId,
     source,
     commitGuard: opts?.commitGuard,
     streamAuthority: opts,

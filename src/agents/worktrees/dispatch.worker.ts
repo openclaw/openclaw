@@ -1,3 +1,4 @@
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import type {
   WorkerOperationHandlers,
   WorkerOperations,
@@ -71,13 +72,16 @@ export const worktreeOperations = {
     input: Parameters<typeof deferWorktreeCleanupInWorker>[0],
     { open, stateOptions },
   ) => deferWorktreeCleanupInWorker(input, { ...stateOptions(), database: open() }),
-  "worktrees.admitRunLease": (input: WorktreeRunLeaseRowInput, { writeAdmitted }) =>
-    writeAdmitted(
+  "worktrees.admitRunLease": (input: WorktreeRunLeaseRowInput, { open, writeAdmitted }) =>
+    retryBusyWorkerBegin(
+      open(),
       ({ db }) =>
         withWorktreeRegistryWorkerReceipt(db, () => admitWorktreeRunLeaseInDatabase(db, input)),
-      {
-        operationLabel: "worktrees.admitRunLease",
-      },
+      (operation, busyTimeoutMs) =>
+        writeAdmitted(operation, {
+          operationLabel: "worktrees.admitRunLease",
+          busyTimeoutMs,
+        }),
     ),
   "worktrees.releaseRunLease": (
     { worktreeId, token }: { worktreeId: string; token: string },

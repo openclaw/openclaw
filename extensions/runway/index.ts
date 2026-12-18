@@ -73,13 +73,28 @@ const ALEPH_CAPABILITIES = {
     supportsAspectRatio: true,
   },
 } as const;
+const VEO_GENERATE_CAPABILITIES = {
+  ...GENERATE_CAPABILITIES,
+  maxDurationSeconds: Math.max(...VEO_31_DURATION_SECONDS),
+};
 const VEO_CAPABILITIES = {
-  generate: GENERATE_CAPABILITIES,
-  imageToVideo: { ...GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
+  generate: VEO_GENERATE_CAPABILITIES,
+  imageToVideo: {
+    ...VEO_GENERATE_CAPABILITIES,
+    enabled: true,
+    maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
+  },
 };
 const GEN4_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,
-  imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS },
+  imageToVideo: {
+    ...GENERATE_CAPABILITIES,
+    enabled: true,
+    maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
+    aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS,
+  },
 };
 
 function isRunwayTaskComplete(payload: RunwayTaskDetailResponse): boolean {

@@ -12,6 +12,8 @@ import { Type } from "typebox";
 import { publishRuntimeToolInputSchema } from "../../packages/ai/src/providers/tool-schema-json-projection.js";
 import type * as Ranking from "../../src/agents/tool-search-ranking.js";
 import type { ToolSearchCatalogEntry } from "../../src/agents/tool-search-types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -134,10 +136,7 @@ if (values.catalogs) {
     }
   };
   const collect = async () => {
-    for (let cycle = 0; cycle < 3; cycle++) {
-      await yieldTurn();
-      global.gc!();
-    }
+    await collectGarbage(3);
     await yieldTurn();
   };
   for (let iteration = 0; iteration < 64; iteration++) {
@@ -150,11 +149,7 @@ if (values.catalogs) {
   const profiler = values.allocations ? new inspector.Session() : undefined;
   profiler?.connect();
   if (profiler) {
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(profiler, 16384);
   }
   const gcEvents: Array<{ kind: number; duration: number }> = [];
   const observer = new PerformanceObserver((list) => {
@@ -181,9 +176,7 @@ if (values.catalogs) {
   let sampledBytes: number | undefined;
   if (profiler) {
     const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     profiler.disconnect();
   }
   await collect();
@@ -250,11 +243,7 @@ if (values.views) {
   const hostLoad = loadavg();
   profiler?.connect();
   if (profiler) {
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(profiler, 16384);
   }
   observer.observe({ entryTypes: ["gc"] });
   const started = performance.now();
@@ -272,9 +261,7 @@ if (values.views) {
   let sampledBytes: number | undefined;
   if (profiler) {
     const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     profiler.disconnect();
   }
   const warmCpuStart = process.threadCpuUsage();
@@ -413,11 +400,7 @@ const digest = createHash("sha256")
   .digest("hex");
 profiler?.connect();
 if (profiler) {
-  await profiler.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startConnectedHeapSampling(profiler, 16384);
 }
 observer.observe({ entryTypes: ["gc"] });
 const start = performance.now();
@@ -453,9 +436,7 @@ observer.disconnect();
 let allocatedBytes: number | undefined;
 if (profiler) {
   const { profile } = await profiler.post("HeapProfiler.stopSampling");
-  const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   profiler.disconnect();
 }
 timings.sort((a, b) => a - b);

@@ -10,6 +10,23 @@ export function seedSharingSession(
   return upsertSessionEntryCore({ agentId, sessionKey }, { updatedAt: 1, sessionId, ...entry });
 }
 
+export function seedSharedProfileSession(
+  sessionKey: string,
+  sessionId: string,
+  profileId: string,
+  agentId = "main",
+) {
+  return seedSharingSession(
+    sessionKey,
+    sessionId,
+    {
+      createdActor: { type: "human", source: "profile", id: profileId },
+      visibility: "shared",
+    },
+    agentId,
+  );
+}
+
 export function createSharingState(initialize: () => unknown) {
   return (run: Parameters<typeof withOpenClawTestState>[1]) =>
     withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {

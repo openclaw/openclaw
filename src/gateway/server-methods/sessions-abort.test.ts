@@ -39,7 +39,6 @@ async function configureStore(storePath?: string) {
   testState.sessionStorePath = storePath;
   const config = await getGatewayConfigModule();
   config.clearRuntimeConfigSnapshot();
-  config.clearConfigCache();
   return config;
 }
 

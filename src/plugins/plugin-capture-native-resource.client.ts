@@ -246,11 +246,20 @@ export async function createPluginCaptureOwner(
       return root;
     },
     async copyRecovery(captureId: number, input: PluginRecoveryCaptureInput) {
-      const { root, copiedBytes } = await client.request({ type: "recovery", captureId, input });
-      if (!root || copiedBytes === undefined) {
+      const { root, copiedBytes, hashReadBytes, capturedIdentities } = await client.request({
+        type: "recovery",
+        captureId,
+        input,
+      });
+      if (
+        !root ||
+        copiedBytes === undefined ||
+        hashReadBytes === undefined ||
+        !capturedIdentities
+      ) {
         throw new Error("Plugin capture owner returned no recovery source");
       }
-      return { root, copiedBytes };
+      return { root, copiedBytes, hashReadBytes, capturedIdentities };
     },
     releaseSource: (captureId: number) =>
       client.request({ type: "release-source", captureId }).then(() => {}),

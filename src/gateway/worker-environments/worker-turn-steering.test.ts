@@ -140,6 +140,16 @@ describe("worker turn steering", () => {
         () => {},
       ),
     ).rejects.toMatchObject({ runtimeReason: "injection_unsupported" });
+    const sendFrame = vi.fn(() => true);
+    steering.attach(sendFrame, false);
+    await expect(
+      steering.messageInjection.queueMessage(
+        "correction",
+        { steeringTiming: "after-tool" },
+        () => {},
+      ),
+    ).rejects.toMatchObject({ runtimeReason: "injection_unsupported" });
+    expect(sendFrame).not.toHaveBeenCalled();
     expect(options.onQueueSettled).not.toHaveBeenCalled();
   });
 
@@ -163,6 +173,20 @@ describe("worker turn steering", () => {
     await steering.settleCommitted("input-1", row, async () => anchor);
     await expect(valid).resolves.toBeUndefined();
     expect(options.onQueueSettled).toHaveBeenCalledOnce();
+  });
+
+  it("sends Steer after the active tool when the worker supports it", async () => {
+    const { steering, frames, options } = setup();
+    steering.attach((frame) => frames.push(frame) > 0, true, true);
+    const result = steering.messageInjection.queueMessage(
+      "correction",
+      { ...options, steeringTiming: "after-tool" },
+      () => {},
+    );
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    await steering.settleCommitted("input-1", row, async () => anchor);
+    await result;
+    expect(frames[0]?.payload).toHaveProperty("steeringTiming", "after-tool");
   });
 
   it("delivers a double click once and settles both from one receipt", async () => {

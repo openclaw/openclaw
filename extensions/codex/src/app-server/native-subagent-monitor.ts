@@ -1769,6 +1769,25 @@ class Monitor {
     return runId ? this.childStates.get(runId) : undefined;
   }
 
+  async prepareChildApproval(threadId: string, turnId: string) {
+    const child = this.currentChild(threadId);
+    const parent = this.knownChildren.get(threadId)?.parent;
+    if (!child?.directOwner || !parent || child.nativeTurnId !== turnId) {
+      return undefined;
+    }
+    const owner = child.directOwner;
+    const isCurrent = () =>
+      this.isCurrentParent(parent) &&
+      this.currentChild(threadId) === child &&
+      child.directOwner === owner &&
+      child.nativeTurnId === turnId &&
+      !child.terminal &&
+      !child.cancellationRequested &&
+      !owner.descendantsCancelled;
+    await parent.submissionStore?.assertCurrentAsync();
+    return isCurrent() ? isCurrent : undefined;
+  }
+
   private isCurrentParent(state: ParentState): boolean {
     return (
       !this.disposed &&

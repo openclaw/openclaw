@@ -4,6 +4,7 @@ import {
   DASHSCOPE_WAN_VIDEO_MODELS,
   DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL,
   DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+  resolveDashscopeWanVideoModelCapabilities,
   runDashscopeVideoGenerationTask,
 } from "../video-generation/dashscope-compatible.js";
 import type {
@@ -86,8 +87,8 @@ export function buildDashscopeVideoGenerationProvider(
     defaultModel: DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL,
     models: [...DASHSCOPE_WAN_VIDEO_MODELS],
     catalogByModel: DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
-    resolveModelCapabilities: ({ model }) =>
-      DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[model]?.capabilities,
+    resolveModelCapabilities: ({ model, inputImageRoles }) =>
+      resolveDashscopeWanVideoModelCapabilities(model, inputImageRoles?.length),
     isConfigured: (ctx) => {
       const authConfig = resolveAuthConfig(ctx);
       return authConfig ? isProviderApiKeyConfigured(authConfig) : false;

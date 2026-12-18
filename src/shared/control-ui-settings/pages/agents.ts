@@ -51,11 +51,7 @@ export const AGENT_MEMORY_SETTINGS = defineSettingsPage({
   settings: {
     "agentsPage.memorySettings": { label: "Memory" },
     "agentsPage.memoryImport": { label: "Import memory" },
-    "agentsPage.dreaming": { label: "Dreaming" },
-    "agentsPage.dreamingWaiting": { label: "Waiting for promotion" },
-    "agentsPage.dreamingPromotions": { label: "Recent promotions" },
-    "agentsPage.dreamingDailyLog": { label: "From the daily log" },
-    "agentsPage.dreamingInsights": { label: "Imported insights" },
-    "agentsPage.dreamingWiki": { label: "Memory wiki" },
+    "agentsPage.memoryWikiPanelInsights": { label: "Imported insights" },
+    "agentsPage.memoryWikiPanelWiki": { label: "Memory wiki" },
   },
 });

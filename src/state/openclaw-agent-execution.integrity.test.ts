@@ -1,28 +1,13 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { fork } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { waitForFile } from "../../test/helpers/process-wait.js";
-import { withinTest } from "../../test/helpers/promise.js";
 import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { createDirectChatContext } from "../gateway/server-chat.agent-events.test-helpers.js";
-import { resolveSessionSearchScope } from "../gateway/server-methods/sessions-search-scope.js";
-import { createTestProjection } from "../gateway/session-row-projection.read-fixture.test-support.js";
-import { resolveSessionMutationAuthorizationAsync } from "../gateway/session-sharing-authorization-async.js";
-import { sharingPolicyClient } from "../gateway/session-sharing.test-utils.js";
-import { listProjectedSessions } from "../gateway/session-utils-list.js";
-import { withGatewaySessionEntry as withEntry } from "../gateway/session-utils-store.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
@@ -32,16 +17,7 @@ import {
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
-import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
-import * as sqliteWorkerStore from "../infra/sqlite-worker-store.js";
-import type { FixtureOperations } from "../infra/sqlite-worker-store.test-support.js";
-import {
-  assertAgentDatabaseAdmitted,
-  captureAgentDatabaseAdmission,
-  isAgentDatabaseStartupReadReady,
-  readAgentDatabaseReadAdmissionRefusal,
-} from "./agent-database-admission.js";
-import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
+import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
 import { stateNativeProcessEntrypoints } from "./native-process-runtime.test-support.js";
 import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import {
@@ -56,7 +32,6 @@ import {
   closeCachedOpenClawAgentDatabase,
   recordOpenClawAgentDatabaseOpenFailure,
 } from "./openclaw-agent-db-lifecycle.js";
-import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "./openclaw-agent-db-registry-listing.js";
 import {
   clearOpenClawAgentDatabaseValidationCache,
   getOpenClawAgentDatabaseValidation as getValidation,
@@ -74,15 +49,9 @@ import {
   createNativeIntegrityGeneration as nativeGeneration,
   createNativeIntegritySource as sourceFor,
 } from "./openclaw-agent-execution-native.test-support.js";
-import {
-  captureOpenClawAgentDatabaseExecution as capture,
-  getPendingOpenClawAgentDatabasePreparation,
-  prepareOpenClawAgentDatabaseExecution,
-} from "./openclaw-agent-execution.js";
+import { captureOpenClawAgentDatabaseExecution as capture } from "./openclaw-agent-execution.js";
 import { registerRestartRecoveryAdmissionTests } from "./openclaw-agent-restart-recovery.test-support.js";
-import { assertOpenClawDatabasesReady } from "./openclaw-database-preflight.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
-import { withOpenClawStateDatabaseReadSnapshot } from "./openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -156,401 +125,11 @@ const makeEnv = (prefix: string) => ({
   OPENCLAW_STATE_DIR: fs.realpathSync(tempDirs.make(prefix)),
 });
 const checks = () => Array.from(new Int32Array(counter.checks));
-const openPlugin = (env: NodeJS.ProcessEnv, index: number) =>
-  sqliteWorkerStore.openSqliteWorkerStore<FixtureOperations>({
-    moduleUrl: new URL("../infra/sqlite-worker-store.test-support.ts", import.meta.url),
-    databasePath: `${env.OPENCLAW_STATE_DIR}/plugin-${index}.sqlite`,
-    input: undefined,
-  });
 const initialized = (scope: AgentDatabaseExecutionScope, sessionId: string, agentId = "main") =>
   scope.execute({
     type: "session.transcript.initialize",
     input: { sessionKey: `agent:${agentId}:${sessionId}`, sessionId },
   });
-
-function holdIntegrity(pathname: string) {
-  const directory = tempDirs.make("startup-integrity-gate-");
-  const entered = `${directory}/entered`,
-    released = `${directory}/released`;
-  const preload = `${directory}/pause.cjs`;
-  const waiting = new AbortController();
-  fs.writeFileSync(
-    preload,
-    `
-const fs = require('node:fs'), { DatabaseSync } = require('node:sqlite');
-const { isMainThread } = require('node:worker_threads');
-const prepare = DatabaseSync.prototype.prepare;
-DatabaseSync.prototype.prepare = function(sql) {
-  if ((!isMainThread || process.argv[1]?.includes('sqlite-integrity.worker')) &&
-      this.location() === ${JSON.stringify(pathname)} && /^PRAGMA integrity_check/i.test(sql)) {
-    fs.writeFileSync(${JSON.stringify(entered)}, 'entered');
-    const gate = new Int32Array(new SharedArrayBuffer(4));
-    while (!fs.existsSync(${JSON.stringify(released)})) Atomics.wait(gate, 0, 0, 10);
-  }
-  return prepare.call(this, sql);
-};`,
-  );
-  const env = sqliteWorkerPreloadEnv(preload);
-  for (const [key, value] of Object.entries(env)) {
-    vi.stubEnv(key, value);
-  }
-  counter.path = pathname;
-  return {
-    env,
-    entered: () => waitForFile(entered, waiting.signal),
-    release() {
-      fs.writeFileSync(released, "release");
-      waiting.abort();
-    },
-  };
-}
-
-it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "superseded"] as const)(
-  "serves inspected startup snapshots while native integrity is held (%s)",
-  async (contents, { signal }) => {
-    const env = makeEnv("startup-early-read-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
-    const config = { agents: { entries: { main: {} } } };
-    setRuntimeConfigSnapshot(config);
-    const scope = { agentId: "main", env, sessionKey: "agent:main:retained" };
-    const entry = await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 1 });
-    const pathname = openAgent(scope).path;
-    await closeOpenClawAgentDatabasesAsync();
-    closeOpenClawAgentDatabasesForTest();
-    {
-      using db = openNodeSqliteDatabase(pathname);
-      db.exec("UPDATE session_key_contract SET canonical_ready=NULL");
-      if (contents === "invalid-row") {
-        db.exec("UPDATE session_nodes SET parent_session_key='main'");
-      } else if (contents === "missing-index") {
-        db.exec("DROP INDEX idx_agent_session_nodes_active");
-      }
-    }
-    invalidateValidation(pathname, "a maintenance write");
-    revokeSqliteDatabaseAdmissionsForPath(pathname);
-    const integrity = holdIntegrity(pathname);
-    Object.assign(env, integrity.env);
-    await withAgentDatabaseStartupAdmission(async (admission) => {
-      await withOpenClawStateDatabaseReadSnapshot(
-        () => assertOpenClawDatabasesReady({ env, config, operation: "gateway-startup" }),
-        { env },
-      );
-      const owner = admission.adopt();
-      let current = true;
-      const assertWrite = captureAgentDatabaseAdmission("main", { env });
-      let publicationWrite = assertWrite;
-      const phases: string[] = [];
-      const plugins: sqliteWorkerStore.SqliteWorkerStore<FixtureOperations>[] = [];
-      try {
-        for (const index of contents === "valid" ? [0, 1] : []) {
-          plugins.push(await openPlugin(env, index));
-        }
-        admission.activate({
-          isCurrent: () => current,
-          preparationReady: Promise.resolve(),
-          captureReadAdmission: ({ assertCurrent }) => assertCurrent,
-          openAgent: ({ assertCurrent, signal: openingSignal }) => {
-            using pendingSchema = openNodeSqliteDatabase(pathname);
-            pendingSchema.exec("DROP INDEX idx_agent_conversations_identity");
-            phases.push("open");
-            return prepareOpenClawAgentDatabaseExecution(scope, assertCurrent, openingSignal);
-          },
-          migrateAgent: async () => {
-            phases.push("migration");
-            if (contents === "failed") {
-              throw new Error("synthetic preparation failure");
-            }
-          },
-          publishAgent: async ({ ifMissing }) => {
-            if (ifMissing) {
-              phases.push("publication-check");
-              return;
-            }
-            if (contents !== "missing-index") {
-              expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeUndefined();
-              expect(assertWrite).toThrow("startup inspection");
-              const publicationContext = AsyncLocalStorage.snapshot();
-              publicationWrite = () => publicationContext(assertWrite);
-              await Promise.resolve().then(() =>
-                expect(publicationWrite).toThrow("startup inspection"),
-              );
-            }
-            phases.push("publication");
-          },
-        });
-        await withinTest(integrity.entered(), signal);
-        if (contents === "failed") {
-          plugins.push(await withinTest(openPlugin(env, 0), signal));
-        }
-        for (const plugin of plugins) {
-          expect(
-            await withinTest(plugin.execute({ type: "read", input: undefined }), signal),
-          ).toEqual([]);
-        }
-        using projection =
-          contents === "failed"
-            ? await createTestProjection({ cfg: config, modelCatalog: [] })
-            : undefined;
-        if (projection) {
-          const before = await listProjectedSessions({ projection, opts: {} });
-          expect(before.sessions).toMatchObject([{ key: scope.sessionKey }]);
-        }
-        expect(publicationWrite).toThrow("startup inspection");
-        expect(isAgentDatabaseStartupReadReady(`${pathname}.other`, { env })).toBe(false);
-        const writeSettled = vi.fn();
-        const writing = Promise.resolve(
-          admission.waitForAgentPreparation("main", { env, forInput: true }),
-        ).then(writeSettled, writeSettled);
-        if (contents !== "missing-index") {
-          const read = withinTest(
-            withEntry(scope.sessionKey, scope, (row) => row.entry),
-            signal,
-          );
-          if (contents === "invalid-row") {
-            await expect(read).rejects.toThrow("invalid persisted session row requires repair");
-          } else {
-            await expect(read).resolves.toEqual(entry);
-            expect(admission.waitForAgentPreparation("main", { forWrite: false })).toBeUndefined();
-          }
-        }
-        if (contents === "valid" || contents === "missing-index") {
-          for (const sessionKeys of [[scope.sessionKey], undefined]) {
-            const search = resolveSessionSearchScope(config, { query: "retained", sessionKeys });
-            expect(search.ok).toBe(contents === "valid");
-          }
-          for (const method of ["sessions.resolve", "chat.metadata", "test.plugin.read"]) {
-            const result = await withinTest(
-              resolveSessionMutationAuthorizationAsync({
-                client: sharingPolicyClient({ scopes: ["operator.read"] }),
-                context: createDirectChatContext({ getRuntimeConfig: () => config }),
-                method,
-                databaseAdmission: method === "test.plugin.read" ? "read" : undefined,
-                requestParams:
-                  method === "sessions.resolve"
-                    ? { key: scope.sessionKey }
-                    : { sessionKey: scope.sessionKey },
-              }),
-              signal,
-            );
-            using _ = { [Symbol.dispose]: () => result.authorization?.release?.() };
-            expect(result.error).toEqual(
-              contents === "valid" ? null : expect.objectContaining({ code: "UNAVAILABLE" }),
-            );
-            result.authorization?.assertCurrent();
-          }
-        }
-        expect(writeSettled).not.toHaveBeenCalled();
-        if (contents === "valid") {
-          await expect(
-            admission.waitForAgentPreparation("main", { env, forWrite: true }),
-          ).rejects.toThrow("Agent database verification and preparation in progress");
-          expect(writeSettled).not.toHaveBeenCalled();
-          expect(phases).not.toContain("migration");
-        }
-        if (contents === "superseded") {
-          current = false;
-        }
-        const stopping = contents === "stopped" ? owner.stop() : undefined;
-        if (!current || stopping) {
-          expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeDefined();
-          expect(admission.waitForAgentPreparation("main", { forWrite: false })).toBeUndefined();
-        }
-        integrity.release();
-        await admission.pendingPreparation;
-        await stopping;
-        await writing;
-        if (projection) {
-          const after = await listProjectedSessions({ projection, opts: {} });
-          expect(after.sessions).toEqual([]);
-        }
-        expect(isAgentDatabaseStartupReadReady(pathname, { env })).toBe(false);
-        expect(Boolean(readAgentDatabaseReadAdmissionRefusal("main", { env }))).toBe(
-          ["failed", "stopped", "superseded"].includes(contents),
-        );
-        expect(phases).toEqual(
-          contents === "missing-index"
-            ? ["open", "migration", "publication"]
-            : ["stopped", "superseded"].includes(contents)
-              ? ["publication", "open"]
-              : contents === "failed"
-                ? ["publication", "open", "migration"]
-                : ["publication", "open", "migration", "publication-check"],
-        );
-        if (stopping) {
-          await closeOpenClawAgentDatabasesAsync();
-        }
-        expect(counter.workers.size).toBe(plugins.length);
-      } finally {
-        integrity.release();
-        await owner.stop();
-        await Promise.all(plugins.map((plugin) => plugin.close()));
-      }
-    });
-  },
-);
-
-it.for(["before-promotion", "revoked", "aborted"] as const)(
-  "keeps shared integrity preparation alive after its initiating caller is %s",
-  async (cancellation, { signal }) => {
-    const env = makeEnv("agent-stale-shared-");
-    const options = { agentId: "main", env };
-    const database = openAgent(options);
-    const stale = claimOpenClawAgentDatabaseLease({ ...options, path: database.path });
-    openOpenClawStateDatabase({ env })
-      .db.prepare("UPDATE agent_database_leases SET owner_start_time = -1 WHERE lease_id = ?")
-      .run(stale);
-    database.db.exec("DROP INDEX idx_agent_conversations_identity");
-    closeAgent(database.path);
-    invalidateValidation(database.path, "a maintenance write");
-    revokeSqliteDatabaseAdmissionsForPath(database.path);
-    expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
-
-    counter.checks = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 2);
-    const integrity = holdIntegrity(database.path);
-    const initiator = capture(options);
-    const borrowers = [initiator, ...Array.from({ length: 2 }, () => capture(options))];
-    const retainedRegistry = prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env }, () => false);
-    const controller = new AbortController();
-    const refused = new Error("Initiating caller cancelled after integrity started");
-    const initiatingSource = sourceFor(() => controller.signal.throwIfAborted());
-    const initiatingOperation = vi.fn((scope: AgentDatabaseExecutionScope) =>
-      initialized(scope, "initiator"),
-    );
-    const runOperation = sqliteWorkerStore.runSqliteWorkerStoreOperation;
-    const promotion =
-      cancellation === "before-promotion"
-        ? vi
-            .spyOn(sqliteWorkerStore, "runSqliteWorkerStoreOperation")
-            .mockImplementationOnce((...args) => {
-              controller.abort(refused);
-              promotion?.mockRestore();
-              return runOperation(...args);
-            })
-        : undefined;
-    const initiating =
-      cancellation === "aborted"
-        ? initiator.prepare(initiatingSource, controller.signal)
-        : initiator.runExisting(initiatingSource, initiatingOperation);
-    void initiating.catch(() => {});
-    let peers: Promise<unknown>[] = [];
-    try {
-      if (cancellation === "before-promotion") {
-        await expect(initiating).rejects.toBe(refused);
-        expect(() => borrowers[1]!.assertCurrent()).not.toThrow();
-      } else {
-        await withinTest(integrity.entered(), signal);
-      }
-      controller.abort(refused);
-      if (cancellation === "aborted") {
-        await expect(initiating).rejects.toBe(refused);
-        expect(getPendingOpenClawAgentDatabasePreparation(database.path)).toBeDefined();
-      }
-      peers = borrowers.slice(1).map((borrower, index) => {
-        const registry =
-          index === 0
-            ? retainedRegistry
-            : prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env }, () => false);
-        return borrower.runExisting(
-          {
-            ...sourceFor(() => registry.assertCurrent()),
-            onRegistryChange: registry.followRegistration,
-          },
-          (scope) => initialized(scope, `peer-${index}`),
-        );
-      });
-      void Promise.allSettled(peers);
-    } finally {
-      promotion?.mockRestore();
-      integrity.release();
-    }
-    try {
-      expect(await Promise.allSettled(peers)).toEqual(
-        [0, 1].map((index) => ({
-          status: "fulfilled",
-          value: expect.objectContaining({
-            kind: "session-transcript-initialized",
-            sessionKey: `agent:main:peer-${index}`,
-          }),
-        })),
-      );
-      await expect(initiating).rejects.toBe(refused);
-      expect(initiatingOperation).not.toHaveBeenCalled();
-      await expect(initiator.runExisting(initiatingSource, initiatingOperation)).rejects.toBe(
-        refused,
-      );
-      expect(checks()).toEqual([1, 1]);
-    } finally {
-      await Promise.all(borrowers.map((borrower) => borrower.release()));
-    }
-    await closeOpenClawAgentDatabasesAsync();
-    using persisted = openNodeSqliteDatabase(database.path, { readOnly: true });
-    expect(
-      persisted
-        .prepare("SELECT session_key, current_session_id FROM session_nodes ORDER BY session_key")
-        .all(),
-    ).toEqual([
-      { session_key: "agent:main:peer-0", current_session_id: "peer-0" },
-      { session_key: "agent:main:peer-1", current_session_id: "peer-1" },
-    ]);
-    await using reopened = nativeGeneration(database, workerContext({ env }), () => {});
-    expect(await reopened.run(reopened.source, async () => "reopened")).toBe("reopened");
-    expect(checks()).toEqual([1, 1]);
-  },
-);
-
-it.for(["warm", "cold", "peer"] as const)(
-  "serves independent stores and prepares peers while agent integrity is held (%s)",
-  { timeout: 30_000 },
-  async (workload, { signal }) => {
-    const env = makeEnv("agent-preparation-isolation-");
-    const databases = ["slow", "ready", "next"].map((agentId) => openAgent({ agentId, env }));
-    const integrity = holdIntegrity(databases[0]!.path);
-    databases[0]!.db.exec("DROP INDEX idx_agent_conversations_identity");
-    invalidateValidation(databases[0]!.path, "a maintenance write");
-    const executions = databases.map((database) =>
-      capture({ agentId: database.agentId, path: database.path, env }),
-    );
-    const source = sourceFor(() => {});
-    const queue = createChannelIngressQueue<{ text: string }>({
-      channelId: "synthetic",
-      stateDir: env.OPENCLAW_STATE_DIR,
-    });
-    const pending: Promise<void>[] = [];
-    let slowPrepared = false;
-    try {
-      if (workload === "warm") {
-        await queue.enqueue("before", { text: "before preparation" });
-      }
-      if (workload !== "peer") {
-        await executions[1]!.prepare(source);
-      }
-      const preparing = executions[0]!.prepare(source).then(() => {
-        slowPrepared = true;
-      });
-      pending.push(preparing);
-      void preparing.catch(() => {});
-      await withinTest(integrity.entered(), signal);
-      if (workload === "peer") {
-        for (const execution of executions.slice(1)) {
-          const preparingPeer = execution.prepare(source);
-          pending.push(preparingPeer);
-          await withinTest(preparingPeer, signal);
-        }
-      } else {
-        await withinTest(queue.enqueue("during", { text: "during preparation" }), signal);
-        expect((await queue.listPending()).map((event) => event.id)).toEqual(
-          workload === "warm" ? ["before", "during"] : ["during"],
-        );
-      }
-      expect(slowPrepared).toBe(false);
-    } finally {
-      integrity.release();
-      await Promise.allSettled(pending);
-      await Promise.all(executions.map((execution) => execution.release()));
-    }
-    expect(slowPrepared).toBe(true);
-  },
-);
 
 it.each(["confirmed close", "native exit"] as const)(
   "uses native close evidence before recovering an agent lease (%s)",

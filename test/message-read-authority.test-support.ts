@@ -36,7 +36,7 @@ export function createMessageReadAuthority<T extends InternalChannelThreadingToo
   const context =
     params.gatewayContext === "resolved"
       ? resolveMessageActionTurnCapability({ token: capability, ...identity })
-      : { expiresAtMs: Date.now() + 60_000 };
+      : {};
   if (!context) {
     throw new Error("Missing admitted message-read turn context");
   }
@@ -48,7 +48,11 @@ export function createMessageReadAuthority<T extends InternalChannelThreadingToo
         sessionKey,
         operationalRunInstance,
         delegatedAuthority: { kind: "local", ...delegated },
-        messageActionContext: { ...context, turnCapability: capability },
+        messageActionContext: {
+          ...context,
+          expiresAtMs: Date.now() + 60_000,
+          turnCapability: capability,
+        },
       },
     },
   } as GatewayClient;
