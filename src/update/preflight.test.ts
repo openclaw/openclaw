@@ -224,6 +224,7 @@ it("admits supported legacy config without writing it or initializing state", as
         runningRoot: root,
         prefix: root,
         env,
+        statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
         target: {
           kind: "package",
           spec: `openclaw@${VERSION}`,
