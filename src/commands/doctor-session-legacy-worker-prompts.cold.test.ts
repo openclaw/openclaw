@@ -1,15 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptBoundedMessageTailPage } from "../config/sessions/session-accessor.sqlite-active-events.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
+import * as transcriptOwner from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { iterateSessionColdRecords } from "../config/sessions/session-cold-storage-chunks.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
+import * as mutationOwner from "../config/sessions/session-cold-storage-mutation.js";
 import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
 import {
@@ -20,17 +22,25 @@ import {
   setTranscriptActivity,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import * as historyReaders from "../config/sessions/session-transcript-worker-readers.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { repairSessionLegacyWorkerPrompts } from "./doctor-session-legacy-worker-prompts.js";
 import { createLegacyWorkerPromptFixture } from "./doctor-session-legacy-worker-prompts.test-support.js";
 import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 it.each(["sqlite", "file"] as const)(
   "repairs only affected cold %s history and retains a self-contained original backup",
@@ -209,3 +219,128 @@ it.each(["sqlite", "file"] as const)(
     );
   },
 );
+
+it("cancels cold repair during queued metadata before restore admission", async () => {
+  await withOpenClawTestState(
+    { label: "legacy-worker-cold-cancel", scenario: "minimal" },
+    async (state) => {
+      const fixture = await createSessionColdStorageFixture(state.statePath("cold.sqlite"));
+      const cfg = { ...maintenanceConfig(fixture.options.path), plugins: { enabled: false } };
+      setRuntimeConfigSnapshot(cfg);
+      const scope = { ...fixture.scope, env: state.env };
+      const legacy = createLegacyWorkerPromptFixture({
+        text: "Retain cold instructions.",
+        parentId: "history-assistant",
+      });
+      runOpenClawAgentWriteTransaction(
+        (database) => appendTranscriptEventsInTransaction(database, scope, legacy.events),
+        fixture.options,
+      );
+      await waitForSessionTranscriptIndexReconcile(fixture.options);
+      setTranscriptActivity(fixture.options, historicalId);
+      expect((await runSessionColdStorageMaintenance({ config: cfg })).archivedTranscripts).toBe(1);
+      runOpenClawAgentWriteTransaction(({ db }) => {
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<DB>(db)
+            .deleteFrom("transcript_events")
+            .where("session_id", "=", historicalId),
+        );
+      }, fixture.options);
+      const before = fixture.snapshot();
+      const archive = readSessionColdTranscript(fixture.database(), historicalId)!;
+      expect(archive).toBeDefined();
+      const archiveFile = resolveSessionColdArchivePath(scope.storePath, archive.archive_name);
+      const archiveBytes = await fs.readFile(archiveFile);
+      const mutation = vi.spyOn(mutationOwner, "runColdMutation");
+      const rewrite = vi.spyOn(transcriptOwner, "updateSqliteTranscriptEventJsonInTransaction");
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      let metadataReads = 0;
+      const createReaders = historyReaders.createSessionHistoryWorkerReaders;
+      vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementation(
+        (...args) => {
+          const readers = createReaders(...args);
+          const read = readers.readColdMetadata.bind(readers);
+          vi.spyOn(readers, "readColdMetadata").mockImplementation(async (...values) => {
+            const metadata = await read(...values);
+            if (values[0].sessionId === historicalId) {
+              metadataReads += 1;
+              if (metadataReads === 2) {
+                entered.resolve();
+                await release.promise;
+              }
+            }
+            return metadata;
+          });
+          return readers;
+        },
+      );
+      const controller = new AbortController();
+      const refusal = new Error("cold repair cancelled before restore admission");
+      const stateOwnerPath = resolveOpenClawStateSqlitePath(state.env);
+      let admissionChecks = 0;
+      const maintenance = createOpenClawDatabaseMaintenanceScope({
+        assertOwnerCurrent: () => {},
+        assertDatabaseAccess: (databasePath) => {
+          if (databasePath !== stateOwnerPath) {
+            throw new Error("Unexpected fixture state database");
+          }
+          admissionChecks += 1;
+        },
+      });
+      const inspection = createSqliteReadOnlyWorkerScope({
+        signal: controller.signal,
+        deadlineOwnedByCaller: true,
+      });
+      let settled = false;
+      const completed = maintenance
+        .run(() =>
+          inspection.run(() =>
+            repairSessionLegacyWorkerPrompts({ cfg, env: state.env, shouldRepair: true }),
+          ),
+        )
+        .then(
+          () => ({ rejected: false }),
+          (error: unknown) => ({ rejected: true, error }),
+        )
+        .finally(() => {
+          settled = true;
+        });
+      try {
+        await Promise.race([
+          entered.promise,
+          completed.then(() => {
+            throw new Error("Queued cold metadata was not reached");
+          }),
+        ]);
+        expect(metadataReads).toBe(2);
+        expect(settled).toBe(false);
+        expect(admissionChecks).toBeGreaterThan(0);
+        expect(mutation).not.toHaveBeenCalled();
+        expect(rewrite).not.toHaveBeenCalled();
+        controller.abort(refusal);
+        expect(() => maintenance.assertDatabaseAccess(stateOwnerPath)).not.toThrow();
+        release.resolve();
+        const outcome = await completed;
+        expect("error" in outcome && outcome.error).toBe(refusal);
+        expect(metadataReads).toBe(2);
+        expect.soft(mutation).not.toHaveBeenCalled();
+        expect.soft(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(archive);
+        expect.soft(fixture.snapshot()).toEqual(before);
+        expect(rewrite).not.toHaveBeenCalled();
+        expect(await fs.readFile(archiveFile)).toEqual(archiveBytes);
+        expect(
+          (await fs.readdir(path.dirname(fixture.options.path))).filter((name) =>
+            name.startsWith("openclaw-transcript-directives-recovery-"),
+          ),
+        ).toHaveLength(1);
+      } finally {
+        release.resolve();
+        await completed;
+        await inspection.close();
+        await maintenance.close();
+      }
+    },
+  );
+});

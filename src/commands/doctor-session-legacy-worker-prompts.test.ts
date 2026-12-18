@@ -16,7 +16,9 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import * as backupOwner from "../infra/sqlite-index-recovery.js";
 import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
+import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import * as workerCpu from "../infra/worker-cpu.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import * as agentWriteOwner from "../state/openclaw-agent-db.js";
 import {
@@ -555,6 +557,7 @@ it.each([
   "retired-source",
   "replaced-source",
   "owner-after-backup",
+  "snapshot-cleanup-after-backup",
   "cancel-before",
   "cancel-active",
   "cancel-between",
@@ -605,6 +608,13 @@ it.each([
       let completions = 0;
       const dispatched: string[] = [];
       let preparedSource = false;
+      let inspected = false;
+      let cleanupJoined = false;
+      let cleanupRemoved = false;
+      let cleanupRoot: string | undefined;
+      let terminalError: unknown;
+      const cleanupEntered = createDeferredCore();
+      const releaseCleanup = createDeferredCore();
       const nativeCloseMarker = state.statePath("inspection-native-close-observed");
       const nativeReadMarker = state.statePath("inspection-native-read-observed");
       let triggerFailure: unknown;
@@ -754,9 +764,42 @@ it.each([
           return result;
         });
       }
+      if (failure === "snapshot-cleanup-after-backup") {
+        let activeBackup: string | undefined;
+        backup.mockImplementation(async (...args) => {
+          expect(inspected).toBe(true);
+          activeBackup = args[0];
+          try {
+            return await saveBackup(...args);
+          } catch (error) {
+            terminalError = error;
+            throw error;
+          } finally {
+            activeBackup = undefined;
+          }
+        });
+        const prepare = snapshots.prepareSqliteReadOnlyLocation;
+        vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(async (...args) => {
+          const prepared = await prepare(...args);
+          if (activeBackup === stores[0]!.database.path && args[0] === activeBackup) {
+            cleanupRoot = prepared.cleanupRoot ?? path.dirname(prepared.location);
+            const cleanup = prepared.cleanupAsync.bind(prepared);
+            prepared.cleanupAsync = async () => {
+              triggered = true;
+              cleanupEntered.resolve();
+              await releaseCleanup.promise;
+              cleanupRemoved = await cleanup();
+              cleanupJoined = true;
+              throw refusal;
+            };
+          }
+          return prepared;
+        });
+      }
       const scan = scanOwner.scanDoctorSessionTranscripts;
       vi.spyOn(scanOwner, "scanDoctorSessionTranscripts").mockImplementation(async (...args) => {
         await withArtifactPreservingStateReads(() => scan(...args), { agentDatabases: true });
+        inspected = true;
         if (failure === "cancel-after-planning") {
           triggered = true;
           controller.abort(refusal);
@@ -772,10 +815,44 @@ it.each([
             repairSessionLegacyWorkerPrompts({ cfg, env: state.env, shouldRepair: true }),
           ),
         );
-        const outcome = await operation.then(
-          () => ({ rejected: false }),
-          (error: unknown) => ({ rejected: true, error }),
-        );
+        let settled = false;
+        const completed = operation
+          .then(
+            () => ({ rejected: false }),
+            (error: unknown) => ({ rejected: true, error }),
+          )
+          .finally(() => {
+            settled = true;
+          });
+        if (failure === "snapshot-cleanup-after-backup") {
+          await Promise.race([
+            cleanupEntered.promise,
+            completed.then(() => {
+              throw new Error("Prepared backup cleanup was not reached");
+            }),
+          ]);
+          expect(settled).toBe(false);
+          expect(inspected).toBe(true);
+          expect(completions).toBe(2);
+          expect(exits).toBe(launches);
+          expect(backup).toHaveBeenCalledTimes(1);
+          expect(restore).not.toHaveBeenCalled();
+          expect(write).not.toHaveBeenCalled();
+          expect(cleanupJoined).toBe(false);
+          releaseCleanup.resolve();
+        }
+        const outcome = await completed;
+        if (failure === "snapshot-cleanup-after-backup") {
+          expect(triggered).toBe(true);
+          expect(cleanupJoined).toBe(true);
+          expect(cleanupRemoved).toBe(true);
+          expect(fs.existsSync(cleanupRoot!)).toBe(false);
+          expect(terminalError).toBeInstanceOf(Error);
+          expect(terminalError).toMatchObject({ cause: refusal });
+          expect.soft(backup).toHaveBeenCalledTimes(1);
+          expect.soft(write).not.toHaveBeenCalled();
+          expect("error" in outcome && outcome.error).toBe(terminalError);
+        }
         if (failure === "worker-read-error") {
           expect(fs.readFileSync(nativeReadMarker, "utf8")).toBe("read");
           triggered = true;
@@ -822,13 +899,14 @@ it.each([
         }
         expect(restore).not.toHaveBeenCalled();
         expect(write).not.toHaveBeenCalled();
-        if (failure !== "owner-after-backup") {
+        if (!["owner-after-backup", "snapshot-cleanup-after-backup"].includes(failure)) {
           expect(backup).not.toHaveBeenCalled();
         }
         if (!failure.startsWith("cancel-")) {
           expect(controller.signal.aborted).toBe(false);
         }
       } finally {
+        releaseCleanup.resolve();
         valid = true;
         await inspection.close();
         await maintenance.close();
@@ -838,7 +916,11 @@ it.each([
         const backups = fs
           .readdirSync(path.dirname(database.path))
           .filter((name) => name.startsWith("openclaw-transcript-directives-recovery-"));
-        expect(backups).toHaveLength(failure === "owner-after-backup" && index === 0 ? 1 : 0);
+        expect(backups).toHaveLength(
+          ["owner-after-backup", "snapshot-cleanup-after-backup"].includes(failure) && index === 0
+            ? 1
+            : 0,
+        );
       }
     },
   );

@@ -129,65 +129,64 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
   maintenance?.assertReadAdmission();
   for (const { sessionId, target, databaseOptions, snapshot, plan, cold } of repairs) {
     assertEffectAccess();
-    try {
-      if (!backedUp.has(target.sqlitePath)) {
-        const prepareSnapshot = await prepareSessionArchiveSnapshot(target.sqlitePath);
-        assertEffectAccess();
-        const backup = await backupDoctorSqliteRepair(target.sqlitePath, "transcript-directives", {
-          prepareSnapshot,
-        });
-        backedUp.add(target.sqlitePath);
-        changes.push(`Saved pre-repair SQLite backup: ${backup}`);
-      }
+    if (!backedUp.has(target.sqlitePath)) {
+      const prepareSnapshot = await prepareSessionArchiveSnapshot(target.sqlitePath);
       assertEffectAccess();
-      if (cold) {
-        await restoreSessionColdTranscript({
+      const backup = await backupDoctorSqliteRepair(target.sqlitePath, "transcript-directives", {
+        prepareSnapshot,
+      });
+      backedUp.add(target.sqlitePath);
+      changes.push(`Saved pre-repair SQLite backup: ${backup}`);
+    }
+    assertEffectAccess();
+    if (cold) {
+      await restoreSessionColdTranscript(
+        {
           agentId: target.agentId,
           storePath: target.storePath,
           sessionId,
           env: params.env ?? process.env,
-        });
-      }
-      assertEffectAccess();
-      runOpenClawAgentWriteTransaction(
-        (database) => {
-          assertSqliteTranscriptDigestUnchanged(database, sessionId, snapshot);
-          function* repairedRows() {
-            for (const update of plan.updates) {
-              const row = readTranscriptEventAtSeqInTransaction(database, sessionId, update.seq);
-              yield {
-                seq: update.seq,
-                eventJson: applyLegacyWorkerPromptUpdate(row?.event, update),
-              };
-            }
-          }
-          updateSqliteTranscriptEventJsonInTransaction(database, sessionId, repairedRows());
         },
-        databaseOptions,
-        {
-          operationLabel: "doctor.session-legacy-worker-prompts",
-          repairAdmission: {
-            integrityCheck: params.integrityCheck,
-            integrityTables: [
-              "transcript_events",
-              "transcript_rewrite_watermarks",
-              "session_windows",
-              "session_transcript_index_state",
-              "session_transcript_active_events",
-              "session_transcript_fts_rows",
-              "session_transcript_fts",
-            ],
-          },
-        },
-      );
-      repairedSessions += 1;
-      repairedEvents += plan.updates.length;
-    } catch {
-      assertEffectAccess();
-      recordFailure(
-        `Failed to repair saved instructions for session ${sessionId} (${target.agentId})`,
+        assertEffectAccess,
+        undefined,
+        undefined,
+        signal,
       );
     }
+    assertEffectAccess();
+    runOpenClawAgentWriteTransaction(
+      (database) => {
+        assertSqliteTranscriptDigestUnchanged(database, sessionId, snapshot);
+        function* repairedRows() {
+          for (const update of plan.updates) {
+            const row = readTranscriptEventAtSeqInTransaction(database, sessionId, update.seq);
+            yield {
+              seq: update.seq,
+              eventJson: applyLegacyWorkerPromptUpdate(row?.event, update),
+            };
+          }
+        }
+        updateSqliteTranscriptEventJsonInTransaction(database, sessionId, repairedRows());
+      },
+      databaseOptions,
+      {
+        operationLabel: "doctor.session-legacy-worker-prompts",
+        repairAdmission: {
+          integrityCheck: params.integrityCheck,
+          integrityTables: [
+            "transcript_events",
+            "transcript_rewrite_watermarks",
+            "session_windows",
+            "session_transcript_index_state",
+            "session_transcript_active_events",
+            "session_transcript_fts_rows",
+            "session_transcript_fts",
+          ],
+        },
+      },
+    );
+    repairedSessions += 1;
+    repairedEvents += plan.updates.length;
   }
   if (repairedSessions > 0) {
     changes.push(
