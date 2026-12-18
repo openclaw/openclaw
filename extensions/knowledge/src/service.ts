@@ -21,12 +21,14 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
   dailyNoteClaims,
   hasMemorySourceSelection,
   importLanceDbMemories,
   listMemoryImportPaths,
+  memoryImportWorkspaceDir,
   type PendingImportDates,
   reconcileImportDates,
   resolveMemoryImportFile,
@@ -384,10 +386,12 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
-        const sourceRoot =
-          tool.sandbox?.workspaceDir ??
-          (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
+        const workspace = memoryImportWorkspaceDir(tool);
+        const sourceRoot = tool.sandbox
+          ? createSandboxMemoryDiscovery(tool, tool.sandbox, context.signal, workspace).sourceRoot
+          : !tool.sandboxed && workspace
+            ? resolve(workspace)
+            : undefined;
         const selection = tool.toolBindings?.knowledge_scribe;
         let savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
         if (input.operation === "import_lancedb") {

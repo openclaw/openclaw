@@ -6,8 +6,13 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createOpenClawReadTool, createSandboxedReadTool } from "./agent-tools.read.js";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
 import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
-import { MemoryScribeWork, wrapReadSourceCapture } from "./knowledge-memory-scribe.js";
+import {
+  bindMemoryImportWorkspace,
+  MemoryScribeWork,
+  wrapReadSourceCapture,
+} from "./knowledge-memory-scribe.js";
 import { createReadTool } from "./sessions/tools/read.js";
+import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
 import { createContainerWorkspaceSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 
 it("reports only the checkpoint outcomes observed during this Memory import", async () => {
@@ -147,6 +152,45 @@ it("keeps a selected file actionable when its workspace cannot supply a hash", a
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("binds read receipts to the original agent workspace, not the sandbox copy", async () => {
+  const root = tempDirs.make("memory-source-root-");
+  const original = join(root, "original");
+  const copy = join(root, "copy");
+  await mkdir(original);
+  await mkdir(copy);
+  const text = "The original source contains the current project fact.";
+  await writeFile(join(original, "MEMORY.md"), text);
+  await writeFile(join(copy, "MEMORY.md"), "A stale working copy.");
+  const work = new MemoryScribeWork(["memory-md"]);
+  const bridge = createContainerWorkspaceSandboxFsBridge(original);
+  const bindings = bindMemoryImportWorkspace(
+    {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+      knowledge_memory_import_progress: work.observe,
+    },
+    createAgentToolsSandboxContext({
+      workspaceDir: copy,
+      agentWorkspaceDir: original,
+      workspaceAccess: "ro",
+      fsBridge: bridge,
+    }),
+  );
+  const observe = bindings?.knowledge_memory_import_progress;
+  if (typeof observe !== "function") {
+    throw new Error("Expected bound import progress.");
+  }
+  const file = { path: "MEMORY.md", sha256: createHash("sha256").update(text).digest("hex") };
+  await observe({ files: [file], completed: [] });
+  const read = wrapReadSourceCapture(
+    createReadTool(original),
+    copy,
+    (readPage) => observe({ completed: [], readPage }),
+    { bridge, workspaceDir: original, sources: work.sources },
+  );
+  await read.execute("read", { path: join(original, file.path) });
+  expect(await observe({ completed: [], requireRead: file })).toBe(true);
+});
 
 it.each([
   ["custom-memory/client.md", "daily-notes", true],

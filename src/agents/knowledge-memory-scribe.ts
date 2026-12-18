@@ -65,11 +65,14 @@ export function bindMemoryImportWorkspace(
   if (!sandbox || !bridge || typeof observe !== "function") {
     return bindings;
   }
+  const sourceWorkspace = isMemoryScribeSelection(bindings?.knowledge_scribe)
+    ? sandbox.agentWorkspaceDir
+    : (sandbox.workspaceCwd ?? sandbox.workspaceDir);
   const workspace = bridge.resolvePath({
-    filePath: sandbox.workspaceCwd ?? ".",
+    filePath: sourceWorkspace,
     cwd: sandbox.workspaceDir,
   });
-  const workspaceDir = workspace.hostPath ?? sandbox.workspaceCwd ?? sandbox.workspaceDir;
+  const workspaceDir = workspace.hostPath ?? sourceWorkspace;
   return {
     ...bindings,
     knowledge_memory_import_workspace: {

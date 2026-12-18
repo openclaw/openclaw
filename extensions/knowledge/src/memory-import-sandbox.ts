@@ -71,6 +71,7 @@ export function createSandboxMemoryDiscovery(
   tool: OpenClawPluginToolContext,
   sandbox: Sandbox,
   signal?: AbortSignal,
+  workspaceHint = tool.fsPolicy?.root ?? tool.workspaceDir,
 ) {
   const binding = tool.toolBindings?.knowledge_memory_import_workspace;
   const bound =
@@ -79,8 +80,7 @@ export function createSandboxMemoryDiscovery(
     typeof binding.resolvePath === "function"
       ? { workspaceDir: binding.workspaceDir, resolvePath: binding.resolvePath }
       : undefined;
-  const workspaceDir =
-    bound?.workspaceDir ?? tool.fsPolicy?.root ?? tool.workspaceDir ?? sandbox.workspaceDir;
+  const workspaceDir = bound?.workspaceDir ?? workspaceHint ?? sandbox.workspaceDir;
   const resolvePath = (filePath: string): string => {
     let resolved: unknown;
     if (bound) {
@@ -152,5 +152,5 @@ export function createSandboxMemoryDiscovery(
       return canonical;
     },
   };
-  return { workspaceDir, resolvePath, discovery };
+  return { workspaceDir, sourceRoot: resolvePath(workspaceDir), resolvePath, discovery };
 }

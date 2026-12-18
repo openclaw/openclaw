@@ -365,6 +365,14 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
       const f = await memoryFixture(tempDirs);
       const workspace = tempDirs.make("knowledge-daily-notes-");
       const logicalWorkspace = sandbox ? path.join(workspace, "logical-workspace") : workspace;
+      const sandboxCwd = sandbox ? path.join(workspace, "working-copy") : workspace;
+      if (sandbox) {
+        await mkdir(sandboxCwd);
+        await writeFile(
+          path.join(sandboxCwd, "MEMORY.md"),
+          "A working copy is not the source corpus.",
+        );
+      }
       const text = "Orchidglass release notes require two signatures.";
       const file = {
         path: sourcePath,
@@ -372,7 +380,8 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
       };
       await mkdir(path.dirname(path.join(workspace, file.path)), { recursive: true });
       await writeFile(path.join(workspace, file.path), text);
-      await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
+      const rootNote = "Unselected long-term memory.";
+      await writeFile(path.join(workspace, "MEMORY.md"), rootNote);
       const excluded = path.posix.join(path.posix.dirname(sourcePath), "excluded.md");
       await writeFile(path.join(workspace, excluded), "This excluded fact must not be imported.");
       const checkpoints = new Map<string, unknown>();
@@ -392,11 +401,11 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
         ...(sandbox
           ? {
               sandbox: {
-                workspaceDir: workspace,
+                workspaceDir: sandboxCwd,
                 installedSkillRoots: {},
                 run: async ({ argv, input }: { argv: readonly string[]; input?: string }) => {
                   const command = spawnSync(argv[0]!, argv.slice(1), {
-                    cwd: workspace,
+                    cwd: sandboxCwd,
                     input,
                     encoding: "utf8",
                     env: { PATH: process.env.PATH },
@@ -506,7 +515,9 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
         f.tool.tool.config.memory.search.extraPaths = ["unreadable"];
         try {
           await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-            files: [{ path: "MEMORY.md" }],
+            files: [
+              { path: "MEMORY.md", sha256: createHash("sha256").update(rootNote).digest("hex") },
+            ],
             completed: [],
           });
           f.tool.tool.config.memory.search.excludePaths = ["MEMORY.md"];

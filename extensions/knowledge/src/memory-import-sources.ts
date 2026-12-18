@@ -268,7 +268,10 @@ export async function reconcileImportDates(
 }
 
 function memoryImportReadRoot(workspace: string, file: string, tool: OpenClawPluginToolContext) {
-  const permitted = [workspace, ...(tool.fsPolicy?.readOnlyRoots ?? [])].find((candidate) => {
+  const permitted = [
+    tool.fsPolicy?.root ?? workspace,
+    ...(tool.fsPolicy?.readOnlyRoots ?? []),
+  ].find((candidate) => {
     const relative = path.relative(candidate, file);
     return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
   });
@@ -281,6 +284,12 @@ function memoryImportReadRoot(workspace: string, file: string, tool: OpenClawPlu
   throw new Error(
     "A configured memory folder is outside this chat’s file access. Run Learn from Memory in a private chat with access to that folder.",
   );
+}
+
+export function memoryImportWorkspaceDir(tool: OpenClawPluginToolContext) {
+  return hasMemorySourceSelection(tool.toolBindings?.knowledge_scribe)
+    ? (tool.workspaceDir ?? tool.fsPolicy?.root)
+    : (tool.fsPolicy?.root ?? tool.workspaceDir);
 }
 
 export async function listMemoryImportPaths(
@@ -308,13 +317,15 @@ export async function listMemoryImportPaths(
   ]);
   const config = tool.getRuntimeConfig?.() ?? tool.runtimeConfig ?? tool.config ?? {};
   const settings = resolveMemorySearchSourceConfig(config, tool.agentId ?? "main");
+  const workspaceHint = memoryImportWorkspaceDir(tool);
   const sandbox = tool.sandbox
-    ? createSandboxMemoryDiscovery(tool, tool.sandbox, signal)
+    ? createSandboxMemoryDiscovery(tool, tool.sandbox, signal, workspaceHint)
     : undefined;
-  const workspace = sandbox?.workspaceDir ?? tool.fsPolicy?.root ?? tool.workspaceDir;
+  const workspace = sandbox?.workspaceDir ?? workspaceHint;
   if (!workspace || (tool.sandboxed && !sandbox)) {
     return undefined;
   }
+  memoryImportReadRoot(workspace, workspace, tool);
   const access = sandbox ? undefined : getAgentWorkspaceAccess(workspace, "memoryFiles");
   let files: string[] = [];
   if (scanNotes) {
@@ -387,10 +398,9 @@ export async function listMemoryImportPaths(
   }
   return files.flatMap((file) => {
     const absolute = sandbox ? sandbox.resolvePath(file) : file;
-    const relative =
-      sandbox && tool.sandbox
-        ? path.posix.relative(tool.sandbox.workspaceDir, absolute)
-        : path.relative(workspace, absolute).split(path.sep).join("/");
+    const relative = sandbox
+      ? path.posix.relative(sandbox.sourceRoot, absolute)
+      : path.relative(workspace, absolute).split(path.sep).join("/");
     if (relative === "USER.md") {
       return [];
     }
@@ -435,8 +445,9 @@ export async function resolveMemoryImportFile(
   signal?: AbortSignal,
   excerpt?: string,
 ): Promise<{ path: string; sha256?: string; offset?: number } | undefined> {
-  const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
+  const workspace = memoryImportWorkspaceDir(tool);
   if (tool.sandbox) {
+    const { sourceRoot } = createSandboxMemoryDiscovery(tool, tool.sandbox, signal, workspace);
     const result = await tool.sandbox.run({
       argv: [
         "sh",
@@ -460,7 +471,7 @@ sha256sum < "$1"
     tail = substr(window, length(window) - length(quote) + 2) }
   END { exit !found }' - "$1"`,
         "memory-import",
-        file.path,
+        path.posix.resolve(sourceRoot, file.path),
         excerpt === undefined ? "hash" : "quote",
       ],
       input: excerpt,
