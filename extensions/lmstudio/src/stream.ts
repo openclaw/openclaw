@@ -29,7 +29,8 @@ import {
   prepareLmstudioModelForInference,
   type LmstudioPreparedModel,
 } from "./models.fetch.js";
-import { normalizeLmstudioModelKey, resolveLmstudioInferenceBase } from "./models.js";
+import { normalizeLmstudioModelKey } from "./models.js";
+import { resolveLmstudioInferenceBase } from "./provider-base-url.js";
 import {
   buildLmstudioAuthHeaders,
   resolveLmstudioProviderHeaders,

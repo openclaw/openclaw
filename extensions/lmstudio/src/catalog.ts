@@ -12,12 +12,12 @@ import {
   LMSTUDIO_PROVIDER_ID as PROVIDER_ID,
 } from "./defaults.js";
 import { discoverLmstudioModels } from "./models.fetch.js";
-import { resolveLmstudioInferenceBase } from "./models.js";
 import {
   hasLmstudioAuthorizationHeader,
   resolveLmstudioProviderAuthMode,
   resolvePersistedLmstudioApiKey,
 } from "./provider-auth.js";
+import { resolveLmstudioInferenceBase } from "./provider-base-url.js";
 import {
   LmstudioConfigResolutionError,
   resolveLmstudioConfiguredApiKey,

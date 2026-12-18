@@ -3,9 +3,13 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { clearLiveCatalogCacheForTests } from "../../plugins/provider-live-catalog-cache.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
 type ProbeModule = typeof import("./list.probe.js");
@@ -282,6 +286,7 @@ it.each([
   "voice default",
   "voice catch-all",
   "voice target",
+  "voice self-target",
   "overridden defaults",
   "ignored selectors",
   "gmail owner",
@@ -364,11 +369,27 @@ it.each([
     cfg.tools!.exec = { reviewer: { model: pinned } };
   }
   if (selection.startsWith("voice ")) {
+    const { discordSetupPlugin } = await loadBundledPluginFacade<{
+      discordSetupPlugin: ChannelPlugin;
+    }>({
+      pluginId: "discord",
+      artifactBasename: "setup-plugin-api.js",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "discord", plugin: discordSetupPlugin, source: "test" }]),
+    );
+    const target =
+      selection === "voice target"
+        ? "user:123456789012345678"
+        : selection === "voice self-target"
+          ? "channel:123456789012345678"
+          : undefined;
     const voice = {
       enabled: true,
       model: "openai/gpt-5.5@openai:profile",
-      ...(selection === "voice target"
-        ? { agentSession: { mode: "target" as const, target: "user:123456789012345678" } }
+      ...(target ? { agentSession: { mode: "target" as const, target } } : {}),
+      ...(selection === "voice self-target"
+        ? { allowedChannels: [{ guildId: "guild-1", channelId: "123456789012345678" }] }
         : {}),
     };
     cfg.channels = {
@@ -393,14 +414,18 @@ it.each([
             })),
             { agentId: "main", match: { channel: "discord", accountId: "helper-bot" } },
           ]
-        : selection === "voice target"
+        : target
           ? [
               {
                 agentId: "helper",
                 match: {
                   channel: "discord",
                   accountId: "helper-bot",
-                  peer: { kind: "direct", id: "123456789012345678" },
+                  ...(selection === "voice self-target" ? { guildId: "guild-1" } : {}),
+                  peer: {
+                    kind: selection === "voice self-target" ? "channel" : "direct",
+                    id: "123456789012345678",
+                  },
                 },
               },
               { agentId: "main", match: { channel: "discord", accountId: "helper-bot" } },

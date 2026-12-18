@@ -16,16 +16,14 @@ import {
 } from "openclaw/plugin-sdk/provider-auth";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import lmstudioProviderDiscovery from "./provider-discovery.js";
+import { normalizeConfig } from "./provider-policy-api.js";
 import { createLmstudioChatStream, resolveLmstudioReplyLimit } from "./src/chat.js";
 import { LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER, LMSTUDIO_PROVIDER_LABEL } from "./src/defaults.js";
 import {
   createLmstudioEmbeddingProvider,
   DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
 } from "./src/embedding-provider.js";
-import {
-  normalizeLmstudioConfiguredCatalogEntries,
-  normalizeLmstudioProviderConfig,
-} from "./src/models.js";
+import { normalizeLmstudioConfiguredCatalogEntries } from "./src/models.js";
 import { wrapLmstudioInferencePreload } from "./src/stream.js";
 
 const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
@@ -135,7 +133,7 @@ export default definePluginEntry({
       shouldDeferSyntheticProfileAuth: ({ resolvedApiKey }) =>
         resolvedApiKey?.trim() === LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER ||
         resolvedApiKey?.trim() === CUSTOM_LOCAL_AUTH_MARKER,
-      normalizeConfig: ({ providerConfig }) => normalizeLmstudioProviderConfig(providerConfig),
+      normalizeConfig,
       prepareDynamicModel: setupMethod((setup) => setup.prepareLmstudioDynamicModel),
       augmentModelCatalog: ({ config }) =>
         normalizeLmstudioConfiguredCatalogEntries(config?.models?.providers?.lmstudio?.models),

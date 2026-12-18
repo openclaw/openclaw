@@ -19,13 +19,15 @@ export {
   mapLmstudioWireEntry,
   mapLmstudioWireModelsToConfig,
   normalizeLmstudioConfiguredCatalogEntries,
-  normalizeLmstudioProviderConfig,
-  resolveLmstudioInferenceBase,
   resolveLmstudioReasoningCapability,
   resolveLmstudioReasoningCompat,
-  resolveLmstudioServerBase,
   resolveLoadedContextWindow,
 } from "./src/models.js";
+export {
+  normalizeLmstudioProviderConfig,
+  resolveLmstudioInferenceBase,
+  resolveLmstudioServerBase,
+} from "./src/provider-base-url.js";
 export {
   buildLmstudioAuthHeaders,
   resolveLmstudioConfiguredApiKey,

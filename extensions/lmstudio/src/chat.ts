@@ -14,7 +14,7 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { stripUnsupportedSchemaKeywords } from "openclaw/plugin-sdk/provider-tools";
 import { asRecord, filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveLmstudioInferenceBase, resolveLmstudioServerBase } from "./models.js";
+import { resolveLmstudioInferenceBase, resolveLmstudioServerBase } from "./provider-base-url.js";
 
 export type LmstudioStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
   lmstudioThinkingLevel?: ProviderWrapStreamFnContext["thinkingLevel"];

@@ -1,4 +1,4 @@
-import { toFetchableLmstudioBaseUrl } from "./models.js";
+import { toFetchableLmstudioBaseUrl } from "./provider-base-url.js";
 
 export type ProviderPromptText = (params: {
   message: string;

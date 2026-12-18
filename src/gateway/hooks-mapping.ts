@@ -221,10 +221,10 @@ export function collectHookModelProfileRefs(
   if (cfg.hooks?.enabled !== true) {
     return [];
   }
-  const mappings = resolveHookMappingConfigs(cfg.hooks).map((mapping) => ({
-    mapping,
-    ...normalizeHookMappingMatch(mapping),
-  }));
+  const mappings = resolveHookMappingConfigs(cfg.hooks).map((mapping) => {
+    const { matchPath, matchSource } = normalizeHookMappingMatch(mapping);
+    return { mapping, matchPath, matchSource };
+  });
   const scope = { agentPolicy: resolveHookAgentPolicy(cfg) };
   const refs: HookModelProfileRef[] = [];
   for (const candidate of mappings) {

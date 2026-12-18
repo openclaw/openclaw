@@ -14,10 +14,10 @@ import { LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH } from "./defaults.js";
 import {
   mapLmstudioWireModels,
   resolveLmstudioListedModel,
-  resolveLmstudioServerBase,
   resolveLoadedContextWindow,
   type LmstudioModelWire,
 } from "./models.js";
+import { resolveLmstudioServerBase } from "./provider-base-url.js";
 import { buildLmstudioAuthHeaders } from "./runtime.js";
 
 const log = createSubsystemLogger("extensions/lmstudio/models");

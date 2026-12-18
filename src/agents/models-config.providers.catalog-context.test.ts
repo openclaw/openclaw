@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyModelDefaults } from "../config/defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
@@ -24,6 +25,7 @@ import {
 } from "./auth-profiles/credential-fixtures.test-support.js";
 import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.js";
 import { resolveApiKeyForProfile } from "./auth-profiles/oauth.js";
+import { CUSTOM_LOCAL_AUTH_MARKER } from "./model-auth-markers.js";
 import {
   loadSelectedProviderAccountCatalog,
   prepareProviderCatalogRun,
@@ -70,6 +72,30 @@ it.each([
     baseUrl: "http://localhost:1234/v1",
     mediaBaseUrl: "http://localhost:1234/v1",
     configuredBaseUrl: "http://localhost:1234",
+    retainMediaKey: true,
+  },
+  {
+    providerId: "lmstudio",
+    withChatKey: true,
+    baseUrl: "http://localhost:1234/v1",
+    mediaBaseUrl: null,
+    configuredBaseUrl: "http://localhost:1234",
+    retainMediaKey: true,
+  },
+  {
+    providerId: "lmstudio",
+    withChatKey: true,
+    baseUrl: "http://localhost:1234/v1",
+    mediaBaseUrl: "http://localhost:1234",
+    configuredBaseUrl: "http://localhost:1234",
+  },
+  {
+    providerId: "lmstudio",
+    withChatKey: true,
+    baseUrl: "http://localhost:1234/v1",
+    mediaBaseUrl: null,
+    capabilityBaseUrl: "http://localhost:1234",
+    configuredBaseUrl: "http://localhost:1234",
   },
   {
     providerId: "lmstudio",
@@ -81,10 +107,20 @@ it.each([
     withChatKey: true,
     baseUrl: "http://localhost:1234/v1",
     chatPin: true,
+    retainMediaKey: true,
   },
 ])(
-  "scopes media keys in $providerId catalogs to $baseUrl (media: $mediaBaseUrl, chat key: $withChatKey)",
-  async ({ providerId, withChatKey, baseUrl, mediaBaseUrl, configuredBaseUrl, chatPin }) => {
+  "scopes media keys in $providerId catalogs to $baseUrl (media: $mediaBaseUrl, capability: $capabilityBaseUrl, chat key: $withChatKey)",
+  async ({
+    providerId,
+    withChatKey,
+    baseUrl,
+    mediaBaseUrl,
+    capabilityBaseUrl,
+    configuredBaseUrl,
+    chatPin,
+    retainMediaKey,
+  }) => {
     const profileId = `${providerId}:private-media`;
     const chatProfileId = `${providerId}:chat`;
     const store = createAuthProfileStoreFixture({
@@ -93,7 +129,7 @@ it.each([
         ? { [chatProfileId]: createApiKeyCredential(providerId, "synthetic-chat-key") }
         : {}),
     });
-    const config: OpenClawConfig = {
+    const sourceConfig: OpenClawConfig = {
       auth: { order: { [providerId]: [profileId, chatProfileId] } },
       ...(providerId === "openai"
         ? {
@@ -107,32 +143,45 @@ it.each([
         : {}),
       tools: {
         media: {
+          ...(capabilityBaseUrl ? { image: { baseUrl: capabilityBaseUrl } } : {}),
           models: [
             {
               provider: providerId,
               model: "media-model",
               profile: profileId,
-              baseUrl: mediaBaseUrl ?? "https://media.example.test/v1",
+              ...(mediaBaseUrl === null
+                ? {}
+                : { baseUrl: mediaBaseUrl ?? "https://media.example.test/v1" }),
               capabilities: providerId === "openai" ? ["audio"] : ["image"],
             },
           ],
         },
       },
     };
-    vi.mocked(resolveApiKeyForProfile).mockImplementation(async ({ store, profileId }) => {
-      const credential = store.profiles[profileId];
-      return credential?.type === "api_key" && typeof credential.key === "string"
-        ? {
-            apiKey: credential.key,
-            provider: credential.provider,
-            profileId,
-            profileType: credential.type,
-            credential,
-            readCurrentCredential: null,
-          }
-        : null;
-    });
-    const requestedKeys: string[] = [];
+    const config = applyModelDefaults(sourceConfig);
+    const expectedProfileId = retainMediaKey ? profileId : withChatKey ? chatProfileId : undefined;
+    const expectedKey = retainMediaKey
+      ? "synthetic-private-key"
+      : withChatKey
+        ? "synthetic-chat-key"
+        : undefined;
+    const usesLocalMarker = providerId === "lmstudio" && Boolean(configuredBaseUrl);
+    vi.mocked(resolveApiKeyForProfile).mockImplementation(
+      async ({ store: runtimeStore, profileId: runtimeProfileId }) => {
+        const credential = runtimeStore.profiles[runtimeProfileId];
+        return credential?.type === "api_key" && typeof credential.key === "string"
+          ? {
+              apiKey: credential.key,
+              provider: credential.provider,
+              profileId: runtimeProfileId,
+              profileType: credential.type,
+              credential,
+              readCurrentCredential: null,
+            }
+          : null;
+      },
+    );
+    const resolvedKeys: string[] = [];
     const outcomes: ProviderCatalogOutcome[] = [];
     const provider = catalogProvider(
       providerId,
@@ -140,15 +189,20 @@ it.each([
       async (ctx) => {
         const auth = ctx.resolveProviderAuth(undefined, { baseUrl });
         const apiKey = ctx.resolveProviderApiKey(undefined, { baseUrl });
-        expect(apiKey.profileId).toBe(auth.profileId);
-        expect(apiKey.discoveryApiKey).toBe(auth.discoveryApiKey);
+        expect(auth.profileId).toBe(expectedProfileId);
+        expect(auth.discoveryApiKey).toBe(expectedKey);
+        expect(apiKey.profileId).toBe(usesLocalMarker ? undefined : expectedProfileId);
+        expect(apiKey.discoveryApiKey).toBe(usesLocalMarker ? undefined : expectedKey);
+        if (usesLocalMarker) {
+          expect(apiKey.apiKey).toBe(CUSTOM_LOCAL_AUTH_MARKER);
+        }
         if (!auth.discoveryApiKey) {
           return null;
         }
         const runtimeAuth = await ctx.resolveRuntimeProviderAuth?.(undefined, { baseUrl });
-        expect(runtimeAuth?.profileId).toBe(auth.profileId);
-        expect(runtimeAuth?.apiKey).toBe(auth.discoveryApiKey);
-        requestedKeys.push(auth.discoveryApiKey);
+        expect(runtimeAuth?.profileId).toBe(expectedProfileId);
+        expect(runtimeAuth?.apiKey).toBe(expectedKey);
+        resolvedKeys.push(auth.discoveryApiKey);
         return {
           providers: {},
           outcomes: [{ provider: providerId, profileId: auth.profileId, status: "ready" }],
@@ -172,11 +226,7 @@ it.each([
       reportCatalogOutcome: (outcome) => outcomes.push(outcome),
     });
     await runProviderCatalog(prepared);
-    const shared = (baseUrl !== undefined && baseUrl === mediaBaseUrl) || chatPin;
-    const expectedProfileId = shared ? profileId : withChatKey ? chatProfileId : undefined;
-    expect(requestedKeys).toEqual(
-      shared ? ["synthetic-private-key"] : withChatKey ? ["synthetic-chat-key"] : [],
-    );
+    expect(resolvedKeys).toEqual(expectedKey ? [expectedKey] : []);
     expect(outcomes).toEqual(
       expectedProfileId
         ? [{ provider: providerId, profileId: expectedProfileId, status: "ready" }]

@@ -170,7 +170,14 @@ describe("Discord model profile ownership", () => {
 
   it("does not guess channel destination metadata or an unconfigured target owner", () => {
     for (const target of ["channel:2002", "2002", "@invalid", "", undefined]) {
-      const cfg = makeConfig({ voice: { model, agentSession: { mode: "target", target } } });
+      const cfg = makeConfig({
+        voice: {
+          model,
+          allowedChannels:
+            target === "2002" ? [{ guildId: "guild-2", channelId: "1001" }] : undefined,
+          agentSession: { mode: "target", target },
+        },
+      });
       for (const agentId of ["main", "helper"]) {
         expect(collect({ cfg, accountId: "default", agentId })).toEqual([]);
       }
@@ -183,15 +190,21 @@ describe("Discord model profile ownership", () => {
     expect(collect({ cfg, accountId: "default", agentId: "helper" })).toEqual([]);
   });
 
-  it("restricts normal voice model pins to configured allowed voice channels", () => {
-    const cfg = makeConfig({
-      voice: { model, allowedChannels: [{ guildId: "guild-2", channelId: "1001" }] },
-    });
-    cfg.bindings?.push({ agentId: "helper", match: { channel: "discord", guildId: "guild-2" } });
-    expect(collect({ cfg, accountId: "default", agentId: "main" })).toEqual([]);
-    expect(collect({ cfg, accountId: "default", agentId: "helper" })).toEqual([model]);
+  it.each(["voice", "target"] as const)(
+    "restricts %s session model pins to configured allowed voice channels",
+    (mode) => {
+      const voice: DiscordAccountConfig["voice"] = {
+        model,
+        agentSession: { mode, target: "channel:1001" },
+        allowedChannels: [{ guildId: "guild-2", channelId: "1001" }],
+      };
+      const cfg = makeConfig({ voice });
+      cfg.bindings?.push({ agentId: "helper", match: { channel: "discord", guildId: "guild-2" } });
+      expect(collect({ cfg, accountId: "default", agentId: "main" })).toEqual([]);
+      expect(collect({ cfg, accountId: "default", agentId: "helper" })).toEqual([model]);
 
-    const noChannels = makeConfig({ voice: { model, allowedChannels: [] } });
-    expect(collect({ cfg: noChannels, accountId: "default", agentId: "main" })).toEqual([]);
-  });
+      const noChannels = makeConfig({ voice: { ...voice, allowedChannels: [] } });
+      expect(collect({ cfg: noChannels, accountId: "default", agentId: "main" })).toEqual([]);
+    },
+  );
 });

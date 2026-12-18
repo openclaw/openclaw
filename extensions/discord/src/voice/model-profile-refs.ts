@@ -60,19 +60,23 @@ export function collectDiscordVoiceModelProfileRefs(params: {
     } catch {
       return [];
     }
-    if (target?.kind !== "user") {
+    if (!target) {
       return [];
     }
-    return ownsRoute(
-      buildDiscordRoutePeer({
-        isDirectMessage: true,
-        isGroupDm: false,
-        directUserId: target.id,
-        conversationId: target.id,
-      }),
-    )
-      ? [model]
-      : [];
+    const peer = buildDiscordRoutePeer({
+      isDirectMessage: target.kind === "user",
+      isGroupDm: false,
+      directUserId: target.id,
+      conversationId: target.id,
+    });
+    const ownsTargetRoute =
+      target.kind === "user"
+        ? ownsRoute(peer)
+        : allowedChannels?.some(
+            ({ guildId, channelId }) =>
+              channelId.trim() === target.id && ownsRoute(peer, guildId.trim()),
+          );
+    return ownsTargetRoute ? [model] : [];
   }
   const ownsVoiceRoute = allowedChannels
     ? allowedChannels.some(({ guildId, channelId }) =>
