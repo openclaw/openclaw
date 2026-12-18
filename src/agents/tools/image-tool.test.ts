@@ -1857,76 +1857,39 @@ describe("image compression policy", () => {
 
   it("keeps configured primary provider for bare overrides and fallbacks", async () => {
     const attempts: string[] = [];
-    const describeImage = async (req: { provider: string; model: string }) => {
-      attempts.push(`${req.provider}/${req.model}`);
-      return req.provider === "openai"
-        ? Promise.reject(new Error("unavailable"))
-        : { text: "ok", model: req.model };
+    const describeImage = async ({ provider, model }: { provider: string; model: string }) => {
+      attempts.push(`${provider}/${model}`);
+      return provider === "openai" ? Promise.reject(new Error("down")) : { text: "ok", model };
     };
-    installImageUnderstandingProviderDeps(
-      (["openai", "anthropic", "vision-proxy"] as const).map((id) => ({
-        id,
-        capabilities: ["image"],
-        describeImage,
-      })),
-      { useDefaultResolveModelAsync: true },
-    );
-    const bareImageModel = { primary: "anthropic/claude-opus-4-8" };
-    const proxyCfg = {
-      ...cfgWithImageModelMetadata,
-      agents: {
-        defaults: { ...cfgWithImageModelMetadata.agents.defaults, imageModel: bareImageModel },
-      },
-      models: {
-        providers: {
-          ...cfgWithImageModelMetadata.models.providers,
-          "vision-proxy": {
-            baseUrl: "https://vision-proxy.example/v1",
-            api: "openai-completions" as const,
-            models: [
-              Object.assign(makeModelDefinition("claude-haiku-4-5", ["text", "image"]), {
-                mediaInput: { image: { maxSidePx: 512, preferredSidePx: 512 } },
-              }),
-            ],
-          },
-        },
-      },
-    } satisfies OpenClawConfig;
-    const imgPath = `data:image/png;base64,${createLargeColorBlockPng(16).toString("base64")}`;
-
-    const barePolicy = await testing.resolveImageCompressionPolicy({
-      cfg: proxyCfg,
-      imageModelConfig: bareImageModel,
-      modelOverride: "claude-haiku-4-5",
-      imageCount: 1,
+    const mk = (id: string) => ({ id, capabilities: ["image" as const], describeImage });
+    installImageUnderstandingProviderDeps(["openai", "anthropic", "vision-proxy"].map(mk), {
+      useDefaultResolveModelAsync: true,
     });
-    expect(barePolicy.models?.map((m) => m.maxSidePx)).toEqual([1568]);
-    await createRequiredImageTool({ config: proxyCfg, agentDir: os.tmpdir() }).execute("image", {
-      path: imgPath,
-      model: "claude-haiku-4-5",
-    });
-    expect(attempts).toEqual(["anthropic/claude-haiku-4-5"]);
-
-    attempts.length = 0;
-    const fallbackModel = { primary: "anthropic/claude-opus-4-8", fallbacks: ["claude-haiku-4-5"] };
-    const fallbackCfg = {
-      ...cfgWithImageModelMetadata,
-      agents: {
-        defaults: { ...cfgWithImageModelMetadata.agents.defaults, imageModel: fallbackModel },
-      },
-    } satisfies OpenClawConfig;
-    const crossPolicy = await testing.resolveImageCompressionPolicy({
-      cfg: fallbackCfg,
-      imageModelConfig: fallbackModel,
-      modelOverride: "openai/gpt-5.5",
-      imageCount: 1,
-    });
-    expect(crossPolicy.models?.map((m) => m.maxSidePx)).toEqual([6000, 1568]);
-    await createRequiredImageTool({ config: fallbackCfg, agentDir: os.tmpdir() }).execute("image", {
-      path: imgPath,
-      model: "openai/gpt-5.5",
-    });
-    expect(attempts).toEqual(["openai/gpt-5.5", "anthropic/claude-haiku-4-5"]);
+    const p = cfgWithImageModelMetadata.models.providers;
+    const haiku = "claude-haiku-4-5";
+    const gpt = "openai/gpt-5.5";
+    const mediaInput = { image: { maxSidePx: 512 } };
+    const collision = { ...makeModelDefinition(haiku, ["text", "image"]), mediaInput };
+    const proxy = { ...p.openai, models: [collision] };
+    const primary = "anthropic/claude-opus-4-8";
+    const run = async (model: string, fallbacks?: string[], withProxy = false) => {
+      attempts.length = 0;
+      const imageModel = fallbacks ? { primary, fallbacks } : { primary };
+      const cfg: OpenClawConfig = {
+        agents: { defaults: { imageQuality: "high", imageModel } },
+        models: { providers: withProxy ? { ...p, "vision-proxy": proxy } : p },
+      };
+      const req = { cfg, imageModelConfig: imageModel, modelOverride: model, imageCount: 1 };
+      const policy = await testing.resolveImageCompressionPolicy(req);
+      const tool = createRequiredImageTool({ config: cfg, agentDir: os.tmpdir() });
+      await tool.execute("image", { path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`, model });
+      return [policy.models?.map((m) => m.maxSidePx), [...attempts]];
+    };
+    expect(await run(haiku, undefined, true)).toEqual([[1568], [`anthropic/${haiku}`]]);
+    expect(await run(gpt, [haiku])).toEqual([
+      [6000, 1568],
+      [gpt, `anthropic/${haiku}`],
+    ]);
   });
 
   it("uses bundled Anthropic media limits and handles unknown fallback models", async () => {
