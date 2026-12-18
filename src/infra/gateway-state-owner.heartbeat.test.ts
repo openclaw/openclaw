@@ -732,6 +732,33 @@ it("keeps renewing the root when a projection disappears during its heartbeat", 
   ]);
 });
 
+it.each([
+  ["root-owner", true],
+  ["next-owner", false],
+  ["longer-owner", false],
+] as const)("rechecks the owner during the final path lookup (%s)", async (value, valid) => {
+  const { renewGatewayStateOwnerLock } = await import("./gateway-state-owner-heartbeat.runtime.js");
+  const { locks, rootPath } = lockFixture("openclaw-owner-verify-edit-");
+  const fd = fs.openSync(rootPath, "r+");
+  try {
+    const inspect = fs.lstatSync;
+    vi.spyOn(fs, "lstatSync")
+      .mockImplementationOnce(inspect)
+      .mockImplementationOnce((...args) => {
+        if (value !== locks[rootPath]) {
+          fs.writeFileSync(rootPath, value);
+        }
+        fs.utimesSync(rootPath, 10, 10);
+        return Reflect.apply(inspect, fs, args);
+      });
+    const renew = vi.spyOn(fs, "futimesSync");
+    expect(renewGatewayStateOwnerLock(fd, rootPath, locks[rootPath], new Date())).toBe(valid);
+    expect(renew).toHaveBeenCalledTimes(valid ? 1 : 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+});
+
 it("reports queued root loss before worker exit rejects pending verification", async () => {
   const { rootPath } = lockFixture("openclaw-owner-exit-loss-");
   const worker = Object.assign(new EventEmitter(), {

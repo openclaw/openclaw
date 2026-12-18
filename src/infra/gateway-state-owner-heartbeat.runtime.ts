@@ -67,19 +67,23 @@ function verifyGatewayStateOwnerLock(fd: number, lockPath: string, raw: string):
   const held = fs.fstatSync(fd, { bigint: true });
   const current = fs.lstatSync(lockPath, { bigint: true });
   const bytes = Buffer.alloc(Buffer.byteLength(raw) + 1);
-  const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
-  if (
-    !isGatewayStateOwnerLockSnapshotCurrent(
-      held,
-      current,
-      raw,
-      bytes.subarray(0, length).toString("utf8"),
-    )
-  ) {
+  const readOwner = () => {
+    const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    return bytes.toString("utf8", 0, length);
+  };
+  if (!isGatewayStateOwnerLockSnapshotCurrent(held, current, raw, readOwner())) {
     return false;
   }
   const after = fs.lstatSync(lockPath, { bigint: true });
-  return after.isFile() && held.dev === after.dev && held.ino === after.ino;
+  if (
+    !after.isFile() ||
+    held.dev !== after.dev ||
+    held.ino !== after.ino ||
+    held.size !== after.size
+  ) {
+    return false;
+  }
+  return (held.mtimeNs === after.mtimeNs && held.ctimeNs === after.ctimeNs) || readOwner() === raw;
 }
 
 export function renewGatewayStateOwnerLock(fd: number, lockPath: string, raw: string, stamp: Date) {
