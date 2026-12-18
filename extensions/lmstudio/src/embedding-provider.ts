@@ -43,7 +43,7 @@ type LmstudioEmbeddingClient = Omit<RemoteEmbeddingClient, "fetchImpl">;
 type EmbeddingPreloadResult = LmstudioPreparedModel | LmstudioModelLoadError | undefined;
 export const DEFAULT_LMSTUDIO_EMBEDDING_MODEL = LMSTUDIO_DEFAULT_EMBEDDING_MODEL;
 
-function normalizeLmstudioModel(model: string, providerId?: string): string {
+export function normalizeLmstudioModel(model: string, providerId?: string): string {
   return normalizeEmbeddingModelWithPrefixes({
     model,
     defaultModel: DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
@@ -133,7 +133,7 @@ export async function createLmstudioEmbeddingProvider(
   const providerOwnsDestination =
     !remoteBaseUrl ||
     embeddingProviderOwnsDestination({ baseUrl, providerBaseUrl: providerOwnedBaseUrl });
-  const model = normalizeLmstudioModel(options.model, resolvedProvider?.providerId);
+  const model = normalizeLmstudioModel(options.model, options.provider);
   const headerOverrides: Record<string, string> = {};
   for (const [path, source] of [
     [
