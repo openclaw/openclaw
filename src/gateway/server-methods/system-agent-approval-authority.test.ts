@@ -485,7 +485,7 @@ describe("prepareDelegatedSystemAgentApproval", () => {
     expect(session.pendingApproval).toBeUndefined();
   });
 
-  it("refuses the wire write when the signed run authority lapses after the decision", async () => {
+  it("completes an admitted wire write when the signed run authority lapses after the request started", async () => {
     const resolve = vi.fn().mockResolvedValue({ text: "Applied", action: "none", applied: true });
     const proposal = { operation: { kind: "gateway-restart" as const }, hash: "e".repeat(64) };
     const session = approvalSession(proposal, resolve);
@@ -512,9 +512,12 @@ describe("prepareDelegatedSystemAgentApproval", () => {
       }),
     });
     active = false;
-    await expect(resolveProposal(proposal)).rejects.toThrow(/cancelled/i);
-    // Retirement resolves the proposal as cancelled; it never permits the write.
-    expect(resolve.mock.calls.map(([decision]) => decision)).not.toContain("allow-once");
+    // Run authority was admitted once when the request started (#201998); the admitted
+    // write still resolves after its source run retires normally. Only an explicit tool
+    // Stop or a replaced session cancels at resolution.
+    const resolution = await resolveProposal(proposal);
+    expect(resolution.kind).toBe("completed");
+    expect(resolve.mock.calls.map(([decision]) => decision)).toEqual(["allow-once"]);
   });
 
   it("keeps an approved wire write when the source run retires normally during the write", async () => {
