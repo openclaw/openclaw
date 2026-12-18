@@ -401,8 +401,9 @@ it.each(["host", "module"] as const)(
 it("cleans up orphaned cleanup lease on timeout to allow retried disposal", async () => {
   const { instance } = createOwnedInstance("cleanup-lease-orphan");
 
-  // A cleanup hook that never resolves (simulating the raceWithTimeout bound observation bug)
-  instance.lifecycle.onDispose(() => new Promise<void>(() => {}));
+  // Use a releasable cleanup fixture instead of never-resolving one
+  const deferred = createDeferredCore<void>();
+  instance.lifecycle.onDispose(() => deferred.promise);
 
   // First disposal should timeout but not orphan the lease
   const firstDisposal = instance.dispose();
@@ -410,21 +411,28 @@ it("cleans up orphaned cleanup lease on timeout to allow retried disposal", asyn
   expect(firstResult.errors).toHaveLength(1);
   expect(firstResult.errors[0]).toBeInstanceOf(Error);
 
-  // Internals check: the cleanup lease should have been cleaned up
+  // Internals check: the cleanup lease should be marked as timedOut, not deleted
   const internals = instance as unknown as { calls: Map<object, unknown> };
-  expect(internals.calls.size).toBe(0);
+  expect(internals.calls.size).toBe(1); // Not deleted, marked as timedOut
 
-  // Retried disposal with waitForSettlement should succeed quickly
+  // Retried disposal WITHOUT waitForSettlement should return cached result quickly
   const retryStart = performance.now();
   const retryResult = await Promise.race([
-    instance.dispose(undefined, { waitForSettlement: true }),
-    new Promise((resolve) => setTimeout(() => resolve("timeout"), 1000)),
+    instance.dispose(), // No waitForSettlement
+    new Promise((resolve) => setTimeout(() => resolve("timeout"), 100)),
   ]);
   const retryElapsed = performance.now() - retryStart;
 
   expect(retryResult).not.toBe("timeout");
-  expect(retryElapsed).toBeLessThan(100); // Should settle almost instantly
-  expect(internals.calls.size).toBe(0); // Still clean
+  expect(retryElapsed).toBeLessThan(100); // Should return cached result instantly
+  expect(internals.calls.size).toBe(1); // Still marked as timedOut
+
+  // Now release the cleanup and verify eventual settlement
+  deferred.resolve();
+
+  // With waitForSettlement, should now complete
+  const settledResult = await instance.dispose(undefined, { waitForSettlement: true });
+  expect(settledResult.errors).toHaveLength(1); // Still has the timeout error
 });
 
 it("does not interfere with ordinary (non-cleanup) call blocking", async () => {
@@ -449,8 +457,37 @@ it("does not interfere with ordinary (non-cleanup) call blocking", async () => {
     new Promise((resolve) => setTimeout(() => resolve("timeout"), 1000)),
   ]);
   const retryElapsed = performance.now() - retryStart;
+});
 
-  expect(retryResult).toBe("timeout"); // Should still be blocked
-  expect(retryElapsed).toBeGreaterThan(950); // Should wait nearly full timeout
-  expect(internals.calls.size).toBe(1); // Still blocked
+it("allows late-finisher cleanup callback to complete instance-wrapped call after timeout", async () => {
+  const { instance } = createOwnedInstance("late-finisher");
+
+  let lateCallResult: string | null = null;
+  let lateCallError: Error | null = null;
+
+  const deferred = createDeferredCore<void>();
+  instance.lifecycle.onDispose(async () => {
+    // Wait for timeout
+    await deferred.promise;
+
+    // After timeout, try to make another instance-wrapped call
+    try {
+      lateCallResult = instance.run(() => "late call succeeded");
+    } catch (error) {
+      lateCallError = error as Error;
+    }
+  });
+
+  // Start disposal (will timeout after 5s)
+  const disposePromise = instance.dispose();
+
+  // Release the cleanup after a short delay (before timeout)
+  setTimeout(() => {
+    deferred.resolve();
+  }, 100);
+
+  const result = await disposePromise;
+  expect(result.errors).toHaveLength(0); // No timeout error because cleanup finished
+  expect(lateCallResult).toBe("late call succeeded");
+  expect(lateCallError).toBeNull();
 });

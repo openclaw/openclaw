@@ -55,7 +55,7 @@ const SHUTDOWN_TIMEOUT_MS = 5_000;
 const log = createSubsystemLogger("plugins/cleanup");
 
 function blocksServiceStop(call: PluginInstanceCall): boolean {
-  return !call.ownerLifetime && !call.joinedByServiceStop;
+  return !call.ownerLifetime && !call.joinedByServiceStop && !call.timedOut;
 }
 
 export class PluginInstance {
@@ -678,7 +678,10 @@ export class PluginInstance {
                 // A cleanup hook that never settles would otherwise leave its lease in
                 // this.calls forever, blocking every later settlement wait (including any
                 // retried dispose() call on this same instance).
-                if (this.calls.delete(cleanupLease.token)) {
+                // Mark the call as timed out instead of deleting it
+                const call = this.calls.get(cleanupLease.token);
+                if (call) {
+                  call.timedOut = true;
                   this.waiters.forEach((wake) => wake());
                 }
               }

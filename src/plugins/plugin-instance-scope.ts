@@ -24,6 +24,7 @@ export type PluginInstanceCall = {
   ownerJoined: boolean;
   ownerLifetime?: true;
   joinedByServiceStop?: true;
+  timedOut?: true;
 };
 
 export type PluginInstanceConsumerState = {
