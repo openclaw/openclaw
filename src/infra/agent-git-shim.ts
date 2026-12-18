@@ -37,6 +37,8 @@ is_probe() {
   no_lazy_fetch=
   filter_fetch=
   projection_fetch=
+  fetch_stdin=
+  ref_walk=
   multiple_fetch=
   explicit_filter=
   unfiltered_fetch=
@@ -78,6 +80,8 @@ is_probe() {
               for option in --depth --deepen --shallow-since --shallow-exclude --unshallow --update-shallow; do
                 case $option in "$name"*) shallow_change=1 ;; esac
               done
+              case --stdin in "$name"*) fetch_stdin=1 ;; esac
+              case --no-stdin in "$name"*) fetch_stdin= ;; esac
               case --filter in "$name"*) explicit_filter=1; unfiltered_fetch= ;; esac
               case --no-filter in "$name"*) explicit_filter=1; unfiltered_fetch=1 ;; esac
               case --all in "$name"*) all_fetch=1 ;; esac
@@ -106,6 +110,10 @@ is_probe() {
         [ "$all_fetch" = 1 ] && multiple_fetch=1
         projection_fetch=1
         case $fetch_remote in https://github.com/*|git@github.com:*|ssh://git@github.com/*) filter_fetch=1 ;; esac
+        return 1 ;;
+      for-each-ref)
+        shift
+        if sorts_all_refs_by_date "$@"; then ref_walk=1; command=for-each-ref; fi
         return 1 ;;
       bundle)
         [ "$#" -ge 3 ] && [ "$2" = verify ] || return 1
@@ -147,6 +155,51 @@ is_probe() {
     esac
   done
   return 1
+}
+sorts_all_refs_by_date() {
+  date_sort=
+  ref_excluded=
+  ref_stdin=
+  while [ "$#" -gt 0 ]; do
+    arg=$1; shift
+    case $arg in
+      --|--end-of-options) [ "$#" -eq 0 ] || return 1; break ;;
+      -s|-p) continue ;;
+      --?*) ;;
+      *) return 1 ;;
+    esac
+    name=\${arg%%=*}
+    negate=
+    case $name in --no-?*) negate=1; name=--\${name#--no-} ;; esac
+    # Match unique option prefixes. A pattern or an unknown option stays direct.
+    option=
+    for flag in --format --count --sort --exclude --color --omit-empty --ignore-case --include-root-refs --shell --perl --python --tcl --stdin --start-after --contains; do
+      case $flag in "$name"*) [ -z "$option" ] || return 1; option=$flag ;; esac
+    done
+    case $option in
+      --format|--count|--sort|--exclude)
+        if [ "$negate" = 1 ]; then
+          [ "$option" != --sort ] || date_sort=
+          [ "$option" != --exclude ] || ref_excluded=
+          continue
+        fi
+        case $arg in
+          *=*) field=\${arg#*=} ;;
+          *) [ "$#" -gt 0 ] || return 1; field=$1; shift ;;
+        esac
+        [ "$option" != --exclude ] || ref_excluded=1
+        if [ "$option" = --sort ]; then
+          field=\${field#-}
+          case $field in version:*|v:*) field=\${field#*:} ;; esac
+          field=\${field#'*'}
+          case \${field%%:*} in committerdate|authordate|creatordate|taggerdate) date_sort=1 ;; esac
+        fi ;;
+      --stdin) if [ "$negate" = 1 ]; then ref_stdin=; else ref_stdin=1; fi ;;
+      --color|--ignore-case|--omit-empty|--include-root-refs|--shell|--perl|--python|--tcl) ;;
+      *) return 1 ;;
+    esac
+  done
+  [ "$date_sort" = 1 ] && [ -z "$ref_stdin$ref_excluded" ]
 }
 resolve_fetch_path() {
   local_path=
@@ -582,6 +635,10 @@ prepare_content_search() {
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
     finish_content_search "$?"
   fi
+}
+pace_shared_walk() {
+  [ -z "\${OPENCLAW_GIT_LOG_ACTIVE-}" ] && [ ! -e /dev/fd/9 ] || return 0
+  run_shared_walk "$@" 9<"$common"
 }
 run_shared_walk() {
   log_wait=30
@@ -1025,6 +1082,10 @@ fetch_defaults() {
       return 1
     fi
     query_repository register_remotes "$@" || return 1
+    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ "$explicit_filter" = 1 ] &&
+        [ -z "$fetch_stdin$bundle_fetch" ]; then
+      ref_walk=1
+    fi
   elif [ "$command" = pull ]; then
     return 0
   elif [ "$(query_repository projection "$@")" = true ]; then
@@ -1114,8 +1175,8 @@ core.packedgitlimit '*) ;;
       if [ -z "$log_filtered$log_min_parents$log_max_parents" ] || [ "$log_limit" -eq 0 ]; then log_direct=1; fi
     fi
     if [ "$log_repository" = shared ] && [ "$wide_walk" = 1 ] &&
-        [ -z "$log_tips$log_direct\${OPENCLAW_GIT_LOG_ACTIVE-}" ] && [ ! -e /dev/fd/9 ]; then
-      run_shared_walk "$@" 9<"$common"
+        [ -z "$log_tips$log_direct" ]; then
+      pace_shared_walk "$@"
     fi
     case $verb in log|blame|show|diff|merge-tree|grep) prepare_content_search "$@" ;; esac
   fi
@@ -1141,6 +1202,11 @@ core.packedgitlimit '*) ;;
       set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
     done
     exec "$git" "$@"
+  fi
+  if [ "$ref_walk" = 1 ]; then
+    if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
+      pace_shared_walk "$@"
+    fi
   fi
   exec "$git" "$@"
 fi

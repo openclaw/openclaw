@@ -36,7 +36,7 @@ the native app's requirement, install the CLI and Gateway with the
 [installer script](/install#recommended-installer-script).
 
 Building from source also requires the toolchain listed in
-[macOS developer setup](/platforms/mac/dev-setup#prerequisites).
+[macOS developer setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#prerequisites).
 
 ## Download
 
@@ -54,7 +54,7 @@ macOS app release that declares macOS 15.0. For newer builds (starting with
 [OpenClaw GitHub releases](https://github.com/openclaw/openclaw/releases).
 Some releases only ship CLI, evidence, or Windows assets. If the newest release
 has no macOS app asset, use the newest one that does, or build from source with
-[macOS dev setup](/platforms/mac/dev-setup).
+[macOS dev setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md).
 
 If the app reports **OpenClaw app update required**, its bundled runtime cannot
 read the local state schema. Choose **Open Downloads** and install a compatible
@@ -288,25 +288,25 @@ notification permission instead of browser push because the app delivers notific
 
 ## macOS detail pages
 
-| Task                                     | Read                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Install or debug the CLI/Gateway service | [Gateway on macOS](/platforms/mac/bundled-gateway)                                          |
-| Keep state out of cloud-synced folders   | [Gateway on macOS](/platforms/mac/bundled-gateway#state-directory-on-macos)                 |
-| Debug app discovery and connectivity     | [Gateway on macOS](/platforms/mac/bundled-gateway#debug-app-connectivity)                   |
-| Understand launchd behavior              | [Gateway on macOS](/platforms/mac/bundled-gateway)                                          |
-| Fix permissions or signing/TCC issues    | [macOS permissions](/platforms/mac/permissions)                                             |
-| Detect the Mac you most recently used    | [Active computer presence](/nodes/presence)                                                 |
-| Connect to a remote Gateway              | [Remote control](/platforms/mac/remote)                                                     |
-| Read menu bar status and health checks   | [Menu bar](/platforms/mac/menu-bar), [Health checks](/platforms/mac/health)                 |
-| Use the embedded chat UI                 | [WebChat](/platforms/mac/webchat)                                                           |
-| Use voice wake or push-to-talk           | [Voice wake](/platforms/mac/voicewake)                                                      |
-| Present hosted widgets in the Mac panel  | [Widget panel](/platforms/mac/canvas)                                                       |
-| Host PeekabooBridge for UI automation    | [Peekaboo bridge](/platforms/mac/peekaboo)                                                  |
-| Configure command approvals              | [Exec approvals](/tools/exec-approvals), [advanced details](/tools/exec-approvals-advanced) |
-| Inspect Mac node commands and app IPC    | [macOS IPC](/platforms/mac/xpc)                                                             |
-| Capture logs                             | [macOS logging](/platforms/mac/logging)                                                     |
-| Build from source                        | [macOS dev setup](/platforms/mac/dev-setup)                                                 |
-| Browse and install skills from the app   | [Skills in the macOS app](/platforms/mac/skills)                                            |
+| Task                                     | Read                                                                                                      |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Install or debug the CLI/Gateway service | [Gateway on macOS](/platforms/mac/bundled-gateway)                                                        |
+| Keep state out of cloud-synced folders   | [Gateway on macOS](/platforms/mac/bundled-gateway#state-directory-on-macos)                               |
+| Debug app discovery and connectivity     | [Gateway on macOS](/platforms/mac/bundled-gateway#debug-app-connectivity)                                 |
+| Understand launchd behavior              | [Gateway on macOS](/platforms/mac/bundled-gateway)                                                        |
+| Fix permissions or signing/TCC issues    | [macOS permissions](/platforms/mac/permissions)                                                           |
+| Detect the Mac you most recently used    | [Active computer presence](/nodes/presence)                                                               |
+| Connect to a remote Gateway              | [Remote control](/platforms/mac/remote)                                                                   |
+| Read menu bar status and health checks   | [Menu bar](/platforms/mac/menu-bar), [Health checks](/platforms/mac/health)                               |
+| Use the embedded chat UI                 | [WebChat](/platforms/mac/webchat)                                                                         |
+| Use voice wake or push-to-talk           | [Voice wake](/platforms/mac/voicewake)                                                                    |
+| Present hosted widgets in the Mac panel  | [Widget panel](/platforms/mac/canvas)                                                                     |
+| Host PeekabooBridge for UI automation    | [Peekaboo bridge](/platforms/mac/peekaboo)                                                                |
+| Configure command approvals              | [Exec approvals](/tools/exec-approvals), [advanced details](/tools/exec-approvals-advanced)               |
+| Inspect Mac node commands and app IPC    | [macOS IPC](/platforms/mac/xpc)                                                                           |
+| Capture logs                             | [macOS logging](/platforms/mac/logging)                                                                   |
+| Build from source                        | [macOS dev setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md) |
+| Browse and install skills from the app   | [Skills in the macOS app](/platforms/mac/skills)                                                          |
 
 ## Related
 
