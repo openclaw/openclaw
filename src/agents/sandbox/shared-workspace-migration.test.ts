@@ -1290,6 +1290,10 @@ it.each(["docker", "podman"] as const)(
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
+    config.agents!.entries = {
+      other: { workspace: agentWorkspace },
+      private: { workspace: agentWorkspace },
+    };
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
     await registerLegacy("agent:other:main", backend, false, {
       workspaceDir: agentWorkspace,
