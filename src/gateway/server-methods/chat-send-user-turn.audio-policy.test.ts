@@ -6,6 +6,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type {
   MediaUnderstandingAttachmentsConfig,
@@ -143,6 +144,9 @@ describe("chat.send voice transcription policy boundary", () => {
         prepared.applyApprovedText(requireInputText(input));
         await applyMediaUnderstanding({ ctx: prepared.ctx, cfg, processingMode: "audio-only" });
         expect(runExec).toHaveBeenCalledTimes(action === "allow" ? 1 : 0);
+        const prompt = buildInboundMediaNoteProjection(prepared.ctx);
+        expect(prompt.media).toMatchObject([{ nativeAudio: true }]);
+        expect(prompt.text).toBeUndefined();
         expect(prepared.ctx.Transcript).toBeUndefined();
         expect(JSON.stringify(prepared.ctx)).not.toContain("policy-approved voice");
       });

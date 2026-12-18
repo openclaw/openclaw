@@ -83,7 +83,7 @@ describe("embedded provider image handoff", () => {
       });
       const session = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
       bindStreamLlmRuntime(session.agent.streamFn!, defaultLlmRuntime);
-      await prepareEmbeddedAttemptTransport({
+      const transport: Parameters<typeof prepareEmbeddedAttemptTransport>[0] = {
         attempt: fixture.input.attempt,
         session,
         settingsManager: createAutoCompactionSettings(),
@@ -98,7 +98,24 @@ describe("embedded provider image handoff", () => {
         codeModeControlsEnabled: false,
         preparedRequesterPolicy: undefined,
         providerPromptState: { state: {}, effectiveContextTokenBudget: 32_768 },
-      });
+      };
+      await expect(
+        prepareEmbeddedAttemptTransport({
+          ...transport,
+          attempt: {
+            ...transport.attempt,
+            config: providerConfig(model.provider, {
+              api: "openai-responses",
+              baseUrl: model.baseUrl,
+              models: [configuredModel(model.id, model.name, { input: ["text"] })],
+            }),
+            media: [{ path: audioPath, contentType: "audio/wav", nativeAudio: true }],
+            prompt: "describe the attachment",
+          },
+        }),
+      ).rejects.toThrow(/accepts audio input/);
+      expect(provider).toBeUndefined();
+      await prepareEmbeddedAttemptTransport(transport);
       const message = {
         role: "user" as const,
         content: "describe the attachment",
