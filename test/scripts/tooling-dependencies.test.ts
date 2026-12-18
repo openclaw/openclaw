@@ -161,7 +161,7 @@ console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
   mkdirSync(join(donor, "node_modules"));
   const link = join(donor, "node_modules/fixture-pkg");
   symlinkSync(installed, link, directoryLink);
-  return { ...fixture, source, donor, entry, wrapper, installed, link, manifest };
+  return { ...fixture, source, donor, entry, wrapper, installed, manifest };
 }
 
 it("qualifies a donor independently of inherited hook Git context", () => {

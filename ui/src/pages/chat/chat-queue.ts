@@ -31,11 +31,7 @@ export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   if (item.serverQueued) {
     return Boolean(item.pendingRunId) && !item.cancelled && !item.removing;
   }
-  return (
-    isMovableChatQueueItem(item) &&
-    (item.sendState === undefined || item.sendState === "waiting-idle") &&
-    !item.localCommandName
-  );
+  return isMovableChatQueueItem(item) && item.sendState !== "failed" && !item.localCommandName;
 }
 
 export function steerableQueuedMessage(

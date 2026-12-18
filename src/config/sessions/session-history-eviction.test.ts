@@ -26,6 +26,14 @@ vi.mock("../../logging/subsystem.js", async () => {
     },
   };
 });
+import { createCronSessionRowWriter } from "../../cron/isolated-agent/run-prepare-runtime.js";
+import {
+  createCronRunContinuationSession,
+  createPersistCronSessionEntry,
+} from "../../cron/isolated-agent/run-session-state.js";
+import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
+import { prepareCronSession } from "../../cron/isolated-agent/session.js";
+import { sweepCronRunSessions } from "../../cron/session-reaper.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as sqliteQueries from "../../infra/kysely-sync.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
@@ -36,6 +44,7 @@ import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-sta
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { appendSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.test-support.js";
+import type { OpenClawConfig } from "../types.js";
 import * as diskBudgetModule from "./disk-budget.js";
 import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
@@ -48,6 +57,14 @@ import {
 } from "./session-accessor.js";
 import { loadSessionEntryReadOnly } from "./session-accessor.sqlite-entry.js";
 import * as sessionReferences from "./session-accessor.sqlite-references.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "./session-cold-storage.js";
+import {
+  maintenanceConfig as coldStorageMaintenanceConfig,
+  setTranscriptActivity,
+} from "./session-cold-storage.test-support.js";
 import * as archivePruning from "./session-history-archive-pruning.js";
 import { installHistoryBudgetState } from "./session-history-budget-state.test-support.js";
 import { createSessionHistoryBudgetFixture } from "./session-history-budget.test-support.js";
@@ -158,6 +175,103 @@ describe("SQLite historical session disk budget", () => {
   };
   const defaultMaintenance = () =>
     resolveMaintenanceConfigFromInput({ mode: "enforce", ...budget().maintenance });
+
+  it("reclaims persisted cron rollover history without deleting current or shared generations", async () => {
+    const cfg: OpenClawConfig = { session: { store: storePath } };
+    const keys = resolveCronRunSessionKeys({
+      job: {
+        id: "budget-rollover",
+        name: "budget rollover",
+        enabled: true,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "synthetic budget proof" },
+        state: {},
+      },
+      agentId: "main",
+      cfg,
+    });
+    const sessionKey = keys.agentSessionKey;
+    expect(keys.usesDetachedRunSession).toBe(true);
+    const generations: string[] = [];
+    for (let index = 0; index < 4; index++) {
+      const cron = await prepareCronSession({
+        cfg,
+        sessionKey,
+        agentId: "main",
+        nowMs: Date.now() + index,
+        forceNew: keys.usesDetachedRunSession,
+        exactRunSession: keys.usesDetachedRunSession || keys.baseSessionKey.startsWith("cron:"),
+      });
+      await createPersistCronSessionEntry({
+        cronSession: cron,
+        agentSessionKey: sessionKey,
+        workspaceDir: tempDir,
+        persistSessionEntry: createCronSessionRowWriter({
+          agentId: "main",
+          agentSessionKey: sessionKey,
+        }),
+      })();
+      const runSessionKey = `${sessionKey}:run:${cron.sessionEntry.sessionId}`;
+      const continuation = createCronRunContinuationSession({ cronSession: cron, runSessionKey });
+      await continuation.initialize();
+      await append(runSessionKey, cron.sessionEntry.sessionId, "x".repeat(256 * 1024));
+      await continuation.seal({ basePersisted: true });
+      generations.push(cron.sessionEntry.sessionId);
+    }
+    const reaped = await sweepCronRunSessions({
+      agentId: "main",
+      sessionStorePath: storePath,
+      nowMs: Date.now() + 25 * 60 * 60 * 1000,
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    expect(reaped.pruned).toBe(4);
+    const [oldest, shared, previous, current] = generations as [string, string, string, string];
+    expect(loadSessionEntryReadOnly({ storePath, sessionKey })?.usageFamilySessionIds).toEqual(
+      generations,
+    );
+    await entry("agent:main:shared-cron-generation", { sessionId: shared, updatedAt: Date.now() });
+    setTranscriptActivity({ agentId: "main", path: database().path }, oldest, 1);
+    await expect(
+      runSessionColdStorageMaintenance({ config: coldStorageMaintenanceConfig(storePath) }),
+    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+    await expect(inspectSqliteSessionHistoryDiskBudget(budget())).resolves.toMatchObject({
+      wouldMutate: false,
+    });
+    await restoreSessionColdTranscript({ storePath, sessionKey, sessionId: oldest });
+    expect(sessionReferences.readReferencedSessionIds(database(), undefined, generations)).toEqual(
+      new Set(generations),
+    );
+    for (const assertCurrent of [undefined, () => {}]) {
+      expect(
+        sessionReferences.readReferencedSessionIds(
+          database(),
+          undefined,
+          generations,
+          {},
+          assertCurrent,
+        ),
+      ).toEqual(new Set([shared, previous, current]));
+    }
+    settlePhysicalUsage();
+    const before = await measureSessionPhysicalDiskUsage(storePath);
+    const highWaterBytes = before.totalBytes - 64 * 1024;
+    const result = await enforceSqliteSessionHistoryDiskBudget({
+      storePath,
+      mode: "enforce",
+      maintenance: resolveMaintenanceConfigFromInput({
+        maxDiskBytes: before.totalBytes - 1,
+        highWaterBytes,
+      }),
+    });
+    expectSessions({ [shared]: true, [previous]: true, [current]: true });
+    expect(result?.removedEntries).toBe(1);
+    expect(sessionExists(oldest)).toBe(false);
+    expect(result?.totalBytesAfter).toBeLessThanOrEqual(highWaterBytes);
+  });
 
   it.each([
     [64 * 1024, 1, false, "worker"],
@@ -589,9 +703,15 @@ describe("SQLite historical session disk budget", () => {
   ] as const)(
     "rechecks cross-owner references written through a $writerKind after $after",
     async ({ writerKind, after }) => {
-      const sessionKey = "agent:main:reference";
-      const referringKey = "agent:main:reference-survivor";
-      await seed("reference", "retain cross-owner history", Date.now());
+      const sessionKey = "agent:main:cron:reference";
+      const referringKey = "agent:main:cron:reference-survivor";
+      await history(
+        "reference-old",
+        "reference-live",
+        sessionKey,
+        "retain cross-owner history",
+        Date.now(),
+      );
       const archive = await import("./session-accessor.sqlite-archive.js");
       const materialize = archive.materializeSessionHistoryEvictionPlan;
       const addReference = () => {

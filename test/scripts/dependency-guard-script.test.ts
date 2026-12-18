@@ -145,6 +145,7 @@ function runDependencyGuard(
         [`GET ${statusPath}`]: [],
         [`GET ${pullPath}/files`]: [{ filename: "pnpm-workspace.yaml" }],
         [`GET ${comparisonPath}`]: comparison(),
+        [`GET ${contentsPath}/pnpm-lock.yaml`]: { httpError: 404 },
         [`GET ${issuePath}/comments`]: [],
         [`GET ${issuePath}/labels`]: [],
         [`GET ${contributorPermission}`]: { role_name: "write" },
@@ -351,6 +352,154 @@ describe("dependency guard script", () => {
       });
       expectGuard(result, ["pending", "success"], 0, { field, before, after });
       expect(result.writes).toEqual([]);
+      expect(result.calls.some((call) => call.path === `${contentsPath}/pnpm-lock.yaml`)).toBe(
+        false,
+      );
+    }
+  });
+
+  it("allows Maintain authors to reuse a direct dependency from the merge base", () => {
+    for (const test of [
+      { name: "libdeflate reuse", target: "package.json", field: "devDependencies" },
+      { name: "two-document lockfile", twoDocuments: true },
+      { name: "development to runtime", target: "package.json", field: "dependencies" },
+      { name: "root to plugin", target: "extensions/example/package.json", source: "." },
+      { name: "semver update", version: "^0.2.0", field: "optionalDependencies" },
+      { name: "same alias", before: "npm:@example/package@1", version: "npm:@example/package@2" },
+      { name: "same manifest section move", source: ".", field: "peerDependencies", move: true },
+      { name: "large lockfile blob", blob: true },
+      { name: "shared source manifest", multiple: true },
+    ]) {
+      const target = test.target ?? "package.json";
+      const importer = test.source ?? "ui";
+      const source = importer === "." ? "package.json" : `${importer}/package.json`;
+      const base = { devDependencies: { libdeflate: test.before ?? "0.1.0", other: "1" } };
+      const files = [{ filename: target }, { filename: "pnpm-lock.yaml" }];
+      let lockfile = JSON.stringify({
+        importers: { [importer]: { devDependencies: { libdeflate: { specifier: "0.1.0" } } } },
+      });
+      if (test.twoDocuments) {
+        lockfile = `---\nlockfileVersion: '9.0'\nimporters: {}\n---\n${lockfile}`;
+      }
+      const blob = `${repoPath}/git/blobs/${cleanupSha}`;
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
+        [`GET ${contentsPath}/${target}?ref=${mergeBaseSha}`]: contentFile("{}"),
+        [`GET ${contentsPath}/${source}?ref=${mergeBaseSha}`]: contentFile(JSON.stringify(base)),
+        [`GET ${contentsPath}/${target}?ref=${headSha}`]: contentFile(
+          JSON.stringify({
+            [test.field ?? "devDependencies"]: {
+              libdeflate: test.version ?? "0.1.0",
+              ...(test.multiple ? { other: "2" } : {}),
+            },
+          }),
+        ),
+        [`GET ${contentsPath}/pnpm-lock.yaml?ref=${mergeBaseSha}`]: test.blob
+          ? { type: "file", encoding: "none", content: "", sha: cleanupSha }
+          : contentFile(lockfile),
+        [`GET ${blob}`]: contentFile(lockfile),
+        [`GET ${graphPath}`]: [{ change_type: "added", name: "libdeflate" }],
+      });
+      expectGuard(result, ["pending", "success"], 0, test.name);
+      expect(result.stdout).toContain("reuse of existing direct dependencies");
+      expect(result.writes).toEqual([]);
+      expect(result.calls.filter((call) => call.path === `${contentsPath}/${source}`)).toHaveLength(
+        source === target ? 2 : 1,
+      );
+      if (test.move) {
+        expect(result.calls.some((call) => call.path === `${contentsPath}/pnpm-lock.yaml`)).toBe(
+          false,
+        );
+      }
+    }
+  });
+
+  it("does not treat transitive, unverified, or newly introduced dependencies as existing", () => {
+    const base = { devDependencies: { libdeflate: "0.1.0" } };
+    const index = {
+      importers: { ui: { devDependencies: { libdeflate: { specifier: "0.1.0" } } } },
+    };
+    const cases: Array<{
+      name: string;
+      role?: string;
+      commenter?: boolean;
+      index?: object;
+      source?: object | null;
+      version?: string;
+      extra?: boolean;
+      policy?: boolean;
+      added?: boolean;
+      raw?: string;
+    }> = [
+      { name: "transitive only", index: { importers: {}, packages: { "libdeflate@0.1.0": {} } } },
+      { name: "missing base declaration", source: {} },
+      { name: "missing source manifest", source: null },
+      { name: "new in head or advanced main only", index: { importers: {} } },
+      {
+        name: "different alias target",
+        source: { devDependencies: { libdeflate: "npm:other@1" } },
+      },
+      { name: "changed to alias", version: "npm:other@1" },
+      { name: "new tag", version: "latest" },
+      { name: "new non-registry source", version: "git+https://example.com/package.git" },
+      { name: "external author", role: "write" },
+      { name: "Maintain commenter", role: "write", commenter: true },
+      { name: "new dependency alongside reuse", extra: true },
+      { name: "age exception alongside reuse", policy: true },
+      { name: "new manifest", added: true },
+      { name: "invalid lockfile", raw: "importers: [" },
+      { name: "invalid document framing", raw: `---\n${JSON.stringify(index)}` },
+      {
+        name: "environment-only declaration",
+        raw: `---\n${JSON.stringify(index)}\n---\nimporters: {}\n`,
+      },
+      { name: "duplicate lockfile key", raw: "importers: {}\nimporters: {}\n" },
+    ];
+    for (const test of cases) {
+      const files = [
+        { filename: "package.json", status: test.added ? "added" : "modified" },
+        { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.policy ? [{ filename: "pnpm-workspace.yaml", status: "modified" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
+        [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
+        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: test.added
+          ? { httpError: 404 }
+          : contentFile("{}"),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({
+            devDependencies: {
+              libdeflate: test.version ?? "0.1.0",
+              ...(test.extra ? { added: "1" } : {}),
+            },
+          }),
+        ),
+        [`GET ${contentsPath}/pnpm-lock.yaml?ref=${mergeBaseSha}`]: contentFile(
+          test.raw ?? JSON.stringify(test.index ?? index),
+        ),
+        [`GET ${contentsPath}/pnpm-lock.yaml?ref=${headSha}`]: contentFile(JSON.stringify(index)),
+        [`GET ${contentsPath}/ui/package.json?ref=${mergeBaseSha}`]:
+          test.source === null
+            ? { httpError: 404 }
+            : contentFile(JSON.stringify(test.source ?? base)),
+        [`GET ${contentsPath}/ui/package.json?ref=${headSha}`]: contentFile(JSON.stringify(base)),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${mergeBaseSha}`]: contentFile(
+          "minimumReleaseAge: 10080\n",
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          "minimumReleaseAge: 10080\nminimumReleaseAgeExclude: [libdeflate]\n",
+        ),
+        [`GET ${graphPath}`]: [{ change_type: "added", name: "libdeflate" }],
+        [`GET ${issuePath}/comments`]: test.commenter ? [approvalNotice, approval] : [],
+        [`GET ${maintainerPermission}`]: { role_name: "maintain" },
+      });
+      expectGuard(result, ["pending", "pending"], 0, test.name);
     }
   });
 
@@ -643,14 +792,6 @@ describe("dependency guard script", () => {
         },
       },
       { name: "openclaw floor added", base: { version: base.version } },
-      {
-        name: "dependency moved to another section",
-        head: {
-          ...aligned,
-          peerDependencies: { openclaw: ">=2026.11.4" },
-          devDependencies: { example: "2" },
-        },
-      },
       { name: "non-release version", head: { ...aligned, version: "1.2.3" } },
       { name: "invalid old version", base: { ...base, version: "1.2.3" } },
       {

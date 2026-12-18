@@ -9,6 +9,7 @@ import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
 import { buildSessionForkSource } from "./session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import { buildSessionCreationStamp } from "./session-entry-provenance.js";
 import { inheritSessionSelection } from "./session-entry-selection.js";
 import { extractEditorText } from "./session-message-cut-content.js";
@@ -357,12 +358,7 @@ function buildMessageCutSessionEntry(
     endedAt: undefined,
     runtimeMs: undefined,
     status: undefined,
-    inputTokens: undefined,
-    outputTokens: undefined,
-    cacheRead: undefined,
-    cacheWrite: undefined,
-    estimatedCostUsd: undefined,
-    promptCacheExpiresAt: undefined,
+    ...SESSION_RUN_USAGE_CLEAR_PATCH,
     idleSummary: undefined,
     totalTokens: undefined,
     totalTokensFresh: undefined,

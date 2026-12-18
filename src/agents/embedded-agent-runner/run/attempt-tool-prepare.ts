@@ -420,7 +420,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         assertInvocationCurrent: assertActive,
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
         agentId: params.setup.sessionAgentId,
-        spillOwner,
         ...(sessionEventSteerEligibility.eligible
           ? { sessionEventSteerEligible: () => sessionEventSteerEligibility.eligible }
           : {}),

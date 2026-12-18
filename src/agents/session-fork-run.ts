@@ -192,6 +192,35 @@ export function resolveSessionForkModel(params: {
   };
 }
 
+export function resolveSessionForkExecutionWorkspace(params: {
+  config: OpenClawConfig;
+  agentId: string;
+  sessionKey?: string;
+  entry?: SessionEntry;
+  workspaceDir: string;
+}): string {
+  const { config, agentId, sessionKey, entry, workspaceDir } = params;
+  if (
+    !sessionKey ||
+    !entry?.worktree ||
+    !resolveSandboxRuntimeStatus({
+      cfg: config,
+      agentId,
+      sessionKey,
+      preparedSessionEntry: entry,
+    }).sandboxed
+  ) {
+    return workspaceDir;
+  }
+  return (
+    resolveIngressWorkspaceOverrideForSessionRun({
+      spawnedBy: entry.spawnedBy,
+      workspaceDir: entry.spawnedWorkspaceDir,
+      cwd: entry.spawnedCwd,
+    }) ?? workspaceDir
+  );
+}
+
 export async function prepareSessionFork(params: {
   config: OpenClawConfig;
   source: Pick<TranscriptEntryAnchor, "agentId" | "sessionKey" | "storePath">;
@@ -319,12 +348,20 @@ export async function readSessionForkPin(
     typeof data.prefix !== "string" ||
     data.historyId !== historyId ||
     route?.provider !== model.provider ||
-    route.model !== model.model
+    route.model !== model.model ||
+    typeof route.wireModel !== "string"
   ) {
     return undefined;
   }
   return {
     prefix: data.prefix,
+    target: {
+      id: route.wireModel,
+      ...(typeof route.api === "string" ? { api: route.api } : {}),
+      ...(typeof route.baseUrl === "string" || route.baseUrl === null
+        ? { baseUrl: route.baseUrl }
+        : {}),
+    },
     modelToolsEnabled: route.surface !== MODEL_WITHOUT_TOOLS_SURFACE,
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
@@ -669,20 +706,13 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     projection: "list",
   });
   const agentDir = resolveAgentDir(config, agentId);
-  const executionWorkspaceDir =
-    entry?.worktree &&
-    resolveSandboxRuntimeStatus({
-      cfg: config,
-      agentId,
-      sessionKey,
-      preparedSessionEntry: entry,
-    }).sandboxed
-      ? (resolveIngressWorkspaceOverrideForSessionRun({
-          spawnedBy: entry.spawnedBy,
-          workspaceDir: entry.spawnedWorkspaceDir,
-          cwd: entry.spawnedCwd,
-        }) ?? workspaceDir)
-      : workspaceDir;
+  const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
+    config,
+    agentId,
+    sessionKey,
+    entry,
+    workspaceDir,
+  });
 
   const fastModeState = resolveFastModeState({
     cfg: config,
@@ -774,12 +804,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
           sessionId: sourceEntry.sessionId,
           cliHistoryBoundary: sourceEntry.cliHistoryBoundary,
         },
-        ...(live?.preparedRequest
-          ? {
-              preparedRequest: live.preparedRequest,
-              preparedModelToolsEnabled: live.preparedModelToolsEnabled,
-            }
-          : {}),
+        ...live,
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
@@ -790,7 +815,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
         ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),
       },
-      ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
       fastMode: fastModeState.requestMode,

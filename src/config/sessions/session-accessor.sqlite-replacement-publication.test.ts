@@ -122,7 +122,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("publishes full replacement snapshots without returning unused historical rows", async () => {
+it("publishes full replacement snapshots without copying sharing facts or returning historical rows", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { scope, write, read } = setup("replacement-reply-payload");
     const skillsSnapshot = { prompt: "synthetic saved instructions ".repeat(1024), skills: [] };
@@ -150,7 +150,7 @@ it("publishes full replacement snapshots without returning unused historical row
         }),
       });
       expect(result).toBe("replacement result");
-      expect(projections).toHaveBeenCalledTimes(1);
+      expect(projections).not.toHaveBeenCalled();
       expect(read()).toMatchObject({ label: "after", skillsSnapshot });
       expect(publications).toEqual([
         expect.objectContaining({

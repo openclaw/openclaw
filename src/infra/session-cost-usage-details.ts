@@ -66,15 +66,8 @@ export async function foldSessionUsageTimeSeries(
       if (bucket) {
         emit(bucket);
       }
-      bucket = {
-        timestamp: 0,
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: 0,
-      };
+      bucket = { ...point };
+      continue;
     }
     if (bucket) {
       bucket.timestamp = point.timestamp;
@@ -82,6 +75,8 @@ export async function foldSessionUsageTimeSeries(
       bucket.output += point.output;
       bucket.cacheRead += point.cacheRead;
       bucket.cacheWrite += point.cacheWrite;
+      bucket.cacheUnmeasuredInput =
+        (bucket.cacheUnmeasuredInput ?? 0) + (point.cacheUnmeasuredInput ?? 0);
       bucket.totalTokens += point.totalTokens;
       bucket.cost += point.cost;
     }

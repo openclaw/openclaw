@@ -32,7 +32,10 @@ import {
   restoreSubagentRunPayload,
 } from "./subagent-registry-memory.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
-import { readAllSubagentRunsInWorker } from "./subagent-registry.store.read.js";
+import {
+  readAllSubagentRunsInWorker,
+  type SubagentRegistryPayloadMode,
+} from "./subagent-registry.store.read.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
 import { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
@@ -383,6 +386,7 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
 export async function consumeFreshSubagentRuns<T>(
   cache: SubagentRunsCache<SubagentRunRecord>,
   context: OpenClawStateWorkerContext,
+  mode: SubagentRegistryPayloadMode,
   consume: (runs: Map<string, SubagentRunRecord>) => T,
 ): Promise<T> {
   while (cache.state.pending) {
@@ -399,7 +403,7 @@ export async function consumeFreshSubagentRuns<T>(
   const fill: NonNullable<SubagentRunsCacheState<SubagentRunRecord>["pending"]> = {
     changes: new Map(),
     promise: Promise.resolve().then(async () => {
-      const loaded = await readAllSubagentRunsInWorker(context);
+      const loaded = await readAllSubagentRunsInWorker(context, mode);
       assertSubagentReadContext(context);
       const runs = applySubagentRunChanges(fill.replacement ?? loaded, fill.changes);
       result = consumeSubagentRuns(runs, () => consume(runs));

@@ -23,6 +23,10 @@ PID when available. A missing `activeRun` then means progress is unknown, not th
 the update finished. Status still identifies the selected resident release. Leave
 maintenance running and retry after it finishes to see available update commands.
 
+If local update history requires a frozen SQLite snapshot, status skips that
+snapshot when the database and its journals exceed 64 MiB. To read update
+history from the running Gateway, use `openclaw gateway call update.status`.
+
 A failed or interrupted attempt becomes history only when its saved observation
 of a running Gateway differs in version or build ID from the live serving
 Gateway. Text status then shows a past-failure note without recovery advice.
@@ -63,8 +67,9 @@ admission does not replace earlier history.
 
 On an installation that keeps releases behind a linked package path, status
 lists the active release and each retained release with its version and build,
-and marks releases a running Gateway still uses. JSON reports them as
-`packageReleases`. See
+and marks releases a running Gateway still uses. When the resident launcher row
+already shows the active release, the selected directory is listed as
+`Release directory` instead. JSON reports them as `packageReleases`. See
 [release directories](/cli/update/how-updates-run#release-directories-on-openclaw-owned-prefixes).
 
 When a package publication journal no longer matches its installation, status
