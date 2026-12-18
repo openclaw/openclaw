@@ -81,14 +81,12 @@ export function unknownItemStatus(item: CodexThreadItem): string | undefined {
 }
 
 const CODEX_SHELL_SCRIPT =
-  /^[\t ]*(?:[^\s'"]*\/)?(?:bash|sh|zsh)[\t ]+-lc[\t ]+(?:'([^'\r\n]*)'|"([^"\r\n]*)")[\t ]*$/u;
-const CODEX_WINDOWS_SHELL_SCRIPT =
-  /^[\t ]*(?:"[^"\r\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?"?[\t ]+-NoProfile[\t ]+-Command[\t ]+(?:'([^'\r\n]*)'|"([^"\r\n]*)")[\t ]*$/u;
+  /^[\t ]*(?:[^\s'"]*\/)?(?:bash|sh|zsh)[\t ]+(?:-lc|-c)[\t ]+(?:'([^'\r\n]*)'|"([^"\r\n]*)")[\t ]*$/u;
 const PLAIN_SEARCH_SCRIPT =
   /^[\t ]*(?:[^\s'"|&;<>()`$\\]*\/)?(?:rg|grep)(?:[\t ]+(?:'[^'\r\n]*'|"[^"$`\\\r\n]*"|[^\s'"|&;<>()`$\\]+))*[\t ]*$/u;
 
 function isPlainSearchCommand(command: string): boolean {
-  const wrapped = CODEX_SHELL_SCRIPT.exec(command) ?? CODEX_WINDOWS_SHELL_SCRIPT.exec(command);
+  const wrapped = CODEX_SHELL_SCRIPT.exec(command);
   const script = wrapped ? (wrapped[1] ?? wrapped[2] ?? "") : command;
   return PLAIN_SEARCH_SCRIPT.test(script);
 }

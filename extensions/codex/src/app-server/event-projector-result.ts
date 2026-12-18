@@ -188,12 +188,16 @@ export abstract class CodexTurnProjection {
     this.diagnostics = new CodexProjectionDiagnostics(threadId, turnId, (data) =>
       emitCodexAgentEvent(this.params, { stream: "codex_app_server.diagnostic", data }),
     );
+    this.toolProgressProjection = new CodexToolProgressProjection(params, (event) =>
+      this.emitAgentEvent(event),
+    );
     this.nativeToolLifecycleProjector = new CodexNativeToolLifecycleProjector(
       params,
       threadId,
       turnId,
       {
         runAbortSignal: options.runAbortSignal,
+        getStreamedOutput: (itemId) => this.toolProgressProjection.outputTextByItem.get(itemId),
       },
     );
     this.generatedMediaProjection = new CodexGeneratedMediaProjection(params.config, {
@@ -204,9 +208,6 @@ export abstract class CodexTurnProjection {
         ? AbortSignal.any([options.runAbortSignal, this.projectionController.signal])
         : this.projectionController.signal,
     });
-    this.toolProgressProjection = new CodexToolProgressProjection(params, (event) =>
-      this.emitAgentEvent(event),
-    );
     this.toolTranscriptProjection = new CodexToolTranscriptProjection(
       params,
       threadId,

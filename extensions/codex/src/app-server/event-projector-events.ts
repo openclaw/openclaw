@@ -593,7 +593,12 @@ export class CodexEventProjection {
       this.toolProgress.recordNativeToolError({ item, name, meta, status });
     }
     if (event) {
-      const activity = projectCodexToolActivity(item, params.phase, meta);
+      const activity = projectCodexToolActivity(
+        item,
+        params.phase,
+        meta,
+        this.toolProgress.outputTextByItem.get(item.id),
+      );
       if (activity && params.phase === "start") {
         this.emitAgentEvent({ stream: "item", data: activity });
       }

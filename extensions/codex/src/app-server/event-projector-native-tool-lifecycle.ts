@@ -36,6 +36,7 @@ type CodexNativeToolLifecycleContext = Pick<
 
 type CodexNativeToolLifecycleProjectorOptions = {
   runAbortSignal?: AbortSignal;
+  getStreamedOutput?: (itemId: string) => string | undefined;
 };
 
 type CodexNativePreToolUseFailureRecord = {
@@ -257,10 +258,15 @@ export class CodexNativeToolLifecycleProjector {
 
     const itemDurationMs =
       typeof params.item.durationMs === "number" ? params.item.durationMs : undefined;
-    this.recordTerminal(params.item.id, toolName, auditNativeToolTerminalStatus(params.item), {
-      itemDurationMs,
-      sourceTimestampMs: params.sourceTimestampMs,
-    });
+    this.recordTerminal(
+      params.item.id,
+      toolName,
+      auditNativeToolTerminalStatus(params.item, this.options.getStreamedOutput?.(params.item.id)),
+      {
+        itemDurationMs,
+        sourceTimestampMs: params.sourceTimestampMs,
+      },
+    );
   }
 
   recordApprovalFailureDisposition(

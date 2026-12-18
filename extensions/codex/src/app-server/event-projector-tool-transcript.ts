@@ -492,7 +492,12 @@ export class CodexToolTranscriptProjection {
       this.progress.approvalTimeoutExplanation(params.item.id, params.status) ??
       itemOutputText(params.item, this.progress.outputTextByItem);
     const status =
-      params.status === "running" ? "running" : auditNativeToolTerminalStatus(params.item);
+      params.status === "running"
+        ? "running"
+        : auditNativeToolTerminalStatus(
+            params.item,
+            this.progress.outputTextByItem.get(params.item.id),
+          );
     this.options.trajectoryRecorder.recordEvent("tool.result", {
       threadId: this.threadId,
       turnId: this.turnId,

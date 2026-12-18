@@ -57,6 +57,7 @@ export function projectCodexToolActivity(
   item: CodexThreadItem,
   phase: "start" | "result" | "history",
   meta?: string,
+  streamedOutput?: string,
 ) {
   const name = itemName(item) ?? auditNativeToolName(item);
   const summarizeArgs = !(
@@ -67,13 +68,17 @@ export function projectCodexToolActivity(
   );
   let status =
     phase === "history"
-      ? auditNativeToolTerminalStatus(item)
+      ? auditNativeToolTerminalStatus(item, streamedOutput)
       : item.type === "collabAgentToolCall" && item.status === "interrupted"
         ? "failed"
         : unknownItemStatus(item)
           ? "unknown"
-          : itemTerminalStatus(item);
-  if (phase === "history" && status !== "blocked" && !isConfirmedNoMatchSearchItem(item)) {
+          : itemTerminalStatus(item, streamedOutput);
+  if (
+    phase === "history" &&
+    status !== "blocked" &&
+    !isConfirmedNoMatchSearchItem(item, streamedOutput)
+  ) {
     if (
       item.error != null ||
       item.success === false ||
