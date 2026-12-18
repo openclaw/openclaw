@@ -693,6 +693,12 @@ class Monitor {
         parents.flatMap((state) => [this.submissions.drain(state), this.assignments.drain(state)]),
       );
       if (pending) {
+        await Promise.allSettled(
+          parents.map(async (state) => {
+            this.submissions.retryCompletionWrites(state);
+            await this.assignments.drain(state);
+          }),
+        );
         this.finishDisposal();
         await Promise.allSettled(
           parents.flatMap((state) => [

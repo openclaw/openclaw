@@ -421,6 +421,14 @@ export class CodexNativeSubagentSubmissionOwner {
     this.disposed = true;
   }
 
+  retryCompletionWrites(state: ParentState): void {
+    for (const custody of this.pending.get(state)?.values() ?? []) {
+      if (custody.phase !== "settled") {
+        custody.retryCompletionWrite?.();
+      }
+    }
+  }
+
   dispose(deliveries: ReadonlyMap<string, ChildState>): void {
     for (const state of new Set([...this.pending.keys(), ...this.calls.keys()])) {
       this.retire(state, deliveries);
@@ -853,6 +861,7 @@ export class CodexNativeSubagentSubmissionOwner {
     const custody = this.queuedCustody(state, submission);
     const parentThreadId = this.nativeParentThreadId(state, submission.childThreadId);
     const save = (current = custody?.completionCustody ?? hold) => {
+      const finalAttempt = this.disposed;
       const write = this.dependencies.recordPendingAssignment(state, submission, parentThreadId, {
         completion,
         custody: current,
@@ -862,11 +871,15 @@ export class CodexNativeSubagentSubmissionOwner {
       }
       custody.retryCompletionWrite = undefined;
       void write.catch(() => {
-        if (custody.phase === "settled" || !this.isCurrent(state)) {
+        if (
+          finalAttempt ||
+          custody.phase === "settled" ||
+          (!this.disposed && !this.isCurrent(state))
+        ) {
           return;
         }
         custody.retryCompletionWrite = save;
-        if (custody.phase === "promoting") {
+        if (!this.disposed && custody.phase === "promoting") {
           this.scheduleRetry(state, custody);
         }
       });

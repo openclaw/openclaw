@@ -4172,6 +4172,43 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each(["refused twice", "gateway closed"] as const)(
+    "bounds the final queued save when storage is unavailable (%s)",
+    async (scenario) => {
+      const { f, client, parent } = await queueBehindInterruptedTurn();
+      await client.startTurn("third-turn");
+      const saves: string[] = [];
+      interceptMutation(f, async (mutation, commit) => {
+        if (
+          mutation.kind === "record-native-subagent-assignment" &&
+          mutation.assignment.nativeTurnId === "third-turn" &&
+          mutation.assignment.recordedCompletion
+        ) {
+          saves.push(mutation.assignment.recordedCompletion.result);
+          if (saves.length === 1 || scenario === "refused twice") {
+            return false;
+          }
+        }
+        return commit();
+      });
+      await completeChild(client, "Third reply", "third-turn");
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(saves).toEqual(["Third reply"]));
+      if (scenario === "gateway closed") {
+        parent.closeGateway();
+      }
+      client.close();
+      parent.closeCaller();
+      await vi.advanceTimersByTimeAsync(30_000);
+      const remaining = (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn");
+      expect(remaining?.nativeTurnId).toBe("third-turn");
+      expect(saves).toHaveLength(scenario === "refused twice" ? 2 : 1);
+      expect(remaining?.recordedCompletion).toBeUndefined();
+      expect(f.deliver).not.toHaveBeenCalled();
+      expect(storedReceipts(f).some((row) => row.submissionId === "third-turn")).toBe(true);
+    },
+  );
+
   it("saves a queued reply before client disposal during a blocked predecessor read", async () => {
     const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
     await client.startTurn("third-turn");
@@ -4244,6 +4281,8 @@ describe("native pending assignment inventory through registered monitor admissi
     "omitted",
     "refused",
     "rejected",
+    "refused before close",
+    "rejected during close",
     "revoked",
     "failed after revoke",
     "revoked then closed",
@@ -4253,18 +4292,23 @@ describe("native pending assignment inventory through registered monitor admissi
       const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
       await client.startTurn("third-turn");
       const retry = scenario === "refused" || scenario === "rejected";
+      const closing = scenario === "refused before close" || scenario === "rejected during close";
+      const release = createDeferred<void>();
       const saves: string[] = [];
       let retired: boolean | undefined;
       interceptMutation(f, async (mutation, commit) => {
         if (
-          retry &&
+          (retry || closing) &&
           mutation.kind === "record-native-subagent-assignment" &&
           mutation.assignment.nativeTurnId === "third-turn" &&
           mutation.assignment.recordedCompletion
         ) {
           saves.push(mutation.assignment.recordedCompletion.result);
           if (saves.length === 1) {
-            if (scenario === "rejected") {
+            if (scenario === "rejected during close") {
+              await release.promise;
+            }
+            if (scenario === "rejected" || scenario === "rejected during close") {
               throw new Error("Temporary storage failure");
             }
             return false;
@@ -4307,9 +4351,11 @@ describe("native pending assignment inventory through registered monitor admissi
         source?.release();
       }
       await vi.advanceTimersByTimeAsync(0);
-      if (retry) {
+      if (retry || closing) {
         await vi.waitFor(() => expect(saves).toHaveLength(1));
         client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      }
+      if (retry) {
         for (const delay of [2000, 5000, 10000]) {
           await vi.advanceTimersByTimeAsync(delay);
         }
@@ -4319,9 +4365,9 @@ describe("native pending assignment inventory through registered monitor admissi
               ?.recordedCompletion?.result,
           ).toBe("Third reply"),
         );
-        expect(saves).toEqual(["Third reply", "Third reply"]);
       }
       client.close();
+      release.resolve();
       parent.closeCaller();
       const result = revoked ? "Native model execution authority was revoked." : "Third reply";
       await vi.waitFor(async () =>
@@ -4332,6 +4378,9 @@ describe("native pending assignment inventory through registered monitor admissi
       );
       expect(f.deliver).not.toHaveBeenCalled();
       const resumed = prependHistory(finalHistory("continued", "Resumed"), stopped);
+      if (retry || closing) {
+        expect(saves).toEqual(["Third reply", "Third reply"]);
+      }
       const last = revoked
         ? finalHistory("third-turn", "Raw worker output")
         : threadRead({ turnId: "third-turn" });
