@@ -112,6 +112,7 @@ describe("SQLite session branches", () => {
       ),
     );
     const [second, third] = siblings;
+    assert(second && third);
     for (const target of [scope, second, third]) {
       await seedWideBranchSession(target);
     }

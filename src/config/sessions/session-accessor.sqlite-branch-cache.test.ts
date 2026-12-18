@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { beforeEach, expect, it, vi } from "vitest";
 import { estimateRetainedDataSize } from "../../infra/retained-data-size.js";
 import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
@@ -53,9 +54,11 @@ it("owns both the inserted summary and every returned snapshot", async () => {
   const cache = await import("./session-accessor.sqlite-branches.js");
   const input = snapshot("source");
   cache.cacheSessionBranchSummaries(databasePath, "key", "write", input);
+  assert(input.branches[0]);
   input.branches[0].headline = "input mutation";
   input.source!.sessionId = "input mutation";
   const first = cache.readCachedSessionBranchSummaries(databasePath, "key")!;
+  assert(first.branches[0]);
   expect(first.branches[0].headline).toBe("answer");
   expect(first.source!.sessionId).toBe("source");
   first.branches.push({ ...first.branches[0], headline: "output mutation" });
