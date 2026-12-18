@@ -6,7 +6,6 @@ import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isCommandCancellation, runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
@@ -567,7 +566,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "scripts/lib/openclaw-e2e-instance.sh",
         String(mockPort),
       ]);
-      providerApi = createServer(async (req, res) => {
+      providerApi = createServer((req, res) => {
         req.resume();
         const method = req.url.split("?")[0].split("/").at(-1);
         providerRequests.push({ method, at: new Date().toISOString() });
@@ -593,16 +592,22 @@ process.exitCode = await runCancelableCommand(async (signal) => {
             },
           };
         } else if (method === "getUpdates") {
-          await delay(250);
           response = { ok: true, result: [] };
         } else if (["deleteWebhook", "deleteMyCommands", "setMyCommands"].includes(method)) {
           response = { ok: true, result: true };
         }
-        if (!res.destroyed) {
-          res.writeHead(response ? 200 : 404, { "content-type": "application/json" });
-          res.end(
-            JSON.stringify(response ?? { ok: false, error: "Unexpected fixture API method" }),
-          );
+        const respond = () => {
+          if (!res.destroyed) {
+            res.writeHead(response ? 200 : 404, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify(response ?? { ok: false, error: "Unexpected fixture API method" }),
+            );
+          }
+        };
+        if (method === "getUpdates") {
+          setTimeout(respond, 250);
+        } else {
+          respond();
         }
       });
       await new Promise((resolve, reject) => {

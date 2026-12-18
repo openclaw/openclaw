@@ -3,9 +3,14 @@ import { normalizeOptionalAgentId, parseAgentSessionKey } from "../../routing/se
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
 import type { CronDelivery, CronJob, CronMessageChannel, CronStoredJob } from "../types.js";
-import { hasCronDirectFailureAlert } from "./delivery-merge.js";
 
 export type CronNotificationRouting = { defaultAgentId?: string };
+
+export function hasCronDirectFailureAlert(
+  scope: CronStoredJob["directFailureAlert"],
+): scope is NonNullable<CronStoredJob["directFailureAlert"]> {
+  return scope === "failureAlert" || scope === "failureDestination" || scope === "both";
+}
 
 export function captureCronNotificationRouting(
   rawDefaultAgentId: string | undefined,

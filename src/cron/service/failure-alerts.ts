@@ -52,7 +52,6 @@ import type {
 } from "../types.js";
 import {
   clearRetargetedCronDeliveryAccount,
-  hasCronDirectFailureAlert,
   hasCronFailureDestination,
   setCronDirectFailureAlert,
 } from "./delivery-merge.js";
@@ -60,6 +59,7 @@ import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
   cronNotificationJob,
+  hasCronDirectFailureAlert,
   resolveCronFailureAlertSessionRoute,
   type CronNotificationIntent,
   type ResolvedFailureAlert,

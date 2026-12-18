@@ -25,12 +25,6 @@ export function hasCronFailureDestination(
   );
 }
 
-export function hasCronDirectFailureAlert(
-  scope: CronStoredJob["directFailureAlert"],
-): scope is NonNullable<CronStoredJob["directFailureAlert"]> {
-  return scope === "failureAlert" || scope === "failureDestination" || scope === "both";
-}
-
 export function setCronDirectFailureAlert(
   job: Pick<CronStoredJob, "directFailureAlert">,
   field: "failureAlert" | "failureDestination",

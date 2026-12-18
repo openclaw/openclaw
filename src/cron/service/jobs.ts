@@ -27,7 +27,6 @@ import type {
   CronToolsAllowProvenance,
 } from "../types.js";
 import {
-  hasCronDirectFailureAlert,
   hasCronFailureDestination,
   mergeCronDelivery,
   mergeCronFailureAlert,
@@ -56,6 +55,7 @@ import {
   assertTriggerSupport,
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
+import { hasCronDirectFailureAlert } from "./notification-intents.js";
 import { mergeCronPayload } from "./payload-merge.js";
 import { describeCronHostExecutionRestriction } from "./state.js";
 
