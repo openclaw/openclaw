@@ -14,6 +14,7 @@ import {
 } from "../config/sessions/session-accessor.pending-inputs.js";
 import { runSessionStartupMigration } from "../config/sessions/startup-migration-runtime.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import * as schemaAssembly from "../infra/sqlite-schema-contract-assembly.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
 import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
@@ -33,6 +34,7 @@ import { migrateAgentPendingInputEndingsInTransaction } from "./openclaw-agent-p
 import {
   ensureSessionPendingInputsSchema,
   ensureSessionInputCompletionsSchema,
+  hasPendingInputConsumptionColumn,
   hasSessionPendingInputsSchema,
 } from "./openclaw-agent-pending-inputs-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
@@ -68,6 +70,7 @@ async function previousDatabase(filename: string, version?: 42 | 43) {
       ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
       DROP TABLE trajectory_archive_runs;
       DROP TABLE trajectory_archive_state;
+      DROP TABLE session_transcript_cold_cleanup_marks;
       PRAGMA user_version = ${version};
       UPDATE schema_meta SET schema_version = ${version} WHERE meta_key = 'primary';
     `);
@@ -99,6 +102,36 @@ async function stage(
 const metadataSql = "SELECT * FROM schema_meta WHERE meta_key = 'primary'";
 
 describe("pending input additive schema", () => {
+  it("parses consumption once per admitted schema across interleaved reads and rollback", () => {
+    using current = openNodeSqliteDatabase(":memory:");
+    using older = openNodeSqliteDatabase(":memory:");
+    current.exec('CREATE TABLE session_pending_inputs (id TEXT, "CONSUMED_EVENT_ID" TEXT)');
+    older.exec("CREATE TABLE session_pending_inputs (id TEXT)");
+    admitSqliteSchema(current);
+    admitSqliteSchema(older);
+    const parse = vi.spyOn(schemaAssembly, "parseSqliteTableDefinition");
+    const check = (present: boolean) => {
+      for (let i = 0; i < 3; i++) {
+        expect(hasPendingInputConsumptionColumn(current)).toBe(true);
+        expect(hasPendingInputConsumptionColumn(older)).toBe(present);
+      }
+    };
+    const add = "ALTER TABLE session_pending_inputs ADD COLUMN consumed_event_id TEXT";
+    try {
+      check(false);
+      expect(parse).toHaveBeenCalledTimes(2);
+      older.exec("BEGIN");
+      older.exec(add);
+      check(true);
+      older.exec("ROLLBACK");
+      check(false);
+      older.exec(add);
+      check(true);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it("installs the completion cascade index once through first-use schema facts", () => {
     using database = openNodeSqliteDatabase(":memory:");
     database.exec(OPENCLAW_AGENT_SCHEMA_SQL);
@@ -378,6 +411,7 @@ describe("pending input additive schema", () => {
           ),
         );
         database.exec("PRAGMA user_version = 19");
+        database.exec("DROP TABLE session_input_completions");
         if (!existing) {
           database.exec("DROP TABLE session_pending_inputs");
         }
@@ -405,6 +439,12 @@ describe("pending input additive schema", () => {
         }
         ensureSessionPendingInputsSchema(database);
         expect(tableHasColumn(database, "session_pending_inputs", "consumed_event_id")).toBe(true);
+        expectRow(
+          database,
+          "SELECT name FROM sqlite_schema WHERE name = 'idx_agent_session_pending_inputs_session'",
+          { name: "idx_agent_session_pending_inputs_session" },
+        );
+        expect(tableExists(database, "session_input_completions")).toBe(false);
         const after = database.prepare("PRAGMA schema_version").get();
         ensureSessionPendingInputsSchema(database);
         expect(database.prepare("PRAGMA schema_version").get()).toEqual(after);

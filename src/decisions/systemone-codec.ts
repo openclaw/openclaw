@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { DecisionBatchV2 } from "./types-v2.js";
 
-/** Callers admit their supported question kinds before encoding the wire names. */
 export function encodeSystemOneQuestions(batch: DecisionBatchV2) {
   return Object.fromEntries(
     Object.entries(batch.questions).map(([id, question]) => [
@@ -11,7 +10,6 @@ export function encodeSystemOneQuestions(batch: DecisionBatchV2) {
   );
 }
 
-/** Decode native estimates without normalizing distributions or recomputing scores. */
 export function decodeSystemOneResponse(
   batch: DecisionBatchV2,
   response: unknown,
@@ -57,7 +55,6 @@ export function decodeSystemOneResponse(
       ) {
         return [id, undefined];
       }
-      // Some native Decisions routes return probabilities without a separate confidence.
       const confidence = answer.confidence === undefined ? {} : { confidence: answer.confidence };
       if (answer.type === "box") {
         return [id, { type: "box", box: answer.box, confidence: answer.confidence }];
@@ -82,7 +79,6 @@ export function decodeSystemOneResponse(
       ) {
         return [id, undefined];
       }
-      // Wire score maps use zero-based rubric positions, not object insertion order.
       return [
         id,
         {

@@ -1,18 +1,3 @@
-/**
- * Session patch projection owner benchmark (not Gateway throughput):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-patch-projection-measure.ts \
- *   --root /checkout --mode timing --iterations 3000 --samples 5
- * Repeat with --mode allocation, alternating base/candidate launch order. The same
- * script imports each revision's real owner. Allocation includes collected objects;
- * --source selects a saved source beside its original module; --shape selects one workload.
- * traced timing is diagnostic only. Compare outputSha256 before comparing costs.
- * A 10k-row synthetic pool carries large skill snapshots and 40 plugin extensions.
- * Pool entries are deeply frozen; profile-switch copies a row to add its previous pin.
- * Full outputs from 32 evenly spaced rows per shape are
- * hashed outside measurement. Date.now is fixed for byte-identical projections.
- * Explicit model switching supplies a synthetic catalog; no provider is contacted.
- * State is isolated under the invoking checkout's .local and removed on completion.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";

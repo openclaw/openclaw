@@ -42,7 +42,6 @@ export async function prepareNativePluginMockGatewayScenario({
   return { scenario: preparedScenario, assets };
 }
 
-// Keep native build dependencies with their consumers, outside the shared browser harness.
 export async function installNativePluginMockGateway(
   page: Page,
   scenario: NativeControlUiMockGatewayScenario = {},
@@ -55,7 +54,6 @@ export async function installNativePluginMockGateway(
   if (prepared.assets.size) {
     await page.route(`**${controlUiPluginAssetRoot()}**`, async (route) => {
       const asset = prepared.assets.get(new URL(route.request().url()).pathname);
-      // Fulfilled plugin assets bypass the benchmark's delayed HTTP server.
       if (nativeAssetLatencyMs > 0) {
         await new Promise((resolve) => {
           setTimeout(resolve, nativeAssetLatencyMs);

@@ -317,9 +317,6 @@ function ChatThreadContent(
     }
     return { session, projection };
   });
-  if (splitColdRows) {
-    current();
-  }
   const [renderReady, setRenderReady] = createSignal(
     !splitColdRows || performance.now() - started <= 15,
   );
@@ -400,7 +397,7 @@ function ChatThreadContent(
   });
   const announcement = createMemo(() => {
     contents();
-    return current().session.liveAnnouncementText;
+    return current().session.liveAnnouncement;
   });
   return (
     <>
@@ -558,7 +555,9 @@ function ChatThreadContent(
           aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
           aria-atomic="true"
         >
-          {announcement()}
+          <Show when={announcement()} keyed>
+            {(entry) => <span>{entry.text}</span>}
+          </Show>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}

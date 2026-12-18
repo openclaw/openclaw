@@ -50,7 +50,6 @@ it.each([false, true])("selects alias config with explicit selection=%s", (expli
     });
     expect(result).toMatchObject({ provider: { id: "configured-voice" } });
     expect(result.providerConfig).toEqual({ ready: true, resolved: true });
-    // Per-call discovery must not broaden catalogs or replace active objects.
     if (active) {
       expect(listRealtimeVoiceProviders(cfg)).toEqual(active);
     }

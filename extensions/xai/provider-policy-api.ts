@@ -29,7 +29,12 @@ export function resolveThinkingProfile(
 ): ProviderThinkingProfile {
   const modelId = normalizeXaiModelId(ctx.modelId.trim().toLowerCase());
   const isGrok43 = isXaiGrok43ModelId(modelId);
-  const reasoning = ctx.reasoning ?? resolveXaiCatalogEntry(modelId)?.reasoning ?? isGrok43;
+  const isFrontier = isXaiFrontierModelId(modelId);
+  const catalog =
+    isGrok43 || isFrontier || ctx.reasoning === undefined
+      ? resolveXaiCatalogEntry(modelId)
+      : undefined;
+  const reasoning = ctx.reasoning ?? catalog?.reasoning ?? isGrok43;
   if (!isXaiProviderId(ctx.provider) || !reasoning) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
@@ -46,20 +51,15 @@ export function resolveThinkingProfile(
       defaultLevel: listedEfforts.includes("high") ? "high" : levels.at(-1)?.id,
     };
   }
-  if (isXaiFrontierModelId(modelId)) {
-    const levels: ProviderThinkingProfile["levels"] = isXaiXhighModelId(modelId)
-      ? [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }]
-      : [{ id: "low" }, { id: "medium" }, { id: "high" }];
-    return {
-      levels,
-      defaultLevel: "high",
-    };
-  }
-  if (!isGrok43) {
+  if (!isGrok43 && !isFrontier) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
-  return {
-    levels: [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }],
-    defaultLevel: "low",
-  };
+  const levels: ProviderThinkingProfile["levels"] = isGrok43
+    ? [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }]
+    : isXaiXhighModelId(modelId)
+      ? [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }]
+      : [{ id: "low" }, { id: "medium" }, { id: "high" }];
+  const catalogDefault = catalog?.compat?.defaultThinkingLevel;
+  const defaultLevel = levels.find(({ id }) => id === catalogDefault)?.id;
+  return { levels, defaultLevel: defaultLevel ?? (isGrok43 ? "low" : "high") };
 }

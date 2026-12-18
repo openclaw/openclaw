@@ -262,8 +262,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           : undefined,
       onApprovalDecision:
         overlays && visible
-          ? (approvalId: string, decision: ExecApprovalDecision) =>
-              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined)
+          ? (approvalId: string, decision: ExecApprovalDecision, ...note: [string?]) =>
+              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined, ...note)
           : undefined,
     };
   }
@@ -433,6 +433,11 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.swarm.hydrator?.dispose();
       this.swarm.hydrator = null;
     }
+    if (sourceChanged && snapshot.phase === "connected") {
+      // A previous connection's roster must not override the new hello's
+      // defaults while its authoritative roster refresh is still pending.
+      state.agentsList = null;
+    }
     state.client = snapshot.client;
     state.connected = snapshot.phase === "connected";
     state.gatewayWorkPaused = state.connected && !readsAvailable;
@@ -545,6 +550,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.assistantAvatarReason = identity.avatarReason ?? null;
     }
     if (snapshot.phase !== "connected") {
+      this.renewPresentedChatBranches();
       if (wasConnected) {
         const currentSessionId =
           typeof state.currentSessionId === "string" ? state.currentSessionId.trim() : "";
@@ -583,6 +589,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         if (agentsList) {
           applyChatAgentsList(state, agentsList, startupClient);
           this.refreshBoardSubscriptions();
+          this.renewPresentedChatBranches();
         }
       };
       this.connectedClient = startupClient;
@@ -596,7 +603,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.headerPresentation.platform = null;
       if (catalogRouteKey) {
         void this.loadHeaderPlatform(startupClient, startupGeneration);
-        void this.loadCatalogSession(catalogRouteKey, false);
+        void this.loadCatalogSession(catalogRouteKey, false).finally(() => {
+          void finishStartup();
+        });
         return;
       }
       const historyRefresh = refreshPageChat(state, {
@@ -624,5 +633,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       void resumeStoredChatOutboxes(state);
     }
     this.reconcileWaitingApprovalSnapshot();
+    this.renewPresentedChatBranches();
   }
 }

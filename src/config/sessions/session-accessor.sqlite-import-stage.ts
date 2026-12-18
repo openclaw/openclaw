@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { openPrivateNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   normalizeLegacyOpenAICodexTranscriptMetadata,
@@ -29,7 +29,7 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
   try {
     const filename = path.join(directory, "transcripts.sqlite");
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
-    database = openNodeSqliteDatabase(filename);
+    database = openPrivateNodeSqliteDatabase(filename);
     database.exec(`
       PRAGMA cache_size = -2048;
       PRAGMA temp_store = FILE;
@@ -48,11 +48,8 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
     `);
     return run(new SqliteSessionImportStage(database));
   } finally {
-    try {
-      database?.close();
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+    database?.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 

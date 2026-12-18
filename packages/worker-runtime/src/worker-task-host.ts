@@ -50,6 +50,7 @@ export type WorkerTaskHost = {
   requiresReady?: true;
   isSharedWorker?(worker: WorkerLifecycle): boolean;
   sharedReader?(worker: WorkerLifecycle): RetainedNativeWorker | undefined;
+  stoppedByCoTenant?(worker: WorkerLifecycle): boolean;
   createWorker(
     url: URL,
     options: Omit<WorkerOptions, "eval">,

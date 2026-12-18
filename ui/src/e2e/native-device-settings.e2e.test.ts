@@ -388,7 +388,6 @@ suite.define(() => {
         const list = page.locator(".settings-embed-list");
         const custodian = list.locator('a[href="/custodian"]');
         await custodian.waitFor();
-        // Retain the targets picked before a group and a row within another group disappear.
         const device = await list
           .getByRole("link", { name: "This iPhone", exact: true })
           .elementHandle();
@@ -732,7 +731,6 @@ suite.define(() => {
             path: path.join(artifactDir, "01-pending-cookie-consent.png"),
           });
         }
-        // Cancel returns the native owner's unchanged snapshot, without a matching-value ACK.
         await replyToDeviceSetting(page, snapshot);
         await expect.poll(() => cancelledDomain.count()).toBe(0);
 
@@ -777,7 +775,6 @@ suite.define(() => {
           });
         }
 
-        // An external update must be visible once the latest request has settled.
         snapshot.browser.cookieSync.targetProfile = "external-profile";
         await page.evaluate((next: NativeDeviceSettingsSnapshot) => {
           (window as DeviceSettingsTestWindow)["__OPENCLAW_NATIVE_DEVICE_SETTINGS__"] = next;

@@ -164,7 +164,6 @@ export type PreparedModelRuntimeLease = Readonly<{
 export type PreparedModelRuntimeLeaseOptions = {
   retainIdleRunOwner?: boolean;
   catalogMode?: PreparedModelRuntimeCatalogMode;
-  pluginGeneration?: PreparedModelRuntimePluginGeneration;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   abortSignal?: AbortSignal;
   waitForReplacementPublication?: boolean;
@@ -172,7 +171,18 @@ export type PreparedModelRuntimeLeaseOptions = {
     config: OpenClawConfig;
     metadataSnapshot: PluginMetadataSnapshot;
   }) => readonly AgentHarnessPluginSelection[];
-};
+} & (
+  | {
+      /** Admitted generation: the lease never leaves it. */
+      pluginGeneration?: PreparedModelRuntimePluginGeneration;
+      selectedPluginGeneration?: never;
+    }
+  | {
+      pluginGeneration?: never;
+      /** Captured before execution; a superseded selection re-admits on the current generation. */
+      selectedPluginGeneration?: PreparedModelRuntimePluginGeneration;
+    }
+);
 
 export type PreparedModelRuntimePublicationOptions = {
   force?: boolean;

@@ -14,7 +14,6 @@ import type {
   SessionRow,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { projectCronRunHistoryPage } from "../../../src/cron/run-history.js";
-import type { CronScriptOffer } from "../../../src/cron/script-offer.js";
 import type { CronListPageResult } from "../../../src/cron/service/list-page-types.js";
 import type { CronStatusSummary } from "../../../src/cron/service/state.js";
 import type { ModelAuthStatusResult } from "../../../src/gateway/server-methods/models-auth-status.types.js";
@@ -108,7 +107,6 @@ export type ConfigSnapshot = {
   config?: Record<string, unknown> | null;
   issues?: { path: string; message: string }[] | null;
   warnings?: { path: string; message: string }[] | null;
-  /** Files reached through $include, when the config uses any. */
   includedPaths?: string[] | null;
 };
 
@@ -117,7 +115,6 @@ export type { GatewayWireSessionsDefaults as GatewaySessionsDefaults };
 export type { GatewayAgentRow } from "../../../src/shared/session-types.js";
 export type { GatewayContextWindowOption };
 
-// The workspace view joins file results with separately fetched artifacts.
 export type SessionWorkspaceListResult = ProtocolSessionsFilesListResult & {
   artifacts?: ProtocolArtifactSummary[];
 };
@@ -130,14 +127,13 @@ export type GatewaySessionRow = Omit<GatewayWireSessionRow, "archivedBy" | "upda
     channelAvatarUrl?: string;
     surface?: string;
     room?: string;
-    /** UI-local timestamp for the runtimeMs sample; absent on raw Gateway rows. */
     runtimeSampledAt?: number;
   };
 
 export type SessionsListResult = SessionsListResultBase<
   GatewayWireSessionsDefaults,
   GatewaySessionRow
->;
+> & { activityExclusions?: ReadonlyMap<string, "hidden" | "removed"> };
 
 export type SessionsPatchResult = SessionsPatchResultBase<{
   sessionId: string;
@@ -146,6 +142,7 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   color?: GatewaySessionRow["color"];
   category?: GatewaySessionRow["category"];
   sidebarRoot?: GatewaySessionRow["sidebarRoot"];
+  $sidebarParentKey?: GatewaySessionRow["sidebarParentKey"];
   snoozedUntil?: GatewaySessionRow["snoozedUntil"];
   updatedAt?: number;
   createdAt?: number;
@@ -163,7 +160,6 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   archivedAt?: number;
   archivedBy?: GatewaySessionRow["archivedBy"];
   archiveReason?: SessionEntryArchiveReason;
-  /** Present only while an explicit mark-unread marker owns the row. */
   markedUnreadAt?: number;
   contextWindow?: string;
   thinkingLevel?: string;
@@ -197,9 +193,7 @@ export type CronJobsListResult<Row = ProtocolCronJob> = Omit<CronListPageResult,
   jobs: Row[];
 };
 
-export type CronRunsResult = ReturnType<typeof projectCronRunHistoryPage> & {
-  scriptOffer?: CronScriptOffer;
-};
+export type CronRunsResult = ReturnType<typeof projectCronRunHistoryPage>;
 
 export type {
   SkillStatusEntry,

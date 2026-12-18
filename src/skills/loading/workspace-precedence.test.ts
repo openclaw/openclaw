@@ -25,7 +25,7 @@ const buildWorkspaceSkillsPrompt = async (
 vi.mock("./plugin-skills.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./plugin-skills.js")>()),
   resolvePluginSkillRoots: () => [],
-  resolvePluginAgentSkillsDirs: () => ["workshop-skills"],
+  resolvePluginAgentSkillsDirs: () => [{ dirName: "workshop-skills", pluginId: "skill-workshop" }],
 }));
 
 const fixtureSuite = createFixtureSuite("openclaw-skills-prompt-suite-");
@@ -357,7 +357,6 @@ describe("buildWorkspaceSkillsPrompt", () => {
       refresh(workspaceDir, options);
       expect(warn).toHaveBeenCalledTimes(count);
     }
-    // Membership changes update the same root-pair aggregate.
     for (const [base, description] of [
       [bundledSkillsDir, "Bundled"],
       [path.join(workspaceDir, "skills"), "Workspace"],
@@ -390,7 +389,6 @@ describe("buildWorkspaceSkillsPrompt", () => {
     await fs.rm(path.join(remainingDir, "SKILL.md"));
     refresh(workspaceDir, options);
     expect(warn).toHaveBeenCalledTimes(7);
-    // Retiring this pair must not replay the other workspace's unchanged collision.
     loadWorkspaceSkills(path.join(root, "first"), options);
     expect(warn).toHaveBeenCalledTimes(7);
     await writeSkill({ dir: remainingDir, name: "another-collision", description: "Workspace" });

@@ -135,7 +135,6 @@ function loseFirstAuditBatchReply() {
       reply.id === target.requestId &&
       reply.ok === true
     ) {
-      // The real worker committed; discard only its acknowledgement and force replay.
       stopped = this.terminate();
       return true;
     }
@@ -372,7 +371,6 @@ describe("audit writer shared worker", () => {
   it("drops a repeatedly crashing batch and persists work queued after its first failure", async () => {
     const newerQueued = createDeferred();
     const { writer, errors, database } = writerFixture(undefined, (count) => {
-      // Every attempt to insert an audit event kills the real worker again.
       pruneFault.enable(2);
       if (count === 1) {
         recorder.recordMessage(messageEvent("message.outbound.queued"));

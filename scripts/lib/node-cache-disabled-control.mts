@@ -39,7 +39,6 @@ import {
   type VitestPairDeadline,
 } from "./vitest-pair-benchmark.mts";
 
-// Bind the loaded Linux owner and its conditional process helpers to committed H.
 export const NODE_CACHE_DISABLED_INPUTS = [
   "package.json",
   "pnpm-lock.yaml",
@@ -377,7 +376,6 @@ async function qualifyControls(input: Context, full: boolean) {
               if (kind === "disabled") {
                 const events = text.split("\n").filter((line) => line.includes("[compile cache]"));
                 const disabledEvent = "[compile cache] Disabled by NODE_DISABLE_COMPILE_CACHE.";
-                // Node logs explicit flush requests even when its disabled handler has no cache.
                 const allowedEvents = new Set([
                   disabledEvent,
                   "[compile cache] module.flushCompileCache() requested.",

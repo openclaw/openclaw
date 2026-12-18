@@ -27,7 +27,6 @@ import {
 } from "./chat-send-queue-state.ts";
 import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
-import { resetChatInputHistoryNavigation } from "./input-history.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
@@ -117,7 +116,14 @@ export async function deliverChatQueueItem(
   const sendOptions = { ...options, routingSessionKey, storageMode };
   let result: QueuedChatSendResult;
   if (storageMode === "memory") {
-    result = await sendQueuedChatMessage(host, item.id, sendOptions, sessionKey);
+    result =
+      (await scheduleOutboxDrain(
+        host,
+        { sessionKey, agentId: item.agentId },
+        chatOutboxDrainDependencies,
+        item.id,
+        sendOptions,
+      )) ?? "pending";
   } else {
     const outbox = listStoredChatOutboxes(host).find((candidate) =>
       candidate.queue.some((entry) => entry.id === item.id),
@@ -181,9 +187,6 @@ export async function deliverChatQueueItem(
           drain,
         )
       : await drain(item);
-  }
-  if (result === "sent" && visibleSessionMatches(host, sessionKey, deliveryAgentId)) {
-    resetChatInputHistoryNavigation(host);
   }
   if (
     deliveryConnectionIsCurrent() &&

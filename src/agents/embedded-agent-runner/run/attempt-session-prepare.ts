@@ -136,6 +136,10 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
 
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),
+    initialHistoryGuard:
+      compactionEnabled &&
+      !input.activeContextEngineInfo?.ownsCompaction &&
+      attempt.trigger !== "memory",
     cwd: input.effectiveCwd,
     modelRegistry: attempt.modelRegistry,
     model: attempt.model,
@@ -585,9 +589,10 @@ export async function prepareEmbeddedAttemptSessionManager(
     agentId: input.sessionAgentId,
     provider: attempt.provider,
     modelId: attempt.modelId,
+    wireModelId: attempt.model.id,
     baseUrl: attempt.model.baseUrl,
     authProfileId: attempt.authProfileId,
-    promptCacheKey: attempt.promptCacheKey,
+    promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
   });
 
   await input.withOwnedTranscriptWrite(async () => {

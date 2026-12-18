@@ -27,6 +27,7 @@ import {
   setChatRunOwner,
   publishChatSessionProjection,
   reduceChatSessionProjection,
+  setActiveChatRun,
 } from "./history-merge.ts";
 import {
   adoptStartedChatRun,
@@ -363,7 +364,7 @@ export function handleChatGatewayEvent(
     if (payload.state === "status") {
       adoptStartedChatRun(state, payload.runId, Date.now());
     } else {
-      state.chatRunId = payload.runId;
+      setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
       state.chatStreamStartedAt ??= Date.now();
@@ -470,12 +471,13 @@ export function handleChatGatewayEvent(
       }
     }
   } else if (payload.state === "final") {
-    const finalMessage = normalizedFinalMessage;
-    if (authoritativeTerminalMatches && !hasPrivateDisplay) {
-    } else if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-      publishTerminalStream(finalMessage, materializeVisibleStream());
-    } else {
-      publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
+    if (!authoritativeTerminalMatches || hasPrivateDisplay) {
+      const finalMessage = normalizedFinalMessage;
+      if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
+        publishTerminalStream(finalMessage, materializeVisibleStream());
+      } else {
+        publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
+      }
     }
     reconcileOwnedTerminalRun();
   } else if (payload.state === "aborted") {

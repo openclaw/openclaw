@@ -1,18 +1,3 @@
-/**
- * Build canonical archives from each already-built adjacent main checkout, then compare them.
- * Run `node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance` in each checkout,
- * followed by this script's build command. Keep each output outside the source installation.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-artifact-overlap.mjs build --output /absolute/older
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-artifact-overlap.mjs build --output /absolute/newer
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-artifact-overlap.mjs compare \
- *   --older /absolute/older --newer /absolute/newer --output /absolute/new-comparison --compression
- * --worker-only limits either command to sealed worker archives; build --package-root selects
- * a prepared installation without rebuilding unrelated runtime entries.
- *
- * Counts every file by SHA-256, independently of chunk names. --compression additionally measures
- * gzip-9 and Node's zstd-3/zstd-15 against the same tar bytes; it never changes the product format.
- */
 import assert from "node:assert/strict";
 import { createReadStream, createWriteStream } from "node:fs";
 import fs from "node:fs/promises";

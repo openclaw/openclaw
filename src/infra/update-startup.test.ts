@@ -293,7 +293,8 @@ describe("update-startup", () => {
     mockNpmChannelTag(tag, version);
   }
 
-  function mockPackageInstallStatus(root = "/opt/openclaw") {
+  function mockPackageInstallStatus() {
+    const root = "/opt/openclaw";
     vi.mocked(resolveOpenClawPackageRoot).mockResolvedValue(root);
     const status = {
       root,

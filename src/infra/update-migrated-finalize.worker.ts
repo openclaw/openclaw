@@ -446,7 +446,6 @@ async function runDelegatedDoctor(input: DecodedUpdateDoctorInput): Promise<void
             },
             {
               repair: input.repair,
-              fullIntegrityCheck: input.fullIntegrityCheck,
               nonInteractive: true,
               ...(input.yes !== undefined ? { yes: input.yes } : {}),
               ...(input.workspaceSuggestions !== undefined

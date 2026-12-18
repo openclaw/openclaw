@@ -92,7 +92,7 @@ export async function runEmbeddedFallbackCandidate(
     provider: params.provider,
     runId: params.runId,
     promptCacheKey: turn.opts?.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    cooldownProbe: params,
     model: params.model,
     agentRuntime: params.plan.runtime,
   });
@@ -164,6 +164,7 @@ export async function runEmbeddedFallbackCandidate(
             storePath: turn.storePath,
             replyOperation: turn.replyOperation,
             abortSignal: params.runAbortSignal,
+            attemptSignal: recovery.signal,
             opts: { runId: params.runId },
           });
           return flushed.outcome;

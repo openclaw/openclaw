@@ -1,7 +1,6 @@
 import type { SystemAgentAssistantTurn } from "./assistant.js";
 import { redactSensitiveCommandText } from "./operations-parse.js";
 
-/** In-memory history shared with the host; callers supply sanitized live user turns. */
 export class SystemAgentChatHistory {
   private readonly turns: SystemAgentAssistantTurn[] = [];
 

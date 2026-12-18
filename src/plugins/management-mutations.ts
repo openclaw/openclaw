@@ -559,10 +559,6 @@ export async function reloadManagedPlugin(
       });
     }
     const resolved = await resolveTargets();
-    const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
-    const installOwners = [
-      ...new Set(resolved.flatMap((target) => (target.installOwner ? [target.installOwner] : []))),
-    ].toSorted();
     const expected = new Map<string, string>();
     for (const target of resolved) {
       for (const [id, digest] of Object.entries(target.sourceDigests)) {
@@ -573,10 +569,19 @@ export async function reloadManagedPlugin(
       }
     }
     await prepareEffect();
+    const reloadGroups =
+      resolved.length > 1 && !params.waitForDrain && !hasInstallPreconditions && !expected.size
+        ? resolved.map((target) => target.pluginIds)
+        : undefined;
+    const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
+    const installOwners = [
+      ...new Set(resolved.flatMap((target) => (target.installOwner ? [target.installOwner] : []))),
+    ].toSorted();
     const application = await params.applyRuntime({
       config,
       pluginIds,
       reason: "reload",
+      ...(reloadGroups ? { reloadGroups } : {}),
       ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
       ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
       assertInvokerOwned: beforePersistentApply,
@@ -609,15 +614,26 @@ export async function reloadManagedPlugin(
       assertCurrent: beforePersistentApply,
       beforePersistentApply,
     });
+    const applied = reloadGroups
+      ? resolved.filter((target) =>
+          target.pluginIds.every((id) => application.pluginIds.includes(id)),
+        )
+      : resolved;
+    const skipped = resolved
+      .filter((target) => !applied.includes(target))
+      .map((target) => target.pluginId);
+    const warnings = [
+      ...(application.warnings ?? []),
+      ...(skipped.length > 0
+        ? [
+            `Skipped busy plugins: ${skipped.join(", ")}. Reload them separately or use --wait to wait for the entire batch.`,
+          ]
+        : []),
+      ...retired.warnings,
+    ];
     return {
-      pluginIds: resolved.map((target) => target.pluginId),
-      application:
-        retired.warnings.length > 0
-          ? {
-              ...application,
-              warnings: [...(application.warnings ?? []), ...retired.warnings],
-            }
-          : application,
+      pluginIds: applied.map((target) => target.pluginId),
+      application: warnings.length > 0 ? { ...application, warnings } : application,
     };
   });
 }

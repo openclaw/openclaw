@@ -1,4 +1,5 @@
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import {
   classifyGatewayConnectFailure,
@@ -12,6 +13,7 @@ import type { GatewayProbeAuthSummary, GatewayProbeServerSummary } from "../../g
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
 import { withProgress } from "../progress.js";
 
 const CONNECT_ERROR_DETAIL_CODE_VALUES: ReadonlySet<string> = new Set(
@@ -44,6 +46,65 @@ function projectGatewayConnectFailure(params: {
   };
 }
 
+function readRecentCrashes(payload: unknown): GatewayCrashRecord[] | undefined {
+  const crashes = asNonArrayRecord(payload).recentCrashes;
+  if (!Array.isArray(crashes)) {
+    return undefined;
+  }
+  return crashes.flatMap((value: unknown) => {
+    const {
+      bootId,
+      pid,
+      startedAtMs,
+      detectedAtMs,
+      reason,
+      signal,
+      exitCode,
+      lastHeartbeatAtMs,
+      uptimeMs,
+      systemdInvocationId,
+      version,
+      commit,
+      runtime,
+      supervisor,
+    } = asNonArrayRecord(value);
+    if (
+      typeof bootId !== "string" ||
+      typeof pid !== "number" ||
+      typeof startedAtMs !== "number" ||
+      typeof detectedAtMs !== "number" ||
+      !Number.isFinite(new Date(detectedAtMs).getTime())
+    ) {
+      return [];
+    }
+    const { kind, name } = asNonArrayRecord(supervisor);
+    return [
+      {
+        bootId,
+        pid,
+        startedAtMs,
+        detectedAtMs,
+        ...(typeof reason === "string" ? { reason } : {}),
+        ...(typeof signal === "string" ? { signal } : {}),
+        ...(typeof exitCode === "number" ? { exitCode } : {}),
+        ...(typeof lastHeartbeatAtMs === "number" ? { lastHeartbeatAtMs } : {}),
+        ...(typeof uptimeMs === "number" ? { uptimeMs } : {}),
+        ...(typeof systemdInvocationId === "string" ? { systemdInvocationId } : {}),
+        ...(typeof version === "string" ? { version } : {}),
+        ...(typeof commit === "string" ? { commit } : {}),
+        ...(typeof runtime === "string" ? { runtime } : {}),
+        ...((kind === "launchd" ||
+          kind === "systemd" ||
+          kind === "schtasks" ||
+          kind === "external") &&
+        (name === null || typeof name === "string")
+          ? { supervisor: { kind, name } }
+          : {}),
+      },
+    ];
+  });
+}
+
 export async function probeGatewayStatus(opts: {
   url: string;
   urlOverride?: string;
@@ -59,12 +120,21 @@ export async function probeGatewayStatus(opts: {
   requireRpc?: boolean;
   allowRpcConfigCredentials?: boolean;
   configPath?: string;
+  onRecentCrashes?: (crashes: readonly GatewayCrashRecord[]) => void;
 }) {
   const kind = opts.requireRpc ? "read" : "connect";
   let auth: GatewayProbeAuthSummary | undefined;
   let server: GatewayProbeServerSummary | undefined;
   let eventLoop: HelloOk["snapshot"]["health"]["eventLoop"] | undefined;
   let gatewayReached = false;
+  const publishCrashes = (payload: unknown) => {
+    if (opts.onRecentCrashes) {
+      const crashes = readRecentCrashes(payload);
+      if (crashes) {
+        opts.onRecentCrashes(crashes);
+      }
+    }
+  };
   try {
     opts.signal?.throwIfAborted();
     const result = await withProgress(
@@ -83,7 +153,7 @@ export async function probeGatewayStatus(opts: {
           }
           const { resolveProbeAuthSummary } = await import("../../gateway/probe.js");
           const { callGateway } = await import("../../gateway/call.js");
-          await callGateway({
+          const status = await callGateway({
             ...(opts.urlOverride ? { url: opts.urlOverride } : { serviceTargetUrl: opts.url }),
             localPortOverride: opts.localPortOverride,
             token: opts.token,
@@ -108,10 +178,11 @@ export async function probeGatewayStatus(opts: {
               eventLoop = hello.snapshot?.health?.eventLoop;
             },
           });
+          publishCrashes(status);
           return { ok: true as const, auth, server };
         }
         const { probeGateway } = await import("../../gateway/probe.js");
-        return await probeGateway({
+        const probe = await probeGateway({
           url: opts.url,
           configuredRemote:
             !opts.urlOverride &&
@@ -135,8 +206,10 @@ export async function probeGatewayStatus(opts: {
             : {}),
           timeoutMs: opts.timeoutMs,
           ...(opts.signal ? { signal: opts.signal } : {}),
-          includeDetails: false,
+          ...(opts.onRecentCrashes ? { detailLevel: "health" } : { includeDetails: false }),
         });
+        publishCrashes(probe.health);
+        return probe;
       },
     );
     opts.signal?.throwIfAborted();

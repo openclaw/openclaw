@@ -1,9 +1,11 @@
 import { getAgentToolAssistantTurnId } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
+  classifyAgentToolSource,
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
 } from "../../../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { toClientToolDefinitions, toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeExecTool } from "../../code-mode-control-tools.js";
@@ -45,6 +47,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
   deferredDirectoryToolsCallable: boolean;
   effectiveTools: AgentTool[];
   pinTools?: (tools: AgentTool[]) => AgentTool[];
+  readReservedMcpNames?: () => string[];
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
   sandboxSessionKey?: string;
   sessionAgentId: string;
@@ -101,7 +104,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
       )
     : [];
   const buildSurface = (search: ToolSearchConfig) => {
-    const effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
+    let effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
     const builtinToolNames = new Set<string>();
     const trustedLocalMediaToolNames = new Set<string>();
     for (const tool of params.uncompactedEffectiveTools) {
@@ -162,7 +165,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
           ),
       },
     );
+    const reservedMcpNames = clientToolDefs.length ? params.readReservedMcpNames?.() : undefined;
     const clientToolSearch = addClientToolsToToolCatalog({
+      reservedMcpNames,
       tools: clientToolDefs,
       enabled:
         params.codeModeControlsEnabledForRun || (search.enabled && search.mode !== "directory"),
@@ -177,6 +182,38 @@ export function prepareEmbeddedAttemptClientTools(params: {
         mode: params.codeModeControlsEnabledForRun ? "code-mode" : "tool-search",
         toolCount: clientToolSearch.catalogToolCount,
       });
+    }
+
+    if (clientToolDefs.length > 0) {
+      const directClientNames = new Set(
+        clientToolDefs.map((tool) => normalizeToolPolicyName(tool.name)),
+      );
+      const hostNames = new Set(Array.from(builtinToolNames, normalizeToolPolicyName));
+      effectiveTools = effectiveTools.filter((tool) => {
+        if (isAgentToolExecutionAvailable(tool)) {
+          return true;
+        }
+        const name = normalizeToolPolicyName(tool.name);
+        return !directClientNames.has(name) || hostNames.has(name);
+      });
+      const finalClientToolNameConflicts = findClientToolNameConflicts({
+        tools: (params.clientTools ?? []).filter((tool) =>
+          directClientNames.has(normalizeToolPolicyName(tool.function?.name ?? "")),
+        ),
+        existingToolNames: [
+          ...(reservedMcpNames ?? []),
+          ...effectiveTools
+            .filter(
+              (tool) => !getPluginToolMeta(tool) || classifyAgentToolSource(tool).source === "mcp",
+            )
+            .map((tool) => tool.name),
+        ],
+      });
+      if (finalClientToolNameConflicts.length > 0) {
+        throw new Error(
+          `${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${finalClientToolNameConflicts.join(", ")}`,
+        );
+      }
     }
 
     const customTools = toToolDefinitions(

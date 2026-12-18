@@ -14,11 +14,7 @@ import type { GetReplyOptions } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.js";
 import type { ChooseDispatchRouteReadyState } from "./dispatch-from-config.choose-route.js";
-import {
-  hasAskUserPayload,
-  hasExecApprovalPayload,
-  hasExecApprovalUnavailablePayload,
-} from "./dispatch-from-config.payloads.js";
+import { isToolResultPrompt } from "./dispatch-from-config.payloads.js";
 import { loadGetReplyFromConfigRuntime } from "./dispatch-from-config.runtime-loaders.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import type { InternalGetReplyFromConfig } from "./get-reply.types.js";
@@ -115,12 +111,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     ) {
       return null;
     }
-    if (
-      (await shouldSendToolSummariesAsync()) ||
-      hasExecApprovalPayload(payload) ||
-      hasExecApprovalUnavailablePayload(payload) ||
-      hasAskUserPayload(payload)
-    ) {
+    if ((await shouldSendToolSummariesAsync()) || isToolResultPrompt(payload)) {
       return payload;
     }
     const hasMedia = resolveSendableOutboundReplyParts(payload).hasMedia;

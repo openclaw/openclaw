@@ -3,8 +3,6 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-// Ephemeral Node/Vitest resource handoff, not application persistence. Claims
-// survive worker/module death; only the namespace's process owner deletes them.
 const OWNER_DIRECTORY = ".vitest-resource-owner";
 const ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -33,8 +31,6 @@ function resourceOwner(root: string, identity: string) {
       verifyOwner();
       const id = randomUUID();
       const claim = path.join(claims, id);
-      // Atomic pending admission, before allocation/spawn. No shared JSON RMW
-      // and no deletion-based release: a missing receipt never means success.
       fs.mkdirSync(claim);
       return () => {
         verifyOwner();
@@ -43,17 +39,13 @@ function resourceOwner(root: string, identity: string) {
     },
     assertReleased() {
       verifyOwner();
-      // The creator expects this registry. Missing/unreadable metadata is not
-      // an empty set, including after all workers have exited successfully.
       for (const id of fs.readdirSync(claims)) {
         const receipt = path.join(claims, id, "released");
         try {
           if (ID_PATTERN.test(id) && readReceipt(receipt) === `${identity}:${id}`) {
             continue;
           }
-        } catch {
-          // Retain on missing, corrupt, or unreadable completion evidence.
-        }
+        } catch {}
         throw new Error(`Unreleased Vitest resource claim: ${path.join(claims, id)}`);
       }
     },
@@ -69,13 +61,10 @@ export function createVitestResourceOwner(root: string) {
   return resourceOwner(root, identity);
 }
 
-/** Discover only explicit containing owners, including canonical TMP symlinks. */
 export function findVitestResourceOwner(root = tmpdir()) {
   let current = path.resolve(root);
   while (true) {
     try {
-      // A command may create its own TMP leaf; find the existing containing
-      // owner without making that directory or changing command admission.
       current = fs.realpathSync(current);
       fs.lstatSync(path.join(current, OWNER_DIRECTORY));
     } catch (error) {

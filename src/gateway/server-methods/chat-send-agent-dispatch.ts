@@ -21,6 +21,7 @@ import {
 } from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
+import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
@@ -30,6 +31,7 @@ import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
+import { hasEarlierWaitingInput } from "../../sessions/session-controller.mailbox-source.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceForGateway,
@@ -194,6 +196,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       notice
         ? dispatchErrorLifecycle.recordUnstartedFailure({ error, notice })
         : dispatchErrorLifecycle.recordCommittedFailure(),
+    settleCommittedMedia: replyDispatch.settleBoundCommittedMedia,
   });
   const injectionDisposition = createChatSendInjectionDisposition(
     {
@@ -275,7 +278,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         }
       }
     } catch (error) {
-      context.logGateway.warn(`webchat failure correction failed: ${formatForLog(error)}`);
+      context.logGateway.warn(
+        describeTranscriptCorrectionFailure("webchat failure correction", error, formatForLog),
+      );
     } finally {
       delete activeRunAbort.entry.adapter.chatFailurePresentation;
       presentation.resolve(isRunCurrent() ? notice : null);
@@ -463,6 +468,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           };
           const dispatchInbound = () => {
             assertWorkspaceRunOwnership?.();
+            const input = admission.sourceRef.input;
+            const orderedSend =
+              !p.queueMode &&
+              input.steer?.timing === "after-tool" &&
+              input.policy.mode === "steer" &&
+              hasEarlierWaitingInput(input);
             return dispatchInboundMessageWithProjectedDispatcher({
               ctx,
               cfg,
@@ -523,9 +534,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   thinkingLevelOverride: p.thinking,
                   normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
                   fastModeOverride: p.fastMode,
-                  queueModeOverride: admission.operatorAuthority?.participationCeiling
-                    ? "followup"
-                    : p.queueMode,
+                  queueModeOverride:
+                    admission.operatorAuthority?.participationCeiling || orderedSend
+                      ? "followup"
+                      : p.queueMode,
                   userTurnTranscriptRecorder: userTurnRecorder,
                   ...injectionDisposition.replyOptions(Boolean(messageInjectionTarget)),
                   fastModeAutoOnSecondsOverride: p.fastAutoOnSeconds,
@@ -765,7 +777,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     ? buildAbortedChatSendPayload({
                         runId: clientRunId,
                         endedAt: runtimeOutcome?.endedAt ?? Date.now(),
-                        stopReason: runtimeOutcome?.stopReason,
+                        stopReason: runtimeOutcome?.stopReason ?? "aborted",
                       })
                     : {
                         runId: clientRunId,

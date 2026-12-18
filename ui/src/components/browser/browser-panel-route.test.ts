@@ -353,6 +353,54 @@ it("follows each session result once on presentation and clears session/gateway 
   await waitForTitle(panel, "default");
 });
 
+it("retries only the tab list from the warning above a live preview", async () => {
+  let reads = 0;
+  const gateway = browserGateway(({ method, path, body }) => {
+    if (method === "DELETE") {
+      throw new Error("Close not acknowledged");
+    }
+    if (body?.kind === "resize") {
+      throw new Error("Resize unavailable");
+    }
+    if (path === "/tabs") {
+      reads += 1;
+      if (reads > 1 && reads < 6) {
+        throw new Error("List unavailable");
+      }
+    }
+    if (path === "/act" && reads === 6) {
+      return metrics("https://managed.example/", "Recovered");
+    }
+    return undefined;
+  });
+  const panel = await mountPanel(gateway.client);
+  await waitForTitle(panel, "managed");
+  vi.useFakeTimers();
+  const closing = panel.closeHostedTab("t2");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await closing;
+  observed.get(panel.querySelector(".bp-viewport")!)!(640, 480);
+  await vi.advanceTimersByTimeAsync(300);
+  expectRequest(gateway, {
+    body: { kind: "resize", targetId: "t1", width: 640, height: 480 },
+  });
+  vi.useRealTimers();
+  const ui = getQueriesForElement(panel);
+  const retry = () => ui.getByRole("button", { name: "Retry" });
+  expect(pageTitle(panel)).toBe("managed");
+  expect(ui.getByRole("alert").textContent).toContain("Couldn’t check which tabs are open.");
+  expect(reads).toBe(4);
+  retry().click();
+  await waitForSolid(() => expect(reads).toBe(5));
+  await waitForSolid(() => expect(retry()).toBeTruthy());
+  retry().click();
+  await waitForTitle(panel, "Recovered");
+  expect(ui.queryByRole("alert")).toBeNull();
+  expect(reads).toBe(6);
+  expect(requests(gateway).filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  expect(requests(gateway).map(({ path }) => path)).not.toContain("/start");
+});
+
 it("defers a retained panel refresh to a pending session result", async () => {
   const { gateway, panel } = await readyPanel();
   vi.useFakeTimers();

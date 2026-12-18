@@ -41,6 +41,9 @@ it("accepts optional text in the public silent-reply helper", () => {
   expectTypeOf(isSilentReplyText).parameters.toEqualTypeOf<[text?: string]>();
 });
 it("retains released lifecycle callback arguments and synchronous completion acknowledgment", () => {
+  expectTypeOf<"releaseInputLane">().not.toExtend<
+    keyof Present<Options["turnAdoptionLifecycle"]>
+  >();
   type Deferral = Present<Present<Options["turnAdoptionLifecycle"]>["onDeferred"]>;
   expectTypeOf<Deferral>().toEqualTypeOf<() => boolean | void>();
   type AgentRunStart = NonNullable<Options["onAgentRunStart"]>;

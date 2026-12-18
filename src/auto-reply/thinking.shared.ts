@@ -41,6 +41,7 @@ export type ThinkingCatalogEntry = {
   baseUrl?: string;
   contextWindow?: number;
   contextTokens?: number;
+  parameterCount?: number;
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextWindowSource?: "synthetic";
@@ -48,6 +49,7 @@ export type ThinkingCatalogEntry = {
   configuredReasoning?: boolean;
   thinkingPolicyProvider?: string;
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   input?: readonly ("text" | "image" | "audio" | "video" | "document")[];
   params?: Record<string, unknown>;
   compat?: {

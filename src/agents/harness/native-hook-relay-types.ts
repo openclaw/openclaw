@@ -93,6 +93,8 @@ export type NativeHookRelayPermissionApprovalRequest = {
   cwd?: string;
   model?: string;
   toolInput: Record<string, JsonValue>;
+  /** Exact digits for numbers in `toolInput` that parsing rounded. */
+  inexactNumbers?: ReadonlyArray<readonly [path: readonly string[], source: string]>;
   signal?: AbortSignal;
 };
 

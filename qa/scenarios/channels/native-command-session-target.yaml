@@ -17,7 +17,7 @@ scenario:
   docsRefs:
     - docs/channels/qa-channel.md
     - docs/channels/telegram.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-channel/src/inbound.ts
     - extensions/qa-lab/src/crabline-transport.ts

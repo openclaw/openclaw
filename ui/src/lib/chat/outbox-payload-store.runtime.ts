@@ -2,6 +2,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { generateUUID } from "../uuid.ts";
+import {
+  attachmentBlob,
+  attachmentSize,
+  usesTemporaryWebKitStorage,
+  isStoredAttachmentData,
+  type StoredAttachment,
+} from "./attachment-storage.ts";
 import type { ChatQueueItem, DurableComposerDraftAttachment } from "./chat-types.ts";
 import {
   openControlUiDatabase,
@@ -29,7 +36,7 @@ type StoredPayload = {
   key: string;
   owner: PayloadOwner;
   bytes: number;
-  attachments: DurableComposerDraftAttachment[];
+  attachments: StoredAttachment[];
 };
 
 function storageFailure(error: unknown): { status: "failed"; reason: OutboxPayloadFailure } {
@@ -44,13 +51,22 @@ function storageFailure(error: unknown): { status: "failed"; reason: OutboxPaylo
 
 export async function writeOutboxPayload(
   owner: PayloadOwner,
-  attachments: DurableComposerDraftAttachment[],
+  attachments: StoredAttachment[],
 ): Promise<PayloadResult<PayloadReference>> {
-  const bytes = attachments.reduce((total, attachment) => total + attachment.blob.size, 0);
+  const bytes = attachments.reduce((total, attachment) => total + attachmentSize(attachment), 0);
   if (bytes > MAX_PAYLOAD_BYTES) {
     return { status: "failed", reason: "capacity" };
   }
   try {
+    const stored =
+      usesTemporaryWebKitStorage() && attachments.some(({ blob }) => blob instanceof Blob)
+        ? await Promise.all(
+            attachments.map(async ({ blob, ...metadata }) => ({
+              ...metadata,
+              blob: blob instanceof Blob ? await blob.arrayBuffer() : blob,
+            })),
+          )
+        : attachments;
     const database = await openControlUiDatabase();
     const transaction = database.transaction(STORE_NAME, "readwrite", { durability: "strict" });
     const completed = transactionComplete(transaction);
@@ -80,7 +96,7 @@ export async function writeOutboxPayload(
       owner.queueId,
       generateUUID(),
     ]);
-    store.add({ key, owner, bytes, attachments } satisfies StoredPayload);
+    store.add({ key, owner, bytes, attachments: stored } satisfies StoredPayload);
     await completed;
     return {
       status: "ready",
@@ -127,17 +143,20 @@ export async function readOutboxPayload(
     for (const entry of value.attachments) {
       if (
         !isRecord(entry) ||
-        !(entry.blob instanceof Blob) ||
+        !isStoredAttachmentData(entry.blob) ||
         typeof entry.mimeType !== "string" ||
         (entry.origin !== undefined && entry.origin !== "paste" && entry.origin !== "file") ||
-        (entry.fileName !== undefined && typeof entry.fileName !== "string") ||
-        (entry.sizeBytes !== undefined && entry.sizeBytes !== entry.blob.size)
+        (entry.fileName !== undefined && typeof entry.fileName !== "string")
       ) {
+        return { status: "failed", reason: "missing" };
+      }
+      const blob = attachmentBlob(entry.blob, entry.mimeType);
+      if (entry.sizeBytes !== undefined && entry.sizeBytes !== blob.size) {
         return { status: "failed", reason: "missing" };
       }
       const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
       attachments.push({
-        blob: entry.blob,
+        blob,
         mimeType: entry.mimeType,
         ...(entry.origin ? { origin: entry.origin } : {}),
         ...(selectionAnnotation ? { selectionAnnotation } : {}),

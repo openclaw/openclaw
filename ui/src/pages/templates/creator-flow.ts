@@ -52,9 +52,11 @@ function hasCompleteScope(content: string) {
     return false;
   }
   const scope = document.scope;
+  if (scope === null) {
+    return true;
+  }
   return (
     typeof scope === "object" &&
-    scope !== null &&
     ["input", "job", "output", "authority"].every((key) => {
       const value = Reflect.get(scope, key);
       return typeof value === "string" && value.trim().length > 0;

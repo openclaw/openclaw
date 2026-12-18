@@ -166,7 +166,6 @@ suite.define(() => {
         expect((await conversation.boundingBox())!.width).toBeCloseTo(width, 0);
         const restoredAnchor = await captureTopVisibleVirtualRow(thread);
         expect(restoredAnchor?.key).toBe(anchor.key);
-        // Fractional line heights may round the restored offset within one CSS pixel.
         expect(Math.abs(restoredAnchor!.viewportTop - anchor.viewportTop)).toBeLessThanOrEqual(1);
         await selectChatLayoutAction(page, "Focus");
         await conversation.waitFor({ state: "hidden" });

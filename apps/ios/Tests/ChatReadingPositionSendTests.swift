@@ -136,6 +136,48 @@ struct ChatReadingPositionSendTests {
         #expect(abs(collection.contentOffset.y - (end - 100)) <= 0.5)
     }
 
+    @Test func redistribution() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let layout = UICollectionViewFlowLayout()
+        layout.minimumLineSpacing = 0
+        layout.itemSize = CGSize(width: 300, height: 100)
+        layout.sectionInset.bottom = 80
+        let list = UICollectionView(frame: CGRect(x: 0, y: 0, width: 300, height: 150), collectionViewLayout: layout)
+        list.contentInsetAdjustmentBehavior = .never
+        list.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+        let reader = ChatReadingPosition()
+        reader.setMode(nil)
+        let marker = ChatReadingPosition.Marker()
+        marker.owner = reader
+        let source = Source(count: 2, marker: marker)
+        list.dataSource = source
+        host.view.addSubview(list)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        list.layoutIfNeeded()
+        try #require(marker.window != nil)
+        reader.register(marker, key: .cell(.row(UUID())))
+        list.contentOffset.y = 103
+        list.layoutIfNeeded()
+        reader.readerSettled()
+        let height = list.contentSize.height
+
+        layout.sectionInset = UIEdgeInsets(top: 20, left: 0, bottom: 60, right: 0)
+        layout.invalidateLayout()
+        reader.timelineDidChange()
+        list.layoutIfNeeded()
+        #expect(list.contentSize.height == height)
+        #expect(abs(list.contentOffset.y - 123) <= 0.5)
+    }
+
     @Test func `sent turn placement does not force layout`() {
         let layout = UICollectionViewFlowLayout()
         layout.itemSize = CGSize(width: 393, height: 100)
@@ -171,5 +213,77 @@ struct ChatReadingPositionSendTests {
         #expect(collection.layoutCalls - callsBeforePass == 1)
         // Clamped to the end: the whole row sits above the bottom edge.
         #expect(abs(collection.contentOffset.y - (3000 - 852)) < 0.5)
+    }
+
+    @Test func ungrouped() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let layout = UICollectionViewFlowLayout()
+        layout.minimumLineSpacing = 0
+        layout.itemSize = CGSize(width: 300, height: 100)
+        let collection = UICollectionView(
+            frame: CGRect(x: 0, y: 0, width: 300, height: 150), collectionViewLayout: layout)
+        collection.contentInsetAdjustmentBehavior = .never
+        collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+        let position = ChatReadingPosition()
+        position.setMode(nil)
+        let working = ChatReadingPosition.Marker()
+        working.owner = position
+        let source = Source(count: 2, marker: working)
+        collection.dataSource = source
+        host.view.addSubview(collection)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        collection.layoutIfNeeded()
+        let first = try #require(collection.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let text = ChatReadingPosition.Marker()
+        text.owner = position
+        first.contentView.addSubview(text)
+        try #require(working.window != nil && text.window != nil)
+        position.register(text, key: .cell(.live))
+        position.register(working, key: .cell(.live))
+        let saved = UUID()
+        collection.contentInset.bottom = 80
+
+        // Only half a point of the text remains. Hold Working through the save.
+        collection.contentOffset.y = 99.5
+        position.readerSettled()
+        layout.itemSize.height += 30
+        collection.layoutIfNeeded()
+        #expect(abs(collection.contentOffset.y - 129.5) <= 0.5)
+        position.register(text, key: .cell(.row(saved)))
+        position.workingRowOnly = true
+        layout.itemSize.height += 10
+        collection.layoutIfNeeded()
+        #expect(abs(collection.contentOffset.y - 139.5) <= 0.5)
+
+        // With the text in view, its growth and handoff must not follow Working.
+        position.workingRowOnly = false
+        position.register(text, key: .cell(.live))
+        collection.contentInset.bottom = 0
+        collection.contentOffset.y = 55
+        position.readerSettled()
+        layout.itemSize.height += 30
+        collection.layoutIfNeeded()
+        #expect(collection.contentSize.height == 340)
+        #expect(abs(collection.contentOffset.y - 55) <= 0.5)
+        position.register(text, key: .cell(.row(saved)))
+        position.workingRowOnly = true
+        layout.itemSize.height += 10
+        collection.layoutIfNeeded()
+        #expect(abs(collection.contentOffset.y - 55) <= 0.5)
+
+        position.unregister(text)
+        position.readerSettled()
+        layout.itemSize.height += 10
+        collection.layoutIfNeeded()
+        #expect(abs(collection.contentOffset.y - 65) <= 0.5)
     }
 }

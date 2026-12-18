@@ -89,7 +89,8 @@ export type DiagnosticWorkerRequestFields = {
       | "executeFinished"
       | "serialized"
       | "replied"
-      | "replyReceived",
+      | "replyReceived"
+      | "walCheckpointOverlapMs",
       number
     >
   >;

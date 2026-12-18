@@ -10,6 +10,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/health";
 import { clearHealthChecksForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { expect } from "vitest";
 import {
   collectPolicyEvidence,
   createPolicyAttestation,
@@ -428,3 +429,12 @@ export const teardownPolicyDoctorTest = async () => {
   await fs.rm(workspaceDir, { recursive: true, force: true });
   clearHealthChecksForTest();
 };
+
+export function expectFindingsToInclude(
+  actual: readonly HealthFinding[],
+  ...findings: Partial<HealthFinding>[]
+) {
+  expect(actual).toEqual(
+    expect.arrayContaining(findings.map((finding) => expect.objectContaining(finding))),
+  );
+}

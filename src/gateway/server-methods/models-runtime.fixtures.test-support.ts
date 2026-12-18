@@ -9,7 +9,10 @@ export const EXPECTED_DEMO_IDENTITY = {
 };
 
 export function thinkingLevels(levels: string) {
-  return levels.split(" ").map((id) => ({ id, label: id }));
+  return levels.split(" ").map((level) => {
+    const id = level.replace(/\?$/, "");
+    return id === level ? { id, label: id } : { id, label: id, fallback: true };
+  });
 }
 
 export function claudeOptOutConfig(modelId: string): OpenClawConfig {

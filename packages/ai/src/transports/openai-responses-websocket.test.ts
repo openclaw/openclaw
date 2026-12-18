@@ -36,6 +36,10 @@ vi.mock("openai/resources/responses/ws.js", () => ({
       this.events = websocketState.responseBatches.shift() ?? [];
     }
 
+    sendRaw() {
+      this.send();
+    }
+
     close() {
       this.closed = true;
       this.socket.readyState = 3;
@@ -152,6 +156,16 @@ describe("native OpenAI Responses WebSocket transport", () => {
   ])("rejects %s", (_name, provider, baseUrl) => {
     expect(
       supportsNativeOpenAIResponsesEndpoint({ provider, api: "openai-responses", baseUrl }),
+    ).toBe(false);
+  });
+
+  it("keeps managed Responses outside raw native endpoint admission", () => {
+    expect(
+      supportsNativeOpenAIResponsesEndpoint({
+        provider: "openai",
+        api: "openclaw-openai-responses-transport",
+        baseUrl: "https://api.openai.com/v1",
+      }),
     ).toBe(false);
   });
 

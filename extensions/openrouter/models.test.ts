@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isOpenRouterDeepSeekV4ModelId, stripOpenRouterRoutingSuffixes } from "./models.js";
+import {
+  isOpenRouterDeepSeekV4ModelId,
+  normalizeOpenRouterApiModelId,
+  stripOpenRouterRoutingSuffixes,
+} from "./models.js";
 
 describe("isOpenRouterDeepSeekV4ModelId", () => {
   it("matches namespaced DeepSeek V4 refs", () => {
@@ -7,6 +11,14 @@ describe("isOpenRouterDeepSeekV4ModelId", () => {
     expect(isOpenRouterDeepSeekV4ModelId("openrouter/deepseek/deepseek-v4-pro")).toBe(true);
     expect(isOpenRouterDeepSeekV4ModelId("deepseek/deepseek-v4-flash")).toBe(true);
     expect(isOpenRouterDeepSeekV4ModelId("openrouter/anthropic/claude-sonnet-4-6")).toBe(false);
+    expect(isOpenRouterDeepSeekV4ModelId("openrouter/deepseek-v4-flash")).toBe(true);
+    expect(isOpenRouterDeepSeekV4ModelId("openrouter/deepseek-v4-pro")).toBe(true);
+    expect(isOpenRouterDeepSeekV4ModelId("openrouter/~deepseek/deepseek-v4-pro")).toBe(true);
+    expect(isOpenRouterDeepSeekV4ModelId("deepseek-v4-pro")).toBe(false);
+    expect(isOpenRouterDeepSeekV4ModelId("openrouter/deepseek-v4-pro:free")).toBe(false);
+    expect(isOpenRouterDeepSeekV4ModelId("openrouter/openrouter/deepseek/deepseek-v4-pro")).toBe(
+      false,
+    );
     expect(isOpenRouterDeepSeekV4ModelId(null)).toBe(false);
   });
 
@@ -19,6 +31,17 @@ describe("isOpenRouterDeepSeekV4ModelId", () => {
     expect(isOpenRouterDeepSeekV4ModelId("deepseek/deepseek-v4.1-flash-vision-exp")).toBe(false);
     expect(isOpenRouterDeepSeekV4ModelId("deepseek/deepseek-v41-flash")).toBe(false);
   });
+});
+
+it.each([
+  ["openrouter/deepseek-v4-flash:nitro", "deepseek/deepseek-v4-flash:nitro"],
+  ["openrouter/deepseek-v4-pro:floor:exacto", "deepseek/deepseek-v4-pro:floor:exacto"],
+  ["openrouter/deepseek-v4-pro:free:nitro", "openrouter/deepseek-v4-pro:free:nitro"],
+  ["openrouter/auto", "openrouter/auto"],
+  ["openrouter/deepseek/deepseek-v4-flash:free", "deepseek/deepseek-v4-flash:free"],
+  ["deepseek-v4-flash", "deepseek-v4-flash"],
+])("normalizes only known short routing aliases for %s", (modelId, expected) => {
+  expect(normalizeOpenRouterApiModelId(modelId)).toBe(expected);
 });
 
 it("strips only routing suffixes, keeping catalog variants", () => {

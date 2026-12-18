@@ -70,6 +70,24 @@ export function resolveRecoveryArtifact(
   );
 }
 
+export function isSettledInterruptedDisposal(move: SessionSqliteMigrationMove): boolean {
+  const disposal = move.artifact?.disposal;
+  return (
+    disposal?.state === "pending-disposal" &&
+    !statMigrationPath(move.archivePath) &&
+    !statMigrationPath(disposal.claimPath)
+  );
+}
+
+export function isRecoveryDestinationReplaced(
+  { target, move }: Pick<RecoveryArtifactReference, "target" | "move">,
+  live = statMigrationPath(target.sqlitePath, { bigint: true }),
+): boolean {
+  const recorded = target.databaseIdentity;
+  const replaced = recorded && live?.isFile() && String(live.ino) !== recorded.ino;
+  return Boolean(replaced) && !isSettledInterruptedDisposal(move);
+}
+
 export function collectRecoveryInventory(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -353,6 +371,8 @@ export function collectRecoveryInventory(params: {
       )
     ) {
       classify("blocked", "unexpectedly-missing-artifact");
+    } else if (!runOutcome && refs.some((ref) => isRecoveryDestinationReplaced(ref))) {
+      classify("protected", "destination-replaced");
     } else if (refs.some(({ move }) => move.artifact?.disposal.state === "pending-disposal")) {
       item.reason = "resume-pending-disposal";
     }

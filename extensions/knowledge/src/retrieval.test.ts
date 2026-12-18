@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { stringify } from "yaml";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
+import { COMPACT_SNIPPET_CHARS } from "./limits.js";
 import { keywordExpression, keywordSearch, verifyKeywordIndex } from "./retrieval.js";
 import { digest } from "./scan-primitives.js";
 import { createKnowledgeService } from "./service.js";
@@ -20,7 +21,6 @@ import {
   toolContext,
   operatorContext,
 } from "./test-support.js";
-import { COMPACT_SNIPPET_CHARS } from "./tool-result-contract.js";
 import { leanToolResults } from "./tool-results.js";
 
 const tempDirs = useTestTempDirs();
@@ -316,6 +316,191 @@ it("hardlinks and symlinks cannot import another scope into the keyword corpus",
   expect(JSON.stringify(result)).not.toMatch(/PRIVATE/);
 });
 
+it("quotes nearby search words in full and compact previews of long pages", async () => {
+  const f = await fixture();
+  const opening = "The orchid is a flower.";
+  const answer = "The orchid deployment region is Singapore.";
+  const body = [opening, "Garden records. ".repeat(60), answer, "Field records. ".repeat(45)].join(
+    "\n",
+  );
+  await f.put("orchid_notes", "Archive", body);
+  for (const query of ["orchid deployment region", "Which orchid deployment region?"]) {
+    const [full] = (await f.service.grep({ query }, f.owner)).hits;
+    const [compact] = (await f.agent.grep({ query }, f.owner)).hits;
+    expect(full!.snippet.text).toContain(answer);
+    expect(full!.snippet.text).toBe(body.slice(full!.snippet.start, full!.snippet.end));
+    expect(compact.snippet).toContain(answer);
+  }
+  for (const input of [
+    { query: "orchid" },
+    { query: "The orchid", mode: "phrase" as const },
+    { query: "orchid garden", mode: "any" as const },
+  ]) {
+    const [hit] = (await f.service.grep(input, f.owner)).hits;
+    expect(hit!.snippet.text).toContain(opening);
+  }
+});
+
+it("keeps all query words already visible in the opening preview", async () => {
+  const f = await fixture();
+  const query = "orchid deployment region";
+  const body =
+    "orchid".padEnd(165) + "deployment".padEnd(15) + "region".padEnd(720) + "orchid deployment";
+  await f.put("orchid_notes", "Archive", body);
+  const [full] = (await f.service.grep({ query }, f.owner)).hits;
+  const [compact] = (await f.agent.grep({ query }, f.owner)).hits;
+  expect(full!.snippet.start).toBe(0);
+  for (const word of query.split(" ")) {
+    expect(full!.snippet.text).toContain(word);
+    expect(compact.snippet).toContain(word);
+  }
+});
+
+it("centers a compact preview on the selected passage when the full preview starts at zero", async () => {
+  const f = await fixture();
+  const body =
+    "orchid".padEnd(90, ".") +
+    "deployment".padEnd(120, ".") +
+    "region".padEnd(10, ".") +
+    "orchid".padEnd(500, ".");
+  await f.put("orchid_notes", "Archive", body);
+  const input = { query: "orchid deployment region" };
+  const fullResult = await f.service.grep(input, f.owner);
+  const compactResult = await f.agent.grep(input, f.owner);
+  const [full] = fullResult.hits;
+  const [compact] = compactResult.hits;
+  expect(Check(contract.operations.grep.input, { ...input, includeMatchOffset: true })).toBe(false);
+  expect(Check(contract.operations.grep.output, fullResult)).toBe(true);
+  expect(Check(contract.operations.grep.output, compactResult)).toBe(true);
+  expect(full!.snippet.start).toBe(0);
+  expect(full).not.toHaveProperty("compactMatchOffset");
+  expect(compact).not.toHaveProperty("compactMatchOffset");
+  expect(compact.snippet).toBe(body.slice(50, 250));
+});
+
+it.each([
+  [40, 190],
+  [41, 191],
+  [80, 220],
+  [80, 230],
+  [100, 250],
+])("keeps both opening matches at offsets %i and %i", async (at, second) => {
+  const f = await fixture();
+  const opening = (".".repeat(at) + "orchid").padEnd(second, ".") + "deployment";
+  const body = opening.padEnd(900, ".") + "orchid deployment";
+  await f.put("orchid_notes", "Archive", body);
+  const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
+  expect(compact.snippet).toBe(body.slice(at - 40, at + 160));
+});
+
+it("keeps the whole match when both compact boundaries fall inside surrogate pairs", async () => {
+  const f = await fixture();
+  const body =
+    (".".repeat(39) + "😀").padEnd(80, ".") +
+    "orchid".padEnd(150, ".") +
+    "deployment😀" +
+    ".".repeat(700) +
+    "orchid deployment";
+  await f.put("orchid_notes", "Archive", body);
+  const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
+  expect(compact.snippet).toBe(body.slice(41, 240));
+  expect(compact.snippet.isWellFormed()).toBe(true);
+});
+
+it("omits complete HTML comments that cross either compact preview boundary", async () => {
+  const f = await fixture();
+  const left = ".".repeat(15) + "<!--" + "LEFT".repeat(10) + "-->";
+  const words = (left.padEnd(80, ".") + "orchid").padEnd(170, ".") + "deployment";
+  const body = words.padEnd(210, ".") + "<!--" + "RIGHT".repeat(10) + "-->" + ".".repeat(600);
+  await f.put("orchid_notes", "Archive", body);
+  const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
+  expect(compact.snippet).toBe(body.slice(left.length, 210));
+});
+
+it("omits a trailing comment opener when the full excerpt ends before its closing delimiter", async () => {
+  const f = await fixture();
+  const words = (".".repeat(80) + "orchid").padEnd(170, ".") + "deployment";
+  const long = words.padEnd(210, ".") + "<!--" + "x".repeat(293) + "--> tail";
+  await f.put("long_orchid", "Archive", long);
+  const split = (words.padEnd(210, ".") + "<!--").padEnd(478, "x") + "--> tail";
+  await f.put("split_orchid", "Archive", split);
+  await f.put("short_orchid", "Archive", words + "<!--literal");
+  const { hits } = await f.agent.grep({ query: "orchid deployment" }, f.owner);
+  const excerpts = Object.fromEntries(
+    hits.map((h: { id: string; snippet: string }) => [h.id, h.snippet]),
+  );
+  expect(excerpts.long_orchid).toBe(long.slice(40, 210));
+  expect(excerpts.split_orchid).toBe(split.slice(40, 210));
+  expect(excerpts.short_orchid).toContain("<!--literal");
+});
+
+it.each([10, 50])("preserves an unmatched literal opener at %i on long pages", async (at) => {
+  const f = await fixture();
+  const prefix = (".".repeat(at) + "<!--literal").padEnd(80, ".");
+  const body = ((prefix + "orchid").padEnd(170, ".") + "deployment").padEnd(600, ".");
+  await f.put("orchid_notes", "Archive", body);
+  const [full] = (await f.service.grep({ query: "orchid deployment" }, f.owner)).hits;
+  const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
+  expect(full).not.toHaveProperty("compactCommentContinues");
+  expect(compact).not.toHaveProperty("compactCommentContinues");
+  expect(compact.snippet).toBe(body.slice(40, 240));
+});
+
+it("retains the original compact opening for short pages, single words and phrases", async () => {
+  const f = await fixture();
+  const prefix = ".".repeat(80) + "orchid deployment";
+  const short = prefix.padEnd(240, ".");
+  await f.put("short_orchid_notes", "Archive", short);
+  await f.put("long_orchid_notes", "Archive", prefix.padEnd(600, "."));
+  for (const input of [
+    { query: "orchid" },
+    { query: "orchid deployment", mode: "phrase" as const },
+  ]) {
+    const { hits } = await f.agent.grep(input, f.owner);
+    expect(hits.map((h: { snippet: string }) => h.snippet)).toEqual([
+      short.slice(0, 200),
+      short.slice(0, 200),
+    ]);
+  }
+  const { hits } = await f.agent.grep({ query: "orchid deployment" }, f.owner);
+  expect(hits.find((h: { id: string }) => h.id === "short_orchid_notes")?.snippet).toBe(
+    short.slice(0, 200),
+  );
+});
+
+it.each([
+  { opening: "Café deployed region.", later: "The cafe region.", keepOpening: true },
+  { opening: "Café nearby.", later: "The cafe deploying region.", keepOpening: false },
+])(
+  "weighs stemmed and accented opening matches ($opening)",
+  async ({ opening, later, keepOpening }) => {
+    const f = await fixture();
+    const body = [opening, "Background. ".repeat(60), later].join("\n");
+    await f.put("cafe_notes", "Notes", body);
+    const input = { query: "cafe deploying region" };
+    const [full] = (await f.service.grep(input, f.owner)).hits;
+    const [compact] = (await f.agent.grep(input, f.owner)).hits;
+    const expected = keepOpening ? opening : later;
+    expect(full!.snippet.text).toContain(expected);
+    expect(compact.snippet).toContain(expected);
+  },
+);
+
+it.each([
+  { sourceMarkers: "\u001f", expected: "Singapore" },
+  { sourceMarkers: "\u001f\u001e", expected: "flower" },
+])(
+  "keeps marker collisions out of the excerpt ($expected)",
+  async ({ sourceMarkers, expected }) => {
+    const f = await fixture();
+    const body = `The orchid is a flower. ${"Background. ".repeat(60)}The orchid deployment is in Singapore. ${sourceMarkers}`;
+    await f.put("orchid_archive", "Notes", body);
+    const [hit] = (await f.service.grep({ query: "orchid deployment" }, f.owner)).hits;
+    expect(hit!.snippet.text).toContain(expected);
+    expect(hit!.snippet.text).toBe(body.slice(hit!.snippet.start, hit!.snippet.end));
+  },
+);
+
 it("bounded contextual snippets have truthful original Markdown lines", async () => {
   const f = await fixture(),
     body = `${"Introduction\n".repeat(100)}rareword <script>alert('unsafe')</script>\n${"tail 😀\n".repeat(200)}`;
@@ -349,6 +534,24 @@ it("bounded contextual snippets have truthful original Markdown lines", async ()
   expect(compact.snippet).toMatch(/rareword/);
   expect(compact.snippet.length <= COMPACT_SNIPPET_CHARS).toBeTruthy();
   expect(compact.snippet.isWellFormed()).toBe(true);
+});
+
+it("FTS snippets keep complete Unicode characters at the full and compact boundaries", async () => {
+  const f = await fixture();
+  const lead = "🧭" + " ".repeat(40) + "needle";
+  const body = "x".repeat(99) + "🧭" + " ".repeat(57) + lead + " ".repeat(372) + "🧭 tail";
+  await f.put("unicode_snippet", "A long passage", body);
+
+  const { hits } = await f.service.grep({ query: "needle" }, f.owner);
+  expect.soft(hits[0]?.snippet).toMatchObject({
+    field: "body",
+    start: 99,
+    end: 578,
+    text: body.slice(99, 578),
+    truncated: true,
+  });
+  const compact = await f.agent.grep({ query: "needle" }, f.owner);
+  expect(compact.hits[0]?.snippet).toBe(lead);
 });
 
 it("FTS operators are literal words, malformed/oversized input is rejected, Unicode terms work", async () => {
@@ -624,6 +827,37 @@ it("a default keyword search cannot match on English stopwords alone", async () 
   expect(await f.total({ query: "the", mode: "any" })).toBe(2);
 });
 
+it.each(["direct", "superseded"] as const)(
+  "ranks complete %s matches first on a relaxed search",
+  async (kind) => {
+    const f = await fixture();
+    async function put(id: string, title: string, body: string) {
+      if (kind === "superseded") {
+        await f.put(`${id}_old`, title, body, superseded(id));
+        await f.put(id, "Replacement", "Updated.");
+      } else {
+        await f.put(id, title, body);
+      }
+    }
+    await put("deploy_region", "Operations note", "Orchid deploy region is Singapore.");
+    await put("plant_guide", "Orchid", "A botanical guide.");
+    for (let i = 0; i < 4; i++) {
+      await put(`deployment_log_${i}`, `Log ${i}`, "The deploy region is Berlin.");
+    }
+    const question = { query: "what is the Orchid deploy region?", limit: 1 };
+    const first = await f.service.grep(question, f.owner);
+    expect(first.coverage.complete).toBe(true);
+    expect(first.queryMode).toBe("any");
+    expect(ids(first)).toEqual(["deploy_region"]);
+    expect(first.hits[0]?.via?.id).toBe(kind === "superseded" ? "deploy_region_old" : undefined);
+    expect(first.total).toBe(6);
+    expect(ids(await f.service.grep({ ...question, offset: 1 }, f.owner))).toEqual(["plant_guide"]);
+    expect(
+      ids(await f.service.grep({ query: "Orchid deploy region", mode: "any", limit: 1 }, f.owner)),
+    ).toEqual(["plant_guide"]);
+  },
+);
+
 it("English inflections match, and a store indexed with the old tokenizer rebuilds", async () => {
   const f = await fixture();
   await f.put(
@@ -818,12 +1052,14 @@ it("filtered ranking leaves the main writer available and preserves complete res
           expect(verifyKeywordIndex(db, data, "writer-test", "1")?.has("writer_current")).toBe(
             true,
           );
+          expect(keywordSearch(db, data, { query: "orchid" }, "writer-test", "1").total).toBe(3);
           expect(JSON.stringify(keywordSearch(db, data, input, "writer-test", "1"))).toBe(
             JSON.stringify(expected),
           );
         } finally {
           writer.exec("ROLLBACK");
         }
+        verifyKeywordIndex(db, data, "writer-test-cold", "1");
         let attempted = false;
         let writerError: unknown;
         db.setAuthorizer((action, _table, _column, schema) => {
@@ -840,7 +1076,7 @@ it("filtered ranking leaves the main writer available and preserves complete res
           return constants.SQLITE_OK;
         });
         try {
-          const actual = keywordSearch(db, data, input, "writer-test", "1");
+          const actual = keywordSearch(db, data, input, "writer-test-cold", "1");
           expect(attempted).toBe(true);
           expect(writerError).toBeUndefined();
           expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
@@ -876,4 +1112,171 @@ it("filtered ranking leaves the main writer available and preserves complete res
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("filtered temp FTS cache reuses across repeated queries, isolates bindings, bounds LRU at 4, and invalidates on edits", async () => {
+  const f = await fixture();
+  const paths: Record<string, string> = {};
+  for (const n of [1, 2, 3, 4, 5]) {
+    paths[`tag_${n}`] = await f.put(`cached_${n}`, `Orchid ${n}`, `orchid petal_${n} sharedword`, {
+      tags: [`tag_${n}`],
+    });
+  }
+  await f.put("untagged_other", "Other", "orchid outside");
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const before = await storage.run(plainAccess(), (vault) => vault.scan());
+  await writeFile(
+    paths.tag_5!,
+    (await readFile(paths.tag_5!, "utf8")).replace("petal_5", "sunflower_5"),
+  );
+  const after = await storage.run(plainAccess(), (vault) => vault.scan());
+
+  f.store.withDatabase((db) => {
+    // Reconcile persistent index first so authorizer counts reflect filtered temp work only.
+    expect(verifyKeywordIndex(db, before, "scope-a", "1")?.size).toBe(6);
+    expect(verifyKeywordIndex(db, before, "scope-b", "1")?.size).toBe(6);
+
+    const measure = (fn: () => ReturnType<typeof keywordSearch>) => {
+      let tempCreates = 0;
+      let tempInserts = 0;
+      let corpusReads = 0;
+      db.setAuthorizer((action, table, _column, schema) => {
+        if (schema === "temp" && action === constants.SQLITE_CREATE_VTABLE) {
+          tempCreates++;
+        }
+        if (
+          schema === "temp" &&
+          action === constants.SQLITE_INSERT &&
+          table?.startsWith("keyword_query_v2_")
+        ) {
+          tempInserts++;
+        }
+        if (action === constants.SQLITE_READ && table?.startsWith("keyword_fts_v2_")) {
+          corpusReads++;
+        }
+        return constants.SQLITE_OK;
+      });
+      try {
+        return { result: fn(), tempCreates, tempInserts, corpusReads };
+      } finally {
+        db.setAuthorizer(null);
+      }
+    };
+
+    const tempVirtualTables = () =>
+      db
+        .prepare(
+          "SELECT name FROM temp.sqlite_master WHERE type='table' AND name LIKE 'keyword_%query_v2_%' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+        )
+        .all();
+
+    // 1st filtered search builds the temp table; 2nd with same filter reuses it with 0 inserts.
+    const first = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(first.tempCreates).toBe(1);
+    expect(first.tempInserts).toBeGreaterThan(0);
+    expect(first.corpusReads).toBe(0);
+    expect(ids(first.result)).toStrictEqual(["cached_1"]);
+
+    const second = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(second.tempCreates).toBe(0);
+    expect(second.tempInserts).toBe(0);
+    expect(second.corpusReads).toBe(0);
+    expect(stable(second.result)).toStrictEqual(stable(first.result));
+
+    // Interleaving a different binding creates its own temp table without clobbering scope-a.
+    const otherScope = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-b", "1"),
+    );
+    expect(otherScope.tempCreates).toBe(1);
+    expect(otherScope.tempInserts).toBeGreaterThan(0);
+
+    const interleavedHit = measure(() =>
+      keywordSearch(db, before, { query: "petal_1", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(interleavedHit.tempCreates).toBe(0);
+    expect(interleavedHit.tempInserts).toBe(0);
+    expect(ids(interleavedHit.result)).toStrictEqual(["cached_1"]);
+
+    // Fill past the 4-table LRU bound on scope-a; temp virtual tables stay capped at 4.
+    for (const tag of ["tag_2", "tag_3", "tag_4", "tag_5"]) {
+      const run = measure(() =>
+        keywordSearch(db, before, { query: "orchid", tag }, "scope-a", "1"),
+      );
+      expect(run.tempCreates).toBe(1);
+      expect(run.tempInserts).toBeGreaterThan(0);
+      expect(tempVirtualTables().length).toBeLessThanOrEqual(4);
+    }
+    expect(tempVirtualTables().length).toBe(4);
+
+    // Most recent filter (tag_5) hits cache; oldest evicted filter (tag_1) rebuilds cleanly.
+    const recentHit = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_5" }, "scope-a", "1"),
+    );
+    expect(recentHit.tempCreates).toBe(0);
+    expect(recentHit.tempInserts).toBe(0);
+
+    const evictedMiss = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(evictedMiss.tempCreates).toBe(1);
+    expect(evictedMiss.tempInserts).toBeGreaterThan(0);
+    expect(tempVirtualTables().length).toBe(4);
+
+    // A commit failure after eviction rolls back SQLite and preserves the committed cache map.
+    let createdBeforeRollback = false;
+    let evictedBeforeRollback = false;
+    let commitDenied = false;
+    db.setAuthorizer((action, table, _column, schema) => {
+      if (schema === "temp" && action === constants.SQLITE_CREATE_VTABLE) {
+        createdBeforeRollback = true;
+      }
+      if (
+        createdBeforeRollback &&
+        schema === "temp" &&
+        action === constants.SQLITE_DROP_VTABLE &&
+        table?.startsWith("keyword_query_v2_")
+      ) {
+        evictedBeforeRollback = true;
+      }
+      if (evictedBeforeRollback && action === constants.SQLITE_TRANSACTION && table === "COMMIT") {
+        commitDenied = true;
+        return constants.SQLITE_DENY;
+      }
+      return constants.SQLITE_OK;
+    });
+    let rolledBack: ReturnType<typeof keywordSearch>;
+    try {
+      rolledBack = keywordSearch(db, before, { query: "orchid", tag: "tag_2" }, "scope-a", "1");
+    } finally {
+      db.setAuthorizer(null);
+    }
+    expect(evictedBeforeRollback).toBe(true);
+    expect(commitDenied).toBe(true);
+    expect(rolledBack.index.state).toBe("unavailable");
+    expect(tempVirtualTables().length).toBe(4);
+    // tag_3 was the oldest committed entry before the rollback and must still be cached.
+    const survivingOldest = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_3" }, "scope-a", "1"),
+    );
+    expect(survivingOldest.tempCreates).toBe(0);
+    expect(survivingOldest.tempInserts).toBe(0);
+    // Subsequent distinct searches displace entries without leaking untracked temp tables.
+    for (const tag of ["tag_2", "tag_4", "tag_5", "tag_1"]) {
+      keywordSearch(db, before, { query: "orchid", tag }, "scope-a", "1");
+      expect(tempVirtualTables().length).toBe(4);
+    }
+
+    // Editing a record changes the snapshot and rebuilds the cached temp table with new content.
+    const rebuilt = measure(() =>
+      keywordSearch(db, after, { query: "sunflower_5", tag: "tag_5" }, "scope-a", "1"),
+    );
+    expect(rebuilt.tempCreates).toBe(1);
+    expect(rebuilt.tempInserts).toBeGreaterThan(0);
+    expect(ids(rebuilt.result)).toStrictEqual(["cached_5"]);
+    expect(tempVirtualTables().length).toBe(4);
+  });
 });

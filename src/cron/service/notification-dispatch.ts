@@ -38,13 +38,7 @@ export async function dispatchCronNotification(
         );
   }
   if (notification.kind === "auto-disabled") {
-    await enqueueCronNotification(
-      state,
-      notification.job,
-      notification.text,
-      notification.kind,
-      routing,
-    );
+    await enqueueCronNotification(state, notification, routing);
   } else {
     await transportFailureAlert(state, notification, routing);
   }
@@ -174,17 +168,10 @@ async function transportFailureAlert(
   const notificationId = params.job.state.lastFailureNotificationId;
   const runAtMs = params.job.state.lastRunAtMs;
   if (!state.deps.sendCronFailureAlert) {
-    if (params.plainOnly) {
+    if (params.plainOnly && !params.hadPotentialSideEffects) {
       return;
     }
-    await enqueueCronNotification(
-      state,
-      params.job,
-      params.payload.text ?? "",
-      "failure-alert",
-      routing,
-      { failureAlertRoute: params.route },
-    );
+    await enqueueCronNotification(state, params, routing);
     return;
   }
   void state.deps
@@ -207,18 +194,12 @@ async function transportFailureAlert(
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
         );
-        if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
-          await enqueueCronNotification(
-            state,
-            params.job,
-            params.payload.text ?? "",
-            "failure-alert",
-            routing,
-            {
-              failureAlertRoute: params.route,
-              failedTransport: true,
-            },
-          );
+        if (
+          (!params.plainOnly || params.hadPotentialSideEffects) &&
+          recordResult !== "stale" &&
+          outcome.status === "not-delivered"
+        ) {
+          await enqueueCronNotification(state, params, routing, { failedTransport: true });
         }
       },
     })

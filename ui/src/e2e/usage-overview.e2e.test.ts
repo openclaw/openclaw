@@ -169,7 +169,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}usage`);
         const rows = page.locator(".sessions-card .session-bar-title");
-        // The card leads with the ten costliest sessions and expands to the full server page.
         await expect.poll(() => rows.count()).toBe(10);
         await page.getByRole("button", { name: "Show all 50", exact: true }).click();
         await expect.poll(() => rows.count()).toBe(50);
@@ -271,7 +270,6 @@ suite.define(() => {
         await expect
           .poll(() => query.evaluate((element) => element === document.activeElement))
           .toBe(true);
-        // Keyboard focus opens the query hint; Escape dismisses that overlay before the menu.
         const queryHint = page.getByRole("tooltip").filter({ hasText: "Filter sessions (e.g." });
         await queryHint.waitFor({ state: "visible" });
         await page.keyboard.press("Escape");

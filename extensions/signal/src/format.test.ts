@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { markdownToSignalText, markdownToSignalTextChunks } from "./format.js";
 
 describe("Signal formatting", () => {
+  it.each([
+    "set up a fallback model: https://gateway.example/control/settings/agents/writer#agent.model.fallbacks",
+    "set up a fallback model in Settings → Models → More settings → Fallback model",
+  ])("keeps provider recovery guidance readable in plain text (%s)", (guidance) => {
+    const text = `OpenAI reported a billing problem with the account OpenClaw uses. Send /model to choose another model, or ${guidance}.`;
+    expect(markdownToSignalText(text).text).toBe(text);
+  });
+
   it("marks assistant-authored transcript role headers as monospace", () => {
     const result = markdownToSignalText("user[Thu 2026-07-02] question");
 

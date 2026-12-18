@@ -24,10 +24,12 @@ import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
 import { createBrowserAnnotationAttachment, makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession as admitForSession } from "./chat-outbox-admission.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import {
   moveQueuedChatMessage as moveQueued,
+  resumeStoredChatOutboxes,
   retryQueuedChatMessage as retryQueued,
   steerQueuedChatMessage as steerQueued,
 } from "./chat-send-actions.ts";
@@ -127,6 +129,26 @@ async function submitQueuedEdit(host: Host): Promise<void> {
     resumeQueuedMessageEditId: edit.id,
   });
 }
+
+it("saves a queued edit during startup and sends the correction once", async () => {
+  let pending = true;
+  const { host, sendRequest } = sendFixture([{ sendState: "waiting-idle" }], {
+    hasPendingInitialTurn: () => pending,
+    requestHandlers: { "chat.history": idleChatHistory(SESSION_KEY) },
+  });
+  startEdit(host, "queued-1", "corrected follow-up");
+  await submitQueuedEdit(host);
+
+  expect(host.chatQueuedEdit).toBeNull();
+  expect(storedOrder(host)).toEqual(["corrected follow-up"]);
+  expect(sendRequest).not.toHaveBeenCalled();
+
+  pending = false;
+  await resumeStoredChatOutboxes(host);
+  expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: "corrected follow-up" }),
+  );
+});
 
 it("saves an unsent queued edit after the connection drops", async () => {
   const { host } = queueHost([
@@ -344,7 +366,7 @@ it("fences peer actions while editing", async () => {
 
   expect(isEditing(peer as never, original.id)).toBe(true);
   expect(moveQueued(peer as never, original.id, original.id)).toBe("rejected");
-  await retryQueued(peer as never, original.id);
+  await retryQueued(peer as never, original.id, { source: "user" });
   await steerQueued(peer as never, original.id);
   expect(sendRequest).not.toHaveBeenCalled();
   expect(storedOrder(peer)).toEqual(["message 1"]);

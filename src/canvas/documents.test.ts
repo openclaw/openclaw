@@ -138,8 +138,6 @@ describe("core canvas document host", () => {
 
     await expectHead(documentUrl("style.css"));
 
-    // Invalid UTF-8 in a copied HTML file expands to U+FFFD when served, so the
-    // header must be measured from the decoded representation, not raw bytes.
     const brokenBytes = Buffer.from([0xff, 0xfe]);
     await writeFile(file("broken.html"), brokenBytes);
     const { get: getBroken } = await expectHead(documentUrl("broken.html"));

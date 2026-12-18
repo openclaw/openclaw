@@ -11,13 +11,10 @@ import { describe, expect, it, vi } from "vitest";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("memory index", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const { provider: providerFixture } = fixture;
   const {
     createConfig: createCfg,
@@ -46,6 +43,28 @@ describe("memory index", () => {
       createCfg({ provider: mode === "keyword-only" ? "none" : undefined, minScore }),
     );
   }
+
+  it("shows the buried answer in partial and final hybrid results without leaking ranking fields", async () => {
+    const manager = await modeManager("hybrid", 0);
+    const evidence = "repair_complete: verified";
+    await writeFiles({ "buried.md": "notes ".repeat(140) + evidence });
+    await manager.sync({ reason: "test" });
+    const partials: Array<Awaited<ReturnType<typeof manager.search>> | null> = [];
+    const final = await manager.search("repair_complete", {
+      maxResults: 1,
+      onPartialResults: (results) => partials.push(results),
+    });
+    expect(partials).not.toHaveLength(0);
+    for (const results of [...partials, final]) {
+      const hit = results?.[0];
+      expect(hit).toMatchObject({
+        path: "memory/buried.md",
+        snippet: expect.stringContaining(evidence),
+      });
+      expect(hit).not.toHaveProperty("displaySnippet");
+      expect(hit?.snippet.length).toBeLessThanOrEqual(700);
+    }
+  });
 
   it("scores a recovered keyword answer outside the top vector candidates", async () => {
     await fs.rename(

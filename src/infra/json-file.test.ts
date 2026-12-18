@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { loadJsonFileThroughSymlink, writeJsonTarget } from "./json-file.js";
 
@@ -47,6 +47,16 @@ function expectSavedPayloadThroughSymlink(linkPath: string, targetPath: string) 
 describe("json-file helpers", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("returns unknown and distinguishes false from JSON null", async () => {
+    expectTypeOf(loadJsonFileThroughSymlink).toEqualTypeOf<(pathname: string) => unknown>();
+    await withJsonPath(({ pathname }) => {
+      fs.writeFileSync(pathname, "false", "utf8");
+      expect(loadJsonFileThroughSymlink(pathname)).toBe(false);
+      fs.writeFileSync(pathname, "null", "utf8");
+      expect(loadJsonFileThroughSymlink(pathname)).toBeUndefined();
+    });
   });
 
   it.each([

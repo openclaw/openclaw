@@ -155,7 +155,89 @@ function archiveRow(kind: "published" | "pending") {
   };
 }
 
+it("keeps workspace files and sessions when config-only reset points at the state directory", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const note = await state.writeText("workspace/handoff.md", "keep this");
+    const scope = sessionScope(state);
+    const entry = { sessionId: "work", updatedAt: Date.now() };
+    await replaceSessionEntry(scope, entry);
+    await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+    await withEnvAsync({ OPENCLAW_CONFIG_PATH: state.stateDir }, async () => {
+      for (const dryRun of [true, false]) {
+        const { runtime, error } = silentRuntime();
+        await expect(
+          resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true, dryRun }),
+        ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+        expect(error).toHaveBeenCalledWith(expect.stringContaining("OPENCLAW_CONFIG_PATH"));
+      }
+    });
+    await expectFileText(note, "keep this");
+    expect(loadSessionEntry(scope)).toMatchObject(entry);
+  }));
+
 describe("reset canonical sessions", () => {
+  it.each(["sessions", "newer-state"] as const)(
+    "previews the config-selected state for %s without publishing its environment",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const selectedState = state.path("selected-state");
+        const defaultState = path.join(state.home, ".openclaw");
+        const selectedStore = path.join(
+          selectedState,
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        );
+        const defaultStore = path.join(
+          defaultState,
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        );
+        for (const [stateDir, storePath, sessionId] of [
+          [selectedState, selectedStore, "selected-preview"],
+          [defaultState, defaultStore, "default-decoy"],
+        ] as const) {
+          await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+            await seedTranscript(sessionScope(state, "main", storePath), sessionId);
+            await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+          });
+        }
+        const stateDatabase = path.join(selectedState, "state", "openclaw.sqlite");
+        if (kind === "newer-state") {
+          await fs.mkdir(path.dirname(stateDatabase), { recursive: true });
+          using db = new DatabaseSync(stateDatabase);
+          db.exec("PRAGMA user_version = 9999");
+        }
+        await state.writeConfig({
+          env: { vars: { OPENCLAW_STATE_DIR: selectedState } },
+          agents: { ownership: "explicit", entries: { main: { workspace: state.workspaceDir } } },
+        });
+        const before = await snapshotFiles(state.root);
+        const { runtime, log, error } = silentRuntime();
+
+        await withEnvAsync({ OPENCLAW_STATE_DIR: undefined }, async () => {
+          await reset(runtime, true);
+          expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+        });
+
+        const output = log.mock.calls.flat().join("\n");
+        expect(error).not.toHaveBeenCalled();
+        expect(output).not.toContain(path.relative(state.home, defaultStore));
+        if (kind === "sessions") {
+          expect(output).toContain(selectedStore);
+          expect(output).toContain("agent:main:chat");
+        } else {
+          expect(output).toContain(`Skipping ${stateDatabase} (schema 9999;`);
+          expect(output).toContain("[dry-run] Partial reset only; nothing was removed.");
+          expect(output).not.toContain("remove session history");
+        }
+        expect(await snapshotFiles(state.root)).toEqual(before);
+      }),
+  );
+
   it.each(["default", "custom"])(
     "previews and removes %s session history while preserving unrelated state",
     (store) =>
@@ -338,13 +420,14 @@ describe("reset canonical sessions", () => {
         const credentials = await state.writeText("credentials/fixture", "synthetic");
         const paths = { config: state.configPath, credentials: path.dirname(credentials) };
         const removed = failedRemoval === "config" ? paths.credentials : paths.config;
-        const rm = fs.rm;
+        const method = failedRemoval === "config" ? "unlink" : "rm";
+        const remove = fs[method];
         const failure = vi
-          .spyOn(fs, "rm")
-          .mockImplementation((target, options) =>
+          .spyOn(fs, method)
+          .mockImplementation((...[target, options]: Parameters<typeof fs.rm>) =>
             target === paths[failedRemoval]
               ? Promise.reject(new Error("fixture removal failure"))
-              : rm(target, options),
+              : remove(target, options),
           );
         const { runtime, log, error } = silentRuntime();
 

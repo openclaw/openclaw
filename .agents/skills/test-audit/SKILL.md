@@ -14,7 +14,7 @@ A new function alone needs no new test. Name a credible failure existing coverag
 
 If a helper passes with a broken caller, test the caller. If a test needs many internal mocks, try the next public interface or reconsider the design before adding scaffolding. Avoid test-only exports, flags, wrappers and injection hooks.
 
-- Use [boundary and cost guide](../../../docs/help/testing/writing-tests.md).
+- Use [boundary and cost guide](../../../contributing/help/testing/writing-tests.md).
 - Regressions must fail pre-fix for intended reason, pass after repair; report
   unavailable baseline proof.
 - If a refactor breaks a test, check for a real behavior change first. If the contract still holds, fix the test rather than preserving the old implementation.

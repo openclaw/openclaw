@@ -46,6 +46,7 @@ import {
 } from "./control-ui-session-pr-subscriptions.test-support.js";
 import { githubJson, pullListItem, requestUrl } from "./control-ui-session-prs.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { controlUiHandlers } from "./server-methods/control-ui.js";
 import { createGatewayWsTestSocket } from "./server/ws-connection.test-helpers.js";
@@ -547,19 +548,13 @@ it("refuses the entire PR watch replacement when one requested session is hidden
       const hidden = "agent:main:foreign-publication";
       await fixture.seed(hidden, other.id, { visibility: "draft" });
       await fixture.subscribe();
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: "mixed-watch",
-          method: "controlUi.sessionPullRequests.subscribe",
-          params: { sessionKeys: [sessionKey, hidden] },
-        },
-        client,
-        context,
-        isWebchatConnect: () => false,
-        respond,
-      });
+      const { request, respond } = startExactAuthorizationRequest(
+        "controlUi.sessionPullRequests.subscribe",
+        { sessionKeys: [sessionKey, hidden] },
+        { client, context },
+        "mixed-watch",
+      );
+      await request;
       expect(respond).toHaveBeenCalledExactlyOnceWith(
         false,
         undefined,

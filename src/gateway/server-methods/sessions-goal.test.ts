@@ -15,6 +15,7 @@ import { handleGatewayRequest } from "../server-methods.js";
 import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import * as sessionAuthorization from "../session-sharing-authorization-async.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { resolveGatewaySessionGoal } from "../session-utils-display.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import { sessionGoalHandlers } from "./sessions-goal.js";
 import { createSessionMutationTestClient } from "./sessions-mutations.owner.test-support.js";
@@ -351,4 +352,28 @@ it("replays a resumed Goal's run without reopening the Goal it completed", () =>
       undefined,
     ]);
     expect(readGoal()?.status).toBe("complete");
+  }));
+
+it("keeps resumed budget windows in storage and out of Goal responses", () =>
+  withGoalState(async () => {
+    await seedSession({
+      goal: {
+        ...initialGoal(),
+        status: "budget_limited",
+        tokenBudget: 50,
+        tokensUsed: 55,
+        budgetWindow: 3,
+      },
+    });
+    resumeChat.mockImplementation(async (options: GatewayRequestHandlerOptions) => {
+      options.respond(true, { runId: "goal-operation", status: "ok" }, undefined);
+    });
+    const respond = await invoke(operation("resume"));
+    const payload = respond.mock.calls[0]?.[1];
+    expect(payload).toMatchObject({ status: "started", goal: { status: "active", tokensUsed: 0 } });
+    expect(readGoal()).toMatchObject({ budgetWindow: 4, tokensUsed: 0 });
+    expect(payload.goal).not.toHaveProperty("budgetWindow");
+    expect(resolveGatewaySessionGoal(loadSessionEntry(scope), Date.now())).not.toHaveProperty(
+      "budgetWindow",
+    );
   }));

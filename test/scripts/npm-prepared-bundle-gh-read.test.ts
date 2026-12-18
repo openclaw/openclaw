@@ -28,7 +28,6 @@ beforeAll(() => {
   evidenceDir = join(directory, "evidence");
   writeFixture(join(evidenceDir, "evidence.json"), "{}\n");
   preload = join(directory, "transport.mjs");
-  // Exercise the real CLI, subprocess adapter, and producer checks without live GitHub or sleeps.
   writeFixture(
     preload,
     String.raw`import childProcess from 'node:child_process';

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { retainCurrentWorkerNativeSection } from "@openclaw/worker-runtime/worker";
 import {
   enableNodeSqliteKyselyStatementCache,
   executeSqliteQueryTakeFirstSync,
@@ -34,6 +35,7 @@ type SelectionDatabase = {
 export async function withTranscriptSelectionScratch<T>(
   run: (database: DatabaseSync) => Promise<T>,
 ): Promise<T> {
+  using _ = { [Symbol.dispose]: retainCurrentWorkerNativeSection() };
   const directory = createPrivateSqliteTempDirectorySync(
     os.tmpdir(),
     "openclaw-archive-selection-",

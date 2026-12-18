@@ -18,6 +18,7 @@ import type {
   ImagesDescriptionRequest,
   MediaUnderstandingProvider,
 } from "../../plugin-sdk/media-understanding.js";
+import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
 import {
@@ -29,6 +30,7 @@ import {
   createAuthProfileStoreFixture,
 } from "../auth-profiles/credential-fixtures.test-support.js";
 import type { AuthProfileCredential, AuthProfileStore } from "../auth-profiles/types.js";
+import { createEmptyPreparedModelRuntimeFixture } from "../embedded-agent-runner/model.fixture.test-support.js";
 import {
   createModelGenerationFixture,
   publishCurrentModelGeneration,
@@ -602,6 +604,7 @@ describe("image tool implicit imageModel config", () => {
           ...(prepared
             ? {
                 preparedModelRuntime: {
+                  modelCatalog: { entries: [], routeVariants: [] },
                   mediaCapabilityProviders: { mediaUnderstandingProviders: [] },
                 } as never,
               }
@@ -635,6 +638,55 @@ describe("image tool implicit imageModel config", () => {
         "minimax-portal/MiniMax-VL-01",
         "openai/gpt-5.4-mini",
         "anthropic/claude-opus-4-6",
+      ]);
+    });
+  });
+
+  it("uses the default model when the catalog lists image input", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "openai-test");
+    await withTempAgentDir(async (agentDir) => {
+      const catalogWith = (input: Array<"text" | "image">) => ({
+        entries: [{ provider: "openai", id: "gpt-5.4", name: "gpt-5.4", input }],
+        routeVariants: [],
+      });
+      const execute = (
+        input: Array<"text" | "image">,
+        failures = 0,
+        admitted?: Array<"text" | "image">,
+      ) =>
+        executeImplicitImageTool(
+          {
+            config: openAiPrimaryCfg,
+            agentDir,
+            preparedModelRuntime: {
+              ...createEmptyPreparedModelRuntimeFixture({
+                agentDir,
+                config: openAiPrimaryCfg,
+                metadataSnapshot: createEmptyPluginMetadataSnapshot(),
+                createStores: () => expect.fail("Image model selection must not acquire stores"),
+              }),
+              modelCatalog: catalogWith(input),
+              ...(admitted
+                ? {
+                    capturedModelCatalog: {
+                      admitted: catalogWith(admitted),
+                      published: catalogWith(input),
+                    },
+                  }
+                : {}),
+            },
+          },
+          failures,
+        );
+
+      expect((await execute(["text", "image"])).requests).toEqual(["openai/gpt-5.4"]);
+      expect((await execute(["text", "image"], 1)).requests).toEqual([
+        "openai/gpt-5.4",
+        "openai/gpt-5.4-mini",
+      ]);
+      expect((await execute(["text"])).requests).toEqual(["openai/gpt-5.4-mini"]);
+      expect((await execute(["text", "image"], 0, ["text"])).requests).toEqual([
+        "openai/gpt-5.4-mini",
       ]);
     });
   });
@@ -828,6 +880,16 @@ describe("image tool implicit imageModel config", () => {
       models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
       imageUrl: "https://vision.example",
       timeoutMs: 300_000,
+      baseUrl: "https://model.example",
+    },
+    {
+      name: "provider timeout after a model URL",
+      models: [
+        { provider: "ollama", model: visionModel, baseUrl: "https://model.example" },
+        providerEntry,
+      ],
+      imageUrl: undefined,
+      timeoutMs: 90_000,
       baseUrl: "https://model.example",
     },
     {
@@ -1665,6 +1727,7 @@ describe("image compression policy", () => {
   it.each([
     { route: "override", supplied: "captured", expected: "captured", maxSidePx: 96 },
     { route: "fallback", supplied: "captured", expected: "captured", maxSidePx: 96 },
+    { route: "override fallback", supplied: "captured", expected: "captured", maxSidePx: 96 },
     { route: "primary", supplied: "none", expected: "ambient", maxSidePx: 192 },
   ])(
     "uses $supplied metadata for $route image selection and compression",
@@ -1672,13 +1735,14 @@ describe("image compression policy", () => {
       const state = await createOpenClawTestState({ label: "image-captured-planning" });
       try {
         const provider = "image-planning";
+        const usesFallback = route === "fallback" || route === "override fallback";
         const cfg = {
           agents: {
             defaults: {
               imageQuality: "high",
               imageModel: {
                 primary: `${provider}/${route === "fallback" ? "unavailable" : "entry"}`,
-                ...(route === "fallback" ? { fallbacks: [`${provider}/entry`] } : {}),
+                ...(usesFallback ? { fallbacks: [`${provider}/entry`] } : {}),
               },
             },
           },
@@ -1770,6 +1834,7 @@ describe("image compression policy", () => {
           tool.execute("image", {
             path: `data:image/png;base64,${source.toString("base64")}`,
             ...(route === "override" ? { model: `${provider}/entry` } : {}),
+            ...(route === "override fallback" ? { model: `${provider}/unavailable` } : {}),
           }),
         );
         expect(result.content).toContainEqual({
@@ -1779,7 +1844,7 @@ describe("image compression policy", () => {
         expect.soft(result.details).toMatchObject({ model: `${provider}/${expected}` });
         expect
           .soft(observed.map(({ model }) => model))
-          .toEqual(route === "fallback" ? ["unavailable", expected] : [expected]);
+          .toEqual(usesFallback ? ["unavailable", expected] : [expected]);
         expect.soft(observed.at(-1)).toMatchObject({ width: maxSidePx, height: maxSidePx });
       } finally {
         resetModelGenerationFixtureState();
@@ -1792,13 +1857,49 @@ describe("image compression policy", () => {
     await expect(
       testing.resolveImageCompressionPolicy({
         cfg: cfgWithImageModelMetadata,
-        imageModelConfig: { primary: "anthropic/claude-opus-4-6" },
         modelOverride: "gpt-5.5",
         imageCount: 1,
       }),
     ).resolves.toMatchObject({
       models: [{ maxSidePx: 6000, preferredSidePx: 2048, tokenMode: "detail" }],
     });
+  });
+
+  it("keeps configured primary provider for bare overrides and fallbacks", async () => {
+    const attempts: string[] = [];
+    const describeImage = async ({ provider, model }: { provider: string; model: string }) => {
+      attempts.push(`${provider}/${model}`);
+      return provider === "openai" ? Promise.reject(new Error("down")) : { text: "ok", model };
+    };
+    const mk = (id: string) => ({ id, capabilities: ["image" as const], describeImage });
+    installImageUnderstandingProviderDeps(["openai", "anthropic", "vision-proxy"].map(mk), {
+      useDefaultResolveModelAsync: true,
+    });
+    const p = cfgWithImageModelMetadata.models.providers;
+    const haiku = "claude-haiku-4-5";
+    const gpt = "openai/gpt-5.5";
+    const mediaInput = { image: { maxSidePx: 512 } };
+    const collision = { ...makeModelDefinition(haiku, ["text", "image"]), mediaInput };
+    const proxy = { ...p.openai, models: [collision] };
+    const primary = "anthropic/claude-opus-4-8";
+    const run = async (model: string, fallbacks?: string[], withProxy = false) => {
+      attempts.length = 0;
+      const imageModel = fallbacks ? { primary, fallbacks } : { primary };
+      const cfg: OpenClawConfig = {
+        agents: { defaults: { imageQuality: "high", imageModel } },
+        models: { providers: withProxy ? { ...p, "vision-proxy": proxy } : p },
+      };
+      const req = { cfg, imageModelConfig: imageModel, modelOverride: model, imageCount: 1 };
+      const policy = await testing.resolveImageCompressionPolicy(req);
+      const tool = createRequiredImageTool({ config: cfg, agentDir: os.tmpdir() });
+      await tool.execute("image", { path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`, model });
+      return [policy.models?.map((m) => m.maxSidePx), [...attempts]];
+    };
+    expect(await run(haiku, undefined, true)).toEqual([[1568], [`anthropic/${haiku}`]]);
+    expect(await run(gpt, [haiku])).toEqual([
+      [6000, 1568],
+      [gpt, `anthropic/${haiku}`],
+    ]);
   });
 
   it("uses bundled Anthropic media limits and handles unknown fallback models", async () => {

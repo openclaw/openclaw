@@ -5,17 +5,13 @@ import { en } from "./en.ts";
 
 const { run: toastRun, dialog: toastDialog } = enUpdateToast.updates;
 
-// These actions are lazy; terminal guidance stays in en.ts so a retired chunk
-// cannot leave an update failure without its host-side recovery command.
 const enUpdateActions = {
   updates: {
     adminRequired: "You need admin access to change update settings or start an update.",
     adminRequiredTooltip: "Admin access required.",
-    refreshUnreachable: "Couldn't reach the server",
+    refreshUnreachable: "Couldn’t reload this page",
     refreshBlocked: "Finish pending work first",
     campaign: en.updates.campaign,
-    // A campaign without a target restarts the Gateway to finish an earlier update's plugins.
-    // Only lazy update views format it, so this copy stays out of the boot catalog.
     finishing: {
       countdown: "Restarting in {time} to finish plugin updates",
       waitingForIdle: "Waiting for active work · restarting in {time} to finish plugin updates",
@@ -127,7 +123,7 @@ const enUpdateActions = {
       checkingStatus: "Checking status…",
       statusRefreshed: "Status refreshed.",
       statusNotRefreshed: "Couldn’t refresh update status. Check your connection and try again.",
-      checkStatusDisconnected: "Reconnect to the Gateway to check status or retry the update.",
+      checkStatusDisconnected: "The Gateway is disconnected.",
       retryUpdate: "Retry update",
       starting: "Starting update…",
       notStarted:
@@ -138,6 +134,7 @@ const enUpdateActions = {
     page: en.updates.page,
     error: en.updates.error,
     checkError: en.updates.checkError,
+    runStatusReadError: en.updates.runStatusReadError,
     status: en.updates.status,
     outcomeUnknown: en.updates.outcomeUnknown,
     triage: {

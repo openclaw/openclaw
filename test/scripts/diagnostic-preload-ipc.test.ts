@@ -25,7 +25,6 @@ function childWithPreload(name: string, source: string, env: NodeJS.ProcessEnv =
   });
   child.stdout?.resume();
   const closed = once(child, "close");
-  // A referenced diagnostic channel otherwise hangs forever, including after test failure.
   const deadline = setTimeout(() => child.kill("SIGKILL"), 5_000);
   void closed.finally(() => clearTimeout(deadline));
   onTestFinished(async () => {

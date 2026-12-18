@@ -12,7 +12,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
-import { invalidateChatBranches, loadChatBranches } from "./chat-history-branches.ts";
+import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
@@ -49,6 +49,7 @@ const PENDING_INPUT_REASONS = new Set([
   "send",
   "agent.run.started",
   "agent.input.steering",
+  "agent.input.queue-status",
   "agent.input.settled",
 ]);
 type ChatPanePresentation = () => boolean;
@@ -250,11 +251,9 @@ function handleSessionsChangedEvent(
   if (changesBranchTopology) {
     invalidateChatBranches(state);
     state.chatBranches = [];
-    state.chatBranchesSessionKey = null;
-    state.chatBranchesConnectionEpoch = null;
     retireSessionWorkspaceCheckout(state);
     if (presented) {
-      void loadChatBranches(state);
+      void refreshChatBranches(state);
     }
   }
   if (event && matchesChat && event.archived !== null) {

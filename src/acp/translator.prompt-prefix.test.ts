@@ -1,4 +1,3 @@
-/** Tests ACP prompt cwd redaction, timeout metadata, provenance fallback, and deliver subscriptions. */
 import os from "node:os";
 import path from "node:path";
 import { createInMemorySessionStore } from "@openclaw/acp-core/session";
@@ -161,7 +160,6 @@ describe("acp prompt metadata", () => {
     await send(false);
     await send(true);
     await send(true);
-    // A new Gateway connection starts without the old connection's subscriptions.
     agent.handleGatewayDisconnect("1006: test");
     agent.handleGatewayReconnect();
     await send(true);

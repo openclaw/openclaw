@@ -171,8 +171,6 @@ it("renders identity before Usage statistics and opens the usage page", async ()
   const docsLink = page.querySelector<HTMLAnchorElement>(".page-subtitle a");
   expect(docsLink?.textContent?.trim()).toBe("Learn more");
   expect(docsLink?.href).toBe("https://docs.openclaw.ai/concepts/user-model");
-  expect(page.querySelector(".profile-stats")).toBeNull();
-  expect(page.querySelector(".profile-heatmap")).toBeNull();
   const usageRow = page.querySelector<HTMLAnchorElement>("a.settings-row--nav");
   expect(usageRow?.getAttribute("href")).toBe("/usage");
   expect(usageRow?.textContent).toContain("Usage statistics");

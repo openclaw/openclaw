@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { parseIngestOptions } from "./ingest-options.mjs";
 
 const USAGE =
   "Usage: node gmail-normalize.mjs triage --account ADDRESS --input THREAD.json [--input ...] [--output PATH|-]\n" +
@@ -533,18 +534,7 @@ async function run(argv) {
     process.stdout.write(USAGE);
     return;
   }
-  const options = new Map();
-  const inputs = [];
-  for (let index = 0; index < rest.length; index += 2) {
-    if (!rest[index]?.startsWith("--") || rest[index + 1] === undefined) {
-      throw new Error("Arguments must be --name value pairs");
-    }
-    if (rest[index] === "--input") {
-      inputs.push(rest[index + 1]);
-    } else {
-      options.set(rest[index].slice(2), rest[index + 1]);
-    }
-  }
+  const { options, repeated: inputs } = parseIngestOptions(rest, "input");
   const account = (options.get("account") ?? "").trim().toLowerCase();
   if (!account.includes("@")) {
     throw new Error("--account ADDRESS is required");

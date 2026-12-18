@@ -9,7 +9,9 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import * as sandbox from "../agents/sandbox/context.js";
 import * as checkout from "../agents/worktrees/checkout-materialize.js";
 import { git } from "../agents/worktrees/git-fixture.test-support.js";
+import { captureWorktreeRegistryReadGuard } from "../agents/worktrees/registry-read.js";
 import { deleteRegistryWorktree, updateRegistryWorktree } from "../agents/worktrees/registry.js";
+import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -249,10 +251,21 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
           }),
         ]),
       });
+      const restoreTarget = {
+        id: created.worktree.id,
+        ownerKind: "session" as const,
+        ownerId: sessionKey,
+      };
+      const checkRestoreOwner = captureWorktreeRegistryReadGuard(
+        captureWorktreeRunEndContext(process.env),
+        "exact-owner",
+        restoreTarget,
+      );
       await expect(client.request("sessions.diff", { sessionKey })).rejects.toThrow(
         "worktree was removed",
       );
       if (uniqueFile) {
+        checkRestoreOwner(restoreTarget);
         await expect(
           client.request("worktrees.restore", { id: created.worktree.id }),
         ).rejects.toThrow("local workspace projection");

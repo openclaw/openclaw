@@ -32,10 +32,19 @@ vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
   ensureSqliteLibrarySelected: mock.selectSqlite,
   getSqliteRuntimeCapabilities: mock.capabilities,
 }));
-vi.mock("../infra/worker-task-pool.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/worker-task-pool.js")>()),
-  createOwnedWorkerTaskPool: mock.create,
-}));
+vi.mock("../infra/worker-task-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/worker-task-pool.js")>();
+  const { resolveRuntimeProcessEntrypointUrl } = await import("../infra/runtime-process-url.js");
+  const workerPath = resolveRuntimeProcessEntrypointUrl("stateRead").pathname;
+  const workerName = workerPath.slice(workerPath.lastIndexOf("/"));
+  return {
+    ...actual,
+    createOwnedWorkerTaskPool: (...args: Parameters<typeof actual.createOwnedWorkerTaskPool>) =>
+      args[0].workerUrl.pathname.endsWith(workerName)
+        ? mock.create(...args)
+        : actual.createOwnedWorkerTaskPool(...args),
+  };
+});
 
 import {
   closeOpenClawStateDatabaseAsync,

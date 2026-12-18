@@ -10,7 +10,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Tool output fidelity",
-  // Native clipboard contents are shared across contexts in the same browser.
   browserLaunchOptions: { headless: true },
   startServerBeforeBrowser: true,
 });
@@ -95,7 +94,6 @@ suite.define(() => {
         });
         const user = page.locator(".chat-group.user", { hasText: prompt });
         await user.waitFor();
-        // The same conversation continues under a new run ID before its history arrives.
         await gateway.emitGatewayEvent("session.tool", {
           sessionKey,
           runId: "resumed",
@@ -106,8 +104,6 @@ suite.define(() => {
         });
         const row = page.locator(".chat-tool-msg-summary", { hasText: "Ran a script" });
         await row.waitFor();
-        // History can replace a row between two Playwright reads. Compare the first frame
-        // with both rows painted; a reversed order must fail rather than be retried.
         const order = await page.waitForFunction((openingText) => {
           const rect = (selector: string, text: string) =>
             Array.from(document.querySelectorAll(selector))

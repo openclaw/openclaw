@@ -1,5 +1,6 @@
 import { GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT } from "@openclaw/gateway-protocol/gateway-error-details";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../../packages/ai/src/replay-turn-classification.js";
 import {
   renderAssistantRequestFailureCopy,
@@ -17,6 +18,7 @@ import {
   readNestedToolActivity,
   nestedToolActivityContent,
 } from "../sessions/nested-tool-activity.js";
+import { projectSessionRunFailurePresentation } from "../sessions/session-run-error-presentation.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -25,7 +27,12 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   formatProviderRefusalText,
 } from "../shared/assistant-error-format.js";
-import { readRunFailureCause, readRunFailureNotice } from "../shared/run-failure-notice.js";
+import {
+  readRunFailureCause,
+  readRunFailureNotice,
+  readRunFailurePresentation,
+  RUN_FAILURE_FALLBACK_SUMMARY,
+} from "../shared/run-failure-notice.js";
 import { preserveCollectedSubagentCompletions } from "../shared/subagent-completion.js";
 import {
   isOpenClawMessageToolMirrorAssistantMessage,
@@ -64,6 +71,11 @@ import type {
 } from "./current-user-profile-display.js";
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 import { projectTranscriptImageArtifacts } from "./transcript-image-artifacts.js";
+import {
+  MAX_RECONCILIATION_FILE_BYTES,
+  OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX,
+  RECOVERABLE_WORKSPACE_FILE_SUFFIX,
+} from "./worker-environments/workspace-inventory-limits.js";
 
 export type ChatDisplayProjectionOptions = {
   resolveCronJobName?: (jobId: string) => string | undefined;
@@ -415,6 +427,7 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
     }
     if (
       (!unseenPending && pendingIndexes.length === 0) ||
+      asOptionalRecord(message.openclawDeliveryMirror)?.kind === "channel-final" ||
       !hasVisibleAssistantDisplayContent(message)
     ) {
       return;
@@ -467,6 +480,22 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
   };
 }
 
+function recoverableWorkspaceFilePresentation(error: unknown) {
+  if (
+    typeof error === "string" &&
+    (error.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX) ||
+      error.startsWith(`Error: ${OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX}`)) &&
+    error.endsWith(RECOVERABLE_WORKSPACE_FILE_SUFFIX)
+  ) {
+    return {
+      title: `A workspace file exceeds the ${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB limit.`,
+      description:
+        "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+    };
+  }
+  return undefined;
+}
+
 function projectRunFailureNotices(
   messages: Array<Record<string, unknown>>,
 ): Array<Record<string, unknown>> {
@@ -480,21 +509,39 @@ function projectRunFailureNotices(
         notice?.summary ??
         (typeof message.content === "string" ? message.content.trim() : undefined);
       const cause = notice?.cause ?? readRunFailureCause(details?.cause);
-      const desktopNotice = details?.desktopNotice;
       const desktopSummary =
-        typeof desktopNotice === "string" && desktopNotice.trim() ? desktopNotice : undefined;
-      return runId && summary
+        readNonBlankString(details?.desktopNotice) ??
+        (notice && readNonBlankString(asOptionalRecord(message.openclawRunError)?.desktopSummary));
+      const summaryAsTitle = notice?.summaryAsTitle || details?.summaryAsTitle === true;
+      const recovery =
+        summary === RUN_FAILURE_FALLBACK_SUMMARY &&
+        !notice &&
+        !desktopSummary &&
+        !cause &&
+        !summaryAsTitle
+          ? recoverableWorkspaceFilePresentation(details?.error)
+          : undefined;
+      const projectedSummary = recovery ? recovery.title + "\n" + recovery.description : summary;
+      const presentation = projectSessionRunFailurePresentation({
+        summary: projectedSummary,
+        summaryAsTitle: summaryAsTitle || Boolean(recovery),
+        storedPresentation:
+          notice?.presentation ?? readRunFailurePresentation(details?.presentation) ?? recovery,
+        recoverLegacyActions: !desktopSummary,
+        errorKind: details?.errorKind,
+        observation: cause,
+      });
+      return runId && projectedSummary
         ? [
             {
               ...message,
               openclawRunError: {
                 runId,
-                summary,
-                ...(notice?.summaryAsTitle || details?.summaryAsTitle === true
-                  ? { summaryAsTitle: true }
-                  : {}),
+                summary: projectedSummary,
+                ...(summaryAsTitle || recovery ? { summaryAsTitle: true } : {}),
                 ...(desktopSummary ? { desktopSummary } : {}),
                 ...(cause ? { cause } : {}),
+                ...(presentation ? { presentation } : {}),
               },
             },
           ]
@@ -600,9 +647,6 @@ export function projectChatDisplayMessagesWithState(
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
   recovery.append(catalogDisplay);
   const recoveredErrors = recovery.result();
-  const projectedErrors = projectEmptyAssistantErrorMessages(
-    projectRunFailureNotices(recoveredErrors.messages),
-  );
   const activity =
     options?.activity === false
       ? []
@@ -625,6 +669,22 @@ export function projectChatDisplayMessagesWithState(
       }
     }
   }
+  return {
+    ...projectRecoveredChatMessages(projectRunFailureNotices(recoveredErrors.messages), options),
+    activity,
+    assistantErrorPending: recoveredErrors.pending,
+    assistantErrorRecoveryObserved: recoveredErrors.recoveryObserved,
+  };
+}
+
+export function projectRecoveredChatMessages(
+  messages: Array<Record<string, unknown>>,
+  options?: ChatDisplayProjectionOptions,
+): Pick<
+  ChatDisplayProjectionResult,
+  "messages" | "turnBoundaryPending" | "commentaryFallbacksObserved"
+> {
+  const projectedErrors = projectEmptyAssistantErrorMessages(messages);
   const normalizationMaxChars = projectedErrors.some(
     (message) => message.openclawTtsSupplement || isTranscriptOnlyOpenClawAssistantMessage(message),
   )
@@ -658,19 +718,14 @@ export function projectChatDisplayMessagesWithState(
     options?.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
     { toolResultMaxChars: options?.toolResultMaxChars },
   );
-  const result: ChatDisplayProjectionResult = {
-    activity,
+  const result = {
     messages: projectCurrentUserProfileAvatars(
       displayMessages,
       options?.resolveCurrentUserProfileDisplay,
     ),
     turnBoundaryPending: filtered.turnBoundaryPending,
-    assistantErrorPending: recoveredErrors.pending,
-    assistantErrorRecoveryObserved: recoveredErrors.recoveryObserved,
+    ...(commentaryFallbacksObserved && { commentaryFallbacksObserved: true as const }),
   };
-  if (commentaryFallbacksObserved) {
-    result.commentaryFallbacksObserved = true;
-  }
   options?.subagentCoordination?.assertCurrent?.();
   return result;
 }
