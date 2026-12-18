@@ -1,6 +1,6 @@
 import { describeAction, fields, fieldsFor, renamed, type Access } from "./catalog.js";
 
-const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,159}$/u;
+export const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,159}$/u;
 const credential =
   /(?:^|\s)(?:--?)?(?:[\w.-]*[-_.])?(?:token|password|passwd|secret|authorization|api[-_]?key|private[-_]?key|credentials?)(?:$|[\s=:])|(?:https?|ssh):\/\/[^/\s]+@|(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[\w-]{12,}|-----BEGIN [^-]*PRIVATE KEY|[?&#](?:token|sig|key|password)=/iu;
 const reserved = new Set([
@@ -148,6 +148,7 @@ export type Plan = {
   preview: boolean;
   background: boolean;
   cleanup: boolean;
+  cleanupPreview?: string[];
   provider?: string;
   timeoutSeconds?: number;
   warning?: string;
@@ -347,6 +348,7 @@ export function planCommand(
     argv,
     access,
     cleanup,
+    ...(cleanup ? { cleanupPreview: planCommand({ ...i, dryRun: true }, options).argv } : {}),
     preview: i.preview === true,
     background: i.background === true,
     warning,

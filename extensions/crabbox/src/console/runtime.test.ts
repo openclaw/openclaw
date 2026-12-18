@@ -30,6 +30,89 @@ function result(stdout: string, code = 0): CallResult {
   };
 }
 describe("Crabbox CLI operations", () => {
+  it("accepts the same provider identifiers as the console manifest and command planner", () => {
+    for (const provider of ["team:west", "east@ci", "a".repeat(160)]) {
+      expect(consoleSettings({ provider }).provider).toBe(provider);
+      expect(planCommand({ action: "list", provider }).provider).toBe(provider);
+    }
+    for (const provider of [":no", "a".repeat(161), "a b", "team/path"]) {
+      expect(() => consoleSettings({ provider })).toThrow(/provider/);
+    }
+  });
+  it("pages large inventories without mixing diagnostic text into JSON", async () => {
+    const stdout = JSON.stringify({ leases: [{ id: "lease-1", name: "x".repeat(31500) }] });
+    const stderr = "warning".repeat(3000);
+    const service = makeConsole(config, { run: async () => ({ ...result(stdout), stderr }) });
+    const first = await service.execute(
+      { ...caller, toolName: "crabbox_fleet" },
+      { action: "list" },
+    );
+    if (!("operationId" in first)) {
+      throw new Error("Missing operation ID");
+    }
+    const fetch = (offset: number) =>
+      service.execute(
+        { ...caller, toolName: "crabbox_activity" },
+        { action: "get", operationId: first.operationId, offset },
+      );
+    const pieces = [first, await fetch(24000), await fetch(48000)];
+    expect(pieces[0]).toMatchObject({
+      stdout: stdout.slice(0, 24000),
+      stderr: "",
+      nextOffset: 24000,
+    });
+    expect(pieces[1]).toMatchObject({
+      stdout: stdout.slice(24000),
+      stderr: stderr.slice(0, 48000 - stdout.length),
+      nextOffset: 48000,
+    });
+    expect(pieces[2]).toMatchObject({ stdout: "", stderr: stderr.slice(48000 - stdout.length) });
+    expect(pieces[2]).not.toHaveProperty("nextOffset");
+  });
+  it("retains 32 operations per session without displacing another session's output", async () => {
+    const service = makeConsole(config, { run: async () => result("complete") });
+    const actor = { ...caller, toolName: "crabbox_fleet" };
+    const activity = { ...caller, toolName: "crabbox_activity" };
+    const read = { action: "version" };
+    const first = await service.execute(actor, read);
+    if (!("operationId" in first)) {
+      throw new Error("Missing operation ID");
+    }
+    const other = { ...actor, sessionId: "next" };
+    const oldest = await service.execute(other, read);
+    if (!("operationId" in oldest)) {
+      throw new Error("Missing operation ID");
+    }
+    for (let i = 0; i < 32; i++) {
+      await service.execute(other, read);
+    }
+    await expect(
+      service.execute(activity, { action: "get", operationId: first.operationId }),
+    ).resolves.toMatchObject({ stdout: "complete" });
+    const next = { ...activity, sessionId: other.sessionId };
+    await expect(
+      service.execute(next, { action: "get", operationId: oldest.operationId }),
+    ).rejects.toThrow(/not found/);
+    const recent = await service.execute(next, { action: "recent" });
+    expect("operations" in recent && recent.operations).toHaveLength(32);
+  });
+  it.each(["cleanup", "machine cleanup"])(
+    "uses only one affirmative dry-run flag on both %s previews",
+    async (action) => {
+      const run = vi.fn().mockResolvedValue(result("same targets"));
+      const service = makeConsole(config, { run });
+      const input = { action, dryRun: false, provider: "external", target: "linux" };
+      const approval = await service.approval(caller, input);
+      approval?.onResolution("allow-once");
+      await service.execute(caller, input);
+      const base = [...action.split(" "), "--provider", "external", "--target", "linux"];
+      expect(run.mock.calls.map(([, plan]) => plan.argv)).toEqual([
+        [...base, "--dry-run"],
+        [...base, "--dry-run"],
+        base,
+      ]);
+    },
+  );
   it("blocks all direct changes by default, including extra arguments on reads", async () => {
     const run = vi.fn(async () => result("ready"));
     const service = makeConsole(consoleSettings({}), { run });

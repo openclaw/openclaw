@@ -38,6 +38,7 @@ export type Machine = {
   createdAt: string;
   expiresAt: string;
   environmentId?: string;
+  attached?: boolean;
 };
 export function leaseView(row: unknown): Machine {
   if (!record(row)) {

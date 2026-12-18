@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadMachines, submitSession, invoke, parseVector } from "./client.js";
+import { collection, loadMachines, submitSession, invoke, parseVector } from "./client.js";
 
 const target = { sessionKey: "agent:helper:exact", agentId: "helper" };
 const profiles = [
@@ -22,6 +22,109 @@ describe("Crabbox Control UI", () => {
     expect(view.machines.map((item) => item.id)).toEqual(["worker-3"]);
     expect(view.profiles.map((item) => item.id)).toEqual(["cli"]);
     expect(request).toHaveBeenCalledWith("environments.list", {});
+  });
+  it("enables attachment controls only on the current session's open Crabbox", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({
+        environments: [
+          ...environments,
+          { id: "dispatched", worker: { providerId: "crabbox", state: "ready" } },
+        ],
+      })
+      .mockResolvedValueOnce({
+        attachment: { environmentId: "worker-3", sessionId: "current" },
+        closed: false,
+        environment: environments[1],
+      });
+    const view = await loadMachines(request, target, "current");
+    expect(request).toHaveBeenCalledWith("environments.session.status", target);
+    expect(view.machines.map((row) => [row.environmentId, row.attached])).toEqual([
+      ["worker-3", true],
+      ["dispatched", false],
+    ]);
+  });
+  it.each([
+    { attachment: null },
+    {
+      attachment: { environmentId: "worker-3", sessionId: "other" },
+      closed: false,
+      environment: environments[1],
+    },
+    {
+      attachment: { environmentId: "worker-3", sessionId: "current" },
+      closed: true,
+      environment: environments[1],
+    },
+    {
+      attachment: { environmentId: "worker-3", sessionId: "current" },
+      closed: false,
+      environment: environments[0],
+    },
+    new Error("Not available"),
+  ])("keeps unattached workers visible without offering attachment actions: %o", async (status) => {
+    const request = vi.fn().mockResolvedValueOnce({ environments });
+    if (status instanceof Error) {
+      request.mockRejectedValueOnce(status);
+    } else {
+      request.mockResolvedValueOnce(status);
+    }
+    const { machines } = await loadMachines(request, target, "current");
+    expect(machines).toMatchObject([{ environmentId: "worker-3", attached: false }]);
+  });
+  it("keeps a failed process's output, status and activity handle but rejects tool refusals", async () => {
+    const details = {
+      operationId: "op",
+      ok: false,
+      state: "failed",
+      code: 1,
+      stdout: "test details",
+      stderr: "one failure",
+    };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, output: { details } })
+      .mockResolvedValueOnce({
+        ok: true,
+        output: { details: { ok: false, error: "Not allowed" }, isError: true },
+      });
+    await expect(
+      invoke(request, target, "crabbox_activity", { action: "get", operationId: "op" }),
+    ).resolves.toEqual(details);
+    await expect(invoke(request, target, "crabbox_run", { action: "run" })).rejects.toThrow(
+      "Not allowed",
+    );
+  });
+  it("parses stdout across page boundaries without mixing CLI warnings into JSON", async () => {
+    const row = { id: "lease", name: "z".repeat(25000) };
+    const json = JSON.stringify({ leases: [row] });
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        operationId: "op",
+        stdout: json.slice(0, 24000),
+        stderr: "",
+        nextOffset: 24000,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        operationId: "op",
+        stdout: json.slice(24000),
+        stderr: "warning",
+      });
+    const ui = { call, current: () => true };
+    await expect(collection(ui, { action: "list" }, "leases")).resolves.toEqual([row]);
+    expect(call).toHaveBeenLastCalledWith({ action: "get", operationId: "op", offset: 24000 });
+  });
+  it.each([
+    { ok: false, stderr: "not available", data: { leases: [] } },
+    { ok: true, droppedBytes: 10, stdout: "[]" },
+    { operationId: "op", nextOffset: 0, stdout: "[]" },
+  ])("does not show failed or partial inventories as empty fleets: %o", async (part) => {
+    const ui = { call: vi.fn().mockResolvedValue(part), current: () => true };
+    await expect(collection(ui, { action: "list" }, "leases")).rejects.toThrow();
+    expect(ui.call).toHaveBeenCalledTimes(1);
   });
   it("passes write actions through the existing tool with its exact session and environment", async () => {
     const request = vi.fn().mockResolvedValue({

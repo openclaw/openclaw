@@ -2,7 +2,7 @@
 
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { record, scalar, type Machine } from "../src/console/lease.js";
+import { scalar, type Machine } from "../src/console/lease.js";
 import type { Inventory, Launch, Params, Target } from "./client.js";
 import { parseVector } from "./client.js";
 import type { Control } from "./editor.js";
@@ -305,7 +305,16 @@ function Machines(props: FleetProps) {
                   </div>
                   <Show when={canManage()}>
                     {row.environmentId ? (
-                      <Attached row={row} send={props.session} pending={props.pending} />
+                      <Show
+                        when={row.attached}
+                        fallback={
+                          <span class="cb-hint">
+                            Managed worker. Open its conversation to manage it.
+                          </span>
+                        }
+                      >
+                        <Attached row={row} send={props.session} pending={props.pending} />
+                      </Show>
                     ) : (
                       <div class="cb-row">
                         <For
@@ -529,28 +538,4 @@ export function Records(props: { ui: Control; tab: string; rows: Params[] }) {
       </div>
     </section>
   );
-}
-export async function collection(ui: Control, input: Params, key: string) {
-  const response = await ui.call(input);
-  if (response.droppedBytes) {
-    throw new Error("Output truncated. Narrow the query or increase the configured output limit.");
-  }
-  let data = response.data ?? response[key];
-  let offset = response.nextOffset;
-  let output = scalar(response.output ?? response.stdout ?? "");
-  while (ui.current() && typeof offset === "number" && output.length < 4 * 1024 * 1024) {
-    const part = await ui.call({ action: "get", operationId: response.operationId, offset });
-    output += scalar(part.output ?? "");
-    offset = part.nextOffset;
-  }
-  if (!data && output) {
-    data = JSON.parse(output);
-  }
-  if (record(data)) {
-    data = data[key] ?? data.machines;
-  }
-  if (!Array.isArray(data) || !data.every(record)) {
-    throw new Error("Unexpected collection from the Crabbox CLI.");
-  }
-  return data;
 }

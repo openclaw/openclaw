@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { resolveCrabboxBinary } from "../crabbox-binary.js";
 import { record } from "./lease.js";
-import { unsafeText } from "./plan.js";
+import { identifier, unsafeText } from "./plan.js";
 
 export type ConsoleSettings = {
   mode: "observe" | "review" | "guarded";
@@ -39,10 +39,7 @@ export function consoleSettings(raw: unknown): ConsoleSettings {
   if (mode !== "observe" && (!workspace || cwd === homedir() || resolve(cwd, "..") === cwd)) {
     throw new Error("Choose a trusted project directory before enabling reviewed operations.");
   }
-  if (
-    provider !== undefined &&
-    (typeof provider !== "string" || !/^[a-z0-9][a-z0-9_.+-]{0,159}$/iu.test(provider))
-  ) {
+  if (provider !== undefined && (typeof provider !== "string" || !identifier.test(provider))) {
     throw new Error("Invalid provider name.");
   }
   if (mode === "guarded" && (!guardedRun || !provider)) {

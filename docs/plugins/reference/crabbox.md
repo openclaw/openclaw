@@ -121,8 +121,9 @@ sensitive output do not belong in tool inputs or transcripts. Changes require
 [one-time plugin approval](/plugins/plugin-permission-requests). Cleanup
 previews by default. Sign-in and interactive SSH return terminal instructions.
 
-**Activity** shows the last 32 operations for this session, retained in memory
-for up to 30 minutes after completion. Canceling a local command does not prove
+**Activity** shows up to 32 operations per session for 30 minutes after
+completion. The Gateway keeps up to 128 operations in memory across sessions,
+evicting the oldest completed results first. Canceling a local command does not prove
 the remote machine was released. Refresh **Fleet** before retrying interrupted
 work. **History** reads records kept by the Crabbox CLI.
 

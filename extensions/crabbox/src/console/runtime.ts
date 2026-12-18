@@ -32,7 +32,10 @@ type Operation = {
   progress?: string;
   result?: CallResult;
   controller: AbortController;
+  cancelExpiry?: () => void;
 };
+const perSession = 32;
+const historyLimit = 128;
 const keepMs = 30 * 60_000;
 const reviewMs = 120_000;
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -64,14 +67,15 @@ function page(result: CallResult, offset = 0) {
   if (!offset && stdout.length + stderr.length <= limit) {
     return { ...meta, stderr, ...(data === undefined ? { stdout } : { data }) };
   }
-  const output = [stdout, stderr].filter(Boolean).join("\n");
-  const end = Math.min(offset + limit, output.length);
+  const totalChars = stdout.length + stderr.length;
+  const end = Math.min(offset + limit, totalChars);
   return {
     ...meta,
-    output: output.slice(offset, end),
+    stdout: stdout.slice(offset, end),
+    stderr: stderr.slice(Math.max(0, offset - stdout.length), Math.max(0, end - stdout.length)),
     offset,
-    totalChars: output.length,
-    ...(end < output.length ? { nextOffset: end } : {}),
+    totalChars,
+    ...(end < totalChars ? { nextOffset: end } : {}),
   };
 }
 function detail(op: Operation, offset = 0) {
@@ -122,6 +126,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     }
     for (const [key, item] of operations) {
       if (item.finishedAt && now - item.finishedAt >= keepMs) {
+        item.cancelExpiry?.();
         operations.delete(key);
       }
     }
@@ -147,9 +152,12 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     }
   }
   async function dryRun(spec: Plan, abort: AbortSignal) {
+    if (!spec.cleanupPreview) {
+      throw new Error("Cleanup requires a read-only preview.");
+    }
     const result = await run(
       config,
-      { ...spec, action: "cleanup preview", argv: [...spec.argv, "--dry-run"], timeoutSeconds: 12 },
+      { ...spec, action: "cleanup preview", argv: spec.cleanupPreview, timeoutSeconds: 12 },
       abort,
     );
     const evidence = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
@@ -326,18 +334,22 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     };
   }
   function add(who: Execution, spec: Plan) {
-    if (operations.size >= 32) {
-      const oldest = [...operations.values()]
-        .filter((op) => op.finishedAt)
+    const owner = ownerFor(who);
+    const all = [...operations.values()];
+    const owned = all.filter((op) => op.owner === owner);
+    if (owned.length >= perSession || all.length >= historyLimit) {
+      const oldest = (owned.length >= perSession ? owned : all)
+        .filter((op) => op.finishedAt !== undefined)
         .toSorted((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0))[0];
       if (!oldest) {
         throw new Error("Too many concurrent operations.");
       }
+      oldest.cancelExpiry?.();
       operations.delete(oldest.operationId);
     }
     const op: Operation = {
       operationId: randomUUID(),
-      owner: ownerFor(who),
+      owner,
       action: spec.action,
       controller: new AbortController(),
       startedAt: Date.now(),
@@ -349,13 +361,13 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     op.result = result;
     op.finishedAt = Date.now();
     op.progress = undefined;
-    deps.scheduler?.schedule({
+    op.cancelExpiry = deps.scheduler?.schedule({
       id: "expire:" + op.operationId,
       delayMs: keepMs,
       run: () => {
         operations.delete(op.operationId);
       },
-    });
+    })?.cancel;
   }
   async function perform(
     op: Operation,
@@ -549,6 +561,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     close() {
       shutdown.abort();
       tickets.clear();
+      for (const op of operations.values()) {
+        op.cancelExpiry?.();
+      }
       operations.clear();
     },
   };

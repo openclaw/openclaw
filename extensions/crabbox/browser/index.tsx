@@ -12,6 +12,7 @@ import { planCommand } from "../src/console/plan.js";
 import { createPanelTrigger, type ToolActivity } from "./auto-panel.js";
 import {
   boundTarget,
+  collection,
   dispatchProfile,
   loadMachines,
   submitCli,
@@ -23,7 +24,7 @@ import {
 } from "./client.js";
 import { Editor, type Control } from "./editor.js";
 import { Button, Icon, Mini, Notice, Result, errorText, type IconName } from "./elements.js";
-import { collection, Fleet, Records } from "./fleet.js";
+import { Fleet, Records } from "./fleet.js";
 import "./style.css";
 
 const sections: [string, string, IconName][] = [
@@ -56,6 +57,7 @@ function Console(props: {
   signal: AbortSignal;
   presented: () => boolean;
   activity?: { current: () => ToolActivity | undefined };
+  sessionId?: string;
 }) {
   const { host, target, variant, signal, tab: firstTab } = untrack(() => props);
   const page = variant === "page",
@@ -146,7 +148,11 @@ function Console(props: {
       }
       let data: Loaded;
       if (next === "fleet") {
-        const inventory = await loadMachines(request);
+        const inventory = await loadMachines(
+          request,
+          host.connection.canAdmin && host.connection.canWrite ? target : undefined,
+          props.sessionId,
+        );
         const machines: Machine[] = [...inventory.machines];
         let note = "";
         if (current() && id === generation && ui.mode !== "off") {
@@ -547,8 +553,10 @@ function mount<T extends object>(
       const target = boundTarget(host, bound(context.props));
       const requested = tab?.(context.props);
       const initial = requested === "commands" ? "commands" : "fleet";
+      const sessionId = host.sessions.rows.find((row) => row.key === target.sessionKey)?.sessionId;
       const identity = JSON.stringify([
         target,
+        sessionId,
         initial,
         host.connection.connected,
         host.connection.canRead,
@@ -567,6 +575,7 @@ function mount<T extends object>(
               host={host}
               signal={signal}
               target={target}
+              sessionId={sessionId}
               variant={variant}
               tab={initial}
               presented={() => context.presented}

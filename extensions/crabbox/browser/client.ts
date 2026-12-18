@@ -16,8 +16,33 @@ export function boundTarget(host: ControlUiHost, bound?: Target): Target {
   return { sessionKey, agentId };
 }
 
-export async function loadMachines(request: Request) {
+async function attachedEnvironment(request: Request, target: Target, sessionId?: string) {
+  const status = await request("environments.session.status", target).catch(() => undefined);
+  if (
+    !record(status) ||
+    status.closed !== false ||
+    !record(status.attachment) ||
+    !record(status.environment)
+  ) {
+    return undefined;
+  }
+  const { attachment, environment } = status;
+  return typeof attachment.sessionId === "string" &&
+    attachment.sessionId &&
+    (!sessionId || attachment.sessionId === sessionId) &&
+    attachment.environmentId === environment.id &&
+    record(environment.worker) &&
+    environment.worker.providerId === "crabbox"
+    ? attachment.environmentId
+    : undefined;
+}
+
+export async function loadMachines(request: Request, target?: Target, sessionId?: string) {
   const response = await request<EnvironmentsListResult>("environments.list", {});
+  const attached =
+    target?.sessionKey && response.environments.some((env) => env.worker?.providerId === "crabbox")
+      ? await attachedEnvironment(request, target, sessionId)
+      : undefined;
   const machines = response.environments.flatMap((env) => {
     const worker = env.worker;
     if (worker?.providerId !== "crabbox") {
@@ -34,6 +59,7 @@ export async function loadMachines(request: Request) {
           machineClass: worker.profileId,
         }),
         environmentId: env.id,
+        attached: env.id === attached,
         leaseId: worker.leaseId,
       },
     ];
@@ -72,7 +98,10 @@ export async function invoke(
   const lines = Array.isArray(result.content)
     ? result.content.flatMap((c) => (record(c) && typeof c.text === "string" ? [c.text] : []))
     : [];
-  if (result.isError === true || data.ok === false) {
+  const completed =
+    typeof data.operationId === "string" &&
+    (data.state === "failed" || data.state === "timed_out" || data.state === "cancelled");
+  if (result.isError === true || (data.ok === false && !completed)) {
     throw new Error(
       scalar(data.error || data.stderr || lines.join("\n") || "Crabbox command failed."),
     );
@@ -91,6 +120,55 @@ export function submitCli(request: Request, target: Target, args: Params) {
       : describeAction(args.action).tool;
   return invoke(request, target, name, args);
 }
+export async function collection(
+  ui: { current: () => boolean; call: (input: Params) => Promise<Params> },
+  input: Params,
+  key: string,
+) {
+  let part = await ui.call(input);
+  const operationId = part.operationId;
+  let data = part.data ?? part[key];
+  const chunks: string[] = [];
+  let offset = 0;
+  for (;;) {
+    if (part.ok === false) {
+      throw new Error(scalar(part.stderr || part.error || "Crabbox command failed."));
+    }
+    if (part.droppedBytes) {
+      throw new Error(
+        "Output truncated. Narrow the query or increase the configured output limit.",
+      );
+    }
+    chunks.push(scalar(part.stdout ?? part.output));
+    if (part.nextOffset === undefined) {
+      break;
+    }
+    const next = part.nextOffset;
+    if (
+      !ui.current() ||
+      typeof operationId !== "string" ||
+      typeof next !== "number" ||
+      !Number.isSafeInteger(next) ||
+      next <= offset ||
+      chunks.length > 200
+    ) {
+      throw new Error("Incomplete Crabbox inventory. Refresh and try again.");
+    }
+    offset = next;
+    part = await ui.call({ action: "get", operationId, offset });
+  }
+  if (data === undefined && chunks[0]) {
+    data = JSON.parse(chunks.join(""));
+  }
+  if (record(data)) {
+    data = data[key] ?? data.machines;
+  }
+  if (!Array.isArray(data) || !data.every(record)) {
+    throw new Error("Unexpected collection from the Crabbox CLI.");
+  }
+  return data;
+}
+
 export function parseVector(value: string): string[] {
   const str = value.trim();
   if (!str) {
