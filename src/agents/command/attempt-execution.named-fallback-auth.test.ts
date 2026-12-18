@@ -604,7 +604,6 @@ it("preserves an unloaded command account preference without loading credentials
   });
   expect(
     resolveCommandAuthProfileSelection({
-      agentDir: root,
       sessionEntry: entry,
       providerOverride: "account-primary",
       modelOverride: "primary",
