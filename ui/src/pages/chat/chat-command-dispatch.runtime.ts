@@ -375,6 +375,9 @@ export async function executeQueuedChatCommand(
     }
     state.outcomes.set(item.id, result);
     state.pendingOptions.delete(item.id);
+    if (result === "storage-failed") {
+      return "stop";
+    }
     if (result !== "sent") {
       return "blocked";
     }

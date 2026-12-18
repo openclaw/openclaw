@@ -710,7 +710,7 @@ export async function handleSendChat(
           storageMode: admittedDurably ? "durable" : "memory",
         }),
     );
-    return sendResult !== "failed";
+    return sendResult !== "failed" && sendResult !== "storage-failed";
   };
   const accepted = await withChatSubmitGuard(
     host,

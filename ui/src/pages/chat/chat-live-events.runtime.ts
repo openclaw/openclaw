@@ -29,6 +29,8 @@ import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import {
   requiresChatInputConsumption,
   retireDeliveredQueuedUserTurn,
+  reportChatQueueStorageFailure,
+  chatOfflineQueueStorageError,
 } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshChatModelAuthStatus } from "./chat-state-refresh.ts";
@@ -164,7 +166,7 @@ function applyPageGatewayEvent(
       (payload.state === "final" || payload.state === "aborted" || payload.state === "error")
         ? payload
         : undefined;
-    const apply = () =>
+    const apply = (resumeOutbox = true) =>
       chatRunPresentation(state).batch(
         () => {
           const sessionMatches = Boolean(
@@ -235,7 +237,7 @@ function applyPageGatewayEvent(
             replayPendingSessionMessageReload(state, payload, isPresented);
           }
           if (terminalPayload) {
-            void resumeStoredChatOutboxes(state, event);
+            if (resumeOutbox) void resumeStoredChatOutboxes(state, event);
             if (sessionMatches) {
               if (isPresented()) {
                 refreshSessionWorkspace(
@@ -276,7 +278,17 @@ function applyPageGatewayEvent(
     });
     const finish = (outcome: Awaited<typeof retirement>) => {
       if (outcome !== "stale" && state.connectionEpoch === connectionEpoch && ownerIsCurrent()) {
-        apply();
+        // Terminal rendering survives a failed retirement, but that failure cannot wake siblings.
+        apply(outcome !== "storage-failed");
+        if (outcome === "storage-failed") {
+          reportChatQueueStorageFailure(
+            state,
+            scope.sessionKey,
+            scope.agentId,
+            chatOfflineQueueStorageError(),
+            { routingSessionKey: terminalPayload.sessionKey },
+          );
+        }
       }
     };
     if (retirement instanceof Promise) {

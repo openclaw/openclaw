@@ -49,7 +49,7 @@ import {
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { isChatBusy } from "./run-lifecycle.ts";
 
-export type QueuedChatSendResult = "sent" | "pending" | "failed";
+export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
@@ -243,7 +243,16 @@ async function drainStoredChatOutbox(
     };
     const review = readReview(host, route, outbox.agentId);
     if (review?.providerReview) {
-      holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? outbox.agentId);
+      if (!holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? outbox.agentId)) {
+        surfaceChatDeliveryFailure(
+          host,
+          outbox.sessionKey,
+          outbox.agentId,
+          chatOfflineQueueStorageError(),
+          { routingSessionKey },
+        );
+        return stop();
+      }
       blockRoute();
       continue;
     }
@@ -323,22 +332,31 @@ async function drainStoredChatOutbox(
           executeQueuedCommand = executeQueuedChatCommand;
         } catch (error) {
           const currentHost = currentLoadOwner();
-          if (currentHost && itemIsCurrent(currentHost)) {
-            const message = formatUiError(error);
-            const updated = updateQueuedMessage(currentHost, item.id, (entry) => ({
-              ...entry,
-              sendState: "failed",
-              sendError: message,
-            }));
-            surfaceChatDeliveryFailure(
-              currentHost,
-              outbox.sessionKey,
-              outbox.agentId,
-              updated ? message : chatOfflineQueueStorageError(),
-              { routingSessionKey, presentationSessionKey: currentHost.sessionKey },
-            );
+          if (!currentHost || !itemIsCurrent(currentHost)) {
+            return stop();
           }
-          return stop();
+          const message = formatUiError(error);
+          const updated = updateQueuedMessage(currentHost, item.id, (entry) => ({
+            ...entry,
+            sendState: "failed",
+            sendError: message,
+          }));
+          surfaceChatDeliveryFailure(
+            currentHost,
+            outbox.sessionKey,
+            outbox.agentId,
+            updated ? message : chatOfflineQueueStorageError(),
+            { routingSessionKey, presentationSessionKey: currentHost.sessionKey },
+          );
+          if (!updated) {
+            return stop();
+          }
+          // A recorded command failure blocks its route, not unrelated inputs or fresh peer wakes.
+          lane.freshAdmissions.delete(item.id);
+          lane.pendingOptions.delete(item.id);
+          lane.outcomes.set(item.id, "failed");
+          blockRoute();
+          continue;
         } finally {
           lane.commandLoad = undefined;
         }
@@ -425,6 +443,9 @@ async function drainStoredChatOutbox(
     }
     lane.outcomes.set(item.id, result);
     lane.pendingOptions.delete(item.id);
+    if (result === "storage-failed") {
+      return stop();
+    }
     if (result === "pending") {
       const current = readChatOutboxLane(host, scope)?.queue.find((entry) => entry.id === item.id);
       if (

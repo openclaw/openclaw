@@ -305,7 +305,8 @@ class ChatOutboxGatewayOwner {
             return;
           }
           if (result.status === "ready") {
-            if (!this.adoptPayload(host, item, result.update)) {
+            const adopted = this.adoptPayload(host, item, result.update);
+            if (!adopted || typeof adopted === "string") {
               return;
             }
           } else {
@@ -493,7 +494,11 @@ class ChatOutboxGatewayOwner {
     this.syncHost(host);
     return current;
   }
-  adoptPayload(host: Host, source: ChatQueueItem, update: PayloadUpdate): ChatQueueItem | null {
+  adoptPayload(
+    host: Host,
+    source: ChatQueueItem,
+    update: PayloadUpdate,
+  ): ChatQueueItem | "storage-failed" | "superseded" | null {
     if (this.ownerGatewayKey !== outboxOwnerKey(host)) {
       return null;
     }
@@ -509,11 +514,14 @@ class ChatOutboxGatewayOwner {
     const changed =
       durable.attachmentPayload?.key !== next.attachmentPayload?.key ||
       durable.attachmentStorageError !== next.attachmentStorageError;
+    let committed = false;
     if (changed) {
-      const committed = { ...durable, ...update };
+      const committedItem = { ...durable, ...update };
       const key = storedChatOutboxScopeKey(scope);
       const live = this.live.get(key)?.get(source.id);
       const rebase = () => {
+        // Notifications may replace the input; record the payload handoff before they run.
+        committed = true;
         // Storage notification reads live receipts synchronously; rebase only the still-owned one.
         if (live && this.live.get(key)?.get(source.id) === live) {
           live.item = { ...live.item, ...update };
@@ -526,19 +534,35 @@ class ChatOutboxGatewayOwner {
         !updateStoredChatComposerQueueItems(
           host,
           scope.sessionKey,
-          [{ expected: durable, next: committed }],
+          [{ expected: durable, next: committedItem }],
           scope.agentId,
           undefined,
           rebase,
         )
       ) {
-        return null;
+        if (committed) return "superseded";
+        const retained = this.durable(host, source.id)?.queue.find((item) => item.id === source.id);
+        // A successful write can outlive a failed verification read; its referenced bytes stay owned.
+        if (
+          retained?.attachmentPayload?.key === next.attachmentPayload?.key &&
+          next.attachmentPayload
+        ) {
+          return "superseded";
+        }
+        // A concurrent edit rejects the old copy; unchanged custody means the write itself failed.
+        return retained &&
+          sameQueuedDeliveryVersion(retained, durable) &&
+          samePayloadInput(source, retained, update)
+          ? "storage-failed"
+          : null;
       }
     }
     const latest = this.locate(host, source.id);
     return latest && samePayloadInput(source, latest.item, update)
       ? this.keep(host, latest.scope, { ...latest.item, ...update })
-      : null;
+      : committed
+        ? "superseded"
+        : null;
   }
 
   update(

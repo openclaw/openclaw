@@ -509,3 +509,84 @@ describe("terminal queued-turn ownership", () => {
     expect(cached).toContain("First-thread terminal reply");
   });
 });
+
+describe("terminal retirement commit", () => {
+  useChatSendBrowserFixture();
+  it.each([false, true])(
+    "renders the terminal reply but only wakes queues after retirement commits (refused: %s)",
+    async (refuseWrite) => {
+      pendingImport.release();
+      const [
+        { makeChatHost },
+        { admitHostQueueItems },
+        { chatOutboxOwner },
+        { queued },
+        { handleChatLiveEvent },
+        actions,
+        { storageTargetForComposer },
+        { chatOfflineQueueStorageError },
+      ] = await Promise.all([
+        import("./chat-host.test-support.ts"),
+        import("./chat-outbox-recovery.test-support.ts"),
+        import("./chat-outbox-owner.ts"),
+        import("./chat-thread-fixtures.test-support.ts"),
+        import("./chat-live-events.runtime.ts"),
+        import("./chat-send-actions.ts"),
+        import("../../lib/chat/outbox-store.ts"),
+        import("./chat-send-support.ts"),
+      ]);
+      const host = makeChatHost({
+        sessionKey: "agent:main:main",
+        currentSessionId: "selected-session",
+        chatRunId: "terminal-run",
+        chatQueue: [
+          queued("terminal-input", "Accepted input", 1, "sending", {
+            sendRunId: "terminal-run",
+            sendAttempts: 1,
+          }),
+        ],
+        requestHandlers: {},
+      });
+      admitHostQueueItems(host);
+      const owner = chatOutboxOwner(host);
+      onTestFinished(owner.subscribe(host));
+      const state = Object.assign(host, {
+        knownAgentRunIds: new Set(),
+        waitingApprovalStatuses: new Map(),
+        waitingApprovalResolvedIds: new Set(),
+        guardianNotices: [],
+        compactionStatus: null,
+      }) as unknown as ChatPageHost;
+      const resume = vi.spyOn(actions, "resumeStoredChatOutboxes").mockResolvedValue(undefined);
+      const key = storageTargetForComposer(host).key;
+      const original = sessionStorage.setItem.bind(sessionStorage);
+      let refused = false;
+      const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+        if (refuseWrite && !refused && target === key) {
+          refused = true;
+          throw new DOMException("Storage unavailable", "QuotaExceededError");
+        }
+        original(target, value);
+      });
+      try {
+        handleChatLiveEvent(state, {
+          type: "event",
+          event: "chat",
+          payload: {
+            sessionKey: host.sessionKey,
+            runId: "terminal-run",
+            state: "final",
+            message: { role: "assistant", content: "Terminal reply" },
+          },
+        });
+        await vi.dynamicImportSettled();
+        expect(JSON.stringify(state.chatMessages)).toContain("Terminal reply");
+        expect(resume).toHaveBeenCalledTimes(refuseWrite ? 0 : 1);
+        if (refuseWrite) expect(state.chatError).toBe(chatOfflineQueueStorageError());
+      } finally {
+        resume.mockRestore();
+        writer.mockRestore();
+      }
+    },
+  );
+});

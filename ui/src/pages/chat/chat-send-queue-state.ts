@@ -39,6 +39,7 @@ import {
   storedChatSendHoldReason,
   surfaceChatDeliveryFailure,
   chatOfflineQueueStorageError,
+  reportChatQueueStorageFailure,
 } from "./chat-send-support.ts";
 import {
   getPendingChatPickerPatch,
@@ -74,7 +75,11 @@ export function waitForQueuedChatHistory(
   queuedSessionKey: string,
   options?: QueuedChatSendOptions,
 ):
-  | Promise<{ item: ChatQueueItem; expectedLeafEntryId: string | null | undefined } | null>
+  | Promise<
+      | { item: ChatQueueItem; expectedLeafEntryId: string | null | undefined }
+      | "storage-failed"
+      | null
+    >
   | undefined {
   const sessionKey = item.sessionKey ?? queuedSessionKey;
   const ownsTarget = () =>
@@ -132,6 +137,7 @@ export function waitForQueuedChatHistory(
       const retained = readQueuedMessageById(host, current.id);
       if (retained && sameQueuedDeliveryVersion(retained, current)) {
         setChatError(host, chatOfflineQueueStorageError());
+        return "storage-failed" as const;
       }
       return null;
     }
@@ -168,6 +174,17 @@ export function finishChatDeliveryAdmission(
   options?: QueuedChatSendOptions,
 ): ChatQueueItem | QueuedChatSendResult {
   const setState = deliveryStateWriter(host, storageMode, item.id);
+  const storageFailed = () =>
+    reportChatQueueStorageFailure(
+      host,
+      item.sessionKey ?? host.sessionKey,
+      item.agentId,
+      chatOfflineQueueStorageError(),
+      {
+        routingSessionKey: item.routingSessionKey,
+        presentationSessionKey: options?.routingSessionKey,
+      },
+    );
   const located = chatOutboxOwner(host).locate(host, item.id);
   const current = located?.item;
   if (!current || !located) {
@@ -187,8 +204,7 @@ export function finishChatDeliveryAdmission(
       options?.routingSessionKey,
     );
   if (!hasValidQueuedRoutingSessionKey(current, scope)) {
-    setState("held", t("chat.queue.destinationMismatch"));
-    return "pending";
+    return setState("held", t("chat.queue.destinationMismatch")) ? "pending" : storageFailed();
   }
   if (
     current.sendState === "held" ||
@@ -202,7 +218,9 @@ export function finishChatDeliveryAdmission(
   }
   if (current.workContextUnavailable) {
     const error = t("chat.messages.attachedContext.restoreFailed");
-    setState("failed", error);
+    if (!setState("failed", error)) {
+      return storageFailed();
+    }
     surfaceChatDeliveryFailure(host, route, current.agentId, error, {
       routingSessionKey,
       presentationSessionKey: options?.routingSessionKey,
@@ -213,8 +231,9 @@ export function finishChatDeliveryAdmission(
     routingSessionKey === undefined ? storedChatProviderReviewRow : chatProviderReviewRow;
   const review = readReview(host, route, current.agentId);
   if (review?.providerReview) {
-    holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? current.agentId);
-    return "pending";
+    return holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? current.agentId)
+      ? "pending"
+      : storageFailed();
   }
   const sendsDuringActiveRun = Boolean(current.queueMode || options?.allowActiveRunSend);
   if (
@@ -233,17 +252,7 @@ export function finishChatDeliveryAdmission(
   ) {
     const parked = setState(reconnectSafeQueuedSendState(host));
     if (!parked) {
-      surfaceChatDeliveryFailure(
-        host,
-        scope.sessionKey,
-        current.agentId,
-        chatOfflineQueueStorageError(),
-        {
-          routingSessionKey: item.routingSessionKey,
-          presentationSessionKey: options?.routingSessionKey,
-        },
-      );
-      return "failed";
+      return storageFailed();
     }
     return "pending";
   }
@@ -269,7 +278,7 @@ export async function settleDeliverySettings(
       options?.routingSessionKey,
     );
   const reportStorageFailure = () =>
-    surfaceChatDeliveryFailure(
+    reportChatQueueStorageFailure(
       host,
       queueSessionKey,
       item.agentId,
@@ -292,7 +301,7 @@ export async function settleDeliverySettings(
     if (current?.sendState !== "waiting-model") {
       current = setState("waiting-model");
       if (!current) {
-        reportStorageFailure();
+        return reportStorageFailure();
       }
     }
     const ready = await pendingSettings;
@@ -308,7 +317,7 @@ export async function settleDeliverySettings(
       const restored =
         routeVisible(current.agentId) && restoreRejectedChatDelivery(host, current, options);
       if (!restored && !setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
-        reportStorageFailure();
+        return reportStorageFailure();
       }
       return "failed";
     }
@@ -318,8 +327,7 @@ export async function settleDeliverySettings(
     current = setState(reconnectSafeQueuedSendState(host));
   }
   if (!current) {
-    reportStorageFailure();
-    return "failed";
+    return reportStorageFailure();
   }
   return deliver(current);
 }

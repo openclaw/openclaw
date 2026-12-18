@@ -45,6 +45,7 @@ import {
 import { requestChatSend, requestStoredChatSend } from "./chat-send-request.ts";
 import {
   chatOfflineQueueStorageError,
+  reportChatQueueStorageFailure,
   retireDeliveredQueuedUserTurn,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
@@ -129,7 +130,7 @@ export async function sendPreparedChatQueueItem(
             sendState: host.connected && host.client ? "sending" : "waiting-reconnect",
             sessionKey,
             agentId: item.agentId ?? scopedAgentIdForSession(host, sessionKey),
-          })) ?? "pending";
+          })) ?? "storage-failed";
       }
       if (typeof prepared === "string") {
         setChatError(host, chatOfflineQueueStorageError());
@@ -147,8 +148,15 @@ export async function sendPreparedChatQueueItem(
       const attachments =
         (queued.attachmentPayload ? queued.attachments : prepared.attachments) ?? [];
       if (!message && attachments.length === 0) {
-        chatOutboxOwner(host).remove(host, id);
-        return "sent";
+        return chatOutboxOwner(host).remove(host, id)
+          ? "sent"
+          : reportChatQueueStorageFailure(
+              host,
+              queueSessionKey,
+              prepared.agentId,
+              chatOfflineQueueStorageError(),
+              { routingSessionKey, presentationSessionKey: options?.routingSessionKey },
+            );
       }
       const sessionKey = prepared.sessionKey ?? host.sessionKey;
       const scope = { sessionKey, ...(prepared.agentId ? { agentId: prepared.agentId } : {}) };
@@ -161,10 +169,18 @@ export async function sendPreparedChatQueueItem(
           presentationSessionKey: options?.routingSessionKey,
         });
       const setState = deliveryStateWriter(host, storageMode, id);
+      const storageFailed = () =>
+        reportChatQueueStorageFailure(
+          host,
+          sessionKey,
+          prepared.agentId,
+          chatOfflineQueueStorageError(),
+          { routingSessionKey, presentationSessionKey: options?.routingSessionKey },
+        );
       if (options?.target) {
         const access = readChatResetTargetAccess(host, options.target);
         if (!access.allowed) {
-          setState("failed", access.reason);
+          if (!setState("failed", access.reason)) return storageFailed();
           reportFailure(access.reason);
           return "failed";
         }
@@ -175,8 +191,7 @@ export async function sendPreparedChatQueueItem(
           return "failed";
         }
         if (!waiting) {
-          setState("failed", chatOfflineQueueStorageError());
-          reportFailure(chatOfflineQueueStorageError());
+          return storageFailed();
         }
         return "pending";
       }
@@ -184,7 +199,7 @@ export async function sendPreparedChatQueueItem(
       const attachmentError = attachmentBatchRejection(attachments, host.hello?.policy);
       if (attachmentError !== undefined) {
         if (!restoreRejectedChatDelivery(host, prepared, options)) {
-          setState("failed", attachmentError);
+          if (!setState("failed", attachmentError)) return storageFailed();
         }
         reportFailure(attachmentError);
         return "failed";
@@ -207,8 +222,7 @@ export async function sendPreparedChatQueueItem(
         agentId: prepared.agentId,
       }));
       if (!sendingItem) {
-        reportFailure(chatOfflineQueueStorageError());
-        return "pending";
+        return storageFailed();
       }
       const recoverNativeRuntime =
         allowNativeRecovery && isVisible()
@@ -244,7 +258,7 @@ export async function sendPreparedChatQueueItem(
 
       try {
         if (options?.canDispatch && !options.canDispatch()) {
-          setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR);
+          if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) return storageFailed();
           reportFailure(INTERRUPTED_SETTINGS_WAIT_ERROR);
           return "failed";
         }
@@ -306,8 +320,7 @@ export async function sendPreparedChatQueueItem(
         }
         if (isTerminalFailureChatSendAck(ack)) {
           if (ack.stopReason === "restart" && storageMode === "durable") {
-            setState("waiting-reconnect");
-            return "pending";
+            return setState("waiting-reconnect") ? "pending" : storageFailed();
           }
           const error = formatTerminalChatSendAckError(ack, "chat");
           if (steerSubmission) {
@@ -317,9 +330,7 @@ export async function sendPreparedChatQueueItem(
           const restoreCommand =
             options?.restoreOnTerminalFailure === true &&
             restoreRejectedChatDelivery(host, prepared, options);
-          if (!restoreCommand) {
-            setState("failed", error);
-          }
+          const failureSaved = restoreCommand || Boolean(setState("failed", error));
           if (isVisible()) {
             const projectionScope = readChatSessionProjectionScope(host, {
               sessionKey: route,
@@ -343,6 +354,7 @@ export async function sendPreparedChatQueueItem(
               armLocalTerminalReconcile: (!host.chatRunId || ownsLocalRun) && ack.runId === runId,
             });
           }
+          if (!failureSaved) return storageFailed();
           reportFailure(error, {
             inline: storageMode === "durable" && !restoreCommand,
           });
@@ -358,8 +370,9 @@ export async function sendPreparedChatQueueItem(
         const inputConsumed = ack.status === "ok" && ack.messageSeq !== undefined;
         const projectedMessage =
           storageMode === "memory" && !inputConsumed ? buildSubmittedUserMessage() : null;
+        let retirement: Awaited<ReturnType<typeof retireDeliveredQueuedUserTurn>> = "retired";
         if (storageMode === "durable" || inputConsumed) {
-          const retirement = await retireDeliveredQueuedUserTurn(host, runId, scope, {
+          retirement = await retireDeliveredQueuedUserTurn(host, runId, scope, {
             inputConsumed,
             routingSessionKey,
           });
@@ -371,8 +384,7 @@ export async function sendPreparedChatQueueItem(
         if (storageMode === "memory") {
           chatOutboxOwner(host).remove(host, id);
         }
-        const retirementFailed =
-          storageMode === "durable" && readQueuedMessageById(host, id) !== null;
+        const retirementFailed = retirement === "storage-failed";
         if (isVisible()) {
           const projectionScope = readChatSessionProjectionScope(host, {
             sessionKey: route,
@@ -405,9 +417,12 @@ export async function sendPreparedChatQueueItem(
               publishRunStatus: false,
               armLocalTerminalReconcile: (!host.chatRunId || ownsLocalRun) && ack.runId === runId,
             });
-            void loadChatHistory(host).then(() =>
-              flushStoredChatOutbox(host, chatOutboxDrainDependencies),
-            );
+            // A failed retirement must not schedule a new pass behind the drain's global stop.
+            if (retirement === "retired") {
+              void loadChatHistory(host).then(() =>
+                flushStoredChatOutbox(host, chatOutboxDrainDependencies),
+              );
+            }
           } else if (isNonTerminalAgentRunStatus(ack.status)) {
             const setupHeld =
               prepared.sessionId &&
@@ -433,10 +448,9 @@ export async function sendPreparedChatQueueItem(
         }
         discardChatAttachmentDataUrls(excludeComposerAttachments(host, attachments));
         if (retirementFailed) {
-          reportFailure(chatOfflineQueueStorageError());
-          return "pending";
+          return storageFailed();
         }
-        return "sent";
+        return retirement === "retained" ? "pending" : "sent";
       } catch (err) {
         if (!requestConnectionIsCurrent()) {
           return "pending";
@@ -464,12 +478,13 @@ export async function sendPreparedChatQueueItem(
           const error = formatConnectError(err);
           finishScopedChatSending(host, scope, isVisible);
           const failed = setState("failed", error);
+          if (!failed) return storageFailed();
           const canRetry = allowNativeRecovery
             ? await recoverNativeRuntime?.(restriction)
             : undefined;
           if (canRetry?.() && requestConnectionIsCurrent() && isVisible()) {
             const current = readQueuedMessageById(host, id);
-            if (!failed || !current || !sameQueuedDeliveryVersion(failed, current)) {
+            if (!current || !sameQueuedDeliveryVersion(failed, current)) {
               return "failed";
             }
             const retry = updateQueuedSendItem(host, storageMode, id, (item) => ({
@@ -479,15 +494,14 @@ export async function sendPreparedChatQueueItem(
               sessionId: restriction.recovery?.sessionId,
               sendState: "sending",
             }));
-            if (retry) {
-              return await sendQueuedChatMessage(
-                host,
-                id,
-                { ...options, canDispatch: canRetry, allowActiveRunSend: true },
-                queuedSessionKey,
-                false,
-              );
-            }
+            if (!retry) return storageFailed();
+            return await sendQueuedChatMessage(
+              host,
+              id,
+              { ...options, canDispatch: canRetry, allowActiveRunSend: true },
+              queuedSessionKey,
+              false,
+            );
           }
           const restored = restoreRejectedChatDelivery(host, prepared, options);
           reportFailure((isVisible() && host.chatError) || error, {

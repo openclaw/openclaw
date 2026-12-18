@@ -305,10 +305,10 @@ it("rebases the live receipt before synchronous payload notifications", async ()
     const durable = expectDefined(owner.locate(host, item.id)?.durable, "adopted durable copy");
     expect(durable.attachmentPayload).toEqual(ready.update.attachmentPayload);
     expect(owner.hasPendingSubmission(scope, durable)).toBe(true);
-    expect(adopted.sendState).toBe("submitting");
-    expect(owner.adoptPayload(host, current, ready.update)?.attachmentPayload).toEqual(
-      ready.update.attachmentPayload,
-    );
+    expect(adopted).toMatchObject({ sendState: "submitting" });
+    expect(owner.adoptPayload(host, current, ready.update)).toMatchObject({
+      attachmentPayload: ready.update.attachmentPayload,
+    });
     expect(observed).toEqual([true]);
   } finally {
     stop();
@@ -435,3 +435,118 @@ it("rejects public payload adoption after the gateway owner changes", async () =
   host.settings = { ...host.settings, gatewayUrl: "ws://other-payload-owner.test" };
   expect(owner.adoptPayload(host, item, ready.update)).toBeNull();
 });
+
+it("reports a refused payload adoption write without replacing its source", async () => {
+  const { host, owner, item } = await copiedQueue("refused-adoption");
+  const ready = await prepareOutboxPayload(host, item);
+  if (ready.status !== "ready") throw new Error("Expected prepared copy");
+  const key = storageTargetForComposer(host).key;
+  const before = sessionStorage.getItem(key);
+  const set = sessionStorage.setItem.bind(sessionStorage);
+  vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+    if (target === key) throw new DOMException("Storage unavailable", "QuotaExceededError");
+    set(target, value);
+  });
+  expect(owner.adoptPayload(host, item, ready.update)).toBe("storage-failed");
+  expect(sessionStorage.getItem(key)).toBe(before);
+});
+
+it("keeps a replacement made during payload adoption distinct from a storage failure", async () => {
+  const { host, owner, item, scope } = await copiedQueue("adoption-replacement");
+  const ready = await prepareOutboxPayload(host, item);
+  if (ready.status !== "ready") throw new Error("Expected prepared copy");
+  let changed = false;
+  const stop = subscribeStoredChatOutboxChanges(() => {
+    if (changed) return;
+    changed = true;
+    const current = expectDefined(owner.locate(host, item.id)?.item, "committed payload");
+    expect(
+      updateStoredChatComposerQueueItems(
+        host,
+        scope.sessionKey,
+        [{ expected: current, next: { ...current, text: "Replacement input" } }],
+        scope.agentId,
+      ),
+    ).toBe(true);
+  });
+  try {
+    expect(owner.adoptPayload(host, item, ready.update)).toBe("superseded");
+    expect(owner.locate(host, item.id)?.item.text).toBe("Replacement input");
+  } finally {
+    stop();
+  }
+});
+
+it.each(["notification", "verification"])(
+  "keeps newly adopted payload bytes after a %s interruption",
+  async (interruption) => {
+    const host = makeChatHost({
+      requestHandlers: {},
+      settings: { gatewayUrl: "ws://payload-replacement.test" },
+    });
+    const item: ChatQueueItem = {
+      id: "new-payload",
+      text: "Original input",
+      createdAt: 1,
+      sendState: "waiting-idle",
+      routingSessionKey: host.sessionKey,
+      attachments: [createStagedAttachment("new-payload-file")],
+    };
+    const admission = captureChatOutboxAdmission(host, host.sessionKey, "main");
+    expect(admitStoredChatComposerQueueItemResult(host, admission, item)).toBe("admitted");
+    const owner = chatOutboxOwner(host);
+    let changed = false;
+    const stop = subscribeStoredChatOutboxChanges(() => {
+      const current = owner.locate(host, item.id)?.item;
+      if (interruption !== "notification" || changed || !current?.attachmentPayload) return;
+      changed = true;
+      expect(
+        updateStoredChatComposerQueueItems(
+          host,
+          admission.scope.sessionKey,
+          [{ expected: current, next: { ...current, text: "Replacement input" } }],
+          admission.scope.agentId,
+        ),
+      ).toBe(true);
+    });
+    if (interruption === "verification") {
+      const key = storageTargetForComposer(host).key;
+      const set = sessionStorage.setItem.bind(sessionStorage);
+      const get = sessionStorage.getItem.bind(sessionStorage);
+      let failRead = false;
+      vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+        set(target, value);
+        if (target === key) failRead = true;
+      });
+      vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+        if (target === key && failRead) {
+          failRead = false;
+          throw new Error("Synthetic verification read failure");
+        }
+        return get(target);
+      });
+    }
+    const remove = vi.spyOn(payloadStore, "removeOutboxPayloads");
+    try {
+      expect(await prepareQueuedChatPayload(host, item, host.sessionKey)).toBe("pending");
+      const retained = expectDefined(owner.locate(host, item.id)?.item, "replacement input");
+      const reference = expectDefined(retained.attachmentPayload, "replacement payload");
+      expect(retained.text).toBe(
+        interruption === "notification" ? "Replacement input" : "Original input",
+      );
+      expect(remove).not.toHaveBeenCalled();
+      const bytes = await payloadRead.readOutboxPayload(
+        {
+          gatewayOwner: host.settings.gatewayUrl!,
+          recoveryScope: reference.recoveryScope,
+          tabId: reference.tabId,
+          queueId: item.id,
+        },
+        reference,
+      );
+      expect(bytes.status).toBe("ready");
+    } finally {
+      stop();
+    }
+  },
+);

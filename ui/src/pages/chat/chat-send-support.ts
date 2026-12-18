@@ -195,7 +195,7 @@ function preserveDeliveredUserTurn(
   }
 }
 
-type DeliveredTurnRetirement = "retired" | "retained" | "stale";
+type DeliveredTurnRetirement = "retired" | "retained" | "stale" | "storage-failed";
 
 export function retireDeliveredQueuedUserTurn(
   host: ChatHost,
@@ -226,9 +226,11 @@ export function retireDeliveredQueuedUserTurn(
     ) {
       retireChatSubmissionDisplay(host, new Set([runId]), { awaitTranscriptReceipt: true });
     }
-    return !stored || removeDeliveredQueuedChatSendForRun(host, runId, scope)
-      ? "retired"
-      : "retained";
+    if (!stored || removeDeliveredQueuedChatSendForRun(host, runId, scope)) {
+      return "retired";
+    }
+    const retained = readDeliveredQueuedChatSendForRun(host, runId, scope);
+    return retained && sameQueuedDeliveryVersion(retained, stored) ? "storage-failed" : "stale";
   }
   if (!stored) {
     preserveDeliveredUserTurn(host, submissions.readDelivered(deliveryKey, owner));
@@ -278,9 +280,14 @@ export function retireDeliveredQueuedUserTurn(
     if (!isCurrent() || !beforeRemoval || !sameQueuedDeliveryVersion(beforeRemoval, stored)) {
       return "stale";
     }
-    return !options?.retainUntilConsumed && removeDeliveredQueuedChatSendForRun(host, runId, scope)
-      ? "retired"
-      : "retained";
+    if (options?.retainUntilConsumed) {
+      return "retained";
+    }
+    if (removeDeliveredQueuedChatSendForRun(host, runId, scope)) {
+      return "retired";
+    }
+    const retained = currentItem();
+    return retained && sameQueuedDeliveryVersion(retained, stored) ? "storage-failed" : "stale";
   };
   const live = readQueuedMessageById(host, stored.id);
   const source =
@@ -324,14 +331,23 @@ export function retireDeliveredQueuedUserTurn(
       return "stale";
     }
     const reason = result.status === "failed" ? result.reason : "missing";
-    updateQueuedMessage(host, stored.id, (item) =>
+    const retained = updateQueuedMessage(host, stored.id, (item) =>
       failOutboxPayload(
         { ...item, sendState: item.sendState === "held" ? "held" : "failed" },
         reason,
       ),
     );
-    return "retained";
+    if (retained) return "retained";
+    const latest = currentItem();
+    return latest && sameQueuedDeliveryVersion(latest, current) ? "storage-failed" : "stale";
   });
+}
+
+export function reportChatQueueStorageFailure(
+  ...args: Parameters<typeof surfaceChatDeliveryFailure>
+): "storage-failed" {
+  surfaceChatDeliveryFailure(...args);
+  return "storage-failed";
 }
 
 export function surfaceChatDeliveryFailure(

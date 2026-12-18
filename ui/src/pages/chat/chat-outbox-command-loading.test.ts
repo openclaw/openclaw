@@ -3,17 +3,20 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
 import { resumeStoredChatOutboxes, scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   admitHostQueueItems,
   createQueuedLocalCommand,
+  idleChatHistory,
 } from "./chat-outbox-recovery.test-support.ts";
 import * as chatQueue from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
+import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit } from "./queued-message-edit.ts";
 
@@ -614,3 +617,85 @@ it("sends an ordinary queued message without loading the command runtime", async
   expect(send).toHaveBeenCalledOnce();
   expect(held.load).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "continues an ordinary sibling after a saved command import failure (write refused: %s)",
+  async (refuseWrite) => {
+    const loading = holdCommandRuntime(true);
+    const host = makeChatHost({
+      sessionKey: first,
+      requestHandlers: {
+        "chat.history": (params: unknown) =>
+          idleChatHistory(String(requireRecord(params, "history").sessionKey)),
+      },
+      chatQueue: [
+        {
+          ...createQueuedLocalCommand("failed-command", "/reset", { sessionKey: first }),
+          routingSessionKey: first,
+          sendState: "waiting-idle",
+        },
+        { ...queued("ordinary-peer", "Other input", 2, "waiting-idle"), routingSessionKey: second },
+      ],
+    });
+    admitHostQueueItems(host);
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const peer = makeChatHost({ client: host.client, sessionKey: second });
+    onTestFinished(owner.subscribe(peer));
+    const send = vi.fn(async (currentHost: ChatHost, id: string) => {
+      expect(id).toBe("ordinary-peer");
+      expect(owner.remove(currentHost, id)).not.toBeNull();
+      return "sent" as const;
+    });
+    const dependencies = { sendQueuedChatMessage: send };
+    const outbox = expectDefined(listStoredChatOutboxes(host)[0], "import failure outbox");
+    const draining = scheduleStoredChatOutboxDrain(
+      host,
+      outbox,
+      dependencies,
+      "failed-command",
+      {},
+    );
+    let joining: Promise<void> | undefined;
+    let restoreWrite: (() => void) | undefined;
+    try {
+      await awaitGateBeforeSettlement(
+        loading.started.promise,
+        draining,
+        "command load did not start",
+      );
+      if (refuseWrite) {
+        const key = storageTargetForComposer(host).key;
+        const original = sessionStorage.setItem.bind(sessionStorage);
+        let refused = false;
+        const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+          if (!refused && target === key) {
+            refused = true;
+            throw new DOMException("Storage unavailable", "QuotaExceededError");
+          }
+          original(target, value);
+        });
+        restoreWrite = () => writer.mockRestore();
+      }
+      joining = resumeStoredChatOutboxes(peer, dependencies, {
+        type: "event",
+        event: "sessions.changed",
+        payload: { key: second },
+      });
+      loading.ready.resolve();
+      await Promise.all([draining, joining]);
+      expect(loading.load).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(refuseWrite ? 0 : 1);
+      expect(owner.locate(host, "failed-command")?.item.sendState).toBe(
+        refuseWrite ? "waiting-idle" : "failed",
+      );
+      expect(host.chatError).toBe(
+        refuseWrite ? chatOfflineQueueStorageError() : "Synthetic command runtime unavailable",
+      );
+    } finally {
+      loading.ready.resolve();
+      await Promise.allSettled([draining, joining]);
+      restoreWrite?.();
+    }
+  },
+);

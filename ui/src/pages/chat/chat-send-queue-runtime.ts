@@ -26,7 +26,11 @@ import { isActiveLeafChangedError } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { deliveryStateWriter, updateQueuedSendItem } from "./chat-send-queue-state.ts";
-import { surfaceChatDeliveryFailure, chatOfflineQueueStorageError } from "./chat-send-support.ts";
+import {
+  surfaceChatDeliveryFailure,
+  chatOfflineQueueStorageError,
+  reportChatQueueStorageFailure,
+} from "./chat-send-support.ts";
 import { formatConnectError } from "./connect-error.ts";
 import {
   captureOutboxPayloadOwner,
@@ -75,12 +79,20 @@ export function settleQueuedChatSendFailure(
       presentationSessionKey: options?.routingSessionKey,
     });
   };
+  const storageFailed = () =>
+    reportChatQueueStorageFailure(
+      host,
+      sessionKey,
+      prepared.agentId,
+      chatOfflineQueueStorageError(),
+      { routingSessionKey, presentationSessionKey: options?.routingSessionKey },
+    );
   if (readQueuedMessageById(host, id)?.sendState === "held") {
     return "pending";
   }
   if (err instanceof GatewayPayloadLimitError) {
     if (!restoreRejectedChatDelivery(host, prepared, options)) {
-      setState("failed", error);
+      if (!setState("failed", error)) return storageFailed();
     }
     reportFailure();
     return "failed";
@@ -92,11 +104,9 @@ export function settleQueuedChatSendFailure(
     }
     const retained = setState("waiting-reconnect");
     if (!retained) {
-      reportFailure(chatOfflineQueueStorageError());
+      return storageFailed();
     }
-    if (retained) {
-      scheduleRetry(CHAT_OUTBOX_RETRY_DEFAULT_MS);
-    }
+    scheduleRetry(CHAT_OUTBOX_RETRY_DEFAULT_MS);
     return "pending";
   }
   const recoverable =
@@ -130,7 +140,8 @@ export function settleQueuedChatSendFailure(
           sendError: undefined,
           sendState: "waiting-reconnect",
         }));
-        if (waiting && retryDelayMs !== null) {
+        if (!waiting) return storageFailed();
+        if (retryDelayMs !== null) {
           scheduleRetry(retryDelayMs);
         }
       }
@@ -149,15 +160,11 @@ export function settleQueuedChatSendFailure(
     }));
     if (!waiting) {
       const restore = failedBeforeTransport && restoreRejectedChatDelivery(host, prepared, options);
-      if (!restore) {
-        updateQueuedMessage(host, id, (item) => ({
-          ...item,
-          sendError: chatOfflineQueueStorageError(),
-          sendState: "failed",
-        }));
+      if (restore) {
+        reportFailure();
+        return "failed";
       }
-      reportFailure(chatOfflineQueueStorageError());
-      return restore ? "failed" : "pending";
+      return storageFailed();
     }
     if (!awaitingGateway && isVisible()) {
       setChatError(
@@ -177,7 +184,7 @@ export function settleQueuedChatSendFailure(
     options?.restoreOnTerminalFailure === true &&
     restoreRejectedChatDelivery(host, prepared, options);
   if (!restoreCommand) {
-    setState("failed", error);
+    if (!setState("failed", error)) return storageFailed();
   }
   if (isVisible() && activeLeafChanged) {
     void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);
@@ -216,7 +223,15 @@ export async function prepareQueuedChatPayload(
   }
   if (payload.status === "failed") {
     const failed = failOutboxPayload(current, payload.reason);
-    updateQueuedMessage(host, id, () => failed);
+    if (!updateQueuedMessage(host, id, () => failed)) {
+      return reportChatQueueStorageFailure(
+        host,
+        sessionKey,
+        queued.agentId,
+        chatOfflineQueueStorageError(),
+        { routingSessionKey, presentationSessionKey },
+      );
+    }
     surfaceChatDeliveryFailure(host, sessionKey, queued.agentId, failed.sendError, {
       routingSessionKey,
       presentationSessionKey,
@@ -224,11 +239,20 @@ export async function prepareQueuedChatPayload(
     return "failed";
   }
   const hydrated = chatOutboxOwner(host).adoptPayload(host, queued, payload.update);
-  if (!hydrated) {
-    if (!queued.attachmentPayload) {
+  if (!hydrated || typeof hydrated === "string") {
+    // Once adoption commits, the queue owns those bytes even if a listener replaces the input.
+    if (!queued.attachmentPayload && hydrated !== "superseded") {
       retireOutboxPayload(payload.update);
     }
-    return "pending";
+    return hydrated === "storage-failed"
+      ? reportChatQueueStorageFailure(
+          host,
+          sessionKey,
+          queued.agentId,
+          chatOfflineQueueStorageError(),
+          { routingSessionKey, presentationSessionKey },
+        )
+      : "pending";
   }
   return hydrated;
 }
