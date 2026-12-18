@@ -1,7 +1,7 @@
 import type { lookup as dnsLookupCb } from "node:dns";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
-import { axValue, type AriaSnapshotNode, type RawAXNode } from "./cdp-ax.js";
+import { axValue, type AriaSnapshotNode, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 import {
   prepareCdpPageSession,
   prepareCdpTargetSession,
@@ -301,12 +301,17 @@ export function formatAriaSnapshot(nodes: RawAXNode[], limit: number): AriaSnaps
   return out;
 }
 
-export async function snapshotAria(opts: {
+type AriaSnapshotOptions = {
   wsUrl: string;
   lookup?: typeof dnsLookupCb;
   limit?: number;
   timeoutMs?: number;
-}): Promise<{ nodes: AriaSnapshotNode[] }> {
+};
+
+async function withAriaTree<T>(
+  opts: AriaSnapshotOptions,
+  read: (send: CdpProtocolSend, nodes: RawAXNode[], limit: number) => Promise<T>,
+): Promise<T> {
   const limit = resolveIntegerOption(opts.limit, 500, { min: 1, max: 2000 });
   return await withCdpSocket(
     opts.wsUrl,
@@ -316,9 +321,24 @@ export async function snapshotAria(opts: {
         nodes?: RawAXNode[];
       };
       const nodes = Array.isArray(res?.nodes) ? res.nodes : [];
-      await redactSensitiveAXNodeValues(send, nodes);
-      return { nodes: formatAriaSnapshot(nodes, limit) };
+      return await read(send, nodes, limit);
     },
     { commandTimeoutMs: opts.timeoutMs ?? 5000, lookup: opts.lookup },
   );
+}
+
+export async function countAriaSnapshotNodes(opts: AriaSnapshotOptions): Promise<number> {
+  return await withAriaTree(
+    opts,
+    async (_send, nodes, limit) => formatAriaSnapshot(nodes, limit).length,
+  );
+}
+
+export async function snapshotAria(
+  opts: AriaSnapshotOptions,
+): Promise<{ nodes: AriaSnapshotNode[] }> {
+  return await withAriaTree(opts, async (send, nodes, limit) => {
+    await redactSensitiveAXNodeValues(send, nodes);
+    return { nodes: formatAriaSnapshot(nodes, limit) };
+  });
 }

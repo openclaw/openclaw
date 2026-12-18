@@ -8,6 +8,7 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { isCronRunSessionKey, isCronSessionKey } from "../../sessions/session-key-utils.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readLegacyCompactionHistory } from "./legacy-compaction-history.js";
@@ -103,6 +104,7 @@ function* readSessionNodeReferences(
   candidateSessionIds?: readonly string[],
   ordered = false,
   assertCurrent?: () => void,
+  budgetWindowOwners?: ReadonlyMap<string, string>,
 ): Generator<{ sessionKey: string; sessionId: string }> {
   const db = getNodeSqliteKysely<SessionNodesRowidDatabase>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
@@ -197,6 +199,11 @@ function* readSessionNodeReferences(
     if (row.entry_json !== null) {
       const entry = parseSessionEntryJson({ ...row, entry_json: row.entry_json });
       if (entry) {
+        if (budgetWindowOwners) {
+          entry.usageFamilySessionIds = entry.usageFamilySessionIds?.filter(
+            (id) => budgetWindowOwners.get(id?.trim() ?? "") !== row.session_key,
+          );
+        }
         for (const sessionId of collectSessionStateIdsForEntry(entry)) {
           yield { sessionKey: row.session_key, sessionId };
         }
@@ -209,7 +216,13 @@ function* readSessionNodeReferences(
       )
     ) {
       const sessionId = row.atom.trim();
-      if (sessionId) {
+      if (
+        sessionId &&
+        !(
+          row.fullkey.startsWith("$.usageFamilySessionIds[") &&
+          budgetWindowOwners?.get(sessionId) === row.session_key
+        )
+      ) {
         yield { sessionKey: row.session_key, sessionId };
       }
     }
@@ -254,12 +267,47 @@ export function readReferencedSessionIds(
   }
   const sessionIds = new Set<string>();
   const candidates = candidateSessionIds ? new Set(candidateSessionIds) : undefined;
+  const budgetWindowOwners = diskBudget ? new Map<string, string>() : undefined;
+  if (budgetWindowOwners) {
+    const db = getSessionKysely(database.db);
+    let query = db
+      .selectFrom("session_windows")
+      .select(["session_id", "session_key"])
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives")
+              .select("session_id")
+              .whereRef(
+                "session_transcript_cold_archives.session_id",
+                "=",
+                "session_windows.session_id",
+              ),
+          ),
+        ),
+      );
+    if (candidateSessionIds) {
+      query = query.where("session_id", "in", sqliteStringSet(candidateSessionIds));
+    }
+    for (const row of iterateSqliteQuerySync(database.db, query)) {
+      assertCurrent?.();
+      if (
+        row.session_key &&
+        isCronSessionKey(row.session_key) &&
+        !isCronRunSessionKey(row.session_key)
+      ) {
+        budgetWindowOwners.set(row.session_id, row.session_key);
+      }
+    }
+  }
   for (const { sessionId } of readSessionNodeReferences(
     database,
     excludedSessionKeys,
     candidateSessionIds,
     false,
     assertCurrent,
+    budgetWindowOwners,
   )) {
     if (!candidates || candidates.has(sessionId)) {
       sessionIds.add(sessionId);

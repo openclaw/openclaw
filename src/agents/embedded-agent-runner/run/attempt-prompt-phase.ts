@@ -150,6 +150,8 @@ export async function runEmbeddedAttemptPromptPhase(
       sessionAgentId,
       runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
       systemPromptText,
+      permissionNotice: prepared.systemPrompt.permissionNotice,
+      pinnedSystemPrompt: sessionRuntime.pinnedSystemPrompt,
       runAbortSignal: input.runAbortController.signal,
       getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
       workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
@@ -189,7 +191,7 @@ export async function runEmbeddedAttemptPromptPhase(
           : { ...attempt, currentInboundContext },
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
       mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
-      capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
+      capabilityToolNames: prepared.systemPrompt.promptCapabilityToolNames,
       messages: activeSession.messages,
       ...(preparedStreamRuntime.history.projectedHistory ? { projectedHistory: true } : {}),
       prompt: promptAssembly,
@@ -210,7 +212,7 @@ export async function runEmbeddedAttemptPromptPhase(
       throw createAbortableError(runAbortController.signal);
     }
     promptAssembly.assertHostActive?.();
-    const { hookMessagesForCurrentPrompt, promptForModel, systemPromptForHook } = promptContext;
+    const { promptForModel, systemPromptForHook } = promptContext;
     sessionRuntimeState.prePromptMessageCount = promptContext.prePromptMessageCount;
     setCurrentUserTimestampOverride(promptContext.currentUserTimestampOverride);
     const imageResult = await prepareEmbeddedAttemptPromptExecution({
@@ -234,7 +236,7 @@ export async function runEmbeddedAttemptPromptPhase(
           prompt: promptForModel,
           images: imageResult.images,
           systemPrompt: systemPromptForHook,
-          messages: hookMessagesForCurrentPrompt,
+          messages: promptContext.hookMessagesForCurrentPrompt,
           channelId: hookCtx.channelId,
           accountId: attempt.agentAccountId,
           senderId: attempt.senderId ?? undefined,
@@ -443,6 +445,7 @@ export async function runEmbeddedAttemptPromptPhase(
         ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
         : undefined,
     });
+    promptContext.hookMessagesForCurrentPrompt = [];
     input.setup.prepStages.mark("compaction-preflight");
     publishDispatchState(state);
 
@@ -554,6 +557,7 @@ export async function runEmbeddedAttemptPromptPhase(
           return pressure;
         },
         onModelRequest: preparedStreamRuntime.cache.onModelRequest,
+        recordPrepWait: input.setup.recordPrepWait,
         normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,
         images: imageResult.images,
         modelPrompt: promptContext.promptForModel,

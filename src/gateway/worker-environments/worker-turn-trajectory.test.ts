@@ -3,20 +3,8 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  resolveSqliteReadScope,
-  toDatabaseOptions,
-} from "../../config/sessions/session-accessor.sqlite-scope.js";
-import * as nodeSqlite from "../../infra/node-sqlite.js";
-import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
-import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
-import {
-  getOpenClawAgentDatabaseIfOpen,
-  openOpenClawAgentDatabase,
-  resolveOpenClawAgentSqlitePath,
-} from "../../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import * as logs from "../../trajectory/runtime-log.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
 import { createWorkerLiveTrajectoryRecorder } from "./live-event-projection.js";
 import { getWorkerTurnExecutionIdentityCapability } from "./placement-turn-claim-events.js";
@@ -48,7 +36,6 @@ describe("worker turn trajectory authority", () => {
       const abort = new AbortController();
       const revoked = new Error("turn revoked before trajectory commit");
       const stop = new WorkerRunnerCapacityError();
-      const stages: string[] = [];
       let flushFailure: unknown;
       const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(
         async ({ turnClaim }) => {
@@ -69,43 +56,23 @@ describe("worker turn trajectory authority", () => {
           }
           assert(recorder, "expected a durable live trajectory recorder");
           recorder.recordEvent("session.started", { backend: "cloud-worker" });
-          const options = toDatabaseOptions(resolveSqliteReadScope(source.sessionTarget));
-          const pathname = resolveOpenClawAgentSqlitePath(options);
-          const cached = openOpenClawAgentDatabase(options);
-          closeCachedOpenClawAgentDatabase(cached);
-          expect(cached.db.isOpen).toBe(false);
-          expect(getOpenClawAgentDatabaseIfOpen(options)).toBeUndefined();
-
-          let pendingTransaction = false;
-          const open = nodeSqlite.openNodeSqliteDatabase;
-          const opening = vi
-            .spyOn(nodeSqlite, "openNodeSqliteDatabase")
-            .mockImplementation((...args) => {
-              if (args[0] === pathname && pendingTransaction) {
-                throw new Error(
-                  "Receipt guard reopened the host database during a worker transaction",
-                );
-              }
-              return open(...args);
-            });
-          const admission = probe.admission(workerAdmission, (request, grant, callback) => {
-            if (request.stage === "transaction" || request.stage === "commit") {
-              pendingTransaction = true;
-              stages.push(request.stage);
-              if (request.stage === "commit" && authority === "revoked-at-commit") {
-                abort.abort(revoked);
-              }
-            }
-            callback(request, grant);
-          });
+          const publish = logs.publishTrajectoryLog;
+          const publishing = vi
+            .spyOn(logs, "publishTrajectoryLog")
+            .mockImplementationOnce((file, log, assertCurrent) =>
+              publish(file, log, () => {
+                if (authority === "revoked-at-commit") {
+                  abort.abort(revoked);
+                }
+                assertCurrent();
+              }),
+            );
           try {
             await recorder.flush().catch((error: unknown) => {
               flushFailure = error;
             });
           } finally {
-            pendingTransaction = false;
-            admission.mockRestore();
-            opening.mockRestore();
+            publishing.mockRestore();
           }
           throw stop;
         },
@@ -130,7 +97,6 @@ describe("worker turn trajectory authority", () => {
         ).rejects.toBe(stop);
         expect(launchTurn).toHaveBeenCalledOnce();
         expect(runLocal).not.toHaveBeenCalled();
-        expect.soft(stages).toEqual(authority === "disabled" ? [] : ["transaction", "commit"]);
         const events = await loadSqliteTrajectoryRuntimeEvents(sessionTarget);
         if (authority !== "revoked-at-commit") {
           expect(flushFailure).toBeUndefined();

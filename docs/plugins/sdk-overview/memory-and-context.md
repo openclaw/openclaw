@@ -68,9 +68,7 @@ engine unchanged, and tries that engine again on the next logical turn.
 
 Memory Core implements `runtime.searchForCli(...)` for Gateway-routed CLI
 searches. The host passes the acquired manager, requested agent, query, and
-current mutation guard to that same runtime instance. This keeps recall
-recording in the instance's configured state store so later dreaming sweeps
-can promote it. Other memory plugins continue to expose their own search tools.
+current mutation guard to that same runtime instance. Other memory plugins continue to expose their own search tools.
 
 ## Pre-compaction memory flush
 
@@ -203,7 +201,7 @@ api.registerMemoryCapability({ providerRuntime });
 | `health()`            | Returns `ready`, `degraded`, or `unavailable` without revealing partition content. It must work for every authenticated caller, including host authority opened with purpose `status`; search and get may still deny that caller.                                                       |
 | `close()`             | Releases this caller's lease without shutting down another caller's shared service.                                                                                                                                                                                                     |
 | `candidates(request)` | Present exactly when `capabilities.candidates` is non-empty. Eligible results include provider-owned project or trigger metadata; search support alone does not enable automatic injection.                                                                                             |
-| `refresh()`           | Optional provider-owned refresh. This is not a generic dreaming, repair, or deletion API.                                                                                                                                                                                               |
+| `refresh()`           | Optional provider-owned refresh. This is not a generic repair or deletion API.                                                                                                                                                                                                          |
 | `store(request)`      | Present exactly when `capabilities.store` is true. Persists `{ text, title?, tags?, origin? }` and returns `stored` with a provider-scoped reference, or `rejected` with a reason. The host rejects empty text, text over 64 KiB, and any call on a lease opened with purpose `status`. |
 
 Capabilities are enforced before provider code runs:
@@ -272,10 +270,26 @@ session lineage. Providers and plugin tools consume the resulting host-minted
 value:
 
 ```ts
-type MemoryAudience =
+type MemoryAudience = { requesterProfileId?: string } & (
   | { kind: "owner-private"; agentId: string }
-  | { kind: "conversation"; agentId: string; sessionKey: string; sessionId: string };
+  | { kind: "conversation"; agentId: string; sessionKey: string; sessionId: string }
+);
 ```
+
+The optional requester profile is canonical identity captured from the admitted
+run's host-issued authority, whose owner separately attests an authenticated
+requester or its validated continuation. Execution authority derived from a
+session owner/creator is not requester identity. Authenticated recovery preserves
+this separate provenance; older or execution-only recovery state cannot mint it. It is present only for direct roots,
+including their verified descendants and delegated flushes, and its live source
+assertion participates in the audience guard. It is never inferred from session
+ownership or display labels. Groups and channels never receive the sender's
+person identity. This additive field preserves existing provider source types;
+providers that support person-bound spaces must enforce their own restrictive
+grants rather than treating a profile ID as a grant. Knowledge's
+[person spaces](/plugins/knowledge/stores-and-access#verified-person-spaces)
+select one store-local partition; other providers do not automatically gain
+person isolation.
 
 - A direct turn from the trusted agent owner has `owner-private` audience.
 - A direct turn from another sender, or a group, channel, or thread turn, has
@@ -474,22 +488,14 @@ const providerRuntime: MemoryProviderRuntime = {
   is `"none"`, or on a plugin that is not a memory plugin; config validation
   warns in each case. A dual-kind plugin that lost the memory slot already loads
   for its other role; with the opt-in, its `providerRuntime` is also published
-  as a backend. The dreaming sidecar keeps its existing consolidation role and
-  does not become a backend. `openclaw plugins enable <id>` still selects the
+  as a backend. `openclaw plugins enable <id>` still selects the
   memory slot and does not set `memoryBackend`.
-
-### Dreaming remains separate
-
-Dreaming is not a provider runtime capability. Selecting another memory plugin can
-still activate Memory Core as a dreaming sidecar under the existing loader policy.
-Explicitly disabling Memory Core prevents that sidecar. The Dreams UI and file-backed
-maintenance methods do not imply that the selected provider implements dreaming.
 
 ## Memory host event diagnostics
 
 `readMemoryHostEventRecords` from `openclaw/plugin-sdk/memory-host-events`
 accepts an optional `type` filter. Storage applies it before `limit`, so a
-diagnostic can request the latest `memory.dream.completed` event with `limit: 1`
+diagnostic can request the latest `memory.recall.recorded` event with `limit: 1`
 without loading unrelated recall history. Omitting `type` preserves the full
 retained event stream.
 

@@ -92,6 +92,7 @@ export default definePluginEntry({
     }
     const sessions = new Map<string, Session>();
     let scheduler: PluginServiceSchedulerV1 | undefined;
+    let reviewInFlight = false;
 
     async function review(sessionKey: string, session: Session, cancel: AbortSignal) {
       if (!scheduler) {
@@ -211,7 +212,7 @@ export default definePluginEntry({
           if (session.review !== cancel || cancel.signal.aborted) {
             return;
           }
-          if (session.pending.size > 0) {
+          if (reviewInFlight || session.pending.size > 0) {
             session.review = undefined;
             return;
           }
@@ -219,7 +220,9 @@ export default definePluginEntry({
           session.beforeReview = { since: session.since, toolCalls: session.toolCalls };
           session.toolCalls = 0;
           session.since = Date.now();
+          reviewInFlight = true;
           await review(sessionKey, session, cancel.signal).finally(() => {
+            reviewInFlight = false;
             if (session.review === cancel) {
               session.review = undefined;
               session.beforeReview = undefined;

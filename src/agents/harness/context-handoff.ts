@@ -12,12 +12,11 @@ import {
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
+import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
-/** Hard ceiling for a switch view. */
-const HANDOFF_CEILING_BYTES = 64_000;
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
 const HANDOFF_WINDOW_SHARE = 0.08;
 /** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
@@ -62,12 +61,12 @@ function recordsIdleHandoff(message: AgentMessage): boolean {
   return Boolean(handoff && typeof handoff === "object" && Reflect.get(handoff, "idle") === true);
 }
 
-export type ResolvedContextHandoffLimits = {
+type ResolvedContextHandoffLimits = {
   maxBytes?: number;
   windowShare?: number;
 };
 
-export function resolveContextHandoffLimits(
+function resolveContextHandoffLimits(
   cfg?: OpenClawConfig,
 ): ResolvedContextHandoffLimits | undefined {
   const handoff = cfg?.agents?.defaults?.contextHandoff;
@@ -92,7 +91,7 @@ export function resolveContextHandoffLimits(
   };
 }
 
-export function handoffMaxBytes(
+function handoffMaxBytes(
   contextTokens: number,
   maxActiveTranscriptBytes?: number,
   limits?: ResolvedContextHandoffLimits,
@@ -102,7 +101,7 @@ export function handoffMaxBytes(
   const hasWindowShare = limits?.windowShare !== undefined;
   let cap: number;
   if (!hasMaxBytes && !hasWindowShare) {
-    cap = Math.min(HANDOFF_CEILING_BYTES, Math.floor(windowBytes * HANDOFF_WINDOW_SHARE));
+    cap = Math.floor(windowBytes * HANDOFF_WINDOW_SHARE);
   } else {
     const shareCap = hasWindowShare
       ? Math.floor(windowBytes * limits.windowShare!)
@@ -130,6 +129,8 @@ export function resolveHandoffMaxBytes(params: {
     resolveContextHandoffLimits(params.config),
   );
 }
+
+const SCHEDULER_NOTICE_ITEM_ROLE = "schedulerNotice";
 
 type HandoffItem<T> = {
   value: T;
@@ -999,12 +1000,17 @@ export function selectSwitchView(params: {
       const elidedResult = stubHandoffToolResult(message, id, historyTool);
       elided ||= elidedResult !== message;
       const stubbed = withoutContextUsage(elidedResult);
+      const answersNotice = group?.role === SCHEDULER_NOTICE_ITEM_ROLE && message.role === "user";
       if (
         group &&
-        ((message.role !== "user" && message.role !== "assistant") ||
+        (answersNotice ||
+          (message.role !== "user" && message.role !== "assistant") ||
           insidePair(index) ||
           (message.role === "user" && isLateMedia(message)))
       ) {
+        if (answersNotice) {
+          group.role = "user";
+        }
         group.value.push(stubbed);
         group.bytes += measure(stubbed);
         group.count = (group.count ?? 1) + 1;
@@ -1013,7 +1019,8 @@ export function selectSwitchView(params: {
       }
       items.push({
         value: [stubbed],
-        role: message.role,
+        // A quoted scheduler notice travels with the reply after it and never takes a user pin.
+        role: isSchedulerNoticeContextMessage(message) ? SCHEDULER_NOTICE_ITEM_ROLE : message.role,
         bytes: measure(stubbed),
         ids: id ? [id] : [],
       });
