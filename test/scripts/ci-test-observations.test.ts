@@ -875,8 +875,9 @@ describe("CI observation export", () => {
       expect(projected.invocations[0]?.files[0]).toMatchObject({
         complete: true,
         outcome: "passed",
-        dependencies: [...new Set([file.file, "src/example.ts", "src/é.ts", ...projection.inputs])]
-          .toSorted((a, b) => a.localeCompare(b)),
+        dependencies: [
+          ...new Set([file.file, "src/example.ts", "src/é.ts", ...projection.inputs]),
+        ].toSorted((a, b) => a.localeCompare(b)),
         dependencyReason: undefined,
       });
       for (const invalid of [

@@ -42,11 +42,14 @@ const graph = {
   },
 };
 const projection = {
-  inputs: Array.from({ length: 16509 }, (_, index) => `src/shared/aaaaaaaa/module-${index}.ts`)
-    .toSorted((a, b) => a.localeCompare(b)),
+  inputs: Array.from(
+    { length: 16509 },
+    (_, index) => `src/shared/aaaaaaaa/module-${index}.ts`,
+  ).toSorted((a, b) => a.localeCompare(b)),
   outputs: [output],
 };
-const event = (kind, value) => `[vitest:${kind}] ${JSON.stringify({ invocation: "run-1", ...value })}`;
+const event = (kind, value) =>
+  `[vitest:${kind}] ${JSON.stringify({ invocation: "run-1", ...value })}`;
 const log = [
   event("inventory", {
     version: 1,
