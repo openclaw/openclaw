@@ -428,6 +428,7 @@ export function openClawIdMenuEntries(
     );
   } else if (
     status.owner &&
+    status.link.version !== 2 &&
     status.link.linked &&
     (status.channel === "tunnel" || openClawIdAccount())
   ) {
@@ -545,7 +546,7 @@ export function selectOpenClawIdMenuValue(
     window.location.assign(
       `/_loader/?stay=1&view=${value === APPROVE_DEVICE ? "approve" : "devices"}`,
     );
-  } else if (value === DEVICES && client && status?.owner) {
+  } else if (value === DEVICES && client && status.owner && status.link.version !== 2) {
     openDialog(async () =>
       (
         await retryControlUiImport(() => import("./owner-devices-dialog.tsx"))

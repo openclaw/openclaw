@@ -2228,11 +2228,21 @@ it("forgets a retired v2 installation on startup and accepts ordinary setup agai
       return lease;
     };
     service = f.open();
+    const cancelRuns = vi.fn(async (_ids: readonly string[]) => 1);
+    const captureConnections = vi.fn(() => ["remote-run"]);
+    service.bindEffects(async () => ({
+      captureConnections,
+      cancelRuns,
+      closeConnections: vi.fn(),
+      revokeDeviceTokens: async (tokens) => [...tokens],
+    }));
     const restored = (await service.liveAuthority())!;
     expect(restored.status()?.clawId).toBe(f.identity.clawId);
     lease!.start();
     await vi.waitFor(() => expect(restored.status()).toBeUndefined(), { timeout: 5000 });
     expect(await readStoredClaw()).toBeUndefined();
+    expect(captureConnections).toHaveBeenCalledWith([peer(19)]);
+    expect(cancelRuns).toHaveBeenCalledWith(["remote-run"]);
     expect(restored.browserMembership()).toBeNull();
     expect(await service.linkSummary()).toEqual({ version: 2, linked: false });
     expect(await restored.setupKey(f.connection)).not.toBeNull();

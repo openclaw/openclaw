@@ -332,6 +332,27 @@ export function createOpenClawIdService(params: {
     return removal ? { ...result, removal } : result;
   };
 
+  const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {
+    const { clawId, generation } = trust.binding;
+    const lineage = trust.pendingReset?.lineage ?? { v: 2 as const, clawId, generation };
+    const cancelRemoteRuns = async () => {
+      const effects = await getEffects();
+      if (effects?.cancelRuns) {
+        const peers = trust.subjects.flatMap((subject) =>
+          subject.devices.map((device) => device.peerKey),
+        );
+        await effects.cancelRuns(effects.captureConnections(peers));
+      }
+    };
+    const results = await Promise.allSettled([
+      cancelRemoteRuns(),
+      params.resetScheduler?.()?.stopOpenClawIdRuns?.(lineage),
+    ]);
+    if (results.some((result) => result.status === "rejected")) {
+      params.log.warn("openclaw-id: stopping work after unlink was not confirmed");
+    }
+  };
+
   const reconcile = async () => {
     const config = params.getConfig();
     await memberRolePresets.reconcile(!closed && isOpenClawIdEnabled(config));
@@ -344,9 +365,13 @@ export function createOpenClawIdService(params: {
     const owner = await getAuthority();
     const registration = live?.registration.status();
     if (live && registration?.state === "unlinked") {
+      const trust = owner.current()?.client_trust;
+      const stopping =
+        trust?.binding.clawId === registration.clawId ? stopRetiredWork(trust) : undefined;
       await stopRuntime();
       status = { state: "standby", reason: "checking" };
       await live.retire(registration.clawId);
+      await stopping;
       return;
     }
     await owner.initializeMemberProfileRoles();
