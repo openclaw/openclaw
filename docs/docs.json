@@ -15,6 +15,22 @@
       "destination": "/channels/discord/sessions-and-events#events-and-operations"
     },
     {
+      "source": "/channels/telegram/threads-and-sessions",
+      "destination": "/channels/telegram/messaging#forum-topics-and-sessions"
+    },
+    {
+      "source": "/channels/telegram/rich-messages",
+      "destination": "/channels/telegram/rich-messages-and-media#rich-messages-and-approvals"
+    },
+    {
+      "source": "/channels/telegram/media",
+      "destination": "/channels/telegram/rich-messages-and-media#media-and-attachments"
+    },
+    {
+      "source": "/channels/telegram/events",
+      "destination": "/channels/telegram/messaging#events-and-operations"
+    },
+    {
       "source": "/concepts/dreaming",
       "destination": "/concepts/memory#existing-dreaming-data"
     },
@@ -1932,10 +1948,7 @@
                       "channels/telegram/setup",
                       "channels/telegram/access-control",
                       "channels/telegram/messaging",
-                      "channels/telegram/threads-and-sessions",
-                      "channels/telegram/rich-messages",
-                      "channels/telegram/media",
-                      "channels/telegram/events",
+                      "channels/telegram/rich-messages-and-media",
                       "channels/telegram/transports",
                       "channels/telegram/mini-app"
                     ]
