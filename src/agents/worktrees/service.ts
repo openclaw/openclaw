@@ -1028,6 +1028,7 @@ export class ManagedWorktreeService {
         checkpoint: () => params.checkpoint?.(progress.result) ?? Promise.resolve(),
       });
       await collect(protect, () => params.checkpoint?.(progress.result));
+      let checkpointing = false;
       try {
         if (await hasTemplatesAsync(this.env)) {
           await collectWorktreeTemplates(
@@ -1039,10 +1040,19 @@ export class ManagedWorktreeService {
               beforeRemoval: params.beforeTemplateRemoval,
               excludeRetired: true,
             },
-            (error, id) => progress.error("templates", error, id),
+            async (error, id) => {
+              progress.error("templates", error, id);
+              checkpointing = true;
+              await params.checkpoint?.(progress.result);
+              assertCurrent();
+              checkpointing = false;
+            },
           );
         }
       } catch (error) {
+        if (checkpointing) {
+          throw error;
+        }
         assertCurrent();
         progress.error("templates", error);
         log.warn(`worktree template cleanup deferred: ${String(error)}`);
