@@ -642,34 +642,32 @@ Registration grants no authority: its delivery callback must still use
 Native assignments keep their existing six retry delays. Persisted registry
 completions retain their separate expiry policy under the same policy owner.
 
-Before publishing a registration or starting detached work, await
+Before publishing the parent registration or starting child work, await
 `captureAgentHarnessCompletionCustody(scope)`. Capture rejects revoked or
-replaced requesters. For each assignment, call `retain()` and use that hold
-as `completionCustody` for delivery and `createAgentHarnessCompletionEventSink(...)`.
-Bind the sink's `isSourceCurrent` to that assignment. Release each hold when
-its registration or assignment ends. Holds preserve requester and operator
-limits without granting general tool access.
+replaced requesters. For each assignment, call `retain()`. Pass that hold as
+`completionCustody` for delivery and `createAgentHarnessCompletionEventSink(...)`.
+Bind `isSourceCurrent` to the assignment. Release each hold when its registration
+or assignment ends. Holds preserve operator limits without granting general
+tool access.
 
-Keep the execution hold if a retry needs this process. Only a hosted Gateway
-can resume paused execution. In an embedded Gateway or an offline command,
-pausing releases the hold and `resume()` returns `false`. Pause only if
-you can recover the work after exit or safely abandon it.
+Keep the execution hold if a retry needs this process. Pause only if you can
+recover the work after exit or safely abandon it. Only a hosted Gateway can
+resume paused execution.
 
-Call `completionCustody.pauseExecution?.()` between retries. `undefined`
-means nothing paused. Otherwise, progress stops and delivery stays available.
-New copies stay delivery-only. Save the returned function as `resume` and
-call `resume()` before resuming work.
+Between retries, call `completionCustody.pauseExecution?.()`. If it returns
+`undefined`, nothing paused. Otherwise, the execution hold is released.
+Progress stops, delivery stays available and new copies are delivery-only.
+Call the returned function as `resume()` before retrying.
 
 - `true` resumes execution once.
-- `false` means stop.
-- A function means admission is closed. Save it as `waiter`, call
-  `await waiter(signal)` with an optional abort signal, then retry `resume()`
-  if the wait resolves. Settlement wakes the waiter so `resume()` can return
-  `false`. Stop retrying if the wait rejects with `AbortError`. Cancelling
-  your signal can cause this. Even without a signal, the wait can reject
-  when the Gateway drains or resets, or when the hold is released.
+- `false` means stop. Embedded Gateways and offline commands always refuse.
+- A function means admission is closed. Save it as `waiter`. Call
+  `await waiter(signal)` with an optional abort signal, then retry `resume()`.
+  Settlement wakes the waiter and `resume()` returns `false`. Stop on
+  `AbortError`. Cancelling the signal rejects the wait. Even without a signal,
+  Gateway drain, reset or release of the hold can reject it.
 
-After persisting the terminal result and settling the first handoff, call
+After saving the terminal result and settling the first handoff, call
 `completionCustody.settleExecution()` before delivery retries. This permanently
 ends execution. After restart, capture fresh custody from a live registration
 and validate the requester. Stored history grants no authority.
