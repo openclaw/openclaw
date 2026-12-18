@@ -681,6 +681,7 @@ async function followRun(
           ...connection,
           method: "update.runs.get",
           params: { runId },
+          timeoutMs: 10_000,
           signal: interrupt.signal,
           onResponse: async (request, signal, first) => {
             // SAFETY: onResponse receives the update.runs.get reply from this authenticated call.

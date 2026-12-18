@@ -220,6 +220,52 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     },
   );
 
+  it(
+    "reconnects when the first progress read stalls past ten seconds",
+    { timeout: 30_000 },
+    async ({ signal }) => {
+      const sockets: WebSocket[] = [];
+      const closed = new Map<WebSocket, Promise<unknown[]>>();
+      let held: WireRequest | undefined;
+      await withWireGateway(
+        {
+          handleRequest: (request) => {
+            if (request.method !== "update.runs.get") {
+              return false;
+            }
+            sockets.push(request.ws);
+            if (!closed.has(request.ws)) {
+              closed.set(request.ws, once(request.ws, "close"));
+            }
+            if (sockets.length === 1) {
+              held = request;
+              return true;
+            }
+            return false;
+          },
+        },
+        async (peer) => {
+          try {
+            await peer.update({ timeoutMs: 30_000 });
+            await withinTest(Promise.all(closed.values()), signal);
+            expect(sockets).toHaveLength(2);
+            expect(sockets[0]).not.toBe(sockets[1]);
+            expect(peer.requests).toEqual(["update.run", "update.runs.get", "update.runs.get"]);
+            expect(peer.receipts[1]?.params).not.toHaveProperty("timeoutMs");
+            expect(peer.tokens).toEqual(Array(3).fill("wire-test-token"));
+            expect(peer.tokenReads()).toBe(1);
+            expect(peer.json).toEqual([peer.output]);
+            expect(process.exitCode).toBe(0);
+          } finally {
+            if (held?.ws.readyState === WebSocket.OPEN) {
+              sendMinimalGatewayResponse(held.ws, held.id, { run: peer.output });
+            }
+          }
+        },
+      );
+    },
+  );
+
   it("follows the Gateway run when its acknowledgement takes more than 30 seconds", async ({
     signal,
   }) => {

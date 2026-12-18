@@ -24,8 +24,7 @@ export async function maintainPlugins(
     ({ db }) => readStateSchemaContentVersion(db),
   );
   if (schemaVersion !== undefined && schemaVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
-    const phase = (await readTrial())?.phase;
-    if (phase !== "pending" && phase !== "trial" && phase !== "restoring") {
+    if (!["pending", "trial", "restoring"].includes((await readTrial())?.phase ?? "")) {
       return createPostCorePluginUpdateResult({
         status: "warning",
         warnings: [
