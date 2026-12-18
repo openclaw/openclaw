@@ -585,7 +585,7 @@ export async function prepareUpdate(params: {
         runningRoot,
         selected: serving.selection?.capture.target,
         convertService: globalPackage,
-        preferPatchedNode: params.restart === true && node === process.execPath,
+        preferPatchedNode: params.restart ?? true,
         env,
         warn: (message) => warnings.push(message),
       });
