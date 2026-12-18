@@ -121,7 +121,7 @@ export function measureChatDetailsPosition(
   source: () => HTMLElement | undefined,
 ) {
   if (!isDesktop && panel.classList.contains("chat-details--docked")) {
-    return;
+    return undefined;
   }
   const composer =
     isDesktop && conversationVisible
