@@ -58,3 +58,30 @@ test("accepts durable backups and inspects their compressed SQLite content", () 
   fs.unlinkSync(path.join(root, "snapshot"));
   expect(assertNoIncognitoArtifacts([root], marker)).toMatchObject({ archives: 1, databases: 1 });
 });
+
+test.skipIf(process.platform === "win32")(
+  "inspects dangling links without skipping reachable content",
+  () => {
+    const root = tempDirs.make("incognito-artifact-links-");
+    const durable = path.join(root, "durable");
+    const link = path.join(root, "package.json");
+    fs.writeFileSync(durable, "durable");
+    fs.symlinkSync("removed-capture/node_modules/undici/package.json", link);
+    expect(() => assertNoIncognitoArtifacts([root], marker)).not.toThrow();
+
+    for (const target of [marker, "missing/incognito-openclaw-agent.sqlite"]) {
+      fs.unlinkSync(link);
+      fs.symlinkSync(target, link);
+      expect(() => assertNoIncognitoArtifacts([root], marker)).toThrow(
+        target === marker ? "Incognito content persisted" : "Incognito database artifact",
+      );
+    }
+    fs.unlinkSync(link);
+    fs.symlinkSync("durable", link);
+    fs.writeFileSync(durable, marker);
+    expect(() => assertNoIncognitoArtifacts([link], marker)).toThrow("Incognito content persisted");
+    expect(() => assertNoIncognitoArtifacts([path.join(root, "missing-file")], marker)).toThrow(
+      /ENOENT/,
+    );
+  },
+);

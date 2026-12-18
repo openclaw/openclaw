@@ -28,7 +28,23 @@ export function assertNoIncognitoArtifacts(roots, marker) {
   }
   function visit(file, name = file) {
     checkName(name);
-    const physical = fs.realpathSync(file);
+    let physical;
+    try {
+      physical = fs.realpathSync(file);
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !("code" in error) ||
+        error.code !== "ENOENT" ||
+        !fs.lstatSync(file).isSymbolicLink()
+      ) {
+        throw error;
+      }
+      const target = fs.readlinkSync(file);
+      checkName(target);
+      decode(Buffer.from(target), name);
+      return;
+    }
     if (seen.has(physical)) {
       return;
     }
