@@ -15,7 +15,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { isManagedReleaseRoot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -112,7 +112,7 @@ export async function updateInstallationMismatch(
   if (isDeepStrictEqual(checkout, installed)) {
     return undefined;
   }
-  const entry = installedRoot.startsWith(path.join(resolvePrefix(env), "releases") + path.sep)
+  const entry = isManagedReleaseRoot(installedRoot, resolvePrefix(env))
     ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
     : path.join(installedRoot, "openclaw.mjs");
   const command = [process.execPath, entry, "update"]

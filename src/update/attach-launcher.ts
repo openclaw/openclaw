@@ -3,6 +3,7 @@ import path from "node:path";
 import { isNamedProfile } from "../config/paths.js";
 import { resolveServiceEntrypointIndex } from "../daemon/service-layout.js";
 import { readSystemdUserGatewayCommand } from "../daemon/systemd-scope.js";
+import { isManagedReleaseRoot } from "../infra/git-release-paths.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
@@ -22,8 +23,7 @@ export async function attachLauncher(params: {
   if (!params.selected && (await fs.realpath(slot).catch(() => null)) !== runningRoot) {
     await switchLink(path.relative(prefix, runningRoot), prefix);
   }
-  const releases = path.join(prefix, "releases") + path.sep;
-  if (params.convertService !== false && !runningRoot.startsWith(releases)) {
+  if (params.convertService !== false && !isManagedReleaseRoot(runningRoot, prefix)) {
     await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
   }
   await markForwarding(runningRoot, launcher, env);
@@ -31,7 +31,7 @@ export async function attachLauncher(params: {
 }
 
 export async function markForwarding(root: string, launcher: string, env = process.env) {
-  if (root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
+  if (isManagedReleaseRoot(root, path.dirname(launcher))) {
     return;
   }
   const gitDir = await fs.stat(path.join(root, ".git")).catch(() => null);

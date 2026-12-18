@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { markForwarding } from "./attach-launcher.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 
 let root: string;
@@ -38,5 +39,14 @@ it("leaves Git and state-owned releases outside the global package check", async
   expect(
     await canWriteUpdatePackage(path.join(root, "git-install", "releases", "next"), "package", env),
   ).toBe(true);
+  const link = path.join(root, "link");
+  const release = path.join(root, "real", "git-install", "releases", "r1", "openclaw");
+  await fs.mkdir(release, { recursive: true });
+  await fs.symlink(path.join(root, "real"), link, "junction");
+  const managed = await fs.realpath(release);
+  const linked = { OPENCLAW_STATE_DIR: link };
+  expect(await canWriteUpdatePackage(managed, "package", linked)).toBe(true);
+  await markForwarding(managed, path.join(link, "git-install", "openclaw-launcher.mjs"), linked);
+  await expect(fs.stat(path.join(managed, ".openclaw-launcher"))).rejects.toThrow();
   expect(access).not.toHaveBeenCalled();
 });
