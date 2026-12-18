@@ -5508,6 +5508,10 @@ require('node:module').syncBuiltinESMExports();`,
         writeFileSync(configSelector, "");
         const template = path.join(root, "receiver-template");
         mkdirSync(path.join(template, "info"), { recursive: true });
+        writeFileSync(
+          path.join(template, "config"),
+          Buffer.from('[remote "\xe9"]\nurl = https://example.invalid/unrelated\n', "latin1"),
+        );
         writeFileSync(path.join(template, "info", "attributes"), "owner.txt -diff\n");
         const filterEnv = {
           GIT_CONFIG_COUNT: "4",
@@ -5603,6 +5607,18 @@ require('node:module').syncBuiltinESMExports();`,
             mode === "direct" ? 0o100 : 0,
           );
           expect(existsSync(path.join(receiver, "deleted.txt"))).toBe(mode === "direct");
+          if (mode === "stdin") {
+            writeFileSync(
+              path.join(template, "config"),
+              Buffer.from('[filter "\xe9"]\nclean = cat\n', "latin1"),
+            );
+            const rejected = receive("native-reused", sent, {
+              remoteArgs: sent.remoteArgs,
+              extraEnv: { ...filterEnv, LC_ALL: "en_US.UTF-8" },
+            });
+            expect(rejected.result.status, failureDetail(rejected.result)).toBe(2);
+            expect(rejected.result.stderr).toContain("unsupported non-UTF-8 Git filter metadata");
+          }
           expect(
             lstatSync(nativeGit).ino,
             "native transport Git owner must survive source payloads",

@@ -357,8 +357,12 @@ try {
       const refreshEnv = { ...env, OPENCLAW_SOURCE_FILTER_COMMAND: "", OPENCLAW_SOURCE_FILTER_REQUIRED: "false" };
       // The config subcommand alone treats GIT_CONFIG as a file selector.
       delete refreshEnv.GIT_CONFIG;
-      const drivers = [...new Set(git(["config", "--null", "--name-only", "--list"], { env: refreshEnv }).split("\0")
-        .filter(key => /^filter\.[\s\S]*\.(?:clean|process|required)$/iu.test(key))
+      const configured = spawnSync("git", ["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"],
+        { cwd, env: { ...refreshEnv, LC_ALL: "C" }, maxBuffer: 64 * 1024 * 1024 });
+      if (configured.error || configured.signal || (configured.status !== 0 && configured.status !== 1))
+        fail("source Git operation failed: " + JSON.stringify(gitFailure("filter-config", configured)));
+      if (!isUtf8(configured.stdout)) fail("unsupported non-UTF-8 Git filter metadata");
+      const drivers = [...new Set(configured.stdout.toString("utf8").split("\0").filter(Boolean)
         .map(key => key.slice(0, key.lastIndexOf("."))))];
       // --config-env preserves equals signs inside valid driver names.
       const overrides = drivers.flatMap(driver => [
