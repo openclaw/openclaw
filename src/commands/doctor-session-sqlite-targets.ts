@@ -225,17 +225,20 @@ export function resolveDoctorSessionSqliteTargets(params: {
     const sessionCandidates = resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
       env: params.env,
     });
-    const candidates =
+    const { candidates, nativeOwners } =
       params.mode === "recover"
         ? withNativeAgentDatabasePaths(params.cfg, params.env, sessionCandidates)
-        : sessionCandidates;
+        : { candidates: sessionCandidates, nativeOwners: new Map<SessionStoreTarget, string>() };
     if (strictAgentId === undefined) {
       return { targets: candidates, knownTargets: candidates };
     }
     return {
       targets: candidates.filter((target) => {
         const candidateNormalized = normalizeAgentIdStrict(target.agentId);
-        return candidateNormalized.ok && candidateNormalized.value === strictAgentId;
+        return (
+          (candidateNormalized.ok && candidateNormalized.value === strictAgentId) ||
+          nativeOwners.get(target) === strictAgentId
+        );
       }),
       knownTargets: candidates,
     };
@@ -265,7 +268,7 @@ function withNativeAgentDatabasePaths(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   targets: SessionStoreTarget[],
-): SessionStoreTarget[] {
+): { candidates: SessionStoreTarget[]; nativeOwners: Map<SessionStoreTarget, string> } {
   const fileId = (pathname: string) => {
     try {
       const stat = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
@@ -274,16 +277,21 @@ function withNativeAgentDatabasePaths(
       return undefined;
     }
   };
+  const nativeOwners = new Map<SessionStoreTarget, string>();
   const native = listGatewayOwnedAgentIds(cfg).flatMap((agentId) => {
     const sqlitePath = path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
     const nativeId = fileId(sqlitePath);
-    const covered = targets.some((target) => {
+    const covering = targets.find((target) => {
       const derived = resolveTargetSqlitePath(target, env);
       return derived === sqlitePath || (nativeId !== undefined && fileId(derived) === nativeId);
     });
-    return covered ? [] : [{ agentId, storePath: sqlitePath, sqlitePath }];
+    if (covering) {
+      nativeOwners.set(covering, agentId);
+      return [];
+    }
+    return [{ agentId, storePath: sqlitePath, sqlitePath }];
   });
-  return [...targets, ...native];
+  return { candidates: [...targets, ...native], nativeOwners };
 }
 
 export function filterLegacySessionStoreTargets(
