@@ -187,6 +187,8 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      cleanupFailed:
+        "The Gateway accepted this message, but browser cleanup could not be confirmed. Reload, then review your saved messages.",
       removeFailed:
         "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
       discardFailed:

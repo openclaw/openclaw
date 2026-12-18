@@ -29,7 +29,7 @@ import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import {
   retireDeliveredQueuedUserTurn,
   reportChatQueueStorageFailure,
-  chatOfflineQueueStorageError,
+  chatQueueCleanupError,
 } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshChatModelAuthStatus } from "./chat-state-refresh.ts";
@@ -283,7 +283,7 @@ function applyPageGatewayEvent(
             state,
             scope.sessionKey,
             scope.agentId,
-            chatOfflineQueueStorageError(),
+            chatQueueCleanupError(),
             { routingSessionKey: terminalPayload.sessionKey },
           );
         }

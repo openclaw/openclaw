@@ -144,6 +144,9 @@ it("loads recovery action copy only with its content and preserves active transl
   await import("../pages/chat/chat-outbox-recovery-content.tsx");
   const { registerChatComposerEnglish } = await import("./locales/en-chat-composer.ts");
   registerChatComposerEnglish();
+  expect(manager.t("chat.queue.cleanupFailed")).toBe(
+    "The Gateway accepted this message, but browser cleanup could not be confirmed. Reload, then review your saved messages.",
+  );
   expect(en.chat).toBe(chat);
   expect(en.chat).toMatchObject(registerChatOutboxRecoveryEnglish.catalog.chat);
   for (const [key, value] of Object.entries(registerChatOutboxRecoveryEnglish.catalog.chat)) {

@@ -52,6 +52,10 @@ export function chatOfflineQueueStorageError(): string {
   return t("chat.queue.storageFailed");
 }
 
+export function chatQueueCleanupError(): string {
+  return t("chat.queue.cleanupFailed");
+}
+
 export function formatChatQueueAdmissionError(
   result: Exclude<ChatQueueAdmissionResult, "admitted">,
   editing: boolean,

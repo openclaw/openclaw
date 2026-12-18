@@ -45,6 +45,7 @@ import {
 import { requestChatSend, requestStoredChatSend } from "./chat-send-request.ts";
 import {
   chatOfflineQueueStorageError,
+  chatQueueCleanupError,
   reportChatQueueStorageFailure,
   retireDeliveredQueuedUserTurn,
   surfaceChatDeliveryFailure,
@@ -169,14 +170,11 @@ export async function sendPreparedChatQueueItem(
           presentationSessionKey: options?.routingSessionKey,
         });
       const setState = deliveryStateWriter(host, storageMode, id);
-      const storageFailed = () =>
-        reportChatQueueStorageFailure(
-          host,
-          sessionKey,
-          prepared.agentId,
-          chatOfflineQueueStorageError(),
-          { routingSessionKey, presentationSessionKey: options?.routingSessionKey },
-        );
+      const storageFailed = (error = chatOfflineQueueStorageError()) =>
+        reportChatQueueStorageFailure(host, sessionKey, prepared.agentId, error, {
+          routingSessionKey,
+          presentationSessionKey: options?.routingSessionKey,
+        });
       if (options?.target) {
         const access = readChatResetTargetAccess(host, options.target);
         if (!access.allowed) {
@@ -449,7 +447,7 @@ export async function sendPreparedChatQueueItem(
         }
         discardChatAttachmentDataUrls(excludeComposerAttachments(host, attachments));
         if (retirementFailed) {
-          return storageFailed();
+          return storageFailed(chatQueueCleanupError());
         }
         return retirement === "retained" ? "pending" : "sent";
       } catch (err) {

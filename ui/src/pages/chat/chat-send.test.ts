@@ -2722,7 +2722,9 @@ describe("handleSendChat", () => {
       sendState: "sending",
       text: "keep until durable retirement succeeds",
     });
-    expect(host.lastError).toBe(storageError);
+    expect(host.lastError).toBe(
+      "The Gateway accepted this message, but browser cleanup could not be confirmed. Reload, then review your saved messages.",
+    );
     expect(host.applySettings).not.toHaveBeenCalled();
   });
 

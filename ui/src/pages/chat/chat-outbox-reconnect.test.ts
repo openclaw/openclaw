@@ -49,6 +49,7 @@ import {
 import { handleSendChat } from "./chat-send-submit.ts";
 import {
   chatOfflineQueueStorageError,
+  chatQueueCleanupError,
   retireDeliveredQueuedUserTurn,
 } from "./chat-send-support.ts";
 import {
@@ -1009,7 +1010,9 @@ describe("stored delivery commit boundaries", () => {
         );
         expect(owner.locate(host, "first-input")?.item.sendRunId).toBe("first-run");
         expect(owner.locate(host, "peer-input")).toBeDefined();
-        expect(host.chatError).toBe(chatOfflineQueueStorageError());
+        expect(host.chatError).toBe(
+          phase === "retirement" ? chatQueueCleanupError() : chatOfflineQueueStorageError(),
+        );
       } finally {
         ready.resolve();
         settings.resolve(true);
@@ -1723,7 +1726,7 @@ it.each(["ok", "started"])(
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       expect(owner.locate(host, "first-ack")).toBeUndefined();
       expect(owner.locate(host, "peer-ack")).toBeDefined();
-      expect(host.chatError).toBe(chatOfflineQueueStorageError());
+      expect(host.chatError).toBe(chatQueueCleanupError());
     } finally {
       stop();
       set.mockRestore();

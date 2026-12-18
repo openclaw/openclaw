@@ -524,7 +524,7 @@ describe("terminal retirement commit", () => {
         { handleChatLiveEvent },
         actions,
         { storageTargetForComposer },
-        { chatOfflineQueueStorageError },
+        { chatQueueCleanupError },
       ] = await Promise.all([
         import("./chat-host.test-support.ts"),
         import("./chat-outbox-recovery.test-support.ts"),
@@ -617,7 +617,10 @@ describe("terminal retirement commit", () => {
         expect(JSON.stringify(state.chatMessages)).toContain("Terminal reply");
         const succeeded = failure === "none" || failure === "command";
         expect(resume).toHaveBeenCalledTimes(succeeded ? 1 : 0);
-        if (!succeeded) expect(state.chatError).toBe(chatOfflineQueueStorageError());
+        if (!succeeded) {
+          expect(state.chatError).toBe(chatQueueCleanupError());
+          expect(state.chatError).toContain("The Gateway accepted this message");
+        }
         if (failure === "write") expect(refused).toBe(true);
         if (failure === "read" || failure === "read-once") expect(readFailed).toBe(true);
         reader.mockRestore();
