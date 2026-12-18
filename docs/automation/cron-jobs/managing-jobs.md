@@ -17,6 +17,7 @@ In the Control UI, **Start now** starts an automation immediately, **Activity hi
 - **Upgrading.** Before upgrading, run `openclaw cron list --all --json` and note the `id` of each job whose owner has left (`openclaw users list` resolves `ownerProfileId`). After upgrading, run `openclaw doctor --fix` to record the creator profile on older jobs; Doctor backs up the store and keeps existing transfers and tool restrictions.
 - **Chat cards.** When an agent or Template creates an automation in chat, a card appears once the save is confirmed. It shows **Created** until settings load, then a link and on/off switch you can use if you may edit the job. If the job is removed or you lose access, the card keeps its name with no actions.
 - **Deleted conversations.** Deleting a conversation does not remove its automations; command automations keep running. Disable or remove them separately.
+- **Copied chat text.** When an agent creates a reminder with `contextMessages`, it can copy recent chat excerpts into the reminder text. Deleting the conversation or running `memory forget` does not remove those excerpts. Disabling the reminder stops future runs but keeps its text. In **Automations**, edit the reminder to remove the excerpts or delete the reminder. Neither action erases earlier deliveries.
 - **Run links.** Links in automation messages open the exact recorded run. **Show all activity** returns to the full history.
 
 ## CLI examples
