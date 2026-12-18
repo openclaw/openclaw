@@ -402,7 +402,8 @@ write_payload() {
       crabbox:{commit:$crabboxCommit,version:$crabboxVersion},
       command:{
         name:$lane,
-        argv:["profile="+$profile,"repeat="+$repeat,"failOnRegression="+$failOnRegression],
+        argv:(if $lane == "source" then ["repeat="+$repeat]
+          else ["profile="+$profile,"repeat="+$repeat,"failOnRegression="+$failOnRegression] end),
         exitCode:$exitCode,startedAt:$startedAt,finishedAt:$finishedAt
       },
       isolation:{

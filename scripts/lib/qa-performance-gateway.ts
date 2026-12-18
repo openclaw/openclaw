@@ -1967,9 +1967,29 @@ async function runGatewaySample(
   const auxiliaryClients: Array<Awaited<ReturnType<typeof connectGateway>>> = [];
   let probesStopped = false;
   const pendingWork: Promise<unknown>[] = [];
-  const concurrently = <T>(work: readonly Promise<T>[]) => {
+  const concurrently = async <T extends readonly Promise<unknown>[] | []>(work: T) => {
     pendingWork.push(...work);
-    return Promise.all(work);
+    const joined = Promise.all(work);
+    const signal = options.signal;
+    if (!signal) {
+      return joined;
+    }
+    let onAbort = () => {};
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => {
+        probesStopped = true;
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) {
+        onAbort();
+      }
+    });
+    try {
+      return await Promise.race([joined, aborted]);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
   };
   const ownClient = (connected: Awaited<ReturnType<typeof connectGateway>>) => {
     if (probesStopped) {
@@ -2788,6 +2808,7 @@ async function runGatewaySample(
       const freshConnection = allTurnsStarted.then(async (): Promise<FreshConnectionProbe> => {
         const startedAt = performance.now();
         try {
+          options.signal?.throwIfAborted();
           const freshClient = await connectGateway(port, loadDeadlineAt, protocolVersion, false);
           freshClient.close();
           return { error: null, latencyMs: performance.now() - startedAt, ok: true };
@@ -2812,6 +2833,9 @@ async function runGatewaySample(
           const clicks: BrowserSessionClick[] = partialRun.browser?.clicks ?? [];
           const targets = [...browserTargets.slice(1), browserTargets.at(-2)!];
           for (const [index, target] of targets.entries()) {
+            if (probesStopped) {
+              break;
+            }
             clicks.push(
               await browserProbe.click(
                 target,
@@ -2963,7 +2987,7 @@ async function runGatewaySample(
       ).finally(() => {
         updatesDone = true;
       });
-      const [freshConnectionResult, sessionTurnCounts, browserClickResults] = await Promise.all([
+      const [freshConnectionResult, sessionTurnCounts, browserClickResults] = await concurrently([
         freshConnection,
         turns,
         browserClicks,

@@ -501,6 +501,26 @@ collect_diagnostics "$SOURCE" "$DESTINATION" "$SUBTREE"
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Crabbox timing did not bind the expected lease");
   });
+  it.skipIf(process.platform !== "linux").each(["source", "mock-provider"])(
+    "records effective %s options in the exported receipt",
+    (lane) => {
+      const root = realpathSync(tempDirs.make("qa-payload-options-"));
+      const artifact = join(root, ".artifacts/qa-performance", lane);
+      const output = join(root, ".artifacts/performance-crabbox", lane);
+      mkdirSync(artifact, { recursive: true });
+      mkdirSync(output, { recursive: true });
+      writeFileSync(join(artifact, "qa-performance.json"), "{}\n");
+      const result = shell(
+        `as_runner() { "$@"; }
+write_payload "$LANE" "$ROOT" "$ROOT" ref sha harness workflow 1 1 crabbox version start finish release 3 true 0`,
+        { ...process.env, ROOT: root, LANE: lane },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readJson(join(output, "remote-evidence.json")).command.argv).toEqual(
+        lane === "source" ? ["repeat=3"] : ["profile=release", "repeat=3", "failOnRegression=true"],
+      );
+    },
+  );
   it.each([
     { lane: "mock-provider", gate: false },
     { lane: "mock-provider", gate: true },

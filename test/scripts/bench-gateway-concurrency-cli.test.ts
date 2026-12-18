@@ -25,6 +25,7 @@ type Report = Omit<Samples, "failedAttempt"> & {
 type OwnedChild = { role: "gateway" | "mock"; pid: number; startTime: number | null; root: string };
 const failureMessages = {
   workload: "agent 1 did not complete",
+  cancellation: "Gateway benchmark interrupted",
   history: "all configured chat.history load probes failed",
   teardown: "Gateway did not exit cleanly",
   diagnostic: "Activity-summary diagnostic benchmark failed",
@@ -222,6 +223,11 @@ function checkReport(report: Report, scenario: Scenario) {
     signal: null,
     exitedBeforeTeardown: false,
   });
+  if (scenario === "cancellation") {
+    expect(partialRun.turnAccounting?.launched).toBe(1);
+    expect(report).toMatchObject({ runs: [], summary: { turnCount: 0 } });
+    return;
+  }
   if (scenario !== "teardown") {
     expect(partialRun.readyz?.some((sample) => sample.ok)).toBe(true);
   }
@@ -251,7 +257,7 @@ function checkReport(report: Report, scenario: Scenario) {
 
 it
   .skipIf(process.platform === "win32")
-  .each(["diagnostic", "workload", "teardown", "history"] as const)(
+  .each(["diagnostic", "workload", "teardown", "history", "cancellation"] as const)(
   "retains partial evidence and cleans up after %s failure",
   (scenario) => withBenchmark(scenario),
 );
@@ -345,6 +351,21 @@ it.each(["target-root", "output-dir"])(
     expect(result.stderr).toContain(`--${name} applies only to runtime/source lanes`);
   },
 );
+
+it("documents source-lane requirements separately from runtime options", () => {
+  const result = spawnSync(
+    testNodeExecPath,
+    ["extensions/qa-lab/src/performance-cli.mts", "--help"],
+    { encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const source = result.stdout.split("\n").find((line) => line.startsWith("Source:"));
+  expect(source).toContain("--lane source");
+  expect(source).toContain("--model <provider/model>");
+  expect(source).not.toContain("[--model");
+  expect(source).not.toContain("--profile");
+  expect(source).not.toContain("--gate");
+});
 
 it.each(["profile", "gate"])("rejects unsupported source-lane configuration --%s", (name) => {
   const root = tempDirs.make("qa-source-cli-contract-");

@@ -72,6 +72,9 @@ sockets.on("connection", (socket) => {
         reply({ status: "accepted", runId: frame.params.idempotencyKey });
         break;
       case "agent.wait":
+        if (failure === "cancellation") {
+          process.kill(process.ppid, "SIGTERM");
+        }
         finishTurn = () => {
           if (failure === "history") {
             writeSpan("plugins.metadata.scan", 7);

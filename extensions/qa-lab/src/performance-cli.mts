@@ -28,7 +28,7 @@ if (!values.help && !benchmarkLane && !runtimeLane && values.lane !== "source") 
 }
 if (values.help) {
   process.stdout.write(
-    `QA-owned performance lanes\n--lane ${[...QA_PERFORMANCE_LANES, "source", ...QA_PERFORMANCE_BENCHMARK_LANES].join("|")}\nBenchmark-specific arguments follow --.\n--target-root <built-source> --output-dir <dir> --profile smoke|diagnostic|soak|release --repeat <n> [--gate] [--model <provider/model>]\nGateway workloads use isolated QA-owned processes and state; no native service is installed.\n`,
+    `QA-owned performance lanes\n--lane ${[...QA_PERFORMANCE_LANES, "source", ...QA_PERFORMANCE_BENCHMARK_LANES].join("|")}\nBenchmark-specific arguments follow --.\nRuntime: --lane <runtime-lane> --target-root <built-source> --output-dir <dir> [--profile smoke|diagnostic|soak|release] [--repeat <n>] [--gate] [--model <provider/model>]\nSource: --lane source --target-root <built-source> --output-dir <dir> --model <provider/model> [--repeat <n>]\nGateway workloads use isolated QA-owned processes and state; no native service is installed.\n`,
   );
 } else if (benchmarkLane) {
   const runtimeOption = tokens.find((token) => token.kind === "option" && token.name !== "lane");
