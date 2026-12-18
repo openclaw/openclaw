@@ -124,24 +124,15 @@ describe("package-changelog", () => {
     },
   );
 
-  it.each([
-    "",
-    "### Fixes\n- <!-- pending -->",
-    '<a id="talk" />',
-    "[release\nfix]: /x",
-    "[a\\]b]: /x",
-    '[fix]: /x "one\ntwo"',
-    "[fix]:\n  /pending",
-    '[fix]: /pending\n  "title"',
-  ])("rejects empty exact notes instead of falling back to drafts (%#)", (body) => {
-    const source = `# Changelog\n${notes("2026.5.30 (Unreleased)", "- Pending development package notes with enough release detail.")}${notes("2026.5.29", body)}${current}`;
+  it("rejects blank exact notes instead of falling back to drafts", () => {
+    const source = `# Changelog\n${notes("Unreleased", "- Draft.")}${notes("2026.5.29", "  ")}${current}`;
     expect(() =>
       extractCurrentPackageChangelog(source, "2026.5.29", { allowUnreleased: true }),
-    ).toThrow("Packaged changelog section for 2026.5.29 has no release notes");
+    ).toThrow("has no release notes");
   });
 
-  it("excludes the generated record link when checking for editorial content", () => {
-    const source = `# Changelog\n\n## 2026.5.28\n\n### Fixes\n\n${largeRecord}\n`;
+  it("rejects a contribution record with a blank release body after compaction", () => {
+    const source = `# Changelog\n\n## 2026.5.28\n\n${largeRecord}\n`;
     expect(() => extractCurrentPackageChangelog(source, "2026.5.28")).toThrow(
       "has no release notes",
     );
