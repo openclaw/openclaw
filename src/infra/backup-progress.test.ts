@@ -20,7 +20,6 @@ it("bounds frequent byte progress and summarizes completed stages", () => {
   vi.advanceTimersByTime(2000);
   report({ stage: "sqlite-vacuum", phase: "done", bytes: 4096 });
   report.finish();
-  expect(log).toHaveBeenCalledTimes(5);
   expect(log.mock.calls.map(([line]) => line)).toEqual([
     "Backup progress: stage=sqlite-online-copy phase=start bytes=8192",
     "Backup progress: stage=sqlite-online-copy phase=progress bytes=4096",

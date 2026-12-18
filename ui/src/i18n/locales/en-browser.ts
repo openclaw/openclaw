@@ -25,6 +25,8 @@ const enBrowser = {
     resize: "Resize browser panel",
     newTab: "New tab",
     closeTab: "Close tab",
+    muteTab: "Mute tab",
+    unmuteTab: "Unmute tab",
     untitledTab: "New tab",
     back: "Back",
     forward: "Forward",
@@ -49,8 +51,13 @@ const enBrowser = {
     previewUnavailable: "This browser doesn’t provide a page preview.",
     start: "Start browser",
     errors: {
-      pasteFailed: "Couldn’t paste. Reconnect to a managed browser and try again.",
+      audioFailed: "Couldn’t change the sound for this tab. Select its speaker to try again.",
+      textInsertionUnconfirmed:
+        "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.\nThe text may already be in the field, even if the preview looks empty.",
+      textInsertionUnsupported:
+        "This browser doesn’t support inserting text this way. Use a browser managed by OpenClaw instead.\nNo text was inserted by this action.",
       requestFailed: "Couldn’t complete the browser action. Try again.\n{error}",
+      tabListFailed: "Couldn’t check which tabs are open.",
       downloadFailed: "Couldn’t confirm the file was saved. Try again.\n{error}",
       downloadEmpty: "The browser didn’t return the information needed to save the file.",
       screenshotPathMissing: "The browser didn’t say where to find the screenshot.",

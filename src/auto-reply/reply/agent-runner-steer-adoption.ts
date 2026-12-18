@@ -20,6 +20,7 @@ import {
   finalizeReplyMessageInjectionAttempt,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
@@ -28,6 +29,7 @@ import {
 import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
+  isReplyOperationCleanupExhausted,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
 import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
@@ -49,7 +51,7 @@ import {
 } from "./queue.js";
 import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
-import { isFollowupRunAborted } from "./queue/types.js";
+import { isFollowupRunAborted, type QueuedSteeringContext } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
@@ -190,6 +192,13 @@ export async function runActiveReplySteer(
               ? { reason: "steering-unavailable" as const }
               : {}),
       };
+      const queuedBehind = owner ?? activeReplyOperation;
+      if (queuedBehind && isReplyOperationCleanupExhausted(queuedBehind)) {
+        replyOperationRunState.queuedBehindStuckRun = true;
+        if (followupRun.controllerInput) {
+          markSessionControllerInputQueuedBehindStuckRun(followupRun.controllerInput);
+        }
+      }
     }
     return queueCapRejected;
   };
@@ -380,15 +389,19 @@ export async function runActiveReplySteer(
     const text = followupRun.prompt;
     const queueIdentity = resolveAcceptedSteerRunId(params);
     const steerNow = { target: injectionTarget, queueIdentity };
-    const context = followupRun.currentInboundContext;
+    const context =
+      followupRun.currentInboundContext ??
+      (followupRun.refreshQueuedMessage ? { text: "" } : undefined);
+    const steeringContext: QueuedSteeringContext | undefined =
+      context && (followupRun.refreshQueuedMessage || followupRun.pendingGroupHistory?.active)
+        ? {
+            ...context,
+            refreshQueuedMessage: followupRun.refreshQueuedMessage,
+            consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
+          }
+        : context;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
-      currentInboundContext:
-        followupRun.pendingGroupHistory?.active && context
-          ? {
-              ...context,
-              consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
-            }
-          : context,
+      currentInboundContext: steeringContext,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(

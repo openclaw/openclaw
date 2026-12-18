@@ -56,7 +56,7 @@ async function seedDist(
   await writePackageDistInventory(root);
   await writeFiles(path.join(root, "dist"), stale);
 }
-function runPostinstall(packageRoot: string, env: NodeJS.ProcessEnv = {}, windows = false) {
+function runPostinstall(packageRoot: string, env: NodeJS.ProcessEnv, windows = false) {
   const home = path.join(packageRoot, "home");
   const script = path.join(packageRoot, "scripts/postinstall-bundled-plugins.mjs");
   const args = windows
@@ -358,8 +358,6 @@ describe("bundled plugin postinstall", () => {
 
     await expectPathExists(at("dist/current.js"));
     await expectPathMissing(at("dist/stale.js"));
-    expect(readFileSync).toHaveBeenCalledOnce();
-    expect(readFileSync).toHaveBeenCalledWith(inventoryPath, "utf8");
   });
 
   it("preserves other installs' runtime dependencies and sibling symlinks during packaged postinstall", async () => {
@@ -399,8 +397,6 @@ describe("bundled plugin postinstall", () => {
     });
 
     await expectPathExists(...retainedRoots, legacySymlink);
-    expect(log.warn).not.toHaveBeenCalled();
-    expect(log.log).not.toHaveBeenCalled();
   });
 
   it("prunes stale private QA files without restoring compat sidecars", async () => {

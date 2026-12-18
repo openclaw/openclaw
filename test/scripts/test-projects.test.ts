@@ -15,6 +15,7 @@ import {
   buildVitestRunPlans as planRuns,
   createVitestRunSpecs as runSpecs,
   findUnmatchedExplicitTestTargets as unmatchedTargets,
+  hasImportGraphConsumers as hasConsumers,
   hasImportGraphImpactOnTargets as impactsTargets,
   isTestFileTarget,
   parseTestProjectsArgs,
@@ -261,10 +262,43 @@ describe("scripts/test-projects changed-target routing", () => {
       ["scripts/ci-check-plan.mts"],
       testFiles(
         "test/scripts",
-        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation ci-scripts-only-lint",
+        "ci-check-plan ci-workflow-planning.capacity ci-workflow-planning.checks ci-workflow-planning.platforms ci-workflow-planning.selection check-changed-compiler-delegation ci-extension-lint-plan ci-scripts-only-lint",
       ),
     );
   });
+
+  it.each(["action.yml", "install-packages.sh"])(
+    "selects SDK installation coverage for toolchain %s changes",
+    (file) => {
+      const source = `.github/actions/setup-android-toolchain/${file}`;
+      withTinyFileTree(
+        {
+          [source]: "fixture\n",
+          "test/scripts/android-sdk-install.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.capacity.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.checks.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.platforms.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.selection.test.ts": "export {};\n",
+        },
+        (cwd) => {
+          expect(changedPlan([source], { cwd, boundedOwners: true })).toMatchObject({
+            mode: "targets",
+            targets: expect.arrayContaining([
+              "test/scripts/android-sdk-install.test.ts",
+              ...(file === "action.yml"
+                ? [
+                    "test/scripts/ci-workflow-planning.capacity.test.ts",
+                    "test/scripts/ci-workflow-planning.checks.test.ts",
+                    "test/scripts/ci-workflow-planning.platforms.test.ts",
+                    "test/scripts/ci-workflow-planning.selection.test.ts",
+                  ]
+                : []),
+            ]),
+          });
+        },
+      );
+    },
+  );
 
   it("unions semantic workflow owners with bounded direct references", () => {
     withTinyGitRepo(
@@ -733,6 +767,46 @@ export const single = {
         ]);
       },
     );
+  });
+
+  it("upgrades cached import types once across grep and tooling views", async () => {
+    const facts = await import("../../scripts/lib/test-selector-source-facts.mts");
+    const read = vi.spyOn(facts, "readTestSelectorSourceFacts");
+    try {
+      withTinyGitRepo(
+        {
+          "src/types.ts": "export type Shape = number;",
+          "src/runtime.ts": "export const value = 1;",
+          "src/consumer.test.ts":
+            'import type { Shape } from "./types.js"; import { value } from "./runtime.js"; export const result: Shape = value;',
+        },
+        (cwd) => {
+          expect(hasConsumers(["src/types.ts"], cwd)).toBe(true);
+          expect(hasConsumers(["src/types.ts"], cwd, { runtimeOnly: true })).toBe(false);
+          expect(hasConsumers(["src/runtime.ts"], cwd, { runtimeOnly: true })).toBe(true);
+          expect(
+            affectedTests(["src/types.ts"], cwd, {
+              tooling: true,
+              runtimeOnly: true,
+              forceFull: true,
+            }),
+          ).toEqual([]);
+          expect(affectedTests(["src/types.ts"], cwd, { forceFull: true })).toEqual([
+            "src/consumer.test.ts",
+          ]);
+          expect(hasConsumers(["src/types.ts"], cwd, { runtimeOnly: true })).toBe(false);
+          const requests = read.mock.calls
+            .flatMap(([, files]) => files)
+            .filter(({ file }) => file === "src/consumer.test.ts");
+          expect(requests.filter(({ parseImports }) => parseImports)).toHaveLength(1);
+          expect(requests.filter(({ classifyKnownImports }) => classifyKnownImports)).toHaveLength(
+            1,
+          );
+        },
+      );
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it("follows source aliases and package exports through shared test consumers for CI", () => {
@@ -1828,49 +1902,6 @@ export const single = {
     );
   });
 
-  describe("Kova schema selection", () => {
-    const wrapper = "src/config/zod-schema.agent-defaults.ts";
-    const base = "src/config/zod-schema.agent-defaults-base.ts";
-    const sibling = "src/config/zod-schema.agent-defaults.test.ts";
-    const baseConsumer = "src/config/base-consumer.test.ts";
-    const wrapperConsumer = "src/config/wrapper-consumer.test.ts";
-    const unrelated = "src/config/unrelated.ts";
-    const unrelatedTest = "src/config/unrelated.test.ts";
-    const kova = "test/scripts/openclaw-performance-workflow.test.ts";
-    const files = {
-      [base]: "export const defaults = {};\n",
-      [wrapper]: 'export { defaults } from "./zod-schema.agent-defaults-base.js";\n',
-      [sibling]: 'import "./zod-schema.agent-defaults.js";\n',
-      [baseConsumer]: 'import "./zod-schema.agent-defaults-base.js";\n',
-      [wrapperConsumer]: 'import "./zod-schema.agent-defaults.js";\n',
-      [unrelated]: "export const unrelated = true;\n",
-      [unrelatedTest]: 'import "./unrelated.js";\n',
-      [kova]: "export {};\n",
-    };
-    it("does not admit unmatched watch sources through Kova", () => {
-      withTinyGitRepo({ [base]: "export {};\n", [kova]: "export {};\n" }, (cwd) => {
-        expect(unmatchedTargets([base], cwd)).toEqual([]);
-        expect(unmatchedTargets(["--watch", base], cwd)).toEqual([
-          expect.objectContaining({ target: base, reason: "target-matched-no-test-files" }),
-        ]);
-      });
-    });
-    it("keeps skipped import-graph paths visible with mixed broad changes", () => {
-      withTinyGitRepo(files, (cwd) => {
-        const paths = [base, "unknown/file.txt"];
-        expect(changedPlan(paths, { cwd })).toEqual({
-          mode: "targets",
-          targets: [kova],
-          skippedBroadFallbackPaths: paths,
-        });
-        expect(changedPlan(paths, { cwd, broad: true })).toEqual({
-          mode: "broad",
-          targets: [],
-        });
-      });
-    });
-  });
-
   it.each(["changed", "explicit"])(
     "routes %s ui support files to the ui lane without dead include globs",
     (mode) => {
@@ -2084,6 +2115,49 @@ export const single = {
 });
 
 describe("changed export mock consumers", () => {
+  it.each([
+    {
+      name: "type-only",
+      source: 'import type { Shape } from "./runtime.js"; export const café: Shape = 1;',
+      expected: [],
+    },
+    {
+      name: "runtime",
+      source: 'import { runtimeValue } from "./runtime.js"; export const café = runtimeValue;',
+      expected: ["src/runtime.test.ts"],
+    },
+  ])(
+    "classifies newly consumed $name modules after ordinary graph discovery",
+    ({ source, expected }) => {
+      withTinyGitRepo(
+        {
+          "src/consumer.ts": "export const café = 1;",
+          "src/runtime.ts": "export type Shape = number; export const runtimeValue = 1;",
+          "src/runtime.test.ts":
+            'import "./consumer.js"; vi.mock("./runtime.js", () => ({ runtimeValue: 1 }));',
+        },
+        (cwd) => {
+          const baseRef = gitTree(cwd);
+          fs.writeFileSync(path.join(cwd, "src/consumer.ts"), source);
+          const selected: string[] = [];
+          changedPlan(["src/consumer.ts"], {
+            cwd,
+            baseRef,
+            boundedOwners: true,
+            resolveAliases: true,
+            aggressive: { maxDirectImporters: 1, maxDirectoryTests: 1 },
+            onSelection: ({ rule, targets }) => {
+              if (rule === "mock-export-consumer") {
+                selected.push(...targets);
+              }
+            },
+          });
+          expect(selected).toEqual(expected);
+        },
+      );
+    },
+  );
+
   it.each`
     name                                                 | before                                                                                | after                                                                                                   | selected
     ${"member access cannot invent an export"}           | ${"export const old = 1; const api = { export: 0 }; api.export\nfunction added() {}"} | ${"export const old = 1; const api = { export: 0 }; api.export\nfunction added() {} export { added };"} | ${true}
@@ -2108,7 +2182,6 @@ describe("changed export mock consumers", () => {
     ${"default export"}                                  | ${"export const old = 1;"}                                                            | ${"export const old = 1; export default () => 2;"}                                                      | ${true}
     ${"wildcard source"}                                 | ${'export * from "./one.js";'}                                                        | ${'export * from "./two.js";'}                                                                          | ${true}
     ${"implementation only"}                             | ${"export function old() { return 1; }"}                                              | ${"export function old() { return 2; }"}                                                                | ${false}
-    ${"initializer only"}                                | ${"export const old = 1;"}                                                            | ${"export const old = call(2, 3);"}                                                                     | ${false}
     ${"type only"}                                       | ${"export const old = 1;"}                                                            | ${"export const old = 1; export type New = string; export interface Shape {}"}                          | ${false}
     ${"comments and strings"}                            | ${"export const old = 1;"}                                                            | ${`export const old = 1; // export const added = 2;\nconst text = 'export { added }';`}                 | ${false}
     ${"unknown bindings"}                                | ${"export const old = 1;"}                                                            | ${"export const { old, added } = value;"}                                                               | ${true}

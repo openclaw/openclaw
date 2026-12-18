@@ -38,7 +38,16 @@ import {
 import { createUpdateRun, recordUpdateRunDiagnostic } from "../../infra/update-run-ledger.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import {
+  AgentDatabaseAdmissionError,
+  classifyAgentDatabaseFailure,
+  isAgentDatabaseCorruptionRefusal,
+} from "../../state/agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
+import {
+  getIndeterminateAgentDatabaseId,
+  getOpenClawDatabaseReadinessFailure,
+} from "../../state/openclaw-database-preflight.js";
 import { VERSION } from "../../version.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { automaticallyCleanUpdateRecovery } from "./automatic-cleanup.js";
@@ -152,10 +161,7 @@ async function readConfigIdentity(configPath: string): Promise<Receipt["configId
     : null;
 }
 
-export async function updateMigrateCommand(
-  backupRoot: string,
-  options: { fullIntegrityCheck?: boolean } = {},
-): Promise<void> {
+export async function updateMigrateCommand(backupRoot: string): Promise<void> {
   const startedAtMs = Date.now();
   const measure = <T>(phase: string, run: () => T | Promise<T>) =>
     withDoctorProgress(
@@ -179,6 +185,36 @@ export async function updateMigrateCommand(
     ),
   );
   const preflight = await measure("schema-preflight", () => prepareDoctorDatabasePreflight());
+  const corrupt = [
+    ...preflight.indeterminate.map(
+      (row) =>
+        [
+          getIndeterminateAgentDatabaseId(row),
+          row.path,
+          getOpenClawDatabaseReadinessFailure(row),
+        ] as const,
+    ),
+    ...(preflight.agentRefusals ?? []).map(
+      (refusal) =>
+        [
+          refusal.agentId,
+          refusal.paths[0],
+          new AgentDatabaseAdmissionError(refusal).cause,
+        ] as const,
+    ),
+  ]
+    .map(
+      ([agentId, pathname, cause]) =>
+        agentId && pathname && classifyAgentDatabaseFailure(agentId, pathname, cause),
+    )
+    .find(
+      (refused): refused is AgentDatabaseAdmissionError =>
+        refused instanceof AgentDatabaseAdmissionError &&
+        isAgentDatabaseCorruptionRefusal(refused.refusal),
+    );
+  if (corrupt) {
+    throw corrupt;
+  }
   if (hasSchemaRefusal(preflight)) {
     throw new Error(formatSchemaRefusalLines(preflight).join("\n"));
   }
@@ -284,7 +320,6 @@ export async function updateMigrateCommand(
             repair: true,
             nonInteractive: true,
             workspaceSuggestions: false,
-            fullIntegrityCheck: options.fullIntegrityCheck,
           },
           undefined,
           preflight,

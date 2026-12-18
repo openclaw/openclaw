@@ -5,8 +5,8 @@ import { Session } from "node:inspector/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { GCProfiler } from "node:v8";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const [base, candidate, countArg = "3000", pairsArg = "5"] = process.argv.slice(2);
 assert(base && candidate && global.gc, "Use --expose-gc and BASE_ROOT CANDIDATE_ROOT");
@@ -70,17 +70,11 @@ export const writer = createCacheWriter({}, {
     sha256: createHash("sha256").update(source).digest("hex"),
   };
 }
-async function collect() {
-  for (let pass = 0; pass < 3; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
 for (const mode of ["timing", "allocation", "survivors"] as const) {
   for (let pair = 0; pair < pairs; pair++) {
     for (const side of pair % 2 ? ["candidate", "base"] : ["base", "candidate"]) {
       const loaded = await load(side === "base" ? base : candidate, `${mode}-${pair}-${side}`);
-      await collect();
+      await collectGarbage(3);
       const before = process.memoryUsage();
       const inspector = new Session();
       if (mode !== "timing") {
@@ -101,7 +95,7 @@ for (const mode of ["timing", "allocation", "survivors"] as const) {
       const cpu = process.threadCpuUsage(cpuBefore);
       const gc = profiler.stop()?.statistics ?? [];
       if (mode === "survivors") {
-        await collect();
+        await collectGarbage(3);
       }
       const memory = process.memoryUsage();
       let sampledBytes: number | undefined;

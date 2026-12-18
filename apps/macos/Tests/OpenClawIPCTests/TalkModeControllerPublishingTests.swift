@@ -24,6 +24,28 @@ struct TalkModeControllerPublishingTests {
         }
     }
 
+    @Test func `failure stays through idle and clears when Talk makes progress`() async throws {
+        try await withVoiceOwnerFixture(activate: false) { _, state, _ in
+            let controller = state.voiceRuntime.talkController
+
+            controller.showFailure("failed")
+            controller.updatePhase(.idle)
+            controller.updatePartialTranscript("")
+            #expect(controller.failureMessage == "failed")
+
+            controller.updatePhase(.listening)
+            #expect(controller.failureMessage == nil)
+
+            controller.showFailure("failed")
+            controller.updatePartialTranscript("hello")
+            #expect(controller.failureMessage == nil)
+
+            controller.showFailure("failed")
+            controller.setPaused(true)
+            #expect(controller.failureMessage == nil)
+        }
+    }
+
     @Test func `controller publishes smoothed clamped level`() async throws {
         try await withVoiceOwnerFixture(activate: false) { _, state, _ in
             let controller = state.voiceRuntime.talkController

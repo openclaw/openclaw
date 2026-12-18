@@ -15,15 +15,12 @@ import {
 import type { SandboxFsBridge } from "../../agents/sandbox/fs-bridge.types.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { runWorkspaceFilesystemOperation } from "../../agents/workspace-filesystem.js";
+import { captureWorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
-import {
-  root as fsRoot,
-  FsSafeError,
-  openLocalFileSafely,
-  readLocalFileSafely,
-} from "../../infra/fs-safe.js";
+import { FsSafeError, openLocalFileSafely, readLocalFileSafely } from "../../infra/fs-safe.js";
 import { retryAsync } from "../../infra/retry.js";
 import { normalizeScpRemoteHost, normalizeScpRemotePath } from "../../infra/scp-host.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
@@ -37,7 +34,6 @@ import { normalizeMediaFacts } from "../../media/media-facts.js";
 import { parseInboundMediaUri, resolveInboundMediaReference } from "../../media/media-reference.js";
 import {
   STAGED_INPUT_GITIGNORE,
-  ensureStagedInputDirectory,
   formatRemoteStagingUnavailable,
   stagedInputDirectory,
   stagedInputFileName,
@@ -199,9 +195,9 @@ async function stageSandboxMediaIntoWorkspace(
     assertCurrent();
     await fs.mkdir(effectiveWorkspaceDir, { recursive: true });
   }
-  const destination = remoteBridge
-    ? { bridge: remoteBridge }
-    : { root: await fsRoot(effectiveWorkspaceDir, { assertBeforeMutation: assertCurrent }) };
+  const filesystem = remoteBridge
+    ? undefined
+    : [await captureWorkspaceFilesystemEvidence(effectiveWorkspaceDir)];
   const remoteAttachmentRoots = ctx.MediaRemoteHost
     ? (resolveChannelRemoteInboundAttachmentRoots({ cfg, ctx }) ?? [])
     : [];
@@ -212,27 +208,6 @@ async function stageSandboxMediaIntoWorkspace(
   const stagedUrls = new Map<number, string>();
   const inputDirectory = stagedInputDirectory(crypto.randomUUID());
   let stagingReady = false;
-  const prepareDestination = async () => {
-    if (!stagingReady) {
-      if (destination.bridge) {
-        if (!destination.bridge.createFileExclusive) {
-          throw new Error("SSH sandbox filesystem does not support exclusive input staging");
-        }
-        assertCurrent();
-        const created = await destination.bridge.createFileExclusive({
-          filePath: `${inputDirectory}/.gitignore`,
-          data: STAGED_INPUT_GITIGNORE,
-          signal: abortSignal,
-        });
-        if (created !== "created") {
-          throw new Error("Input staging directory is not owned by OpenClaw");
-        }
-      } else {
-        await ensureStagedInputDirectory(destination.root, inputDirectory, abortSignal);
-      }
-      stagingReady = true;
-    }
-  };
 
   for (const entry of pathEntries) {
     assertCurrent();
@@ -256,26 +231,21 @@ async function stageSandboxMediaIntoWorkspace(
     const dest = path.join(effectiveWorkspaceDir, relativeDest);
     let downloadedMediaUri: string | undefined;
     const stageSource = async (sourcePath: string) => {
-      if (!destination.bridge) {
-        let clone: "auto" | "never";
-        {
-          await using opened = await openLocalFileSafely({ filePath: sourcePath });
-          if (opened.stat.size > streamedStagingMaxBytes) {
-            throw new FsSafeError(
-              "too-large",
-              `file exceeds limit of ${streamedStagingMaxBytes} bytes (got ${opened.stat.size})`,
-            );
-          }
-          clone = opened.stat.size >= 32 * 1024 * 1024 ? "auto" : "never";
-        }
-        await prepareDestination();
-        await destination.root.copyIn(relativeDest, sourcePath, {
-          clone,
-          maxBytes: streamedStagingMaxBytes,
-          mkdir: false,
-          overwrite: false,
-          signal: abortSignal,
-        });
+      if (!remoteBridge) {
+        await runWorkspaceFilesystemOperation(
+          {
+            kind: "stage-input",
+            dir: effectiveWorkspaceDir,
+            sourcePath,
+            destination: relativeDest,
+            prepareDirectory: stagingReady ? undefined : inputDirectory,
+            maxBytes: streamedStagingMaxBytes,
+          },
+          { filesystem, assertHost: assertCurrent },
+          undefined,
+          abortSignal,
+        );
+        stagingReady = true;
         return;
       }
       {
@@ -293,12 +263,22 @@ async function stageSandboxMediaIntoWorkspace(
         maxBytes: stagingMaxBytes,
       });
       assertCurrent();
-      await prepareDestination();
-      assertCurrent();
-      if (!destination.bridge.createFileExclusive) {
+      if (!remoteBridge.createFileExclusive) {
         throw new Error("SSH sandbox filesystem does not support exclusive input staging");
       }
-      const created = await destination.bridge.createFileExclusive({
+      if (!stagingReady) {
+        const created = await remoteBridge.createFileExclusive({
+          filePath: `${inputDirectory}/.gitignore`,
+          data: STAGED_INPUT_GITIGNORE,
+          signal: abortSignal,
+        });
+        if (created !== "created") {
+          throw new Error("Input staging directory is not owned by OpenClaw");
+        }
+        stagingReady = true;
+      }
+      assertCurrent();
+      const created = await remoteBridge.createFileExclusive({
         filePath: relativeDest,
         data: buffer,
         signal: abortSignal,
@@ -391,7 +371,7 @@ async function stageSandboxMediaIntoWorkspace(
       if (err instanceof FsSafeError && err.code === "too-large") {
         console.warn(`Inbound media staging skipped for ${fileName}: ${err.message}`);
         const sizeBytes = err.details?.sizeBytes;
-        if (destination.bridge && typeof sizeBytes === "number") {
+        if (remoteBridge && typeof sizeBytes === "number") {
           unavailable.set(
             entry.index,
             formatRemoteStagingUnavailable(

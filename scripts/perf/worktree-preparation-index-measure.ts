@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type * as PathIndex from "../../src/agents/worktrees/gc-dependencies.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -65,8 +65,7 @@ const elapsedMs = performance.now() - started;
 const used = process.cpuUsage(cpu);
 let bytes: number | undefined;
 if (values.allocation) {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  bytes = profile.samples.reduce((total, sample) => total + sample.size, 0);
+  bytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 timings.sort((a, b) => a - b);

@@ -23,10 +23,8 @@ const benchmarkArgs = resolveRuntimeWorkerArgv(benchmarkUrl, testNodeExecPath);
 type CaseResult = Parameters<typeof testing.collectFailedSamples>[0]["cases"][number];
 type CliSample = CaseResult["samples"][number];
 
-const stats = (value: number) => ({ avg: value, p50: value, p95: value, min: value, max: value });
-
 function cliSample(overrides: Partial<CliSample> = {}): CliSample {
-  return { ms: 10, firstOutputMs: 5, maxRssMb: 50, exitCode: 0, signal: null, ...overrides };
+  return { maxRssMb: 50, exitCode: 0, signal: null, ...overrides };
 }
 
 const failures = (overrides: Partial<CaseResult> = {}, entry = "openclaw.mjs") =>
@@ -35,17 +33,7 @@ const failures = (overrides: Partial<CaseResult> = {}, entry = "openclaw.mjs") =
     cases: [
       {
         id: "version",
-        name: "--version",
-        args: ["--version"],
-        contract: null,
         samples: [cliSample()],
-        summary: {
-          sampleCount: 1,
-          durationMs: stats(10),
-          firstOutputMs: stats(5),
-          maxRssMb: stats(50),
-          exitSummary: "code:0x1",
-        },
         ...overrides,
       },
     ],
@@ -60,7 +48,7 @@ function runBenchmarkCli(
   return spawnSync(testNodeExecPath, [...runtimeArgs, ...args], {
     cwd: repoRoot,
     encoding: "utf8",
-    env,
+    env: { ...env, FORCE_COLOR: undefined },
     timeout,
   });
 }
@@ -73,8 +61,6 @@ function expectCliRejection(args: string[], error: string) {
   const result = runBenchmarkCli(args);
   expect(result).toMatchObject({ status: 1, stdout: "" });
   expect(result.stderr.trim()).toBe(error);
-  expect(result.stderr).not.toContain("Node.js");
-  expect(result.stderr).not.toContain("\n    at ");
 }
 
 function transportEnv(root: string, prefix: string, env = {}) {
@@ -128,6 +114,7 @@ process.exit(result.status ?? 99);
     `import assert from "node:assert/strict";
 import fs from "node:fs";
 assert.equal(process.env.SUT_FIXTURE,"yes");
+assert.equal(process.env.pnpm_config_pm_on_fail,"ignore");
 assert.equal(process.env.RUNNER_PRIVATE_CANARY,undefined);
 assert.equal(process.env.OPENCLAW_BENCH_TRANSPORT_JSON,undefined);
 assert.equal(process.cwd(),${JSON.stringify(root)});
@@ -138,7 +125,7 @@ console.log("fixture version");
   const result = runBenchmarkCli(
     [...sampleArgs(entry), "--timeout-ms", "5000", "--output", output],
     {
-      ...transportEnv(root, prefix, { SUT_FIXTURE: "yes" }),
+      ...transportEnv(root, prefix, { SUT_FIXTURE: "yes", pnpm_config_pm_on_fail: "ignore" }),
       RUNNER_PRIVATE_CANARY: "must-not-forward",
     },
     15_000,

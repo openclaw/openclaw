@@ -534,7 +534,6 @@ export function createWebFetchTool(options?: {
         const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
         return resolveWebFetchDefinition({
           config,
-          sandboxed: options?.sandboxed,
           runtimeWebFetch,
         });
       });
@@ -882,6 +881,7 @@ export function createWebFetchTool(options?: {
           const cacheDiscriminators = [
             cacheScope ? `sandbox:${cacheScope}` : "",
             `user-agent:${sha256Hex(userAgent)}`,
+            `readability:${readabilityEnabled}`,
             providerCacheKey ? `provider:${providerCacheKey}` : "",
             ssrfPolicy ? `ssrf-policy:${sha256Hex(JSON.stringify(ssrfPolicy))}` : "",
             useTrustedEnvProxy ? "trusted-env-proxy" : "",

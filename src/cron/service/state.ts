@@ -34,7 +34,6 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
-  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
@@ -102,6 +101,14 @@ export type CronIdleAdmissionWait = (
   ownReplyOperation?: ReplyOperationObservation,
 ) => Promise<void>;
 export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () => void };
+
+export type DeferredNoticePickup =
+  | number
+  | {
+      toMs: number;
+      edit?: { previousJob: CronStoredJob; nowMs: number };
+      hookTo: number | undefined;
+    };
 
 export type CronServiceDeps = {
   env?: NodeJS.ProcessEnv;
@@ -188,7 +195,11 @@ export type CronServiceDeps = {
     },
     createIfMissing?: true,
   ) => void | Promise<void>;
-  restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  restoreDeferredSessionEvents?: (
+    job: CronStoredJob,
+    onOverflow?: () => void,
+    resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
+  ) => Promise<(() => Promise<void>) | undefined>;
   deferredNoticeWarning?: (
     previous: CronStoredJob,
     job: CronStoredJob,
@@ -196,14 +207,14 @@ export type CronServiceDeps = {
   releaseDeferredSessionEvents?: () => Promise<void>;
   rescheduleDeferredSessionEvents?: (
     jobId: string,
-    from: number | ReadonlySet<string>,
-    toMs: number,
+    from: number | ReadonlySet<string> | undefined,
+    to: DeferredNoticePickup,
     overflowForJobCreatedAtMs?: number,
   ) => Promise<void>;
-  discardDeferredSessionEvents?: (
-    jobId: string,
-    keepOverflowForJobCreatedAtMs?: number,
-  ) => Promise<ReadonlySet<string> | void>;
+  planDeferredSessionEventEdit?: (
+    job: CronStoredJob,
+  ) => Promise<{ overflow: ReadonlySet<string>; discardOnEdit: string[] }>;
+  discardDeferredSessionEvents?: (jobId: string, scope?: "live") => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;
@@ -220,6 +231,7 @@ export type CronServiceDeps = {
     abortSignal?: AbortSignal;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+    onPotentialSideEffects?: () => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
@@ -229,7 +241,6 @@ export type CronServiceDeps = {
       CronRunDeliveryResult & {
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
-        scriptEvidence?: CronScriptEvidence;
       }
   >;
   runSessionEvent?: (params: {
@@ -242,6 +253,7 @@ export type CronServiceDeps = {
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+    onPotentialSideEffects?: () => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
@@ -492,10 +504,10 @@ export function prepareCronServiceStore(state: CronServiceState): Promise<void> 
 export async function discardCommittedJobNotices(
   state: CronServiceState,
   jobId: string,
-  keepOverflowForJobCreatedAtMs?: number,
+  scope?: "live",
 ) {
   try {
-    await state.deps.discardDeferredSessionEvents?.(jobId, keepOverflowForJobCreatedAtMs);
+    await state.deps.discardDeferredSessionEvents?.(jobId, scope);
   } catch (error) {
     state.deps.log.warn(
       { jobId, error: String(error) },
@@ -554,7 +566,9 @@ export function emitCronDefinitionChanges(
       if (previousRevision === nextRevision) {
         inventoryChanged ||=
           previous.state.oneShotEnded !== next.state.oneShotEnded ||
-          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId;
+          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId ||
+          previous.state.review?.reviewedAtMs !== next.state.review?.reviewedAtMs ||
+          Boolean(previous.state.review?.offer) !== Boolean(next.state.review?.offer);
         continue;
       }
     }
@@ -622,6 +636,7 @@ export type CronUpdateInput = CronJobPatch;
 export type CronUpdateOptions = Pick<
   CronAddOptions,
   | "operatorSource"
+  | "directGatewayCapture"
   | "operatorSourceExecutionRevision"
   | "sourceConversation"
   | "toolsAllowProvenance"
@@ -639,6 +654,7 @@ export type CronUpdateOptions = Pick<
   expectedOfferedOwner?: string;
   requireOwnerReauthorization?: true;
   operatorSourceCaptured?: true;
+  editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;

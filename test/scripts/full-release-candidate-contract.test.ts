@@ -149,6 +149,16 @@ describe("full release candidate contract", () => {
     }
   });
 
+  it("reads a pre-package-only v3 binding and retains both validator artifacts", () => {
+    const binding = retainedBinding(JSON.parse(CANONICAL_REQUEST_JSON));
+    expect(binding.requestSha256).toBe(CANONICAL_REQUEST_SHA256);
+    expect(validateFullReleaseCandidateBinding(binding)).toEqual(binding);
+    expect(JSON.parse(candidateArtifactJsonFromBinding(binding))).toMatchObject({
+      imageArtifactId: binding.sharedImage.artifact.id,
+      prepublishPluginRegistryArtifactId: binding.prepublishPluginRegistry.artifact.id,
+    });
+  });
+
   it.each([1, 2])("validates retained v%s digests without rewriting them", (version) => {
     const request = {
       ...Object.fromEntries(
@@ -225,18 +235,12 @@ describe("full release candidate contract", () => {
     expect(binding).toEqual(fullReleaseCandidateBindingFixture());
   });
 
-  it("returns nonzero for invalid request, manifest, and binding CLI inputs", () => {
+  it("rejects malformed manifest and mismatched binding CLI inputs", () => {
     const root = tempDirs.make("full-release-candidate-cli-failure-");
-    const requestInputPath = join(root, "request-input.json");
     const invalidManifestPath = join(root, "invalid-manifest.json");
     const manifestOutputPath = join(root, "manifest.json");
-    writeFileSync(requestInputPath, JSON.stringify(fullReleaseCandidateRequestInput()));
     writeFileSync(invalidManifestPath, "{");
     writeFileSync(manifestOutputPath, canonicalTestJson(manifest()));
-
-    const missingRequestOutput = runContract(["request", "--input", requestInputPath]);
-    expect(missingRequestOutput.status).toBe(1);
-    expect(missingRequestOutput.stderr).toContain("missing --output");
 
     const invalidManifest = runContract([
       "manifest",

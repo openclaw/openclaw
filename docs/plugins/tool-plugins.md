@@ -21,8 +21,8 @@ or [Provider Plugins](/plugins/sdk-provider-plugins) instead.
 ## Requirements
 
 - [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe
-  linked SQLite library. Node 26 is recommended. For security, Node 24.22.1+
-  on 24.x or Node 26.12.1+ is strongly recommended.
+  linked SQLite library. Node 26 is recommended. For security, Node 24.24.0+
+  on 24.x or Node 26.15.1+ is strongly recommended.
 - TypeScript ESM package output.
 - `typebox` in `dependencies` (not just `devDependencies` - the generated
   plugin imports it at runtime).
@@ -501,8 +501,8 @@ If your tool can return content from a network service, set
 `resultContentSource: "network"` on the tool object you pass to `api.registerTool`.
 With `defineToolPlugin`, set it on the object returned by `factory`. The static
 `tool({ execute })` declaration does not forward this field. Without the marker,
-OpenClaw does not classify the result as network-sourced for
-[curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine).
+OpenClaw does not count the result as network-sourced, so it does not set
+[`ctx.turnTainted`](/plugins/hooks/prompt-and-session) for the turn.
 
 ## Deliver the reply directly
 
@@ -612,11 +612,19 @@ variables, or SecretRefs per the plugin's security model.
 
 ## Generated metadata
 
-OpenClaw must read the plugin manifest before importing plugin runtime code.
-`defineToolPlugin` exposes static metadata for this, and
-`openclaw plugins build` writes it into the package. Rerun the generator after
-changing plugin id, name, description, config schema, activation, or tool
-names:
+OpenClaw discovers tool names from `openclaw.plugin.json` without importing
+the plugin entry. Generating that manifest works differently.
+`openclaw plugins build`, `openclaw plugins build --check`, and
+`openclaw plugins validate` load the selected entry and can run its code.
+Run these commands only on plugins you trust.
+
+OpenClaw still supports the deprecated `openclaw/plugin-sdk/tool-plugin`
+import. Keep using it for `defineToolPlugin` until a replacement can describe
+the tools without running the entry. `getToolPluginMetadata` reads an entry
+you have already loaded. There is no removal date.
+
+Regenerate the manifest after changing the plugin ID, name, description,
+config schema, activation, or tool names.
 
 ```bash
 npm run build
@@ -690,8 +698,7 @@ OpenClaw SDK compatibility fields carry TypeScript `@deprecated` annotations,
 which editors surface as migration warnings. To enforce them in CI, enable a
 type-aware rule such as
 [`@typescript-eslint/no-deprecated`](https://typescript-eslint.io/rules/no-deprecated/).
-Oxlint is not type-aware, so it cannot enforce these annotations. The generated
-`plugins init` starter files therefore do not add a deprecation lint config.
+The generated `plugins init` starter leaves this rule for you to configure.
 
 `plugins validate` checks that:
 

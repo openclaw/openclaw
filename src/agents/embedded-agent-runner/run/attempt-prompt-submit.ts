@@ -8,6 +8,7 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
+import { type ContextHandoffRecord, withContextHandoff } from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -26,10 +27,9 @@ import {
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import type { ActiveEmbeddedRunAttachment } from "../run-state.js";
-import { updateActiveEmbeddedRunSnapshot } from "../runs.js";
+import { recordActiveEmbeddedRunPrompt } from "../runs.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { truncateOversizedToolResultsInMessages } from "../tool-result-truncation.js";
-import { snapshotRecentMessages } from "./attempt-context-summary.js";
 import { installModelPromptProjection, resolveModelPromptText } from "./attempt-llm-boundary.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
@@ -86,11 +86,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "inputAlreadyDelivered"
     | "abortSignal"
   >;
+  beforePrompt?: () => Promise<void>;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
+  /** The switch view this attempt opens its model's run with; its replies record it. */
+  contextHandoff?: ContextHandoffRecord;
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -98,7 +101,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
   assertHostActive?: SessionSourceAssertion;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   withTranscriptWrite?: <T>(write: () => Promise<T>) => Promise<T>;
-  prepareRequestTokenPressure?: (context: Parameters<StreamFn>[1]) => FixedRequestTokenPressure;
+  prepareRequestTokenPressure?: (
+    context: Parameters<StreamFn>[1],
+    foregroundModel?: Parameters<StreamFn>[0],
+  ) => FixedRequestTokenPressure;
   onModelRequest?: (
     model: Parameters<StreamFn>[0],
     context: Parameters<StreamFn>[1],
@@ -107,6 +113,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     extendsRequest?: MeasuredRequestContext,
   ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
   persistToolResultProjections: () => Promise<void>;
+  recordPrepWait?: (name: string, startedAt: number) => void;
   prependContext?: string;
   promptActiveSession: PromptActiveSession;
   runtimeContextMessage?: RuntimeContextCustomMessage;
@@ -117,7 +124,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
   toolResultMaxChars: number;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   trajectoryRecorder: TrajectoryRecorder | null;
-  transcriptLeafId: string | null;
   transcriptPrompt: string;
 }): Promise<void> {
   const { activeSession, attempt } = input;
@@ -179,13 +185,18 @@ export async function submitEmbeddedAttemptPrompt(input: {
             options?.signal?.throwIfAborted();
             (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
+          const persistenceStartedAt =
+            !attemptDispatched && input.recordPrepWait ? Date.now() : undefined;
           await userTurnRecorder?.waitForRuntimePersistence();
           assertRequestCurrent();
           await input.persistToolResultProjections();
+          if (persistenceStartedAt !== undefined) {
+            input.recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
+          }
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
           const fixedTokenPressure = foregroundRequest
-            ? input.prepareRequestTokenPressure?.(context)
+            ? input.prepareRequestTokenPressure?.(context, model)
             : undefined;
           const requestAnchor = foregroundRequest
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
@@ -234,6 +245,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
             projectionRecorder?.markSentToProvider?.();
           }
           const stream = await baseStreamFn(model, context, options);
+          const handoff = foregroundRequest ? input.contextHandoff : undefined;
+          if (handoff) {
+            // Later turns of this model's run keep the view only when its replies record it.
+            const result = stream.result.bind(stream);
+            stream.result = async () => withContextHandoff(await result(), handoff);
+          }
           return stream;
         },
         { checkAfter: false },
@@ -266,19 +283,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
       }
     };
   };
-
-  input.onFinalPromptText(transcriptPrompt);
-  input.trajectoryRecorder?.recordEvent("prompt.submitted", {
-    prompt: input.modelPrompt,
-    systemPrompt: input.systemPrompt,
-    messages: activeSession.messages,
-    imagesCount: input.images.length,
-  });
-  updateActiveEmbeddedRunSnapshot(input.registration, {
-    transcriptLeafId: input.transcriptLeafId,
-    messages: snapshotRecentMessages(activeSession.messages),
-    inFlightPrompt: transcriptPrompt,
-  });
 
   const internalPrompt =
     continueFromTranscript ||
@@ -321,6 +325,17 @@ export async function submitEmbeddedAttemptPrompt(input: {
       activeSession[agentSessionQueuePromptContext](message),
     );
     try {
+      await input.beforePrompt?.();
+      attempt.abortSignal?.throwIfAborted();
+      input.assertHostActive?.();
+      input.onFinalPromptText(transcriptPrompt);
+      input.trajectoryRecorder?.recordEvent("prompt.submitted", {
+        prompt: input.modelPrompt,
+        systemPrompt: input.systemPrompt,
+        messages: activeSession.messages,
+        imagesCount: input.images.length,
+      });
+      recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
       for (const cleanup of cleanupPromptContext) {

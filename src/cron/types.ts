@@ -8,6 +8,7 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/cron.types.js";
 import type { AgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agents/agent-terminal-snapshot.js";
+import type { OAuthRefreshFailureReason } from "../agents/auth-profiles/oauth-refresh-failure.js";
 import type { EmbeddedAgentExecutionPhase } from "../agents/embedded-agent-runner/execution-phase.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
@@ -162,6 +163,7 @@ export type CronRunErrorClassification =
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
+  | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }
   | {
@@ -172,16 +174,24 @@ export type CronFailureNotificationDetail =
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
   | { kind: "agent-stall"; classification: string };
 
+export type CronAuthRecovery =
+  | { kind: "none" }
+  | { kind: "api-key-rejected" }
+  | { kind: "no-usable-account" }
+  | { kind: "oauth"; provider: string | null; reason: OAuthRefreshFailureReason };
+
 export type CronRunOutcome = {
   agentTerminal?: AgentTerminalSnapshot;
   status: CronRunStatus;
   error?: string;
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   admissionDeferred?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   interruptedByRestart?: boolean;
   errorKind?: "delivery-target";
   errorClassification?: CronRunErrorClassification;
+  terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
   result?: AutomationResult;
@@ -218,17 +228,13 @@ export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
     hasNoticeOverflow?: true;
+    unreadNoticeThroughMs?: number;
+    exposedNoticeThroughMs?: number;
     nextCheck?: CronNextCheckProposal;
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
-    scriptEvidence?: CronScriptEvidence;
   };
-
-export type CronScriptEvidence = {
-  definition: string;
-  reading?: { args: Record<string, unknown>; value: number };
-};
 
 export type CronNextCheckProposal = {
   delayMs: number;
@@ -285,8 +291,17 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
+  restartRetryConsumed?: true | { sessionId: string };
+  restartResume?: {
+    receiptId: string;
+    sessionId: string;
+    phase: "pending" | "running";
+    remainingTimeoutMs?: number;
+  };
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
+  unreadNoticeThroughMs?: number;
+  exposedNoticeThroughMs?: number;
   pluginCommandRuns?: number;
   pluginCommandBinding?: PluginCommandScheduleBinding;
   queuedAtMs?: number;
@@ -375,6 +390,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   operatorSource?: {
     source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
     executionRevision: string;
+    directGatewayCapture?: boolean;
   };
   ownerTransferPending?: true;
   useTransferredOwnerAccount?: true;
@@ -405,14 +421,18 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
-    | "scriptOffer"
+    | "review"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
     | "oneShotEnded"
+    | "unreadNoticeThroughMs"
+    | "exposedNoticeThroughMs"
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"
+    | "restartRetryConsumed"
+    | "restartResume"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"

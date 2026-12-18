@@ -1,4 +1,5 @@
 import path from "node:path";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { detectMime } from "@openclaw/media-core/mime";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -9,17 +10,30 @@ import type {
   SessionFileRelevance,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveToCwd as resolveSessionToolPathToCwd } from "../../agents/sessions/tools/path-utils.js";
+import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { insideGitCheckout } from "../../agents/worktrees/git.js";
-import { FsSafeError } from "../../infra/fs-safe.js";
+import type { WorkspaceObservationRoot } from "../../infra/fs-safe-copy-worker-contract.js";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "../../infra/fs-safe-filesystem-worker.js";
+import { FsSafeError, withTimeout } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { probeWorkspaceFile } from "../../infra/workspace-file-observation.js";
 import { BROWSER_IMAGE_MIME_TYPES } from "../../shared/browser-image-mime-types.js";
 import { isWorkspaceScratchPath, SCRATCH_EXPIRED_MESSAGE } from "../../shared/scratch-expiry.js";
 import { foldSearchCase } from "../../shared/search-case.js";
+import type { ReadFileConflict } from "../worker-environments/local-workspace-types.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
-import { resolveSessionFileReadTarget, type SessionFileReadBoundary } from "./session-file-read.js";
+import {
+  openSessionFileReadCandidate,
+  resolveSessionFileReadCandidate,
+  type SessionFileReadBoundary,
+} from "./session-file-read.js";
 import {
   decodeUtf8Strict,
   listWorkspacePath,
+  literalHomeRelativePath,
   literalWorkspaceRelativePath,
   normalizeRelativePath,
   normalizeWorkspaceRelativePath,
@@ -46,6 +60,9 @@ export type LoadedSessionFiles = SessionFileReadBoundary & {
 const MAX_BROWSER_ENTRIES = 250;
 const MAX_SEARCH_ENTRIES = 500;
 const MAX_SEARCH_VISITED_ENTRIES = 5_000;
+const MAX_FILE_NAME_SEARCH_DIRECTORIES = 32;
+const MAX_FILE_NAME_SEARCH_MS = 100;
+const FILE_NAME_SEARCH_TIMED_OUT = new Error("Workspace filename search timed out");
 const MIME_SNIFF_PREFIX_BYTES = 4_100;
 const DETECTED_TEXT_MIME_TYPES = new Set([
   "application/rtf",
@@ -173,13 +190,14 @@ async function toSessionFileEntry(
     admitRead?: boolean;
     workspaceRoot?: WorkspaceRoot;
     readRoot?: string;
+    readFileConflict?: ReadFileConflict;
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
     onOutsideBoundary?: () => void;
     resolvedPath?: string;
   } = {},
 ): Promise<SessionFileEntry | undefined> {
-  const target = await resolveSessionFileReadTarget(
+  const candidate = await resolveSessionFileReadCandidate(
     { root, fileRoot, readRoot: opts.readRoot, authorizeHostRead: opts.authorizeHostRead },
     opts.resolvedPath ?? touched.path,
   );
@@ -188,10 +206,46 @@ async function toSessionFileEntry(
     name: displayNameForPath(touched.path),
     kind: touched.kind,
   } satisfies Pick<SessionFileEntry, "path" | "name" | "kind">;
-  if (!target || target === "outside_session_boundary") {
-    if (target === "outside_session_boundary") {
+  if (!candidate || candidate === "outside_session_boundary") {
+    if (candidate === "outside_session_boundary") {
       opts.onOutsideBoundary?.();
     }
+    return { ...base, missing: true };
+  }
+  if (opts.admitRead && (candidate.outside || !getAgentWorkspaceAccess(candidate.root))) {
+    opts.assertCurrent?.();
+    const probe = {
+      ...(candidate.outside ? {} : { rootDir: candidate.root }),
+      path: candidate.outside ? candidate.absolutePath : candidate.path,
+    };
+    let probeStat;
+    if (candidate.outside || process.platform === "win32") {
+      const reply = await runFsSafeFilesystemTask({
+        type: "probe-workspace-file",
+        nativeMode: getFsSafeNativeConfig().mode,
+        ...probe,
+      });
+      assertFsSafeFilesystemSuccess(reply);
+      probeStat = reply.stat;
+    } else {
+      probeStat = await probeWorkspaceFile(probe);
+    }
+    opts.assertCurrent?.();
+    return probeStat
+      ? {
+          ...base,
+          ...(candidate.outside ? { path: candidate.absolutePath } : {}),
+          workspacePath: candidate.outside
+            ? candidate.absolutePath
+            : literalWorkspaceRelativePath(normalizeWorkspaceRelativePath(candidate.path)),
+          missing: false,
+          size: probeStat.size,
+          updatedAtMs: toUpdatedAtMs(probeStat.mtimeMs),
+        }
+      : { ...base, missing: true };
+  }
+  const target = await openSessionFileReadCandidate(candidate);
+  if (!target) {
     return { ...base, missing: true };
   }
   const browserPath = target.path;
@@ -245,6 +299,34 @@ async function toSessionFileEntry(
     await populateSessionFilePreview(entry, read.buffer);
     if (read.readOnly || target.outside) {
       delete entry.hash;
+    } else if (
+      entry.hash &&
+      root &&
+      opts.readFileConflict &&
+      opts.readRoot &&
+      opts.readRoot !== root
+    ) {
+      const pending = await opts.readFileConflict();
+      if (!pending) {
+        return entry;
+      }
+      const { managedFileVersion } = await import("./sessions-file-managed-write.js");
+      const version =
+        read.stat.mode !== undefined && pending.paths.includes(read.canonicalPath)
+          ? await managedFileVersion(
+              root,
+              read.canonicalPath,
+              pending.ref,
+              entry.hash,
+              read.stat.mode,
+              opts.assertCurrent,
+            )
+          : undefined;
+      if (version) {
+        entry.hash = version.hash;
+      } else {
+        delete entry.hash;
+      }
     }
   } else {
     const mimeType = await detectMime({ buffer: read.buffer });
@@ -342,6 +424,78 @@ export async function searchWorkspaceEntries(
   return results.map(({ entries, truncated }) => ({ entries, truncated }));
 }
 
+type WorkspaceFileSearchBudget = { directories: number; entries: number; deadline?: number };
+
+export function createWorkspaceFileSearchBudget(): WorkspaceFileSearchBudget {
+  return { directories: MAX_FILE_NAME_SEARCH_DIRECTORIES, entries: MAX_SEARCH_ENTRIES };
+}
+
+export async function searchWorkspaceFileNames(params: {
+  rootDir: string;
+  names: ReadonlySet<string>;
+  budget: WorkspaceFileSearchBudget;
+  assertCurrent: () => void;
+}): Promise<Map<string, string | null> | undefined> {
+  const { rootDir, names, budget, assertCurrent } = params;
+  const deadline = (budget.deadline ??=
+    performance.timeOrigin + performance.now() + MAX_FILE_NAME_SEARCH_MS);
+  const matches = new Map<string, string | null>();
+  let rootIdentity: WorkspaceObservationRoot | undefined;
+  const pending = [""];
+  for (const directory of pending) {
+    const remaining = Math.ceil(deadline - (performance.timeOrigin + performance.now()));
+    if (budget.directories <= 0 || budget.entries <= 0 || remaining <= 0) {
+      return undefined;
+    }
+    budget.directories--;
+    assertCurrent();
+    const reply = await withTimeout(
+      runFsSafeFilesystemTask({
+        type: "inspect-workspace-directory",
+        nativeMode: getFsSafeNativeConfig().mode,
+        rootDir,
+        rootIdentity,
+        path: literalHomeRelativePath(directory) || ".",
+        maxEntries: budget.entries,
+        deadline,
+      }),
+      remaining,
+      { createError: () => FILE_NAME_SEARCH_TIMED_OUT },
+    ).catch((error: unknown) => {
+      if (error !== FILE_NAME_SEARCH_TIMED_OUT) {
+        throw error;
+      }
+      return undefined;
+    });
+    assertCurrent();
+    if (!reply) {
+      return undefined;
+    }
+    assertFsSafeFilesystemSuccess(reply);
+    const { listing } = reply;
+    if (!listing || performance.timeOrigin + performance.now() >= deadline) {
+      budget.entries = 0;
+      return undefined;
+    }
+    rootIdentity = listing.rootIdentity;
+    budget.entries -= listing.entries.length;
+    for (const { name, isDirectory, isFile } of listing.entries) {
+      const relative = directory ? `${directory}/${name}` : name;
+      if (isDirectory) {
+        if (SEARCH_INCOMPLETE_DIRS.has(name)) {
+          return undefined;
+        }
+        if (!SEARCH_IGNORED_DIRS.has(name)) {
+          pending.push(relative);
+        }
+      } else if (isFile && names.has(name)) {
+        matches.set(name, matches.has(name) ? null : relative);
+      }
+    }
+  }
+  return matches;
+}
+
 export async function listSessionWorkspaceFiles(
   params: LoadedSessionFiles & {
     path?: string;
@@ -418,8 +572,15 @@ export async function listSessionWorkspaceFiles(
     if (!dirents) {
       return undefined;
     }
-    const entries = sortDirents(dirents)
-      .slice(0, MAX_BROWSER_ENTRIES + 1)
+    const visibleDirents = dirents
+      .filter((dirent) => dirent.isFile || dirent.isDirectory)
+      .toSorted((a, b) => {
+        const aDir = !a.isFile && a.isDirectory;
+        const bDir = !b.isFile && b.isDirectory;
+        return aDir !== bDir ? (aDir ? -1 : 1) : a.name.localeCompare(b.name);
+      });
+    const entries = visibleDirents
+      .slice(0, MAX_BROWSER_ENTRIES)
       .map((dirent) => {
         const entryPath = browserPath ? `${browserPath}/${dirent.name}` : dirent.name;
         return toWorkspaceBrowserEntry(entryPath, dirent, relevance);
@@ -431,8 +592,8 @@ export async function listSessionWorkspaceFiles(
       ...(browserPath
         ? { parentPath: parent === "." ? "" : literalWorkspaceRelativePath(parent) }
         : {}),
-      entries: sortWorkspaceEntries(entries.slice(0, MAX_BROWSER_ENTRIES)),
-      ...(entries.length > MAX_BROWSER_ENTRIES ? { truncated: true } : {}),
+      entries,
+      ...(visibleDirents.length > MAX_BROWSER_ENTRIES ? { truncated: true } : {}),
     };
   })();
   return {
@@ -448,12 +609,14 @@ export async function getSessionWorkspaceFile(
     path: string;
     assertCurrent?: () => void;
     includeContent?: boolean;
+    readFileConflict?: ReadFileConflict;
     admitRead?: boolean;
   },
 ): Promise<{ root?: string; file?: SessionFileEntry; reason?: "outside_session_boundary" }> {
   let outsideBoundary = false;
   const options = {
     readRoot: params.readRoot,
+    readFileConflict: params.readFileConflict,
     includeContent: params.includeContent !== false,
     admitRead: params.admitRead,
     assertCurrent: params.assertCurrent,
@@ -515,6 +678,7 @@ export async function setSessionWorkspaceFile(params: {
   path: string;
   content: string;
   expectedHash: string;
+  custody?: import("../worker-environments/local-workspace-types.js").LocalWorkspaceCustody;
   assertCurrent?: () => void;
 }) {
   if (params.content.includes("\0")) {
@@ -549,13 +713,25 @@ export async function setSessionWorkspaceFile(params: {
   }
   let update: WorkspaceFileUpdateResult;
   try {
-    update = await updateWorkspaceFile(
-      params.root,
-      browserPath,
-      params.content,
-      params.expectedHash,
-      params.assertCurrent,
-    );
+    if (params.custody?.fileConflict) {
+      const { resolveManagedFileConflict } = await import("./sessions-file-managed-write.js");
+      update = await resolveManagedFileConflict({
+        root: params.root,
+        custody: params.custody,
+        path: browserPath,
+        content: params.content,
+        expectedHash: params.expectedHash,
+        assertCurrent: params.assertCurrent,
+      });
+    } else {
+      update = await updateWorkspaceFile(
+        params.root,
+        browserPath,
+        params.content,
+        params.expectedHash,
+        params.assertCurrent,
+      );
+    }
   } catch (error) {
     if (!(error instanceof FsSafeError)) {
       throw error;

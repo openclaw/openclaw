@@ -64,6 +64,11 @@ async function prepareScripts() {
     "scripts/check-control-ui-setting-ids.mts",
     "export function main() { return 0; }\n",
   );
+  writeAt(
+    root,
+    "scripts/check-control-ui-test-selectors.mts",
+    "export function main() { return 0; }\n",
+  );
   const compiled = ["run-lint", "run-oxlint", "run-oxlint-shards"];
   await prepareCopiedSourceModules(
     root,
@@ -196,12 +201,7 @@ type Step = {
 };
 
 const lintPhases = ["i18n", "prepare", "oxlint", "stylelint"];
-function expectTrailer(
-  trailers: { text: string }[],
-  code: number,
-  entry: Entry = "run-lint.mts",
-  owned = false,
-) {
+function expectTrailer(trailers: { text: string }[], code: number, entry: Entry, owned: boolean) {
   const tool = entry === "run-lint.mts" ? "lint" : "oxlint";
   expect(trailers).toEqual(
     code ? [{ text: `[${tool}] FAILED (exit ${code})`, owned, claims: [], live: [] }] : [],

@@ -8,6 +8,7 @@ import type {
   ModelProviderConfig,
   ProviderToolSearchPolicyContext,
 } from "openclaw/plugin-sdk/provider-model-types";
+import { OLLAMA_CLOUD_THINKING_DEFAULT_THINKING_LEVELS } from "./model-profiles/cloud-thinking.generated.js";
 import {
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_CLOUD_BASE_URL,
@@ -54,6 +55,35 @@ export function normalizeResolvedModel({
       modelId: model.id,
     }),
   });
+  if (model.api === "openai-completions") {
+    // The compatible transport sends to the resolved model URL, even when
+    // the provider's native endpoint points elsewhere.
+    if (
+      normalizeProviderId(provider) !== "ollama" ||
+      isCloudModelRef(model.id) ||
+      isHostedOllamaCloud(model.baseUrl?.trim() || baseUrl)
+    ) {
+      return undefined;
+    }
+    // Ollama's chat endpoint reads max_tokens. Omitting reasoning_effort
+    // leaves thinking enabled on models that default to it.
+    const { compat } = model;
+    const mapOff =
+      model.reasoning &&
+      model.thinkingLevelMap?.off === undefined &&
+      compat?.supportsReasoningEffort !== false &&
+      compat?.supportedReasoningEfforts === undefined &&
+      compat?.reasoningEffortMap === undefined &&
+      (compat?.thinkingFormat ?? "openai") === "openai";
+    return {
+      ...model,
+      compat: {
+        ...compat,
+        maxTokensField: compat?.maxTokensField ?? ("max_tokens" as const),
+        ...(mapOff ? { reasoningEffortMap: { off: "none", none: "none" } } : {}),
+      },
+    };
+  }
   if (model.api !== "ollama" || isHostedRoute({ provider, modelId: model.id, baseUrl })) {
     return undefined;
   }
@@ -120,6 +150,9 @@ export function resolveThinkingProfile({
   reasoning,
   api,
   thinkingLevelMap,
+  agentRuntime,
+  modelProfileDefaultThinkingLevel,
+  params,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile {
   const isCloudRoute =
     normalizeProviderId(provider) === OLLAMA_CLOUD_PROVIDER_ID || isCloudModelRef(modelId);
@@ -129,9 +162,34 @@ export function resolveThinkingProfile({
   if (!supportsThinking) {
     return OLLAMA_NON_REASONING_THINKING_PROFILE;
   }
+  // Only the declared Cloud models own these defaults. Local discovery can
+  // expose the same names with a different engine or backing model.
+  const bound =
+    provider === OLLAMA_CLOUD_PROVIDER_ID &&
+    reasoning === true &&
+    (!api || api === "ollama") &&
+    (!agentRuntime || agentRuntime === "openclaw") &&
+    (params?.canonicalModelId === undefined || params.canonicalModelId === modelId)
+      ? OLLAMA_CLOUD_THINKING_DEFAULT_THINKING_LEVELS.get(modelId)
+      : undefined;
+  const requested =
+    bound &&
+    OLLAMA_REASONING_THINKING_PROFILE.levels.find(
+      ({ id }) => id === modelProfileDefaultThinkingLevel,
+    )?.id;
+  const profile =
+    bound === undefined
+      ? OLLAMA_REASONING_THINKING_PROFILE
+      : {
+          ...OLLAMA_REASONING_THINKING_PROFILE,
+          defaultLevel: bound,
+          ...(requested && thinkingLevelMap?.[requested] !== null
+            ? { requestedDefaultLevel: requested }
+            : {}),
+        };
   if ((!api || api === "ollama") && thinkingLevelMap) {
     return {
-      ...OLLAMA_REASONING_THINKING_PROFILE,
+      ...profile,
       levels: [
         { id: "off" },
         ...(thinkingLevelMap.minimal === "minimal" ? [{ id: "minimal" as const }] : []),
@@ -143,5 +201,5 @@ export function resolveThinkingProfile({
       ],
     };
   }
-  return OLLAMA_REASONING_THINKING_PROFILE;
+  return profile;
 }

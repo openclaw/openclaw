@@ -307,12 +307,14 @@ or protocol-version change.
   message-omission semantics. Pending appends are concatenated in order; tool and
   terminal boundaries flush pending text before settlement.
   Failed runs (`state: "error"`) may include `errorDetail` alongside the coarse
-  `errorKind` and human-readable `errorMessage`. This closed object has seven
-  optional fields: `provider`, `model`, `failoverReason`,
-  `providerRuntimeFailureKind`, `providerErrorType`, `httpStatus`, and
-  `providerErrorMessagePreview`. Strings are capped at 300 characters; `httpStatus`
-  is an integer from 100 through 599. Details come from the failed attempt's
-  sanitized provider observation, not from reparsing the user-facing message.
+  `errorKind` and human-readable `errorMessage`. The fields in this closed object are
+  optional: `provider`, `model`, `failoverReason`, `rateLimitResetAt`,
+  `providerRuntimeFailureKind`, `providerErrorCode`, `providerErrorType`,
+  `httpStatus`, and `providerErrorMessagePreview`. Strings are capped at 300 characters;
+  `httpStatus` is an integer from 100 through 599. When known for the failed rate-limited
+  route, `rateLimitResetAt` is a positive Unix timestamp in milliseconds, not a relative delay.
+  Details come from the failed attempt's sanitized provider observation, not
+  from reparsing the user-facing message.
   The preview is credential-redacted and may be shorter than the protocol cap.
   Raw bodies, raw previews, and diagnostic hashes are never included in
   `errorDetail`. Runs without provider observations omit it; successful and

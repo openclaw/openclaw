@@ -32,6 +32,7 @@ export async function planBundledTemplateDependency(params: {
         packageRoot,
         snapshot,
         config: params.config,
+        prepareDependencies: false,
       });
   const collision =
     dependency.kind === "skill" &&

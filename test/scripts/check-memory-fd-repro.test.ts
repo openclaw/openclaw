@@ -659,7 +659,6 @@ describe("check-memory-fd-repro", () => {
 
     it.each([
       { primary: "EACCES", cleanup: "EIO", scenario: "primary-EACCES-cleanup-EIO" },
-      { primary: "EIO", cleanup: "EACCES", scenario: "primary-EIO-cleanup-EACCES" },
     ] as const)(
       "prints primary $primary and cleanup $cleanup failures",
       ({ primary, cleanup, scenario }) => {

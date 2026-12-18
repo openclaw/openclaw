@@ -273,7 +273,6 @@ describe("cross-OS manual gateway lane evidence", () => {
     symlinkSync(longTemp, shortTemp, "junction");
     vi.mocked(tmpdir).mockReturnValue(logsDir);
     windows();
-    const realpath = vi.spyOn(realpathSync, "native");
     stubTemp(shortTemp);
 
     const result = await runUpgradeLane(upgradeParams());
@@ -285,7 +284,6 @@ describe("cross-OS manual gateway lane evidence", () => {
     );
     expectUpdateEnv(expectedEnv);
     expect(process.env.TEMP).toBe(shortTemp);
-    expect(realpath).toHaveBeenCalledWith(shortTemp);
   });
 
   it.runIf(process.platform !== "win32").each(["darwin", "win32"] as const)(

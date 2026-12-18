@@ -26,6 +26,7 @@ const provider = defineSelfHostedOpenAICompatibleProvider({
           "If no key is configured for discovery, set VLLM_API_KEY.",
     resolveThinkingProfile,
     normalizeResolvedModel: normalizeVllmResolvedModel,
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapVllmProviderStream,
     wrapSimpleCompletionStreamFn: wrapVllmPriorityStream,
   },

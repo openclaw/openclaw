@@ -6,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
@@ -36,10 +37,7 @@ process.env = {
   OPENCLAW_STATE_DIR: root,
 };
 writeFileSync(path.join(root, "config.json"), JSON.stringify({ plugins: { enabled: false } }));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,

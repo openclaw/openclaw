@@ -1,4 +1,3 @@
-/// One capability-scoped Canvas URL and the transport trust bound to its route.
 public struct GatewayCanvasHostRoute: Sendable, Equatable {
     public let url: String
     public let tlsFingerprintSHA256: String?
