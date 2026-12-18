@@ -8,11 +8,11 @@ import {
   docsFor,
   families,
   fields,
+  planCommand,
+  scalar,
   type Route,
   type InputField,
-} from "../src/console/catalog.js";
-import { scalar } from "../src/console/lease.js";
-import { planCommand } from "../src/console/plan.js";
+} from "../console-shared.js";
 import { type Params, parseVector } from "./client.js";
 import { Button, Heading, Icon, Notice, Search, Status, errorText } from "./elements.js";
 

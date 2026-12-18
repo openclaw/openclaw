@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { leaseView } from "../src/console/lease.js";
+import { leaseView } from "../console-shared.js";
 import {
   leaseActions,
   mergeMachines,

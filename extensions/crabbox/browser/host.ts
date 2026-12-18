@@ -1,6 +1,5 @@
 import type { ControlUiAccessory } from "openclaw/plugin-sdk/control-ui";
-import { describeAction } from "../src/console/catalog.js";
-import { scalar } from "../src/console/lease.js";
+import { describeAction, scalar } from "../console-shared.js";
 import { watchCrabboxCalls, type ToolActivity } from "./auto-panel.js";
 import { invoke, type Params, type Request, type Target } from "./client.js";
 

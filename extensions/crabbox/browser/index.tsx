@@ -7,8 +7,7 @@ import {
   type ControlUiView,
 } from "openclaw/plugin-sdk/control-ui";
 import { untrack, createSignal, For, onSettled, Show } from "solid-js";
-import { leaseView, record, scalar, type Machine } from "../src/console/lease.js";
-import { planCommand } from "../src/console/plan.js";
+import { leaseView, planCommand, record, scalar, type Machine } from "../console-shared.js";
 import { activityForSession, type ToolActivity } from "./auto-panel.js";
 import {
   boundTarget,

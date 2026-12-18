@@ -2,7 +2,7 @@
 
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { For, Show } from "solid-js";
-import { record, scalar, type Machine } from "../src/console/lease.js";
+import { record, scalar, type Machine } from "../console-shared.js";
 import { activeWorker, type Params } from "./client.js";
 
 const shapes = {

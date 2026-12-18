@@ -1,6 +1,6 @@
 import type { EnvironmentsListResult, ToolsInvokeResult } from "@openclaw/gateway-protocol";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { scalar, leaseView, record, type Machine } from "../src/console/lease.js";
+import { scalar, leaseView, record, type Machine } from "../console-shared.js";
 
 export type Target = { sessionKey: string; agentId?: string };
 export type Request = ControlUiHost["request"];

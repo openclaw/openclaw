@@ -2,7 +2,7 @@
 
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { scalar, type Machine } from "../src/console/lease.js";
+import { scalar, type Machine } from "../console-shared.js";
 import type { Inventory, Launch, Params, Target } from "./client.js";
 import { activeWorker, leaseActions, parseVector } from "./client.js";
 import type { Control } from "./editor.js";

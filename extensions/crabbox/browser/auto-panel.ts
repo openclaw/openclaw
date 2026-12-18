@@ -1,5 +1,4 @@
-import { consoleTools } from "../src/console/catalog.js";
-import { record } from "../src/console/lease.js";
+import { consoleTools, record } from "../console-shared.js";
 
 const trackingLimit = 64;
 const names = new Set(["crabbox", ...consoleTools.map((t) => t.name)]);
