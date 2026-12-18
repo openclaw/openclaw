@@ -758,6 +758,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "META_EMBEDDED_MAX_CAPABLE",
+    "extensions/meta/model-profiles/embedded-max-capable.yml",
+    {
+      provider: "meta",
+      canonicalModelId: ["muse-spark-1.3", "muse-wonder-1.0"],
+      defaultThinkingLevels: ["off", ...museLevels, "max"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "META_MUSE_WONDER_1_0",
     "extensions/meta/model-profiles/muse-wonder-1.0.yml",
     { ...museDefault, canonicalModelId: "muse-wonder-1.0" },
