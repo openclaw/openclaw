@@ -29,9 +29,9 @@ it.each([
     path.join(runningRoot, "package.json"),
     JSON.stringify({ name: "openclaw", version: "2026.12.12" }),
   );
-  f.command.programArguments = ["/usr/bin/node", entry, "gateway", "%t/%n", "x20", f.env.HOME!];
+  f.command.programArguments = ["/usr/bin/node", entry, "gateway", "%t/%n", " ", f.env.HOME!];
   const edited = buildSystemdUnit(f.command)
-    .replace(`%%t/%%n x20 ${f.env.HOME}`, "%t/%%n \\x20 %h")
+    .replace(`%%t/%%n " " ${f.env.HOME}`, "%t/%%n \\x20 %h")
     .replace("Description=OpenClaw Gateway", "Description=My gateway")
     .replace(
       "ExecStart=",
