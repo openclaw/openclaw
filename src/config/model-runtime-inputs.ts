@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
   listAgentIds,
   resolveAgentEntry,
   resolveNativeModelPrimary,
+  withAgentRosterFactsBatch,
 } from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
@@ -153,6 +155,26 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
       raw: splitTrailingAuthProfile(raw).model,
       defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
     })?.ref;
+  const utilityTarget = utility.kind === "explicit" ? completion(utility.modelRef) : undefined;
+  const utilityInputs = { ...route, ...utilityTarget, fallbacksOverride: utilityRefs };
+  const utilityChoices = utilityRefs.length
+    ? resolveUtilityRefs({
+        cfg,
+        agentId,
+        raws: utility.kind === "explicit" ? [utility.modelRef, ...utilityRefs] : utilityRefs,
+        plugins: undefined,
+        providerFallback: primary?.provider ?? DEFAULT_PROVIDER,
+      })
+    : [];
+  const utilityKeys = new Set(
+    utilityChoices.map(({ resolved, split }) => {
+      if (!resolved) {
+        return undefined;
+      }
+      const key = buildModelCatalogRef(resolved.ref.provider, resolved.ref.model);
+      return utility.kind === "explicit" ? key : JSON.stringify([key, split.profile]);
+    }),
+  );
   return {
     primary,
     acp:
@@ -172,33 +194,27 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
             })
           : resolveIndependentFallbackRoutes(spawnInputs)
         : undefined,
-    utility: utility.kind === "explicit" ? completion(utility.modelRef) : undefined,
-    utilityChoices: utilityRefs.length
-      ? resolveUtilityRefs({
-          cfg,
-          agentId,
-          raws: utilityRefs,
-          plugins: undefined,
-          providerFallback: primary?.provider ?? DEFAULT_PROVIDER,
-        }).map(({ resolved }) => resolved?.ref)
-      : undefined,
+    utility: utilityTarget,
+    utilityChoices: utility.kind === "explicit" ? utilityKeys : [...utilityKeys],
     preparedFallbacks: resolveFallbackCandidatesUncached({ ...route, ...prepared }),
     fallbacks: resolveIndependentFallbackRoutes(route),
     utilityFallbacks: utilityRefs.length
-      ? resolveFallbackCandidatesUncached({ ...route, fallbacksOverride: utilityRefs })
+      ? utilityTarget
+        ? resolveFallbackCandidatesUncached(utilityInputs)
+        : resolveIndependentFallbackRoutes(utilityInputs)
       : undefined,
     image,
   };
 }
 
-function declaredUtilityTargets(cfg: OpenClawConfig, agentId?: string) {
+function declaredUtilityTargets(
+  cfg: OpenClawConfig,
+  agentId: string | undefined,
+  snapshot: ReturnType<typeof getCurrentPluginMetadataSnapshot>,
+) {
   if (readUtilityModelSetting(cfg, agentId).kind !== "auto") {
     return [];
   }
-  const snapshot = getCurrentPluginMetadataSnapshot({
-    config: cfg,
-    allowWorkspaceScopedSnapshot: true,
-  });
   const targets = [];
   for (const plugin of snapshot?.plugins ?? []) {
     for (const [provider, declaration] of Object.entries(plugin.modelCatalog?.providers ?? {})) {
@@ -232,6 +248,15 @@ function aliasSelectionChanged(
   after: OpenClawConfig,
   refs: ReturnType<typeof collectConfiguredModelRefs>,
 ): boolean {
+  const ids = [undefined, ...listAgentIds(after)];
+  const aliases = (cfg: OpenClawConfig) =>
+    withAgentRosterFactsBatch(cfg, () => ids.map((id) => listModelAliasCandidates(cfg, id)));
+  const previous = aliases(before);
+  const next = aliases(after);
+  const changed = ids.filter((_, index) => !isDeepStrictEqual(previous[index], next[index]));
+  if (!changed.length) {
+    return false;
+  }
   const scopes = new Set<string | undefined>();
   const unverified = new Set<string | undefined>();
   for (const { kind, path, value } of refs) {
@@ -259,32 +284,25 @@ function aliasSelectionChanged(
       unverified.add(agentId);
     }
   }
-  const changed = (agentId?: string) => {
-    if (
-      isDeepStrictEqual(
-        listModelAliasCandidates(before, agentId),
-        listModelAliasCandidates(after, agentId),
-      )
-    ) {
-      return false;
-    }
-    if (
-      unverified.has(undefined) ||
-      unverified.has(agentId) ||
-      !isDeepStrictEqual(
-        declaredUtilityTargets(before, agentId),
-        declaredUtilityTargets(after, agentId),
-      )
-    ) {
-      return true;
-    }
-    if (!scopes.has(undefined) && !scopes.has(agentId)) {
-      return false;
-    }
-    const previous = modelTargets(before, agentId);
-    return !previous || !isDeepStrictEqual(previous, modelTargets(after, agentId));
-  };
-  return changed() || listAgentIds(after).some(changed);
+  if (unverified.has(undefined) || changed.some((id) => unverified.has(id))) {
+    return true;
+  }
+  const selected = changed.filter((id) => scopes.has(undefined) || scopes.has(id));
+  const routes = (cfg: OpenClawConfig) =>
+    withAgentRosterFactsBatch(cfg, () => selected.map((id) => modelTargets(cfg, id)));
+  const baseline = routes(before);
+  if (baseline.includes(undefined) || !isDeepStrictEqual(baseline, routes(after))) {
+    return true;
+  }
+  const declared = (cfg: OpenClawConfig) =>
+    withAgentRosterFactsBatch(cfg, () => {
+      const snapshot = getCurrentPluginMetadataSnapshot({
+        config: cfg,
+        allowWorkspaceScopedSnapshot: true,
+      });
+      return changed.map((id) => declaredUtilityTargets(cfg, id, snapshot));
+    });
+  return !isDeepStrictEqual(declared(before), declared(after));
 }
 
 export function compareCatalogInputs(before: OpenClawConfig, after: OpenClawConfig) {

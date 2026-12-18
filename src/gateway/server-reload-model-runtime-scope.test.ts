@@ -261,6 +261,54 @@ it.each(["model", "imageModel", "pdfModel"] as const)(
   },
 );
 
+it.each(["explicit", "auto"] as const)("compares distinct %s utility retries", (mode) => {
+  const config = (target: string): OpenClawConfig => ({
+    agents: {
+      defaults: {
+        model: "audit/main",
+        utilityModel: {
+          ...(mode === "explicit" ? { primary: "audit/helper" } : {}),
+          fallbacks: ["audit/one", "audit/two", "audit/quick"],
+        },
+        models: Object.fromEntries(
+          ["helper", "one", "two", "three"].map((id) => [
+            `audit/${id}`,
+            { alias: id === target ? "quick" : id },
+          ]),
+        ),
+      },
+    },
+  });
+  for (const target of mode === "explicit" ? ["helper", "two"] : ["two"]) {
+    const reload = prepareReload(config("one"), config(target));
+    expect(reload.refreshContextWindows).toBe(false);
+    expect(reload.scope).toEqual({ retainNativeInventory: true, preservePluginGenerations: true });
+  }
+  expect(prepareReload(config("one"), config("three")).refreshContextWindows).toBe(true);
+});
+
+it("bounds mutable roster reads on a timeout-only save", () => {
+  const size = 100;
+  let reads = 0;
+  const config = (timeoutSeconds: number): OpenClawConfig => {
+    const entries: Record<string, AgentEntryConfig> = {};
+    for (let i = 0; i < size; i++) {
+      const entry = { name: `worker-${i}` };
+      Object.defineProperty(entries, entry.name, {
+        enumerable: true,
+        get() {
+          reads++;
+          return entry;
+        },
+      });
+    }
+    return { agents: { defaults: { timeoutSeconds }, entries } };
+  };
+  const reload = prepareReload(config(30), config(45));
+  expect(reload.refreshContextWindows).toBe(false);
+  expect(reads).toBeLessThan(size * 40);
+});
+
 it.each(["inherited", "direct chat", "cleared"] as const)(
   "checks ordinary retries independently of the starting model for %s",
   (mode) => {
