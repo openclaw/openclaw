@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -27,12 +28,16 @@ import {
 } from "../agents/auth-profiles/sqlite-read.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
+import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
+import { readConfigFileSnapshot, type OpenClawConfig } from "../config/config.js";
 import { logConfigUpdated } from "../config/logging.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
+import { isMissingPathError } from "../infra/errno.js";
 import {
   commitConfigWithPendingPluginInstalls,
   transformConfigWithPendingPluginInstalls,
@@ -53,6 +58,7 @@ import { prepareAuthChoice } from "./auth-choice.apply.js";
 import { warnIfModelConfigLooksOff } from "./auth-choice.model-check.js";
 import { storeChannelSetupCredentials } from "./channels/plugin-config-persistence.js";
 import { requireValidConfigForWrite } from "./config-validation.js";
+import { inspectModelReference } from "./models/model-reference-validation.js";
 import {
   ensureOnboardingAgentWorkspace,
   applyOnboardingUtilityModel,
@@ -96,6 +102,48 @@ function formatSkippedOAuthProfilesMessage(
   return sourceIsInheritedMain
     ? terminalText`OAuth profiles stay shared from "${sourceAgentId}" unless this agent signs in separately.`
     : terminalText`OAuth profiles were not copied from "${sourceAgentId}"; sign in separately for this agent.`;
+}
+
+async function missingAgentModelHint(params: {
+  agentId: string;
+  agentDir?: string;
+  workspace: string;
+  config?: OpenClawConfig;
+}): Promise<string | undefined> {
+  const { agentId, agentDir } = params;
+  if (!agentDir) {
+    return;
+  }
+  let cfg = params.config;
+  if (!cfg) {
+    const snapshot = await readConfigFileSnapshot({ observe: false, skipPluginValidation: true });
+    if (!snapshot.valid || !snapshot.exists || !snapshot.config.agents?.entries?.[agentId]) {
+      return;
+    }
+    cfg = snapshot.config;
+  }
+  const ref = resolveDefaultModelForAgent({ cfg, agentId, allowPluginNormalization: false });
+  if (
+    !ref ||
+    resolveModelRuntimePolicy({ config: cfg, agentId, provider: ref.provider, modelId: ref.model })
+      .policy?.id
+  ) {
+    return;
+  }
+  const inspection = inspectModelReference({ cfg, ref, workspaceDir: params.workspace });
+  if (inspection.status !== "unknown-provider") {
+    return;
+  }
+  try {
+    await fs.access(path.join(agentDir, "models.json"));
+    return;
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      return;
+    }
+  }
+  const list = formatCliCommand(`openclaw models list --agent ${agentId}`);
+  return terminalText`Agent "${agentId}" may not be able to use "${inspection.ref}". Models in another agent's models.json stay local to that agent. Register the model under models.providers or choose a model from \`${list}\`.`;
 }
 
 export async function agentsAddCommand(
@@ -149,7 +197,7 @@ export async function agentsAddCommand(
       Pick<
         CreateAgentSuccess,
         "agentId" | "name" | "workspace" | "agentDir" | "model" | "bindingResult"
-      >
+      > & { config?: OpenClawConfig }
     >({
       method: "agents.create",
       params: {
@@ -211,6 +259,10 @@ export async function agentsAddCommand(
       runtime.log(`Agent dir: ${displayPath(created.agentDir)}`);
       if (created.model) {
         runtime.log(terminalText`Model: ${created.model}`);
+      }
+      const hint = await missingAgentModelHint(created).catch(() => undefined);
+      if (hint) {
+        runtime.error(hint);
       }
       if (conflicts.length > 0) {
         runtime.error(
@@ -459,6 +511,15 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       }
     }
 
+    const modelHint = await missingAgentModelHint({
+      agentId,
+      agentDir,
+      workspace: workspaceDir,
+      config: nextConfig,
+    }).catch(() => undefined);
+    if (modelHint) {
+      await prompter.note(modelHint, "Model check");
+    }
     await warnIfModelConfigLooksOff(nextConfig, prompter, {
       agentId,
       agentDir,
@@ -607,7 +668,11 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
     if (opts.json) {
       writeRuntimeJson(runtime, payload);
     }
-    await prompter.outro(terminalText`Agent "${agentId}" ready.`);
+    await prompter.outro(
+      modelHint
+        ? terminalText`Agent "${agentId}" saved. Check the model before starting a chat.`
+        : terminalText`Agent "${agentId}" ready.`,
+    );
   } catch (err) {
     if (err instanceof WizardCancelledError) {
       runtime.exit(1);

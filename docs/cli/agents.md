@@ -95,6 +95,13 @@ command binds to that Gateway's state owner; an unsupported method, lost reply,
 or authentication failure never retries the write locally. Check `agents list`
 before retrying an uncertain result.
 
+If `agents add` cannot identify the selected provider and the agent has no
+local `models.json`, it warns you before the first chat. Custom models listed
+only in another agent's `models.json` stay local to that agent. Register the
+model under [`models.providers`](/concepts/model-providers/custom-providers)
+or run `openclaw models list --agent <id>` to choose another model.
+The warning does not block creation or change non-interactive `--json` output.
+
 Interactive setup, `--role`, `--agent-dir`, and `--bind` require the local Gateway
 to be stopped. These setup flows hold exclusive state ownership through workspace,
 credential, and config settlement. Stop the Gateway through its service owner,

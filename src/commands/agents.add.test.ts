@@ -639,6 +639,97 @@ describe("agents add command", () => {
     expectUnused(commitConfig, writeConfig);
   });
 
+  it.for(["local", "gateway"])(
+    "warns about an unknown provider before the first turn after %s creation",
+    async (owner, { state: { agentDir, workspaceDir } }) => {
+      const config = {
+        agents: {
+          defaults: { model: { primary: "studio-private/local-chat" } },
+          entries: { main: {}, work: {} },
+        },
+      };
+      if (owner === "gateway") {
+        setConfigSnapshot(config);
+      }
+      createAgent.mockResolvedValueOnce({
+        agentId: "work",
+        workspace: workspaceDir,
+        agentDir,
+        ...(owner === "local" ? { status: "created", config } : { ok: true }),
+      });
+      await add({ name: "work", workspace: workspaceDir, nonInteractive: true });
+      expect(runtime.log).toHaveBeenCalledWith("Agent: work");
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining("studio-private/local-chat"),
+      );
+      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("models.providers"));
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(formatCliCommand("openclaw models list --agent work")),
+      );
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks the selected model during guided setup before the agent is saved", async ({
+    state: { workspaceDir },
+  }) => {
+    setConfigSnapshot({
+      agents: { entries: { main: {} }, defaults: { model: "studio-private/local-chat" } },
+    });
+    const wizard = useWizard(["work", workspaceDir], [false]);
+    await add();
+    expect(wizard.note).toHaveBeenCalledWith(
+      expect.stringContaining("studio-private/local-chat"),
+      "Model check",
+    );
+    expect(wizard.note).toHaveBeenCalledBefore(createAgent);
+    expect(wizard.outro).toHaveBeenCalledWith(expect.stringContaining('Agent "work" saved.'));
+  });
+
+  it.for(["local catalog", "configured provider", "runtime model", "JSON"])(
+    "keeps agent creation quiet for %s",
+    async (scenario, { state: { agentDir, workspaceDir } }) => {
+      if (scenario === "local catalog") {
+        await fs.mkdir(agentDir, { recursive: true });
+        await fs.writeFile(path.join(agentDir, "models.json"), "{}");
+      }
+      const provider = { baseUrl: "https://example.invalid", models: [{ id: "local-chat" }] };
+      const config = {
+        agents: {
+          entries: { work: { model: "studio-private/local-chat" } },
+          ...(scenario === "runtime model"
+            ? {
+                defaults: {
+                  models: { "studio-private/local-chat": { agentRuntime: { id: "codex" } } },
+                },
+              }
+            : {}),
+        },
+        ...(scenario === "configured provider"
+          ? { models: { providers: { "studio-private": provider } } }
+          : {}),
+      };
+      createAgent.mockResolvedValueOnce({
+        status: "created",
+        agentId: "work",
+        workspace: workspaceDir,
+        agentDir,
+        config,
+      });
+      await add({
+        name: "work",
+        workspace: workspaceDir,
+        nonInteractive: true,
+        json: scenario === "JSON",
+      });
+      expectUnused(runtime.error, runtime.exit);
+      if (scenario === "JSON") {
+        expect(runtime.log).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0])).agentId).toBe("work");
+      }
+    },
+  );
+
   it("creates without a terminal or binding conflicts", async () => {
     hasTerminal.mockReturnValue(false);
     await add({ name: "Work", workspace: "/tmp/work", nonInteractive: true });
