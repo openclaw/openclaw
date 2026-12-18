@@ -125,22 +125,21 @@ function dependenciesFor(record, file, root, projection) {
     : { dependencies: null, dependencyReason: "compiled-worker" };
 }
 
-function mergeProjectionDependencies(native, inputs, edges) {
+function mergeProjectionDependencies(native, inputs) {
   const nativePaths = new Set(native);
   const sortedNative = native.toSorted((a, b) => a.localeCompare(b));
-  const dependencies = new Array(edges);
-  let offset = 0;
+  const dependencies = [];
   let index = 0;
   for (const input of inputs) {
     while (index < sortedNative.length && sortedNative[index].localeCompare(input) <= 0) {
-      dependencies[offset++] = sortedNative[index++];
+      dependencies.push(sortedNative[index++]);
     }
     if (!nativePaths.has(input)) {
-      dependencies[offset++] = input;
+      dependencies.push(input);
     }
   }
   while (index < sortedNative.length) {
-    dependencies[offset++] = sortedNative[index++];
+    dependencies.push(sortedNative[index++]);
   }
   return dependencies;
 }
@@ -298,7 +297,6 @@ export function collectTestObservations(
               dependencies: mergeProjectionDependencies(
                 prepared.dependencies,
                 (sortedInputs ??= [...projection.inputs].toSorted((a, b) => a.localeCompare(b))),
-                edges,
               ),
               dependencyReason: undefined,
             };
