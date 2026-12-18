@@ -60,7 +60,7 @@ import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { redactStatusSecrets as redactAuthProbeError } from "../status-all/format.js";
 import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
-import { resolveMediaEndpointProbeExclusions } from "./list.probe.media.js";
+import { createMediaEndpointProbeResolver } from "./list.probe.media.js";
 import {
   buildProbeCandidateMap,
   loadProbeModelCatalog,
@@ -250,12 +250,23 @@ export async function buildProbeTargets(params: {
   const requestedProviders = providerFilterKey
     ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
     : providers;
-  const mediaExclusions = await resolveMediaEndpointProbeExclusions({
+  const mediaEndpointExclusions = await createMediaEndpointProbeResolver({
     cfg,
     store,
-    providers: requestedProviders,
+    agentId: params.agentId ?? resolveDefaultAgentId(cfg),
     workspaceDir,
   });
+  const mediaExclusions = new Map(
+    requestedProviders.map((provider) => [
+      normalizeProviderId(provider),
+      mediaEndpointExclusions?.({ provider }) ?? [],
+    ]),
+  );
+  const catalog = await loadProbeModelCatalog(
+    { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
+    requestedProviders.filter((provider) => !candidates.has(normalizeProviderId(provider))),
+    mediaExclusions,
+  );
   const targets: AuthProbeTarget[] = [];
   const results: AuthProbeResult[] = [];
   const appendTarget = (target: AuthProbeTarget) => {
@@ -269,12 +280,6 @@ export async function buildProbeTargets(params: {
   for (const provider of requestedProviders) {
     const providerKey = normalizeProviderId(provider);
     const authProviderKey = resolveProviderIdForAuth(providerKey, authAliasLookupParams);
-    const excludedProfileIds = mediaExclusions.get(providerKey) ?? [];
-    const catalog = await loadProbeModelCatalog(
-      { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
-      candidates.has(providerKey) ? [] : [provider],
-      excludedProfileIds,
-    );
 
     const model = selectProbeModel({
       provider: providerKey,
@@ -393,7 +398,24 @@ export async function buildProbeTargets(params: {
 
     for (const profileId of filteredProfiles) {
       const profile = store.profiles[profileId];
-      if (excludedProfileIds.includes(profileId)) {
+      const profileModel = selectProbeModel({
+        provider: providerKey,
+        candidates,
+        catalog,
+        config: cfg,
+        profile,
+      });
+      if (
+        mediaEndpointExclusions?.({
+          provider: providerKey,
+          model: profileModel?.model,
+          baseUrl: catalog.find(
+            (entry) =>
+              normalizeProviderId(entry.provider) === providerKey &&
+              entry.id === profileModel?.model,
+          )?.baseUrl,
+        }).includes(profileId)
+      ) {
         results.push({
           provider: providerKey,
           profileId,
@@ -406,13 +428,6 @@ export async function buildProbeTargets(params: {
         });
         continue;
       }
-      const profileModel = selectProbeModel({
-        provider: providerKey,
-        candidates,
-        catalog,
-        config: cfg,
-        profile,
-      });
       const mode = profile?.type;
       const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
       const target: AuthProbeTarget = {

@@ -249,6 +249,31 @@ describe("buildProbeTargets", () => {
     });
   });
 
+  it("prepares unaffected provider catalogs together", async () => {
+    mockStore = {
+      version: 1,
+      profiles: {
+        "openai:chat": createApiKeyCredential("openai", "test-openai"),
+        "anthropic:chat": createApiKeyCredential("anthropic", "test-anthropic"),
+      },
+    };
+    loadModelCatalogMock.mockResolvedValue([
+      catalogModel("openai", "chat"),
+      catalogModel("anthropic", "chat"),
+    ]);
+    const result = await plan({ providers: ["openai", "anthropic"], modelCandidates: [] });
+    expect(result.targets.map((target) => target.profileId)).toEqual([
+      "openai:chat",
+      "anthropic:chat",
+    ]);
+    expect(loadModelCatalogMock).toHaveBeenCalledOnce();
+    expect(loadModelCatalogMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerDiscoveryProviderIds: ["openai", "anthropic"],
+      }),
+    );
+  });
+
   it("uses runtime auth and the first eligible catalog model for automatic local probes", async () => {
     emptyStore();
     loadModelCatalogMock.mockResolvedValueOnce([

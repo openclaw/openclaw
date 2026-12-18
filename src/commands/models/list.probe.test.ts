@@ -152,16 +152,29 @@ it.each(["provider", "named", "mixed", "section routes"])(
   },
 );
 
-it.each(["openai", "groq"])(
-  "does not send a chat completion with a private %s media profile",
-  async (provider) => {
+it.each([
+  { provider: "openai" },
+  { provider: "groq" },
+  {
+    provider: "openai",
+    chatUrl: "https://example-chat.openai.azure.com",
+    mediaUrl: "https://example-speech.openai.azure.com",
+  },
+])(
+  "does not send a chat completion with a private $provider media profile ($chatUrl)",
+  async ({ provider, chatUrl, mediaUrl }) => {
     await state.writeAuthProfiles({
       version: 1,
       profiles: {
         [`${provider}:profile`]: { type: "api_key", provider, key: "private-media-key" },
       },
     });
-    const input = probeInput(privateMediaConfig(provider), {
+    const cfg = privateMediaConfig(provider);
+    if (chatUrl && mediaUrl) {
+      cfg.models = { providers: { [provider]: providerConfig({ baseUrl: chatUrl }) } };
+      cfg.tools!.media!.models![0]!.baseUrl = mediaUrl;
+    }
+    const input = probeInput(cfg, {
       provider,
       profileIds: [`${provider}:profile`],
     });
@@ -174,7 +187,7 @@ it.each(["openai", "groq"])(
   },
 );
 
-it.each(["media route", "provider binding", "chat pin"])(
+it.each(["media route", "provider binding", "chat pin", "subagent pin"])(
   "still checks a media profile shared with chat through a %s",
   async (selection) => {
     const cfg = privateMediaConfig();
@@ -187,10 +200,12 @@ it.each(["media route", "provider binding", "chat pin"])(
       });
     } else if (selection === "provider binding") {
       cfg.models = { providers: { openai: providerConfig({ apiKey: "openai:profile" }) } };
+    } else if (selection === "subagent pin") {
+      cfg.agents = { defaults: { subagents: { model: "openai/gpt-5.5@openai:profile" } } };
     } else {
       cfg.agents = {
         entries: {
-          helper: {
+          main: {
             utilityModel: {
               primary: "openai/gpt-5.5",
               fallbacks: ["openai/gpt-5.5@openai:profile"],
@@ -206,6 +221,68 @@ it.each(["media route", "provider binding", "chat pin"])(
     );
   },
 );
+
+it.each([true, false])(
+  "uses the selected model endpoint for media eligibility (shared: %s)",
+  async (shared) => {
+    const mediaUrl = "https://speech.example.test/v1";
+    const chatUrl = "https://api.openai.com/v1";
+    const cfg = privateMediaConfig();
+    cfg.models = {
+      providers: {
+        openai: providerConfig({
+          baseUrl: shared ? chatUrl : mediaUrl,
+          models: [
+            {
+              id: "chat-model",
+              name: "Chat model",
+              baseUrl: shared ? mediaUrl : chatUrl,
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 4096,
+              maxTokens: 512,
+            },
+          ],
+        }),
+      },
+    };
+    const input = probeInput(cfg, { profileIds: ["openai:profile"] });
+    input.modelCandidates = ["openai/chat-model"];
+    expect((await probe.runAuthProbes(input)).results).toMatchObject([
+      { profileId: "openai:profile", status: shared ? "ok" : "skipped" },
+    ]);
+    expect(mocks.runner).toHaveBeenCalledTimes(shared ? 1 : 0);
+  },
+);
+
+it("does not treat another agent's same-named profile as shared chat auth", async () => {
+  await state.writeAuthProfiles(
+    {
+      version: 1,
+      profiles: {
+        "openai:profile": { type: "api_key", provider: "openai", key: "other-agent-chat-key" },
+      },
+    },
+    "helper",
+  );
+  const cfg = privateMediaConfig();
+  cfg.agents = { entries: { main: {}, helper: { model: "openai/gpt-5.5@openai:profile" } } };
+  const input = probeInput(cfg, { profileIds: ["openai:profile"] });
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: "openai:profile", status: "skipped" },
+  ]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+  expect(
+    (
+      await probe.runAuthProbes({
+        ...input,
+        agentId: "helper",
+        agentDir: state.agentDir("helper"),
+      })
+    ).results,
+  ).toMatchObject([{ profileId: "openai:profile", status: "ok" }]);
+});
 
 it("reports failover reasons through probe results", async () => {
   for (const [reason, expected] of [

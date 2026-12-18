@@ -277,7 +277,7 @@ they do not change profile rotation or session pins.
 - Check targets can come from auth profiles, environment credentials, or `models.json` (result `source`: `profile`, `env`, `models.json`).
 - If a provider has credentials but OpenClaw cannot resolve a model candidate that can be tested for it, `models status --probe` reports `status: no_model` with `reasonCode: no_model`.
 - A profile used only by a media route with a different server endpoint is not sent to the provider's chat endpoint. CLI and Gateway checks report `status: skipped`. CLI output also includes `reasonCode: media_endpoint`. Models shows **Not checked** and "Used only for media on another server." This does not verify the media endpoint or its credential.
-- An explicit `models.providers.<provider>.apiKey` profile binding or a configured chat profile pin keeps the profile eligible for chat checks. A media route sharing the chat endpoint also keeps its normal checks.
+- An explicit `models.providers.<provider>.apiKey` profile binding or a configured chat profile pin for the selected agent keeps the profile eligible for chat checks. A media route sharing the checked endpoint also keeps its normal checks. Discovery and model checks use their own endpoints, including per-model URL overrides; matching profile names on other agents do not establish sharing.
 
 ## External CLI credential discovery
 

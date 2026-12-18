@@ -24,19 +24,29 @@ export function buildProbeCandidateMap(modelCandidates: string[]): Map<string, s
 export async function loadProbeModelCatalog(
   scope: Pick<LoadPreparedModelCatalogParams, "config" | "agentId" | "agentDir" | "workspaceDir">,
   providerDiscoveryProviderIds: string[],
-  providerDiscoveryExcludedProfileIds: readonly string[] = [],
+  excludedProfiles: ReadonlyMap<string, readonly string[]> = new Map(),
 ): Promise<ModelCatalogEntry[]> {
-  return providerDiscoveryProviderIds.length
-    ? readPreparedModelCatalog({
+  const groups = new Map<string, { providers: string[]; excluded: readonly string[] }>();
+  for (const provider of providerDiscoveryProviderIds) {
+    const excluded = excludedProfiles.get(normalizeProviderId(provider)) ?? [];
+    const key = JSON.stringify(excluded.toSorted());
+    const group = groups.get(key) ?? { providers: [], excluded };
+    group.providers.push(provider);
+    groups.set(key, group);
+  }
+  const catalog: ModelCatalogEntry[] = [];
+  for (const { providers, excluded } of groups.values()) {
+    catalog.push(
+      ...(await readPreparedModelCatalog({
         ...scope,
         readOnly: true,
         scopedLiveProviderDiscovery: true,
-        providerDiscoveryProviderIds,
-        ...(providerDiscoveryExcludedProfileIds.length
-          ? { providerDiscoveryExcludedProfileIds }
-          : {}),
-      })
-    : [];
+        providerDiscoveryProviderIds: providers,
+        ...(excluded.length ? { providerDiscoveryExcludedProfileIds: excluded } : {}),
+      })),
+    );
+  }
+  return catalog;
 }
 
 function probePriority(provider: string, modelId: string): number {
