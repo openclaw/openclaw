@@ -320,7 +320,10 @@ async function runGatewayUpdateCheckOwned(
         (retry?.canStart() ?? true),
       resetOnBusy: Boolean(configuredWindowMs && configuredWindowMs > 15 * 60_000),
       forceDelayMs: configuredWindowMs
-        ? (nowMs: number) => (autoScheduleWindow(cfg, nowMs) ?? nowMs) + configuredWindowMs - nowMs
+        ? (nowMs: number) => {
+            const start = autoScheduleWindow(cfg, nowMs);
+            return start === undefined ? 0 : start + configuredWindowMs - nowMs;
+          }
         : undefined,
       inspect: params.activeWorkInspectors,
       onChange: (campaign) => {
@@ -397,10 +400,7 @@ async function runGatewayUpdateCheckOwned(
             params.getConfig(),
             lastAttemptAt,
             resolveUpdateCheckNowMs(Date.now()),
-          ) &&
-          (!params.getConfig().update?.auto?.schedule ||
-            !params.getConfig().update?.auto?.window ||
-            state.autoLastAttemptVersion === target.upstreamSha)
+          )
         ) {
           return;
         }
@@ -551,11 +551,7 @@ async function runGatewayUpdateCheckOwned(
       scheduledWindow !== undefined &&
       (!lastCheckedAt ||
         lastCheckedAt < scheduledWindow ||
-        (configuredWindowMs !== undefined &&
-          !updateCampaign.getState() &&
-          (!recentAttempt ||
-            (persistedAvailable !== null &&
-              state.autoLastAttemptVersion !== persistedAvailable.latestVersion)))));
+        (configuredWindowMs !== undefined && !updateCampaign.getState())));
   if (!keepManualPackageResult) {
     setAvailable(persistedAvailable);
     if (persistedAvailable) {
@@ -616,7 +612,7 @@ async function runGatewayUpdateCheckOwned(
       });
     }
     if (shouldRunAutoUpdate && canRunDevGitCampaign(git)) {
-      if (!recentAttempt || (configuredWindowMs && state.autoLastAttemptVersion !== upstreamSha)) {
+      if (!recentAttempt) {
         await announceUpdate(target, installStatus, "dev", "dev");
       }
     } else {
