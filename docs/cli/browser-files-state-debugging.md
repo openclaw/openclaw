@@ -118,7 +118,6 @@ When an action fails (for example "not visible", "strict mode violation", or
 when it is truncated. `--json` includes the response metadata and `truncated`
 flag without a separate warning. Use `--max-chars` to select the prefix limit.
 
-
 ## Related
 
 - [`openclaw browser`](/cli/browser)

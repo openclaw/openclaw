@@ -34,7 +34,7 @@ docs/cli/acp.md	31
 docs/cli/agent.md	71
 docs/cli/agents.md	38
 docs/cli/backup.md	106
-docs/cli/browser.md	42
+docs/cli/browser.md	39
 docs/cli/channels.md	40
 docs/cli/config.md	55
 docs/cli/cron.md	66
@@ -240,8 +240,8 @@ docs/specs/codex-supervision.md	55
 docs/start/multiplayer.md	77
 docs/start/wizard-cli-reference.md	42
 docs/tools/acp-agents-setup.md	63
-docs/tools/browser-control.md	50
-docs/tools/browser/configuration.md	34
+docs/tools/browser-control.md	36
+docs/tools/browser/configuration.md	31
 docs/tools/browser/lightweight.md	36
 docs/tools/chrome-extension.md	56
 docs/tools/code-mode/internals.md	33
@@ -267,7 +267,7 @@ docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32
 docs/web/control-ui/feature-reference.md	76
-docs/web/control-ui/panels.md	59
+docs/web/control-ui/panels.md	60
 docs/web/control-ui/sessions-and-sidebar.md	52
 docs/web/control-ui/settings.md	59
 docs/web/dashboard-architecture.md	59
