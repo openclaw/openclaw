@@ -205,6 +205,34 @@ describe("telegram message cache", () => {
     ]);
   });
 
+  it.each([true, false])(
+    "restores a v1 private receipt using the wire topic flag (%s)",
+    async (flagged) => {
+      const threadSpec = { scope: "dm", id: 77 } as const;
+      const fields = { message_thread_id: 77, ...(flagged && { is_topic_message: true }) };
+      const original = botMessage(80, "Sent", fields);
+      await store.register(key("80"), {
+        version: 1,
+        sourceMessage: original,
+        threadBinding: { kind: "provider-observed-v1", threadSpec },
+        historyEligible: true,
+        botUserId: 999,
+      });
+      reopen(true);
+      const scope = { accountId, chatId, threadId: 77, messageId: "80", before: 1, after: 1 };
+      const current = await cache.around({ ...scope, isDmTopic: flagged });
+      expect(current.map((node) => node.messageId)).toEqual(["80"]);
+      expect(await cache.around({ ...scope, isDmTopic: !flagged })).toEqual([]);
+      const linked = await replyChain(reply(81, "Ada", original, fields));
+      expect(linked.map((node) => node.messageId)).toEqual(["80"]);
+      const other = reply(82, "Ada", original, {
+        message_thread_id: 77,
+        ...(!flagged && { is_topic_message: true }),
+      });
+      expect(await replyChain(other)).toEqual([]);
+    },
+  );
+
   it("retains an adopted DM root after the transient topic marker is gone", async () => {
     const state = createTelegramDmTopicAdoptState();
     const created = message(7, "Ada", {

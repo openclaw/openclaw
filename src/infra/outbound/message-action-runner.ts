@@ -734,6 +734,11 @@ export async function runMessageAction(
       if (action === "poll") {
         return executeMessagePoll(context);
       }
+      if (route.threadDirectoryGateway && !context.dryRun) {
+        throwIfAborted(context.abortSignal);
+        const { listKnownThreads } = await import("./message-thread-directory.js");
+        return listKnownThreads({ ...context, gateway: route.threadDirectoryGateway });
+      }
       return executeMessagePlugin(context);
     },
     input.abortSignal,

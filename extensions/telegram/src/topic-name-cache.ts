@@ -262,7 +262,7 @@ function hasUnattributedTopic(state: TopicNameStoreState, chatId: string) {
 }
 
 async function retirePendingTopics(
-  state: TopicNameStoreState,
+  state: Pick<TopicNameStoreState, "store" | "cacheId">,
   scope: TelegramTopicCacheScope | undefined,
   chatId: string,
   key?: string,
@@ -401,6 +401,37 @@ export async function updateTopicMetadata(
     }
     return merged;
   });
+}
+
+export async function readTelegramSessionTopic(
+  chatId: string,
+  threadId: number,
+  scope: AccountTopicScope,
+  kind: TelegramThreadSpec["scope"],
+): Promise<Readonly<TopicEntry> | undefined> {
+  if (kind === "dm" && !scope.botUserId) {
+    return undefined;
+  }
+  const key = cacheKey(chatId, threadId, kind === "direct-messages");
+  let store: TopicNameStore;
+  try {
+    const state = getTopicStoreState(scope);
+    if (state.hydratePromise) {
+      await state.hydratePromise;
+      store = state.store;
+    } else {
+      const entry = await state.persistentStore.lookup(key);
+      if (!isTopicEntry(entry)) {
+        return undefined;
+      }
+      store = new Map([[key, entry]]);
+    }
+  } catch {
+    logVerbose("telegram: current topic metadata unavailable");
+    return undefined;
+  }
+  await retirePendingTopics({ store, cacheId: scope.cacheId }, scope, chatId, key);
+  return topicForBot(store.get(key), scope);
 }
 
 export async function readTelegramTopicSnapshot(

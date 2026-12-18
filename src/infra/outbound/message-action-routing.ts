@@ -234,6 +234,7 @@ type PreparedMessageRoute = {
   channelPlugin: ChannelPlugin;
   accountId?: string | null;
   dryRun: boolean;
+  threadDirectoryGateway?: MessageActionInput["gateway"];
   gatewaySelectsAccount: boolean;
   defersExternalTargetResolution: boolean;
   assertReadAuthorityCurrent?: () => void;
@@ -274,14 +275,6 @@ export async function prepareMessageRoute(params: {
     accountId: readToolStringParam(actionParams, "accountId"),
     plugin: channelPlugin,
   });
-  const pluginOwnedAction = action !== "send" && action !== "poll";
-  if (
-    pluginOwnedAction &&
-    channelPlugin.actions?.supportsAction &&
-    !channelPlugin.actions.supportsAction({ action })
-  ) {
-    throw new Error(`Message action ${action} not supported for channel ${channel}.`);
-  }
   let accountId = explicitAccountId ?? input.defaultAccountId;
   const normalized = normalizeMessageActionInput({
     action,
@@ -292,15 +285,34 @@ export async function prepareMessageRoute(params: {
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   actionParams = normalized.args;
+  // A scoped operator read belongs to the Gateway directory. Native action
+  // support still governs guild queries and delegated reads.
+  const threadDirectoryGateway =
+    action === "thread-list" &&
+    input.conversationReadOrigin === "direct-operator" &&
+    normalizeOptionalString(actionParams.to) &&
+    channelPlugin.directory?.prepareThreadListing
+      ? input.gateway
+      : undefined;
+  const pluginOwnedAction = action !== "send" && action !== "poll";
+  if (
+    !threadDirectoryGateway &&
+    pluginOwnedAction &&
+    channelPlugin.actions?.supportsAction &&
+    !channelPlugin.actions.supportsAction({ action })
+  ) {
+    throw new Error(`Message action ${action} not supported for channel ${channel}.`);
+  }
   // Some adapters delegate buffers but send public URLs locally. Resolve the
   // primary source before delegation decides who selects the account and prefix.
   if (action === "send" && actionParams.buffer != null) {
     applySendMediaPrecedence(actionParams);
   }
   const delegatesActionToGateway =
-    Boolean(input.gateway) &&
-    (action !== "send" || !requiresCoreMessageDelivery(input)) &&
-    channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
+    Boolean(threadDirectoryGateway) ||
+    (Boolean(input.gateway) &&
+      (action !== "send" || !requiresCoreMessageDelivery(input)) &&
+      channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway");
   const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const gatewaySelectsAccount =
     delegatesActionToGateway &&
@@ -442,6 +454,7 @@ export async function prepareMessageRoute(params: {
     telegramPostingRestrictions,
     accountId,
     dryRun,
+    threadDirectoryGateway,
     gatewaySelectsAccount,
     defersExternalTargetResolution,
     assertReadAuthorityCurrent,

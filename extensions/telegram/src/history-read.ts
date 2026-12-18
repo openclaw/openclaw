@@ -25,7 +25,7 @@ import { parseTelegramTarget } from "./targets.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 import { readTelegramTopicDeletions, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 import {
-  readTelegramTopicSnapshot,
+  readTelegramSessionTopic,
   resolveTelegramTopicNameCacheScope,
 } from "./topic-name-cache.js";
 
@@ -216,7 +216,7 @@ export async function readTelegramHistoryAction(
     const topic =
       scope.threadId === undefined
         ? undefined
-        : (await readTelegramTopicSnapshot(scope.chatId, cacheScope, kind)).get(scope.threadId);
+        : await readTelegramSessionTopic(scope.chatId, scope.threadId, cacheScope, kind);
     assertCurrent();
     // A retained session still has its delivery ID after deletion. Check the
     // current bot's record last, including while local cleanup is pending.
