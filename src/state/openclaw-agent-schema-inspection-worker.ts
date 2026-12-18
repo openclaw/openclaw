@@ -23,6 +23,7 @@ import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-c
 import {
   isSqliteInspectionDeadlineOwnedByCaller,
   readSqliteInspectionBudget,
+  resolveSqliteInspectionBudget,
   sqliteInspectionTimeoutError,
 } from "../infra/sqlite-readonly-worker.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
@@ -305,10 +306,13 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
         if (disposed) {
           throw new Error("Agent schema inspection worker is closed");
         }
-        const { timeoutMs, size } = readSqliteInspectionBudget(
-          input.requireStartupMigrationReadiness ? "startup readiness" : "schema inspection",
-          input.pathname,
-        );
+        const { timeoutMs, size } =
+          request.kind === "state" && request.input.inspectInPlace
+            ? resolveSqliteInspectionBudget("schema inspection", input.pathname, undefined)
+            : readSqliteInspectionBudget(
+                input.requireStartupMigrationReadiness ? "startup readiness" : "schema inspection",
+                input.pathname,
+              );
         const active = (reader ??= startReader(timeoutMs));
         active.closeBudgetMs = timeoutMs;
         releasePrestart?.();
