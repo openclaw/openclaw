@@ -1,28 +1,21 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { handleShellMetadataEvent } from "../../app/app-shell-metadata.ts";
-import type { ApplicationContext } from "../../app/context-types.ts";
 import { t } from "../../i18n/index.ts";
 import {
   invalidateChatMetadataForSessionEvent,
   invalidateChatMetadataStore,
 } from "../../lib/chat/chat-metadata-cache.ts";
 import { revalidateChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
-import { SLASH_COMMANDS } from "../../lib/chat/commands.ts";
-import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { makeChatHost, makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { renderControls } from "./chat-pane-session-controls.test-support.ts";
-import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshChatMetadata, retireChatMetadataRequests } from "./chat-state-refresh.ts";
 import { ChatPermissionPicker } from "./components/chat-permission-picker.tsx";
@@ -59,167 +52,6 @@ function metadataHost(
   onTestFinished(() => retireChatMetadataRequests(state));
   return { client, sessions, state, ...harness };
 }
-
-it("reuses unchanged scoped commands and refreshes only changed catalogs", async () => {
-  const commandResult = (name: string | null) => ({
-    commands: name
-      ? [
-          {
-            name,
-            textAliases: [`/${name}`],
-            description: name,
-            source: "skill" as const,
-            scope: "text" as const,
-            acceptsArgs: false,
-          },
-        ]
-      : [],
-  });
-  let writerName: string | null = "writer_before";
-  let readerName = "reader_before";
-  let metadataUnavailable = false;
-  let metadataRejected = false;
-  let holdWriterCommands = false;
-  const pendingReader = createDeferred<ReturnType<typeof commandResult>>();
-  const replacementCommands = createDeferred<ReturnType<typeof commandResult>>();
-  const request = makeRequestMock({
-    "chat.metadata": (params: unknown) => {
-      if (metadataUnavailable) {
-        metadataRejected = true;
-        throw new Error("Metadata unavailable");
-      }
-      return asNullableRecord(params)?.ifRevision
-        ? { revision: "same-metadata", unchanged: true }
-        : { ...commandResult("agent_only"), revision: "same-metadata" };
-    },
-    "commands.list": (params: unknown) => {
-      const scope = asNullableRecord(params);
-      if (scope?.sessionKey === "agent:reader:pending") {
-        return pendingReader.promise;
-      }
-      if (holdWriterCommands && scope?.sessionKey === "agent:writer:chat") {
-        return replacementCommands.promise;
-      }
-      return commandResult(
-        !scope?.sessionKey ? "draft_skill" : scope.agentId === "writer" ? writerName : readerName,
-      );
-    },
-  });
-  const client = createTestGatewayClient(request);
-  const hello = gatewayHelloForMethods(["commands.list", "chat.metadata", "models.list"]);
-  vi.spyOn(client, "hello", "get").mockReturnValue(hello);
-  const context = { gateway: { snapshot: { client } } } as ApplicationContext;
-  const changed = (payload: unknown) =>
-    handleShellMetadataEvent(context, { type: "event", event: "chat.metadata.changed", payload });
-  const writer = { client, agentId: "writer", sessionKey: "agent:writer:chat" };
-  const reader = { client, agentId: "reader", sessionKey: "agent:reader:chat" };
-  const host = makeChatHost({
-    client,
-    sessionKey: writer.sessionKey,
-    assistantAgentId: writer.agentId,
-  }) as ChatPageHost;
-  host.chatMetadataIsPresented = () => true;
-  onTestFinished(async () => {
-    retireChatMetadataRequests(host);
-    pendingReader.resolve(commandResult("reader_pending"));
-    replacementCommands.resolve(commandResult("writer_surviving"));
-    await refreshSlashCommands({ client: null });
-  });
-  const names = () => SLASH_COMMANDS.map((command) => command.name);
-  await refreshSlashCommands({ client, agentId: "writer" });
-  await refreshChatMetadata(host);
-  await vi.waitFor(() =>
-    expect(host.chatSessionCommandCatalog?.commands.map((command) => command.name)).toContain(
-      "writer_before",
-    ),
-  );
-  expect(names()).toContain("draft_skill");
-  expect(names()).not.toContain("writer_before");
-  await refreshChatCommands(host);
-  await revalidateChatMetadata(client, { agentId: writer.agentId, sessionKey: writer.sessionKey });
-  expect(names()).toContain("writer_before");
-  retireChatMetadataRequests(host);
-  const rebound = refreshChatMetadata(host);
-  expect(names()).toContain("writer_before");
-  await rebound;
-  await refreshChatCommands(host);
-  expect(requestCalls(request, "commands.list")).toHaveLength(2);
-  expect(names()).not.toContain("agent_only");
-  retireChatMetadataRequests(host);
-
-  await refreshSlashCommands(reader);
-  changed({
-    agentId: "writer",
-    modelCatalogChanged: true,
-    authChanged: false,
-    commandsChanged: false,
-  });
-  await refreshChatCommands(host);
-  expect(names()).toContain("writer_before");
-  await refreshSlashCommands(reader);
-  expect(names()).toContain("reader_before");
-  expect(requestCalls(request, "commands.list")).toHaveLength(3);
-  writerName = "writer_after";
-  const foreground = refreshSlashCommands({ ...reader, sessionKey: "agent:reader:pending" });
-  changed({
-    agentId: "writer",
-    modelCatalogChanged: false,
-    authChanged: false,
-    commandsChanged: true,
-  });
-  pendingReader.resolve(commandResult("reader_pending"));
-  await foreground;
-  expect(names()).toContain("reader_pending");
-  await refreshSlashCommands(reader);
-  expect(names()).toContain("reader_before");
-  expect(requestCalls(request, "commands.list")).toHaveLength(4);
-  await refreshChatCommands(host);
-  expect(names()).toContain("writer_after");
-  expect(names()).not.toContain("writer_before");
-  expect(requestCalls(request, "commands.list")).toHaveLength(5);
-  writerName = null;
-  readerName = "reader_after";
-  changed({ modelCatalogChanged: false, authChanged: false });
-  expect(names()).not.toContain("writer_after");
-  await refreshChatCommands(host);
-  expect(names()).not.toContain("writer_after");
-  await refreshSlashCommands(reader);
-  expect(names()).toContain("reader_after");
-  expect(names()).not.toContain("reader_before");
-  expect(requestCalls(request, "commands.list")).toHaveLength(7);
-
-  writerName = "writer_retiring";
-  changed({ agentId: "writer", modelCatalogChanged: false, authChanged: false });
-  await refreshChatMetadata(host);
-  await refreshChatCommands(host);
-  const retained = readChatSessionCommands(host);
-  expect(retained).toContainEqual(expect.objectContaining({ name: "writer_retiring" }));
-  changed({
-    agentId: "writer",
-    modelCatalogChanged: true,
-    authChanged: false,
-    commandsChanged: false,
-  });
-  expect(readChatSessionCommands(host)).toBe(retained);
-  await refreshChatMetadata(host);
-  metadataUnavailable = true;
-  writerName = "writer_surviving";
-  holdWriterCommands = true;
-  changed({ agentId: "writer", modelCatalogChanged: false, authChanged: false });
-  expect(readChatSessionCommands(host)).toBeUndefined();
-  await refreshChatMetadata(host);
-  expect(metadataRejected).toBe(true);
-  expect(readChatSessionCommands(host)).toBeUndefined();
-  replacementCommands.resolve(commandResult("writer_surviving"));
-  await vi.waitFor(() =>
-    expect(readChatSessionCommands(host)).toEqual(
-      expect.arrayContaining([expect.objectContaining({ name: "writer_surviving" })]),
-    ),
-  );
-  expect(readChatSessionCommands(host)).not.toContainEqual(
-    expect.objectContaining({ name: "writer_retiring" }),
-  );
-});
 
 it("keeps unrelated chat metadata when deletion also refreshes the roster", async () => {
   const row = sessionRow("agent:work:current", { agentId: "work" });

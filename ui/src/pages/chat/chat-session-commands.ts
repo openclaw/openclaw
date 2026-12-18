@@ -1,4 +1,9 @@
-import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
+import type { ChatMetadataResult } from "../../lib/chat/chat-metadata-cache.ts";
+import {
+  applyRemoteSlashCommandsResult,
+  invalidateSessionSlashCommands,
+  refreshSlashCommands,
+} from "../../lib/chat/slash-command-catalog.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 
@@ -25,11 +30,8 @@ export function readChatSessionCommands(host: ChatPageHost) {
   return catalog && catalog.scope === commandScope(host) ? catalog.commands : undefined;
 }
 
-export async function refreshChatCommands(host: ChatPageHost, options: { publish?: boolean } = {}) {
-  if (
-    host.chatMetadataIsPresented?.() === false ||
-    selectedChatSessionRow(host)?.sendDisabledReason
-  ) {
+export async function refreshChatCommands(host: ChatPageHost) {
+  if (selectedChatSessionRow(host)?.sendDisabledReason) {
     return;
   }
   const scope = commandScope(host);
@@ -38,12 +40,10 @@ export async function refreshChatCommands(host: ChatPageHost, options: { publish
   pendingRefreshes.set(host, refresh);
   return refreshSlashCommands({
     client,
-    publish: options.publish,
     agentId: resolveChatAgentId(host),
     sessionKey: host.sessionKey,
     sessionSkillScope: resolveSessionSkillScope(host),
     shouldApply: () =>
-      host.chatMetadataIsPresented?.() !== false &&
       pendingRefreshes.get(host) === refresh &&
       host.client === client &&
       commandScope(host) === scope,
@@ -53,4 +53,20 @@ export async function refreshChatCommands(host: ChatPageHost, options: { publish
       }
     },
   });
+}
+
+export function applyChatMetadataCommands(host: ChatPageHost, result: ChatMetadataResult) {
+  if (!resolveSessionSkillScope(host) || !host.client) {
+    pendingRefreshes.delete(host);
+    host.chatSessionCommandCatalog = {
+      scope: commandScope(host),
+      commands: applyRemoteSlashCommandsResult(result),
+    };
+    return;
+  }
+  invalidateSessionSlashCommands(host.client, {
+    agentId: resolveChatAgentId(host) ?? undefined,
+    sessionKey: host.sessionKey,
+  });
+  void refreshChatCommands(host);
 }

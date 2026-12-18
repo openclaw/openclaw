@@ -1,6 +1,5 @@
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
-import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import { readHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
 import {
@@ -19,19 +18,17 @@ export function mountReferenceComposerEditor(
   forTransfer = false,
   editingValue?: string,
   previousInput?: ComposerMentionSnapshot,
-  getCommands?: () => readonly SlashCommandDef[],
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt = editingValue === input.value ? input.selectionStart : undefined;
   if (
     !forTransfer &&
     !people.length &&
-    !readComposerSkillReferences(input.value, editingAt, getCommands?.()).length &&
+    !readComposerSkillReferences(input.value, editingAt).length &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
     return undefined;
   }
-  const skills = composerSkillExtension(input, getCommands);
   return mountMentionComposerEditor(
     input,
     mentions,
@@ -42,9 +39,6 @@ export function mountReferenceComposerEditor(
         ? previousInput
         : nativeHistory,
     avatarUrls,
-    {
-      extensions: [skills.extensions, composerSessionExtension(input, application?.basePath ?? "")],
-      sync: skills.sync,
-    },
+    [composerSkillExtension(input), composerSessionExtension(input, application?.basePath ?? "")],
   );
 }

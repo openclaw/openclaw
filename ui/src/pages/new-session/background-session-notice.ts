@@ -7,7 +7,7 @@ import { t } from "../../i18n/index.ts";
 import { registerCommandPaletteEnglish } from "../../i18n/locales/en-command-palette.ts";
 import { normalizeAgentTargetLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
-import { parseSlashCommand } from "../../lib/chat/commands.ts";
+import { parseSlashCommand, type SlashCommandDef } from "../../lib/chat/commands.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -296,6 +296,7 @@ export function promptNewSessionNotifications(
   direct: boolean,
   background: boolean,
   createRequest: Promise<SessionCreateOutcome | null>,
+  commands?: readonly SlashCommandDef[],
 ) {
   const bind = promptComposerNotifications(
     context,
@@ -304,7 +305,7 @@ export function promptNewSessionNotifications(
       directComposerSend: direct && !input.pendingPlacement,
       message: input.message,
       hasAttachments: Boolean(input.apiAttachments?.length),
-      isCommand: parseSlashCommand(input.message) !== null,
+      isCommand: parseSlashCommand(input.message, commands) !== null,
     },
     !background,
   );

@@ -417,16 +417,18 @@ export function getSlashCommandCompletions(
   options?: {
     inlineOnly?: boolean;
     allowImmediateInlineCommands?: boolean;
+    commands?: readonly SlashCommandDef[];
   },
 ): SlashCommandDef[] {
   const lower = normalizeLowercaseStringOrEmpty(filter);
+  const catalog = options?.commands ?? SLASH_COMMANDS;
   let commands = options?.inlineOnly
-    ? SLASH_COMMANDS.filter(
+    ? catalog.filter(
         (command) =>
           isReferenceableSkill(command) ||
           (executesInlineImmediately(command) && options.allowImmediateInlineCommands !== false),
       )
-    : SLASH_COMMANDS;
+    : catalog;
   commands = lower
     ? commands.filter(
         (command) => getSlashCommandRelevance(command, lower) < NON_MATCHING_COMMAND_RANK,
@@ -454,6 +456,7 @@ export type InlineSlashCompletion = {
 export function findInlineSlashCompletion(
   text: string,
   caret = text.length,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
 ): InlineSlashCompletion | null {
   const boundedCaret = Math.max(0, Math.min(caret, text.length));
   const prefix = text.slice(0, boundedCaret);
@@ -473,7 +476,7 @@ export function findInlineSlashCompletion(
   const query = match[1] ?? "";
   if (end > boundedCaret) {
     const word = normalizeLowercaseStringOrEmpty(text.slice(start + 1, end).replace(/:$/u, ""));
-    if (!SLASH_COMMANDS.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
+    if (!commands.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
       end = boundedCaret;
     }
   }
@@ -528,7 +531,10 @@ type ParsedSlashCommand = {
   args: string;
 };
 
-export function parseSlashCommand(text: string): ParsedSlashCommand | null {
+export function parseSlashCommand(
+  text: string,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
+): ParsedSlashCommand | null {
   const trimmed = text.trim();
   if (!trimmed.startsWith("/")) {
     return null;
@@ -548,7 +554,7 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   }
 
   const normalizedName = normalizeLowercaseStringOrEmpty(name);
-  const command = SLASH_COMMANDS.find(
+  const command = commands.find(
     (cmd) =>
       cmd.name === normalizedName ||
       cmd.aliases?.some((alias) => normalizeLowercaseStringOrEmpty(alias) === normalizedName),

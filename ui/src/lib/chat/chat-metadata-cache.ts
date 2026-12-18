@@ -12,7 +12,6 @@ import {
 } from "../model-catalog-cache.ts";
 import { readSessionChangedEvent } from "../sessions/reconcile.ts";
 import type { UiSessionDefaultsHost } from "../sessions/session-key.ts";
-import { clearSlashCommandCache, invalidateSessionSlashCommands } from "./slash-command-catalog.ts";
 
 export type ChatMetadataResult = CommandsListResult & {
   revision?: string;
@@ -107,9 +106,6 @@ export function invalidateChatMetadataStore(
     refreshSessionFacts,
   }: Pick<ChatMetadataInvalidation, "commandsChanged" | "refreshSessionFacts"> = {},
 ): void {
-  if (commandsChanged) {
-    clearSlashCommandCache(client, scope, sessionDefaults);
-  }
   let matchesCatalog: ChatMetadataInvalidation["matchesCatalog"];
   if (catalogInvalidation === "clear") {
     clearModelCatalogCache(client, { requireSnapshot: true });
@@ -148,16 +144,6 @@ export function invalidateChatMetadataForSessionEvent(
   const agent = session?.agentId ?? source?.agentId;
   const agentId = typeof agent === "string" ? agent : undefined;
   const scope = changed ? { agentId, sessionKey: changed.key } : undefined;
-  const commandsChanged =
-    source?.phase === "reset" ||
-    ["reset", "patch", "command-metadata", "create", "new", "delete", "recovery", "cleanup"].some(
-      (reason) => reason === source?.reason,
-    );
-  if (scope && commandsChanged) {
-    invalidateSessionSlashCommands(client, scope, sessionDefaults);
-  } else if (commandsChanged && source?.reason === "cleanup") {
-    clearSlashCommandCache(client);
-  }
   const sessionModelRevision =
     source?.phase !== "reset" &&
     source?.reason !== "reset" &&
@@ -177,7 +163,18 @@ export function invalidateChatMetadataForSessionEvent(
   if (
     !sessionModelRevision &&
     source?.catalogChanged !== true &&
-    ((!scope && source?.reason !== "delete" && source?.reason !== "cleanup") || !commandsChanged)
+    ((!scope && source?.reason !== "delete" && source?.reason !== "cleanup") ||
+      (source?.phase !== "reset" &&
+        ![
+          "reset",
+          "patch",
+          "command-metadata",
+          "create",
+          "new",
+          "delete",
+          "recovery",
+          "cleanup",
+        ].some((reason) => reason === source?.reason)))
   ) {
     return;
   }
@@ -190,8 +187,7 @@ export function invalidateChatMetadataForSessionEvent(
       : 0;
   chatMetadataCache.get(client)?.invalidate(scope, sessionDefaults, {
     sessionOnly: true,
-    commandsChanged,
-    matchesCatalog: commandsChanged ? undefined : matchesCatalog,
+    matchesCatalog,
     delayMs,
   });
 }

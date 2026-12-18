@@ -576,7 +576,14 @@ export class DraftSubmissionFlow {
         allowPrepared: !placementTarget && !talkPlayback,
         signal: requestSignal,
       });
-      promptNewSessionNotifications(context, input, !startup, background, createRequest);
+      promptNewSessionNotifications(
+        context,
+        input,
+        !startup,
+        background,
+        createRequest,
+        this.composerTextarea.getSkillCommands(),
+      );
       instant = beginInstant?.();
       const result = await createRequest;
       if (result && !placementTarget && result.initialRun.status !== "rejected") {

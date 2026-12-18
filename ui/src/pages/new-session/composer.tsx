@@ -103,6 +103,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     getDraft: () => textarea.getTextarea()?.value ?? options.message,
     commitDraft: options.onInput,
     getTextarea: textarea.getTextarea,
+    getSkillCommands: textarea.getSkillCommands,
     refreshCommands: commandClient ? () => textarea.refreshSkillCommands(commandClient) : undefined,
   };
   const slashMenuHost: SlashMenuHost = {

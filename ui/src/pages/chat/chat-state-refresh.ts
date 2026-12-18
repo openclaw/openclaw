@@ -36,7 +36,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
 import { flushChatQueueForEvent } from "./chat-send-actions.ts";
 import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
-import { refreshChatCommands } from "./chat-session-commands.ts";
+import { applyChatMetadataCommands } from "./chat-session-commands.ts";
 import {
   refreshCurrentChatSessionList,
   retireChatModelSelectionOwnership,
@@ -204,10 +204,6 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
           }
         }
         if (update.type === "invalidated") {
-          if (update.commandsChanged) {
-            host.chatSessionCommandCatalog = undefined;
-            void refreshChatCommands(host, { publish: false });
-          }
           if (update.scope === "full") {
             binding.catalogRequest?.controller.abort();
             binding.catalogRequest = undefined;
@@ -228,7 +224,7 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         }
         if (update.type !== "loading") {
           if (update.type === "result") {
-            void refreshChatCommands(host, { publish: false });
+            applyChatMetadataCommands(host, update.result);
           }
           if (binding.sessionFactsRetryPending) {
             binding.sessionFactsRetryPending = false;
@@ -244,7 +240,7 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
   host.chatModelCatalogInitialized ||= hasUnrestrictedModelCatalogSnapshot(client);
   const cached = peekChatMetadata(client, scope);
   if (cached) {
-    void refreshChatCommands(host, { publish: false });
+    applyChatMetadataCommands(host, cached);
   }
   return binding;
 }

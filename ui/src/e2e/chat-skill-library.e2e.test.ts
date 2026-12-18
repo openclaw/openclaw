@@ -135,7 +135,6 @@ suite.define(() => {
           "skills.library.read": { ...alice, entry: { ...alice.entry, canEdit: false } },
           "skills.library.activate": { sessionKey, selections: [], sessionActivation: "next-turn" },
           "chat.metadata": { commands, models: [] },
-          "commands.list": { commands },
         },
       });
       const { getRequests } = gateway;

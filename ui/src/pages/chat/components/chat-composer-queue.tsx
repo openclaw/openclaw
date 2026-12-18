@@ -32,7 +32,6 @@ import type { ChatComposerProps } from "./chat-composer-types.ts";
 type ChatQueueProps = {
   queue: ChatQueueItem[];
   displayQueue?: ChatQueueDisplayItem[];
-  getSkillCommands?: ChatComposerProps["getSkillCommands"];
   connected?: boolean;
   offline?: boolean;
   canAbort?: boolean;
@@ -601,12 +600,7 @@ function ChatQueueItem(rowProps: {
         />
       ) : (
         <span class="chat-queue__copy">
-          <QueueMessageText
-            raw={item().text}
-            text={text()}
-            mentions={item().mentions}
-            commands={rowProps.controls.getSkillCommands?.() ?? []}
-          />
+          <QueueMessageText raw={item().text} text={text()} mentions={item().mentions} />
           <span class="chat-queue__states">
             {paused() ? (
               <span class="chat-queue__state">{t("chat.queue.states.paused")}</span>

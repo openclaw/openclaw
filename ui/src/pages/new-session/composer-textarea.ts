@@ -1,10 +1,15 @@
+import type { CommandsListResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { findInlineSlashCompletion, subscribeSlashCommands } from "../../lib/chat/commands.ts";
-import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
+import { subscribeChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
 import {
-  matchSlashCommandCatalogOwner,
-  refreshSlashCommands,
-} from "../../lib/chat/slash-command-catalog.ts";
+  buildFallbackSlashCommands,
+  buildSlashCommandsFromEntries,
+  findInlineSlashCompletion,
+  SLASH_COMMANDS,
+  type SlashCommandDef,
+} from "../../lib/chat/commands.ts";
+import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
+import { canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import {
   disconnectTextareaOverflowObserver,
   observeTextareaOverflow,
@@ -23,17 +28,22 @@ type SkillCommandScope = { agentId: string; draftOwnerKey: string; commandProjec
 
 export function createNewSessionComposerTextarea() {
   let textarea: HTMLTextAreaElement | null = null;
-  let skillCommandClient: GatewayBrowserClient | null = null;
+  let owner:
+    | (SkillCommandScope & {
+        client: GatewayBrowserClient | null;
+        hello: GatewayBrowserClient["hello"] | undefined;
+        request?: Promise<void>;
+      })
+    | undefined;
   let skillCommandHello: GatewayBrowserClient["hello"] | undefined;
+  let commands: readonly SlashCommandDef[] | undefined;
   let unsubscribeSkillCommands: (() => void) | undefined;
-  let skillCommandAgentId = "";
-  let skillCommandDraftOwnerKey = "";
-  let skillCommandProjectId = "";
+  const fallback = buildFallbackSlashCommands();
   const control = {
     ...createDirectDictationTextarea(() => textarea),
     critterVisit: Math.random(),
     skillMenu: createSkillMenu(),
-    slashMenu: createSlashMenu(),
+    slashMenu: createSlashMenu(() => control.getSkillCommands()),
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
     composing: false,
@@ -56,7 +66,7 @@ export function createNewSessionComposerTextarea() {
     syncDraft(message: string) {
       if (
         !message.startsWith("/") &&
-        !findInlineSlashCompletion(message, textarea?.selectionStart)
+        !findInlineSlashCompletion(message, textarea?.selectionStart, control.getSkillCommands())
       ) {
         skillCommandHello = undefined;
       }
@@ -65,77 +75,117 @@ export function createNewSessionComposerTextarea() {
       }
     },
     getTextarea: () => textarea,
+    getSkillCommands: (): readonly SlashCommandDef[] =>
+      owner?.client
+        ? owner.hello === owner.client.hello
+          ? (commands ?? fallback)
+          : fallback
+        : SLASH_COMMANDS,
     syncSkillCommandOwner(client: GatewayBrowserClient | null, scope: SkillCommandScope) {
       if (control.ownsSkillCommands(client, scope)) {
         return;
       }
       unsubscribeSkillCommands?.();
-      skillCommandClient = client;
+      if (owner) {
+        owner.request = undefined;
+      }
+      const current: NonNullable<typeof owner> = { ...scope, client, hello: client?.hello };
+      owner = current;
+      commands = undefined;
       skillCommandHello = undefined;
-      skillCommandAgentId = scope.agentId.trim();
-      skillCommandDraftOwnerKey = scope.draftOwnerKey;
-      skillCommandProjectId = scope.commandProjectId?.trim() ?? "";
       control.emojiMenu.close();
       control.skillMenu.reset();
       control.slashMenu.dispose();
       control.slashMenu.reset();
       unsubscribeSkillCommands = client
-        ? subscribeSlashCommands(() => {
-            const owner = matchSlashCommandCatalogOwner(client, {
-              agentId: skillCommandAgentId,
-              projectId: skillCommandProjectId || undefined,
-            });
-            if (owner === "current") {
-              return;
-            }
-            skillCommandHello = undefined;
-            control.skillMenu.reset();
-            if (owner === "other") {
-              control.slashMenu.dispose();
-              control.slashMenu.reset();
-            } else {
+        ? subscribeChatMetadata(
+            client,
+            { agentId: scope.agentId.trim() },
+            (update) => {
+              if (owner !== current || update.type !== "invalidated" || !update.commandsChanged) {
+                return;
+              }
+              current.request = undefined;
+              commands = undefined;
+              skillCommandHello = undefined;
+              control.skillMenu.reset();
               control.slashMenu.refresh();
-            }
-          })
+            },
+            () => owner === current,
+          )
         : undefined;
     },
     ownsSkillCommands(client: GatewayBrowserClient | null, scope: SkillCommandScope): boolean {
-      return (
-        skillCommandClient === client &&
-        skillCommandAgentId === scope.agentId.trim() &&
-        skillCommandDraftOwnerKey === scope.draftOwnerKey &&
-        skillCommandProjectId === (scope.commandProjectId?.trim() ?? "")
+      return Boolean(
+        owner &&
+        owner.client === client &&
+        owner.hello === client?.hello &&
+        owner.agentId.trim() === scope.agentId.trim() &&
+        owner.draftOwnerKey === scope.draftOwnerKey &&
+        (owner.commandProjectId?.trim() ?? "") === (scope.commandProjectId?.trim() ?? ""),
       );
     },
     refreshSkillCommands(client: GatewayBrowserClient) {
+      const current = owner;
+      if (!current || current.client !== client) {
+        return;
+      }
       const hello = client.hello;
+      if (current.hello !== hello) {
+        current.request = undefined;
+        current.hello = hello;
+        commands = undefined;
+        skillCommandHello = undefined;
+      }
+      if (current.request) {
+        return current.request;
+      }
       const value = textarea?.value ?? "";
-      const completion = findInlineSlashCompletion(value, textarea?.selectionStart);
+      const completion = findInlineSlashCompletion(
+        value,
+        textarea?.selectionStart,
+        control.getSkillCommands(),
+      );
       const menu = control.slashMenu.state;
       if (
         skillCommandHello === hello &&
         ((completion && menu.slashMenuCompletion?.start === completion.start) ||
           (!completion && /^\/\S+\s/u.test(value)))
       ) {
-        return undefined;
+        return;
       }
+      commands = undefined;
       skillCommandHello = undefined;
-      const scope = {
-        agentId: skillCommandAgentId,
-        draftOwnerKey: skillCommandDraftOwnerKey,
-        commandProjectId: skillCommandProjectId,
-      };
-      return refreshSlashCommands({
-        client,
-        agentId: scope.agentId,
-        projectId: scope.commandProjectId,
-        shouldApply: () => client.hello === hello && control.ownsSkillCommands(client, scope),
-        onResolved: (_commands, loaded) => {
-          if (loaded) {
+      if (
+        !canPresentGatewayMethod(client, "commands.list", "operator.read", {
+          requireAdvertisement: false,
+        })
+      ) {
+        return;
+      }
+      const agentId = current.agentId.trim();
+      const projectId = current.commandProjectId?.trim();
+      const pending = client
+        .request<CommandsListResult>("commands.list", {
+          ...(agentId ? { agentId } : {}),
+          ...(projectId ? { projectId } : {}),
+          includeArgs: true,
+          scope: "text",
+        })
+        .then((result) => {
+          if (owner === current && current.request === pending && client.hello === hello) {
+            commands = buildSlashCommandsFromEntries(result.commands);
             skillCommandHello = hello;
           }
-        },
-      });
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (current.request === pending) {
+            current.request = undefined;
+          }
+        });
+      current.request = pending;
+      return pending;
     },
     disconnect() {
       unsubscribeSkillCommands?.();
@@ -145,11 +195,12 @@ export function createNewSessionComposerTextarea() {
       control.emojiMenu.dispose();
       control.composing = false;
       control.mentionMenu.dispose();
-      skillCommandClient = null;
+      if (owner) {
+        owner.request = undefined;
+      }
+      owner = undefined;
+      commands = undefined;
       skillCommandHello = undefined;
-      skillCommandAgentId = "";
-      skillCommandDraftOwnerKey = "";
-      skillCommandProjectId = "";
       control.capabilityMenuOpen = false;
       control.capabilityMenuView = "root";
       control.ref();

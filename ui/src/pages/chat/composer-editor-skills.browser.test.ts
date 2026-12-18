@@ -276,7 +276,7 @@ it("keeps single-line prose edits local and reparses combined indentation", asyn
   await expect.poll(f.chip).not.toBeNull();
   const state = EditorState.create({
     doc: "$clawhub " + "a".repeat(65_536),
-    extensions: composerSkillExtension(f.input).extensions,
+    extensions: composerSkillExtension(f.input),
   });
   const doc = state.doc;
   const read = vi.spyOn(doc, "sliceString");
@@ -324,7 +324,7 @@ it("matches canonical skill parsing after structural and ordinary owner edits", 
   for (const document of documents) {
     const initial = EditorState.create({
       doc: document,
-      extensions: composerSkillExtension(f.input).extensions,
+      extensions: composerSkillExtension(f.input),
     });
     for (let offset = 0; offset <= document.length; offset++) {
       for (const insert of insertions) {

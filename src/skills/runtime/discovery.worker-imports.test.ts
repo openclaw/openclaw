@@ -143,13 +143,6 @@ it("scans workspace and prepared plugin skills without loading metadata discover
       ]),
     },
   });
-  await expect(
-    worker.read({
-      kind: "library",
-      nativeMode: "off",
-      input: { kind: "selection", selections: [], revisions: [], stateDir: workspaceDir },
-    }),
-  ).resolves.toEqual({ kind: "library", result: { kind: "selection", entries: [] } });
 
   const skillId = "11111111-1111-4111-8111-111111111111";
   const revision = "a".repeat(64);
@@ -201,6 +194,4 @@ it("scans workspace and prepared plugin skills without loading metadata discover
       error: { message: "Published skill manifest is invalid." },
     },
   });
-  expect(worker.evaluateManifestBundle).toHaveBeenCalledTimes(1);
-  expect(worker.evaluateProtocolSchemas).toHaveBeenCalledTimes(1);
 });

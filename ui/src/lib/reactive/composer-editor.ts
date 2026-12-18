@@ -1,5 +1,4 @@
 import type { HumanMention } from "../chat/chat-types.ts";
-import type { SlashCommandDef } from "../chat/commands.ts";
 import { HUMAN_MENTION_CLIPBOARD_TYPE, readHumanMentions } from "../chat/human-mentions.ts";
 import { registerComposerActivation } from "../composer-input.ts";
 import { createIdleImport } from "../idle-import.ts";
@@ -10,7 +9,6 @@ import { listen } from "./listener.ts";
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
-  getCommands?: () => readonly SlashCommandDef[],
 ) {
   const application = useOptionalApplication();
   return elementRef<HTMLTextAreaElement>((node) => {
@@ -35,12 +33,7 @@ export function createReferenceComposerBinding(
     const skillsLoader = createIdleImport(
       () => import("../chat/skill-references.ts"),
       (module) => {
-        skillProbe = module.createNativeSkillProbe(
-          node,
-          requestActivation,
-          native.signal,
-          getCommands,
-        );
+        skillProbe = module.createNativeSkillProbe(node, requestActivation, native.signal);
         requestActivation();
       },
     );
@@ -58,7 +51,6 @@ export function createReferenceComposerBinding(
             forTransfer,
             editingSkillValue,
             previousInput,
-            getCommands,
           );
           if (editor) {
             entryHistory = previousInput = undefined;

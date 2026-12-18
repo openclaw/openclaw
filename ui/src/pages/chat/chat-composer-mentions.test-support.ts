@@ -2,7 +2,6 @@ import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { expect, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
-import { SLASH_COMMANDS } from "../../lib/chat/commands.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   createGatewayRequestMock,
@@ -106,7 +105,6 @@ export function composerFixture(
   };
   let mentionAccess: HumanMentionAccess | undefined;
   const props = createComposerProps({
-    getSkillCommands: () => SLASH_COMMANDS,
     registerHumanMentionAccess: (access) => {
       mentionAccess = access;
       return () => {

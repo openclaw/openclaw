@@ -8,7 +8,6 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { syncComposerInput } from "../../../lib/composer-input.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
@@ -168,9 +167,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
           commands?.some((command, index) => command !== before?.[index]))
       ) {
         const textarea = state.composerTextarea;
-        if (textarea) {
-          syncComposerInput(textarea);
-        }
         if (textarea && state.slashMenu.state.slashMenuOpen) {
           state.slashMenu.update(textarea.value, current.slashMenuHost);
         }

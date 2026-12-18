@@ -10,10 +10,6 @@ import {
   getSkillCommandCompletions,
   replaceSlashCommands,
 } from "../../lib/chat/commands.ts";
-import {
-  clearSlashCommandCache,
-  refreshSlashCommands,
-} from "../../lib/chat/slash-command-catalog.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -199,6 +195,19 @@ describe("new-session composer keyboard submission", () => {
     await waitForSolid(() =>
       expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("fast"),
     );
+    replaceSlashCommands([skill("foreign_mode")]);
+    typeDraft(textarea, "/harbor_mode f");
+    expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("fast");
+    expect(request).toHaveBeenCalledTimes(2);
+    typeDraft(textarea, "/harbor_mode keep this");
+    textarea.setSelectionRange(4, 4);
+    textarea.dispatchEvent(new Event("select", { bubbles: true }));
+    await settle();
+    await waitForSolid(() =>
+      expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("/harbor_mode"),
+    );
+    enter(textarea);
+    expect(textarea.value).toBe("/harbor_mode keep this");
   });
 
   it("opens slash commands and inserts the selected command with Enter", () => {
@@ -316,6 +325,9 @@ describe("new-session composer keyboard submission", () => {
         "previous_owner_only",
       );
       expect(getSkillCommandCompletions("previous_owner_only")).toEqual([]);
+      expect(
+        getSkillCommandCompletions("previous_owner_only", composerTextarea.getSkillCommands()),
+      ).toEqual([]);
     },
   );
 
@@ -332,10 +344,37 @@ describe("new-session composer keyboard submission", () => {
     const { composer, composerTextarea } = renderComposer({ context, onSubmit });
     const textarea = getComposerTextarea(composer);
     const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
+    const refresh = vi.spyOn(composerTextarea, "refreshSkillCommands");
+    const settle = () =>
+      Promise.all(
+        refresh.mock.results.flatMap((result) =>
+          result.type === "return" && result.value ? [result.value] : [],
+        ),
+      );
+    const invalidate = () => {
+      const response = createDeferred<CommandsListResult>();
+      request.mockReturnValueOnce(response.promise);
+      handleShellMetadataEvent(context, {
+        type: "event",
+        event: "chat.metadata.changed",
+        payload: {
+          agentId: "main",
+          modelCatalogChanged: false,
+          authChanged: false,
+          commandsChanged: true,
+        },
+      });
+      flush();
+      return response;
+    };
     typeDraft(textarea, "/");
     await waitForSolid(() => expect(menu()).toContain("/harbor_before"));
     typeDraft(textarea, "/harbor");
     expect(menu()).toContain("/harbor_before");
+    replaceSlashCommands([skill("another_session_only")]);
+    typeDraft(textarea, "/harbor_b");
+    expect(menu()).toContain("/harbor_before");
+    expect(menu()).not.toContain("/another_session_only");
     typeDraft(textarea, "/no_match");
     typeDraft(textarea, "/no_match_either");
     expect(request).toHaveBeenCalledOnce();
@@ -359,7 +398,6 @@ describe("new-session composer keyboard submission", () => {
     request.mockResolvedValue({
       commands: [skillEntry("harbor_other"), skillEntry("harbor_reconnected")],
     });
-    clearSlashCommandCache(client);
     typeDraft(textarea, "/harbor");
     await waitForSolid(() => expect(menu()).toContain("/harbor_reconnected"));
     expect(menu()).not.toContain("/harbor_reopened");
@@ -372,19 +410,7 @@ describe("new-session composer keyboard submission", () => {
         composerTextarea.slashMenu.state.slashMenuIndex
       ]?.name,
     ).toBe("harbor_reconnected");
-    const filteredRefresh = createDeferred<CommandsListResult>();
-    request.mockReturnValueOnce(filteredRefresh.promise);
-    handleShellMetadataEvent(context, {
-      type: "event",
-      event: "chat.metadata.changed",
-      payload: {
-        agentId: "main",
-        modelCatalogChanged: false,
-        authChanged: false,
-        commandsChanged: true,
-      },
-    });
-    flush();
+    const filteredRefresh = invalidate();
     expect(menu()).not.toContain("/harbor_reconnected");
     enter(textarea);
     expect(textarea.value).toBe("/harbor");
@@ -406,14 +432,9 @@ describe("new-session composer keyboard submission", () => {
     typeDraft(textarea, "/harbor_up");
     expect(request).toHaveBeenCalledTimes(5);
 
-    const refresh = vi.spyOn(composerTextarea, "refreshSkillCommands");
     for (const value of ["/harbor_updated hello", "/harbor_updated hello again"]) {
       typeDraft(textarea, value);
-      await Promise.all(
-        refresh.mock.results.flatMap((result) =>
-          result.type === "return" && result.value ? [result.value] : [],
-        ),
-      );
+      await settle();
     }
     expect(request).toHaveBeenCalledTimes(5);
 
@@ -434,11 +455,7 @@ describe("new-session composer keyboard submission", () => {
     });
     flush();
     expect(selected()).toBe(selectedBefore);
-    await Promise.all(
-      refresh.mock.results.flatMap((result) =>
-        result.type === "return" && result.value ? [result.value] : [],
-      ),
-    );
+    await settle();
     request.mockResolvedValue({
       commands: [skillEntry("harbor_other"), skillEntry("harbor_updated")],
     });
@@ -449,21 +466,7 @@ describe("new-session composer keyboard submission", () => {
     flush();
     const remoteSelection = selected();
     expect(remoteSelection).toContain("harbor_updated");
-    const refreshed = createDeferred<CommandsListResult>();
-    request.mockReturnValueOnce(refreshed.promise);
-    const invalidate = () =>
-      handleShellMetadataEvent(context, {
-        type: "event",
-        event: "chat.metadata.changed",
-        payload: {
-          agentId: "main",
-          modelCatalogChanged: false,
-          authChanged: false,
-          commandsChanged: true,
-        },
-      });
-    invalidate();
-    flush();
+    const refreshed = invalidate();
     expect(menu()).not.toContain("/harbor_updated");
     enter(textarea);
     expect(textarea.value).toBe("/");
@@ -472,29 +475,29 @@ describe("new-session composer keyboard submission", () => {
     });
     await waitForSolid(() => expect(selected()).toBe(remoteSelection));
 
-    const removed = createDeferred<CommandsListResult>();
-    request.mockReturnValueOnce(removed.promise);
-    invalidate();
-    flush();
+    const removed = invalidate();
     expect(menu()).not.toContain("/harbor_updated");
     removed.resolve({ commands: [skillEntry("harbor_other")] });
     await waitForSolid(() => expect(menu()).toContain("/harbor_other"));
     expect(menu()).not.toContain("/harbor_updated");
-    expect(getSkillCommandCompletions("harbor_updated")).toEqual([]);
+    expect(
+      getSkillCommandCompletions("harbor_updated", composerTextarea.getSkillCommands()),
+    ).toEqual([]);
 
     typeDraft(textarea, "/harbor");
-    const empty = createDeferred<CommandsListResult>();
-    request.mockReturnValueOnce(empty.promise);
-    invalidate();
-    flush();
+    const stale = invalidate();
+    const staleRequest = composerTextarea.refreshSkillCommands(client);
+    expect(composerTextarea.refreshSkillCommands(client)).toBe(staleRequest);
+    const empty = invalidate();
+    const emptyRequest = composerTextarea.refreshSkillCommands(client);
     enter(textarea);
     expect(onSubmit).not.toHaveBeenCalled();
+    stale.resolve({ commands: [skillEntry("retired_in_flight")] });
+    await staleRequest;
+    expect(composerTextarea.refreshSkillCommands(client)).toBe(emptyRequest);
+    expect(menu()).not.toContain("/retired_in_flight");
     empty.resolve({ commands: [] });
-    await Promise.all(
-      refresh.mock.results.flatMap((result) =>
-        result.type === "return" && result.value ? [result.value] : [],
-      ),
-    );
+    await settle();
     flush();
     enter(textarea);
     expect(onSubmit).toHaveBeenCalledOnce();
@@ -518,10 +521,15 @@ describe("new-session composer keyboard submission", () => {
       context,
     });
     const textarea = getComposerTextarea(composer);
-    await refreshSlashCommands({ client, agentId: "writer", projectId: "project-alpha" });
-    request.mockClear();
     typeDraft(textarea, "/");
-    expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("/alpha_only");
+    await waitForSolid(() =>
+      expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("/alpha_only"),
+    );
+    request.mockClear();
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    typeDraft(textarea, "/");
+    expect(composer.querySelector(".slash-menu")?.textContent ?? "").not.toContain("/alpha_only");
     expect(request).toHaveBeenLastCalledWith(
       "commands.list",
       expect.objectContaining({ projectId: "project-alpha" }),

@@ -176,6 +176,16 @@ describe("parseSlashCommand", () => {
     expectParsedSlash("/maintenance", { name: "maintenance", executeLocal: false }, "");
     expectParsedSlash("/inspect_session", { name: "inspect-session" }, "");
     expect(getSkillCommandCompletions("dra").map((command) => command.name)).toEqual(["draft"]);
+    const catalog = [...SLASH_COMMANDS];
+    replaceSlashCommands([slashCommand("another_session")]);
+    expect(parseSlashCommand("/inspect_session", catalog)).toMatchObject({
+      command: { name: "inspect-session" },
+    });
+    expect(completionNames("dra", { commands: catalog, inlineOnly: true })).toEqual(["draft"]);
+    expect(findInlineSlashCompletion("Use /draft tomorrow", 7, catalog)).toMatchObject({
+      start: 4,
+      end: 10,
+    });
   });
 
   it("matches skill queries against both display titles and command tokens", () => {

@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import { i18n } from "../../i18n/index.ts";
-import { invalidateChatMetadataForSessionEvent } from "../../lib/chat/chat-metadata-cache.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { beginChatMetadataPublication } from "../../lib/chat/chat-metadata-store.ts";
 import {
   SLASH_COMMANDS,
@@ -11,11 +11,10 @@ import {
   getSlashCommandDescription,
 } from "../../lib/chat/commands.ts";
 import {
-  clearSlashCommandCache,
+  applyRemoteSlashCommandsResult,
   invalidateSessionSlashCommands,
   refreshSlashCommands,
 } from "../../lib/chat/slash-command-catalog.ts";
-import { beginModelCatalogRead, publishModelCatalogResult } from "../../lib/model-catalog-cache.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import {
   gatewayHelloForMethods,
@@ -23,8 +22,6 @@ import {
 } from "../../test-helpers/gateway-methods.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
 
 const commandByName = (name: string) => SLASH_COMMANDS.find((entry) => entry.name === name);
 const commandResult = (name: string) => ({ commands: [remoteCommand(name, name)] });
@@ -80,10 +77,7 @@ describe("refreshSlashCommands", () => {
       includeArgs: true,
       scope: "text",
     });
-    const returning = refresh("agent:main:alex");
-    expect(commandByName("notes_alex")).toBeDefined();
-    expect(commandByName("notes_sam")).toBeUndefined();
-    await returning;
+    await refresh("agent:main:alex");
     expect(request).toHaveBeenCalledTimes(2);
     expect(commandByName("notes_alex")).toBeDefined();
   });
@@ -93,8 +87,7 @@ describe("refreshSlashCommands", () => {
     const { promise: pending, resolve: settle } =
       createDeferred<ReturnType<typeof commandResult>>();
     request.mockImplementationOnce(async () => pending).mockResolvedValue(commandResult("new_pin"));
-    const onResolved = vi.fn();
-    const stale = refreshSlashCommands({ client, ...scope, onResolved });
+    const stale = refresh(scope.sessionKey);
     invalidateSessionSlashCommands(client, scope);
     await refresh(scope.sessionKey);
     settle(commandResult("old_pin"));
@@ -103,132 +96,13 @@ describe("refreshSlashCommands", () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(commandByName("new_pin")).toBeDefined();
     expect(commandByName("old_pin")).toBeUndefined();
-    expect(onResolved).not.toHaveBeenCalled();
-  });
-
-  it("retires all command variants and held replies on keyless cleanup, but not keyless delete", async () => {
-    const { client, request } = catalogFixture();
-    const held = createDeferred<ReturnType<typeof commandResult>>();
-    const variants = [
-      { sessionKey: "agent:main:one" },
-      { sessionKey: "agent:main:one", sessionSkillScope: "worktree" },
-      { sessionKey: "agent:main:two" },
-    ];
-    request.mockResolvedValue(commandResult("old_pin"));
-    for (const scope of variants) {
-      await refreshSlashCommands({ client, agentId: "main", ...scope });
-    }
-    request.mockReturnValueOnce(held.promise).mockResolvedValue(commandResult("new_pin"));
-    const onResolved = vi.fn();
-    const pending = refreshSlashCommands({
-      client,
-      agentId: "main",
-      sessionKey: "agent:main:held",
-      onResolved,
-    });
-    onTestFinished(async () => {
-      held.resolve(commandResult("late_pin"));
-      await pending;
-    });
-    invalidateChatMetadataForSessionEvent(client, { reason: "delete" }, {});
-    await refreshSlashCommands({ client, agentId: "main", ...variants[0] });
-    expect(commandByName("old_pin")).toBeDefined();
-    invalidateChatMetadataForSessionEvent(client, { reason: "cleanup" }, {});
-    expect(commandByName("old_pin")).toBeUndefined();
-    held.resolve(commandResult("late_pin"));
-    await pending;
-    expect(onResolved).not.toHaveBeenCalled();
-    for (const scope of variants) {
-      await refreshSlashCommands({ client, agentId: "main", ...scope });
-      expect(commandByName("new_pin")).toBeDefined();
-      expect(commandByName("old_pin")).toBeUndefined();
-      expect(commandByName("late_pin")).toBeUndefined();
-    }
-    expect(request).toHaveBeenCalledTimes(7);
-  });
-
-  it.each(["start", "reply"])("ignores a parked chat at command %s", async (phase) => {
-    const { client, request, refresh } = catalogFixture();
-    const parked = createDeferred<ReturnType<typeof commandResult>>();
-    request.mockResolvedValueOnce(commandResult("draft_skill")).mockReturnValueOnce(parked.promise);
-    await refresh();
-    let presented = phase === "reply";
-    const host = makeChatHost({
-      client,
-      sessionKey: "agent:main:parked",
-      assistantAgentId: "main",
-    }) as ChatPageHost;
-    host.chatMetadataIsPresented = () => presented;
-    const pending = refreshChatCommands(host);
-    presented = false;
-    parked.resolve(commandResult("parked_private_skill"));
-    await pending;
-    if (phase === "start") {
-      expect(commandByName("draft_skill")).toBeDefined();
-    }
-    expect(commandByName("parked_private_skill")).toBeUndefined();
-  });
-
-  it("retires changed session pins without canceling an unrelated foreground read", async () => {
-    const { client, request } = catalogFixture();
-    const hello = {
-      ...gatewayHelloForMethods(["commands.list"]),
-      snapshot: {
-        sessionDefaults: {
-          defaultAgentId: "main",
-          mainKey: "main",
-          mainSessionKey: "agent:main:main",
-        },
-      },
-    };
-    vi.spyOn(client, "hello", "get").mockReturnValue(hello);
-    const scope = { agentId: "work", sessionKey: "main" };
-    publishModelCatalogResult(beginModelCatalogRead(client, scope), scope, {
-      models: [],
-      sessionModelRevision: "same-selection",
-    });
-    const foreground = createDeferred<ReturnType<typeof commandResult>>();
-    request
-      .mockResolvedValueOnce(commandResult("old_pin"))
-      .mockResolvedValueOnce(commandResult("new_pin"))
-      .mockReturnValueOnce(foreground.promise)
-      .mockResolvedValueOnce(commandResult("latest_pin"));
-    const refresh = () => refreshSlashCommands({ client, ...scope });
-    await refresh();
-    const event = {
-      agentId: "work",
-      key: "agent:work:main",
-      session: { key: "agent:work:main", sessionModelRevision: "same-selection" },
-    };
-    invalidateChatMetadataForSessionEvent(client, { ...event, reason: "message" }, { hello });
-    await refresh();
-    expect(request).toHaveBeenCalledOnce();
-    invalidateChatMetadataForSessionEvent(client, { ...event, reason: "patch" }, { hello });
-    expect(commandByName("old_pin")).toBeUndefined();
-    await refresh();
-    expect(commandByName("new_pin")).toBeDefined();
-    const pending = refreshSlashCommands({
-      client,
-      agentId: "main",
-      sessionKey: "agent:main:foreground",
-    });
-    invalidateChatMetadataForSessionEvent(client, { ...event, reason: "patch" }, { hello });
-    foreground.resolve(commandResult("foreground_skill"));
-    await pending;
-    expect(commandByName("foreground_skill")).toBeDefined();
-    await refresh();
-    expect(commandByName("latest_pin")).toBeDefined();
-    expect(commandByName("new_pin")).toBeUndefined();
-    expect(commandByName("old_pin")).toBeUndefined();
   });
 
   it("keeps New session catalogs separate per selected project", async () => {
     const { client, request } = catalogFixture();
     request
       .mockResolvedValueOnce(commandResult("alpha_skill"))
-      .mockResolvedValueOnce(commandResult("beta_skill"))
-      .mockResolvedValueOnce(commandResult("personal_skill"))
-      .mockResolvedValueOnce(commandResult("alpha_skill"));
+      .mockResolvedValueOnce(commandResult("beta_skill"));
     beginChatMetadataPublication(client, { agentId: "main" }).publish(commandResult("agent_only"));
     const refreshProject = (projectId?: string) =>
       refreshSlashCommands({ client, agentId: "main", projectId });
@@ -238,8 +112,7 @@ describe("refreshSlashCommands", () => {
     expect(commandByName("beta_skill")).toBeDefined();
     expect(commandByName("alpha_skill")).toBeUndefined();
     await refreshProject();
-    expect(commandByName("personal_skill")).toBeDefined();
-    expect(commandByName("agent_only")).toBeUndefined();
+    expect(commandByName("agent_only")).toBeDefined();
     expect(commandByName("beta_skill")).toBeUndefined();
     await refreshProject("project-alpha");
     expect(commandByName("alpha_skill")).toBeDefined();
@@ -250,15 +123,12 @@ describe("refreshSlashCommands", () => {
     expect(request.mock.calls).toEqual([
       projectRequest("project-alpha"),
       projectRequest("project-beta"),
-      ["commands.list", { agentId: "main", includeArgs: true, scope: "text" }],
-      projectRequest("project-alpha"),
     ]);
   });
 
-  it("reads pinned session commands and refreshes them when its workspace changes", async () => {
+  it("reads a project session's own catalog instead of agent-scoped metadata", async () => {
     const { client, request } = catalogFixture();
     request
-      .mockResolvedValueOnce(commandResult("pinned_skill"))
       .mockResolvedValueOnce(commandResult("alpha_session_skill"))
       .mockResolvedValueOnce(commandResult("rebound_session_skill"));
     const sessionKey = "agent:main:project-session";
@@ -267,8 +137,8 @@ describe("refreshSlashCommands", () => {
     );
     const projectId = "project-alpha";
     await refreshSlashCommands({ client, agentId: "main", sessionKey, projectId });
-    expect(commandByName("pinned_skill")).toBeDefined();
-    expect(commandByName("agent_only")).toBeUndefined();
+    expect(commandByName("agent_only")).toBeDefined();
+    expect(request).not.toHaveBeenCalled();
     const refreshScoped = (sessionSkillScope: string) =>
       refreshSlashCommands({ client, agentId: "main", sessionKey, projectId, sessionSkillScope });
     await refreshScoped('[null,"/alpha"]');
@@ -282,7 +152,7 @@ describe("refreshSlashCommands", () => {
     });
     await refreshScoped('["wt",null]');
     expect(commandByName("rebound_session_skill")).toBeDefined();
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("resolves localized UI command metadata", () => {
@@ -306,28 +176,12 @@ describe("refreshSlashCommands", () => {
   });
 
   it("keeps local fallback commands after repeated gateway failures", async () => {
-    const { client, request, refresh } = catalogFixture();
+    const { request, refresh } = catalogFixture();
     request.mockRejectedValue(new Error("offline"));
     await refresh();
     await refresh();
     expect(request).toHaveBeenCalledTimes(2);
     expect(commandByName("help")).toMatchObject({ key: "help", executeLocal: true });
-
-    const sessionKey = "agent:main:existing";
-    const host = makeChatHost({ client, sessionKey, assistantAgentId: "main" }) as ChatPageHost;
-    request.mockResolvedValueOnce(commandResult("retired_skill"));
-    await refreshChatCommands(host);
-    expect(readChatSessionCommands(host)).toContainEqual(
-      expect.objectContaining({ name: "retired_skill" }),
-    );
-    invalidateSessionSlashCommands(client, { agentId: "main", sessionKey });
-    await refreshChatCommands(host);
-    expect(readChatSessionCommands(host)).not.toContainEqual(
-      expect.objectContaining({ name: "retired_skill" }),
-    );
-    expect(readChatSessionCommands(host)).toContainEqual(
-      expect.objectContaining({ name: "help", executeLocal: true }),
-    );
   });
 
   it("coalesces duplicate refreshes for the same agent", async () => {
@@ -342,24 +196,25 @@ describe("refreshSlashCommands", () => {
     expect(commandByName("pair")).toBeDefined();
   });
 
-  it("clears private commands and ignores late replies when the connection identity changes", async () => {
+  it.each(["expired", "invalidated"])("uses the metadata owner with a %s catalog", async (mode) => {
+    vi.useFakeTimers();
     const { client, request, refresh } = catalogFixture();
-    const pending = createDeferred<ReturnType<typeof commandResult>>();
-    request
-      .mockResolvedValueOnce(commandResult("private_skill"))
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce(commandResult("current_profile_skill"));
+    request.mockResolvedValue(commandResult("requested-command"));
+    if (mode === "expired") {
+      await refresh();
+      vi.advanceTimersByTime(60_001);
+    }
+    const metadata = commandResult("metadata-command");
+    beginChatMetadataPublication(client, { agentId: "main" }).publish(metadata);
+    if (mode === "invalidated") {
+      applyRemoteSlashCommandsResult(metadata);
+      invalidateChatMetadataStore(client);
+    }
     await refresh();
-    const onResolved = vi.fn();
-    const previous = refreshSlashCommands({ client, agentId: "main", onResolved });
-    clearSlashCommandCache(client);
-    expect(commandByName("private_skill")).toBeUndefined();
-    await refresh();
-    pending.resolve(commandResult("previous_profile_skill"));
-    await previous;
-    expect(onResolved).not.toHaveBeenCalled();
-    expect(commandByName("current_profile_skill")).toBeDefined();
-    expect(commandByName("previous_profile_skill")).toBeUndefined();
+    expect(request).toHaveBeenCalledOnce();
+    expect(
+      commandByName(mode === "expired" ? "metadata-command" : "requested-command"),
+    ).toBeDefined();
   });
 });
 

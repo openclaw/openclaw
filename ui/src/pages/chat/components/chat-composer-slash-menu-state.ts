@@ -98,7 +98,7 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
   return `${command} ${getSlashCommandDescription(cmd)}`;
 }
 
-export function createSlashMenu() {
+export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) {
   let refreshPending = false;
   let pendingCommandSelection: string | undefined;
   let refreshGeneration = 0;
@@ -210,7 +210,7 @@ export function createSlashMenu() {
 
     const textarea = host.getTextarea();
     const caret = textarea?.selectionStart ?? value.length;
-    const completion = findInlineSlashCompletion(value, caret);
+    const completion = findInlineSlashCompletion(value, caret, getCommands?.());
     const argMatch = value.match(/^\/(\S+)\s(.*)$/);
     const selectionIncludesArgs =
       completion && !completion.inline && (textarea?.selectionEnd ?? caret) > completion.end;
@@ -220,7 +220,7 @@ export function createSlashMenu() {
       }
       const cmdName = argMatch[1]!.toLowerCase();
       const argFilter = argMatch[2]!.toLowerCase();
-      const cmd = SLASH_COMMANDS.find(
+      const cmd = (getCommands?.() ?? SLASH_COMMANDS).find(
         (entry) => entry.name === cmdName && (host.commandFilter?.(entry) ?? true),
       );
       const argOptions = cmd ? host.resolveArgOptions(cmd) : [];
@@ -246,6 +246,7 @@ export function createSlashMenu() {
       requestSlashCommandRefresh(host);
     }
     const items = getSlashCommandCompletions(completion.query, {
+      commands: getCommands?.(),
       inlineOnly: completion.inline,
       allowImmediateInlineCommands: !completion.skillOnly,
     }).filter(
@@ -277,7 +278,8 @@ export function createSlashMenu() {
     }
     state.slashMenuOpen = items.length > 0;
     const selectedIndex = state.slashMenuItems.findIndex((item) => item.name === selectedCommand);
-    pendingCommandSelection = refreshPending && selectedIndex < 0 ? selectedCommand : undefined;
+    pendingCommandSelection =
+      getCommands && refreshPending && selectedIndex < 0 ? selectedCommand : undefined;
     state.slashMenuIndex = pendingCommandSelection ? -1 : Math.max(0, selectedIndex);
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
@@ -473,9 +475,9 @@ export function createSlashMenu() {
       return open;
     },
     refresh() {
+      const host = currentHost;
       refreshGeneration += 1;
       refreshPending = false;
-      const host = currentHost;
       if (host) {
         setState((draft) => {
           if (draft.slashMenuOpen || draft.slashMenuCompletion) {

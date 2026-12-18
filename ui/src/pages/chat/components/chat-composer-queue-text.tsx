@@ -3,26 +3,35 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { PersonReferenceLabel } from "../../../components/solid/person-reference-label.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
-import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
+import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
 import {
   readComposerSkillReferences,
+  subscribeSlashCommands,
   type ComposerSkillReference,
 } from "../../../lib/chat/skill-references.ts";
+import { projectSource } from "../../../lib/reactive/projection.ts";
 import "../../../styles/chat/person-reference.css";
 import "../../../styles/chat/composer-skill-reference.css";
+
+const queueSkillCatalog = projectSource(SLASH_COMMANDS, {
+  read: (commands) => commands,
+  subscribe: (_commands, notify) => subscribeSlashCommands(notify),
+  equality: "revision",
+});
 
 export function QueueMessageText(props: {
   raw: string;
   text: string;
   mentions?: readonly HumanMention[];
-  commands: readonly SlashCommandDef[];
 }) {
   const parts = createMemo(() => {
     const raw = props.raw;
-    const ranges = [
-      ...(props.mentions ?? []),
-      ...readComposerSkillReferences(raw, undefined, props.commands),
-    ].toSorted((left, right) => left.start - right.start);
+    if (raw.includes("$")) {
+      queueSkillCatalog.revision();
+    }
+    const ranges = [...(props.mentions ?? []), ...readComposerSkillReferences(raw)].toSorted(
+      (left, right) => left.start - right.start,
+    );
     if (!ranges.length) {
       return [props.text];
     }
