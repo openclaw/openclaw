@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream, readFileSync, existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import net from "node:net";
@@ -139,7 +139,7 @@ function agent(key, message, label) {
 }
 async function start(label) {
   gatewayLog = path.join(root, `${label}-gateway.log`);
-  const log = createWriteStream(gatewayLog, { mode: 0o600 });
+  const log = openSync(gatewayLog, "w", 0o600);
   gateway = spawn(
     process.execPath,
     [
@@ -155,10 +155,9 @@ async function start(label) {
       "--token",
       token,
     ],
-    { env, cwd: workspace, detached: true, stdio: ["ignore", "pipe", "pipe"] },
+    { env, cwd: workspace, detached: true, stdio: ["ignore", log, log] },
   );
-  gateway.stdout.pipe(log);
-  gateway.stderr.pipe(log);
+  closeSync(log);
   let last = "";
   const deadline = Date.now() + 180000;
   while (Date.now() < deadline) {
@@ -548,6 +547,13 @@ try {
   process.exitCode = 1;
 } finally {
   await stop();
+  if (gatewayLog && existsSync(gatewayLog)) {
+    const log = await fs.readFile(gatewayLog);
+    report.gatewayLog = {
+      bytes: log.length,
+      sha256: createHash("sha256").update(log).digest("hex"),
+    };
+  }
   await fs.writeFile(
     path.join(output, "upgrade-result.json"),
     JSON.stringify(report, null, 2) + "\n",
