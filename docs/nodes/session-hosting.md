@@ -142,8 +142,10 @@ advertises this support only when the Gateway understands it.
 OpenClaw device sessions run each turn on the Gateway; only `exec`, `process`,
 and file tools run on the device, in its managed workspace, through the `node`
 sandbox backend (SSH backend for SSH environments). The device needs a current
-OpenClaw, `/bin/sh`, and `python3`; Windows can't host them. Gateway exec
-approvals apply, and a command needing review is refused, so use Full access.
+OpenClaw, `/bin/sh`, and `python3`; Windows can't host them. Commands are
+reviewed like `exec host=node` on that device: the allowlist is checked against
+the device, and Ask mode prompts for a one-time decision before the command
+runs. On an SSH worker, a command needing review is refused, so use Full access.
 The node's `tools.exec.security: "deny"` still refuses commands. An older node
 updates on reconnect; if that fails, tool calls say it needs an update.
 

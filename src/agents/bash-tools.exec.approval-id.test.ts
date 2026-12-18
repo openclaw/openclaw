@@ -634,3 +634,76 @@ describe.each(["gateway", "node"] as const)("inline %s denial", (host) => {
     },
   );
 });
+
+describe("placed device sessions", () => {
+  function placedTool(placementNodeId: string | undefined, overrides: ToolOptions = {}) {
+    const buildExecSpec = vi.fn(async () => ({
+      argv: ["/bin/sh", "-lc", "echo ok"],
+      env: process.env,
+      stdinMode: "pipe-closed" as const,
+    }));
+    const tool = createExecTool({
+      host: "gateway",
+      mode: "ask",
+      sandbox: {
+        containerName: "placed-review-test",
+        workspaceDir: tempDir,
+        containerWorkdir: "/workspace",
+        placement: true,
+        ...(placementNodeId ? { placementNodeId } : {}),
+        buildExecSpec,
+      },
+      ...overrides,
+    });
+    return { tool, buildExecSpec };
+  }
+
+  function expectDeviceReview() {
+    const [request] = gatewayParams(requestApproval);
+    expect(request).toMatchObject({ host: "node", nodeId: "node-1", cwd: "/workspace" });
+    expect(request?.unavailableDecisions).toContain("allow-always");
+  }
+
+  it.each(["allow-once", "deny"] as const)(
+    "reviews an Ask-mode device command on its device, then runs it in the placement (%s)",
+    async (decision) => {
+      const node = nodeFixture();
+      mockApproval(decision, { "node.invoke": node.handle });
+      const { tool, buildExecSpec } = placedTool("node-1");
+      const execution = tool.execute("placed-review", { command: "echo ok" });
+      if (decision === "allow-once") {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      } else {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+      }
+      expectDeviceReview();
+      expect(node.runs).toEqual([]);
+    },
+  );
+
+  it("runs a device command approved after the tool returned in the placement", async () => {
+    const node = nodeFixture();
+    const followup = mockFollowup("allow-once", { "node.invoke": node.handle });
+    const { elevated: _elevated, ...route } = externalRoute("discord");
+    const { tool, buildExecSpec } = placedTool("node-1", { ...agentFollowup, ...route });
+    const result = await tool.execute("placed-followup", { command: "echo ok" });
+    expect(pendingDetails(result)).toMatchObject({ host: "node", nodeId: "node-1" });
+    const message = String((await followup).message);
+    expect(message).toContain("Exec finished (node=node-1");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expectDeviceReview();
+    expect(node.runs).toEqual([]);
+  });
+
+  it("keeps refusing a reviewed command on an SSH worker", async () => {
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool(undefined);
+    await expect(tool.execute("placed-ssh", { command: "echo ok" })).rejects.toThrow(
+      "commands on an SSH worker can't request yet",
+    );
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+});

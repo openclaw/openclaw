@@ -157,6 +157,8 @@ export type SandboxContext = {
   fsBridge?: SandboxFsBridge;
   backend?: SandboxBackendHandle;
   placement?: true;
+  /** Paired node hosting a placed session; its commands are reviewed as host=node commands. */
+  placementNodeId?: string;
 };
 
 export type SandboxWorkspaceInfo = {

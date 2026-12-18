@@ -29,7 +29,7 @@ import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
-import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import {
@@ -335,9 +335,14 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       if (placed && approvalPolicy?.security === "deny") {
         throw execDeniedError("exec denied: host=gateway security=deny");
       }
-      if (placed && !bypassApprovals && (ask !== "off" || security === "allowlist")) {
+      // A device command is reviewed like host=node on that device; an SSH
+      // worker has no node to resolve the command against the allowlist.
+      const placedReview =
+        placed && !bypassApprovals && (ask !== "off" || security === "allowlist");
+      const placementNodeId = defaults?.sandbox?.placementNodeId;
+      if (placedReview && !placementNodeId) {
         throw execDeniedError(
-          "exec needs command review, which commands on a cloud device can't request yet. Switch this session to Full access, or run it on the Gateway.",
+          "exec needs command review, which commands on an SSH worker can't request yet. Switch this session to Full access, or run it on the Gateway.",
         );
       }
 
@@ -598,6 +603,61 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           execCommandOverride = gatewayApproval.allowWithoutEnforcedCommand
             ? undefined
             : gatewayApproval.execCommandOverride;
+        }
+
+        if (placedReview && placementNodeId && sandbox) {
+          const reviewed = await reviewPlacedNodeCommand({
+            ...hostApprovalParams(),
+            workdir: containerWorkdir,
+            executionContext,
+            boundNode: placementNodeId,
+            foregroundWarnings: [],
+            processContinuationAvailable: false,
+            notifyOnExit: false,
+            placementDispatch: {
+              deferred: async () => {
+                const deferredRun = await runExecProcess({
+                  command: params.command,
+                  title,
+                  spillOwner: defaults?.spillOwner,
+                  workdir,
+                  env,
+                  shellPathBaseline,
+                  sessionId: defaults?.sessionId,
+                  pathPrepend: defaultPathPrepend,
+                  sandbox,
+                  workerMemoryBoundary: defaults?.workerMemoryBoundary,
+                  containerWorkdir,
+                  usePty: false,
+                  warnings: [],
+                  maxOutput: DEFAULT_MAX_OUTPUT,
+                  pendingMaxOutput: DEFAULT_PENDING_MAX_OUTPUT,
+                  cleanupMs,
+                  notifyOnExit: false,
+                  notifyOnExitEmptySuccess: false,
+                  scopeKey: defaults?.scopeKey,
+                  sessionKey: notifySessionKey,
+                  startedByRunId: defaults?.runId,
+                  agentId,
+                  timeoutSec,
+                  startupSignal: signal,
+                  approvalTransport,
+                });
+                markBackgrounded(deferredRun.session);
+                const outcome = await deferredRun.promise;
+                return {
+                  stdout: outcome.aggregated,
+                  exitCode: outcome.exitCode,
+                  timedOut: outcome.timedOut,
+                  error: outcome.status === "failed" ? outcome.reason : null,
+                };
+              },
+            },
+          });
+          if (reviewed) {
+            return finish(reviewed);
+          }
+          signal?.throwIfAborted();
         }
 
         if (foregroundFallbackWarning) {
