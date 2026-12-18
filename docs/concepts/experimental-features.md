@@ -633,6 +633,23 @@ shows one device code as before.
   Sessions they already created are not rewritten. While signed in, **Turn on remote access**
   gets its link code from your account instead of asking you to paste one.
 
+### Join a v2 claw
+
+Open the invitation link in the browser you want to use. Sign in with the invited
+OpenClaw ID and compare both groups of four characters with the owner. The owner
+reviews the account and role in **People → Remote access** before approving.
+An invitation or a successful sign-in alone does not give you access.
+
+Under **Your devices**, save an optional recovery kit or remove another browser.
+To add a browser, approve its matching code from an enrolled device, ask the
+owner to approve it, or use your kit. The kit only restores your current access.
+It stops working if you replace or clear it, the owner removes you, or the claw's
+remote access is reset. Removing a device also removes the devices it approved.
+
+After a role change, sign in again to reconnect with the new permissions. After
+removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation.
+Rejoining does not automatically restart work that depended on your old access.
+
 ### Invite someone who already has a profile
 
 On **Access → Invite someone**, optionally choose **Existing person on this claw**.
