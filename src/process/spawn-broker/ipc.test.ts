@@ -68,6 +68,20 @@ it("reclaims abandoned frame capacity when the serialized producer starts anothe
   expect(received).toEqual([message]);
 });
 
+it("reports the send callback error after a synchronous launch", async () => {
+  const sent = createDeferredCore<(error: Error | null) => void>();
+  const sender = createBrokerSender((_frame, _handle, acknowledge) => {
+    sent.resolve(acknowledge);
+    return false;
+  });
+  const error = new Error("send failed");
+  const pending = sender({ type: "launch" }, undefined, (launch) => launch());
+  const rejected = expect(pending).rejects.toBe(error);
+  const acknowledge = await sent.promise;
+  acknowledge(error);
+  await rejected;
+});
+
 it("keeps a launch grant off the wire when its asynchronous check refuses", async () => {
   const entered = createDeferredCore();
   const authority = createDeferredCore();
