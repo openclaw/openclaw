@@ -125,7 +125,7 @@ describe("opt-in extension package boundaries", () => {
       const specifier = `openclaw/plugin-sdk/${entrypoint}`;
       const targets =
         paths[specifier] ??
-        paths["openclaw/plugin-sdk/*"].map((target) => target.replace("*", entrypoint));
+        paths["openclaw/plugin-sdk/*"]?.map((target) => target.replace("*", entrypoint));
       expect(targets, specifier).toEqual([
         `../packages/plugin-sdk/dist/src/plugin-sdk/${entrypoint}.d.ts`,
       ]);
