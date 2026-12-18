@@ -147,7 +147,6 @@ export function createCrabboxWarmImageRetirement(dependencies: {
       assertCurrent(context);
       if (matches(await openStore().lookup(key))) {
         if (periodic && error instanceof CrabboxCheckpointDeleteTimeoutError) {
-          // Give a transient timeout one immediate retry. Each repeat can occupy the whole sweep.
           if (retryAt === undefined && timeouts.size >= WARM_IMAGE_MAX_ENTRIES) {
             const oldest = timeouts.keys().next();
             if (!oldest.done) {
