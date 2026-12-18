@@ -11,6 +11,7 @@ import {
   type InlineSlashCompletion,
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
+import { prepareComposerInput } from "../../../lib/composer-input.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 import {
   beginInlineFreeformSlashArguments,
@@ -313,8 +314,36 @@ export function createSlashMenu() {
       cmd.skillReferenceable === true &&
       /^s_[a-z0-9_]{1,9}_[a-f0-9]{20}$/u.test(cmd.name)
     ) {
-      resetSlashMenuState(state);
-      replaceSlashToken(inlineReplacement, completion, host);
+      const input = host.getTextarea();
+      if (!input) {
+        return;
+      }
+      const value = input.value;
+      const selected = { ...completion };
+      const name = cmd.name;
+      state.slashMenuIndex = state.slashMenuItems.findIndex((item) => item.name === name);
+      void prepareComposerInput(input).then((ready) => {
+        if (
+          !ready ||
+          host.getTextarea() !== input ||
+          input.value !== value ||
+          input.disabled ||
+          input.readOnly
+        ) {
+          return;
+        }
+        setState((current) => {
+          if (
+            current.slashMenuItems[current.slashMenuIndex]?.name !== name ||
+            current.slashMenuCompletion?.start !== selected.start ||
+            current.slashMenuCompletion?.end !== selected.end
+          ) {
+            return;
+          }
+          resetSlashMenuState(current);
+          replaceSlashToken(inlineReplacement, selected, host);
+        });
+      });
       return;
     }
     if (

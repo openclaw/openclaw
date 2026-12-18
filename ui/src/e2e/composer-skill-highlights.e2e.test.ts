@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { iconData } from "../components/icon-data.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
@@ -16,6 +17,15 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1200, height: 720 }, colorScheme: "light" },
       async ({ page }) => {
+        const editorLoaded = createDeferred<void>();
+        const editorReady = createDeferred<void>();
+        if (prefix === "/") {
+          await page.route("**/composer-editor-references.ts*", async (route) => {
+            editorLoaded.resolve();
+            await editorReady.promise;
+            await route.continue();
+          });
+        }
         const skill = {
           name: "s_agent_tra_0123456789abcdefabcd",
           description: "Review a conversation transcript",
@@ -41,6 +51,14 @@ suite.define(() => {
           expect(await announcement.textContent()).not.toContain(skill.name);
         }
         await composer.locator("textarea").press("Enter");
+        if (prefix === "/") {
+          await editorLoaded.promise;
+          try {
+            expect(await composer.locator("textarea").inputValue()).toBe("/transcript");
+          } finally {
+            editorReady.resolve();
+          }
+        }
         const rich = composer.locator("[data-composer-editor]");
         await rich.locator(".chat-composer-skill").waitFor();
         expect(await rich.textContent()).toContain("Agent Transcript");

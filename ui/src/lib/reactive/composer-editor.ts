@@ -114,7 +114,9 @@ export function createReferenceComposerBinding(
         }
       }
     }
-    const stopActivation = registerComposerActivation(node, requestActivation);
+    const stopActivation = registerComposerActivation(node, (prepare) =>
+      prepare ? activate(true) : requestActivation(),
+    );
     const observer = new MutationObserver(requestActivation);
     observer.observe(node, { attributes: true });
     type Transfer = { text: string; raw: string };

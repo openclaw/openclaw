@@ -14,8 +14,12 @@ type ComposerEditorBridge = {
   replaceAll: (text: string) => void;
   undo: () => void;
 };
-const activations = new WeakMap<HTMLTextAreaElement, () => void>();
-export function registerComposerActivation(input: HTMLTextAreaElement, activate: () => void) {
+type ComposerActivation = (prepare?: boolean) => void | Promise<void>;
+const activations = new WeakMap<HTMLTextAreaElement, ComposerActivation>();
+export function registerComposerActivation(
+  input: HTMLTextAreaElement,
+  activate: ComposerActivation,
+) {
   activations.set(input, activate);
   return () => activations.delete(input);
 }
@@ -26,6 +30,12 @@ export function registerComposerEditor(input: HTMLTextAreaElement, editor: Compo
 }
 export function readComposerEditor(input: HTMLTextAreaElement) {
   return editors.get(input);
+}
+export async function prepareComposerInput(input: HTMLTextAreaElement) {
+  if (!editors.has(input)) {
+    await activations.get(input)?.(true);
+  }
+  return editors.has(input);
 }
 export function composerInputElement(input: HTMLElement): HTMLElement {
   return input instanceof HTMLTextAreaElement ? (editors.get(input)?.element ?? input) : input;
