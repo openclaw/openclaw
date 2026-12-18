@@ -866,17 +866,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   })),
   {
-    testFile: "src/config/sessions/session-accessor.sqlite-reclamation-memory.test.ts",
-    watchGlobs: [
-      "extensions/memory-core/src/memory/manager-index.worker.ts",
-      "extensions/memory-core/src/memory/manager-publication.worker.ts",
-      "extensions/memory-core/src/memory/manager.ts",
-      "src/config/sessions/session-accessor.sqlite-archive.worker.ts",
-      "src/infra/sqlite-store.worker.ts",
-      "src/state/openclaw-agent-execution.worker.ts",
-    ],
-  },
-  {
     testFile: "src/config/sessions/session-transcript-reconcile.lifecycle-phases.test.ts",
     watchGlobs: ["src/config/sessions/session-transcript-reconcile.worker.ts"],
   },

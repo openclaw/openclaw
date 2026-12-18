@@ -4034,35 +4034,6 @@
       },
       {
         "configs": [
-          "test/vitest/vitest.runtime-config.config.ts"
-        ],
-        "env": {
-          "OPENCLAW_VITEST_MAX_WORKERS": "2"
-        },
-        "includePatterns": [
-          "src/config/config-startup-corpus.test.ts",
-          "src/config/sessions/session-accessor.sqlite-reclamation-memory.test.ts",
-          "src/config/state-startup-corpus.test.ts"
-        ],
-        "pretestBuildMode": "runtime",
-        "seconds": 270
-      },
-      {
-        "configs": [
-          "test/vitest/vitest.runtime-config.config.ts"
-        ],
-        "env": {
-          "OPENCLAW_VITEST_MAX_WORKERS": "2"
-        },
-        "includePatterns": [
-          "src/config/config-startup-corpus.test.ts",
-          "src/config/sessions/session-accessor.sqlite-reclamation-memory.test.ts"
-        ],
-        "pretestBuildMode": "runtime",
-        "seconds": 31
-      },
-      {
-        "configs": [
           "test/vitest/vitest.unit-fast.config.ts"
         ],
         "env": {},
