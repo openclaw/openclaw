@@ -572,6 +572,10 @@ $1
   return 0
 }
 prepare_content_search() {
+  # Pickaxe discovery drops result limits. A zero count needs no blobs.
+  if [ "$command" = log ] && [ -n "$log_limit" ] && [ "$log_limit" -eq 0 ] 2>/dev/null; then
+    return 0
+  fi
   prepare_blobs "$@"
   [ "$?" != 42 ] || run_history_with_miss_handler "$@"
   if [ "$prepared_blobs" = 1 ]; then
@@ -864,13 +868,43 @@ revision_roots() {
   fi
   while [ "$#" -gt 0 ]; do
     arg=$1; shift
+    # Strip common no-argument diff flags from a clustered pickaxe option.
+    case $verb:$arg in
+      log:-[abmpPrRsuwWz]*[GS]*)
+        while :; do
+          case $arg in
+            -[abmpPrRsuwWz]*) arg=-\${arg#-?} ;;
+            *) break ;;
+          esac
+        done ;;
+    esac
     case $verb:$arg in
       log:--source) continue ;;
       log:--no-walk|log:--no-walk=*) log_tips=1; continue ;;
       log:--do-walk) log_tips=; continue ;;
       log:--all) wide_walk=1; continue ;;
-      log:--stdin|log:-[0-9]*|log:-n[0-9]*|log:--max-count=*) log_direct=1; continue ;;
-      log:-n|log:--max-count) log_direct=1; [ "$#" -gt 0 ] && shift; continue ;;
+      log:--stdin) log_direct=1; continue ;;
+      log:-[0-9]*) log_limit=\${arg#-}; continue ;;
+      log:-n[0-9]*|log:-n[-+][0-9]*) log_limit=\${arg#-n}; continue ;;
+      log:--max-count=*) log_limit=\${arg#*=}; continue ;;
+      log:-n|log:--max-count)
+        [ "$#" -gt 0 ] || break
+        log_limit=$1; shift; continue ;;
+      log:--) [ "$#" -eq 0 ] || log_filtered=1; break ;;
+      log:--decorate-refs|log:--decorate-refs-exclude|log:--ignore-matching-lines|log:-I|log:--skip-to|log:--rotate-to)
+        [ "$#" -gt 0 ] && shift; continue ;;
+      log:--no-min-parents) log_min_parents=; continue ;;
+      log:--no-max-parents) log_max_parents=; continue ;;
+      log:--merges) log_min_parents=1; continue ;;
+      log:--min-parents=*)
+        if [ "\${arg#*=}" -le 0 ] 2>/dev/null; then log_min_parents=; else log_min_parents=1; fi
+        continue ;;
+      log:--no-merges) log_max_parents=1; continue ;;
+      log:--max-parents=*)
+        if [ "\${arg#*=}" -lt 0 ] 2>/dev/null; then log_max_parents=; else log_max_parents=1; fi
+        continue ;;
+      log:--since-as-filter|log:--since-as-filter=*|log:--until|log:--until=*|log:--before|log:--before=*) log_filtered=1 ;;
+      log:--grep|log:--grep=*|log:--author|log:--author=*|log:--committer|log:--committer=*|log:-G*|log:-S*) log_filtered=1 ;;
       checkout:-b|checkout:-B|switch:-c|switch:-C|merge:-m|merge:-F|cherry-pick:-m|revert:-m|show:-n|rev-list:-n)
         [ "$#" -gt 0 ] && shift; continue ;;
       cat-file:blob|cat-file:tree|cat-file:commit|cat-file:tag) continue ;;
@@ -1049,6 +1083,10 @@ if ! is_probe "$@"; then
     log_repository=
     wide_walk=
     log_direct=
+    log_limit=
+    log_filtered=
+    log_min_parents=
+    log_max_parents=
     log_tips=
     if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
     if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ]; then
@@ -1071,6 +1109,9 @@ core.packedgitlimit '*) ;;
       wide_walk=1
     else
       prepare_commits "$@" || exit 2
+    fi
+    if [ -n "$log_limit" ] && [ "$log_limit" -ge 0 ] 2>/dev/null; then
+      if [ -z "$log_filtered$log_min_parents$log_max_parents" ] || [ "$log_limit" -eq 0 ]; then log_direct=1; fi
     fi
     if [ "$log_repository" = shared ] && [ "$wide_walk" = 1 ] &&
         [ -z "$log_tips$log_direct\${OPENCLAW_GIT_LOG_ACTIVE-}" ] && [ ! -e /dev/fd/9 ]; then
