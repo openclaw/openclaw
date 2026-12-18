@@ -281,6 +281,25 @@ export type EnvSplitToken = {
   opaqueStarts?: Set<number>;
 };
 
+function carrierAssignmentKey(
+  argv: string[],
+  index: number,
+  inspection?: EnvSplitInspection,
+  depth = 0,
+): string | null {
+  const token = argv[index] ?? "";
+  const equals = token.indexOf("=");
+  if (equals <= 0) {
+    return null;
+  }
+  const split =
+    inspection &&
+    (depth > 0 || argv.length - index > (inspection.unsplitTrailingCount ?? argv.length));
+  return isEnvAssignmentToken(split ? token.slice(0, equals + 1) : token)
+    ? token.slice(0, equals)
+    : null;
+}
+
 export function parseEnvInvocationPrelude(
   argv: string[],
   depth = 0,
@@ -292,18 +311,15 @@ export function parseEnvInvocationPrelude(
   let usesModifiers = false;
   let optionsAllowed = true;
   const assignmentKeys: string[] = [];
-  const splitEnd = argv.length - (inspection?.unsplitTrailingCount ?? argv.length);
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (!token) {
       return null;
     }
-    const equals = token.indexOf("=");
-    const assignment =
-      inspection && (depth > 0 || index < splitEnd) ? token.slice(0, equals + 1) : token;
-    if (isEnvAssignmentToken(assignment)) {
+    const key = carrierAssignmentKey(argv, index, inspection, depth);
+    if (key !== null) {
       usesModifiers = true;
-      assignmentKeys.push(token.slice(0, equals));
+      assignmentKeys.push(key);
       continue;
     }
     if (optionsAllowed && (token === "-" || token === "--")) {
@@ -389,7 +405,10 @@ function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
   return null;
 }
 
-function resolveOptionCarrierArgv(argv: string[]): string[] | null {
+function resolveOptionCarrierArgv(
+  argv: string[],
+  inspection?: EnvSplitInspection,
+): string[] | null {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   const profile: readonly [ReadonlySet<string>, ReadonlySet<string>, ReadonlySet<string>?] | null =
     executable === "sudo"
@@ -406,18 +425,16 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--" || !token.startsWith("-")) {
-      const commandArgv = argv.slice(token === "--" ? index + 1 : index);
-      if (executable !== "sudo") {
-        return executable === "exec" || commandArgv.length > 0 ? commandArgv : null;
+      let commandIndex = token === "--" ? index + 1 : index;
+      if (executable === "sudo") {
+        while (
+          commandIndex < argv.length &&
+          carrierAssignmentKey(argv, commandIndex, inspection) !== null
+        ) {
+          commandIndex += 1;
+        }
       }
-      let assignmentIndex = 0;
-      while (
-        assignmentIndex < commandArgv.length &&
-        isEnvAssignmentToken(commandArgv[assignmentIndex] ?? "")
-      ) {
-        assignmentIndex += 1;
-      }
-      return assignmentIndex < commandArgv.length ? commandArgv.slice(assignmentIndex) : null;
+      return executable === "exec" || commandIndex < argv.length ? argv.slice(commandIndex) : null;
     }
     const option = parseCarrierOptionToken(
       token,
@@ -449,7 +466,7 @@ export function resolveCarrierCommandArgv(
     case "sudo":
     case "doas":
     case "exec":
-      return resolveOptionCarrierArgv(argv);
+      return resolveOptionCarrierArgv(argv, envInspection);
     default:
       return null;
   }

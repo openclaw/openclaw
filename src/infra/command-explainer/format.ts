@@ -1,11 +1,8 @@
 import type { ExecApprovalCommandSpan } from "../exec-approvals.js";
-import { normalizeExecutableToken } from "../exec-wrapper-tokens.js";
-import {
-  isShellWrapperExecutable,
-  POSIX_PARSEABLE_SHELL_WRAPPERS,
-  resolveShellWrapperSource,
-} from "../shell-wrapper-resolution.js";
+import { isUnsupportedShellWrapperArgv } from "../shell-wrapper-resolution.js";
 import type { CommandExplanation } from "./types.js";
+
+export { isUnsupportedShellWrapperArgv };
 
 function spanToCommandSpan(span: {
   startIndex: number;
@@ -18,19 +15,6 @@ function spanToCommandSpan(span: {
     return null;
   }
   return { startIndex: span.startIndex, endIndex: span.endIndex };
-}
-
-export function isUnsupportedShellWrapperArgv(argv: readonly string[]): boolean {
-  const shellWrapperArgv = resolveShellWrapperSource([...argv])?.argv ?? argv;
-  const executable = shellWrapperArgv[0];
-  if (!executable) {
-    return false;
-  }
-  const normalizedExecutable = normalizeExecutableToken(executable);
-  return (
-    isShellWrapperExecutable(normalizedExecutable) &&
-    !POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizedExecutable)
-  );
 }
 
 export function formatCommandSpans(explanation: CommandExplanation): ExecApprovalCommandSpan[] {

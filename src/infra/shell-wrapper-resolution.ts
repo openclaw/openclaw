@@ -538,8 +538,11 @@ export function inspectShellWrapperSource(inputArgv: string[]) {
   };
 }
 
-export function resolveShellWrapperSource(inputArgv: string[]) {
-  return inspectShellWrapperSource(inputArgv).wrapper;
+export function isUnsupportedShellWrapperArgv(argv: readonly string[]): boolean {
+  const executable =
+    resolveShellWrapperPayload([...argv], "inline")?.baseExecutable ??
+    normalizeExecutableToken(argv[0] ?? "");
+  return isShellWrapperExecutable(executable) && !POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable);
 }
 
 export function resolveShellWrapperTransportArgv(argv: string[]): string[] | null {

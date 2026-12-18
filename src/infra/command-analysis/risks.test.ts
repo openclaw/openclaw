@@ -100,6 +100,20 @@ describe("command-analysis risks", () => {
     expectShellCarrier(["sudo", "echo", "bash", "-lc", "id"], null);
   });
 
+  it.each(["env", "sudo -E --"])(
+    "retains shell risks after a decoded assignment through command and %s",
+    (carrier) => {
+      const prefix = ["command", "env", "-S"];
+      const split = `${carrier} TAG=one\\ntwo`;
+      expectShellCarrier([...prefix, `${split} sh -lc true`], "command");
+      expect(detectCarriedShellBuiltinArgv([...prefix, `${split} source`])).toEqual({
+        kind: "source",
+        command: "source",
+      });
+      expectShellCarrier([...prefix, carrier, "TAG=one\ntwo", "sh", "-lc", "true"], null);
+    },
+  );
+
   it.each([
     { argv: ["builtin", "eval", "echo hi"], expected: { kind: "eval" } },
     { argv: ["command", "source", "./env.sh"], expected: { kind: "source", command: "source" } },
@@ -189,18 +203,20 @@ describe("opaque interpreter programs", () => {
     expectTypeOf(detectOpaqueInterpreterProgram).returns.toEqualTypeOf<{ opaque: boolean }>();
   });
 
-  it.each(["env TAG=one\\ntwo python3 report.py", 'env TAG="one\\ntwo" python3 report.py'])(
-    "retains the interpreter after a decoded assignment in %s",
-    (payload) => {
-      const argv = ["env", "-S", payload];
-      const raw = `env -S '${payload}'`;
-      expect(opaque(`${raw} && true`, [[raw, argv], "true"])).toBe(true);
-      expectPayloads(argv, [
-        ["env", "TAG=one\ntwo", "python3", "report.py"],
-        ["python3", "report.py"],
-      ]);
-    },
-  );
+  it.each([
+    ["env", "TAG=one\\ntwo"],
+    ["env", 'TAG="one\\ntwo"'],
+    ["sudo", "TAG=one\\ntwo"],
+  ])("retains the interpreter after a decoded assignment in %s %s", (carrier, assignment) => {
+    const payload = `${carrier} ${assignment} python3 report.py`;
+    const argv = ["env", "-S", payload];
+    const raw = `env -S '${payload}'`;
+    expect(opaque(`${raw} && true`, [[raw, argv], "true"])).toBe(true);
+    expectPayloads(argv, [
+      [carrier, "TAG=one\ntwo", "python3", "report.py"],
+      ["python3", "report.py"],
+    ]);
+  });
 
   it.each([
     ["cd /tmp && python3 a.py", ["cd /tmp", "python3 a.py"]],

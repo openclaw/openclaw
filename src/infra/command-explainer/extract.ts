@@ -12,7 +12,6 @@ import {
   inspectShellWrapperSource,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
-  resolveShellWrapperSource,
 } from "../shell-wrapper-resolution.js";
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
 import { findUnparsedSource, recoverLiteralWords, type RecoveredWord } from "./token-gaps.js";
@@ -385,7 +384,7 @@ function canParseShellWrapperPayload(transportArgv: string[], commandFlag: strin
 }
 
 function payloadBaseFromArguments(
-  wrapper: NonNullable<ReturnType<typeof resolveShellWrapperSource>>,
+  wrapper: NonNullable<ReturnType<typeof inspectShellWrapperSource>["wrapper"]>,
   args: CommandArgument[],
   parentBase: SpanBase,
 ): SpanBase | null {

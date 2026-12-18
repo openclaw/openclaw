@@ -4,7 +4,7 @@ import { resolveCommandAnalysisSummaryForDisplay } from "../command-analysis/exp
 import { parseEnvInvocationPrelude, resolveCarrierCommandArgv } from "../command-carriers.js";
 import {
   extractShellWrapperInlineCommand,
-  resolveShellWrapperSource,
+  inspectShellWrapperSource,
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
 import { CommandExplanationWorkLimitError, explainShellCommand } from "./extract.js";
@@ -334,7 +334,7 @@ describe("command explainer tree-sitter runtime", () => {
       expect(resolveShellWrapperTransportArgv(argv)).toEqual(transport);
       expect(resolveCarrierCommandArgv(argv)).toEqual(expected);
       expect(extractShellWrapperInlineCommand(argv)).toBe(script);
-      expect(resolveShellWrapperSource(argv)?.payload ?? null).toBe(script);
+      expect(inspectShellWrapperSource(argv).wrapper?.payload ?? null).toBe(script);
       expect(explanation.risks.some((risk) => risk.kind === "shell-wrapper-through-carrier")).toBe(
         script !== null,
       );
