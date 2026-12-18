@@ -19,7 +19,6 @@ type PlacementLookup = {
   run: string;
   generation: Generation;
   response: Promise<unknown>;
-  presentations: Set<Generation>;
 };
 type Generation = Pick<Conversation, "sessionId" | "lifecycleRevision">;
 function sameGeneration(a: Generation, b: Generation) {
@@ -61,6 +60,7 @@ export function watchCrabboxCalls(
   lookup?: (key: string) => Promise<unknown>,
 ) {
   const handled = new Map<string, Generation>();
+  const presentations = new Map<string, Set<Generation>>();
   const candidates = new Map<Activity, PlacementLookup>();
   let accepted: Activity | undefined;
   let resolution: PlacementLookup | undefined;
@@ -74,6 +74,31 @@ export function watchCrabboxCalls(
       const first = handled.keys().next();
       if (!first.done) {
         handled.delete(first.value);
+      }
+    }
+  }
+  function deferFocus(run: string, generation: Generation) {
+    const claims = presentations.get(run) ?? new Set<Generation>();
+    claims.add(generation);
+    if (claims.size > trackingLimit) {
+      const first = claims.values().next();
+      if (!first.done) {
+        claims.delete(first.value);
+      }
+    }
+    presentations.set(run, claims);
+    if (presentations.size > trackingLimit) {
+      const oldest = presentations.keys().next();
+      if (!oldest.done) {
+        presentations.delete(oldest.value);
+      }
+    }
+  }
+  function preserveFocus(run: string, generation: Generation) {
+    remember(run, generation);
+    for (const candidate of candidates.keys()) {
+      if (candidate.run === run && sameGeneration(candidate, generation)) {
+        candidates.delete(candidate);
       }
     }
   }
@@ -166,28 +191,23 @@ export function watchCrabboxCalls(
       args.presentation === "desktop" ||
       args.presentation === "portal"
     ) {
-      for (const [candidate, pending] of candidates) {
+      const affected = new Set([run]);
+      for (const candidate of candidates.keys()) {
         if (
           candidate.sessionKey === sessionKey &&
           candidate.agentId === agentId &&
           sameGeneration(candidate, generation)
         ) {
-          if (verifyIdentity) {
-            const claims = pending.presentations;
-            claims.add(generation);
-            if (claims.size > trackingLimit) {
-              const first = claims.values().next();
-              if (!first.done) {
-                claims.delete(first.value);
-              }
-            }
-          } else {
-            candidates.delete(candidate);
-            remember(candidate.run, candidate);
-          }
+          affected.add(candidate.run);
         }
       }
-      remember(run, generation);
+      for (const key of affected) {
+        if (verifyIdentity) {
+          deferFocus(key, generation);
+        } else {
+          preserveFocus(key, generation);
+        }
+      }
       return;
     }
     const item: Activity = {
@@ -200,29 +220,12 @@ export function watchCrabboxCalls(
       state: "running",
     };
     const explicit = names.has(name);
-    let pending: PlacementLookup | undefined;
-    let keepFocus = false;
-    for (const [candidate, check] of candidates) {
-      if (candidate.run !== run || !sameGeneration(candidate, generation)) {
-        continue;
-      }
-      for (const claim of check.presentations) {
-        if (matchesKnown(claim, roster)) {
-          keepFocus = true;
-        } else if (sameGeneration(claim, roster)) {
-          pending = check;
-        }
-      }
-    }
-    if (keepFocus) {
-      remember(run, roster);
-      for (const candidate of candidates.keys()) {
-        if (candidate.run === run && sameGeneration(candidate, roster)) {
-          candidates.delete(candidate);
-        }
-      }
+    const claims = [...(presentations.get(run) ?? [])];
+    if (claims.some((claim) => matchesKnown(claim, roster))) {
+      preserveFocus(run, roster);
       return;
     }
+    const pending = claims.some((claim) => sameGeneration(claim, roster));
     if ((active(placement) || explicit) && !verifyIdentity && !pending) {
       show(item);
       return;
@@ -230,9 +233,12 @@ export function watchCrabboxCalls(
     if ((placement && !active(placement) && !explicit) || !lookup || wasHandled(run, generation)) {
       return;
     }
-    let check = pending ?? resolution;
+    let check =
+      [...candidates].find(
+        ([other]) => other.run === run && sameGeneration(other, generation),
+      )?.[1] ?? resolution;
     if (check?.run !== run || !sameGeneration(check.generation, generation)) {
-      check = { run, generation, response: lookup(sessionKey), presentations: new Set() };
+      check = { run, generation, response: lookup(sessionKey) };
       resolution = check;
     }
     candidates.set(item, check);
@@ -242,7 +248,7 @@ export function watchCrabboxCalls(
         candidates.delete(oldest.value);
       }
     }
-    const { response, presentations } = check;
+    const { response } = check;
     void response
       .then((value) => {
         if (!candidates.has(item) || !record(value) || !record(value.session)) {
@@ -271,14 +277,18 @@ export function watchCrabboxCalls(
             item.sessionId = resolved.sessionId;
             item.lifecycleRevision = resolved.lifecycleRevision;
           }
-          if ([...presentations].some(matches)) {
-            remember(run, item);
+          if ([...(presentations.get(run) ?? [])].some(matches)) {
+            preserveFocus(run, item);
             return;
           }
           show(item);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (resolution === check) {
+          resolution = undefined;
+        }
+      })
       .finally(() => {
         candidates.delete(item);
       });

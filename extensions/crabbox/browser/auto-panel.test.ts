@@ -399,6 +399,56 @@ describe("automatic Crabbox panel", () => {
       }
     },
   );
+  it.each(["current", "retired"])(
+    "retains the focus claim beyond lookup settlement: %s",
+    async (owner) => {
+      for (const response of ["failed", "stale"]) {
+        for (const restoreFirst of [true, false]) {
+          const { current, open, tool } = setup();
+          const lookup = Promise.withResolvers<unknown>();
+          const receive = watchCrabboxCalls(
+            () => current,
+            open,
+            undefined,
+            () => lookup.promise,
+          );
+          receive(tool("exec", "worker"));
+          receive({ ...tool("crabbox", "desktop", { presentation: "desktop" }), sessionId: owner });
+          const restore = () =>
+            Object.assign(current, {
+              sessionId: "current",
+              lifecycleRevision: "new",
+              placement: { providerId: "crabbox", state: "active" },
+            });
+          if (restoreFirst) {
+            restore();
+          }
+          if (response === "failed") {
+            lookup.reject(new Error("Unavailable"));
+          } else {
+            lookup.resolve({
+              session: {
+                sessionId: "retired",
+                lifecycleRevision: "old",
+                placement: { providerId: "other", state: "idle" },
+              },
+            });
+          }
+          await lookup.promise.catch(() => undefined);
+          await Promise.resolve();
+          await Promise.resolve();
+          if (!restoreFirst) {
+            restore();
+          }
+          receive(tool("crabbox_run", "worker"));
+          receive(tool("read", "worker"));
+          expect(open).toHaveBeenCalledTimes(owner === "current" ? 0 : 1);
+          receive(tool("exec", "new"));
+          expect(open).toHaveBeenCalledTimes(owner === "current" ? 1 : 2);
+        }
+      }
+    },
+  );
   it("does not steal focus from desktop or portal presentation", () => {
     const { current, receive, open, tool } = setup();
     current.placement = { providerId: "crabbox", state: "active" };
