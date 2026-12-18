@@ -790,6 +790,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       }
       if (!reason) {
         await state({ operation: "finish", id: intent.id });
+        if (current() && active && pageConnection === connection) {
+          retireSettingsReads();
+        }
         if (!resume && sameAgent() && activeTab(props.admittedRoute.read()) === "overview") {
           const target = pluginPageLocation(
             application.gateway.snapshot.hello?.controlUiTabs,

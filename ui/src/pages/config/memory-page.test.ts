@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { settingsViews as memorySettingsViews } from "../../../../extensions/memory-core/browser/index.tsx";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
@@ -256,6 +257,8 @@ it.each([
     const operations: string[] = [];
     const calls: string[] = [];
     const finish = deferred<void>();
+    const finishReply = deferred<void>();
+    let completed = false;
     const run = vi.fn(() =>
       outcome === "session-reset"
         ? Promise.reject(
@@ -274,9 +277,26 @@ it.each([
       catalog: [engine("memory-core", false), { ...engine("knowledge", true), origin: "bundled" }],
       settingsRequest: async (method, params) => {
         calls.push(method);
+        if (method === "doctor.memory.status") {
+          return {
+            agentId: "ember",
+            provider: "knowledge",
+            embedding: { ok: false, checked: false },
+            health: {
+              status: "ready",
+              message: completed
+                ? "Your saved memories are ready to search."
+                : "This agent's store is created on first authorized use.",
+            },
+          };
+        }
         if (method === "memory.knowledgeImport.state") {
           const p = params as { operation: string; reason?: string };
           operations.push(p.operation);
+          if (p.operation === "finish" && outcome === "complete") {
+            await finishReply.promise;
+            completed = true;
+          }
           return {
             intent:
               p.operation === "finish"
@@ -330,6 +350,13 @@ it.each([
               },
             ],
     });
+    if (outcome === "complete") {
+      Object.assign(page.context.plugins, {
+        async loadSettingsView(_placement: unknown, signal: AbortSignal) {
+          return { signal, view: memorySettingsViews[0]!, dispose() {} };
+        },
+      });
+    }
     onTestFinished(() => page.element.remove());
     mountMemoryPage(page.element);
     if (outcome === "complete") {
@@ -338,7 +365,17 @@ it.each([
       );
       await waitText(page.element, "Switching to Knowledge");
       expect(calls).not.toContain("config.patch");
+      await waitText(page.element, "This agent's store is created on first authorized use.");
       finish.resolve();
+      await waitForSolid(() => expect(operations).toContain("finish"));
+      expect(page.element.textContent).toContain(
+        "This agent's store is created on first authorized use.",
+      );
+      finishReply.resolve();
+      await waitText(page.element, "Your saved memories are ready to search.");
+      expect(page.element.textContent).not.toContain(
+        "This agent's store is created on first authorized use.",
+      );
     } else if (outcome === "config-changed") {
       await waitText(page.element, "newer settings were left unchanged");
       expect(run).not.toHaveBeenCalled();
