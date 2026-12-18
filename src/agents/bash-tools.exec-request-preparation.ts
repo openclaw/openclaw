@@ -534,7 +534,13 @@ export function resolvePreparedExecEnvironment(params: {
       params.warnings.push(EXEC_NODE_PATH_PREPEND_WARNING);
     }
   } else {
-    applyPathPrepend(env, params.defaultPathPrepend);
+    // A placed node never receives the Gateway's own agent-cli/agent-git directories.
+    applyPathPrepend(
+      env,
+      params.sandbox?.placementNodeId
+        ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+        : params.defaultPathPrepend,
+    );
   }
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {

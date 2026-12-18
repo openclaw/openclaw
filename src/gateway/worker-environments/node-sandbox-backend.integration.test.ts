@@ -20,6 +20,11 @@ import {
   NODE_WORKER_SANDBOX_EXEC_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
 } from "../../infra/node-runner-inventory.js";
+import {
+  clearGatewayAgentCliShim,
+  mergeGatewayAgentCliPath,
+  prepareGatewayAgentCliShim,
+} from "../../infra/openclaw-cli-shim.js";
 import { invokeNodeWorkerSupervisorCommand } from "../../node-host/node-worker-supervisor-commands.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../../plugins/types.node-host.js";
@@ -468,12 +473,18 @@ it.skipIf(process.platform === "win32")(
     const gatewayFirst = (process.env.PATH ?? "").split(path.delimiter)[0] ?? "";
     const nodeFirst = tempDirs.make("node-sandbox-own-path-");
     const nodePath = [nodeFirst, process.env.PATH ?? ""].join(path.delimiter);
-    const carrier = JSON.stringify({ pathPrepend: [gatewayFirst] });
+    // The shipped exec assembly also adds the Gateway's agent-cli/agent-git dirs.
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("node-sandbox-gateway-state-"));
+    await prepareGatewayAgentCliShim();
+    const pathPrepend = mergeGatewayAgentCliPath() ?? [];
+    expect(pathPrepend.length).toBeGreaterThan(0);
+    const carrier = JSON.stringify({ pathPrepend: [gatewayFirst, ...pathPrepend] });
     vi.stubEnv(NODE_WORKER_EXECUTION_ENV, carrier);
     vi.stubEnv("PATH", nodePath);
     try {
       const node = await startPairedNodeSandbox({
         nodeEnv: { [NODE_WORKER_EXECUTION_ENV]: carrier },
+        pathPrepend,
       });
       const result = await node.exec.execute("exec-node-own-path", {
         command: "printf 'path=%s' \"$PATH\"",
@@ -481,6 +492,7 @@ it.skipIf(process.platform === "win32")(
       expect(text(result)).toContain(`path=${nodePath}`);
       await node.settled();
     } finally {
+      clearGatewayAgentCliShim();
       vi.unstubAllEnvs();
     }
   },
