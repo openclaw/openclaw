@@ -18,6 +18,7 @@ import {
 import { resolveSessionArtifactDirectory } from "./paths.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
+import * as sessionScope from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
@@ -34,73 +35,72 @@ import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-rec
 
 afterEach(() => vi.restoreAllMocks());
 
-it("lets a foreground write pass a cold batch waiting for the same writer", async () =>
-  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const fixture = await createSessionColdStorageFixture(state.statePath("archive-order.sqlite"));
-    const expected = fixture.snapshot();
-    const writerScope = { ...fixture.scope, sessionId: currentId };
-    const trace = createTrajectoryEvent({
-      type: "archive-interleave",
-      sessionId: currentId,
-      seq: 0,
-    });
-    trace.sessionKey = writerScope.sessionKey;
-    const order: string[] = [];
-    const original = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
-    vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
-      (params) => {
-        if (
-          params.expectedMessageType !== "reclaimed" ||
-          params.diagnostics?.kind !== "cold-batch"
-        ) {
-          return original(params);
-        }
-        return original({
-          ...params,
-          withWriteAdmission: async (run, diagnostics, operation) => {
-            if (order.length > 0) {
-              return params.withWriteAdmission(run, diagnostics, operation);
-            }
-            const entered = createDeferredCore();
-            const release = createDeferredCore();
-            const held = runOpenClawAgentWorkerWrite(fixture.options, async () => {
-              entered.resolve();
-              await release.promise;
-            });
-            await entered.promise;
-            const archive = params.withWriteAdmission(
-              async (refusal) => {
-                order.push("archive");
-                await run(refusal);
-              },
-              diagnostics,
-              operation,
-            );
-            const foreground = withOpenClawAgentDatabaseWrite(
-              fixture.options,
-              () => {
-                order.push("foreground");
-                appendSqliteTrajectoryRuntimeEvents(writerScope, [trace]);
-              },
-              fixture.database(),
-            );
-            release.resolve();
-            await Promise.all([held, archive, foreground]);
-          },
-        });
-      },
-    );
-    const result = await runSessionColdStorageMaintenance({
-      config: maintenanceConfig(fixture.options.path),
-    });
-    expect(order).toEqual(["foreground", "archive"]);
-    expect(result.archivedTranscripts).toBe(1);
-    await restoreSessionColdTranscript(fixture.scope);
-    expect(fixture.snapshot()).toEqual(expected);
-    expect((await loadSqliteTrajectoryRuntimeEvents(writerScope)).map((row) => row.type)).toEqual([
-      "archive-interleave",
-    ]);
-  }));
+it.each(["cold-batch", "cold-sweep", "cold-maintain"])(
+  "lets a foreground write pass a queued %s on the same store",
+  async (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const fixture = await createSessionColdStorageFixture(
+        state.statePath("archive-order.sqlite"),
+      );
+      const expected = fixture.snapshot();
+      const input = { config: maintenanceConfig(fixture.options.path) };
+      if (kind === "cold-maintain") {
+        expect((await runSessionColdStorageMaintenance(input)).archivedTranscripts).toBe(1);
+      }
+      const writerScope = { ...fixture.scope, sessionId: currentId };
+      const trace = createTrajectoryEvent({
+        type: "archive-interleave",
+        sessionId: currentId,
+        seq: 0,
+      });
+      trace.sessionKey = writerScope.sessionKey;
+      const order: string[] = [];
+      const write = sessionScope.runExclusiveSqliteSessionWrite;
+      vi.spyOn(sessionScope, "runExclusiveSqliteSessionWrite").mockImplementation(
+        async (scope, run, operation, diagnostics, ...rest) => {
+          if (diagnostics?.kind !== kind || order.length > 0) {
+            return write(scope, run, operation, diagnostics, ...rest);
+          }
+          const entered = createDeferredCore();
+          const release = createDeferredCore();
+          const held = runOpenClawAgentWorkerWrite(fixture.options, async () => {
+            entered.resolve();
+            await release.promise;
+          });
+          await entered.promise;
+          const cleanup = write(
+            scope,
+            async () => {
+              order.push(kind);
+              return run();
+            },
+            operation,
+            diagnostics,
+            ...rest,
+          );
+          const foreground = withOpenClawAgentDatabaseWrite(
+            fixture.options,
+            () => {
+              order.push("foreground");
+              appendSqliteTrajectoryRuntimeEvents(writerScope, [trace]);
+            },
+            fixture.database(),
+          );
+          release.resolve();
+          const [, result] = await Promise.all([held, cleanup, foreground]);
+          return result;
+        },
+      );
+      const result = await runSessionColdStorageMaintenance(input);
+      expect(order).toEqual(["foreground", kind]);
+      expect(result.archivedTranscripts).toBe(kind === "cold-maintain" ? 0 : 1);
+      await restoreSessionColdTranscript(fixture.scope);
+      expect(fixture.snapshot()).toEqual(expected);
+      expect((await loadSqliteTrajectoryRuntimeEvents(writerScope)).map((row) => row.type)).toEqual(
+        ["archive-interleave"],
+      );
+    }),
+);
 
 it("bounds restore reservations and lets a foreground writer finish before hot publication", async () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {

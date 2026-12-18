@@ -3,6 +3,10 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/concepts/dreaming",
+      "destination": "/concepts/memory#existing-dreaming-data"
+    },
+    {
       "source": "/start/teams",
       "destination": "/start/multiplayer"
     },
@@ -36,7 +40,7 @@
     },
     {
       "source": "/plugins/reference/linux-canvas",
-      "destination": "/platforms/linux#retired-linux-canvas"
+      "destination": "/tools/show-widget"
     },
     {
       "source": "/plugins/reference/openclaw-id-access",
@@ -867,6 +871,10 @@
       "destination": "/tools/skills"
     },
     {
+      "source": "/tools/creating-skills",
+      "destination": "/tools/skills#create-a-skill"
+    },
+    {
       "source": "/skill-workshop",
       "destination": "/tools/skill-workshop"
     },
@@ -993,6 +1001,14 @@
     {
       "source": "/updating",
       "destination": "/install/updating"
+    },
+    {
+      "source": "/install/updating/rollback-and-recovery",
+      "destination": "/cli/update/repair-and-recovery"
+    },
+    {
+      "source": "/install/update-troubleshooting",
+      "destination": "/cli/update/repair-and-recovery"
     },
     {
       "source": "/voicewake",
@@ -1570,11 +1586,9 @@
                     "group": "Updating",
                     "pages": [
                       "install/updating/update-methods",
-                      "install/updating/automatic-updates",
-                      "install/updating/rollback-and-recovery"
+                      "install/updating/automatic-updates"
                     ]
                   },
-                  "install/update-troubleshooting",
                   {
                     "group": "Migrating",
                     "pages": [
@@ -1894,8 +1908,7 @@
                           "concepts/active-memory/recommended-setup",
                           "concepts/active-memory/troubleshooting"
                         ]
-                      },
-                      "concepts/dreaming"
+                      }
                     ]
                   },
                   "concepts/compaction"
@@ -2118,7 +2131,6 @@
                   "tools/skill-workshop",
                   "tools/skill-workshop/personal-library",
                   "tools/self-learning",
-                  "tools/creating-skills",
                   "tools/skills-config",
                   "tools/slash-commands"
                 ]
