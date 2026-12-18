@@ -200,7 +200,7 @@ cron expressions are rejected, keeping the saved schedule unchanged.
 The schedule controls campaign starts, not completion time. Stable rollout
 delay and jitter still apply; if a release is not eligible in one window, it
 waits for a later one. Once announced, the idle/countdown policy below can
-finish outside that minute. **Hold 1 h** and manual **Update Gateway** retain
+finish outside that start window. **Hold 1 h** and manual **Update Gateway** retain
 their explicit override behavior. Changing the schedule cancels a pending
 campaign, but does not interrupt an update already applying.
 

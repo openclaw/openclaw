@@ -210,32 +210,30 @@ it("keeps a scheduled update.auto.window open for newer targets, reloads, withdr
   }));
   mockAutoUpdate(run);
   let queueSize = 1;
-  const cfg: OpenClawConfig = {
+  let cfg: OpenClawConfig = {
     update: { channel: "beta", auto: { enabled: true, schedule: "0 4 * * *", window: "4h" } },
   };
-  clock.setTime(Date.parse("2026-01-17T04:00:00Z"));
-  const updateCheck = createTestUpdateCheck({
-    cfg: () => cfg,
-    activeWorkInspectors: { ...idleActiveWorkInspectors(), getQueueSize: () => queueSize },
-  });
-  updateCheck.start();
-  await clock.advanceBy(0);
+  const expectWaiting = (forceAtMs: number) =>
+    expect(getUpdateSchedule()?.campaign).toMatchObject({ state: "waiting-for-idle", forceAtMs });
+  const startAt = async (iso: string) => {
+    clock.setTime(Date.parse(iso));
+    const runner = createTestUpdateCheck({
+      cfg: () => cfg,
+      activeWorkInspectors: { ...idleActiveWorkInspectors(), getQueueSize: () => queueSize },
+    });
+    runner.start();
+    await clock.advanceBy(0);
+    return runner;
+  };
+  let updateCheck = await startAt("2026-01-17T04:00:00Z");
   const windowEnd = Date.parse("2026-01-17T08:00:00Z");
-  expect(getUpdateSchedule()?.campaign).toMatchObject({
-    state: "waiting-for-idle",
-    forceAtMs: windowEnd,
-  });
+  expectWaiting(windowEnd);
 
-  // Newer target at 05:00 replaces the campaign and keeps the 08:00 deadline.
   vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "beta", version: "2.0.0-beta.2" });
   await clock.advanceTo(Date.parse("2026-01-17T05:00:00Z"));
   expect(getUpdateSchedule()?.target).toEqual({ kind: "package", version: "2.0.0-beta.2" });
-  expect(getUpdateSchedule()?.campaign).toMatchObject({
-    state: "waiting-for-idle",
-    forceAtMs: windowEnd,
-  });
+  expectWaiting(windowEnd);
 
-  // Going idle applies once; the next hourly check inside the same window does not repeat the same version.
   queueSize = 0;
   await clock.advanceBy(5_000);
   expect(getUpdateSchedule()?.campaign?.state).toBe("countdown");
@@ -244,24 +242,25 @@ it("keeps a scheduled update.auto.window open for newer targets, reloads, withdr
   await clock.advanceTo(Date.parse("2026-01-17T06:00:00Z"));
   expect(getUpdateSchedule()?.campaign).toBeUndefined();
 
-  // Mid-window restart on the next day at 05:30 re-announces with the 08:00 deadline; withdrawn target retires at 06:30.
   queueSize = 1;
   vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "beta", version: "2.0.0-beta.3" });
-  await updateCheck.stop();
-  await lifecycle.stop();
-  lifecycle = createGatewayUpdateLifecycle(scheduler);
-  clock.setTime(Date.parse("2026-01-18T05:30:00Z"));
-  const restarted = createTestUpdateCheck({
-    cfg: () => cfg,
-    activeWorkInspectors: { ...idleActiveWorkInspectors(), getQueueSize: () => queueSize },
-  });
-  restarted.start();
+  const restartAt = async (iso: string) => {
+    await updateCheck.stop();
+    await lifecycle.stop();
+    lifecycle = createGatewayUpdateLifecycle(scheduler);
+    updateCheck = await startAt(iso);
+  };
+  await restartAt("2026-01-18T05:30:00Z");
+  expectWaiting(Date.parse("2026-01-18T08:00:00Z"));
+  cfg = {
+    update: { channel: "beta", auto: { enabled: true, schedule: "0 4 * * *", window: "3h" } },
+  };
+  sessionChanges.emit({ all: true, scope: "config-presentation" });
   await clock.advanceBy(0);
-  expect(getUpdateSchedule()?.campaign).toMatchObject({
-    state: "waiting-for-idle",
-    forceAtMs: Date.parse("2026-01-18T08:00:00Z"),
-  });
+  expectWaiting(Date.parse("2026-01-18T07:00:00Z"));
+  await restartAt("2026-01-18T05:45:00Z");
+  expectWaiting(Date.parse("2026-01-18T07:00:00Z"));
   vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "beta", version: "1.0.0" });
-  await clock.advanceTo(Date.parse("2026-01-18T06:30:00Z"));
+  await clock.advanceTo(Date.parse("2026-01-18T06:45:00Z"));
   expect(getUpdateSchedule()?.campaign).toBeUndefined();
 });

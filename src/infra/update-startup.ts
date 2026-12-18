@@ -317,14 +317,14 @@ async function runGatewayUpdateCheckOwned(
         canApply() &&
         (!cfg.update?.auto?.schedule || autoScheduleWindow(cfg, Date.now()) !== undefined) &&
         (retry?.canStart() ?? true),
-      ...(configuredWindowMs === undefined
-        ? {}
-        : {
-            forceDelayMs: (nowMs: number) =>
+      resetOnBusy: configuredWindowMs !== undefined && configuredWindowMs > 15 * 60_000,
+      forceDelayMs:
+        configuredWindowMs === undefined
+          ? undefined
+          : (nowMs: number) =>
               (configuredSchedule ? (autoScheduleWindow(cfg, nowMs) ?? nowMs) : nowMs) +
               configuredWindowMs -
               nowMs,
-          }),
       inspect: params.activeWorkInspectors,
       onChange: (campaign) => {
         const current = getUpdateSchedule();
@@ -400,7 +400,9 @@ async function runGatewayUpdateCheckOwned(
             params.getConfig(),
             lastAttemptAt,
             resolveUpdateCheckNowMs(Date.now()),
-          )
+          ) &&
+          (!params.getConfig().update?.auto?.window ||
+            state.autoLastAttemptVersion === target.upstreamSha)
         ) {
           return;
         }
@@ -549,7 +551,9 @@ async function runGatewayUpdateCheckOwned(
     hasNewTelemetryRelease ||
     (shouldRunAutoUpdate &&
       scheduledWindow !== undefined &&
-      (!lastCheckedAt || lastCheckedAt < scheduledWindow));
+      (!lastCheckedAt ||
+        lastCheckedAt < scheduledWindow ||
+        (configuredWindow !== undefined && !updateCampaign.getState() && !recentAttempt)));
   if (!keepManualPackageResult) {
     setAvailable(persistedAvailable);
     if (persistedAvailable) {
@@ -610,7 +614,7 @@ async function runGatewayUpdateCheckOwned(
       });
     }
     if (shouldRunAutoUpdate && canRunDevGitCampaign(git)) {
-      if (!recentAttempt) {
+      if (!recentAttempt || (configuredWindow && state.autoLastAttemptVersion !== upstreamSha)) {
         await announceUpdate(target, installStatus, "dev", "dev");
       }
     } else {

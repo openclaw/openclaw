@@ -221,7 +221,8 @@ describe("UpdateCampaignController", () => {
     const { controller, apply, announce, expectApply } = fixture();
     let queueSize = 1;
     announce({
-      forceDelayMs: 4 * 60 * 60_000,
+      forceDelayMs: () => 4 * 60 * 60_000,
+      resetOnBusy: true,
       inspect: inspectors({ getQueueSize: () => queueSize }),
     });
     const windowEndMs = 1_000_000 + 4 * 60 * 60_000;
@@ -247,13 +248,15 @@ describe("UpdateCampaignController", () => {
     expectApply(true);
   });
 
-  it("still resets countdown when busy after a hold extends a shorter forceDelayMs", async () => {
+  it("keeps resetOnBusy after a hold extends a shorter remaining forceDelayMs", async () => {
     const { controller, announce } = fixture();
     let queueSize = 1;
     announce({
-      forceDelayMs: 30 * 60_000,
+      forceDelayMs: () => 10 * 60_000,
+      resetOnBusy: true,
       inspect: inspectors({ getQueueSize: () => queueSize }),
     });
+    expect(controller.getState()?.forceAtMs).toBe(1_000_000 + 15 * 60_000);
     expect(controller.hold()).toBe(true);
     await clock.advanceBy(60 * 60_000);
     queueSize = 0;
@@ -282,7 +285,6 @@ describe("UpdateCampaignController", () => {
       commitsBehind: 2,
     });
     expect(controller.getState()?.forceAtMs).toBe(windowEndMs);
-    // Near the end of the window, enforces the 15-minute floor.
     clock.setTime(windowEndMs - 5 * 60_000);
     controller.refreshGitTarget({
       kind: "git",
