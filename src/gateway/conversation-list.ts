@@ -232,6 +232,7 @@ export async function runGatewayConversationList(params: {
           const target = entry.id.trim();
           const expected = target ? listing?.resolve({ target }) : undefined;
           if (!target || (listing && !expected)) {
+            discovery.routesComplete = false;
             continue;
           }
           const display = entry.name?.trim() || entry.handle?.trim() || undefined;
