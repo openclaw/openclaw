@@ -387,6 +387,20 @@ it.each([
       }
       expect(provider.model).toBe(MODEL);
       expect(runtime?.cacheKeyData).toMatchObject({ model: MODEL });
+      expect(runtime?.indexIdentityAliases).toBeUndefined();
+      if (instanceId) {
+        expect(runtime).toHaveProperty("indexRebuildFrom", {
+          model: requested,
+          cacheKeyData: {
+            provider: "lmstudio",
+            baseUrl: `${origin}/v1`,
+            model: requested,
+            headers: [["Content-Type", "application/json"]],
+          },
+        });
+      } else {
+        expect(runtime).not.toHaveProperty("indexRebuildFrom");
+      }
       await expect(provider.embed("query")).resolves.toEqual([1, 0]);
       expect(sent).toEqual([["/v1/embeddings", preload ? "embedding@desk" : MODEL]]);
     });

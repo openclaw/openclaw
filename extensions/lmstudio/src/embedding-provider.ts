@@ -109,7 +109,11 @@ function resolveLmstudioEmbeddingBaseUrl(configuredBaseUrl?: string): string {
 
 export async function createLmstudioEmbeddingProvider(
   options: MemoryEmbeddingProviderCreateOptions,
-): Promise<{ provider: MemoryEmbeddingProvider; client: LmstudioEmbeddingClient }> {
+): Promise<{
+  provider: MemoryEmbeddingProvider;
+  client: LmstudioEmbeddingClient;
+  requestedInstanceId?: string;
+}> {
   if (options.dimensions !== undefined) {
     log.warn(
       "memory.search.outputDimensionality is not supported by the lmstudio provider; using the model's native dimensions. Remove outputDimensionality to silence this warning.",
@@ -219,6 +223,7 @@ export async function createLmstudioEmbeddingProvider(
   };
 
   let maxInputTokens: number | undefined;
+  let requestedInstanceId: string | undefined;
   const preloadPermits = createPermitPool(1);
   const preloadModel = async (
     signal?: AbortSignal,
@@ -282,7 +287,11 @@ export async function createLmstudioEmbeddingProvider(
   };
 
   if (providerConfig?.params?.preload !== false) {
-    await withLocalServiceLease(undefined, async () => await preloadModel(undefined, true));
+    const initial = await withLocalServiceLease(
+      undefined,
+      async () => await preloadModel(undefined, true),
+    );
+    requestedInstanceId = initial?.requestedInstanceId;
   } else if (model.includes("@")) {
     try {
       await withLocalServiceLease(undefined, async () => {
@@ -307,6 +316,7 @@ export async function createLmstudioEmbeddingProvider(
           // Without preload we cannot revalidate a transient instance on each
           // call. Keep both the wire target and the embedding cache on its owner.
           client.model = match?.model.key?.trim() ?? model;
+          requestedInstanceId = match?.instance?.id?.trim();
         }
       });
     } catch (error) {
@@ -370,5 +380,6 @@ export async function createLmstudioEmbeddingProvider(
   return {
     provider,
     client,
+    requestedInstanceId,
   };
 }

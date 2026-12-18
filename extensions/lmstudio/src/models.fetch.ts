@@ -48,6 +48,7 @@ export class LmstudioModelLoadError extends Error {
     readonly attemptedContextLength: number,
     smallerInstanceLoaded: boolean,
     cause: unknown,
+    readonly requestedInstanceId?: string,
   ) {
     const requiredContextLength = smallerInstanceLoaded ? attemptedContextLength : undefined;
     super(
@@ -269,6 +270,8 @@ export type LmstudioPreparedModel = {
   modelKey: string;
   contextLength: number;
   instanceId?: string;
+  // Distinct from the instance chosen to satisfy the requested context.
+  requestedInstanceId?: string;
 };
 
 export async function ensureLmstudioModelLoaded(params: LmstudioModelLoadParams): Promise<string> {
@@ -307,6 +310,7 @@ export async function prepareLmstudioModelForInference(
     models: preflight.models,
     modelType,
   });
+  const requestedInstanceId = match?.instance?.id?.trim();
   const matchingModel = match?.model;
   const canonicalModelKey = matchingModel?.key?.trim() ?? modelKey;
   const loadedContextWindow = matchingModel ? resolveLoadedContextWindow(matchingModel) : null;
@@ -323,7 +327,7 @@ export async function prepareLmstudioModelForInference(
     const instances = Array.isArray(matchingModel?.loaded_instances)
       ? matchingModel.loaded_instances
       : [];
-    const preferred = params.preferredInstanceId ?? match?.instance?.id?.trim();
+    const preferred = params.preferredInstanceId ?? requestedInstanceId;
     let instanceId: string | undefined;
     for (const instance of instances) {
       const id = typeof instance?.id === "string" ? instance.id.trim() : "";
@@ -341,6 +345,7 @@ export async function prepareLmstudioModelForInference(
     }
     return {
       modelKey: canonicalModelKey,
+      requestedInstanceId,
       contextLength: contextLengthForLoad,
       instanceId,
     };
@@ -390,6 +395,7 @@ export async function prepareLmstudioModelForInference(
       }
       return {
         modelKey: canonicalModelKey,
+        requestedInstanceId,
         contextLength: contextLengthForLoad,
         instanceId:
           typeof payload.instance_id === "string"
@@ -405,6 +411,7 @@ export async function prepareLmstudioModelForInference(
       contextLengthForLoad,
       loadedContextWindow !== null,
       error,
+      requestedInstanceId,
     );
   }
 }
