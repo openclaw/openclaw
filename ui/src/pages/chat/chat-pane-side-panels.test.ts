@@ -5,7 +5,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
-import { renderPanelFixture } from "../../test-helpers/chat-pane-embedded-panels.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
@@ -59,32 +58,14 @@ function dashboard(options: Parameters<typeof createDashboardHarness>[0]) {
   return h;
 }
 
-it("does not reopen the legacy observer from a saved sidebar layout", async () => {
+it("presents the neighboring terminal instead of a saved legacy Side Chat tab", () => {
   const { pane, state } = createTestChatPane();
-  const context = pane.context;
-  state.hello!.features!.methods!.push("sessions.companion.state");
-  context.gateway.snapshot.hello = state.hello;
   state.chatModelCatalog = [{ id: "test-model", name: "Test model", provider: "example" }];
-  state.updateSidebarLayout(openSlot(openSlot({ columns: [] }, "companion"), "terminal"));
-  const mount = document.body.appendChild(document.createElement("div"));
-  onTestFinished(() => mount.remove());
-  const renderPanels = async () => {
-    const layout = expectDefined(pane.render().layout, "Pane layout");
-    await renderPanelFixture(
-      mount,
-      layout.region.layout,
-      layout.region.panelDefinitions,
-      undefined,
-      context,
-    );
-  };
+  state.updateSidebarLayout(openSlot(openSlot({ columns: [] }, "terminal"), "companion"));
 
-  await renderPanels();
-  expect(mount.querySelector("openclaw-chat-session-rail")).toBeNull();
-
-  state.updateSidebarLayout(openSlot(state.sidebarLayout, "companion"));
-  await renderPanels();
-  expect(mount.querySelector("openclaw-chat-session-rail")).toBeNull();
+  const layout = expectDefined(pane.render().layout, "Pane layout").region.layout;
+  expect(layout.columns[0]?.panels.map((panel) => panel.slot)).toEqual(["terminal"]);
+  expect(isSidebarSlotVisible(layout, "terminal")).toBe(true);
   expect(state.chatModelCatalog[0]?.id).toBe("test-model");
 });
 

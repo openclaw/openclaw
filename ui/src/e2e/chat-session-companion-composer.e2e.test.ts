@@ -85,7 +85,7 @@ suite.define(() => {
         sessionKey: sideForkKey,
         attachments: [{ mimeType: "image/png", fileName, content: image }],
       });
-      expect(await gateway.getRequests("sessions.companion.ask")).toEqual([]);
+      expect(await gateway.getRequests(ask)).toHaveLength(1);
     });
   });
 

@@ -324,7 +324,7 @@ suite.define(() => {
       .last()
       .getByText("The board chat is currently active.", { exact: true })
       .waitFor();
-    expect(await sidePanel.locator('[data-panel-slot="companion"]').count()).toBe(0);
+    expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
   }, 120_000);
 
   it("does not offer Discussion when the gateway has no discussion provider", async () => {

@@ -122,12 +122,10 @@ suite.define(() => {
           "sessions.diff",
           "sessions.files.list",
           "sessions.branches.list",
-          "sessions.companion.state",
         ],
         historyMessages: [{ role: "assistant", content: "Retained session transcript." }],
         methodResponses: {
           "sessions.branches.list": { branches: [] },
-          "sessions.companion.state": { exchanges: [] },
           "sessions.list": chatSessionListResponse(
             sessionKeys.map((key, index) => ({
               key,
@@ -193,7 +191,6 @@ suite.define(() => {
         0, 0, 1,
       ]);
       expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
-      expect(await gateway.getRequests("sessions.companion.state")).toHaveLength(0);
       const beforeEvents = (await gateway.getRequests()).length;
       const sessionListCount = await count("sessions.list");
       const hiddenSessionKey = sessionKeys[0];

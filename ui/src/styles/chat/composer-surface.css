@@ -1,5 +1,4 @@
-.agent-chat__composer-shell,
-.chat-session-rail__composer {
+.agent-chat__composer-shell {
   container-name: chat-composer;
   container-type: inline-size;
 }

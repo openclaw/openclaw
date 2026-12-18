@@ -17,7 +17,7 @@ suite.define(() => {
       await selectChatLayoutAction(visibleChats(page).last(), "Close pane");
       await expect.poll(() => inputs.count()).toBe(1);
       expect(await inputs.inputValue()).toBe("Parent draft");
-      expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.reset")).toHaveLength(0);
       expect(await gateway.getRequests("sessions.delete")).toHaveLength(0);
     });
   });

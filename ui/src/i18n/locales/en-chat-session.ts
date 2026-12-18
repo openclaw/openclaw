@@ -170,11 +170,7 @@ const enChatSession = {
       video: "YouTube video",
     },
     rail: {
-      collapse: "Collapse side chat",
       show: "Show side chat",
-      clear: "Clear side chat",
-      selectionTooLong:
-        "These comments are too long for Side chat. Use a shorter selection or comment.",
     },
     thread: {
       search: "Search loaded messages",

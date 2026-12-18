@@ -144,7 +144,6 @@ describe("chat pane sidebar toggles", () => {
       presentationId: "pane-left",
       presented: true,
       gatewaySnapshot: { hello: null } as never,
-      setObserverVisibility: vi.fn(),
       updateSidebarLayout: (layout) => {
         state.sidebarLayout = layout;
       },

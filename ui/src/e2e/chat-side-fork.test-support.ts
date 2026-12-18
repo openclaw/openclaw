@@ -20,6 +20,6 @@ export async function openSideFork(page: Page, gateway: MockGatewayControls) {
   });
   expect(create.params).not.toHaveProperty("message");
   await expect.poll(() => chatInputs(page).count()).toBe(2);
-  expect(await gateway.getRequests("sessions.companion.state")).toHaveLength(0);
+  expect(await gateway.getRequests("sessions.create")).toHaveLength(after + 1);
   return chatInputs(page).last();
 }

@@ -23,7 +23,7 @@ suite.define(() => {
         });
         await expect.poll(() => inputs.count()).toBe(2);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        expect(await gateway.getRequests("sessions.companion.ask")).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
         await inputs.last().fill("Explain further");
         await inputs.last().press("Enter");
         expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({

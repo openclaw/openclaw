@@ -15,7 +15,7 @@ import { nextPaint, singleFileDiff } from "./chat-session-diff.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import {
   readColdOpenOutcome,
-  seedMainCompanionLayout,
+  seedUnavailableMainPanelLayout,
   type ColdOpenOutcome,
 } from "./chat-sidebar-panel-contract.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -217,7 +217,6 @@ async function openColdSidebar(page: Page, scenario = coldOpenScenario()) {
   await page.goto(`${suite.server.baseUrl}chat`);
   await waitForControlUiGatewayReady(page);
   await gateway.waitForRequest("session.discussion.info");
-  expect(await gateway.getRequests("sessions.companion.state")).toHaveLength(0);
   expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
   await selectChatLayoutAction(page, "Side panel");
   const choices = page.locator(".side-panel-launcher").getByRole("button");
@@ -756,19 +755,21 @@ suite.define(() => {
     },
   );
 
-  it("restores chat instead of a saved companion panel and preserves Discussion header actions", async () => {
+  it("restores chat instead of an unavailable saved panel and preserves Discussion header actions", async () => {
     const context = await suite.newBrowserContext({ serviceWorkers: "block" });
     const page = await context.newPage();
-    const mainCompanionKey = "agent:main:main";
-    await seedMainCompanionLayout(page, suite.server.baseUrl, mainCompanionKey);
+    const sessionKey = "agent:main:main";
+    await seedUnavailableMainPanelLayout(page, suite.server.baseUrl, sessionKey);
     await installMockGateway(page, {
       ...coldOpenScenario(true),
-      sessionKey: mainCompanionKey,
+      sessionKey,
     });
-    await page.goto(controlUiSessionUrl(suite.server.baseUrl, mainCompanionKey));
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
     await waitForControlUiGatewayReady(page);
-    await page.locator('.sidebar-region__primary[data-region="main"]').waitFor();
-    expect(await page.locator('[data-panel-slot="companion"]').count()).toBe(0);
+    await page
+      .locator('.sidebar-region__primary[data-region="main"]')
+      .getByRole("textbox", { name: "Chat composer", exact: true })
+      .waitFor();
     await openChatSidePanelType(page, "Files");
     const tab = page.locator('.side-panel__header .tabstrip-tab[aria-selected="true"]');
     for (const direction of ["ltr", "rtl"] as const) {

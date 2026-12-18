@@ -210,7 +210,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const currentLayout = sidebarLayout ?? this.state?.sidebarLayout;
     const sidePanelOpen = currentLayout?.open === true && !currentLayout.expanded;
     const toggleSidePanel = () => this.setChatSidePanelOpen(!sidePanelOpen, sidebarLayout);
-    const sessionRailVisible = isPanelVisible("companion");
     const subagentsVisible = isPanelVisible("subagents");
     const processesVisible = isPanelVisible("processes");
     const panelMenuActions = this.headerPanelsMemo.read(
@@ -222,7 +221,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         discussion?.active,
         Boolean(sessionWorkspace.onOpenDiff),
         sessionWorkspace.collapsed,
-        sessionRailVisible,
         subagentsVisible,
         processesVisible,
         catalog,
@@ -310,9 +308,8 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         ) {
           addPanelAction("companion", {
             id: "session-companion",
-            label: t(sessionRailVisible ? "chat.rail.collapse" : "chat.rail.show"),
+            label: t("chat.rail.show"),
             icon: "spark",
-            active: sessionRailVisible,
             onActivate: callbacks.companion,
           });
         }

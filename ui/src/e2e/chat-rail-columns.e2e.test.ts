@@ -722,7 +722,7 @@ suite.define(() => {
           sessionKey: expect.any(String),
         });
         expect(send.params).not.toMatchObject({ sessionKey });
-        expect(await gateway.getRequests("sessions.companion.ask")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       },
       { viewport: { height: 844, width: 390 } },
     );

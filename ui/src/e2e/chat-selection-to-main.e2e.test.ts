@@ -125,7 +125,6 @@ suite.define(() => {
           }
           expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-          expect(await gateway.getRequests("sessions.companion.ask")).toHaveLength(0);
         },
         { viewport },
       );
