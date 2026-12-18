@@ -75,13 +75,9 @@ export async function prewarmRecentManagedTemplates(params: {
     observed.set(repoRoot, recipe.targetCommit);
     let discovering = false;
     try {
-      if (recipe.preparedCommit && Date.now() >= recipe.nextFetchAt) {
-        const nextFetchAt = Date.now() + 120_000;
-        for (const other of recipes.values()) {
-          if (other.request.template.repoRoot === repoRoot) {
-            other.nextFetchAt = nextFetchAt;
-          }
-        }
+      const now = Date.now();
+      if (recipe.preparedCommit && now >= recipe.discovery.nextFetchAt) {
+        recipe.discovery.nextFetchAt = now + 120_000;
         discovering = true;
         const base = await resolveWorktreeBase(
           repoRoot,
