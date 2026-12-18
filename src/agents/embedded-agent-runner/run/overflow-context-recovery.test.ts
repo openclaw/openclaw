@@ -475,6 +475,31 @@ describe("request body too large (#194854)", () => {
     },
   );
 
+  it.each([
+    ["context wording in the message", "413 Request too large: prompt is too long", null],
+    ["a context-overflow classification", "413 Request too large", { kind: "context_overflow" }],
+  ] as const)(
+    "leaves images alone for a 413 with %s",
+    async (_label, errorMessage, classification) => {
+      const manager = SessionManager.inMemory("/tmp/workspace");
+      await seedViewImage(manager, 2);
+      await withRecovery(manager, "run-413-context", async (input) => {
+        await recoverEmbeddedRunOverflow({
+          ...input,
+          promptError: null,
+          assistantOverflowCandidate: {
+            message: buildEmbeddedRunnerAssistant({ stopReason: "error", errorMessage }),
+            classification,
+          },
+          attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+          requestModel: visionModel,
+        });
+        expect(JSON.stringify(sentToolResults(manager)[0])).toContain('"type":"image"');
+        expect(JSON.stringify(sentToolResults(manager))).not.toContain("not sent");
+      });
+    },
+  );
+
   it("does not drop images a text-only model never received", async () => {
     const manager = SessionManager.inMemory("/tmp/workspace");
     await seedViewImage(manager, 2);

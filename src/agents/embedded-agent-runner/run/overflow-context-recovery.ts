@@ -422,7 +422,9 @@ async function recoverRequestTooLarge(
     input.aborted ||
     input.signalOwnedInterruption ||
     !errorText ||
-    !matchesContextOverflowMessage(errorText, "request-body-too-large")
+    !matchesContextOverflowMessage(errorText, "request-body-too-large") ||
+    isLikelyContextOverflowError(errorText) ||
+    input.assistantOverflowCandidate?.classification?.kind === "context_overflow"
   ) {
     return undefined;
   }
@@ -442,8 +444,9 @@ async function recoverRequestTooLarge(
   if (!sessionManager) {
     return false;
   }
-  const branch = sessionManager.getBranch();
-  const messages = branch.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+  const messages = sessionManager
+    .getBranch()
+    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
   const turnStart = messages.findLastIndex(
     (message) =>
       message.role === "user" || (message.role === "assistant" && message.stopReason !== "error"),
@@ -485,10 +488,7 @@ async function recoverRequestTooLarge(
   }
   input.assertRecoveryActive();
   log.warn(
-    `[request-too-large] ${provider}/${model} rejected the request body (HTTP 413); ` +
-      (projected
-        ? "omitting the rejected tool batch's images from the prompt and continuing once"
-        : "no tool-result images to drop; not retrying"),
+    `[request-too-large] ${provider}/${model} rejected the request body (HTTP 413); omitted ${images} tool-result image(s)`,
   );
   return projected;
 }
