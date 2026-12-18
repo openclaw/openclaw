@@ -291,6 +291,26 @@ export async function backupCronStoreForDoctor(
     assertSource();
     return { backupPath, warnings: [] };
   }
+  const { getDoctorMigrationFullBackup } =
+    await import("../../../infra/update-doctor-migration-attribution.js");
+  const existing = getDoctorMigrationFullBackup(sourcePath);
+  if (existing) {
+    const { withSqliteReadOnlyInspection } =
+      await import("../../../infra/sqlite-maintenance-inspection.js");
+    repair.assertCurrent();
+    const matches = await withSqliteReadOnlyInspection(existing.path, (db) => {
+      try {
+        repair.assertRowsUnchanged(db);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    repair.assertCurrent();
+    if (matches) {
+      return { backupPath: existing.path, warnings: [] };
+    }
+  }
   const { backupDoctorSqliteDatabases } = await import("../../doctor-migration-backup.js");
   const backup = await backupDoctorSqliteDatabases({
     env: scope.env,

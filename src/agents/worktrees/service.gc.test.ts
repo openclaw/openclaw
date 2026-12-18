@@ -27,6 +27,7 @@ import {
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import { formatWorktreeGcResult } from "./gc-result.js";
 import { git } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
 import { requireGit } from "./git.js";
@@ -617,6 +618,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
+    const fresh = await materializeRunOwnedFixture("recent", "workboard");
     await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", created.path);
     for (const record of [manual, created]) {
       await ageForCollection(record.id);
@@ -624,6 +626,11 @@ describe("ManagedWorktreeService garbage collection", () => {
 
     const result = await service.gc();
     expect(result.removed).toEqual([created.id]);
+    expect(result.idleSkips).toEqual({ notIdle: 1, ownerKind: 1 });
+    expect(formatWorktreeGcResult(result)).toContain(
+      "not yet idle 1; not idle-collected by owner kind 1",
+    );
+    expect(getRegistryWorktree(env, fresh.id)?.removedAt).toBeUndefined();
     expect(getRegistryWorktree(env, created.id)?.snapshotRef).toBeTruthy();
     expect(getRegistryWorktree(env, manual.id)?.removedAt).toBeUndefined();
     expect(await fs.stat(manual.path)).toBeTruthy();

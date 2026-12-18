@@ -137,6 +137,43 @@ it("revalidates a symlink on every operation and does not provision on validatio
   await expect(runtime.exec(input)).rejects.toThrow("not allowed");
 });
 
+it.skipIf(process.platform === "win32")(
+  "uses host tools with the existing folder's private HOME for container sessions",
+  async () => {
+    const hostBin = path.join(home, "bin");
+    const hostPath = [".", hostBin, process.env.PATH].join(path.delimiter);
+    runtime = new NodeWorkerWorkspaceRuntime({
+      root,
+      env: { HOME: home, PATH: hostPath },
+      containerIsolation: true,
+    });
+    const lease = await runtime.acquireManagedWorkspaceAsync(request());
+    const privateHome = lease.homeDir!;
+    lease.release();
+    const privateBin = path.join(privateHome, ".local", "bin");
+    for (const [bin, label] of [
+      [hostBin, "host"],
+      [privateBin, "session"],
+    ] as const) {
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, "report-tool"), `#!/bin/sh\nprintf '${label}:%s' "$HOME"\n`, {
+        mode: 0o700,
+      });
+    }
+    fs.writeFileSync(path.join(folder, "git"), "#!/bin/sh\nexit 86\n", { mode: 0o700 });
+    for (const nativeProcessOwner of [undefined, true] as const) {
+      await expect(exec(["report-tool"], { nativeProcessOwner })).resolves.toMatchObject({
+        code: 0,
+        stdout: `host:${privateHome}`,
+      });
+      await expect(exec(["git", "--version"], { nativeProcessOwner })).resolves.toMatchObject({
+        code: 0,
+        stdout: expect.stringMatching(/^git version /),
+      });
+    }
+  },
+);
+
 it("executes and inspects in place with private HOME, and leaves user files after retention", async () => {
   write();
   const result = await exec(

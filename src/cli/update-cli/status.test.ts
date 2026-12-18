@@ -12,6 +12,7 @@ import {
   beginGatewayBootLifecycle,
 } from "../../infra/gateway-boot-lifecycle.js";
 import { resolveGatewayStateOwnerPath } from "../../infra/gateway-state-owner.js";
+import { createPackageReleasePrefixFixture } from "../../infra/package-release-slot.test-support.js";
 import {
   createSessionSqliteMigrationRun as createMigration,
   updateMigrationManifestTarget as updateMigration,
@@ -245,6 +246,56 @@ it.each([
     expect(restartHealthProbe.confirmGatewayReachable).not.toHaveBeenCalled();
     expectOutput("not verified (remote)");
   }
+});
+
+it("names the selected release directory once when the resident launcher reports a selection", async () => {
+  const state = process.env.OPENCLAW_STATE_DIR!;
+  const prefix = path.join(state, "git-install");
+  const resident = path.join(prefix, "releases", "resident", "openclaw");
+  await fs.mkdir(path.join(resident, "dist"), { recursive: true });
+  await fs.writeFile(
+    path.join(resident, "package.json"),
+    JSON.stringify({ name: "openclaw", version: VERSION }),
+  );
+  await fs.writeFile(
+    path.join(resident, "dist", "build-info.json"),
+    JSON.stringify({ buildId: "resident-build" }),
+  );
+  await fs.symlink(resident, path.join(prefix, "openclaw"), "dir");
+
+  const releases = createPackageReleasePrefixFixture(tempDirs.make("update-status-releases-"));
+  releases.addRelease("selected-release", VERSION, "resident-build");
+  releases.addRelease("retained-release", "2026.12.14", "retained-build");
+  releases.linkTo("selected-release");
+
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(releases.slot);
+  vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
+    reachable: true,
+    gatewayVersion: VERSION,
+    gatewayBuildId: "resident-build",
+    activatedPluginErrors: [],
+    unavailablePlugins: [],
+    channelProbeErrors: [],
+  });
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+
+  const output = await textStatus();
+  expect(output.match(/Active release/g) ?? []).toHaveLength(1);
+  expect(output).toContain("resident launcher (selected)");
+  expect(output).toContain("Release directory");
+  expect(output).toContain("selected-release");
+  expect(output).toContain("Retained release");
+  expect(output).toContain("retained-release");
+
+  const result = await jsonStatus();
+  expect(
+    result.packageReleases
+      .map((release: { id: string; selected: boolean }) => [release.id, release.selected])
+      .toSorted(),
+  ).toEqual([
+    ["retained-release", false],
+    ["selected-release", true],
+  ]);
 });
 
 it.each([

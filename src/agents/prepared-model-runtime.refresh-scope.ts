@@ -25,7 +25,6 @@ import {
 } from "./prepared-model-runtime.owner.js";
 import { releasePreparedPluginPublication } from "./prepared-model-runtime.plugin-lifetime.js";
 import type {
-  PreparedModelCatalogInventory,
   PreparedModelRuntimeInput,
   PreparedModelRuntimeOwner,
   PreparedModelRuntimeRefreshOptions,
@@ -67,19 +66,20 @@ export function refreshCommittedProviderCatalogs(
   }
 }
 
-export function collectPreparedModelRuntimeInventories(
+export function collectConfiguredRefreshOwners(
   owners: Iterable<PreparedModelRuntimeOwner>,
-): Map<string, PreparedModelCatalogInventory> {
-  const inventories = new Map<string, PreparedModelCatalogInventory>();
+  agentIds: ReadonlySet<string> | undefined,
+): Map<string, PreparedModelRuntimeOwner> {
+  const configured = new Map<string, PreparedModelRuntimeOwner>();
   for (const owner of owners) {
-    if (owner.provenance === "configured" && owner.catalogInventory) {
-      inventories.set(
-        ownerKey({ ...owner.input, runtimePluginSelections: undefined }),
-        owner.catalogInventory,
-      );
+    if (
+      owner.provenance === "configured" &&
+      isPreparedModelRuntimeOwnerInRefreshScope(owner, agentIds)
+    ) {
+      configured.set(ownerKey({ ...owner.input, runtimePluginSelections: undefined }), owner);
     }
   }
-  return inventories;
+  return configured;
 }
 
 export function isPreparedModelRuntimeOwnerInRefreshScope(

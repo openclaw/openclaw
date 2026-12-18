@@ -34,6 +34,19 @@ function requirePrior(condition, reason) {
   }
 }
 
+function describeRestoreFailure(stage, error, fallbackReason = "request-failed") {
+  return {
+    stage,
+    reason:
+      error instanceof PriorRestoreError
+        ? error.message
+        : error instanceof SyntaxError
+          ? "invalid-metadata"
+          : fallbackReason,
+    status: error instanceof PriorRestoreError ? error.status : null,
+  };
+}
+
 async function readJson(
   fetchImpl,
   token,
@@ -207,6 +220,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const read = (endpoint) => readJson(fetchImpl, token, repository, endpoint, deadline);
   const comparisons = new Map();
+  let firstArtifactFailure = null;
   let stage = "consumer-run";
   try {
     const current = await read(
@@ -430,6 +444,11 @@ export async function restoreCiAdaptivePriors(options = {}) {
           bundle.candidates.push(...candidates);
         } catch (error) {
           bundle.fallbackReasons.push("prior-artifact-unavailable");
+          firstArtifactFailure ??= describeRestoreFailure(
+            "prior-artifact",
+            error,
+            "artifact-unavailable",
+          );
           if (error instanceof PriorRestoreError && error.message === "prior-tree-diff-too-large") {
             break;
           }
@@ -441,16 +460,10 @@ export async function restoreCiAdaptivePriors(options = {}) {
     }
   } catch (error) {
     bundle.fallbackReasons.push("restore-unavailable");
-    bundle.restoreFailure = {
-      stage,
-      reason:
-        error instanceof PriorRestoreError
-          ? error.message
-          : error instanceof SyntaxError
-            ? "invalid-metadata"
-            : "request-failed",
-      status: error instanceof PriorRestoreError ? error.status : null,
-    };
+    bundle.restoreFailure = describeRestoreFailure(stage, error);
+  }
+  if (bundle.candidates.length === 0) {
+    bundle.restoreFailure ??= firstArtifactFailure;
   }
   bundle.restoredAt = new Date().toISOString();
   bundle.fallbackReasons = [...new Set(bundle.fallbackReasons)];

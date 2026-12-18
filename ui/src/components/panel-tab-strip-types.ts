@@ -4,6 +4,7 @@ export type PanelTabStripTab<Content = unknown> = {
   label: string;
   title?: string | null;
   icon?: Content | null;
+  audio?: { muted: boolean; audible?: boolean; label: string; toggle: () => Promise<void> };
   statusLabel?: string | null;
   badge?: string | null;
   className?: string;

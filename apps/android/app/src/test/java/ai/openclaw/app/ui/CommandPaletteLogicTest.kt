@@ -87,8 +87,8 @@ class CommandPaletteLogicTest {
 
   @Test
   fun workspacePageRemainsReachableThroughPagesMenuAndSearchWithBackToOrigin() {
-    val page = nativeString("Dreaming")
-    val pageDescription = nativeString("Memory consolidation and dream diary.")
+    val page = nativeString("Usage")
+    val pageDescription = nativeString("Provider limits and quota health.")
     withShell(HomeDestination.Connect) { backDispatcher, assertRuntimeUnchanged ->
       composeRule.onNodeWithTag("sidebar-open-overview").performClick()
       composeRule.onNodeWithTag("sidebar-pages-menu").performClick()
@@ -167,7 +167,7 @@ class CommandPaletteLogicTest {
     assertEquals(providerSubtitle, categoryMatches.single { it.action == providerAction }.subtitle.resolveNativeText())
     val workspaceMatches = commandItems(query = nativeString("Workspace"), desktopObserveAvailable = false, providerSubtitle = providerSubtitle)
     assertTrue(workspaceMatches.any { it.action == CommandAction.Settings(SettingsRoute.CronJobs) })
-    assertTrue(workspaceMatches.any { it.action == CommandAction.Settings(SettingsRoute.Dreaming) })
+    assertTrue(workspaceMatches.any { it.action == CommandAction.Settings(SettingsRoute.Usage) })
     assertFalse(workspaceMatches.any { it.action == providerAction })
 
     // These destinations are outside the main Settings row group but still own routes.

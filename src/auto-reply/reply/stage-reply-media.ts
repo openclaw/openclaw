@@ -1,10 +1,15 @@
+import { resolveSessionPermissionCoreToolPolicy } from "../../agents/session-permission-exec-mode.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import type { RuntimeMsgContext, TemplateContext } from "../templating.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { stageSandboxMedia } from "./stage-sandbox-media.js";
 
 export async function stageReplyMedia(params: {
+  run: Pick<InternalGetReplyOptions, "operatorAuthority" | "admittedSessionSettings"> | undefined;
+  sourceInput?: SessionControllerInput;
   ctx: RuntimeMsgContext;
   sessionCtx: TemplateContext;
   cfg: OpenClawConfig;
@@ -53,13 +58,21 @@ export async function stageReplyMedia(params: {
       ).snapshot
     : undefined;
   assertCurrent();
+  const mode = (params.run?.admittedSessionSettings ?? sessionEntry)?.permissionMode;
+  const input = params.sourceInput;
+  const waitForTurn = () =>
+    input?.consumingTurnSettlement ?? input?.claim?.operation?.ownerSettlement;
   const result = await stageSandboxMedia({
+    turnSettled: input?.settlement.promise.then(waitForTurn, waitForTurn),
     ctx: params.ctx,
     sessionCtx: params.sessionCtx,
     cfg,
     agentId,
     sessionKey: params.sessionKey,
     workspaceDir: stagingWorkspaceDir,
+    requireWorkspaceOnly:
+      params.run?.operatorAuthority?.participationCeiling !== undefined ||
+      (mode !== undefined && resolveSessionPermissionCoreToolPolicy({ mode }).workspaceOnly),
     skillsSnapshot,
     abortSignal: params.abortSignal,
     assertCurrent,
