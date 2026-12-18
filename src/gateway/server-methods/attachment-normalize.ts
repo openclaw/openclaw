@@ -50,6 +50,9 @@ export function normalizeRpcAttachmentsToChatAttachments(
           ...(height !== undefined ? { height } : {}),
         };
       })
-      .filter((a) => a.content !== undefined || a.videoUploadId !== undefined) ?? []
+      .filter(
+        (a) =>
+          a.type === "native-audio" || a.content !== undefined || a.videoUploadId !== undefined,
+      ) ?? []
   );
 }

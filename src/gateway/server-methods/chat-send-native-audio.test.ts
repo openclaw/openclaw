@@ -13,6 +13,25 @@ import {
   attachmentParams,
   prepareAttachmentFixture,
 } from "./chat-send-attachments.test-support.js";
+import { normalizeChatSendRequest } from "./chat-send-request.js";
+
+it.each([false, true])(
+  "refuses an empty recording instead of sending the rest (sibling: %s)",
+  async (sibling) => {
+    const params = attachmentParams("missing-recording", "note.txt", "kept", { message: "Listen" });
+    const result = await normalizeChatSendRequest({
+      client: null,
+      params: {
+        ...params,
+        attachments: [
+          ...(sibling ? params.attachments : []),
+          { type: "native-audio", mimeType: "audio/wav" },
+        ],
+      },
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/recording/i) });
+  },
+);
 
 const wav = Buffer.from(
   "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",

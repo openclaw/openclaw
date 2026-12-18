@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
-import { setInternalSteeringPreparation } from "../../../packages/agent-core/src/internal-hooks.js";
+import {
+  separateRequestInputs,
+  setInternalSteeringPreparation,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   enqueueMessageInjection,
   MessageInjectionAcceptedUnconfirmedError,
@@ -10,6 +13,7 @@ import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.j
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import { attachRuntimePromptMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import { promptInputMedia } from "../../media/prompt-image-input.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
@@ -501,6 +505,9 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
                 throw error;
               }
             });
+          }
+          if (promptInputMedia({ media, userTurnTranscriptRecorder }).audio) {
+            separateRequestInputs.add(message);
           }
           notify = this.queueSteer(message, expandedText, timing);
           onAccepted?.();
