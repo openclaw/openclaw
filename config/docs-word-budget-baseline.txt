@@ -115,7 +115,7 @@ docs/gateway/local-models.md	44
 docs/gateway/logging.md	53
 docs/gateway/openshell.md	39
 docs/gateway/opentelemetry/model-calls-and-metrics.md	33
-docs/gateway/operator-scopes.md	133
+docs/gateway/operator-scopes.md	69
 docs/gateway/pairing.md	40
 docs/gateway/portals.md	46
 docs/gateway/postgresql.md	125
