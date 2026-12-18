@@ -847,7 +847,8 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 } finally {
                   unsubscribe();
                 }
-                releaseNativeSearchGate?.();
+                await withinTest(revokedChild.waitForExtinction(), signal);
+                assert.throws(() => process.kill(revokedPid, 0), { code: "ESRCH" });
                 const revoked = await pending;
                 expect(revoked.body.result?.isError, JSON.stringify(revoked.body)).toBe(true);
                 const revokedCalls = (await readCalls()).slice(beforeRevocation.length);
@@ -856,8 +857,6 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                   { model: nativeModel, tools: "WebSearch", profile: "native" },
                 ]);
                 expect(fetches).toBe(1);
-                await withinTest(revokedChild.waitForExtinction(), signal);
-                assert.throws(() => process.kill(revokedPid, 0), { code: "ESRCH" });
                 await expect(
                   research({ action: "result", jobId: revocationJobId }),
                 ).resolves.toMatchObject({ jobId: revocationJobId, state: "paused" });

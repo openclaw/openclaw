@@ -527,6 +527,11 @@ describe("operator model policy on plugin completions", () => {
           ),
         ),
       );
+    mocks.isolated.mockImplementationOnce(async (params) => {
+      expect(authorizeNativeWebSearch).toHaveBeenCalled();
+      params.assertCurrent?.();
+      return isolatedAnswer();
+    });
     await expect(invoke("test-plugin", nativeSearchRequest())).resolves.toMatchObject({
       text: "Allowed answer.",
     });

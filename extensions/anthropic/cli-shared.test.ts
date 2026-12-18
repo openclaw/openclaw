@@ -373,7 +373,7 @@ describe("resolveClaudeCliExecutionArgs", () => {
     );
   });
 
-  it("forces isolated no-tool one-shot args for side-question execution", () => {
+  it("enforces isolated tool boundaries for side-question execution", () => {
     expect(
       executionArgs({
         modelId: "claude-opus-4-7",
@@ -397,6 +397,21 @@ describe("resolveClaudeCliExecutionArgs", () => {
         "--max-turns 1 --permission-mode default",
       ),
     ]);
+    for (const denied of [
+      ["--disallowedTools", "WebSearch", "Bash"],
+      ["--disallowed-tools=WebSearch,Bash"],
+    ]) {
+      const native = executionArgs({
+        executionMode: "side-question",
+        nativeWebSearch: true,
+        baseArgs: ["-p", ...denied],
+        toolAvailability: { native: ["WebSearch"], openClaw: [] },
+      });
+      expect(native[native.indexOf("--tools") + 1]).toBe("WebSearch");
+      expect(native[native.indexOf("--disallowedTools") + 1]?.split(",")).toEqual(
+        expect.arrayContaining(["WebSearch", "Bash", "mcp__*"]),
+      );
+    }
   });
 });
 
