@@ -365,17 +365,23 @@ export function compactTestObservations(observations) {
   if (lists.reduce((total, list) => total + list.length, 0) > maxDependencyEdges) {
     return compact;
   }
-  const unique = [...new Map(lists.map((list) => [JSON.stringify(list), list])).values()].toSorted(
-    (left, right) => {
-      for (let index = 0; index < Math.min(left.length, right.length); index++) {
-        if (left[index] !== right[index]) {
-          return left[index] - right[index];
-        }
+  const uniqueByContent = new Map();
+  const canonicalLists = new Map();
+  for (const list of lists) {
+    const key = JSON.stringify(list);
+    const canonical = uniqueByContent.get(key) ?? list;
+    uniqueByContent.set(key, canonical);
+    canonicalLists.set(list, canonical);
+  }
+  const unique = [...uniqueByContent.values()].toSorted((left, right) => {
+    for (let index = 0; index < Math.min(left.length, right.length); index++) {
+      if (left[index] !== right[index]) {
+        return left[index] - right[index];
       }
-      return left.length - right.length;
-    },
-  );
-  const references = new Map(unique.map((list, index) => [JSON.stringify(list), index]));
+    }
+    return left.length - right.length;
+  });
+  const references = new Map(unique.map((list, index) => [list, index]));
   let previous = [];
   const dependencySets = unique.map((list) => {
     let prefix = 0;
@@ -403,7 +409,7 @@ export function compactTestObservations(observations) {
           : {
               ...file,
               dependencies: null,
-              dependencySet: references.get(JSON.stringify(file.dependencies)),
+              dependencySet: references.get(canonicalLists.get(file.dependencies)),
             },
       ),
     })),
