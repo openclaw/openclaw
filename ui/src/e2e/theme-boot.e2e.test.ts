@@ -2,7 +2,9 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { renderPublicSessionDocument } from "../../../src/gateway/control-ui-public-session-render.js";
 import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
+import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
 import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import { normalizeThemePalette } from "../app/theme-palette.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
@@ -259,6 +261,51 @@ async function checkStartup({
 }
 
 suite.define(() => {
+  it("uses the saved palette foreground on public-reader actions", async () => {
+    const themeScript = await inlineControlUiDocumentTheme("/* control-ui-document-theme */");
+    await suite.withPage(
+      { ...browserOptions, colorScheme: "dark", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const url = `${suite.server.baseUrl}chat/main/theme-proof-reader`;
+        await page.route(url, (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: renderPublicSessionDocument({
+              title: "Field notes",
+              messages: [],
+              truncated: false,
+              latestUrl: "/chat/main/theme-proof-reader",
+              cardUrl: "/card.png",
+              assetBasePath: "",
+              themeScript,
+            }),
+          }),
+        );
+        for (const saved of [false, true]) {
+          if (saved) {
+            await page.addInitScript(() => {
+              localStorage.setItem(
+                "openclaw.control.settings.v1",
+                JSON.stringify({ theme: "beacon", themeMode: "dark" }),
+              );
+            });
+          }
+          await page.goto(url);
+          expect(
+            await page.locator(".reader-actions .primary").evaluate((button) => {
+              const style = getComputedStyle(button);
+              return { background: style.backgroundColor, foreground: style.color };
+            }),
+          ).toEqual(
+            saved
+              ? { background: "rgb(255, 194, 51)", foreground: "rgb(0, 0, 0)" }
+              : { background: "rgb(205, 53, 53)", foreground: "rgb(255, 255, 255)" },
+          );
+        }
+      },
+    );
+  });
+
   it("keeps the restored canvas visible while warm chat content is held", async () => {
     let releaseAppScripts = () => {};
     const appScriptsReady = new Promise<void>((resolve) => {
