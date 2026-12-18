@@ -35,6 +35,7 @@ import { computeJobNextRunAtMs } from "./jobs-scheduling.js";
 import { stop } from "./ops-lifecycle.js";
 import { update } from "./ops-mutations.js";
 import { run as runManualCronJob } from "./ops-run.js";
+import { waitForCronJobRun } from "./run-queue.js";
 import type { CronServiceDeps, CronServiceState } from "./state.js";
 import { executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
@@ -235,9 +236,8 @@ describe("cron service timer regressions", () => {
     await running;
     runner.release();
     await vi.advanceTimersByTimeAsync(0);
-    await vi.waitFor(() =>
-      expect(jobState(state, job.id)).toMatchObject({ lastStatus: "error", lastError: CANCELLED }),
-    );
+    await waitForCronJobRun(state, job.id);
+    expect(jobState(state, job.id)).toMatchObject({ lastStatus: "error", lastError: CANCELLED });
     expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
   });
 
@@ -280,12 +280,10 @@ describe("cron service timer regressions", () => {
       await vi.advanceTimersByTimeAsync(0);
       await Promise.resolve();
       if (cancelledRunId) {
-        await vi.waitFor(() =>
-          expect(
-            readCronRunRecordsForTests(job.id).find((entry) => entry.runId === cancelledRunId)
-              ?.error,
-          ).toBe(CANCELLED),
-        );
+        await waitForCronJobRun(state, job.id);
+        expect(
+          readCronRunRecordsForTests(job.id).find((entry) => entry.runId === cancelledRunId)?.error,
+        ).toBe(CANCELLED);
         expect(jobState(state, job.id).lastError).toBe(CANCELLED);
       }
       if (reason === "restart generation") {
@@ -500,10 +498,12 @@ describe("cron service timer regressions", () => {
       nextRunner.release();
       await Promise.all([active, queued]);
       expect(notice).toHaveBeenCalledOnce();
-      await vi.waitFor(() => expect(jobState(state, stalled.id).lastStatus).toBe("error"));
+      await waitForCronJobRun(state, stalled.id);
+      expect(jobState(state, stalled.id).lastStatus).toBe("error");
       expect(jobState(state, next.id).lastStatus).toBe("ok");
       if (parallel) {
-        await vi.waitFor(() => expect(jobState(state, last.id).lastStatus).toBe("error"));
+        await waitForCronJobRun(state, last.id);
+        expect(jobState(state, last.id).lastStatus).toBe("error");
         expect(notice).toHaveBeenCalledWith(
           expect.objectContaining({
             job: expect.objectContaining({ id: expect.stringMatching(/stalled$/) }),

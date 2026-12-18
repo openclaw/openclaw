@@ -19,6 +19,7 @@ import type { CronJob } from "../types.js";
 import { getSuspensionVisibleCronTaskRunCount } from "./active-run-cancellation.js";
 import { resetActiveCronTaskRunsForTests } from "./active-run-cancellation.test-support.js";
 import { stop } from "./ops-lifecycle.js";
+import { waitForCronJobRun } from "./run-queue.js";
 import type { CronServiceDeps, CronServiceState } from "./state.js";
 import { executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
@@ -120,12 +121,11 @@ async function settleRunner(
   runner: ReturnType<typeof pendingRunner>,
 ) {
   runner.result.resolve(done);
-  await vi.waitFor(() => {
-    expect(
-      inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
-    ).toBeUndefined();
-    expect(requireJob(state, job.id).state.runningAtMs).toBeUndefined();
-  });
+  await waitForCronJobRun(state, job.id);
+  expect(
+    inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
+  ).toBeUndefined();
+  expect(requireJob(state, job.id).state.runningAtMs).toBeUndefined();
 }
 
 it.each([false, true])(
