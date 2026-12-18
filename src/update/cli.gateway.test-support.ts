@@ -166,13 +166,14 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     }
   }
 
-  it.for(["update.run", "gateway.restart.request"] as const)(
-    "reuses progress sockets and prepared auth while following %s",
-    async (restartMethod, { signal }) => {
+  it.for(["steady", "restart", "stalled read"] as const)(
+    "reuses progress sockets and prepared auth while following an update (%s)",
+    async (scenario, { signal }) => {
       const sockets: WebSocket[] = [];
       const closed = new Map<WebSocket, Promise<unknown[]>>();
       let running: UpdateRunRecord;
-      const restart = restartMethod === "gateway.restart.request";
+      const restartMethod = scenario === "restart" ? "gateway.restart.request" : "update.run";
+      const recovers = scenario !== "steady";
       await withWireGateway(
         {
           restartMethod,
@@ -184,9 +185,11 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
             if (!closed.has(ws)) {
               closed.set(ws, once(ws, "close"));
             }
-            if (restart && sockets.length === 3) {
-              ws.close(1012, "Gateway restarting");
-            } else if (sockets.length < (restart ? 5 : 3)) {
+            if (recovers && sockets.length === 3) {
+              if (scenario === "restart") {
+                ws.close(1012, "Gateway restarting");
+              }
+            } else if (sockets.length < (recovers ? 5 : 3)) {
               sendMinimalGatewayResponse(ws, id, { run: running });
             } else {
               return false;
@@ -196,17 +199,19 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
         },
         async (peer) => {
           running = { ...peer.output, status: "running", phase: "staging" };
-          await peer.update();
+          await peer.update(scenario === "stalled read" ? { timeoutMs: 30_000 } : {});
           await withinTest(Promise.all(closed.values()), signal);
           expect(peer.requests).toEqual([restartMethod, ...sockets.map(() => "update.runs.get")]);
-          expect(sockets).toHaveLength(restart ? 5 : 3);
+          expect(sockets).toHaveLength(recovers ? 5 : 3);
           expect(new Set(sockets.slice(0, 3)).size).toBe(1);
-          if (restart) {
+          if (recovers) {
             expect(sockets[3]).not.toBe(sockets[0]);
             expect(sockets[4]).toBe(sockets[3]);
           }
-          expect(peer.receipts[0]?.params).not.toHaveProperty("timeoutMs");
-          expect(peer.tokens).toEqual(Array(restart ? 3 : 2).fill("wire-test-token"));
+          if (scenario !== "stalled read") {
+            expect(peer.receipts[0]?.params).not.toHaveProperty("timeoutMs");
+          }
+          expect(peer.tokens).toEqual(Array(recovers ? 3 : 2).fill("wire-test-token"));
           expect(peer.tokenReads()).toBe(1);
           expect(peer.json).toEqual([peer.output]);
           expect(process.exitCode).toBe(0);
