@@ -268,7 +268,11 @@ export function replaceSystemdServiceExecStart(
 }
 
 export function parseSystemdExecStart(value: string): string[] {
-  return splitSystemdEnvironmentWords(value);
+  return splitArgsPreservingQuotes(value, {
+    escapeMode: "backslash-c-unescape",
+    quoteChars: ['"', "'"],
+    quoteStart: "item-start",
+  });
 }
 
 export function splitSystemdEnvironmentWords(value: string): string[] {
