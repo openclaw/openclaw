@@ -366,6 +366,45 @@ describe("adaptive CI prior restore", () => {
     }
   });
 
+  it.each([
+    { endpoint: "artifacts/102", status: 401 },
+    { endpoint: "artifacts/102", status: 403 },
+    { endpoint: "artifacts/102", status: 429 },
+    { endpoint: "jobs/1002", status: 429 },
+    { endpoint: "artifacts/102", status: 503 },
+  ])("stops all probes after backoff from $endpoint ($status)", async ({ endpoint, status }) => {
+    const f = fixture({
+      artifacts: 3,
+      status: "in_progress",
+      conclusion: null,
+      producerJobId: 1000,
+    });
+    let stopped = false;
+    const after: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (stopped) after.push(url.pathname);
+      if (url.pathname.endsWith(`/actions/${endpoint}`)) {
+        stopped = true;
+        return new Response("unavailable", {
+          status,
+          headers: status >= 429 ? { "retry-after": "60" } : {},
+        });
+      }
+      return f.fetchImpl(input, init);
+    };
+    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
+    expect(stopped).toBe(true);
+    expect(after).toEqual([]);
+    expect(bundle.candidates).toEqual([]);
+    expect(bundle.restoreFailure).toEqual({
+      stage: "prior-artifact",
+      reason: "metadata-unavailable",
+      status,
+    });
+    expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
+  });
+
   it.each([false, true])("prefers broader archives (invalid sizes=%s)", async (invalidSizes) => {
     const f = fixture({ artifacts: 3 });
     const broad = makeStoredZip({

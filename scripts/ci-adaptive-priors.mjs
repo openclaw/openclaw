@@ -218,7 +218,25 @@ export async function restoreCiAdaptivePriors(options = {}) {
     bundle.fallbackReasons.push("restore-context-unavailable");
     return bundle;
   }
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const transport = options.fetchImpl ?? fetch;
+  let requestFailure = null;
+  const fetchImpl = async (input, init) => {
+    if (requestFailure) {
+      throw requestFailure;
+    }
+    const response = await transport(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    if (
+      response.status === 429 ||
+      (!response.ok && response.headers.has("retry-after")) ||
+      (url.startsWith("https://api.github.com/") && [401, 403].includes(response.status))
+    ) {
+      requestFailure = new PriorRestoreError("metadata-unavailable", response.status);
+      await response.body?.cancel().catch(() => {});
+      throw requestFailure;
+    }
+    return response;
+  };
   const read = (endpoint) => readJson(fetchImpl, token, repository, endpoint, deadline);
   const comparisons = new Map();
   let firstArtifactFailure = null;
@@ -277,11 +295,8 @@ export async function restoreCiAdaptivePriors(options = {}) {
           "artifact-list-incomplete",
         );
       } catch (error) {
-        if (
-          Date.now() >= deadline ||
-          (error instanceof PriorRestoreError && [401, 403, 429].includes(error.status))
-        ) {
-          throw error;
+        if (requestFailure || Date.now() >= deadline) {
+          throw requestFailure ?? error;
         }
         bundle.fallbackReasons.push("prior-artifact-unavailable");
         firstArtifactFailure ??= describeRestoreFailure("prior-artifact-list", error);
@@ -315,6 +330,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
           break;
         }
         try {
+          stage = "prior-artifact";
           const producerJobId = artifact.name.match(/-job-([0-9]+)$/u)?.[1];
           const { archiveBytes } = await downloadActionsArtifactArchive({
             token,
@@ -478,6 +494,9 @@ export async function restoreCiAdaptivePriors(options = {}) {
           requirePrior(Date.now() < deadline, "deadline-exceeded");
           bundle.candidates.push(...candidates);
         } catch (error) {
+          if (requestFailure || Date.now() >= deadline) {
+            throw requestFailure ?? error;
+          }
           bundle.fallbackReasons.push("prior-artifact-unavailable");
           firstArtifactFailure ??= describeRestoreFailure(
             "prior-artifact",
