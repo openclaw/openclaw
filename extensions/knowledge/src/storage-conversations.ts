@@ -20,6 +20,7 @@ import {
   ConversationPlanInput,
   FinishConversationInput,
   REMEMBER_EXCERPT_MAX_BYTES,
+  REMEMBER_ATTRIBUTION_MAX_CHARS,
 } from "./remember-contract.js";
 import { planRemember, claimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
@@ -376,6 +377,7 @@ export class StorageConversations extends StorageIngestion {
     listedAt?: number,
     recoverOnly = false,
     sourceWindow?: ConversationSourceWindow,
+    lessonAttributions?: string[],
   ): Promise<Receipt & { alreadyPublished?: true }> {
     if (
       !Check(FinishConversationInput, input) ||
@@ -398,6 +400,16 @@ export class StorageConversations extends StorageIngestion {
           (sourceWindow.start > 0 && !sourceWindow.previousRequestId) ||
           (sourceWindow.previousRequestId !== undefined &&
             !Check(requestIdSchema, sourceWindow.previousRequestId)))) ||
+      (lessonAttributions !== undefined &&
+        (!sourceWindow ||
+          !Array.isArray(lessonAttributions) ||
+          lessonAttributions.length !== input.lessons.length ||
+          lessonAttributions.some(
+            (attribution) =>
+              typeof attribution !== "string" ||
+              !attribution.trim() ||
+              attribution.length > REMEMBER_ATTRIBUTION_MAX_CHARS,
+          ))) ||
       input.lessons.some(
         (lesson) =>
           !lesson.text.trim() ||
@@ -421,10 +433,32 @@ export class StorageConversations extends StorageIngestion {
         operation: "finishConversation",
         input,
         ...(sourceWindow ? { sourceWindow } : {}),
+        ...(lessonAttributions ? { lessonAttributions } : {}),
       }),
     );
+    const when = new Date(input.through).toISOString();
+    const attribution =
+      input.sessionKey +
+      " through " +
+      when +
+      (sourceWindow
+        ? " (revision " +
+          sourceWindow.revision +
+          ", rendered offsets " +
+          sourceWindow.start +
+          "–" +
+          sourceWindow.end +
+          ")"
+        : "");
+    const attributions = lessonAttributions?.map((lesson) => attribution + "; " + lesson);
+    if (attributions?.some((value) => value.length > REMEMBER_ATTRIBUTION_MAX_CHARS)) {
+      throw new Error("History lesson attribution exceeds the retained evidence limit.");
+    }
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
+    if (prior && sourceWindow) {
+      this.checkReplay(prior, intent);
+    }
     let published: (Receipt & { alreadyPublished: true }) | undefined;
     if (publishedWindow(prior, access.agentId, input.sessionKey, input.through)) {
       const original = this.mutation(access, requestId).receipt;
@@ -442,20 +476,6 @@ export class StorageConversations extends StorageIngestion {
       this.checkReplay(prior, intent);
       return this.resume(access, requestId);
     }
-    const when = new Date(input.through).toISOString();
-    const attribution =
-      input.sessionKey +
-      " through " +
-      when +
-      (sourceWindow
-        ? " (revision " +
-          sourceWindow.revision +
-          ", rendered offsets " +
-          sourceWindow.start +
-          "–" +
-          sourceWindow.end +
-          ")"
-        : "");
     const { checkpoint, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
@@ -558,11 +578,11 @@ export class StorageConversations extends StorageIngestion {
       return refreshed.state === "published" ? published : refreshed;
     }
     const uploads = await this.attachMany(
-      excerpts.map(({ lesson, id }) => ({
+      excerpts.map(({ lesson, id, n }) => ({
         requestId: id,
         filename: "excerpt.txt",
         mediaType: "text/plain",
-        attribution,
+        attribution: attributions?.[n] ?? attribution,
         offset: 0,
         final: true,
         data: Buffer.from(lesson.excerpt).toString("base64"),
@@ -585,7 +605,7 @@ export class StorageConversations extends StorageIngestion {
           lesson,
           item,
           { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
-          attribution,
+          attributions?.[n] ?? attribution,
         ),
       });
     }

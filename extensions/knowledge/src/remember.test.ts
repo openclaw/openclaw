@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { copyFile, readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
+import { buildSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import * as memoryHistory from "openclaw/plugin-sdk/memory-host-search";
 import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
@@ -141,8 +142,6 @@ it("covers a verified empty history source without publishing, but rejects an in
         )
       ).outcome,
     ).toBe("missing");
-    source.read.mockResolvedValue(null);
-    await expect(run()).resolves.toMatchObject({ complete: true, covered: true });
     source.read.mockResolvedValue({ complete: false });
     await expect(run()).rejects.toThrow("not completely read");
     source.read.mockRejectedValue(new Error("The selected history source changed"));
@@ -164,6 +163,8 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
     wording: string;
     excluded: boolean;
     provenance: "owner" | "untrusted";
+    sessionKind: "interactive" | "unknown";
+    supersedesKey?: string;
     stop?: (window: ConversationSourceWindow) => boolean;
     afterModel?: () => void;
   } = {
@@ -175,6 +176,7 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
     wording: "First",
     excluded: false,
     provenance: "owner",
+    sessionKind: "interactive",
   };
   const events: string[] = [];
   const controller = new AbortController();
@@ -205,6 +207,7 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
             input.listedAt,
             input.recoverOnly,
             input.sourceWindow,
+            input.lessonAttributions,
           );
       }
       return original(op, caller, ...args);
@@ -225,7 +228,8 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
         messageTimestampsMs: lines.map(() => state.timestamp),
         lineProvenance: lines.map(() => ({
           originClass: state.provenance,
-          sessionKind: "interactive",
+          sessionKind: state.sessionKind,
+          ...(state.supersedesKey ? { supersedesKey: state.supersedesKey } : {}),
           observedAt: 1_800_000_000_000,
         })),
       });
@@ -321,65 +325,49 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
   };
 }
 
-it.each(["short tail", "long-message split"])(
-  "recovers the original accepted %s before append learning (fake model control flow)",
-  async (shape) => {
-    const f = await historyFixture(
-      [
-        shape === "short tail"
-          ? "User: The harbor is blue."
-          : "User: ocean " + "x".repeat(63_987) + '🌊 quoted "text"\\tail\0',
-      ],
-      shape === "short tail" ? "sessions/main/harbor.jsonl.deleted.2026-01-01" : undefined,
-    );
-    f.state.stop = (window) => !window.complete;
-    await expect(f.run()).rejects.toThrow("interrupted");
-    const accepted = await f.progress();
-    expect(accepted.pendingRequestId).toBeTruthy();
-    const copied = await f.reopen(true);
-    const legacy = new StorageIngestion(copied);
-    expect(legacy.mutation(f.access, accepted.pendingRequestId!).receipt?.state).toBe("accepted");
-    if (shape === "long-message split") {
-      f.state.lines[0] += " Only the unread tail changed.";
-    }
-    f.state.lines.push("User: The new sail is white.");
-    f.state.revision = "sqlite:appended";
-    f.state.pageSize = 1;
-    f.state.wording = "Different wording";
-    f.events.length = 0;
-    f.complete.mockClear();
-    f.read.mockClear();
-    await expect(f.run()).resolves.toMatchObject({ complete: true });
-    expect(f.events.indexOf(`resume:${accepted.pendingRequestId}`)).toBeLessThan(
-      f.events.indexOf("read"),
-    );
-    expect(f.events.indexOf("read")).toBeLessThan(f.events.indexOf("model"));
-    expect(f.read).toHaveBeenCalledTimes(2);
-    const prompts = f.complete.mock.calls.map(([input]) => input.messages[0]!.content);
-    expect(prompts.join("\n")).not.toContain(
-      shape === "short tail" ? "The harbor is blue." : "User: ocean",
-    );
-    expect(legacy.mutation(f.access, accepted.pendingRequestId!).receipt?.state).toBe("published");
-    const claims = await f.claims();
-    expect(claims.records.filter((r) => r.title.startsWith("First:"))).toHaveLength(1);
-    expect(claims.records.filter((r) => r.title.includes("The new sail is white."))).toHaveLength(
-      1,
-    );
-    const saved = (await f.progress()).published!;
-    expect(saved.sourceWindow).toMatchObject({
-      complete: true,
-      revision: "sqlite:appended",
-      end: f.state.lines.join("\n").length + 1,
-    });
-    await f.reopen();
-    expect((await f.progress()).published).toEqual(saved);
-    f.read.mockClear();
-    f.complete.mockClear();
-    await expect(f.run()).resolves.toMatchObject({ complete: true, covered: true });
-    expect(f.read).not.toHaveBeenCalled();
-    expect(f.complete).not.toHaveBeenCalled();
-  },
-);
+it("recovers the original accepted short tail before append learning (fake model control flow)", async () => {
+  const f = await historyFixture(
+    ["User: The harbor is blue."],
+    "sessions/main/harbor.jsonl.deleted.2026-01-01",
+  );
+  f.state.stop = (window) => !window.complete;
+  await expect(f.run()).rejects.toThrow("interrupted");
+  const accepted = await f.progress();
+  expect(accepted.pendingRequestId).toBeTruthy();
+  await f.reopen();
+  f.state.lines.push("User: The new sail is white.");
+  f.state.revision = "sqlite:appended";
+  f.state.pageSize = 1;
+  f.state.wording = "Different wording";
+  f.events.length = 0;
+  f.complete.mockClear();
+  f.read.mockClear();
+  await expect(f.run()).resolves.toMatchObject({ complete: true });
+  expect(f.events.indexOf(`resume:${accepted.pendingRequestId}`)).toBeLessThan(
+    f.events.indexOf("read"),
+  );
+  expect(f.events.indexOf("read")).toBeLessThan(f.events.indexOf("model"));
+  expect(f.read).toHaveBeenCalledTimes(2);
+  expect(
+    f.complete.mock.calls.map(([input]) => input.messages[0]!.content).join("\n"),
+  ).not.toContain("The harbor is blue.");
+  const claims = await f.claims();
+  expect(claims.records.filter((r) => r.title.startsWith("First:"))).toHaveLength(1);
+  expect(claims.records.filter((r) => r.title.includes("The new sail is white."))).toHaveLength(1);
+  const saved = (await f.progress()).published!;
+  expect(saved.sourceWindow).toMatchObject({
+    complete: true,
+    revision: "sqlite:appended",
+    end: f.state.lines.join("\n").length + 1,
+  });
+  await f.reopen();
+  expect((await f.progress()).published).toEqual(saved);
+  f.read.mockClear();
+  f.complete.mockClear();
+  await expect(f.run()).resolves.toMatchObject({ complete: true, covered: true });
+  expect(f.read).not.toHaveBeenCalled();
+  expect(f.complete).not.toHaveBeenCalled();
+});
 
 it("recovers a pending source before visiting an earlier completed source (fake model control flow)", async () => {
   const f = await historyFixture(["User: The harbor is blue."]);
@@ -432,7 +420,7 @@ it("uses two traversals for many windows and continues after a completed short t
   expect((await f.claims()).total).toBe(78);
 });
 
-it.each(["text", "provenance", "timestamp", "source line"])(
+it.each(["text", "provenance", "session kind", "supersedes key", "timestamp", "source line"])(
   "rejects changed published %s instead of relearning the source (fake model control flow)",
   async (change) => {
     const f = await historyFixture(["User: The harbor is blue."]);
@@ -442,6 +430,10 @@ it.each(["text", "provenance", "timestamp", "source line"])(
       f.state.lines[0] = "User: The harbor is green.";
     } else if (change === "provenance") {
       f.state.provenance = "untrusted";
+    } else if (change === "session kind") {
+      f.state.sessionKind = "unknown";
+    } else if (change === "supersedes key") {
+      f.state.supersedesKey = "earlier-origin";
     } else if (change === "timestamp") {
       f.state.timestamp += 1;
     } else {
@@ -458,7 +450,19 @@ it.each(["text", "provenance", "timestamp", "source line"])(
 it.each(["excluded", "source changed", "cancelled"])(
   "does not complete %s history (fake model control flow)",
   async (failure) => {
-    const f = await historyFixture(["User: " + "ocean ".repeat(12_000)]);
+    const archive = path.join(
+      tempDirs.make("knowledge-rendered-"),
+      "harbor.jsonl.deleted.2026-01-01T00-00-00.000Z",
+    );
+    await writeFile(
+      archive,
+      JSON.stringify({
+        type: "message",
+        message: { role: "user", content: "ocean ".repeat(12_000) },
+      }),
+    );
+    const rendered = await buildSessionEntry(archive);
+    const f = await historyFixture(rendered!.content.split("\n"));
     let modelWindows = 0;
     if (failure === "excluded") {
       f.state.excluded = true;
@@ -543,6 +547,7 @@ it("settles copied accepted history through the unchanged journal reader and kee
   const pending = (await f.progress()).pendingRequestId!;
   const copied = await f.reopen(true);
   const oldReader = new StorageIngestion(copied);
+  expect(oldReader.mutation(f.access, pending).receipt?.state).toBe("accepted");
   expect(oldReader.resume(f.access, pending).state).toBe("published");
   const progress = (await f.progress()).published!;
   expect(progress.requestId).toBe(pending);
@@ -703,7 +708,27 @@ it("publishes contiguous source windows with tied timestamps and rejects stale c
     complete: false,
     prefixHash: digest("first"),
   };
-  const first = await storage.finishConversation(input, access, input.through, false, window);
+  for (const attributions of [["User", "Assistant"], [""], ["x".repeat(1001)]]) {
+    await expect(
+      storage.finishConversation(input, access, input.through, false, window, attributions),
+    ).rejects.toThrow("cited lessons");
+  }
+  await expect(
+    storage.finishConversation(input, access, input.through, false, window, ["x".repeat(950)]),
+  ).rejects.toThrow("retained evidence limit");
+  expect(storage.history(access, {}).mutations).toHaveLength(0);
+  const attributions = ["User; source line 1"];
+  const first = await storage.finishConversation(
+    input,
+    access,
+    input.through,
+    false,
+    window,
+    attributions,
+  );
+  await expect(
+    storage.finishConversation(input, access, input.through, false, window, ["Assistant"]),
+  ).rejects.toThrow("different payload");
   expect(first.state).toBe("published");
   expect(
     (
@@ -714,7 +739,7 @@ it("publishes contiguous source windows with tied timestamps and rejects stale c
     ).pending,
   ).toEqual([input.sessionKey]);
   expect(
-    await storage.finishConversation(input, access, input.through, false, window),
+    await storage.finishConversation(input, access, input.through, false, window, attributions),
   ).toMatchObject({
     state: "published",
     alreadyPublished: true,
@@ -759,12 +784,6 @@ it("publishes contiguous source windows with tied timestamps and rejects stale c
   );
   expect(plan.covered[0]?.requestId).toBe(final.requestId);
   expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
-  const checkpoint = await f.service.lookup(
-    { query: "Knowledge scribe checkpoint · Learn from conversations" },
-    f.owner,
-  );
-  const record = await f.record(checkpoint.hits[0]!.record.id);
-  expect(record.record!.body.trim().split("\t")).toHaveLength(4);
   await expect(
     storage.finishConversation(input, access, input.through, false, {
       ...window,

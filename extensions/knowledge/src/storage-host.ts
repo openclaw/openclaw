@@ -94,6 +94,7 @@ export const operations = {
       listedAt?: number;
       recoverOnly: boolean;
       sourceWindow?: Parameters<Storage["finishConversation"]>[4];
+      lessonAttributions?: Parameters<Storage["finishConversation"]>[5];
     },
   ) =>
     budgeted(
@@ -103,6 +104,7 @@ export const operations = {
         window.listedAt,
         window.recoverOnly,
         window.sourceWindow,
+        window.lessonAttributions,
       ),
     ),
   remember: (
