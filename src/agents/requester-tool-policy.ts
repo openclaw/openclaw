@@ -22,7 +22,7 @@ import {
   resolveDelegatedExecutionToolPolicy,
   type DelegatedToolPolicy,
 } from "./delegated-tool-policy.js";
-import type { RequesterOrigin } from "./requester-origin.js";
+import { NO_REQUESTER_SENDER, type RequesterOrigin } from "./requester-origin.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { resolveSenderToolPolicy } from "./sender-tool-policy.js";
@@ -90,6 +90,7 @@ export function isInternalOwnerRequester(params: {
 type RequesterToolPolicyParams = {
   runId?: string;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   conversationId?: string | null;
   chatType?: string;
   config?: OpenClawConfig;
@@ -313,7 +314,40 @@ function resolveDelegatedPolicy(
   return { delegated: false };
 }
 
+function intersectToolPolicies(
+  policy: SandboxToolPolicy | undefined,
+  ceiling: SandboxToolPolicy | undefined,
+): SandboxToolPolicy | undefined {
+  if (!policy || !ceiling) {
+    return policy ?? ceiling;
+  }
+  const limits = [policy.allow, ceiling.allow].flatMap((allow) =>
+    allow ? (readToolAllowlistIntersection(allow) ?? [allow]) : [],
+  );
+  const deny = [...(policy.deny ?? []), ...(ceiling.deny ?? [])];
+  return {
+    ...(limits.length > 0 ? { allow: attachToolAllowlistIntersection(limits.flat(), limits) } : {}),
+    ...(deny.length > 0 ? { deny } : {}),
+  };
+}
+
 export function resolveRequesterConversationToolPolicy(
+  params: RequesterToolPolicyParams,
+): SandboxToolPolicy | undefined {
+  const policy = resolveConversationToolPolicy(params);
+  const ceiling = params.toolPolicyCeilingOrigin;
+  return ceiling
+    ? intersectToolPolicies(
+        policy,
+        resolveConversationToolPolicy({
+          config: params.config,
+          requesterOrigin: { ...ceiling, ...NO_REQUESTER_SENDER },
+        }),
+      )
+    : policy;
+}
+
+function resolveConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
   const requester = params.requesterOrigin ?? params;
