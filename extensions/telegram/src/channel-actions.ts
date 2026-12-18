@@ -322,12 +322,12 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
   },
   resolveCliActionRequest: ({ action, args }) => {
     if (action === threadActions.list) {
-      const target = telegramThreadParent(readStringParam(args, "target", { required: true }));
       if (args.guildId || args.channelId || args.includeArchived || args.before) {
         throw new Error(
           "Use a numeric parent chat as --target for Telegram thread list. Use --page-token for additional results.",
         );
       }
+      const target = telegramThreadParent(readStringParam(args, "target", { required: true }));
       return { action, args: { ...args, target } };
     }
     if (isTelegramThreadControl(action)) {

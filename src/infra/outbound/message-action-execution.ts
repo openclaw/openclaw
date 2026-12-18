@@ -438,17 +438,6 @@ export async function executeMessagePlugin(
     };
   }
 
-  if (
-    action === "thread-list" &&
-    ctx.gateway &&
-    input.conversationReadOrigin === "direct-operator" &&
-    normalizeOptionalString(params.to) &&
-    channelPlugin.directory?.prepareThreadListing
-  ) {
-    const { listKnownThreads } = await import("./message-thread-directory.js");
-    return listKnownThreads({ ...ctx, gateway: ctx.gateway });
-  }
-
   if (!channelPlugin.actions?.handleAction) {
     throw new Error(`Message action ${action} not supported for channel ${channel}.`);
   }

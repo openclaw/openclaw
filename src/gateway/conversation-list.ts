@@ -124,6 +124,7 @@ export async function runGatewayConversationList(params: {
   }
   const scope = await prepareConversationRegistryScope(params);
   let listing: ThreadListing | undefined;
+  let canAcknowledgeNotice = false;
   const assertScopeCurrent = () => {
     if (params.readCurrentConfig && params.readCurrentConfig() !== params.config) {
       throw new Error(
@@ -189,6 +190,7 @@ export async function runGatewayConversationList(params: {
             await directory.acknowledgeThreadNotice({ ...request, operatorId: params.operatorId });
             return { conversations: [] };
           }
+          canAcknowledgeNotice = Boolean(directory.acknowledgeThreadNotice);
           listing = await directory.prepareThreadListing?.({ ...request, agentId: params.agentId });
           assertScopeCurrent();
           if (!listing) {
@@ -395,7 +397,13 @@ export async function runGatewayConversationList(params: {
         reportFailure("Failed to save thread directory progress", error);
       }
     }
-    if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
+    if (
+      threads.notice === "show" &&
+      params.operatorId &&
+      canAcknowledgeNotice &&
+      listing.notice &&
+      result.threads
+    ) {
       try {
         const notice = await listing.notice({ operatorId: params.operatorId });
         if (notice) {
