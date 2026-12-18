@@ -497,17 +497,18 @@ async function overlappingSends(second: string) {
     return sendQueuedChatMessage(host, item.id, { allowActiveRunSend: true });
   };
   const firstSend = admit("first-input", "First input");
-  let secondSend: Promise<unknown> | undefined;
+  const sends = [firstSend];
   onTestFinished(async () => {
     firstAck.resolve({ status: "started", runId: "first-run" });
     secondAck.resolve({ status: "started", runId: "second-run" });
-    await Promise.all([firstSend, secondSend]);
+    await Promise.all(sends);
   });
   await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1));
   const firstScope = host.chatSendingScopeKey;
   host.sessionKey = second;
   host.currentSessionId = "second-session";
-  secondSend = admit("second-input", "Second input");
+  const secondSend = admit("second-input", "Second input");
+  sends.push(secondSend);
   await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(2));
   const requests = chat.requestCalls(host.request, "chat.send");
   expect(

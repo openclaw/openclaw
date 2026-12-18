@@ -27,9 +27,20 @@ import { beginChatSending } from "./chat-send-state.ts";
 
 it("keeps a newer send busy when a delayed redirect is acknowledged", async () => {
   const ack = createDeferred<{ status: string; runId: string }>();
-  const host = makeChatHost({ requestHandlers: { "chat.send": () => ack.promise } });
+  const host = makeChatHost({
+    requestHandlers: { "chat.send": () => ack.promise },
+    renderLifecycle: {
+      afterCommit: (_effect, onCancel) => {
+        onCancel?.();
+        return () => undefined;
+      },
+    },
+  });
   const redirect = dispatchChatSlashCommand(host, "redirect", "Change direction");
-  onTestFinished(() => ack.resolve({ status: "started", runId: "redirect-run" }));
+  onTestFinished(async () => {
+    ack.resolve({ status: "started", runId: "redirect-run" });
+    await redirect;
+  });
   await vi.waitFor(() =>
     expect(host.request).toHaveBeenCalledWith(
       "chat.send",
