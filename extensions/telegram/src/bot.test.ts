@@ -809,7 +809,11 @@ describe("createTelegramBot", () => {
           loadConfig.mockReturnValue(config);
         }
         await installTelegramPollRegistryForTests(entry);
-        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+        await createTelegramBot({
+          buildContext: buildChannelInboundEventContext,
+          token: `${botInfo.id}:test`,
+          botInfo: { ...telegramBotInfoForTest, id: botInfo.id },
+        });
         await getTelegramPollAnswerHandlerForTests()({
           update: { update_id: updateId },
           me: botInfo,

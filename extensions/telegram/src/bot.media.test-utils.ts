@@ -57,7 +57,7 @@ export async function createBotHandlerWithOptions(options: {
   setRuntimeConfigSnapshot(config);
   await createTelegramBotRef({
     buildContext: buildChannelInboundEventContext,
-    token: "tok",
+    token: `${telegramBotInfoForTest.id}:test`,
     botInfo: telegramBotInfoForTest,
     config,
     testTimings: TELEGRAM_TEST_TIMINGS,

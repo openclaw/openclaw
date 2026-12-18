@@ -80,21 +80,23 @@ export async function readDeletedTelegramTopics(
   accountId: string,
   chatId: string,
   cfg: OpenClawConfig,
-  owner?: { botUserId?: number },
+  candidates?: readonly number[],
 ) {
-  const ids = new Set<number>();
+  const deleted = new Set<number>();
   const direct = !chatId.startsWith("-");
-  const botUserId = direct
-    ? (owner ?? { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") }).botUserId
-    : undefined;
+  const botUserId = direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined;
   if (direct && !botUserId) {
-    return ids;
+    return { deleted, botUserId };
   }
   const prefix = deletionPrefix(accountId, chatId, botUserId);
-  for await (const { key } of deletionEntries(prefix)) {
-    ids.add(Number(key.slice(prefix.length)));
+  if (candidates) {
+    const receipts = await readTelegramTopicDeletions(candidates.map((id) => prefix + id));
+    return { deleted: new Set(candidates.filter((id) => receipts.has(prefix + id))), botUserId };
   }
-  return ids;
+  for await (const { key } of deletionEntries(prefix)) {
+    deleted.add(Number(key.slice(prefix.length)));
+  }
+  return { deleted, botUserId };
 }
 
 export async function* pendingTelegramTopicRetirements(

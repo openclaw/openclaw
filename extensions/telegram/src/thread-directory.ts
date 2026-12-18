@@ -15,7 +15,6 @@ import {
   configuredBindingPeersForAccount,
   listBindingsForAccount,
 } from "./thread-bindings-state.js";
-import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   resolveTelegramStoredConversation,
@@ -75,19 +74,14 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   if (!kind) {
     throw inputError("Select a Telegram forum or a private chat with topics.");
   }
-  const scope = resolveTelegramTopicNameCacheScope({
-    cfg,
-    accountId,
-    ownerAgentId,
-    botUserId: direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined,
-  });
+  const inbox = kind === "direct-messages";
+  const { deleted, botUserId } = inbox
+    ? { deleted: new Set<number>(), botUserId: undefined }
+    : await readDeletedTelegramTopics(accountId, chatId, cfg);
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId, botUserId });
   // Opening captures runtime and request authority for callbacks after this call.
   // Storage reads start at lookup or observe, where optional failures are handled.
   const progress = openTelegramTopicProgress(assertCurrent);
-  const deleted =
-    kind === "direct-messages"
-      ? new Set<number>()
-      : await readDeletedTelegramTopics(accountId, chatId, cfg, scope);
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     !deleted.has(id) &&
