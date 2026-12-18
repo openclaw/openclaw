@@ -1,14 +1,17 @@
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveSessionCommunicationPolicy } from "./communication-policy.js";
+import {
+  resolveSessionCommunicationPolicy,
+  type EffectiveSessionCommunicationPolicy,
+} from "./communication-policy.js";
 
 export type CommunicationEndpoint = {
   agentId: string;
   sessionKey: string;
   storePath: string;
   entry: SessionEntry | undefined;
-  policyParent?: CommunicationEndpoint;
+  policyDefaults?: EffectiveSessionCommunicationPolicy;
 };
 
 export type CommunicationApproval = {
@@ -61,9 +64,8 @@ export function planSessionCommunication(params: {
       const entry = endpoint.entry;
       const mode =
         entry?.communication?.[direction] ??
-        (endpoint.policyParent
-          ? "always"
-          : resolveSessionCommunicationPolicy({ config: params.config, entry })[direction]);
+        (endpoint.policyDefaults ??
+          resolveSessionCommunicationPolicy({ config: params.config, entry }))[direction];
       if (mode === "never") {
         return {
           allowed: false,

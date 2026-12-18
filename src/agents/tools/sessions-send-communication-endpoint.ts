@@ -8,8 +8,13 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveScheduledPrincipal } from "../../cron/execution-context.js";
 import type { CronServiceContract } from "../../cron/service-contract.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
-import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isCronSessionKey,
+  isIncognitoSessionKey,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
+import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 
 export async function readSessionCommunicationLineage(
@@ -22,12 +27,19 @@ export async function readSessionCommunicationLineage(
     cron?: Pick<CronServiceContract, "readJob">;
   },
 ): Promise<CommunicationEndpoint[]> {
-  const root: CommunicationEndpoint = { ...endpoint, policyParent: undefined };
+  const root: CommunicationEndpoint = { ...endpoint, policyDefaults: undefined };
+  const currentDefaults = resolveSessionCommunicationPolicy({ config: options.config });
+  const explicitOnlyDefaults = { send: "always", receive: "always" } as const;
   const chain = [root];
   const visited = new Set([endpoint.sessionKey]);
   let child = root;
   let policyChild = root;
+  let automationPolicy = false;
   while (true) {
+    if (options.includeScheduled && isCronSessionKey(child.sessionKey)) {
+      automationPolicy = true;
+      child.policyDefaults ??= currentDefaults;
+    }
     const policy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
     let requiresParent = Boolean(child.entry?.spawnedBy || child.entry?.scheduledMemoryParent);
     let linkedAgentId: string | undefined;
@@ -70,9 +82,9 @@ export async function readSessionCommunicationLineage(
           storePath: "",
           entry: undefined,
         });
+        base.policyDefaults = explicitOnlyDefaults;
         chain.push(base);
       }
-      base.policyParent = policyChild;
     }
     if (!key) {
       if (base) {
@@ -107,7 +119,10 @@ export async function readSessionCommunicationLineage(
       options.includeScheduled &&
       (policyChild !== child || scope.runId || !child.entry?.spawnedBy)
     ) {
-      policyChild.policyParent = parent;
+      policyChild.policyDefaults = explicitOnlyDefaults;
+    }
+    if (automationPolicy) {
+      parent.policyDefaults = currentDefaults;
     }
     if (
       !chain.some(

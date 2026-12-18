@@ -382,25 +382,27 @@ export async function prepareSessionsSendCommunication(params: {
     };
     const plan = () => {
       const approvals = new Map<string, CommunicationApproval>();
-      const result = planSessionCommunication({
-        config: currentConfig,
-        source,
-        target,
-        ownedTask,
-        sourceFullAccessConsent,
-      });
-      if (!result.allowed) {
-        throw new SessionCommunicationDeniedError(result.error);
-      }
-      for (const approval of result.approvals) {
-        approvals.set(
-          JSON.stringify([
-            approval.direction,
-            approval.endpoint.agentId,
-            approval.endpoint.sessionKey,
-          ]),
-          approval,
-        );
+      for (const policyConfig of policyConfigs) {
+        const result = planSessionCommunication({
+          config: policyConfig,
+          source,
+          target,
+          ownedTask,
+          sourceFullAccessConsent,
+        });
+        if (!result.allowed) {
+          throw new SessionCommunicationDeniedError(result.error);
+        }
+        for (const approval of result.approvals) {
+          approvals.set(
+            JSON.stringify([
+              approval.direction,
+              approval.endpoint.agentId,
+              approval.endpoint.sessionKey,
+            ]),
+            approval,
+          );
+        }
       }
       return { approvals: [...approvals.values()] };
     };

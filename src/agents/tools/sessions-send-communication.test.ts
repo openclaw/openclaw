@@ -294,7 +294,10 @@ describe("sessions_send communication boundary", () => {
             expect(state.approve).toHaveBeenCalledTimes(1);
             expect(state.approve).toHaveBeenCalledWith(
               expect.objectContaining({
-                approval: expect.objectContaining({ direction, endpoint: parent }),
+                approval: expect.objectContaining({
+                  direction,
+                  endpoint: expect.objectContaining(parent),
+                }),
               }),
             );
           } else {
@@ -311,7 +314,10 @@ describe("sessions_send communication boundary", () => {
       expect(state.approve).toHaveBeenCalledTimes(1);
       expect(state.approve).toHaveBeenCalledWith(
         expect.objectContaining({
-          approval: expect.objectContaining({ direction, endpoint: parent }),
+          approval: expect.objectContaining({
+            direction,
+            endpoint: expect.objectContaining(parent),
+          }),
         }),
       );
       parent.entry!.communication = { [direction]: "always" };
@@ -654,6 +660,8 @@ describe("sessions_send communication boundary", () => {
   it.each([
     [{}, selfOnly],
     [selfOnly, {}],
+    [{ session: neverSend }, {}],
+    [{}, { session: neverSend }],
   ])("config replacement from %j to %j cannot widen access", async (captured, current) => {
     state.config = captured;
     const input = operation();
@@ -661,6 +669,33 @@ describe("sessions_send communication boundary", () => {
     await denied(input);
     expectNoApprovalOrDelivery(input);
   });
+  it.each([
+    ["ordinary peers", false, false, ["send", "receive"]],
+    ["automation sender", true, false, ["receive"]],
+    ["automation recipient", false, true, ["send"]],
+  ] as const)(
+    "keeps captured Ask for ordinary endpoints with %s",
+    async (_name, automationSource, automationTarget, expected) => {
+      state.config = { session: { communication: { send: "ask", receive: "ask" } } };
+      const source = endpoint(automationSource ? "cron:source:run:active" : "source");
+      const target = endpoint(automationTarget ? "cron:target:run:active" : "target");
+      if (automationSource) {
+        state.jobs.set("source", makeCronJob({ id: "source" }));
+        endpoint("cron:source", { sessionId: source.entry!.sessionId });
+      }
+      if (automationTarget) {
+        state.jobs.set("target", makeCronJob({ id: "target" }));
+        endpoint("cron:target", { sessionId: target.entry!.sessionId });
+      }
+      const input = operation(source, target);
+      state.config = { session: { communication: { send: "always", receive: "always" } } };
+      await delivered(input);
+      expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual(
+        expected,
+      );
+    },
+  );
+
   it.each([
     ["source", true, false, false, ["receive"]],
     ["target", false, true, false, ["send"]],
