@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -5,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
-import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
@@ -165,18 +166,52 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     }
   }
 
-  it.each(["update.run", "gateway.restart.request"] as const)(
-    "follows %s without reading the Gateway token store after restart dispatch",
-    async (restartMethod) => {
-      await withWireGateway({ restartMethod }, async (peer) => {
-        await peer.update();
-        expect(peer.requests).toEqual([restartMethod, "update.runs.get"]);
-        expect(peer.receipts[0]?.params).not.toHaveProperty("timeoutMs");
-        expect(peer.tokens).toEqual(["wire-test-token", "wire-test-token"]);
-        expect(peer.tokenReads()).toBe(1);
-        expect(peer.json).toEqual([peer.output]);
-        expect(process.exitCode).toBe(0);
-      });
+  it.for(["update.run", "gateway.restart.request"] as const)(
+    "reuses progress sockets and prepared auth while following %s",
+    async (restartMethod, { signal }) => {
+      const sockets: WebSocket[] = [];
+      const closed = new Map<WebSocket, Promise<unknown[]>>();
+      let running: UpdateRunRecord;
+      const restart = restartMethod === "gateway.restart.request";
+      await withWireGateway(
+        {
+          restartMethod,
+          handleRequest: ({ method, ws, id }) => {
+            if (method !== "update.runs.get") {
+              return false;
+            }
+            sockets.push(ws);
+            if (!closed.has(ws)) {
+              closed.set(ws, once(ws, "close"));
+            }
+            if (restart && sockets.length === 3) {
+              ws.close(1012, "Gateway restarting");
+            } else if (sockets.length < (restart ? 5 : 3)) {
+              sendMinimalGatewayResponse(ws, id, { run: running });
+            } else {
+              return false;
+            }
+            return true;
+          },
+        },
+        async (peer) => {
+          running = { ...peer.output, status: "running", phase: "staging" };
+          await peer.update();
+          await withinTest(Promise.all(closed.values()), signal);
+          expect(peer.requests).toEqual([restartMethod, ...sockets.map(() => "update.runs.get")]);
+          expect(sockets).toHaveLength(restart ? 5 : 3);
+          expect(new Set(sockets.slice(0, 3)).size).toBe(1);
+          if (restart) {
+            expect(sockets[3]).not.toBe(sockets[0]);
+            expect(sockets[4]).toBe(sockets[3]);
+          }
+          expect(peer.receipts[0]?.params).not.toHaveProperty("timeoutMs");
+          expect(peer.tokens).toEqual(Array(restart ? 3 : 2).fill("wire-test-token"));
+          expect(peer.tokenReads()).toBe(1);
+          expect(peer.json).toEqual([peer.output]);
+          expect(process.exitCode).toBe(0);
+        },
+      );
     },
   );
 
@@ -337,9 +372,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
                 return wait;
               });
               sendMinimalGatewayResponse(request.ws, request.id, { run: running });
-              await withinTest(heldClosed.promise, signal);
-              await nextEventLoopTurn();
-              await vi.advanceTimersByTimeAsync(0);
               const { wait } = await withinTest(registered.promise, signal);
               await vi.advanceTimersByTimeAsync(Math.max(0, deadline - Date.now()));
               expect(

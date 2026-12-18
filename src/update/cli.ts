@@ -673,25 +673,51 @@ async function followRun(
   const releaseExitGate = registerSignalExitGate(finished.promise, () =>
     interrupt.abort(new Error(stopped)),
   );
+  const method = "update.runs.get";
+  const params = { runId };
+  const pause = (signal: AbortSignal) =>
+    sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, { signal });
+  const report = () => {
+    if (record) {
+      logProgress(record);
+      return record.status !== "running";
+    }
+    return false;
+  };
   try {
     while (remainingUpdateBudget(deadline) > 0) {
+      const poll = new AbortController();
+      const limitPoll = () => setTimeout(() => poll.abort(), 10_000);
+      let timer = limitPoll();
       try {
-        record =
-          (
-            await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
-              ...connection,
-              method: "update.runs.get",
-              params: { runId },
-              timeoutMs: 10_000,
-              signal: interrupt.signal,
-            })
-          ).run ?? prepared;
+        await callGatewayBeforeDeadline(deadline, {
+          ...connection,
+          method,
+          params,
+          signal: AbortSignal.any([interrupt.signal, poll.signal]),
+          onResponse: async (request, signal, first) => {
+            let response = first as { run: UpdateRunRecord | null };
+            for (;;) {
+              clearTimeout(timer);
+              record = response.run ?? prepared;
+              if (report()) {
+                return;
+              }
+              await pause(signal);
+              requireUpdateBudget(deadline);
+              timer = limitPoll();
+              response = await request(method, params, { signal, timeoutMs: null });
+            }
+          },
+        });
+        return record;
       } catch (error) {
         interrupt.signal.throwIfAborted();
         if (error === deadline.expired) {
           break;
         }
         const restarting =
+          poll.signal.aborted ||
           isGatewayTransportError(error) ||
           (error instanceof GatewayClientRequestError &&
             error.retryable &&
@@ -708,16 +734,13 @@ async function followRun(
             { cause: error },
           );
         }
+      } finally {
+        clearTimeout(timer);
       }
-      if (record) {
-        logProgress(record);
-        if (record.status !== "running") {
-          return record;
-        }
+      if (report()) {
+        return record;
       }
-      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
-        signal: interrupt.signal,
-      }).catch(() => interrupt.signal.throwIfAborted());
+      await pause(interrupt.signal).catch(() => interrupt.signal.throwIfAborted());
     }
     await readTrialPhase();
     if (record && rollback) {

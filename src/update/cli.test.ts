@@ -180,8 +180,13 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
         : { runId: null, ok: false, message: "refused for the test" };
     }
     if (request.method === "update.runs.get" && runsGet.length) {
-      const { run } = runsGet.shift()!();
-      return { run: run ? createUpdateRunRecordFixture(gatewayRunId, run) : null };
+      const read = () => {
+        const { run } = runsGet.shift()!();
+        return { run: run ? createUpdateRunRecordFixture(gatewayRunId, run) : null };
+      };
+      const result = read();
+      await request.onResponse?.(async <T>() => read() as T, request.signal!, result);
+      return result;
     }
     throw new Error(`unexpected ${request.method}`);
   },
