@@ -109,7 +109,12 @@ const profileSources = /** @type {const} */ ([
   [
     "GRADIUM_SPEECH",
     "extensions/gradium/model-profiles/speech.yml",
-    { provider: "gradium", task: "speech-synthesis", target: "host" },
+    {
+      provider: "gradium",
+      task: "speech-synthesis",
+      target: "host",
+      outputFormats: ["wav", "opus"],
+    },
   ],
   [
     "OPENAI_GPT_LIVE_API",
