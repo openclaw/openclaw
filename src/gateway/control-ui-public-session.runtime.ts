@@ -23,6 +23,7 @@ import {
 } from "./control-ui-public-session-read.js";
 import {
   PUBLIC_SESSION_CONTENT_SECURITY_POLICY,
+  buildPublicSessionContentSecurityPolicy,
   renderPublicSessionDocument,
 } from "./control-ui-public-session-render.js";
 import {
@@ -38,7 +39,11 @@ import {
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
-import type { GatewayAttributedIngress } from "./ingress-attribution.js";
+import {
+  getRemoteControlUiIngressContext,
+  type GatewayAttributedIngress,
+} from "./ingress-attribution.js";
+import { readControlUiRootAsset, type ControlUiRootState } from "./server-control-ui-root.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
@@ -181,6 +186,7 @@ export async function serveControlUiPublicChat(params: {
   projection?: SessionRowProjection;
   gate: ControlUiPublicSessionRequestGate;
   auth: ResolvedGatewayAuth;
+  controlUiRoot?: ControlUiRootState;
   serveApp: (path: string) => Promise<boolean>;
 }): Promise<true> {
   const { req, res, basePath, config, projection, gate } = params;
@@ -239,7 +245,7 @@ export async function serveControlUiPublicChat(params: {
     await params.serveApp(entryPath);
     return true;
   }
-  const unavailable = (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
+  const unavailable = async (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
     if (status !== 404) {
       res.setHeader("Retry-After", status === 429 ? retryAfterSeconds : "1");
       return end(
@@ -249,20 +255,30 @@ export async function serveControlUiPublicChat(params: {
           : "This conversation is temporarily unavailable. Please retry.",
       );
     }
-    return end(
-      404,
-      renderPublicSessionDocument({
-        title: "Conversation unavailable",
-        messages: [],
-        truncated: false,
-        latestUrl: url.pathname,
-        entryUrl,
-        clientAuthBasePath,
-        assetBasePath: basePath,
-        cardUrl: `${origin}${basePath}/share/card.png`,
-        unavailable: true,
-      }),
-    );
+    const root = params.controlUiRoot;
+    const index =
+      root &&
+      !getRemoteControlUiIngressContext(req) &&
+      (root.kind === "bundled" || root.kind === "resolved")
+        ? await readControlUiRootAsset(root, "index.html", true).catch(() => null)
+        : null;
+    const themeScript = index?.file.body
+      ?.toString()
+      .match(/<script\b[^>]*\bid="openclaw-document-theme"[^>]*>([\s\S]*?)<\/script>/u)?.[1];
+    const body = renderPublicSessionDocument({
+      themeScript,
+      title: "Conversation unavailable",
+      messages: [],
+      truncated: false,
+      latestUrl: url.pathname,
+      entryUrl,
+      clientAuthBasePath,
+      assetBasePath: basePath,
+      cardUrl: `${origin}${basePath}/share/card.png`,
+      unavailable: true,
+    });
+    res.setHeader("Content-Security-Policy", buildPublicSessionContentSecurityPolicy(body));
+    return end(404, body);
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);
   if (admitted.kind === "rate-limited") {

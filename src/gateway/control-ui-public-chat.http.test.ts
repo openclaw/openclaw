@@ -1,9 +1,14 @@
 import fs from "node:fs";
 import type { Server } from "node:http";
 import path from "node:path";
+import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createThemePaletteFixture } from "../../test/helpers/theme-fixture.ts";
+import { inlineControlUiDocumentTheme } from "../../ui/config/control-ui-document-theme.ts";
+import { makeBootRecord } from "../../ui/src/app/bootstrap.test-support.ts";
 import { reloadControlUiDocument } from "../../ui/src/app/stale-chunk-reload.ts";
+import { normalizeThemePalette } from "../../ui/src/app/theme-palette.ts";
 import { sessionNavigationTarget } from "../../ui/src/lib/sessions/route-navigation.ts";
 import {
   clearRuntimeConfigSnapshot,
@@ -42,14 +47,14 @@ let projection: ReturnType<typeof createSessionRowProjectionFixture>;
 const route = "/control/chat/main/launch-12345678aaaa40008000000000000001";
 const servers: Server[] = [];
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-function server(mode: "token" | "password" = "token") {
+function server(
+  mode: "token" | "password" = "token",
+  document = "<html><head></head><body><openclaw-app></openclaw-app></body></html>",
+) {
   const cfg = { gateway: { publicOrigin: "https://example.test", trustedProxies: ["127.0.0.1"] } };
   setRuntimeConfigSnapshot(cfg);
   const root = dirs.make("chat-deeplink-");
-  fs.writeFileSync(
-    path.join(root, "index.html"),
-    "<html><head></head><body><openclaw-app></openclaw-app></body></html>",
-  );
+  fs.writeFileSync(path.join(root, "index.html"), document);
   const created = createTestGatewayServer({
     resolvedAuth: { ...AUTH_TOKEN, mode, password: "test-password" },
     overrides: {
@@ -108,6 +113,85 @@ afterEach(() => {
 });
 
 describe("canonical anonymous HTTP entry", () => {
+  it("restores the validated saved palette in the access-check document before its probe settles", async () => {
+    const index = await inlineControlUiDocumentTheme(
+      fs.readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8"),
+    );
+    resolveSession.mockResolvedValue(null);
+    const response = await request(server("token", index));
+    expect(response.res.statusCode).toBe(404);
+    const html = response.getBody();
+    const header = (name: string) =>
+      response.setHeader.mock.calls.findLast(([headerName]) => headerName === name)?.[1];
+    const csp = String(header("Content-Security-Policy"));
+    expect(computeInlineScriptHashes(html)).toHaveLength(2);
+    for (const hash of computeInlineScriptHashes(html)) {
+      expect(csp).toContain(`'${hash}'`);
+    }
+    expect(csp.split("script-src ")[1]?.split(";")[0]).not.toContain("unsafe-inline");
+    expect(header("Cache-Control")).toBe("no-store");
+    const palette = normalizeThemePalette(
+      "light",
+      createThemePaletteFixture({ background: "#ffeecc" }),
+    );
+    const scope = "wss://example.test/control";
+    for (const condition of ["valid", "missing", "wrong-credential", "native-ios"] as const) {
+      const probe = vi.fn().mockReturnValue(new Promise(() => {}));
+      const page = new JSDOM(html, {
+        url: "https://example.test" + route,
+        runScripts: "dangerously",
+        beforeParse(window) {
+          Reflect.set(window, "TextEncoder", TextEncoder);
+          Reflect.set(window, "AbortSignal", AbortSignal);
+          Reflect.set(window, "fetch", probe);
+          if (condition === "native-ios") {
+            Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", {
+              platform: "ios",
+              formFactor: "phone",
+            });
+          }
+          if (condition === "missing") {
+            return;
+          }
+          window.sessionStorage.setItem(
+            `openclaw.control.token.v1:${scope}`,
+            condition === "wrong-credential" ? "other-token" : "test-token",
+          );
+          window.localStorage.setItem(
+            `openclaw.control.settings.v1:${scope}`,
+            JSON.stringify({ theme: "user/saved", themeMode: "light" }),
+          );
+          window.localStorage.setItem(
+            `openclaw.control.bootRecord.v1:${scope}`,
+            JSON.stringify(
+              makeBootRecord(scope, {
+                authMethod: "token",
+                theme: { id: "user/saved", palette: { light: palette, dark: palette } },
+              }),
+            ),
+          );
+        },
+      });
+      try {
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(page.window.document.querySelector("main")?.hasAttribute("data-entry-pending")).toBe(
+          true,
+        );
+        expect(page.window.document.documentElement.dataset.theme).toBe(
+          condition === "valid" ? "custom-light" : undefined,
+        );
+        const style = page.window.document.getElementById("openclaw-custom-theme");
+        if (condition === "valid") {
+          expect(style?.textContent).toContain("--bg: #ffeecc;");
+        } else {
+          expect(style).toBeNull();
+        }
+      } finally {
+        page.window.close();
+      }
+    }
+  });
+
   it("renders widgets with document-scoped links on the canonical chat route", async () => {
     reader.mockResolvedValue({
       title: "Public chart",

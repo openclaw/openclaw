@@ -40,14 +40,15 @@
       href="/manifest.webmanifest"
       crossorigin="use-credentials"
     />
+    <script id="openclaw-document-theme" data-cfasync="false">
+      globalThis.__zod_globalConfig ??= {};
+      globalThis.__zod_globalConfig.jitless = true;
+      /* control-ui-document-theme */
+    </script>
     <script data-cfasync="false">
       window.__OPENCLAW_NATIVE_COMMANDS_READY__ = false;
 
-      globalThis.__zod_globalConfig ??= {};
-      globalThis.__zod_globalConfig.jitless = true;
-
       (function () {
-        /* control-ui-document-theme */
         function activateBootStyles(event) {
           var link = event.target;
           if (link.id !== "openclaw-boot-styles") return;

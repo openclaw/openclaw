@@ -11,6 +11,7 @@ import { escapeHtml } from "../shared/html-escape.js";
 import { openClawMascotStyles, renderOpenClawMascot } from "../shared/openclaw-mascot.js";
 import { openClawWordmarkSvg, openClawWordmarkTextSvg } from "../shared/openclaw-wordmark.js";
 import { PUBLIC_SESSION_COPY } from "../shared/public-session-copy.js";
+import { computeInlineScriptHashes } from "./control-ui-csp.js";
 import {
   buildPublicSessionMediaUrl,
   collectPublicSessionAttachments,
@@ -267,6 +268,17 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
 const ENTRY_SCRIPT_HASH = createHash("sha256").update(PUBLIC_SESSION_ENTRY_SCRIPT).digest("base64");
 export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
 
+export function buildPublicSessionContentSecurityPolicy(html: string): string {
+  return PUBLIC_SESSION_CONTENT_SECURITY_POLICY.replace(
+    /script-src [^;]+/u,
+    `script-src ${
+      computeInlineScriptHashes(html)
+        .map((hash) => `'${hash}'`)
+        .join(" ") || "'none'"
+    }`,
+  );
+}
+
 const MAX_ITEMS = 51;
 const MAX_MESSAGE_CHARS = 32_768;
 const MAX_DOCUMENT_CHARS = 262_144;
@@ -314,6 +326,7 @@ const PUBLIC_SESSION_PITCH_HTML = `<section class="colophon" aria-labelledby="op
 
 const PUBLIC_SESSION_STYLES = `:root{color-scheme:dark;--bg:#0e1015;--bg-muted:#1f2330;--bg-elevated:#191c24;--hover:#1f2330;--panel:#191c24;--text:#bcbcc0;--text-strong:#f4f4f5;--muted:#8b8b94;--border:#1e2028;--border-strong:#2e3040;--accent:#ff5c5c;--bubble:rgba(255,92,92,.1);--bubble-ink:var(--text);--primary:#d13c3c;--primary-hover:#c22e2e;--link:color-mix(in srgb,#ff7070 85%,#bcbcc0);--ok:#69bf8a;--shell-light:#ff6d5a;--shell-dark:#c2372b;--eye:#050810;--mascot-ground:radial-gradient(closest-side,rgb(0 0 0/.42),rgb(0 0 0/.16) 60%,transparent);--app-content:#0e1015;--app-active-ink:#f4f4f5;--entry-ink:#bcbcc0;--entry-muted:#8e8e97;--entry-wordmark:#f4f4f5;--tile:#1c1e23;--tile-edge:#23252a;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-family:"Instrument Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-synthesis:none;-webkit-font-smoothing:antialiased}
 @media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#faf9f7;--bg-muted:#efebe4;--bg-elevated:#fff;--hover:#efebe4;--panel:#f4f1ec;--text:#403c35;--text-strong:#211e1a;--muted:#6e6960;--border:#e8e4dc;--border-strong:#d6d0c5;--accent:#bd4531;--bubble:color-mix(in srgb,#bd4531 15%,#faf9f7);--bubble-ink:var(--text-strong);--primary:#bd4531;--primary-hover:#a83c29;--link:color-mix(in srgb,#a83c29 85%,#403c35);--ok:#2f9b5a;--shell-light:#ff4d4d;--shell-dark:#991b1b;--app-content:#f8f8f8;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);--app-active-ink:#202020;--entry-ink:#353535;--entry-muted:#5e5e5e;--entry-wordmark:#202020;--tile:#fbfbfb;--tile-edge:#eaeaea}}
+:root:is([data-theme="custom"],[data-theme="custom-light"]){--app-content:var(--bg);--app-active-ink:var(--text-strong);--entry-ink:var(--text);--entry-muted:var(--muted);--entry-wordmark:var(--text-strong)}
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg)}a{color:var(--link);text-underline-offset:3px}a:hover{color:var(--text-strong)}a:focus-visible,.button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .defs{position:absolute;width:0;height:0;overflow:hidden}.mark .shell{fill:url(#openclaw-shell)}.mark .feeler{fill:none;stroke:var(--shell-light);stroke-width:3;stroke-linecap:round}.mark .eye{fill:var(--eye)}.mark .pupil{fill:#00e5cc}.shell-light{stop-color:var(--shell-light)}.shell-dark{stop-color:var(--shell-dark)}
 `;
@@ -413,6 +426,7 @@ export function renderPublicSessionDocument(params: {
   clientAuthBasePath?: string;
   assetBasePath: string;
   unavailable?: boolean;
+  themeScript?: string;
 }): string {
   const isLatest = params.isLatest !== false && !params.unavailable;
   const entryPending = params.unavailable && Boolean(params.entryUrl);
@@ -539,9 +553,16 @@ ${player.site ? `<meta name="twitter:site" content="${escapeHtml(player.site)}">
   const state = `<p class="reader-meta"${isLatest ? " data-live" : ""}>${isLatest ? `<span class="live">${copyMarkup("live")}</span><span class="refresh-detail" data-public-refresh-status role="status" data-public-i18n="liveUpdates">${copyText("liveUpdates")}</span><a class="reader-link" data-public-refresh-now href="${escapeHtml(params.latestUrl)}">${copyMarkup("refreshNow")}</a>` : `${copyMarkup("earlierConversation")}<a class="reader-link" href="${escapeHtml(params.latestUrl)}">${copyMarkup("backToLatest")}</a>`}</p>`;
   const badge = `<span class="reader-badge">${copyMarkup("publicSession")}</span>`;
   return `<!doctype html>
-<html lang="en"><head>
+<html lang="en"${params.themeScript ? ` data-openclaw-control-ui-base-path="${escapeHtml(params.assetBasePath)}"` : ""}><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex, nofollow">
+${
+  params.themeScript
+    ? `<script>${params.themeScript}
+try{const base=document.documentElement.getAttribute("data-openclaw-control-ui-base-path")||"";const selected=bootTheme.readSettings((location.protocol==="https:"?"wss:":"ws:")+"//"+location.host+base);bootTheme.restore(selected.gatewayUrl,selected.settings)}catch{}
+</script>`
+    : ""
+}
 ${isLatest ? '<noscript><meta http-equiv="refresh" content="15"></noscript>' : ""}
 <title>${entryPending ? "OpenClaw" : `${title} · OpenClaw`}</title>${canonicalMetadata}
 <meta property="og:type" content="website"><meta property="og:site_name" content="OpenClaw">

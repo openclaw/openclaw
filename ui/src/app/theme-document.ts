@@ -5,6 +5,7 @@ import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { readCredentialBootRecord } from "./boot-record.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme, syncCustomThemeStyleTag } from "./custom-theme.ts";
+import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { projectApplicationStartup } from "./startup-location.ts";
 import { parseThemeSelection, resolveTheme } from "./theme.ts";
 
@@ -42,6 +43,7 @@ export function restore(gatewayUrl: string, settings: Record<string, unknown> | 
   const startup = projectApplicationStartup(location, basePath);
   if (
     !startup.ownsWarmBoot ||
+    nativeEmbedHost()?.platform === "ios" ||
     window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] ||
     startup.hashParams.has("nativeControlAuth") ||
     (startup.nextGatewayUrl && startup.nextGatewayUrl !== gatewayUrl)
