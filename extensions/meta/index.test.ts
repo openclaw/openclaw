@@ -184,6 +184,8 @@ describe("meta provider", () => {
     [CATALOG_CAP_MODEL_ID, 0, 131072, undefined, undefined],
     ["muse-wonder-1.0", 4096, 4096, "off", "minimal"],
     ["muse-wonder-1.0", 4096, 4096, "max", "max"],
+    ["muse-spark-1.2", 4096, 4096, "high", "high"],
+    ["muse-spark-1.2", 4096, 4096, "off", "minimal"],
   ] as const)(
     "sends %s with cap %s (wire %s), reasoning %s (wire %s)",
     async (modelId, cap, expectedCap, level, effort) => {
@@ -259,7 +261,13 @@ describe("meta provider", () => {
 
   it("resolves max-capable and standard thinking profiles with catalog fallback", () => {
     const resolveProfile = captureThinkingResolver();
-    for (const modelId of ["muse-wonder-1.0", "muse-spark-1.2"]) {
+    for (const modelId of [
+      "muse-wonder-1.0",
+      "muse-spark-1.3-contributor",
+      "muse-spark-1.2",
+      "muse-spark-1.2-contributor",
+      "muse-spark-1.1",
+    ]) {
       const levels = ["off", "minimal", "low", "medium", "high", "xhigh"];
       if (modelId === "muse-wonder-1.0") {
         levels.push("max");
