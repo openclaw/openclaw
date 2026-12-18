@@ -4,13 +4,14 @@ import {
   type ModelDefinitionConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { isHostedOllamaCloud } from "./defaults.js";
-import { getOllamaLatestDedupeKey } from "./model-id.js";
+import { findAvailableOllamaModelName, getOllamaLatestDedupeKey } from "./model-id.js";
 import {
   buildOllamaModelDefinition,
   capLocalOllamaModelContext,
   enrichOllamaModelsWithContext,
   fetchOllamaModels,
   isOllamaEmbeddingOnlyModel,
+  isOllamaCloudModel,
   isOllamaRemoteModel,
   mergeOllamaModelShowInfo,
   readOllamaModelShowInfo,
@@ -117,35 +118,56 @@ export function createOllamaSetupModelLookup(
   return (id: string) => exact.get(id) ?? aliases.get(getOllamaLatestDedupeKey(id));
 }
 
+type OllamaSetupLimits = {
+  configuredModel?: ModelDefinitionConfig;
+  providerApi?: ModelDefinitionConfig["api"];
+  providerMaxTokens?: number;
+};
+
 export function applyOllamaSetupLimits(
   model: ModelDefinitionConfig,
   baseUrl: string,
-  limits: { configuredMaxTokens?: number; providerMaxTokens?: number },
+  limits: OllamaSetupLimits,
 ): ModelDefinitionConfig {
+  const { configuredModel, providerApi, providerMaxTokens } = limits;
+  // The provider switches to native, but an explicit adapter on the selected
+  // row still wins. Never transfer options between different transports.
+  const api = configuredModel?.id === model.id ? configuredModel.api : undefined;
+  const sameAdapter = (configuredModel?.api ?? providerApi ?? "ollama") === (api ?? "ollama");
   const capped = capLocalOllamaModelContext(model, baseUrl);
+  const contextTokens =
+    (sameAdapter ? configuredModel?.contextTokens : undefined) ?? capped.contextTokens;
   // Setup persists discovery as model config. Apply the provider default
   // before that generated value could take precedence over it on the next run.
-  const { configuredMaxTokens, providerMaxTokens } = limits;
   const maxTokens =
-    configuredMaxTokens ??
+    configuredModel?.maxTokens ??
     (providerMaxTokens === undefined
       ? capped.maxTokens
       : Math.min(
           providerMaxTokens,
           capped.contextWindow ?? providerMaxTokens,
-          capped.contextTokens ?? providerMaxTokens,
+          contextTokens ?? providerMaxTokens,
         ));
-  return maxTokens === capped.maxTokens ? capped : { ...capped, maxTokens };
+  return {
+    ...capped,
+    // Auth patches merge by ID. Write even absent settings so a tag reused
+    // on another server cannot pick up its former endpoint or options.
+    api: api ?? capped.api,
+    baseUrl: configuredModel?.id === model.id ? configuredModel.baseUrl : capped.baseUrl,
+    params: sameAdapter ? (configuredModel?.params ?? capped.params) : undefined,
+    contextTokens,
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+  };
 }
 
-export function buildAppGuidedOllamaModel(params: {
-  baseUrl: string;
-  model: OllamaTagModel;
-  showInfo: OllamaModelShowInfo;
-  configuredCloudModel?: ModelDefinitionConfig;
-  configuredMaxTokens?: number;
-  providerMaxTokens?: number;
-}): ModelDefinitionConfig | undefined {
+export function buildAppGuidedOllamaModel(
+  params: OllamaSetupLimits & {
+    baseUrl: string;
+    model: OllamaTagModel;
+    showInfo: OllamaModelShowInfo;
+    configuredCloudModel?: ModelDefinitionConfig;
+  },
+): ModelDefinitionConfig | undefined {
   const { baseUrl, model, showInfo, configuredCloudModel } = params;
   const contextWindow = showInfo.contextWindow ?? configuredCloudModel?.contextWindow;
   const supportsTools =
@@ -283,4 +305,26 @@ export async function discoverOllamaModelsForSetup(params: {
     inspectionFailures: inspection.inspectionFailures,
     hasToolsCapableModel: inspection.inspected.some(isOllamaToolsCapableModel),
   };
+}
+
+export function selectAppGuidedOllamaCandidates(
+  installedModels: readonly OllamaTagModel[],
+  availableModelNames: string[],
+  requestedConfiguredModel?: ModelDefinitionConfig,
+) {
+  // Setup already knows its eligible names. Scanning the general catalog first
+  // makes idle models consume its deadline and can hide a resident model past its cap.
+  const candidateIds = installedModels
+    .filter((candidate) => findAvailableOllamaModelName(candidate.name, availableModelNames))
+    .map((candidate) => candidate.name);
+  // Hosted routes may use the static definition from explicit cloud setup;
+  // local models must still exist in /api/tags before activation.
+  const configuredCloudModel =
+    requestedConfiguredModel && isOllamaCloudModel(requestedConfiguredModel.id)
+      ? requestedConfiguredModel
+      : undefined;
+  if (configuredCloudModel && !candidateIds.includes(configuredCloudModel.id)) {
+    candidateIds.push(configuredCloudModel.id);
+  }
+  return { candidateIds: orderPreferredOllamaModelIds(candidateIds), configuredCloudModel };
 }

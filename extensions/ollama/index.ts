@@ -81,7 +81,7 @@ import {
   buildAppGuidedOllamaModel,
   createOllamaSetupModelLookup,
   findAvailableOllamaModelName,
-  orderPreferredOllamaModelIds,
+  selectAppGuidedOllamaCandidates,
 } from "./src/setup-model-selection.js";
 import {
   createConfiguredOllamaCompatStreamWrapper,
@@ -223,22 +223,13 @@ async function discoverAppGuidedOllamaModel(
     availableModelNames = loaded.models;
   }
   const { models: installedModels } = await fetchOllamaModels(connection.baseUrl, requestOptions);
-  // Setup already knows its eligible names. Scanning the general catalog first
-  // makes idle models consume its deadline and can hide a resident model past its cap.
-  const candidateIds = installedModels
-    .filter((candidate) => findAvailableOllamaModelName(candidate.name, availableModelNames))
-    .map((candidate) => candidate.name);
-  // Hosted routes may use the static definition from explicit cloud setup;
-  // local models must still exist in /api/tags before activation.
-  const configuredCloudModel =
-    requestedConfiguredModel && isOllamaCloudModel(requestedConfiguredModel.id)
-      ? requestedConfiguredModel
-      : undefined;
-  if (configuredCloudModel && !candidateIds.includes(configuredCloudModel.id)) {
-    candidateIds.push(configuredCloudModel.id);
-  }
+  const { candidateIds, configuredCloudModel } = selectAppGuidedOllamaCandidates(
+    installedModels,
+    availableModelNames,
+    requestedConfiguredModel,
+  );
   let model: ModelDefinitionConfig | undefined;
-  for (const candidateId of orderPreferredOllamaModelIds(candidateIds)) {
+  for (const candidateId of candidateIds) {
     const showInfo = await queryOllamaModelShowInfo(
       connection.baseUrl,
       candidateId,
@@ -251,7 +242,8 @@ async function discoverAppGuidedOllamaModel(
       },
       showInfo,
       configuredCloudModel,
-      configuredMaxTokens: configuredModel(candidateId)?.maxTokens,
+      configuredModel: configuredModel(candidateId),
+      providerApi: connection.existing?.api,
       providerMaxTokens: connection.existing?.maxTokens,
     });
     if (model) {
