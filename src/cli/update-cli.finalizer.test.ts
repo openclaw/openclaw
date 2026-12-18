@@ -214,7 +214,7 @@ describe("update-cli", () => {
       expect(output.owedSteps).toEqual(code ? owed : undefined);
       if (code) {
         expect(getErrorOutput()).toContain(
-          "Warning: Gateway service definition refresh is owed: install failed. Settled once the service starts the updated install; the next update to a new version rechecks it, and `openclaw update repair` rechecks it now.",
+          "Warning: Gateway service definition refresh is owed: install failed. Settled once the service starts the updated install; the next update to a new version rechecks it, and `openclaw update repair` rechecks it when it runs finalization.",
         );
       }
       expect(update.defaultRuntime.exit).not.toHaveBeenCalledWith(1);
