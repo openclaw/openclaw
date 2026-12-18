@@ -40,7 +40,8 @@ function createPage(targetId: string, snapshotText: string) {
     detach: vi.fn().mockResolvedValue(undefined),
   };
   const click = vi.fn().mockResolvedValue(undefined);
-  const locator = vi.fn().mockReturnValue({ click });
+  const evaluateAll = vi.fn().mockResolvedValue([]);
+  const locator = vi.fn().mockReturnValue({ click, evaluateAll });
   const context = { newCDPSession: vi.fn().mockResolvedValue(session) };
   const page = {
     context: () => context,
@@ -50,7 +51,7 @@ function createPage(targetId: string, snapshotText: string) {
     url: vi.fn(() => `https://example.test/${targetId}`),
     ariaSnapshot: vi.fn().mockResolvedValue(snapshotText),
   };
-  return { page, session, locator, click };
+  return { page, session, locator, click, evaluateAll };
 }
 
 function createBrowser(pages: unknown[]) {
@@ -113,6 +114,8 @@ it.each(["e", ""])("uses %s refs on the selected target over one connection", as
     [buttonRef]: { role: "button", name: "OK" },
     [linkRef]: { role: "link", name: "Docs" },
   });
+  expect(p1.evaluateAll).not.toHaveBeenCalled();
+  expect(p2.evaluateAll).toHaveBeenCalledOnce();
   expect(p1.session.detach).toHaveBeenCalled();
   expect(p2.session.detach).toHaveBeenCalled();
   expect(p2.page.off).toHaveBeenCalledWith("framenavigated", expect.any(Function));

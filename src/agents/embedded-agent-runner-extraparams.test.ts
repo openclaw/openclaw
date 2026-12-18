@@ -1389,6 +1389,36 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.text).toEqual({ verbosity: "high" });
   });
 
+  it.each([
+    [{ text_verbosity: null }, []],
+    [{ textVerbosity: null }, []],
+    [{ text_verbosity: "noisy" }, ["ignoring invalid OpenAI text verbosity param: noisy"]],
+  ] as const)(
+    "preserves formatting and reports only invalid verbosity values for %o",
+    (params, warnings) => {
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+      try {
+        const payload = runResponsesPayloadMutationCase({
+          cfg: buildModelConfig("openai/gpt-5.4", params),
+          model: buildResponsesWrapperModel({
+            provider: "openai",
+            id: "gpt-5.4",
+            baseUrl: "https://api.openai.com/v1",
+          }),
+          payload: { text: { format: { type: "text" } } },
+        });
+        expect(payload.text).toEqual({ format: { type: "text" } });
+        expect(
+          warn.mock.calls
+            .map(([message]) => message)
+            .filter((message) => message.includes("invalid OpenAI text verbosity")),
+        ).toEqual(warnings);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
   it("lets null runtime override suppress inherited text verbosity injection", () => {
     const payload = runResponsesPayloadMutationCase({
       cfg: buildModelConfig("openai/gpt-5.4", {

@@ -111,7 +111,6 @@
 ["extensions/browser/src/browser/routes/agent.existing-session.test.ts","./agent.shared.js","07f5989e4313fe92cd7991c322e512178ce290ecfdc33e38ba3a2e68b1fd0af9",1]
 ["extensions/browser/src/browser/routes/agent.screencast.test.ts","../pw-ai-module.js","1a2861b4cada3d12cf736392aefb165cb0cdbf38dcbee5526816356c56406fef",1]
 ["extensions/browser/src/browser/routes/agent.snapshot.local-managed.test.ts","../chrome-mcp.js","d2ff253349499990a4584c40db2850b1fb6e1a30ff50c7213b2ab7d0bef6f6a0",1]
-["extensions/browser/src/browser/routes/basic.existing-session.test.ts","../chrome-mcp.js","6bae77d2dd7467e41687425e3ddfb27989b1cba68dfd0bfc7e163201eee6175a",1]
 ["extensions/browser/src/browser/routes/basic.lifecycle-admission.test.ts","../profiles-service.js","1de0c8fc960dd3837cf089488ab261d6fff791dfee7b7ef3ed2cdb3c0bc2a0b3",1]
 ["extensions/browser/src/browser/routes/dispatcher.abort.test.ts","./index.js","fe77f6eb1ceaad00b3dad5886ebb6bf159776a7e28c08481d4b05e394c0f40d7",1]
 ["extensions/browser/src/browser/routes/dispatcher.path-normalization.test.ts","./index.js","b11e081638376a67cce7c3a120b8d30f1a7aeab1555efaea9a62459c43648233",1]
