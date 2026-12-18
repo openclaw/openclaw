@@ -721,16 +721,36 @@ it("measures restart downtime from the Gateway fence when the launcher reports n
   openOpenClawStateDatabase(options);
   const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
   const at = Date.now();
-  await recordUpdateRestartFence(run.runId, at - 40_000);
+  const fenceAtMs = at - 40_000;
+  await writes.recordUpdateRunPhaseAsync(run.runId, "restarting", {
+    step: {
+      step: "waiting-for-active-work",
+      status: "in_progress",
+      startedAtMs: fenceAtMs - 5_000,
+    },
+  });
+  await writes.recordUpdateRunStepAsync(run.runId, {
+    step: "activating",
+    status: "completed",
+    endedAtMs: fenceAtMs - 5_000,
+  });
+  await recordUpdateRestartFence(run.runId, fenceAtMs);
   const settled = await settleTrialHistory({
     ...trialFor(run.runId, "committed"),
     outcome: { status: "succeeded", at },
   });
   expect(settled).toMatchObject({ status: "succeeded", downtimeMs: 40_000 });
-  expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
-    startedAtMs: at - 40_000,
-    endedAtMs: at,
-  });
+  expect(settled?.steps).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ step: "activating", endedAtMs: fenceAtMs - 5_000 }),
+      expect.objectContaining({
+        step: "waiting-for-active-work",
+        startedAtMs: fenceAtMs - 5_000,
+        endedAtMs: fenceAtMs,
+      }),
+      expect.objectContaining({ step: "restarting", startedAtMs: fenceAtMs, endedAtMs: at }),
+    ]),
+  );
 });
 
 it.each(["acknowledgement", "disconnect"] as const)(

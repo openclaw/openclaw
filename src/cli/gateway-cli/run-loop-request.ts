@@ -15,12 +15,14 @@ export type GatewayRunSignalAction = "stop" | "restart" | "external-restart";
 
 export type GatewayRunSignalContext = {
   acceptedAtMs: number;
+  admissionClosedAtMs?: number;
   suspendHandoff?: ReturnType<typeof consumeGatewaySuspendHandoff>;
   deferRestartDrain?: boolean;
 };
 
 export type GatewayRunSignalRequest = {
   acceptedAtMs: number;
+  admissionClosedAtMs?: number;
   action: GatewayRunSignalAction;
   signal: GatewayShutdownTrigger;
   restartReason?: string;

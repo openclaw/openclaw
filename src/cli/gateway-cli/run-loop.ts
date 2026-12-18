@@ -696,6 +696,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         eagerLifecycleRuntime.markGatewayDraining(
           loopCompletion.formatShutdownReason(acceptedRequest),
         );
+        acceptedRequest.admissionClosedAtMs ??= Date.now();
         eagerLifecycleRuntime.abortActiveCronTaskRuns();
 
         managedUpdateOwner = getManagedUpdateOwner();
@@ -744,10 +745,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         const updateRunId = managedUpdateOwner
           ? managedUpdateOwner.updateRunId
           : activeRestartRequest?.restartIntent?.updateRunId;
-        if (isRestart && updateRunId) {
+        if (isRestart && updateRunId && acceptedRequest.admissionClosedAtMs !== undefined) {
           await eagerLifecycleRuntime.recordUpdateRestartFence(
             updateRunId,
-            performance.timeOrigin + acceptedRequest.acceptedAtMs,
+            acceptedRequest.admissionClosedAtMs,
           );
         }
         await runWithProcessCleanupBudget(
@@ -922,6 +923,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     }
     const acceptedRequest: GatewayRunSignalRequest = {
       acceptedAtMs: signalContext?.acceptedAtMs ?? performance.now(),
+      admissionClosedAtMs: signalContext?.admissionClosedAtMs,
       action,
       signal,
       restartReason,
@@ -994,6 +996,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         : drainReason;
     if (action !== "restart" || !signalContext?.deferRestartDrain || (server && restartResolver)) {
       eagerLifecycleRuntime.markGatewayDraining(drainReason);
+      acceptedRequest.admissionClosedAtMs ??= Date.now();
     }
     shuttingDown = true;
     gatewayLog.info(

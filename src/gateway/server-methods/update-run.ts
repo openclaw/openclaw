@@ -230,13 +230,17 @@ async function runUpdateInBackground(
     sessionKey: options.sessionKey,
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
-  if (outcome.status === "pending" || (outcome.status === "current" && outcome.pluginsChanged)) {
-    scheduleGatewayRestart(restart);
-    if (outcome.status === "pending") {
+  if (outcome.status === "pending") {
+    try {
+      // The restart signal can close admission before an outstanding ledger write settles.
       await recordUpdateRunPhaseAsync(runId, "restarting", {
         step: { step: UPDATE_RESTART_WAIT_STEP, status: "in_progress", startedAtMs: Date.now() },
       });
+    } finally {
+      scheduleGatewayRestart(restart);
     }
+  } else if (outcome.status === "current" && outcome.pluginsChanged) {
+    scheduleGatewayRestart(restart);
   }
 }
 
