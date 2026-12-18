@@ -539,12 +539,12 @@ export async function processCompletionsStream(
           if (!block && toolCall.id) {
             block = toolCallBlocksById.get(toolCall.id);
           }
+          const deltaSig = extractToolCallThoughtSignature(toolCall);
           if (!block) {
             if (currentBlock?.type === "toolCall") {
               currentBlock = null;
               flushPendingPostToolCallDeltas();
             }
-            const initialSig = directMode ? undefined : extractToolCallThoughtSignature(toolCall);
             options?.beforeContentBlock?.("toolCall");
             if (directMode && directContent.block?.type === "thinking") {
               directContent.block = null;
@@ -555,7 +555,7 @@ export async function processCompletionsStream(
               name: toolCall.function?.name || "",
               arguments: {},
               partialJson: "",
-              ...(initialSig ? { thoughtSignature: initialSig } : {}),
+              ...(deltaSig ? { thoughtSignature: deltaSig } : {}),
             };
             encryptedReasoning.rememberToolCall(block.id, block);
             toolArgumentPreviewSchedules.set(block, createToolArgumentPreviewSchedule());
@@ -587,8 +587,7 @@ export async function processCompletionsStream(
           if (toolCall.function?.name && !conflictingId) {
             block.name = toolCall.function.name;
           }
-          const deltaSig = directMode ? undefined : extractToolCallThoughtSignature(toolCall);
-          if (deltaSig) {
+          if (deltaSig && !conflictingId) {
             block.thoughtSignature = deltaSig;
           }
           const toolArgumentsDelta = toolCall.function?.arguments;
