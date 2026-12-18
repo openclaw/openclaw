@@ -148,7 +148,13 @@ it.each([
   expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
     expect.objectContaining({
       dryRun: true,
-      notes: [expect.stringMatching(/configuration is invalid[\s\S]*openclaw doctor --fix/)],
+      notes: [
+        expect.stringMatching(
+          typeof config === "string"
+            ? /openclaw\.json has a JSON5 syntax error at line 1, column 2[\s\S]*Edit [\s\S]*retry the update/
+            : /configuration is invalid[\s\S]*openclaw doctor --fix/,
+        ),
+      ],
     }),
   );
   expect(fs.readFileSync(configPath, "utf8")).toBe(original);
@@ -213,15 +219,21 @@ it("reports a config-source admission cause once in non-JSON output without chan
           check: "invalid-config",
           code: "invalid-config",
           affectedKey: "<root>",
-          message: "Invalid configuration field",
+          message: "openclaw.json has a JSON5 syntax error at line 2, column 1.",
         },
       ],
     },
   });
   const output = log.mock.calls.map(([message]) => String(message)).join("\n");
-  expect(output.split("Invalid configuration field")).toHaveLength(2);
+  expect(output.split("openclaw.json has a JSON5 syntax error at line 2, column 1.")).toHaveLength(
+    2,
+  );
   expect(output).not.toMatch(/Exit code:|Failing check|Failed step:/u);
-  expect(output).toContain("openclaw doctor --fix");
+  expect(output).toContain(
+    "Edit $OPENCLAW_STATE_DIR/openclaw.json to fix its syntax, then retry the update.",
+  );
+  expect(output).not.toMatch(/Invalid configuration field|doctor --fix|SyntaxError:|JSON5:/u);
+  expect(output).not.toContain(process.env.HOME!);
   expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
   expect(fs.readFileSync(configPath, "utf8")).toBe(original);
   expect(fs.existsSync(fixture.databasePath)).toBe(false);
