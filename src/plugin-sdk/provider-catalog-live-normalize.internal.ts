@@ -249,7 +249,7 @@ function readLiveModelContextWindow(record: Record<string, unknown>): number | u
 
 const UNLIKELY_CHAT_INFERENCE = { chat: true, chatEvidence: "unlikely" } as const;
 
-function readEligibleOpenAICompatibleLiveModelId(
+export function readEligibleOpenAICompatibleLiveModelId(
   record: Record<string, unknown>,
 ): string | undefined {
   const id = readOpenAICompatibleLiveModelId(record);
