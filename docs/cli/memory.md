@@ -165,11 +165,10 @@ rows or change cache retention.
 Full rebuilds wait for temporary database cleanup before reporting completion.
 Searches remain available against the published index while a rebuild finishes.
 File removal runs asynchronously so cleanup does not block the Gateway event loop.
-On `SIGINT` (Ctrl+C) or `SIGTERM`, an offline reindex stops scheduling work and
-cancels pending embedding requests where supported. Before publication, it keeps
-the published index and removes the unfinished replacement. If publication has
-already started, that atomic operation finishes. The CLI waits for active writes
-and cleanup before exiting (130 or 143 respectively).
+On `SIGINT` or `SIGTERM`, the CLI reports the signal and waits for admitted work
+and cleanup before exiting (130 or 143 respectively). An admitted rebuild can
+finish during shutdown; an incomplete or failed rebuild never replaces the
+published index.
 SQLite background rebuilds retain completed work when foreground activity interrupts
 indexing. The next sync resumes the rebuild, incorporating source changes before
 publishing the complete index. Closing the memory owner or restarting the Gateway
