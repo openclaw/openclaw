@@ -46,6 +46,7 @@ function classify(result: string) {
 
 function scriptedProvider() {
   const requests: Array<{ id: string; step: string }> = [];
+  const results = new Map<string, string>();
   const errors: unknown[] = [];
   const server = createNativeProvider(
     async (request, response, raw) => {
@@ -86,6 +87,7 @@ function scriptedProvider() {
           "tool_calls",
         );
       }
+      results.set(id, toolResults.join("\n"));
       const outcome = classify(toolResults.join("\n"));
       requests.push({ id, step: `final:${outcome}` });
       return writeNativeCompletion(response, `ap-${requests.length}`, modelId!, `FINAL ${outcome}`);
@@ -95,7 +97,7 @@ function scriptedProvider() {
       response.destroy();
     },
   );
-  return { server, requests, errors };
+  return { server, requests, results, errors };
 }
 
 it.skipIf(process.platform === "win32")(
@@ -218,7 +220,7 @@ it.skipIf(process.platform === "win32")(
                 const settled = await Promise.race([run, delay(100, undefined)]);
                 if (settled && settled.status !== "pending") {
                   throw new Error(
-                    `${id}: run settled without an approval prompt: ${JSON.stringify(settled)} ${JSON.stringify(steps(side))}`,
+                    `${id}: run settled without an approval prompt: ${JSON.stringify(provider.results.get(id) ?? settled)} ${JSON.stringify(steps(side))}`,
                   );
                 }
               }
