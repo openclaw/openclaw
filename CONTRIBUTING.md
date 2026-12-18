@@ -23,6 +23,19 @@ OpenClaw people page: https://www.openclaw.org/people
 4. **Test/CI-only PRs for known `main` failures** → Don't open a PR. The Maintainer team is already tracking those failures, and PRs that only tweak tests or CI to chase them will be closed unless they are required to validate a new fix.
 5. **Questions and setup help** → [Official OpenClaw support](https://community.openclaw.ai/)
 
+## Cloning
+
+Use the clone command in the README Development block. Contributor preflight
+uses the same flags in `contributing/reference/scripts/pr-tooling.md`, including
+the allowed workspace path.
+
+Issue #215120 measured a blobless clone of every ref: 20.63 GiB versus 594 MB.
+`--single-branch` was not that measurement. `maintenance.auto=false` turns off
+foreground `git maintenance run --auto`. If `.git/objects/pack` keeps growing
+across fetches, stop and clone again. Do not `git gc` that directory. Checkout
+still downloads the files at the tip. History search can lazy-fetch older blobs.
+`--no-tags` is optional and is not part of the default command.
+
 ## Issue, PR, and Contact Routing
 
 Start from this routing map before creating GitHub items:
