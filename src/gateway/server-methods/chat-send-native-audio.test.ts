@@ -122,30 +122,42 @@ it.each(["native-audio", "audio", "file"])(
   },
 );
 
-it("rejects a recording before dispatch rather than substituting text", async () => {
-  await withOpenClawTestState({ label: "unsupported-chat-audio" }, async (state) => {
-    const params = attachmentParams("unsupported-audio", "clip.wav", wav, { message: "" });
-    assert(params.attachments[0]);
-    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
-    const { result, respond } = await prepareAttachmentFixture({
-      params,
-      session: { cfg: attachmentConfig(state) },
-      abortCleanup: () => {},
-      context: {
-        logGateway: createSubsystemLogger("test/native-audio"),
-        loadGatewayModelCatalog: async () => [
-          { id: "fixture", provider: "fixture", name: "text", input: ["text"] },
-        ],
-      },
+it.each([
+  { message: "", reason: "accepts audio input" },
+  { message: "/btw What is making this sound?", reason: "main chat" },
+])(
+  "rejects a recording before dispatch rather than substituting text: $message",
+  async ({ message, reason }) => {
+    await withOpenClawTestState({ label: "unsupported-chat-audio" }, async (state) => {
+      const params = attachmentParams("unsupported-audio", "clip.wav", wav, { message });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const { result, respond } = await prepareAttachmentFixture({
+        params,
+        session: { cfg: attachmentConfig(state) },
+        abortCleanup: () => {},
+        context: {
+          logGateway: createSubsystemLogger("test/native-audio"),
+          loadGatewayModelCatalog: async () => [
+            {
+              id: "fixture",
+              provider: "fixture",
+              name: "fixture",
+              api: "openai-responses",
+              input: message ? ["text", "audio"] : ["text"],
+            },
+          ],
+        },
+      });
+      expect(result.ok).toBe(false);
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: expect.stringContaining(reason) }),
+      );
     });
-    expect(result.ok).toBe(false);
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: expect.stringContaining("accepts audio input") }),
-    );
-  });
-});
+  },
+);
 
 it.each([[17], [9, 8]])(
   "rejects 17 MiB of recordings at admission (%s MiB first)",
