@@ -78,6 +78,42 @@ export async function countSdkOperations(lines) {
   return { sdkEmits, sdkFreshChecks, sdkRestores };
 }
 
+/** @param {(bytes:Buffer)=>void} write */
+export function createSdkLogCapture(write) {
+  const pending = new Map();
+  return {
+    /** @param {"stdout"|"stderr"} stream @param {Buffer} chunk */
+    push(stream, chunk) {
+      const state = pending.get(stream) ?? { parts: [], bytes: 0 };
+      let start = 0;
+      while (start < chunk.length) {
+        const newline = chunk.indexOf(10, start);
+        const end = newline < 0 ? chunk.length : newline + 1;
+        if (state.bytes + end - start > 16 * 1024 * 1024) {
+          throw new Error("SDK native log line exceeds 16 MiB");
+        }
+        state.parts.push(chunk.subarray(start, end));
+        state.bytes += end - start;
+        if (newline >= 0) {
+          write(Buffer.concat(state.parts, state.bytes));
+          state.parts = [];
+          state.bytes = 0;
+        }
+        start = end;
+      }
+      pending.set(stream, state);
+    },
+    finish() {
+      for (const state of pending.values()) {
+        if (state.bytes > 0) {
+          write(Buffer.concat(state.parts, state.bytes));
+        }
+      }
+      pending.clear();
+    },
+  };
+}
+
 /** @param {string[]} args */
 export async function measureSdkPhase(args) {
   const [phase, stripeText, sample] = args;
@@ -144,6 +180,16 @@ export async function measureSdkPhase(args) {
   const abort = new AbortController();
   let startedAt;
   let finishedAt;
+  // A large stdout receipt can span pipe chunks while stderr emits telemetry.
+  // Preserve each stream's complete lines rather than splicing those chunks.
+  const capture = createSdkLogCapture((chunk) => {
+    const written = fs.writeSync(log, chunk);
+    logHash.update(chunk.subarray(0, written));
+    logBytes += written;
+    if (written !== chunk.byteLength) {
+      throw new Error("SDK phase log write was incomplete");
+    }
+  });
   try {
     fs.writeFileSync(timePath, "", { flag: "wx", mode: 0o600 });
     status = await runManagedCommand({
@@ -175,21 +221,16 @@ export async function measureSdkPhase(args) {
             abort.abort(error);
           }
         };
-        const capture = (chunk) => {
+        const captureStream = (stream, chunk) => {
           try {
-            const written = fs.writeSync(log, chunk);
-            logHash.update(chunk.subarray(0, written));
-            logBytes += written;
-            if (written !== chunk.byteLength) {
-              throw new Error("SDK phase log write was incomplete");
-            }
+            capture.push(stream, chunk);
           } catch (error) {
             monitorError = error;
             abort.abort(error);
           }
         };
-        child.stdout.on("data", capture);
-        child.stderr.on("data", capture);
+        child.stdout.on("data", (chunk) => captureStream("stdout", chunk));
+        child.stderr.on("data", (chunk) => captureStream("stderr", chunk));
         sampleMemory();
         timer = setInterval(sampleMemory, 50);
       },
@@ -199,6 +240,11 @@ export async function measureSdkPhase(args) {
     status = sdkPhaseErrorStatus(error);
   } finally {
     clearInterval(timer);
+    try {
+      capture.finish();
+    } catch (error) {
+      monitorError ??= error;
+    }
     fs.closeSync(log);
   }
   let timing;

@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { isCompleteStaticPhaseSuccess } from "../lib/ci-static-check-evidence.mjs";
 import { countSdkOperations, parsePhaseTime } from "./ci-sdk-phase-measure.mjs";
+import { SDK_MEMORY_BYTES, SDK_RUNNER_GROUP } from "./ci-sdk-window-measure.mjs";
 
 /** @param {Record<string,string>} outputs @param {string} sdkRoot */
 export function sdkOutputIdentity(outputs, sdkRoot) {
@@ -107,6 +108,76 @@ function validateExpected(expected) {
   requireFact(["baseline", "candidate"].includes(expected.variant), "Expected variant is required");
 }
 
+function validateBudget(entry, id) {
+  const { original, applied, restored } = entry.budget ?? {};
+  const w = entry.window;
+  const sameRoot = (value) =>
+    value?.root?.pid === w.root.pid &&
+    value.root.startTicks === w.root.startTicks &&
+    value.root.exe === w.root.exe;
+  requireFact(
+    original?.version === 1 &&
+      original.sample === `sdk-${id}` &&
+      original.runId === entry.selection.runId &&
+      original.job === `sdk-${entry.selection.cohort}` &&
+      [original.before, applied, restored].every(
+        (value) =>
+          sameRoot(value) &&
+          value.properties?.ActiveState === "active" &&
+          value.properties.ControlGroup === SDK_RUNNER_GROUP,
+      ),
+    `Missing owned SDK budget proof in ${id}`,
+  );
+  const initial = original.before;
+  const cap = String(SDK_MEMORY_BYTES);
+  for (const [property, kernel, value] of [
+    ["MemoryMax", "memory.max", cap],
+    ["MemorySwapMax", "memory.swap.max", "0"],
+  ]) {
+    requireFact(
+      applied.properties[property] === value &&
+        applied.kernel[kernel] === value &&
+        restored.properties[property] === initial.properties[property] &&
+        restored.kernel[kernel] === initial.kernel[kernel],
+      `SDK budget was not enforced and restored in ${id}`,
+    );
+  }
+  requireFact(
+    applied.properties.EffectiveMemoryMax === cap &&
+      [applied, restored].every((value) => value.kernel["cpu.max"] === initial.kernel["cpu.max"]),
+    `SDK CPU or effective memory budget changed in ${id}`,
+  );
+  requireFact(
+    w.cgroups?.scope === "observed-hierarchy-not-summed",
+    `Missing SDK cgroup hierarchy in ${id}`,
+  );
+  for (const snapshot of [w.cgroups.before, w.cgroups.after]) {
+    requireFact(
+      Array.isArray(snapshot) &&
+        snapshot.length === 3 &&
+        snapshot.map((value) => value.directory).join("\n") ===
+          [
+            `/sys/fs/cgroup${SDK_RUNNER_GROUP}`,
+            "/sys/fs/cgroup/system.slice",
+            "/sys/fs/cgroup",
+          ].join("\n"),
+      `Incomplete SDK cgroup hierarchy in ${id}`,
+    );
+    const counters = snapshot[0].counters;
+    requireFact(
+      counters["memory.max"]?.trim() === cap &&
+        counters["cpu.max"]?.trim() === initial.kernel["cpu.max"] &&
+        /^oom 0$/mu.test(counters["memory.events"] ?? "") &&
+        /^oom_kill 0$/mu.test(counters["memory.events"] ?? ""),
+      `SDK budget mismatch or OOM in ${id}`,
+    );
+  }
+  requireFact(
+    w.cacheProcesses.every((client) => client.cgroup === `0::${SDK_RUNNER_GROUP}`),
+    `Cache client escaped SDK budget in ${id}`,
+  );
+}
+
 export function summarizeSdkRun(entries, expected) {
   validateExpected(expected);
   requireFact(
@@ -203,6 +274,7 @@ export function summarizeSdkRun(entries, expected) {
     );
     const hostCpu = hostCpuSeconds(w.hostCpu);
     requireFact(Array.isArray(w.cacheProcesses), `Missing observed cache clients for ${id}`);
+    validateBudget(entry, id);
     const expectedPhases = new Set(["key", "core", "extensions"]);
     if (s.cacheHit) {
       expectedPhases.add("restore");
@@ -251,6 +323,11 @@ export function summarizeSdkRun(entries, expected) {
       integer(p.cpus, "native CPU count", 1);
       requireFact(p.memoryUnresolved === false, "Unresolved native memory capacity");
       finite(p.memoryCapacityBytes, "native memory capacity", 1);
+      requireFact(
+        p.memoryCapacityBytes === SDK_MEMORY_BYTES &&
+          p.memoryLimits?.[0]?.trim() === String(SDK_MEMORY_BYTES),
+        `Native phase escaped SDK memory budget in ${id}/${name}`,
+      );
       const resources = {
         platform: p.platform,
         arch: p.arch,
@@ -623,6 +700,11 @@ export async function collectSdkRun(directory, expected) {
       selection,
       window: readJson(path.join(artifact, "window.json")),
       phases: nativePhases,
+      budget: {
+        original: readJson(path.join(artifact, "budget.txt")),
+        applied: readJson(path.join(artifact, "budget-applied.txt")),
+        restored: readJson(path.join(artifact, "budget-restored.txt")),
+      },
     });
   }
   return summarizeSdkRun(entries, expected);

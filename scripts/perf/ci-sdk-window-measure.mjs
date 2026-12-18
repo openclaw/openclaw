@@ -9,6 +9,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const CACHE_REVISION = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
 const SCHEMA = "openclaw-ci-sdk-window.v1";
+export const SDK_MEMORY_BYTES = 15 * 1024 ** 3;
+const SDK_RUNNER_UNIT = "hosted-compute-agent.service";
+export const SDK_RUNNER_GROUP = `/system.slice/${SDK_RUNNER_UNIT}`;
 /** @typedef {{pid:number,ppid:number,startTicks:string,comm:string,rssBytes:number,cacheOperation?:"restore"|"save",cgroup?:string}} ProcessRow */
 /** @typedef {{pid:number,startTicks:string,exe:string}} RunnerRoot */
 /** @typedef {{rows:ProcessRow[],rootExe:string,bootId:string,hostCpu:Record<string,number>,cgroups:unknown}} WindowObservation */
@@ -138,6 +141,211 @@ export function findRunnerRoot(rows, pid, readExe) {
     ancestorPid = row.ppid;
   }
   throw new Error("SDK window monitor requires a verified Runner.Worker ancestor");
+}
+
+/** @param {ReturnType<typeof readProcessRows>} rows @param {number} pid @param {(pid:number)=>string} readExe @param {(pid:number)=>string} readGroup */
+export function sdkBudgetRoot(rows, pid, readExe, readGroup) {
+  const root = findRunnerRoot(rows, pid, readExe);
+  if (
+    rows.filter((row) => row.comm === "Runner.Worker").length !== 1 ||
+    readGroup(root.pid).trim() !== `0::${SDK_RUNNER_GROUP}` ||
+    readGroup(pid).trim() !== `0::${SDK_RUNNER_GROUP}`
+  ) {
+    throw new Error("SDK budget requires one Worker in the disposable hosted runner unit");
+  }
+  return root;
+}
+
+/** @param {Record<string,string>} original @param {Record<string,string>} current */
+export function sdkBudgetRestoreProperties(original, current) {
+  const applied = { MemoryMax: String(SDK_MEMORY_BYTES), MemorySwapMax: "0" };
+  for (const key of Object.keys(applied)) {
+    if (
+      !/^(?:infinity|\d+)$/u.test(original[key] ?? "") ||
+      (current[key] !== original[key] && current[key] !== applied[key])
+    ) {
+      throw new Error("SDK budget settings changed outside this task");
+    }
+  }
+  return { MemoryMax: original.MemoryMax, MemorySwapMax: original.MemorySwapMax };
+}
+
+/** @param {string[]} args */
+export async function runSdkBudget(args) {
+  const [command, sample] = args;
+  if (
+    args.length !== 2 ||
+    !["prepare", "release"].includes(command ?? "") ||
+    !/^[a-z0-9_-]{1,80}$/u.test(sample ?? "") ||
+    process.platform !== "linux" ||
+    process.env.GITHUB_ACTIONS !== "true" ||
+    process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
+    process.env.GITHUB_REPOSITORY !== "openclaw/openclaw" ||
+    process.env.GITHUB_RUN_ATTEMPT !== "1" ||
+    process.env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+    process.env.GITHUB_WORKFLOW !== "CI Planner Benchmark" ||
+    !process.env.GITHUB_WORKFLOW_REF?.startsWith(
+      "openclaw/openclaw/.github/workflows/ci-planner-benchmark.yml@refs/heads/",
+    ) ||
+    !["sdk-cold", "sdk-warm"].includes(process.env.GITHUB_JOB ?? "") ||
+    !/^[1-5]$/u.test(process.env.SDK_STRIPE ?? "") ||
+    sample !== `${process.env.GITHUB_JOB}-${process.env.SDK_STRIPE}`
+  ) {
+    throw new Error("SDK budget requires an original canonical GitHub-hosted benchmark job");
+  }
+  const rootPath = fs.realpathSync.native(process.cwd());
+  let directory = rootPath;
+  for (const part of [".artifacts", "ci-sdk-benchmark", sample]) {
+    directory = path.join(directory, part);
+    if (!fs.existsSync(directory)) {
+      fs.mkdirSync(directory, { mode: 0o700 });
+    }
+    privateDirectory(directory);
+  }
+  const receiptPath = path.join(directory, "budget.txt");
+  const groupPath = `/sys/fs/cgroup${SDK_RUNNER_GROUP}`;
+  const context = () => {
+    const root = sdkBudgetRoot(
+      readProcessRows(),
+      process.pid,
+      (pid) => fs.readlinkSync(`/proc/${pid}/exe`),
+      (pid) => fs.readFileSync(`/proc/${pid}/cgroup`, "utf8"),
+    );
+    const properties = Object.fromEntries(
+      execFileSync(
+        "systemctl",
+        [
+          "show",
+          SDK_RUNNER_UNIT,
+          "--property=ActiveState,ControlGroup,MemoryMax,EffectiveMemoryMax,MemorySwapMax",
+        ],
+        { encoding: "utf8", timeout: 10_000 },
+      )
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const split = line.indexOf("=");
+          return [line.slice(0, split), line.slice(split + 1)];
+        }),
+    );
+    if (properties.ActiveState !== "active" || properties.ControlGroup !== SDK_RUNNER_GROUP) {
+      throw new Error("SDK budget runner unit identity is unavailable");
+    }
+    const kernel = Object.fromEntries(
+      ["memory.max", "memory.swap.max", "memory.current", "memory.swap.current", "cpu.max"].map(
+        (name) => [name, fs.readFileSync(path.join(groupPath, name), "utf8").trim()],
+      ),
+    );
+    if (
+      kernel["memory.max"] !==
+        (properties.MemoryMax === "infinity" ? "max" : properties.MemoryMax) ||
+      kernel["memory.swap.max"] !==
+        (properties.MemorySwapMax === "infinity" ? "max" : properties.MemorySwapMax)
+    ) {
+      throw new Error("SDK runner manager and kernel limits disagree");
+    }
+    return { root, properties, kernel };
+  };
+  const before = context();
+  const sameRoot = (other) =>
+    other.root.pid === before.root.pid && other.root.startTicks === before.root.startTicks;
+  let receipt;
+  if (command === "prepare") {
+    assertAbsent(receiptPath);
+    if (
+      !["MemoryMax", "MemorySwapMax"].every((key) =>
+        /^(?:infinity|\d+)$/u.test(before.properties[key] ?? ""),
+      ) ||
+      (before.kernel["memory.max"] !== "max" &&
+        Number(before.kernel["memory.max"]) < SDK_MEMORY_BYTES) ||
+      Number(before.kernel["memory.current"]) >= SDK_MEMORY_BYTES ||
+      before.kernel["memory.swap.current"] !== "0"
+    ) {
+      throw new Error("SDK budget cannot raise a tighter limit or cap an already pressured runner");
+    }
+    receipt = {
+      version: 1,
+      sample,
+      runId: process.env.GITHUB_RUN_ID,
+      job: process.env.GITHUB_JOB,
+      before,
+    };
+    fs.writeFileSync(receiptPath, JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
+  } else {
+    const stat = fs.lstatSync(receiptPath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024) {
+      throw new Error("Invalid SDK budget receipt");
+    }
+    receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+    if (
+      receipt.version !== 1 ||
+      receipt.sample !== sample ||
+      receipt.runId !== process.env.GITHUB_RUN_ID ||
+      receipt.job !== process.env.GITHUB_JOB ||
+      !sameRoot(receipt.before) ||
+      receipt.before.kernel["cpu.max"] !== before.kernel["cpu.max"] ||
+      !["MemoryMax", "MemorySwapMax"].every((key) =>
+        /^(?:infinity|\d+)$/u.test(receipt.before.properties[key] ?? ""),
+      )
+    ) {
+      throw new Error("SDK budget receipt does not belong to this job");
+    }
+  }
+  const values =
+    command === "prepare"
+      ? { MemoryMax: String(SDK_MEMORY_BYTES), MemorySwapMax: "0" }
+      : sdkBudgetRestoreProperties(receipt.before.properties, before.properties);
+  const admitted = context();
+  if (!sameRoot(admitted) || admitted.kernel["cpu.max"] !== before.kernel["cpu.max"]) {
+    throw new Error("SDK budget Worker changed before effect");
+  }
+  if (command === "release") {
+    sdkBudgetRestoreProperties(receipt.before.properties, admitted.properties);
+  }
+  execFileSync(
+    "sudo",
+    [
+      "-n",
+      "systemctl",
+      "set-property",
+      "--runtime",
+      SDK_RUNNER_UNIT,
+      `MemoryMax=${values.MemoryMax}`,
+      `MemorySwapMax=${values.MemorySwapMax}`,
+    ],
+    { timeout: 10_000 },
+  );
+  const after = context();
+  const kernelLimit = (value) => (value === "infinity" ? "max" : value);
+  if (
+    !sameRoot(after) ||
+    after.kernel["cpu.max"] !== before.kernel["cpu.max"] ||
+    after.properties.MemoryMax !== values.MemoryMax ||
+    after.properties.MemorySwapMax !== values.MemorySwapMax ||
+    after.kernel["memory.max"] !== kernelLimit(values.MemoryMax) ||
+    after.kernel["memory.swap.max"] !== kernelLimit(values.MemorySwapMax) ||
+    (command === "prepare" && after.properties.EffectiveMemoryMax !== String(SDK_MEMORY_BYTES))
+  ) {
+    throw new Error("SDK budget enforcement or restoration failed");
+  }
+  if (command === "prepare") {
+    const { readProcessMemoryCapacity } = await import(
+      pathToFileURL(path.join(rootPath, "scripts/lib/process-memory.mts")).href
+    );
+    if (readProcessMemoryCapacity({}).capacityBytes !== SDK_MEMORY_BYTES) {
+      throw new Error("SDK effective memory budget differs");
+    }
+  }
+  // The original receipt is immutable: even failed readback must leave undo data intact.
+  fs.writeFileSync(
+    path.join(directory, `budget-${command === "prepare" ? "applied" : "restored"}.txt`),
+    JSON.stringify(after) + "\n",
+    { flag: "wx", mode: 0o600 },
+  );
+  console.log(
+    `SDK budget ${command === "prepare" ? "applied" : "restored"}: ${values.MemoryMax} bytes; swap=${values.MemorySwapMax}`,
+  );
+  return 0;
 }
 
 /** @param {string} root @param {string} sample @param {string} socketRoot */

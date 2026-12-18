@@ -16,6 +16,8 @@ import {
   parseProcessStat,
   processFamilyRss,
   requestSdkWindow,
+  sdkBudgetRoot,
+  sdkBudgetRestoreProperties,
   windowPaths,
 } from "../../scripts/perf/ci-sdk-window-measure.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
@@ -109,6 +111,41 @@ test("process identity uses start ticks and ancestry, not a matching process els
   );
   assert.throws(() => findRunnerRoot(rows, 20, () => "/runner/node"), /verified/);
   assert.equal(processFamilyRss(rows, 10), 5);
+});
+
+test("memory budgets require one job Worker in the existing hosted unit", () => {
+  const rows = [
+    { pid: 10, ppid: 1, comm: "Runner.Worker", startTicks: "111", rssBytes: 2 },
+    { pid: 20, ppid: 10, comm: "node", startTicks: "222", rssBytes: 3 },
+  ];
+  const exe = () => "/runner/Runner.Worker";
+  const group = () => "0::/system.slice/hosted-compute-agent.service\n";
+  assert.equal(sdkBudgetRoot(rows, 20, exe, group).pid, 10);
+  assert.throws(
+    () => sdkBudgetRoot(rows, 20, exe, () => "0::/system.slice/shared.service"),
+    /disposable/,
+  );
+  assert.throws(
+    () => sdkBudgetRoot([...rows, { ...rows[0]!, pid: 30 }], 20, exe, group),
+    /one Worker/,
+  );
+  assert.throws(() => sdkBudgetRoot(rows, 20, () => "/runner/other", group), /verified/);
+});
+
+test("budget restoration preserves foreign changes and accepts partial application", () => {
+  const original = { MemoryMax: "infinity", MemorySwapMax: "infinity" };
+  const applied = { MemoryMax: String(15 * 1024 ** 3), MemorySwapMax: "0" };
+  for (const current of [original, applied, { ...original, MemoryMax: applied.MemoryMax }]) {
+    assert.deepEqual(sdkBudgetRestoreProperties(original, current), original);
+  }
+  assert.throws(
+    () => sdkBudgetRestoreProperties(original, { ...applied, MemoryMax: "42" }),
+    /outside this task/,
+  );
+  assert.throws(
+    () => sdkBudgetRestoreProperties({ ...original, MemoryMax: "bad" }, applied),
+    /outside this task/,
+  );
 });
 
 test("cache observation accepts only the pinned action entrypoints", () => {

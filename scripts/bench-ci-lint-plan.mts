@@ -38,10 +38,14 @@ if (process.argv[2] === "--sdk-output" || process.argv[2] === "--sdk-report") {
     process.exit(125);
   }
 }
-if (process.argv[2] === "--sdk-window") {
-  const { runSdkWindow } = await import("./perf/ci-sdk-window-measure.mjs");
+if (process.argv[2] === "--sdk-window" || process.argv[2] === "--sdk-budget") {
+  const { runSdkWindow, runSdkBudget } = await import("./perf/ci-sdk-window-measure.mjs");
   try {
-    process.exit(await runSdkWindow(process.argv.slice(3)));
+    process.exit(
+      await (process.argv[2] === "--sdk-budget" ? runSdkBudget : runSdkWindow)(
+        process.argv.slice(3),
+      ),
+    );
   } catch (error) {
     console.error(error);
     process.exit(125);

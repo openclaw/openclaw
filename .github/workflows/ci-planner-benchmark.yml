@@ -416,6 +416,10 @@ jobs:
           node --input-type=module -e 'import { requirePinnedBun } from "./scripts/lib/pinned-bun.mts"; requirePinnedBun(process.env, { preparedOnly: true });'
           /usr/bin/time --version
 
+      - name: Enforce identical SDK memory budgets
+        id: sdk_budget
+        run: node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-budget prepare "$SDK_SAMPLE"
+
       - name: Install SDK workload from frozen lockfile
         timeout-minutes: 15
         run: |
@@ -549,6 +553,13 @@ jobs:
         id: sdk_output
         if: always() && steps.extensions.outcome == 'success'
         run: node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-output
+
+      - name: Restore SDK runner memory settings
+        if: always() && steps.sdk_budget.outcome != 'skipped'
+        run: |
+          if [[ -f ".artifacts/ci-sdk-benchmark/$SDK_SAMPLE/budget.txt" || '${{ steps.sdk_budget.outcome }}' == success ]]; then
+            node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-budget release "$SDK_SAMPLE"
+          fi
 
       - name: Mark SDK workload end and preserve cache outcome
         id: sdk_result

@@ -60,6 +60,15 @@ The SDK protocol uses the frozen workloads' scheduled Node 24.24.0 and Bun pins
 and enables their static-evidence work. A retry requires a new dispatch; rerunning
 failed jobs could otherwise detach warm consumers from their cold producer.
 
+Before installation, each SDK job verifies its single `Runner.Worker` in the
+disposable GitHub-hosted systemd unit and applies a runtime 15 GiB memory cap with
+swap disabled. This keeps effective memory identical across hosted machines with
+different physical RAM while preserving the native 15 GiB lint threshold. CPU
+controls stay unchanged. Original settings are recorded before mutation and
+restored after measurement; unknown ownership, a tighter existing cap, memory
+pressure, mismatched readback, or changed settings fail the job. Uncapped runs
+must not be mixed into this comparison.
+
 The workflow starts a bounded `--sdk-window watch <sample>` monitor and waits
 for its ready acknowledgment before measuring. It follows the verified
 `Runner.Worker` process family across shell and cache-action steps, then stops

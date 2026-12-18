@@ -9,6 +9,7 @@ import {
   sdkOutputIdentity,
   summarizeSdkRun,
 } from "../../scripts/perf/ci-sdk-run-report.mjs";
+import { SDK_MEMORY_BYTES, SDK_RUNNER_GROUP } from "../../scripts/perf/ci-sdk-window-measure.mjs";
 
 const expected = {
   runId: "123456",
@@ -78,6 +79,7 @@ function fixture(variant = "baseline") {
         cacheProcesses: [
           {
             operation: "restore",
+            cgroup: `0::${SDK_RUNNER_GROUP}`,
             pid: 101,
             startTicks: "1000",
             firstSeenAt: stamp(variant === "baseline" ? 31 : 101),
@@ -87,6 +89,7 @@ function fixture(variant = "baseline") {
             ? [
                 {
                   operation: "save",
+                  cgroup: `0::${SDK_RUNNER_GROUP}`,
                   pid: 102,
                   startTicks: "1001",
                   firstSeenAt: stamp(variant === "baseline" ? 330 : 175),
@@ -120,6 +123,33 @@ function fixture(variant = "baseline") {
             steal: 0,
           },
         },
+        cgroups: {
+          scope: "observed-hierarchy-not-summed",
+          before: [
+            `/sys/fs/cgroup${SDK_RUNNER_GROUP}`,
+            "/sys/fs/cgroup/system.slice",
+            "/sys/fs/cgroup",
+          ].map((directory) => ({
+            directory,
+            counters: {
+              "memory.max": String(SDK_MEMORY_BYTES),
+              "cpu.max": "max 100000",
+              "memory.events": "oom 0\noom_kill 0\n",
+            },
+          })),
+          after: [
+            `/sys/fs/cgroup${SDK_RUNNER_GROUP}`,
+            "/sys/fs/cgroup/system.slice",
+            "/sys/fs/cgroup",
+          ].map((directory) => ({
+            directory,
+            counters: {
+              "memory.max": String(SDK_MEMORY_BYTES),
+              "cpu.max": "max 100000",
+              "memory.events": "oom 0\noom_kill 0\n",
+            },
+          })),
+        },
       };
       const phase = (name: string, start: number, end: number, emit = false) => ({
         version: 1,
@@ -136,10 +166,10 @@ function fixture(variant = "baseline") {
         arch: "x64",
         lockSha256: "f".repeat(64),
         cpus: 4,
-        memoryCapacityBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: SDK_MEMORY_BYTES,
         memoryUnresolved: false,
         cpuQuotas: ["max 100000"],
-        memoryLimits: ["max"],
+        memoryLimits: [String(SDK_MEMORY_BYTES)],
         startedAt: stamp(start),
         finishedAt: stamp(end),
         wallSeconds: (end - start) / 1000,
@@ -180,7 +210,42 @@ function fixture(variant = "baseline") {
           phases.prepare = phase("prepare", 110, 150, true);
         }
       }
-      return { selection, window, phases };
+      const initial = {
+        root: window.root,
+        properties: {
+          ActiveState: "active",
+          ControlGroup: SDK_RUNNER_GROUP,
+          MemoryMax: "infinity",
+          EffectiveMemoryMax: "infinity",
+          MemorySwapMax: "infinity",
+        },
+        kernel: { "memory.max": "max", "memory.swap.max": "max", "cpu.max": "max 100000" },
+      };
+      const budget = {
+        original: {
+          version: 1,
+          sample: window.sample,
+          runId: identity.runId,
+          job: `sdk-${cohort}`,
+          before: initial,
+        },
+        applied: {
+          ...initial,
+          properties: {
+            ...initial.properties,
+            MemoryMax: String(SDK_MEMORY_BYTES),
+            EffectiveMemoryMax: String(SDK_MEMORY_BYTES),
+            MemorySwapMax: "0",
+          },
+          kernel: {
+            ...initial.kernel,
+            "memory.max": String(SDK_MEMORY_BYTES),
+            "memory.swap.max": "0",
+          },
+        },
+        restored: structuredClone(initial),
+      };
+      return { selection, window, phases, budget };
     }),
   );
   return { identity, entries };
@@ -228,6 +293,13 @@ function writeArtifacts(root: string, entries: ReturnType<typeof fixture>["entri
     mkdirSync(artifact);
     writeFileSync(path.join(artifact, "selection.json"), JSON.stringify(s));
     writeFileSync(path.join(artifact, "window.json"), JSON.stringify(entry.window));
+    for (const [name, value] of [
+      ["budget", entry.budget.original],
+      ["budget-applied", entry.budget.applied],
+      ["budget-restored", entry.budget.restored],
+    ] as const) {
+      writeFileSync(path.join(artifact, `${name}.txt`), JSON.stringify(value));
+    }
     for (const [name, data] of Object.entries(entry.phases)) {
       const lines = [
         ...(name === "core" || name === "extensions"
@@ -525,6 +597,19 @@ test("rejects decreasing CPU counters and mismatched resource classes", () => {
   host.after.user = 200;
   requiredPhase(requiredEntry(entries, 1), "core").cpus = 2;
   assert.throws(() => summarizeSdkRun(entries, identity), /inputs differ/);
+});
+
+test("requires enforced, restored budgets without OOMs or escaped cache clients", () => {
+  const { entries, identity } = fixture();
+  const entry = requiredEntry(entries, 0);
+  entry.budget.applied.properties.MemorySwapMax = "infinity";
+  assert.throws(() => summarizeSdkRun(entries, identity), /not enforced and restored/);
+  entry.budget.applied.properties.MemorySwapMax = "0";
+  entry.window.cgroups.after[0]!.counters["memory.events"] = "oom 1\noom_kill 0\n";
+  assert.throws(() => summarizeSdkRun(entries, identity), /budget mismatch or OOM/);
+  entry.window.cgroups.after[0]!.counters["memory.events"] = "oom 0\noom_kill 0\n";
+  entry.window.cacheProcesses[0]!.cgroup = "0::/other";
+  assert.throws(() => summarizeSdkRun(entries, identity), /escaped SDK budget/);
 });
 
 test("retains decreasing iowait without rejecting valid active CPU accounting", () => {

@@ -6,12 +6,28 @@ import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import {
   countSdkOperations,
+  createSdkLogCapture,
   parsePhaseTime,
   processFamilyRss,
   sdkPhaseCommand,
   sdkPhaseErrorStatus,
 } from "../../scripts/perf/ci-sdk-phase-measure.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+it("keeps large stdout receipts intact when stderr arrives between pipe chunks", () => {
+  const writes: Buffer[] = [];
+  const capture = createSdkLogCapture((chunk) => writes.push(chunk));
+  const receipt = Buffer.from(JSON.stringify({ stdout: "λ".repeat(80_000) }) + "\n");
+  capture.push("stdout", receipt.subarray(0, 65_537));
+  capture.push("stderr", Buffer.from("[oxlint:core] passed\n"));
+  capture.push("stdout", receipt.subarray(65_537));
+  capture.push("stderr", Buffer.from("last telemetry"));
+  capture.finish();
+  expect(Buffer.concat(writes).toString()).toBe(
+    "[oxlint:core] passed\n" + receipt.toString() + "last telemetry",
+  );
+  expect(JSON.parse(writes[1]!.toString()).stdout).toBe("λ".repeat(80_000));
+});
 
 it.skipIf(process.platform === "win32")(
   "retains partial timeout evidence and native restore exits",
