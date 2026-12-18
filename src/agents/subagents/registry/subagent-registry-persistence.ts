@@ -608,7 +608,7 @@ export async function restoreSubagentRunsFromDisk(params: {
         const retained = compactSubagentRunForMemory(entry);
         params.runs.set(runId, retained);
         if (params.runs === subagentRuns && !getGatewayContextResolver(retained)?.()) {
-          subagentRuns.retireCompletionAuthority(retained);
+          subagentRuns.retireCompletionAuthority(retained, "restored");
         }
         rememberRestoredSubagentRunNotification(entry);
         added += 1;

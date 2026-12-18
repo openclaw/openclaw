@@ -13,6 +13,7 @@ import {
 import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import * as operatorRecovery from "../../../gateway/operator-run-recovery.js";
 import { withOperatorToolGatewayAuthority } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { resumeMarkedSessions } from "../../../gateway/session-restart-resume.js";
@@ -26,6 +27,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
 import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
+import { createAgentDatabaseStartupObservation } from "../../../state/agent-database-startup-observation.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
@@ -287,11 +289,17 @@ export function registerRequesterRestartDeliveryTests<Response>({
     },
   );
 
-  it.each(["yielded settle", "aborted announce", "aborted consumed announce"] as const)(
+  it.each([
+    "yielded settle",
+    "yielded settle after transient recovery",
+    "aborted announce",
+    "aborted consumed announce",
+  ] as const)(
     "preserves a child outcome in model-visible history through spawn, drain, restart and %s",
     async (shape) => {
       const child = visibleChild(`drain-${shape.replaceAll(" ", "-")}`);
       const yielded = !shape.startsWith("aborted");
+      const transient = shape === "yielded settle after transient recovery";
       const previousConfig = getRuntimeConfig();
       const cfg: OpenClawConfig = {
         ...previousConfig,
@@ -335,7 +343,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
                 requesterSessionKey,
                 requesterAgentId: "main",
                 requesterTurnRunId: yielded ? "before-drain" : undefined,
-                cleanup: "delete",
+                cleanup: transient ? "keep" : "delete",
                 gatewayContextResolver: context.resolveGatewayContext,
               }),
             ),
@@ -419,25 +427,39 @@ export function registerRequesterRestartDeliveryTests<Response>({
       const restarted = createGatewayContext();
       const recoveryReady = createDeferred();
       const recoveryObserved = createDeferred();
-      let recovering = yielded;
-      restarted.agentDatabaseStartup = {
-        get hasPendingAgents() {
-          return recovering;
-        },
-        registerInputRecovery() {},
-        isAgentInputRecoveryPending: () => false,
-        waitForAgentPreparation: (_agentId, options) => {
-          if (recovering && options?.forInput && options.sessionKey === requesterSessionKey) {
-            recoveryObserved.resolve();
-            return recoveryReady.promise;
-          }
-          return undefined;
-        },
-      };
+      const recoverySignal = new AbortController().signal;
+      let recovering = yielded && !transient;
+      restarted.agentDatabaseStartup = transient
+        ? createAgentDatabaseStartupObservation(new Map(), recoverySignal)
+        : {
+            get hasPendingAgents() {
+              return recovering;
+            },
+            registerInputRecovery() {},
+            isAgentInputRecoveryPending: () => false,
+            waitForAgentPreparation: (_agentId, options) => {
+              if (recovering && options?.forInput && options.sessionKey === requesterSessionKey) {
+                recoveryObserved.resolve();
+                return recoveryReady.promise;
+              }
+              return undefined;
+            },
+          };
+      const childExecutions = () =>
+        callGatewayMock.mock.calls.filter(
+          ([request]) =>
+            request.method === "agent" && request.params?.sessionKey === child.childSessionKey,
+        ).length;
+      const executionCount = childExecutions();
+      const unavailable = transient
+        ? vi
+            .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
+            .mockRejectedValueOnce(new Error("database is locked"))
+        : undefined;
       try {
         await registry.initSubagentRegistry();
         await registry.activateSubagentRegistry(() => restarted);
-        if (yielded) {
+        if (yielded && !transient) {
           registry.resumeSubagentRun(child.runId);
           await awaitGateBeforeSettlement(
             recoveryObserved.promise,
@@ -455,16 +477,50 @@ export function registerRequesterRestartDeliveryTests<Response>({
         }
         await resumeMarkedSessions({
           context: restarted,
-          signal: new AbortController().signal,
+          signal: recoverySignal,
           log: { warn: vi.fn() },
+          onPrepared: transient ? async () => registry.resumeSubagentRun(child.runId) : undefined,
         });
       } finally {
+        unavailable?.mockRestore();
         recovering = false;
         recoveryReady.resolve();
+      }
+      if (transient) {
+        await flushOwnedWork();
+        for (const pending of [
+          subagentRuns.get(child.runId),
+          loadSubagentRegistryFromSqlite().get(child.runId),
+        ]) {
+          expect(pending?.requesterSettleWake).toBeDefined();
+          expect(pending?.requesterOperatorSource).toEqual(requesterOperatorSource);
+          expect(pending?.execution.outcome).toEqual({ status: "error", error: "Gateway stopped" });
+          expect(pending?.delivery?.status).not.toBe("delivered");
+        }
+        expect(dispatchCount).toBe(0);
+        expect(
+          (await loadTranscriptEvents(requester)).some(
+            (event) => isRecord(event) && event.customType === "subagent-completion-notice",
+          ),
+        ).toBe(false);
+        await registry.resetSubagentRegistryForTests({ persist: false });
+        const retry = createGatewayContext();
+        const signal = new AbortController().signal;
+        retry.agentDatabaseStartup = createAgentDatabaseStartupObservation(new Map(), signal);
+        await registry.initSubagentRegistry();
+        await registry.activateSubagentRegistry(() => retry);
+        await resumeMarkedSessions({ context: retry, signal, log: { warn: vi.fn() } });
+        await flushOwnedWork();
+        expect(dispatchCount).toBe(1);
+        registry.resumeSubagentRun(child.runId);
       }
       await registry.testing.sweepOnceForTests();
       await flushOwnedWork();
       expect(dispatchCount).toBeGreaterThan(0);
+      if (transient) {
+        expect(dispatchCount).toBe(1);
+        expect(childExecutions()).toBe(executionCount);
+      }
       const events = await loadTranscriptEvents(requester);
       const statuses = events.filter(
         (event) => isRecord(event) && event.customType === "subagent-completion",

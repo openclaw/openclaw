@@ -626,5 +626,6 @@ export class SubagentLifecycleController {
     });
 
   startSubagentAnnounceCleanupFlow = (entry: SubagentRunRecord): boolean =>
+    !subagentRuns.isCompletionRecoveryPending(entry) &&
     startSubagentAnnounceCleanupFlow(this, entry);
 }

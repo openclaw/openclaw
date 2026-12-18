@@ -266,12 +266,25 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
   readLookup = new SubagentSessionReadLookup();
   readonly workIndex = new SubagentRunWorkIndex();
   private readonly completionAuthorities = new Map<object, SubagentCompletionCustody>();
-  private readonly retiredCompletionEntries = new WeakSet<object>();
+  private readonly retiredCompletionEntries = new WeakMap<object, "retired" | "restored">();
 
-  retireCompletionAuthority(observed: SubagentRunRecord): void {
+  retireCompletionAuthority(
+    observed: SubagentRunRecord,
+    reason: "retired" | "restored" = "retired",
+  ): void {
     const entry = this.currentValue(observed);
-    this.retiredCompletionEntries.add(getSubagentRunRuntimeKey(entry));
+    const key = getSubagentRunRuntimeKey(entry);
+    const recoverable =
+      reason === "restored" &&
+      entry.requesterOperatorSource !== undefined &&
+      entry.requesterOperatorSource.kind !== "unavailable" &&
+      this.retiredCompletionEntries.get(key) !== "retired";
+    this.retiredCompletionEntries.set(key, recoverable ? "restored" : "retired");
     this.releaseCompletionAuthority(entry);
+  }
+
+  isCompletionRecoveryPending(entry: SubagentRunRecord): boolean {
+    return this.retiredCompletionEntries.get(getSubagentRunRuntimeKey(entry)) === "restored";
   }
 
   isCompletionAuthorityRetired(entry: SubagentRunRecord): boolean {
@@ -469,8 +482,9 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
         }
       }
     }
-    if (this.retiredCompletionEntries.has(getSubagentRunRuntimeKey(previous))) {
-      this.retiredCompletionEntries.add(getSubagentRunRuntimeKey(next));
+    const retirement = this.retiredCompletionEntries.get(getSubagentRunRuntimeKey(previous));
+    if (retirement) {
+      this.retiredCompletionEntries.set(getSubagentRunRuntimeKey(next), retirement);
     }
     const custody = this.completionAuthorities.get(getSubagentRunRuntimeKey(previous));
     if (!custody) {

@@ -62,17 +62,17 @@ export function selectCompletionAuthorityBatch(
   observed: readonly SubagentRunRecord[],
   anchor: SubagentRunRecord,
   custodies: ReadonlyMap<object, SubagentCompletionCustody>,
-  retired: WeakSet<object>,
+  retired: Pick<WeakMap<object, "retired" | "restored">, "get">,
 ): SubagentRunRecord[] {
   const first = custodies.get(getSubagentRunRuntimeKey(anchor))?.authority;
   const anchorResolver = getGatewayContextResolver(anchor);
   const gateway = anchorResolver && getCanonicalGatewayContextResolver(anchorResolver);
-  const isRetired = retired.has(getSubagentRunRuntimeKey(anchor));
+  const retirement = retired.get(getSubagentRunRuntimeKey(anchor));
   return observed.filter((entry) => {
     const source = custodies.get(getSubagentRunRuntimeKey(entry))?.authority;
     const resolver = getGatewayContextResolver(entry);
     return (
-      retired.has(getSubagentRunRuntimeKey(entry)) === isRetired &&
+      retired.get(getSubagentRunRuntimeKey(entry)) === retirement &&
       (resolver && getCanonicalGatewayContextResolver(resolver)) === gateway &&
       sameCompletionAuthority(first, source)
     );

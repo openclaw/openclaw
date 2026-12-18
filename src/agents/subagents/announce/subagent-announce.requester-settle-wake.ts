@@ -75,6 +75,9 @@ import {
 export async function maybeWakeRequesterAfterAllChildrenSettled(
   params: RequesterSettleWakeParams,
 ): Promise<boolean> {
+  if (subagentRuns.isCompletionRecoveryPending(params.settledEntry)) {
+    return false;
+  }
   let input: SessionControllerInput | undefined;
   return withSubagentRequesterSource(
     params.requesterSessionKey,
