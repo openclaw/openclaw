@@ -25,6 +25,15 @@ it.each([
   },
 );
 
+it("preserves only explicit MP3 recording intent on restore", () => {
+  const mp3 = { mimeType: "audio/mpeg", fileName: "clip.mp3", content: "SUQzBAAAAAAAFA==" };
+  const sent = [
+    { ...mp3, type: "native-audio" },
+    { ...mp3, type: "file" },
+  ];
+  expect(buildChatApiAttachments(restoreChatApiAttachments(sent))).toEqual(sent);
+});
+
 it("requires native audio only for recorded WAVs, including after draft recovery", () => {
   const wav = {
     origin: "file" as const,

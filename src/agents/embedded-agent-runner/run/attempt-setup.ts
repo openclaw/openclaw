@@ -41,7 +41,6 @@ import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js
 import { isEngineCompactionDeclined } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
-import { resolveAttemptProviderInput } from "../../model-input.js";
 import { isSandboxProvisioningError } from "../../sandbox/provisioning-error.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -257,6 +256,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   getPromptCache: () => EmbeddedRunAttemptResult["promptCache"];
   getPromptCacheRetention: () => PromptCacheRetention;
   getServerToolClearingEnabled: () => boolean;
+  getSupportsNativeAudio?: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
   onCurrentTurnImageFailure?: (count: number) => void;
@@ -444,12 +444,10 @@ export function installEmbeddedAttemptContextGuards(input: {
     attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() }),
   );
 
-  const supportsNativeAudio =
-    resolveAttemptProviderInput(attempt.model, attempt.config)?.includes("audio") ?? false;
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
-      supportsNativeAudio,
+      supportsNativeAudio: input.getSupportsNativeAudio?.(),
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,

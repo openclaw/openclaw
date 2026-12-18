@@ -1,6 +1,11 @@
 import path from "node:path";
 import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
-import { MAX_VIDEO_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import {
+  MAX_AUDIO_BYTES,
+  MAX_VIDEO_BYTES,
+  isNativeAudioMime,
+  mediaKindFromMime,
+} from "@openclaw/media-core/constants";
 import {
   GATEWAY_CLIENT_IDS,
   isControlUiClient,
@@ -46,6 +51,7 @@ export async function resolveEditorMediaAttachments(
         ? ANDROID_EDITOR_FILE_MAX_BYTES
         : maxMediaBytes;
   const inlineVideo = recipient.acceptsInlineVideo && client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
+  let remainingRecordingBytes = MAX_AUDIO_BYTES;
   let remainingSendBytes = resolveChatAttachmentFrameBudgetBytes(maxFrameBytes);
   let remainingWireBytes = maxFrameBytes - envelopeBytes + 1;
   const attachments: EditorAttachment[] = [];
@@ -103,12 +109,18 @@ export async function resolveEditorMediaAttachments(
   )) {
     const overhead = metadataBytes(metadata);
 
+    const recording =
+      recipient.isBrowser &&
+      metadata.type === "native-audio" &&
+      isNativeAudioMime(metadata.mimeType);
     const limit = Math.min(
-      video
-        ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes)
-        : mediaKindFromMime(metadata.mimeType) === "document"
-          ? maxDocumentBytes
-          : maxMediaBytes,
+      recording
+        ? Math.min(remainingRecordingBytes, remainingSendBytes)
+        : video
+          ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes)
+          : mediaKindFromMime(metadata.mimeType) === "document"
+            ? maxDocumentBytes
+            : maxMediaBytes,
       Math.floor(Math.max(0, remainingWireBytes - overhead) / 4) * 3,
     );
     if (limit <= 0) {
@@ -121,6 +133,9 @@ export async function resolveEditorMediaAttachments(
       resolved[index] = { ...metadata, data };
       remainingWireBytes -= overhead + data.length;
       remainingSendBytes -= media.buffer.length;
+      if (recording) {
+        remainingRecordingBytes -= media.buffer.length;
+      }
     } catch {
       incomplete = true;
     }

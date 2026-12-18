@@ -525,7 +525,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
     assertCurrent: assertRunCurrent,
   });
   const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
-  if (!providerInput?.includes("audio") && attempt.media?.some((fact) => fact.nativeAudio)) {
+  const supportsNativeAudio = providerInput?.includes("audio") ?? false;
+  if (!supportsNativeAudio && attempt.media?.some((fact) => fact.nativeAudio)) {
     throw new Error("Choose a model that accepts audio input to send this recording.");
   }
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
@@ -545,7 +546,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       const prepared = await materializeProviderContext({
         ...provider,
         context,
-        supportsNativeAudio: providerInput?.includes("audio") ?? false,
+        supportsNativeAudio,
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
@@ -763,6 +764,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     return configuredStream(model, context, providerOptions);
   });
   return {
+    supportsNativeAudio,
     serverToolClearingEnabled,
     effectiveAgentTransport,
     effectiveExtraParams,

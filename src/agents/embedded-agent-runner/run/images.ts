@@ -1,6 +1,10 @@
 import path from "node:path";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
-import { MAX_AUDIO_BYTES, MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
+import {
+  MAX_AUDIO_BYTES,
+  MAX_VIDEO_BYTES,
+  isNativeAudioMime,
+} from "@openclaw/media-core/constants";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -617,7 +621,7 @@ async function materializeAudioFact(
   if (
     loaded?.kind !== "audio" ||
     loaded.buffer.length > budget.remaining ||
-    (mimeType !== "audio/wav" && mimeType !== "audio/mpeg")
+    !isNativeAudioMime(mimeType)
   ) {
     if (current) {
       throw new Error(
