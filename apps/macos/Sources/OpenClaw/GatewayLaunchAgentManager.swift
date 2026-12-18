@@ -30,10 +30,8 @@ enum GatewayLaunchAgentManager {
                 appManaged: true, installedRuntimePath: entry, stateDirectory: stateDirectory) == nil
             { return true }
 
-            // Pause preserves the launcher slot and its concrete target across app launches.
-            let slot = stateDirectory.appendingPathComponent("git-install/openclaw")
-            guard self.sourcePrefix?.last == slot.appendingPathComponent("openclaw.mjs").path else { return false }
-            let package = slot.resolvingSymlinksInPath()
+            guard self.selectsRelease else { return false }
+            let package = stateDirectory.appendingPathComponent("git-install/openclaw").resolvingSymlinksInPath()
             let build = package.deletingLastPathComponent().lastPathComponent
             let releases = stateDirectory.resolvingSymlinksInPath().appendingPathComponent("git-install/releases")
             guard !build.hasPrefix("."), package.path == releases.appendingPathComponent("\(build)/openclaw").path,

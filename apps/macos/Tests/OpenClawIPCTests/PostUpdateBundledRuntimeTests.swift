@@ -680,6 +680,10 @@ struct PostUpdateBundledRuntimeTests {
         {"schemaVersion":1,"owner":"macos-app","displayName":"OpenClaw.app",
          "updateHint":"Update OpenClaw.app to update this Gateway."}
         """.utf8).write(to: marker)
+        let resume = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
+            retained, runtime: BundledRuntime(root: state.appendingPathComponent("runtime/next")), stateDirectory: state)
+        #expect(resume.selectsRelease)
+        #expect(resume.sourcePrefix == source)
         for owned in [true, false] {
             let resolution = await PostUpdateController.resolveGatewayAction(
                 context: PostUpdateRuntimeContext(

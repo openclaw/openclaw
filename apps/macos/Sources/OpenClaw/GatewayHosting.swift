@@ -30,7 +30,8 @@ enum GatewayHosting: String, Sendable {
             return !hasService && !hasRetainedMetadata
         }
         guard let executable = cli.prefix.first, URL(fileURLWithPath: executable).lastPathComponent == "bun",
-              cli.usesBundledPackage(stateDirectory: stateDirectory)
+              GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                  appManaged: true, installedRuntimePath: cli.prefix.last, stateDirectory: stateDirectory) == nil
         else { return false }
         return GatewayLaunchAgentManager.bundledRuntimeReplacementError(
             appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil
