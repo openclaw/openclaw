@@ -125,6 +125,25 @@ function dependenciesFor(record, file, root, projection) {
     : { dependencies: null, dependencyReason: "compiled-worker" };
 }
 
+function mergeProjectionDependencies(native, inputs) {
+  const nativePaths = new Set(native);
+  const sortedNative = native.toSorted((a, b) => a.localeCompare(b));
+  const dependencies = [];
+  let index = 0;
+  for (const input of inputs) {
+    while (index < sortedNative.length && sortedNative[index].localeCompare(input) <= 0) {
+      dependencies.push(sortedNative[index++]);
+    }
+    if (!nativePaths.has(input)) {
+      dependencies.push(input);
+    }
+  }
+  while (index < sortedNative.length) {
+    dependencies.push(sortedNative[index++]);
+  }
+  return dependencies;
+}
+
 /**
  * Convert native reporter events to a content-only exchange artifact, never admission evidence.
  * @param {string} log
@@ -237,6 +256,7 @@ export function collectTestObservations(
     }
   }
   let remainingEdges = Math.max(0, maxDependencyEdges - nativeEdges);
+  let sortedInputs;
   return {
     version: 1,
     context: identity,
@@ -274,8 +294,9 @@ export function collectTestObservations(
           } else {
             remainingEdges -= edges;
             dependency = {
-              dependencies: [...new Set([...prepared.dependencies, ...projection.inputs])].toSorted(
-                (a, b) => a.localeCompare(b),
+              dependencies: mergeProjectionDependencies(
+                prepared.dependencies,
+                (sortedInputs ??= [...projection.inputs].toSorted((a, b) => a.localeCompare(b))),
               ),
               dependencyReason: undefined,
             };
