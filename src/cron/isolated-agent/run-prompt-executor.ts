@@ -392,12 +392,14 @@ export function createCronPromptExecutor(
                 model: modelOverride,
               });
             },
-            onExecutionPhase: (info) =>
-              params.onExecutionPhase?.({
+            onExecutionPhase: (info) => {
+              runOptions.observeMeteredPhase?.(info.phase);
+              return params.onExecutionPhase?.({
                 ...info,
                 provider: providerOverride,
                 model: modelOverride,
-              }),
+              });
+            },
             bootstrapContextMode,
             bootstrapContextRunKind: "cron",
             bootstrapPromptWarningSignaturesSeen,

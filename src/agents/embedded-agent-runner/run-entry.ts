@@ -558,6 +558,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               .runCandidate(provider, model, {
                 modelWorkState,
                 observeMeteredPhase: (phase) => {
+                  if (phase === "assistant_output_started" || phase === "tool_execution_started") {
+                    modelWorkState.hasModelWork = true;
+                  }
                   if (
                     phase === "model_call_started" ||
                     phase === "assistant_output_started" ||
