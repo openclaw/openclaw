@@ -60,35 +60,47 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-it.each([true, false])(
-  "does not request a private media key in automatic catalogs (chat key present: %s)",
-  async (withChatKey) => {
-    const profileId = "openai:private-transcription";
+it.each([
+  { providerId: "openai", withChatKey: true },
+  { providerId: "openai", withChatKey: false },
+  { providerId: "lmstudio", withChatKey: true },
+])(
+  "keeps private media keys out of $providerId catalogs (chat key present: $withChatKey)",
+  async ({ providerId, withChatKey }) => {
+    const profileId = `${providerId}:private-media`;
+    const chatProfileId = `${providerId}:chat`;
     const store = createAuthProfileStoreFixture({
-      [profileId]: createApiKeyCredential("openai", "synthetic-private-key"),
+      [profileId]: createApiKeyCredential(providerId, "synthetic-private-key"),
       ...(withChatKey
-        ? { "openai:chat": createApiKeyCredential("openai", "synthetic-chat-key") }
+        ? { [chatProfileId]: createApiKeyCredential(providerId, "synthetic-chat-key") }
         : {}),
     });
     const config: OpenClawConfig = {
-      auth: { order: { openai: [profileId, "openai:chat"] } },
-      models: {
-        providers: { openai: { baseUrl: "https://api.openai.com/v1", models: [] } },
-      },
+      auth: { order: { [providerId]: [profileId, chatProfileId] } },
+      ...(providerId === "openai"
+        ? {
+            models: { providers: { openai: { baseUrl: "https://api.openai.com/v1", models: [] } } },
+          }
+        : {}),
       tools: {
         media: {
           models: [
-            { provider: "openai", model: "whisper-1", profile: profileId, capabilities: ["audio"] },
+            {
+              provider: providerId,
+              model: "media-model",
+              profile: profileId,
+              baseUrl: "https://media.example.test/v1",
+              capabilities: providerId === "openai" ? ["audio"] : ["image"],
+            },
           ],
-          audio: { baseUrl: "https://speech.example.test/v1" },
         },
       },
     };
     const requestedKeys: string[] = [];
     const outcomes: ProviderCatalogOutcome[] = [];
     const provider = catalogProvider(
-      "openai",
-      "OpenAI",
+      providerId,
+      providerId,
       async (ctx) => {
         const auth = ctx.resolveProviderAuth();
         const apiKey = ctx.resolveProviderApiKey();
@@ -100,7 +112,7 @@ it.each([true, false])(
         requestedKeys.push(auth.discoveryApiKey);
         return {
           providers: {},
-          outcomes: [{ provider: "openai", profileId: auth.profileId, status: "ready" }],
+          outcomes: [{ provider: providerId, profileId: auth.profileId, status: "ready" }],
         };
       },
       [],
@@ -109,24 +121,24 @@ it.each([true, false])(
     const resolveApiKey = createProviderApiKeyResolver({}, store, config);
     const prepared = await prepareProviderCatalogRun({
       provider,
-      providerIds: ["openai"],
+      providerIds: [providerId],
       config,
       env: {},
       agentDir: tempDirs.make("media-catalog-auth-"),
       authStore: store,
-      resolveProviderAuth: (providerId, options) => resolveAuth(providerId ?? "openai", options),
-      resolveProviderApiKey: (providerId, options) =>
-        resolveApiKey(providerId ?? "openai", options),
+      resolveProviderAuth: (requested, options) => resolveAuth(requested ?? providerId, options),
+      resolveProviderApiKey: (requested, options) =>
+        resolveApiKey(requested ?? providerId, options),
       isActive: () => true,
       reportCatalogOutcome: (outcome) => outcomes.push(outcome),
     });
     await runProviderCatalog(prepared);
     expect(requestedKeys).toEqual(withChatKey ? ["synthetic-chat-key"] : []);
     expect(outcomes).toEqual(
-      withChatKey ? [{ provider: "openai", profileId: "openai:chat", status: "ready" }] : [],
+      withChatKey ? [{ provider: providerId, profileId: chatProfileId, status: "ready" }] : [],
     );
     expect(store.profiles[profileId]).toEqual(
-      createApiKeyCredential("openai", "synthetic-private-key"),
+      createApiKeyCredential(providerId, "synthetic-private-key"),
     );
   },
 );

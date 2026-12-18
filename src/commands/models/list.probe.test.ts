@@ -191,7 +191,7 @@ it.each([
   },
 );
 
-it.each(["media route", "provider binding", "chat pin", "subagent pin"])(
+it.each(["media route", "provider binding", "chat pin", "subagent pin", "hook pin"])(
   "still checks a media profile shared with chat through a %s",
   async (selection) => {
     const cfg = privateMediaConfig();
@@ -204,6 +204,13 @@ it.each(["media route", "provider binding", "chat pin", "subagent pin"])(
       });
     } else if (selection === "provider binding") {
       cfg.models = { providers: { openai: providerConfig({ apiKey: "openai:profile" }) } };
+    } else if (selection === "hook pin") {
+      cfg.agents = { entries: { main: {} } };
+      cfg.hooks = {
+        enabled: true,
+        token: "synthetic-hook-secret",
+        mappings: [{ action: "agent", agentId: "main", model: "openai/gpt-5.5@openai:profile" }],
+      };
     } else if (selection === "subagent pin") {
       cfg.agents = { defaults: { subagents: { model: "openai/gpt-5.5@openai:profile" } } };
     } else {
@@ -260,33 +267,48 @@ it.each([true, false])(
   },
 );
 
-it("does not treat another agent's same-named profile as shared chat auth", async () => {
-  await state.writeAuthProfiles(
-    {
-      version: 1,
-      profiles: {
-        "openai:profile": { type: "api_key", provider: "openai", key: "other-agent-chat-key" },
+it.each(["agent model", "hook model"])(
+  "does not borrow another agent's profile through a %s",
+  async (selection) => {
+    await state.writeAuthProfiles(
+      {
+        version: 1,
+        profiles: {
+          "openai:profile": { type: "api_key", provider: "openai", key: "other-agent-chat-key" },
+        },
       },
-    },
-    "helper",
-  );
-  const cfg = privateMediaConfig();
-  cfg.agents = { entries: { main: {}, helper: { model: "openai/gpt-5.5@openai:profile" } } };
-  const input = probeInput(cfg, { profileIds: ["openai:profile"] });
-  expect((await probe.runAuthProbes(input)).results).toMatchObject([
-    { profileId: "openai:profile", status: "skipped" },
-  ]);
-  expect(mocks.runner).not.toHaveBeenCalled();
-  expect(
-    (
-      await probe.runAuthProbes({
-        ...input,
-        agentId: "helper",
-        agentDir: state.agentDir("helper"),
-      })
-    ).results,
-  ).toMatchObject([{ profileId: "openai:profile", status: "ok" }]);
-});
+      "helper",
+    );
+    const cfg = privateMediaConfig();
+    cfg.agents = {
+      entries: {
+        main: {},
+        helper: selection === "agent model" ? { model: "openai/gpt-5.5@openai:profile" } : {},
+      },
+    };
+    if (selection === "hook model") {
+      cfg.hooks = {
+        enabled: true,
+        token: "synthetic-hook-secret",
+        mappings: [{ action: "agent", agentId: "helper", model: "openai/gpt-5.5@openai:profile" }],
+      };
+    }
+    const input = probeInput(cfg, { profileIds: ["openai:profile"] });
+    expect((await probe.runAuthProbes(input)).results).toMatchObject([
+      { profileId: "openai:profile", status: "skipped" },
+    ]);
+    expect(mocks.runner).not.toHaveBeenCalled();
+    expect(
+      (
+        await probe.runAuthProbes({
+          ...input,
+          agentId: "helper",
+          agentDir: state.agentDir("helper"),
+        })
+      ).results,
+    ).toMatchObject([{ profileId: "openai:profile", status: "ok" }]);
+  },
+);
 
 it.each([false, true])(
   "uses environment-selected endpoints for connection checks (shared: %s)",

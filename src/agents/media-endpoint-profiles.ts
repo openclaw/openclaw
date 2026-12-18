@@ -19,6 +19,7 @@ import {
   createProviderModelRoutesResolver,
   resolveProviderModelPolicySurface,
 } from "../plugins/provider-model-routes.js";
+import { tryResolveAgentOperationAgentId } from "./agent-scope-config.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
@@ -48,9 +49,24 @@ export async function createMediaEndpointProfileResolver(params: {
   const metadata = loadManifestMetadataSnapshot({ config: cfg, workspaceDir, env });
   const { collectPreparedModelRuntimeConfiguredRefs } =
     await import("./prepared-model-runtime.configured.js");
-  const pinConfig = params.agentId
-    ? cfg
-    : { ...cfg, agents: { defaults: cfg.agents?.defaults, entries: {} } };
+  const pinConfig: OpenClawConfig = {
+    ...cfg,
+    ...(!params.agentId ? { agents: { defaults: cfg.agents?.defaults, entries: {} } } : {}),
+    hooks:
+      cfg.hooks?.enabled && params.agentId
+        ? {
+            ...cfg.hooks,
+            mappings: cfg.hooks.mappings?.filter(
+              (mapping) =>
+                mapping.action !== "wake" &&
+                tryResolveAgentOperationAgentId(cfg, normalizeOptionalString(mapping.agentId)) ===
+                  params.agentId,
+            ),
+            gmail:
+              tryResolveAgentOperationAgentId(cfg) === params.agentId ? cfg.hooks.gmail : undefined,
+          }
+        : undefined,
+  };
   const selection = {
     cfg: pinConfig,
     agentId: params.agentId,
@@ -111,9 +127,6 @@ export async function createMediaEndpointProfileResolver(params: {
     modelTransportRoutesPhysicallyMatch({ baseUrl: left }, { baseUrl: right });
   return (target) => {
     const endpoints = resolveEndpoints(target);
-    if (!endpoints.length) {
-      return [];
-    }
     const authProvider = resolveProviderIdForAuth(target.provider, authScope);
     const binding = resolveProviderEntryApiKeyProfileReference({
       cfg,
