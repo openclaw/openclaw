@@ -66,13 +66,10 @@ type NodeExecutionTarget = {
   argv: string[];
   env: Record<string, string> | undefined;
   executionContext?: SystemRunExecutionContext;
-  invokeDeadlineMs: number;
-  invokeWaitMs: number;
-  runTimeoutMs: number;
   supportsSystemRunPrepare: boolean;
 };
 
-type PreparedNodeRun = {
+type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
   plan: SystemRunApprovalPlan;
   argv: string[];
   rawCommand: string;
@@ -197,7 +194,6 @@ export async function resolveNodeExecutionTarget(
           ? { ...params.requestedEnv }
           : undefined,
     executionContext,
-    ...resolveNodeExecTimeouts(params.timeoutSec, params.defaultTimeoutSec),
     supportsSystemRunPrepare: nodeInfo.commands?.includes("system.run.prepare") === true,
   };
 }
@@ -217,7 +213,7 @@ export function buildNodeSystemRunInvoke(params: {
   return {
     nodeId: params.target.nodeId,
     command: "system.run",
-    timeoutMs: params.target.invokeDeadlineMs,
+    timeoutMs: prepared.invokeDeadlineMs,
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
@@ -226,7 +222,7 @@ export function buildNodeSystemRunInvoke(params: {
       env: params.target.env,
       executionContext: params.target.executionContext,
       ...(request.pty === true ? { pty: true } : {}),
-      timeoutMs: params.target.runTimeoutMs,
+      timeoutMs: prepared.runTimeoutMs,
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
       ...(request.turnSourceChannel != null
@@ -254,12 +250,13 @@ export async function dispatchNodeSystemRun(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
   invoke: Record<string, unknown>;
+  invokeWaitMs: number;
   scopes?: Parameters<typeof invokeNodeSystemRun>[0]["scopes"];
 }): Promise<AgentToolResult<ExecToolDetails>> {
   const startedAt = Date.now();
   params.request.signal?.throwIfAborted();
   const result = await invokeNodeSystemRun({
-    invokeWaitMs: params.target.invokeWaitMs,
+    invokeWaitMs: params.invokeWaitMs,
     invoke: params.invoke,
     scopes: params.scopes,
     signal: params.request.signal,
@@ -348,6 +345,11 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("invalid system.run.prepare response");
   }
   return {
+    ...resolveNodeExecTimeouts(
+      params.request.timeoutSec,
+      params.request.defaultTimeoutSec,
+      prepared.execHost,
+    ),
     plan: prepared.plan,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
