@@ -1,6 +1,13 @@
 import { asNonNegativeFiniteNumber as normalizeAttachmentNumber } from "@openclaw/normalization-core/number-coercion";
+import type { Static } from "typebox";
+import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
+import type { ChatAttachmentSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ChatAttachment } from "../chat-attachments.js";
+import type { MediaFact } from "../../media/media-facts.js";
+
+export type ChatAttachment = SchemaContract<Omit<Static<typeof ChatAttachmentSchema>, "origin">> & {
+  origin?: MediaFact["origin"];
+};
 
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
 

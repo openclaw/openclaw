@@ -8,7 +8,7 @@ export function createAudioRecordingEnabled(read: () => ChatAttachmentControlsPr
     const source = read().uploadConfig;
     return source && projectApplicationConfig(source);
   });
-  return () => !read().imagesOnly && config()?.read().audioRecordingsEnabled === true;
+  return createMemo(() => !read().imagesOnly && config()?.read().audioRecordingsEnabled === true);
 }
 
 export type AttachmentInputKind = "file" | "photo" | "camera" | "media";

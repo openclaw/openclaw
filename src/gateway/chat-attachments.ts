@@ -14,9 +14,6 @@ import {
   kindFromMime,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
-import type { Static } from "typebox";
-import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
-import type { ChatAttachmentSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { ImageContent } from "../llm/types.js";
@@ -32,13 +29,14 @@ import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { deleteMediaBuffer, saveMediaBuffer, type SavedMedia } from "../media/store.js";
 import { DEFAULT_CHAT_ATTACHMENT_MAX_BYTES } from "./chat-attachment-policy.js";
 import { registerMediaCleanupDrain } from "./server-media-cleanup-lifecycle.js";
-import { normalizeAttachmentBase64 } from "./server-methods/attachment-normalize.js";
+import {
+  type ChatAttachment,
+  normalizeAttachmentBase64,
+} from "./server-methods/attachment-normalize.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { formatForLog } from "./ws-log.js";
 
-export type ChatAttachment = SchemaContract<Omit<Static<typeof ChatAttachmentSchema>, "origin">> & {
-  origin?: MediaFact["origin"];
-};
+export type { ChatAttachment } from "./server-methods/attachment-normalize.js";
 
 export type ChatImageContent = ImageContent;
 
