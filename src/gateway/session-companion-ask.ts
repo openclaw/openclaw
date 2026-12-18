@@ -6,7 +6,6 @@ import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
 import { isTimeoutError } from "../agents/failover/error.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveEffectiveSessionReadOnly } from "../agents/session-permission-exec-mode.js";
-import { runSessionSideFork, SideQuestionUnavailableError } from "../agents/session-side-fork.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -99,6 +98,8 @@ export function createSessionCompanionAskRuntime(params: {
     }
     const sessionId = entry.sessionId;
     const threadKey = sessionCompanionThreadKey(sessionKey, agentId, request.ownerId);
+    // Loaded on first use so Gateway startup does not pull in the agent runner.
+    const sideFork = await import("../agents/session-side-fork.js");
     if (active.has(threadKey)) {
       throw new SessionCompanionAskError("busy", "Side chat is answering another question.");
     }
@@ -154,7 +155,7 @@ export function createSessionCompanionAskRuntime(params: {
         participationCeiling: request.operatorAuthority?.participationCeiling,
       });
       assertCurrent();
-      const result = await runSessionSideFork({
+      const result = await sideFork.runSessionSideFork({
         owner: "side-chat",
         concurrentOwner: true,
         prompt: { sideQuestion },
@@ -210,7 +211,7 @@ export function createSessionCompanionAskRuntime(params: {
           "The selected session changed before Side chat could answer.",
         );
       }
-      if (error instanceof SideQuestionUnavailableError) {
+      if (error instanceof sideFork.SideQuestionUnavailableError) {
         throw new SessionCompanionAskError(
           error.reason === "no-context"
             ? "context-unavailable"

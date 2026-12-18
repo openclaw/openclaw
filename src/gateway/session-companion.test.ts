@@ -127,6 +127,7 @@ it("carries earlier exchanges and the selection after the cached prefix", async 
 it("gives read-only viewers no tools and answers on an explicit model override", async () => {
   const { ask } = createHarness();
   const operatorAuthority = {
+    grant: { owner: false },
     participationCeiling: {
       kind: "send",
       profileId: "viewer",

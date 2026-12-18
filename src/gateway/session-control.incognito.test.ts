@@ -43,7 +43,6 @@ import type {
   RespondFn,
   SessionMutationAuthorization,
 } from "./server-methods/types.js";
-import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import { sessionCompanionHandlers } from "./session-companion-rpc.js";
 import {
   companionRuntimeConfig,
@@ -307,8 +306,6 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
   const companion = createSessionCompanion({
     scheduler: createTestGatewayScheduler(createGatewaySchedulerClock(10).clock),
     getConfig: () => cfg,
-    contextReader: defaultSessionCompanionContextReader,
-    sessionObserver: { getCompanionSnapshotAsync: async () => ({ agentId: "main", notes: [] }) },
   });
   context.sessionCompanion = companion;
   try {
