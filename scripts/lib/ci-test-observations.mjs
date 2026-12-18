@@ -33,7 +33,6 @@ export function resolveCiTestAuditConfig(configs) {
 
 const digest = /^[a-f0-9]{64}$/iu;
 export const maxDependencyEdges = 8 * 1024 * 1024;
-const maxDirectDependencyListLength = 4096;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 export const observationFileId = ({ project, pool, file }) => JSON.stringify([project, pool, file]);
 export const dependencyUnavailableReasons = Object.freeze([
@@ -366,38 +365,22 @@ export function compactTestObservations(observations) {
   if (lists.reduce((total, list) => total + list.length, 0) > maxDependencyEdges) {
     return compact;
   }
-  const compareLists = (left, right) => {
+  const uniqueByContent = new Map();
+  const canonicalLists = new Map();
+  for (const list of lists) {
+    const key = JSON.stringify(list);
+    const canonical = uniqueByContent.get(key) ?? list;
+    uniqueByContent.set(key, canonical);
+    canonicalLists.set(list, canonical);
+  }
+  const unique = [...uniqueByContent.values()].toSorted((left, right) => {
     for (let index = 0; index < Math.min(left.length, right.length); index++) {
       if (left[index] !== right[index]) {
         return left[index] - right[index];
       }
     }
     return left.length - right.length;
-  };
-  const uniqueByContent = new Map();
-  const canonicalLists = new Map();
-  for (const list of lists) {
-    const large = list.length > maxDirectDependencyListLength;
-    let key;
-    if (large) {
-      let hash = 0x811c9dc5;
-      for (const index of list) {
-        hash = Math.imul(hash ^ index, 0x01000193);
-      }
-      key = `${list.length}:${hash >>> 0}`;
-    } else {
-      key = JSON.stringify(list);
-    }
-    let canonical = uniqueByContent.get(key);
-    if (large && canonical && compareLists(canonical, list) !== 0) {
-      key = JSON.stringify(list);
-      canonical = uniqueByContent.get(key);
-    }
-    canonical ??= list;
-    uniqueByContent.set(key, canonical);
-    canonicalLists.set(list, canonical);
-  }
-  const unique = [...uniqueByContent.values()].toSorted(compareLists);
+  });
   const references = new Map(unique.map((list, index) => [list, index]));
   let previous = [];
   const dependencySets = unique.map((list) => {

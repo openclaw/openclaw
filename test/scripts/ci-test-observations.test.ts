@@ -709,49 +709,18 @@ describe("CI observation export", () => {
     ).toThrow("Dependency expansion exceeds limit");
   });
 
-  it("keeps ordinary long-list lookup keys bounded without changing shared sets", () => {
-    const original = collectTestObservations(receipts().join("\n"), context, dependencies);
-    const row = original.invocations[0]!.files[0]!;
-    const long = Array.from({ length: 5000 }, (_, index) => `src/${index}.ts`);
-    original.invocations[0]!.files = [long, long.slice(0, -1), long].map((paths, index) =>
-      Object.assign({}, row, { file: `src/shared-${index}.test.ts`, dependencies: paths }),
+  it("reports encoding sort work without counting unexecuted collection work", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/ci-observation-collection-measure.mjs", "--scenario", "small", "--counts"],
+      { encoding: "utf8", timeout: 10_000 },
     );
-    const reads = vi.spyOn(Map.prototype, "get");
-    let compact;
-    let longestKey = 0;
-    try {
-      compact = compactTestObservations(original);
-      for (const [key] of reads.mock.calls) {
-        if (typeof key === "string") {
-          longestKey = Math.max(longestKey, key.length);
-        }
-      }
-    } finally {
-      reads.mockRestore();
-    }
-    expect(longestKey).toBeLessThanOrEqual(16_383);
-    expect(compact).toHaveProperty("dependencySets.length", 2);
-    expect(decodeTestObservations(compact)).toEqual(original);
-  });
-
-  it("keeps distinct long dependency lists when lookup fingerprints collide", () => {
-    const original = collectTestObservations(receipts().join("\n"), context, dependencies);
-    const row = original.invocations[0]!.files[0]!;
-    const paths = Array.from({ length: 5001 }, (_, index) => `src/${index}.ts`);
-    const first = paths.slice(0, -1);
-    const second = [...paths.slice(0, -2), paths.at(-1)!];
-    original.invocations[0]!.files = [first, second, first].map((list, index) =>
-      Object.assign({}, row, { file: `src/collision-${index}.test.ts`, dependencies: list }),
-    );
-    const multiply = vi.spyOn(Math, "imul").mockReturnValue(0);
-    let compact;
-    try {
-      compact = compactTestObservations(original);
-    } finally {
-      multiply.mockRestore();
-    }
-    expect(compact).toHaveProperty("dependencySets.length", 2);
-    expect(decodeTestObservations(compact)).toEqual(original);
+    expect(result.status, result.stderr).toBe(0);
+    const measured = JSON.parse(result.stdout);
+    expect(measured.samples).toHaveLength(1);
+    expect(measured.samples[0]).not.toHaveProperty("sorts");
+    expect(measured.samples[0].encoding.sorts).toBe(1);
+    expect(measured.samples[0].encoding.sortComparisons).toBeGreaterThan(0);
   });
 
   it("measures an empty captured inventory through the benchmark CLI", () => {

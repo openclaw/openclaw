@@ -154,87 +154,88 @@ const encodingInput = (() => {
 
 function measure(phase) {
   const collectionSorts = { calls: 0, elements: 0, localeComparisons: 0 };
-  const original = Array.prototype.toSorted;
-  // oxlint-disable-next-line typescript/unbound-method -- Explicit apply preserves the receiver; finally restores the method.
-  const originalCompare = String.prototype.localeCompare;
-  if (values.counts) {
-    // oxlint-disable-next-line no-extend-native -- Count sorts only in this standalone probe; restore in finally.
-    Array.prototype.toSorted = function (compare) {
-      collectionSorts.calls++;
-      collectionSorts.elements += this.length;
-      return original.call(this, compare);
-    };
-    // oxlint-disable-next-line no-extend-native -- Count merge comparisons too; restore in finally.
-    String.prototype.localeCompare = function (...args) {
-      collectionSorts.localeComparisons++;
-      return originalCompare.apply(this, args);
-    };
-  }
-  const started = performance.now();
-  let observations;
-  try {
-    observations =
-      encodingInput ??
-      collectTestObservations(collection.log, context, collection.graph, collection.projection);
-  } finally {
-    // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
-    Array.prototype.toSorted = original;
-    // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
-    String.prototype.localeCompare = originalCompare;
-  }
-  const collected = performance.now();
   const encoding = {
     listSerializations: 0,
     serializedElements: 0,
     sorts: 0,
     sortedLists: 0,
-    listComparisons: 0,
+    sortComparisons: 0,
   };
+  const originalSorted = Array.prototype.toSorted;
   const originalSort = Array.prototype.sort;
+  // oxlint-disable-next-line typescript/unbound-method -- Explicit apply preserves the receiver; finally restores the method.
+  const originalCompare = String.prototype.localeCompare;
   const originalStringify = JSON.stringify;
+  let encodingPhase = false;
   if (values.counts) {
     const countSort = (method) =>
       function (compare) {
-        encoding.sorts++;
-        encoding.sortedLists += this.length;
+        if (encodingPhase) {
+          encoding.sorts++;
+          encoding.sortedLists += this.length;
+        } else {
+          collectionSorts.calls++;
+          collectionSorts.elements += this.length;
+        }
         const counted =
-          typeof compare === "function"
+          encodingPhase && typeof compare === "function"
             ? (left, right) => {
-                encoding.listComparisons++;
+                encoding.sortComparisons++;
                 return compare(left, right);
               }
             : compare;
         return method.call(this, counted);
       };
-    // oxlint-disable-next-line no-extend-native -- Instrument only this standalone process and restore in finally.
+    // oxlint-disable-next-line no-extend-native -- Instrument this standalone process and restore in finally.
+    Array.prototype.toSorted = countSort(originalSorted);
+    // oxlint-disable-next-line no-extend-native -- Instrument this standalone process and restore in finally.
     Array.prototype.sort = countSort(originalSort);
-    // oxlint-disable-next-line no-extend-native -- Instrument only this standalone process and restore in finally.
-    Array.prototype.toSorted = countSort(original);
+    // oxlint-disable-next-line no-extend-native -- Instrument this standalone process and restore in finally.
+    String.prototype.localeCompare = function (...args) {
+      if (!encodingPhase) {
+        collectionSorts.localeComparisons++;
+      }
+      return originalCompare.apply(this, args);
+    };
     JSON.stringify = function (...args) {
       const value = args[0];
-      if (Array.isArray(value) && value.every(Number.isSafeInteger)) {
+      if (encodingPhase && Array.isArray(value) && value.every(Number.isSafeInteger)) {
         encoding.listSerializations++;
         encoding.serializedElements += value.length;
       }
       return originalStringify(...args);
     };
   }
-  let serialized = "";
+  const started = performance.now();
   const iterations = values.scenario === "small" && phase === "warm" ? 1000 : 1;
-  const cpuBefore = process.cpuUsage();
+  let observations;
+  let collected;
+  let finished;
+  let cpu;
+  let serialized = "";
   try {
+    observations =
+      encodingInput ??
+      collectTestObservations(collection.log, context, collection.graph, collection.projection);
+    collected = performance.now();
+    encodingPhase = true;
+    const cpuBefore = process.cpuUsage();
     for (let iteration = 0; iteration < iterations; iteration++) {
       serialized = JSON.stringify(compactTestObservations(observations));
     }
+    finished = performance.now();
+    cpu = process.cpuUsage(cpuBefore);
   } finally {
-    JSON.stringify = originalStringify;
-    // oxlint-disable-next-line no-extend-native -- Restore encoding instrumentation.
-    Array.prototype.sort = originalSort;
-    // oxlint-disable-next-line no-extend-native -- Restore encoding instrumentation.
-    Array.prototype.toSorted = original;
+    if (values.counts) {
+      // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
+      Array.prototype.toSorted = originalSorted;
+      // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
+      Array.prototype.sort = originalSort;
+      // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
+      String.prototype.localeCompare = originalCompare;
+      JSON.stringify = originalStringify;
+    }
   }
-  const finished = performance.now();
-  const cpu = process.cpuUsage(cpuBefore);
   if (!encodingInput) {
     const rows = observations.invocations[0].files;
     assert.equal(rows.filter((row) => row.dependencies === null).length, 91);
@@ -260,7 +261,7 @@ function measure(phase) {
     edges,
     bytes: Buffer.byteLength(serialized),
     sha256: createHash("sha256").update(serialized).digest("hex"),
-    ...(values.counts ? { collectionSorts, encoding } : {}),
+    ...(values.counts ? { ...(collection ? { sorts: collectionSorts } : {}), encoding } : {}),
   };
 }
 
