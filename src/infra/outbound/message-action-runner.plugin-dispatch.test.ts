@@ -189,6 +189,53 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it.each([
+    ["local", /Import requires a Gateway/],
+    ["directory only", /Import requires a Gateway/],
+    ["native only", /Import requires a Gateway/],
+    ["unsupported", /thread-list not supported/],
+    ["delegated", /Import requires a Gateway/],
+    ["no gateway", /Connect to the Gateway/],
+    ["dry run", /--dry-run/],
+  ] as const)("blocks thread import before dispatch for %s requests", async (mode, error) => {
+    const channel = "gatewaychat";
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    const plugin = createActionPlugin(channel, {
+      actions: mode === "unsupported" ? ["send"] : ["thread-list"],
+      gatewayActions: mode === "local" ? [] : ["thread-list"],
+      messaging: { targetResolver: { looksLikeId: (value) => value === "chat" } },
+      handleAction,
+    });
+    if (mode === "directory only") {
+      delete plugin.actions.handleAction;
+    }
+    const prepareThreadListing = vi.fn(async () => {
+      throw new Error("Only the Gateway prepares the directory");
+    });
+    if (mode !== "native only") {
+      plugin.directory = { prepareThreadListing };
+    }
+    setTestPlugin(plugin, channel);
+    mocks.callGatewayLeastPrivilege.mockResolvedValue({
+      conversations: [],
+      threads: { parent: "chat", partial: true, hasMore: false },
+    });
+    await expect(
+      runMessageAction({
+        cfg: createEnabledMessageActionConfig(channel),
+        action: "thread-list",
+        agentId: "main",
+        defaultAccountId: "default",
+        conversationReadOrigin: mode === "delegated" ? "delegated" : "direct-operator",
+        gateway: mode === "no gateway" ? undefined : { clientName: "cli", mode: "cli" },
+        params: { channel, target: "chat" },
+        dryRun: mode === "dry run",
+        threadImport: { entries: [{ id: "23" }], apply: true },
+      }),
+    ).rejects.toThrow(error);
+    expectUncalled(mocks.callGatewayLeastPrivilege, prepareThreadListing, handleAction);
+  });
+
   it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
     const channel = "gatewaychat";
     const plugin = createActionPlugin(channel, {
@@ -276,6 +323,31 @@ describe("runMessageAction plugin dispatch", () => {
       await expect(run(false, dryRun, guild, batch)).rejects.toThrow(/parent chat/);
     }
     expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(calls);
+    const parent = { target: "chat" };
+    for (const apply of [false, true]) {
+      const selected = { ...batch, apply };
+      const receipt = { targets: ["chat/23"], duplicates: 0, alreadyKnown: 0, applied: apply };
+      mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({
+        ...page,
+        threads: { ...page.threads, import: receipt },
+      });
+      const imported = await run(true, false, parent, selected);
+      expect(imported).toMatchObject({ payload: { import: receipt } });
+      expect(imported).not.toHaveProperty("acknowledgeThreadNotice");
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method: "conversations.list",
+          params: {
+            agentId: "main",
+            channel,
+            limit: 50,
+            threads: { parent: "chat", accountId: "default", import: selected },
+          },
+        }),
+      );
+    }
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(calls + 2);
+    await expect(run(true, false, parent, batch)).rejects.toThrow(/scoped thread page/);
     const native = { threads: [{ id: "archived" }] };
     mocks.callGatewayLeastPrivilege.mockResolvedValueOnce(native);
     const listed = await run(true, false, guild);

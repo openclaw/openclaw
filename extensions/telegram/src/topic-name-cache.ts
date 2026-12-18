@@ -403,6 +403,22 @@ export async function updateTopicMetadata(
   });
 }
 
+function topicForListing(
+  record: CachedTopic | undefined,
+  scope: TelegramTopicCacheScope,
+  kind?: TelegramThreadSpec["scope"],
+): Readonly<TopicEntry> | undefined {
+  const entry = topicForBot(record, scope);
+  if (!entry || kind !== "dm" || typeof scope === "string" || entry.botUserId === scope.botUserId) {
+    return entry;
+  }
+  // Activity under this bot confirms the address, but cannot attribute a pre-upgrade title.
+  if (entry.observedByBotId === scope.botUserId && entry.observedAt) {
+    return { updatedAt: entry.updatedAt, observedAt: entry.observedAt };
+  }
+  return undefined;
+}
+
 export async function readTelegramSessionTopic(
   chatId: string,
   threadId: number,
@@ -431,7 +447,7 @@ export async function readTelegramSessionTopic(
     return undefined;
   }
   await retirePendingTopics({ store, cacheId: scope.cacheId }, scope, chatId, key);
-  return topicForBot(store.get(key), scope);
+  return topicForListing(store.get(key), scope, kind);
 }
 
 export async function readTelegramTopicSnapshot(
@@ -450,20 +466,15 @@ export async function readTelegramTopicSnapshot(
   await retirePendingTopics(state, scope, chatId);
   const prefix = cacheKey(chatId, "", kind === "direct-messages");
   for (const [key, entry] of state.store) {
-    if (!key.startsWith(prefix) || !topicForBot(entry, scope)) {
+    if (!key.startsWith(prefix)) {
       continue;
     }
     const topicId = Number(key.slice(prefix.length));
     if (Number.isSafeInteger(topicId) && topicId > 0 && key === prefix + topicId) {
-      if (kind === "dm" && typeof scope === "object" && entry.botUserId !== scope.botUserId) {
-        // A new message proves activity, not the title or state of a pre-upgrade
-        // record. Keep the historical row intact without claiming its details.
-        if (entry.observedByBotId === scope.botUserId && entry.observedAt) {
-          entries.set(topicId, { updatedAt: entry.updatedAt, observedAt: entry.observedAt });
-        }
-        continue;
+      const topic = topicForListing(entry, scope, kind);
+      if (topic) {
+        entries.set(topicId, { ...topic });
       }
-      entries.set(topicId, { ...entry });
     }
   }
   return entries;

@@ -297,9 +297,29 @@ export async function prepareMessageRoute(params: {
     channelPlugin.directory?.prepareThreadListing
       ? input.gateway
       : undefined;
+  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
+  if (input.threadImport) {
+    if (dryRun) {
+      throw new Error("Omit both --apply and --dry-run to preview a thread import.");
+    }
+    if (!input.gateway) {
+      throw new Error("Connect to the Gateway to import threads.");
+    }
+    // Import may write addresses. A listing-only directory cannot opt into that
+    // operation without the channel's native Gateway action support.
+    if (
+      !threadDirectoryGateway ||
+      !channelPlugin.actions?.handleAction ||
+      channelPlugin.actions.resolveExecutionMode?.({ action, args: actionParams }) !== "gateway"
+    ) {
+      throw new Error(
+        "Import requires a Gateway, a supported thread directory and a direct operator request.",
+      );
+    }
+  }
   const pluginOwnedAction = action !== "send" && action !== "poll";
   if (
-    !threadDirectoryGateway &&
+    (!threadDirectoryGateway || input.threadImport) &&
     pluginOwnedAction &&
     channelPlugin.actions?.supportsAction &&
     !channelPlugin.actions.supportsAction({ action })
@@ -316,7 +336,6 @@ export async function prepareMessageRoute(params: {
     (Boolean(input.gateway) &&
       (action !== "send" || !requiresCoreMessageDelivery(input)) &&
       channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway");
-  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const gatewaySelectsAccount =
     delegatesActionToGateway &&
     !dryRun &&
