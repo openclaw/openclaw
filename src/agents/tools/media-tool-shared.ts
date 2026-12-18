@@ -622,7 +622,7 @@ export function resolveMediaAnalysisParams(
 
 export function channelFileReferenceHint(input: string): string {
   return /^[a-z][a-z0-9-]*:file\//i.test(input.trim())
-    ? " Channel attachment references must first be saved with the message tool's download-file action (fileId); pass the returned path here."
+    ? " Channel attachment references must first be saved with the message tool's download-file action (the reference as fileId, with the messageId it came from); pass the returned path here."
     : "";
 }
 

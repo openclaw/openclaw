@@ -149,7 +149,7 @@ describe("downloadTelegramHistoryFileAction", () => {
     });
 
     const result = await downloadTelegramHistoryFileAction(
-      { fileId: "telegram:file/fresh-id" },
+      { fileId: "telegram:file/fresh-id", messageId: "18" },
       cfg,
       context,
     );
@@ -219,7 +219,11 @@ describe("downloadTelegramHistoryFileAction", () => {
     await recordPhoto(19, "large-id");
     telegramMedia.resolveMedia.mockResolvedValue(resolvedImage("large-id", 11 * 1024 * 1024));
 
-    const result = await downloadTelegramHistoryFileAction({ fileId: "large-id" }, cfg, context);
+    const result = await downloadTelegramHistoryFileAction(
+      { fileId: "large-id", messageId: "19" },
+      cfg,
+      context,
+    );
 
     expect(result.content).not.toContainEqual(expect.objectContaining({ type: "image" }));
     expect(result.details).toMatchObject({
@@ -237,7 +241,11 @@ describe("downloadTelegramHistoryFileAction", () => {
       ),
     );
 
-    const result = await downloadTelegramHistoryFileAction({ fileId: "failing-id" }, cfg, context);
+    const result = await downloadTelegramHistoryFileAction(
+      { fileId: "failing-id", messageId: "21" },
+      cfg,
+      context,
+    );
 
     expect(result.details).toMatchObject({
       ok: false,
@@ -265,7 +273,7 @@ describe("downloadTelegramHistoryFileAction", () => {
       });
 
       const result = await downloadTelegramHistoryFileAction(
-        { fileId: "revoked-id" },
+        { fileId: "revoked-id", messageId: "22" },
         cfg,
         context,
       );
@@ -281,7 +289,7 @@ describe("downloadTelegramHistoryFileAction", () => {
         )?.resolvedMedia,
       ).toMatchObject({ id: "revoked-id.png" });
       await expect(
-        downloadTelegramHistoryFileAction({ fileId: "revoked-id" }, cfg, context),
+        downloadTelegramHistoryFileAction({ fileId: "revoked-id", messageId: "22" }, cfg, context),
       ).rejects.toThrow(refusal);
       expect(telegramMedia.resolveMedia).toHaveBeenCalledTimes(1);
     },
@@ -290,7 +298,11 @@ describe("downloadTelegramHistoryFileAction", () => {
   it("does not contact Telegram for a file id outside readable history", async () => {
     await recordPhoto(20, "readable-id");
 
-    const result = await downloadTelegramHistoryFileAction({ fileId: "unknown-id" }, cfg, context);
+    const result = await downloadTelegramHistoryFileAction(
+      { fileId: "unknown-id", messageId: "20" },
+      cfg,
+      context,
+    );
 
     expect(result.details).toMatchObject({ ok: false });
     expect(telegramMedia.getFile).not.toHaveBeenCalled();

@@ -409,8 +409,14 @@ describe("Telegram history file download", () => {
         action: "download-file",
         channel: "telegram",
         fileId: "telegram:file/photo-id",
+        messageId: "17",
       }),
     ).toBe(true);
+    expect(
+      telegramPlugin.agentPrompt?.messageToolHints?.({ cfg, accountId: "default" }),
+    ).toContainEqual(
+      expect.stringContaining("as fileId and its messageId to action=download-file"),
+    );
     await record(17, { body: "", extra: photo("photo-id") });
     const saved = await saveMediaBuffer(PNG, "image/png", "inbound");
     await cache().recordResolvedMedia({
@@ -427,7 +433,7 @@ describe("Telegram history file download", () => {
       },
     });
 
-    const result = await download({ fileId: "telegram:file/photo-id" });
+    const result = await download({ fileId: "telegram:file/photo-id", messageId: "17" });
 
     expect(telegramPlugin.actions?.resolveExecutionMode?.({ action: "download-file" })).toBe(
       "local",
@@ -441,6 +447,40 @@ describe("Telegram history file download", () => {
       path: saved.path,
       media: { outbound: false },
     });
+  });
+
+  it("reaches an attachment behind 500 newer messages by the messageId read returns", async () => {
+    await record(1, { body: "", extra: photo("old-photo") });
+    const saved = await saveMediaBuffer(PNG, "image/png", "inbound");
+    await cache().recordResolvedMedia({
+      accountId: "default",
+      chatId: CHAT,
+      messageId: "1",
+      media: {
+        id: saved.id,
+        fileUniqueId: "old-photo-unique",
+        size: saved.size,
+        savedAt: Date.now(),
+        kind: "image",
+        contentType: "image/png",
+      },
+    });
+    for (let id = 2; id <= 502; id++) {
+      await record(id);
+    }
+    const page = (await read({ before: "2", limit: 1 }))?.details as {
+      messages: Array<{ messageId: string; mediaRef?: string }>;
+    };
+    const message = expectDefined(page.messages[0], "Missing older history message");
+    expect(message).toMatchObject({ messageId: "1", mediaRef: "telegram:file/old-photo" });
+
+    await expect(download({ fileId: message.mediaRef })).rejects.toThrow(
+      /requires fileId and messageId/,
+    );
+    const result = await download({ fileId: message.mediaRef, messageId: message.messageId });
+
+    expect(result?.content).toContainEqual(expect.objectContaining({ type: "image" }));
+    expect(result?.details).toMatchObject({ ok: true, messageId: "1", path: saved.path });
   });
 
   it("does not reuse retained media above the effective inbound limit", async () => {
@@ -479,18 +519,17 @@ describe("Telegram history file download", () => {
     await record(23, { body: "", eligible: false, extra: photo("unauthenticated") });
     await record(24, { body: "", extra: photo("readable") });
 
-    for (const fileId of [
-      "sibling-topic",
-      "sibling-account",
-      "blocked-sender",
-      "unauthenticated",
-      "never-seen",
+    for (const [fileId, messageId] of [
+      ["sibling-topic", "20"],
+      ["sibling-account", "21"],
+      ["blocked-sender", "22"],
+      ["unauthenticated", "23"],
+      ["never-seen", "24"],
+      ["readable", "23"],
+      ["readable", "25"],
     ]) {
-      expect((await download({ fileId }))?.details).toMatchObject({ ok: false });
+      expect((await download({ fileId, messageId }))?.details).toMatchObject({ ok: false });
     }
-    expect((await download({ fileId: "readable", messageId: "23" }))?.details).toMatchObject({
-      ok: false,
-    });
     for (const overrides of [
       { requesterSenderId: undefined },
       { sessionKey: undefined },
@@ -498,14 +537,31 @@ describe("Telegram history file download", () => {
       { toolContext: { ...context().toolContext, currentChannelProvider: "discord" } },
     ]) {
       await expect(
-        download({ fileId: "readable", requesterSenderId: "1", sessionKey: SESSION }, overrides),
+        download(
+          {
+            fileId: "readable",
+            messageId: "24",
+            requesterSenderId: "1",
+            sessionKey: SESSION,
+          },
+          overrides,
+        ),
       ).rejects.toThrow();
     }
     const siblingTopicSession = { ...context().toolContext, currentThreadTs: "78" };
     expect(
-      (await download({ fileId: "readable" }, { toolContext: siblingTopicSession }))?.details,
+      (
+        await download(
+          { fileId: "readable", messageId: "24" },
+          { toolContext: siblingTopicSession },
+        )
+      )?.details,
     ).toMatchObject({ ok: false });
-    await expect(download({ fileId: "readable", to: "-1002" })).rejects.toThrow(/exact topic/);
-    await expect(download({ fileId: "../readable" })).rejects.toThrow(/not a Telegram file/);
+    await expect(download({ fileId: "readable", messageId: "24", to: "-1002" })).rejects.toThrow(
+      /exact topic/,
+    );
+    await expect(download({ fileId: "../readable", messageId: "24" })).rejects.toThrow(
+      /not a Telegram file/,
+    );
   });
 });

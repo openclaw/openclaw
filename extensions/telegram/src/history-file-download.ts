@@ -19,26 +19,24 @@ import {
   TelegramBotApiFileTooLargeError,
 } from "./bot-handlers.media.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
-import { isTelegramHistoryNodeAllowed, readTelegramHistory } from "./history-policy.js";
+import { isTelegramHistoryNodeAllowed } from "./history-policy.js";
 import { openTelegramHistoryRead, type TelegramHistoryReadContext } from "./history-read.js";
-import type { TelegramCachedMessageNode } from "./message-cache-codec.js";
 import { resolveRetainedTelegramMedia } from "./retained-media.js";
 import { withTelegramApiContext } from "./send-context.js";
 
 const TELEGRAM_FILE_REF_PREFIX = "telegram:file/";
-const HISTORY_SCAN_PAGE_SIZE = 100;
-const HISTORY_SCAN_MAX_PAGES = 5;
 const DOWNLOAD_BUDGET_MS = 2 * 60_000;
 const TELEGRAM_INLINE_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
 const mediaLog = createSubsystemLogger("telegram/media");
 
+const MISSING_FILE_PARAMS_ERROR =
+  'Telegram download-file requires fileId and messageId: the mediaRef (telegram:file/...) and messageId of one message from action="read".';
+
 function readTelegramFileRef(params: Record<string, unknown>): string {
   const raw = readStringParam(params, "fileId");
   if (!raw) {
-    throw new Error(
-      'Telegram download-file requires fileId: the mediaRef from action="read" (telegram:file/...).',
-    );
+    throw new Error(MISSING_FILE_PARAMS_ERROR);
   }
   const fileId = raw.startsWith(TELEGRAM_FILE_REF_PREFIX)
     ? raw.slice(TELEGRAM_FILE_REF_PREFIX.length)
@@ -49,40 +47,6 @@ function readTelegramFileRef(params: Record<string, unknown>): string {
   return `${TELEGRAM_FILE_REF_PREFIX}${fileId}`;
 }
 
-type TelegramHistoryRead = Awaited<ReturnType<typeof openTelegramHistoryRead>>;
-
-async function findReadableMediaMessage(
-  read: TelegramHistoryRead,
-  mediaRef: string,
-  messageId: number | undefined,
-): Promise<TelegramCachedMessageNode | undefined> {
-  const { scope, policy, cache } = read;
-  if (messageId !== undefined) {
-    const node = await cache.get({ ...scope, messageId: String(messageId) });
-    return node?.mediaRef === mediaRef && (await isTelegramHistoryNodeAllowed({ ...policy, node }))
-      ? node
-      : undefined;
-  }
-  let before: string | undefined;
-  for (let page = 0; page < HISTORY_SCAN_MAX_PAGES; page++) {
-    const result = await readTelegramHistory({
-      ...policy,
-      cache,
-      before,
-      limit: HISTORY_SCAN_PAGE_SIZE,
-    });
-    const match = result.messages.findLast((node) => node.mediaRef === mediaRef);
-    if (match) {
-      return match;
-    }
-    if (!result.hasMore || result.messages.length === 0) {
-      return undefined;
-    }
-    before = result.messages[0]!.messageId;
-  }
-  return undefined;
-}
-
 export async function downloadTelegramHistoryFileAction(
   params: Record<string, unknown>,
   cfg: OpenClawConfig,
@@ -90,14 +54,20 @@ export async function downloadTelegramHistoryFileAction(
 ): Promise<AgentToolResult<unknown>> {
   const mediaRef = readTelegramFileRef(params);
   const messageId = readPositiveIntegerParam(params, "messageId");
-  const read = await openTelegramHistoryRead(params, cfg, context);
-  const { scope, policy, cache } = read;
-  const node = await findReadableMediaMessage(read, mediaRef, messageId);
+  if (messageId === undefined) {
+    throw new Error(MISSING_FILE_PARAMS_ERROR);
+  }
+  const { scope, policy, cache } = await openTelegramHistoryRead(params, cfg, context);
+  const cached = await cache.get({ ...scope, messageId: String(messageId) });
+  const node =
+    cached?.mediaRef === mediaRef &&
+    (await isTelegramHistoryNodeAllowed({ ...policy, node: cached }))
+      ? cached
+      : undefined;
   if (!node) {
     return jsonResult({
       ok: false,
-      error:
-        "File not found in the readable history of the current Telegram group/topic. Pass the mediaRef returned by action=read for this conversation.",
+      error: `Message ${messageId} is not readable in the current Telegram group/topic or does not carry this fileId. Pass the messageId and mediaRef of the same message from action=read.`,
     });
   }
   const fileId = mediaRef.slice(TELEGRAM_FILE_REF_PREFIX.length);
