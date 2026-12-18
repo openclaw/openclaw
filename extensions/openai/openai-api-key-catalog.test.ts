@@ -327,3 +327,43 @@ it.each([
     outcomes: [{ status: "ready" }],
   });
 });
+
+it.each([
+  ["an audio profile pinned to its own server", ["https://whisper.example.invalid/v1"], "sk-main"],
+  [
+    "an audio profile also sent to OpenAI",
+    ["https://whisper.example.invalid/v1", undefined],
+    "sk-audio",
+  ],
+  ["an audio profile pinned to OpenAI", ["https://api.openai.com/v1/"], "sk-audio"],
+] as const)("sends discovery the OpenAI key for %s", async (_label, baseUrls, key) => {
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(Response.json({ data: modelRows(["gpt-5.5"]) }));
+  const profiles = [
+    ["openai:audio", "sk-audio"],
+    ["openai:main", "sk-main"],
+  ] as const;
+  await discoveryProvider.catalog?.run({
+    config: {
+      tools: {
+        media: {
+          models: baseUrls.map((baseUrl) => ({
+            provider: "openai",
+            profile: "openai:audio",
+            baseUrl,
+          })),
+        },
+      },
+    },
+    env: {},
+    resolveProviderAuth: (_provider, options) => {
+      const [profileId, apiKey] =
+        profiles.find(([id]) => !options?.excludeProfileIds?.includes(id)) ?? [];
+      return { mode: "api_key", apiKey, discoveryApiKey: apiKey, profileId, source: "profile" };
+    },
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+  });
+  expect(fetch.mock.calls[0]?.[0]).toBe("https://api.openai.com/v1/models");
+  expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get("Authorization")).toBe(`Bearer ${key}`);
+});
