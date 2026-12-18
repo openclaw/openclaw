@@ -103,10 +103,10 @@ On Linux the process uses a transient systemd user service; on macOS a transient
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
-Seconds before this call returns. What happens then depends on whether the call can return a running handle:
+The timeout depends on whether the call can return a running handle.
 
 - **Handle available** (gateway or sandbox host, `process` tool available, no `awaitResults`): a value below the configured exec timeout only ends the wait. The call returns the running session's handle and the command keeps running until the configured exec timeout. A value above it extends the kill deadline for this call.
-- **No handle** (node host, `awaitResults: true`, no `process` tool): the command is stopped at that time, as a bound on the wait.
+- **No handle** (node host, `awaitResults: true`, no `process` tool): the timeout limits command runtime. [Mac companion approval](/platforms/mac/xpc) can add waiting time before launch.
 - **`background: true`**: the call returns at once, so the value is the service lifetime.
 
 Expiry of the kill deadline terminates the process even after `background` or `yieldMs` returns a session ID. `yieldMs` controls how long the tool waits before backgrounding. The `process` tool's `timeout` controls how long a poll waits, also in milliseconds.
