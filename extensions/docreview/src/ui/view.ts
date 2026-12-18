@@ -854,6 +854,10 @@ export function renderReviewBody(): string {
         <h2 id="remarks-heading">Remarks</h2>
         <p class="pane-meta" data-slot="remarks-count"></p>
       </div>
+      <div class="preannotation" data-slot="preannotation" hidden>
+        <p class="action-note" data-slot="preannotation-state" aria-live="polite"></p>
+        <button type="button" id="preannotate">Vorschl\u00e4ge erzeugen</button>
+      </div>
       <p class="region-note" data-slot="empty">Select a document to review its remarks.</p>
       <p class="region-note" data-slot="loading" hidden>Loading remarks\u2026</p>
       <div class="region-error" data-slot="error" hidden><p class="error-text"></p><button type="button" data-action="remarks-retry">Retry</button></div>

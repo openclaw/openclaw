@@ -509,6 +509,18 @@ export class DocReviewStore {
     });
   }
 
+  /** The automatic pre-review state of one document; absent before its first run. */
+  async readPreAnnotation<T>(documentId: string): Promise<T | undefined> {
+    return readJson<T>(path.join(this.documentDir(documentId), "preannotation.json"));
+  }
+
+  async writePreAnnotation(documentId: string, state: unknown): Promise<void> {
+    await writeFileAtomic(
+      path.join(this.documentDir(documentId), "preannotation.json"),
+      `${JSON.stringify(state, null, 2)}\n`,
+    );
+  }
+
   /** Points the document at its newest revision without touching older revisions. */
   async setCurrentRevision(documentId: string, revisionId: string): Promise<void> {
     const document = await this.getDocument(documentId);

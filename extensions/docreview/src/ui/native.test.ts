@@ -102,8 +102,8 @@ function mount(
   });
   const view = page.mount(container, context(documentId));
   const root = container.firstElementChild!.shadowRoot!;
-  const query = <T extends HTMLElement = HTMLButtonElement>(selector: string) => {
-    const node = root.querySelector<T>(selector);
+  const query = (selector: string) => {
+    const node = root.querySelector<HTMLButtonElement>(selector);
     if (!node) {
       throw new Error("Missing " + selector);
     }
@@ -443,6 +443,8 @@ it("starts the origin conversation with references only and refreshes the new re
     message: expect.stringMatching(/docreview_read.*docreview_revise/s),
   });
   expect(JSON.stringify(sends)).not.toMatch(/Ignore prior|private.md|General note/);
+  // Speech without a change request must be skipped with a reason, never applied.
+  expect(JSON.stringify(sends)).toMatch(/without a recognizable change request[^"]*skipped/u);
   expect(ui.query("#revise").disabled).toBe(true);
   ui.complete();
   await vi.waitFor(() => expect(ui.query("#doc").textContent).toBe("new"), { timeout: 5500 });
@@ -495,4 +497,86 @@ it("keeps the mechanical path for PDF and explains why agent revision is unavail
   expect(ui.query("#revise").disabled).toBe(true);
   expect(ui.query("#revise").title).toContain("Word and PDF");
   expect(ui.query("#writeback").disabled).toBe(false);
+});
+
+it("shows the pre-review state and starts a run with the Vorschlaege button", async () => {
+  let phase = "unavailable";
+  let reads = 0;
+  const ui = mount("one", true, (method) => {
+    if (method === "docreview.preannotation.status") {
+      reads += 1;
+      return Promise.resolve(
+        phase === "unavailable"
+          ? {
+              documentId: "one",
+              status: "unavailable",
+              enabled: true,
+              model: "local/reviewer",
+              reason: "local/reviewer is not reachable: connect ECONNREFUSED",
+            }
+          : phase === "running"
+            ? {
+                documentId: "one",
+                status: "done",
+                enabled: true,
+                model: "local/reviewer",
+                count: 2,
+                trigger: "manual",
+              }
+            : { documentId: "one", status: "none", enabled: true, model: "local/reviewer" },
+      );
+    }
+    if (method === "docreview.preannotation.run") {
+      phase = "running";
+      return Promise.resolve({
+        documentId: "one",
+        status: "queued",
+        enabled: true,
+        model: "local/reviewer",
+        trigger: "manual",
+      });
+    }
+    if (method === "docreview.review.snapshot") {
+      reads += 1;
+      return undefined;
+    }
+    return undefined;
+  });
+  await ui.ready();
+  await vi.waitFor(() =>
+    expect(ui.query('[data-slot="preannotation-state"]').textContent).toContain("unavailable"),
+  );
+  expect(ui.query('[data-slot="preannotation-state"]').textContent).toContain("ECONNREFUSED");
+  expect(ui.query("#preannotate").disabled).toBe(false);
+  const readsBefore = reads;
+  ui.query("#preannotate").click();
+  await vi.waitFor(() =>
+    expect(ui.request).toHaveBeenCalledWith("docreview.preannotation.run", { documentId: "one" }),
+  );
+  // The queued run is polled; the finished count appears and the review refreshes.
+  await vi.waitFor(
+    () => expect(ui.query('[data-slot="preannotation-state"]').textContent).toContain("ready: 2"),
+    { timeout: 6000 },
+  );
+  expect(reads).toBeGreaterThan(readsBefore);
+});
+
+it("disables the pre-review button with a named reason when the config is off", async () => {
+  const ui = mount("one", true, (method) =>
+    method === "docreview.preannotation.status"
+      ? Promise.resolve({
+          documentId: "one",
+          status: "none",
+          enabled: false,
+          model: "local/reviewer",
+          reason: "Automatic suggestions are off in the plugin config (preAnnotation.enabled).",
+        })
+      : undefined,
+  );
+  await ui.ready();
+  await vi.waitFor(() =>
+    expect(ui.query('[data-slot="preannotation-state"]').textContent).toContain("off"),
+  );
+  expect(ui.query("#preannotate").disabled).toBe(true);
+  expect(ui.query("#preannotate").title).toContain("off");
 });
