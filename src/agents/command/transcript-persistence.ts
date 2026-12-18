@@ -277,16 +277,24 @@ function resolveAcpTranscriptUsage(
   if (!usage) {
     return undefined;
   }
-  const input = usage.inputTokens ?? 0;
-  const output = usage.outputTokens ?? 0;
-  const cacheRead = usage.cachedReadTokens ?? 0;
-  const cacheWrite = usage.cachedWriteTokens ?? 0;
+  const {
+    inputTokens: input,
+    outputTokens: output,
+    cachedReadTokens: cacheRead,
+    cachedWriteTokens: cacheWrite,
+    totalTokens,
+  } = usage;
+  const parts = [input, output, cacheRead, cacheWrite];
+  if (totalTokens === undefined && parts.every((count) => count === undefined)) {
+    return undefined;
+  }
+  // A counter the backend omitted stays absent: it is unknown, not a measured zero.
   return {
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    total: usage.totalTokens ?? input + output + cacheRead + cacheWrite,
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    total: totalTokens ?? parts.reduce<number>((sum, count) => sum + (count ?? 0), 0),
   };
 }
 
@@ -335,19 +343,19 @@ async function publishAcpSessionUsageSnapshot(
   if (!params.storePath) {
     return;
   }
-  const snapshot = projectSessionUsageSnapshot(
-    {
-      input: params.usage.input,
-      output: params.usage.output,
-      cacheRead: params.usage.cacheRead,
-      cacheWrite: params.usage.cacheWrite,
-      total: params.usage.total,
-    },
-    undefined,
-  );
-  if (Object.keys(snapshot).length === 0) {
-    return;
-  }
+  const { input, output, cacheRead, cacheWrite, total } = params.usage;
+  const snapshot = {
+    // The backend reported this turn, so a turn that used nothing still replaces the last one.
+    ...projectSessionUsageSnapshot(
+      { input, output, cacheRead, cacheWrite, total, usageReport: { state: "available" } },
+      undefined,
+    ),
+    // The reducer writes 0 for a missing counter; an omitted one is cleared instead.
+    inputTokens: input,
+    outputTokens: output,
+    cacheRead,
+    cacheWrite,
+  };
   await patchSessionEntryCore(
     { agentId: params.sessionAgentId, storePath: params.storePath, sessionKey: params.sessionKey },
     (currentEntry, context) =>
