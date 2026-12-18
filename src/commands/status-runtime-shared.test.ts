@@ -157,6 +157,8 @@ describe("status-runtime-shared", () => {
   it.each([
     [undefined, "Set agents.defaults.systemAgent.agentId"],
     ["ghost", 'Unknown agent id "ghost"'],
+    ["客服", "Invalid --agent id"],
+    ["---", "Invalid --agent id"],
   ] as const)("rejects ambiguous or unknown explicit usage owner %s", async (agentId, error) => {
     await expect(
       resolveStatusUsageSummary({
