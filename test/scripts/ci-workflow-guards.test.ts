@@ -569,6 +569,8 @@ describe("ci workflow guards", () => {
   it("limits observation uploads to the sampled current-target CI cohort", () => {
     const job = ci.jobs["checks-node-core-test-nondist-shard"];
     const upload = requiredWorkflowStep(job.steps, "Upload adaptive CI observations");
+    const evaluate = requiredWorkflowStep(job.steps, "Evaluate adaptive CI observations");
+    const reports = requiredWorkflowStep(job.steps, "Upload adaptive CI evaluations");
     expect(upload.with.name).toBe(
       "ci-test-observations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}",
     );
@@ -587,20 +589,102 @@ describe("ci workflow guards", () => {
         runId,
         runAttempt: 1,
         preflightOutputs: { frozen_target: frozen, diff_base_revision: "a".repeat(40) },
+        matrix: { adaptive_observations: true },
       };
       expect(evaluateWorkflowCondition(upload.if, context)).toBe(expected);
+      expect(evaluateWorkflowCondition(evaluate.if, { ...context, failed: true })).toBe(expected);
+      expect(
+        evaluateWorkflowCondition(evaluate.if, {
+          ...context,
+          matrix: { adaptive_observations: false },
+        }),
+      ).toBe(false);
       expect(
         Boolean(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, context)),
       ).toBe(expected);
       expect(evaluateWorkflowExpression(run.env.CHECKOUT_BASE_SHA, context)).toBe("a".repeat(40));
     }
     expect(upload["continue-on-error"]).toBe(true);
+    expect(evaluate["continue-on-error"]).toBe(true);
+    expect(job.steps.indexOf(upload)).toBeLessThan(job.steps.indexOf(evaluate));
+    expect(evaluate.if).toContain("always()");
+    expect(reports.if).toBe(evaluate.if);
+    expect(reports["continue-on-error"]).toBe(true);
+    expect(reports.with.name).toBe(
+      "ci-adaptive-evaluations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}",
+    );
+    expect(reports.with.path).toBe("${{ runner.temp }}/ci-test-observations/*/evaluation.json");
     expect(job.env.CHECKOUT_BASE_SHA).toBeUndefined();
     expect(upload.with.path.trim().split("\n")).toEqual([
       "${{ runner.temp }}/ci-test-observations/*/observations.json",
       "${{ runner.temp }}/ci-test-observations/*/launch.json",
     ]);
     expect(upload.with["retention-days"]).toBe(7);
+  });
+
+  it("evaluates valid captures after a malformed sibling and accepts an empty cohort", () => {
+    const step = requiredWorkflowStep(
+      ci.jobs["checks-node-core-test-nondist-shard"].steps,
+      "Evaluate adaptive CI observations",
+    );
+    const root = tempDirs.make("openclaw-adaptive-evaluation-");
+    const run = () =>
+      runWorkflowShellScript(`set -e\n${step.run}`, {
+        env: { ...process.env, BOAT_TEST_RUNNER: "false", OBSERVATION_ROOT: root },
+      });
+    expect(run().status).toBe(0);
+    const invalid = path.join(root, "a-invalid");
+    const valid = path.join(root, "b-valid");
+    mkdirSync(invalid);
+    mkdirSync(valid);
+    mkdirSync(path.join(invalid, "evaluation.json.tmp"));
+    writeFileSync(path.join(invalid, "observations.json"), "invalid JSON");
+    const context = {
+      repository: "example/project",
+      revision: "a".repeat(40),
+      tree: "b".repeat(40),
+      configDigest: "c".repeat(64),
+      lockDigest: "d".repeat(64),
+      environmentDigest: "e".repeat(64),
+    };
+    const capture = {
+      version: 1,
+      source: { startedAt: "2026-01-01T00:01:00Z", exportedAt: "2026-01-01T00:02:00Z" },
+      observations: {
+        version: 1,
+        context,
+        invocations: [
+          {
+            id: "test-invocation",
+            dependencyRoot: "",
+            runtime: "node",
+            runtimeVersion: "v24.22.1",
+            platform: "linux",
+            arch: "x64",
+            files: [
+              {
+                file: "src/example.test.ts",
+                project: "unit",
+                pool: "threads",
+                complete: true,
+                outcome: "failed",
+                dependencies: ["src/example.ts"],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const input = JSON.stringify(capture);
+    writeFileSync(path.join(valid, "observations.json"), input);
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(existsSync(path.join(invalid, "evaluation.json"))).toBe(false);
+    const report = JSON.parse(readFileSync(path.join(valid, "evaluation.json"), "utf8"));
+    expect(report.outcomes).toEqual({ passed: 0, failed: 1, unknown: 0 });
+    expect(report.selection).toBeNull();
+    expect(report.failures[0]).toMatchObject({ graphSelected: null, causalStatus: "unattributed" });
+    expect(readFileSync(path.join(valid, "observations.json"), "utf8")).toBe(input);
   });
 
   function ciValue(
