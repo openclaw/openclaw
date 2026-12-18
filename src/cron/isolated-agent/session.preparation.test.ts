@@ -16,9 +16,6 @@ import {
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import {
@@ -29,9 +26,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { makeCronJob } from "../delivery.test-helpers.js";
 import { createCronRunContinuationSession } from "./run-session-state.js";
-import { resolveCronRunSessionKeys } from "./session-key.js";
 import { loadCronSessionEntryLatest, prepareCronSession } from "./session.js";
 
 let state: OpenClawTestState;
@@ -83,109 +78,6 @@ function readInput(sessionKey: string, storePath: string, guarded = true) {
     projection: "full" as const,
   };
 }
-
-it.each<{
-  name: string;
-  agentId: string;
-  current?: boolean;
-  operator?: boolean;
-  owner?: SessionEntry["communication"];
-  target?: SessionEntry["communication"];
-  defaults?: SessionEntry["communication"];
-  expected?: SessionEntry["communication"];
-}>([
-  {
-    name: "same-agent isolated owner",
-    agentId: "main",
-    owner: { send: "ask", receive: "never" },
-    expected: { send: "ask", receive: "never" },
-  },
-  {
-    name: "cross-agent isolated owner",
-    agentId: "worker",
-    owner: { send: "never", receive: "ask" },
-    expected: { send: "never", receive: "ask" },
-  },
-  {
-    name: "stricter current automation override",
-    agentId: "main",
-    current: true,
-    owner: { send: "ask", receive: "always" },
-    target: { send: "never", receive: "ask" },
-    expected: { send: "never", receive: "ask" },
-  },
-  {
-    name: "stricter configured defaults",
-    agentId: "worker",
-    owner: { send: "always", receive: "ask" },
-    defaults: { send: "ask", receive: "never" },
-  },
-  { name: "unconfigured owner", agentId: "main" },
-  {
-    name: "linked operator job",
-    agentId: "main",
-    operator: true,
-    owner: { send: "ask", receive: "never" },
-    expected: { send: "ask", receive: "never" },
-  },
-])("preserves communication settings for $name", async (testCase) => {
-  const { agentId, owner, target, defaults, expected } = testCase;
-  const ownerKey = `agent:main:conversation:${testCase.name}`;
-  const sessionKey = `agent:${agentId}:cron:${testCase.name}`;
-  replaceSessionEntrySync(
-    { agentId: "main", env: state.env, sessionKey: ownerKey },
-    {
-      sessionId: "owner",
-      updatedAt: 1,
-      communication: owner,
-      permissionMode: testCase.operator ? "read-only" : undefined,
-    },
-  );
-  if (target) {
-    replaceSessionEntrySync(
-      { agentId, env: state.env, sessionKey },
-      { sessionId: "previous-run", updatedAt: 1, communication: target },
-    );
-  }
-  const cfg: OpenClawConfig = { session: { communication: defaults } };
-  const keys = resolveCronRunSessionKeys({
-    cfg,
-    agentId,
-    job: makeCronJob({
-      id: testCase.name,
-      sessionTarget: testCase.current ? "current" : "isolated",
-      sessionKey: testCase.current || testCase.operator ? ownerKey : undefined,
-      sourceConversation: testCase.operator
-        ? { sessionKey: ownerKey, sessionId: "owner" }
-        : undefined,
-      scheduledToolPolicy: testCase.operator
-        ? { version: 1, mode: "trusted" }
-        : {
-            version: 1,
-            mode: "account",
-            ownerSessionKey: ownerKey,
-            ownerAccountId: "default",
-          },
-    }),
-  });
-  const { sessionEntry } = await withoutHostSql(() =>
-    prepareCronSession({
-      cfg,
-      agentId,
-      ...keys,
-      sessionKey: keys.agentSessionKey,
-      nowMs: 2,
-      forceNew: true,
-    }),
-  );
-  expect(resolveSessionCommunicationPolicy({ config: cfg, entry: sessionEntry })).toEqual(
-    expected ?? defaults ?? { send: "always", receive: "always" },
-  );
-  expect(sessionEntry.communication).toEqual(expected);
-  if (testCase.operator) {
-    expect(sessionEntry.permissionMode).toBeUndefined();
-  }
-});
 
 it("prepares a missing start timestamp from the bounded transcript header without host SQLite", async () => {
   const sessionKey = "agent:main:cron:header";
@@ -315,13 +207,7 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
   const runKey = `${baseKey}:run:${resumeId}`;
   replaceSessionEntrySync(
     { agentId: "main", env: state.env, sessionKey: baseKey },
-    {
-      sessionId: "base-sess",
-      updatedAt: 50,
-      label: "Renamed",
-      permissionMode: "read-only",
-      communication: { send: "ask", receive: "never" },
-    },
+    { sessionId: "base-sess", updatedAt: 50, label: "Renamed", permissionMode: "read-only" },
   );
   const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
   for (const basePersisted of [false, true] as const) {
@@ -332,7 +218,6 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
         updatedAt: 100,
         lifecycleRevision: rev,
         permissionMode: "workspace",
-        communication: { send: "never", receive: "ask" },
         cliSessionBindings: { "claude-cli": { sessionId: "cli-1" } },
         cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted },
       },
@@ -354,7 +239,6 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
       label: "Renamed",
       permissionMode: "read-only",
       cliSessionBindings: { "claude-cli": { sessionId: "cli-1" } },
-      communication: { send: "never", receive: "never" },
     });
     expect(prepared.sessionEntry.cronRunContinuation).toBeUndefined();
     const continuation = createCronRunContinuationSession({

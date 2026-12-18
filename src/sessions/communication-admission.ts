@@ -1,5 +1,5 @@
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionCommunicationPolicy } from "./communication-policy.js";
 
@@ -89,6 +89,8 @@ export function communicationEntryBinding(entry: SessionEntry | undefined): stri
     entry?.parentSessionKey,
     entry?.parentSessionId,
     entry?.spawnedBy,
+    entry?.scheduledMemoryParent,
+    entry?.cronRunContinuation?.scheduledToolPolicy,
     entry?.owner,
     entry?.createdActor,
   ]);

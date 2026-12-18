@@ -27,7 +27,6 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { resolveCarriedCronModelSelection } from "./session-carried-model.js";
 
@@ -50,7 +49,6 @@ const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
   "color",
   "boardFace",
   "boardPresentation",
-  "communication",
 ] as const satisfies readonly (keyof SessionEntry)[];
 
 const AMBIENT_SESSION_CONTEXT_FIELDS = [
@@ -140,7 +138,6 @@ type CronSessionParams = {
   sessionKey: string;
   sourceSessionKey?: string;
   permissionSourceSessionKey?: string;
-  communicationSourceSessionKey?: string;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   nowMs: number;
   agentId: string;
@@ -156,12 +153,11 @@ export async function prepareCronSession(params: CronSessionParams) {
     agentId: params.agentId,
   });
   const sourceSessionKey = params.sourceSessionKey?.trim();
-  const policySourceSessionKey =
-    params.permissionSourceSessionKey?.trim() || params.communicationSourceSessionKey?.trim();
-  const permissionAgent = parseAgentSessionKey(policySourceSessionKey)?.agentId;
+  const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
+  const permissionAgent = parseAgentSessionKey(permissionSourceSessionKey)?.agentId;
   const foreignPermission =
-    policySourceSessionKey && permissionAgent && permissionAgent !== params.agentId
-      ? { agentId: permissionAgent, sessionKey: policySourceSessionKey }
+    permissionSourceSessionKey && permissionAgent && permissionAgent !== params.agentId
+      ? { agentId: permissionAgent, sessionKey: permissionSourceSessionKey }
       : undefined;
   let resumeKey = params.resumeSessionId
     ? `${params.sessionKey}:run:${params.resumeSessionId}`
@@ -189,22 +185,24 @@ export async function prepareCronSession(params: CronSessionParams) {
         params.sessionKey,
         ...(resumeKey ? [resumeKey] : []),
         ...(sourceSessionKey ? [sourceSessionKey] : []),
-        ...(policySourceSessionKey ? [policySourceSessionKey] : []),
+        ...(permissionSourceSessionKey ? [permissionSourceSessionKey] : []),
       ]),
     ].filter((key) => !isInternalSessionEffectsKey(key) && key !== foreignPermission?.sessionKey),
     lifecycleSessionKey: params.forceNew ? undefined : sourceSessionKey || params.sessionKey,
   });
-  const foreignPermissionEntry = foreignPermission
-    ? await readSessionEntryInWorker({
-        ...foreignPermission,
-        storePath: resolveSessionStorePathCore(params.cfg.session?.store, foreignPermission),
-        projection: "list",
-        readConsistency: "latest",
-      })
+  const foreignPermissionMode = foreignPermission
+    ? (
+        await readSessionEntryInWorker({
+          ...foreignPermission,
+          storePath: resolveSessionStorePathCore(params.cfg.session?.store, foreignPermission),
+          projection: "list",
+          readConsistency: "latest",
+        })
+      )?.permissionMode
     : undefined;
   return resolveCronSession({
     ...params,
-    foreignPermissionEntry,
+    foreignPermissionMode,
     resumeKey,
     store: Object.fromEntries(prepared.entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
     lifecycleTimestamps: prepared.lifecycleTimestamps,
@@ -215,7 +213,7 @@ export async function prepareCronSession(params: CronSessionParams) {
 export function resolveCronSession(
   params: CronSessionParams & {
     store: Record<string, SessionEntry>;
-    foreignPermissionEntry?: Pick<SessionEntry, "permissionMode" | "communication">;
+    foreignPermissionMode?: SessionEntry["permissionMode"];
     resumeKey?: string;
     lifecycleTimestamps: ReturnType<typeof resolveSessionLifecycleTimestamps>;
     storePath?: string;
@@ -230,8 +228,6 @@ export function resolveCronSession(
   const store = params.store;
   const sourceSessionKey = params.sourceSessionKey?.trim();
   const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
-  const policySourceSessionKey =
-    permissionSourceSessionKey || params.communicationSourceSessionKey?.trim();
   const sourceSessionDiffers = Boolean(sourceSessionKey && sourceSessionKey !== params.sessionKey);
   const targetEntry = store[params.sessionKey];
   const entry = store[sourceSessionKey || params.sessionKey];
@@ -303,11 +299,12 @@ export function resolveCronSession(
     resume?.cronRunContinuation?.lifecycleRevision ??
     reusedLifecycleRevision ??
     crypto.randomUUID();
-  const permissionSourceEntry =
-    params.foreignPermissionEntry ??
-    (policySourceSessionKey ? store[policySourceSessionKey] : undefined);
+  const permissionSourceEntry = permissionSourceSessionKey
+    ? store[permissionSourceSessionKey]
+    : undefined;
   const sessionEntry: SessionEntry = {
     ...baseEntry,
+    communication: structuredClone(targetEntry?.communication),
     skillLibrarySelections: structuredClone(
       targetEntry?.skillLibrarySelections ??
         params.skillLibrarySelections ??
@@ -341,30 +338,11 @@ export function resolveCronSession(
     ]);
   }
   if (
-    (permissionSourceSessionKey && permissionSourceEntry?.permissionMode === "read-only") ||
+    (params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only" ||
     resume?.permissionMode === "read-only" ||
     (resume && targetEntry?.permissionMode === "read-only")
   ) {
     sessionEntry.permissionMode = "read-only";
-  }
-  const communication = resolveSessionCommunicationPolicy({
-    config: params.cfg,
-    entry: sessionEntry,
-  });
-  for (const direction of ["send", "receive"] as const) {
-    const modes = new Set([
-      permissionSourceEntry?.communication?.[direction],
-      targetEntry?.communication?.[direction],
-      resume?.communication?.[direction],
-    ]);
-    const inherited = modes.has("never") ? "never" : modes.has("ask") ? "ask" : undefined;
-    if (
-      inherited &&
-      communication[direction] !== "never" &&
-      (inherited === "never" || communication[direction] === "always")
-    ) {
-      sessionEntry.communication = { ...sessionEntry.communication, [direction]: inherited };
-    }
   }
   if (resetBoundaryPending) {
     clearAllCliSessions(sessionEntry);

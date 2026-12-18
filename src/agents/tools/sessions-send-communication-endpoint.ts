@@ -3,6 +3,7 @@ import {
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import { listSessionTranscriptInstancesInWorker } from "../../config/sessions/session-history.js";
+import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
@@ -12,16 +13,28 @@ export async function readSessionCommunicationLineage(
   endpoint: CommunicationEndpoint,
   read: (endpoint: CommunicationEndpoint) => Promise<CommunicationEndpoint>,
   assertCurrent: () => void,
+  config: OpenClawConfig,
 ): Promise<CommunicationEndpoint[]> {
   const chain = [endpoint];
-  while (chain.at(-1)?.entry?.spawnedBy) {
+  while (true) {
     const child = chain.at(-1)!;
-    const key = child.entry!.spawnedBy!;
+    const scheduledParent = child.entry?.scheduledMemoryParent;
+    const scheduledPolicy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
+    const key =
+      child.entry?.spawnedBy ??
+      scheduledParent?.sessionKey ??
+      (scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerSessionKey : undefined);
+    if (!key) {
+      break;
+    }
     if (chain.length >= 32 || chain.some((entry) => entry.sessionKey === key)) {
       throw new Error("Session communication ancestry is invalid.");
     }
+    const owner = resolvePersistedSessionStoreOwnerForKey(config, key);
     const parent = await read({
-      agentId: parseAgentSessionKey(key)?.agentId ?? child.agentId,
+      agentId:
+        parseAgentSessionKey(key)?.agentId ??
+        (owner.kind === "none" ? child.agentId : owner.agentId),
       sessionKey: key,
       storePath: "",
       entry: undefined,
@@ -29,7 +42,7 @@ export async function readSessionCommunicationLineage(
     if (
       !(await matchesSessionCommunicationParent(
         parent,
-        child.entry?.parentSessionId,
+        child.entry?.spawnedBy ? child.entry.parentSessionId : scheduledParent?.sessionId,
         assertCurrent,
       ))
     ) {

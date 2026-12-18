@@ -289,11 +289,26 @@ export async function prepareSessionsSendCommunication(params: {
   params.signal?.addEventListener("abort", close, { once: true });
   try {
     assertSource();
-    let source = await readSessionCommunicationLineage(params.source, read, assertSource);
-    let target = await readSessionCommunicationLineage(params.target, read, assertSource);
+    let source = await readSessionCommunicationLineage(
+      params.source,
+      read,
+      assertSource,
+      currentConfig,
+    );
+    let target = await readSessionCommunicationLineage(
+      params.target,
+      read,
+      assertSource,
+      currentConfig,
+    );
     if (params.addressedJob) {
       target.push(
-        ...(await readSessionCommunicationLineage(params.addressedJob, read, assertSource)),
+        ...(await readSessionCommunicationLineage(
+          params.addressedJob,
+          read,
+          assertSource,
+          currentConfig,
+        )),
       );
     }
     endpoints = [...source, ...target];
@@ -457,7 +472,7 @@ export async function prepareSessionsSendCommunication(params: {
       ) {
         throw new Error("Created target differs from the approved communication operation.");
       }
-      target = await readSessionCommunicationLineage(created, read, assertSource);
+      target = await readSessionCommunicationLineage(created, read, assertSource, currentConfig);
       if (
         !source[0]!.entry &&
         source[0]!.agentId === created.agentId &&

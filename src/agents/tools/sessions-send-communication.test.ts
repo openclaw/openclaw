@@ -5,7 +5,7 @@ import * as runtimeConfig from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { runSessionRegistryMaintenanceForStore } from "../../config/sessions/session-registry-maintenance.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindInProcessSubagentResume } from "../../gateway/in-process-subagent-resume.js";
 import { readSessionSendDeliveryAdmission } from "../../gateway/session-send-delivery.js";
@@ -56,9 +56,15 @@ vi.mock("../../gateway/session-communication-approval.js", async (importOriginal
 }));
 vi.mock("../../gateway/session-utils-store-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../gateway/session-utils-store-worker.js")>()),
-  resolveGatewaySessionStoreTargetInWorker: async ({ key }: { key: string }) => {
+  resolveGatewaySessionStoreTargetInWorker: async ({
+    key,
+    agentId,
+  }: {
+    key: string;
+    agentId: string;
+  }) => {
     const row = state.rows.get(key);
-    if (!row) {
+    if (!row || row.agentId !== agentId) {
       throw new Error("missing session");
     }
     return {
@@ -181,6 +187,103 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 describe("sessions_send communication boundary", () => {
+  it.each([
+    { name: "isolated send", agentId: "main", direction: "send", legacy: false, global: false },
+    {
+      name: "cross-agent send",
+      agentId: "worker",
+      direction: "send",
+      legacy: false,
+      global: false,
+    },
+    {
+      name: "isolated receive",
+      agentId: "main",
+      direction: "receive",
+      legacy: false,
+      global: false,
+    },
+    {
+      name: "resumed account run",
+      agentId: "worker",
+      direction: "send",
+      legacy: true,
+      global: false,
+    },
+    { name: "global source", agentId: "worker", direction: "send", legacy: false, global: true },
+  ] as const)(
+    "reads live linked policy for $name",
+    async ({ agentId, direction, legacy, global }) => {
+      state.config = {
+        agents: {
+          list: [{ id: "main" }, { id: "worker" }],
+          ...(global ? { defaults: { sessionStore: { agentId: "main" } } } : {}),
+        },
+        ...(global ? { session: { scope: "global" } } : {}),
+        tools: {
+          sessions: { visibility: "all" },
+          agentToAgent: { enabled: true, allow: ["main", "worker"] },
+        },
+      };
+      const parent = endpoint("main");
+      if (global) {
+        state.rows.delete(parent.sessionKey);
+        parent.sessionKey = "global";
+        state.rows.set(parent.sessionKey, parent);
+      }
+      const run = endpoint(
+        "cron:job:run:active",
+        legacy
+          ? {
+              cronRunContinuation: {
+                lifecycleRevision: "run-revision",
+                phase: "running",
+                scheduledToolPolicy: {
+                  version: 1,
+                  mode: "account",
+                  ownerSessionKey: parent.sessionKey,
+                  ownerAccountId: "default",
+                },
+              },
+            }
+          : {
+              scheduledMemoryParent: {
+                sessionKey: parent.sessionKey,
+                sessionId: parent.entry!.sessionId,
+                senderIsOwner: true,
+              },
+            },
+        agentId,
+      );
+      const peer = endpoint("peer");
+      const input = () => (direction === "send" ? operation(run, peer) : operation(peer, run));
+      for (const mode of ["never", "ask", "always"] as const) {
+        parent.entry!.communication = { [direction]: mode };
+        state.approve.mockClear();
+        vi.mocked(callAgentToolGatewayRequest).mockClear();
+        if (mode === "never") {
+          await denied(input(), "disabled");
+          expect(state.approve).not.toHaveBeenCalled();
+        } else {
+          await delivered(input());
+          if (mode === "ask") {
+            expect(state.approve).toHaveBeenCalledWith(
+              expect.objectContaining({
+                approval: expect.objectContaining({ direction, endpoint: parent }),
+              }),
+            );
+          } else {
+            expect(state.approve).not.toHaveBeenCalled();
+          }
+        }
+        expect(run.entry!.communication).toBeUndefined();
+      }
+      run.entry!.communication = { [direction]: "never" };
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await denied(input(), "disabled");
+    },
+  );
+
   it("retains durable delivery identity for peer input", async () => {
     const input = operation(endpoint("source"), endpoint("target"));
     const inputProvenance = {
