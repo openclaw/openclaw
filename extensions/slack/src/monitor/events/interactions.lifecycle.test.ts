@@ -76,6 +76,47 @@ function pauseDispatch() {
 }
 
 describe("Slack interaction lifecycle", () => {
+  it.each(["full", "revoked", "retired", "uncertain", "after receipt"])(
+    "privately reports a button refusal only for confirmed queue saturation (%s)",
+    async (state) => {
+      let allowed = true;
+      const { getHandler, app, ctx } = setupInteractions({ isChannelAllowed: () => allowed });
+      enqueueSessionEventMock.mockImplementationOnce(() => {
+        allowed = state !== "revoked";
+        ctx.isInstallationCurrent = () => state !== "retired";
+        const error = new Error("Synthetic refusal");
+        if (state !== "uncertain") {
+          error.name = "SystemEventQueueFullError";
+        }
+        if (state === "after receipt") {
+          return {
+            id: "queued",
+            accepted: Promise.reject(error),
+            settled: Promise.resolve({
+              status: "completed",
+              executionStarted: true,
+              delivered: false,
+            }),
+            cancel: () => false,
+          };
+        }
+        throw error;
+      });
+      await getHandler()({ ...interaction(), respond });
+      expect(enqueueSessionEventMock).toHaveBeenCalledOnce();
+      expect(app.client.chat.update).not.toHaveBeenCalled();
+      if (state === "full") {
+        expect(respond).toHaveBeenCalledExactlyOnceWith({
+          text: "This action didn't reach the agent. Send your request as a message.",
+          response_type: "ephemeral",
+          replace_original: false,
+        });
+      } else {
+        expect(respond).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each([
     "accepted",
     "refused",
@@ -250,6 +291,95 @@ describe("Slack interaction lifecycle", () => {
       }
     },
   );
+
+  it.each([
+    "active",
+    "stale",
+    "ambiguous",
+    "other account",
+    "other room",
+    "expired",
+    "unavailable",
+    "Grid",
+  ] as const)("requires one current workspace thread for a fork modal (%s)", async (state) => {
+    const service = getSessionBindingService();
+    const sessionKey = "agent:main:fork:556fdd5d-4e49-4099-8fa4-33527b988d57";
+    const conversation = {
+      channel: "slack",
+      accountId: state === "other account" ? "other" : "default",
+      parentConversationId: state === "other room" ? "C2" : "C1",
+      conversationId: "200.100",
+    };
+    const binding = {
+      bindingId: "current",
+      targetSessionKey: sessionKey,
+      targetKind: "session" as const,
+      conversation,
+      status: "active" as const,
+      boundAt: 1,
+      expiresAt: state === "expired" ? 2 : undefined,
+    };
+    using listed = vi.spyOn(service, "listBySessionAsync").mockResolvedValue(
+      state === "ambiguous"
+        ? [
+            binding,
+            {
+              ...binding,
+              bindingId: "other",
+              conversation: { ...conversation, conversationId: "201.100" },
+            },
+          ]
+        : [binding],
+    );
+    if (state === "unavailable") {
+      listed.mockRejectedValue(new Error("Binding unavailable"));
+    }
+    let current = state === "stale" ? "agent:main:other" : sessionKey;
+    using inspected = inspectRoomBinding("200.100", () => current);
+    using touched = vi.spyOn(service, "touchAsync").mockResolvedValue(undefined);
+    const { getViewHandler, resolveSessionKey } = setupInteractions({
+      installationIdentity:
+        state === "Grid" ? { kind: "enterprise", enterpriseId: "E1" } : undefined,
+    });
+    resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
+    await getViewHandler()({
+      ack,
+      body: {
+        user: { id: "U123" },
+        view: {
+          callback_id: "openclaw:routing_form",
+          app_installed_team_id: "T11111111",
+          private_metadata: JSON.stringify({ userId: "U123", sessionKey, channelId: "C1" }),
+        },
+      },
+    });
+    expect(ack).toHaveBeenCalledOnce();
+    if (state === "Grid") {
+      expect(listed).not.toHaveBeenCalled();
+    }
+    if (state !== "active") {
+      expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
+      expect(captureInteraction).not.toHaveBeenCalled();
+      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      return;
+    }
+    expect(dispatchPluginInteractiveHandlerMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        conversation: expect.objectContaining({ threadId: "200.100", parentConversationId: "C1" }),
+      }),
+    );
+    expect(inspected).toHaveBeenCalledWith(conversation);
+    expect(captureInteraction).toHaveBeenCalledWith("main", sessionKey, expect.anything());
+    expect(enqueueSessionEventMock.mock.calls[0]?.[1]).toMatchObject({
+      sessionKey,
+      deliveryContext: { to: "channel:C1", threadId: "200.100" },
+    });
+    const source = captureInteraction.mock.calls[0]?.[2];
+    await expect(source?.reauthorize()).resolves.toBeTruthy();
+    current = "agent:main:other";
+    await expect(source?.reauthorize()).resolves.toBe(false);
+    expect(touched).not.toHaveBeenCalled();
+  });
 
   it.each(["C1", "200.100"])(
     "rejects a workspace modal before capture and plugin dispatch when %s has moved",

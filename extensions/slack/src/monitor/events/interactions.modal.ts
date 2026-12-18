@@ -1,5 +1,9 @@
 import type { AllMiddlewareArgs } from "@slack/bolt";
 import {
+  getSessionBindingService,
+  isPluginOwnedSessionBindingRecord,
+} from "openclaw/plugin-sdk/conversation-binding-runtime";
+import {
   parseAgentSessionKey,
   parseThreadSessionSuffix,
   resolveAgentIdFromSessionKey,
@@ -11,6 +15,7 @@ import {
 } from "../../interactive-dispatch.js";
 import { parseSlackModalPrivateMetadata } from "../../modal-metadata.js";
 import { parseSlackTarget } from "../../target-parsing.js";
+import { normalizeSlackThreadTsCandidate } from "../../thread-ts.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { authorizeSlackSystemEventSender } from "../auth.js";
 import { parseSlackChannelType } from "../channel-type.js";
@@ -51,6 +56,9 @@ const OPENCLAW_MODAL_CALLBACK_PREFIX = "openclaw:";
 function resolveSlackModalSession(sessionKey: string, teamId: string) {
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(sessionKey);
   const route = parseAgentSessionKey(baseSessionKey)?.rest;
+  if (!threadId && route && /^fork:[^:]+$/.test(route)) {
+    return { forkKey: sessionKey };
+  }
   const peer = route && /^slack:(?:channel|group):(.+)$/i.exec(route)?.[1];
   if (!peer) {
     return { threadId };
@@ -75,6 +83,28 @@ function resolveSlackModalSession(sessionKey: string, teamId: string) {
   } catch {
     return null;
   }
+}
+
+async function resolveSlackModalForkThread(
+  accountId: string,
+  channelId: string,
+  sessionKey: string,
+) {
+  const bindings = await getSessionBindingService().listBySessionAsync(sessionKey);
+  const matches = bindings.filter(
+    (binding) =>
+      binding.targetKind === "session" &&
+      binding.targetSessionKey === sessionKey &&
+      binding.status === "active" &&
+      (binding.expiresAt === undefined || binding.expiresAt > Date.now()) &&
+      !isPluginOwnedSessionBindingRecord(binding) &&
+      binding.conversation.channel === "slack" &&
+      binding.conversation.accountId === accountId &&
+      binding.conversation.parentConversationId === channelId,
+  );
+  return matches.length === 1
+    ? normalizeSlackThreadTsCandidate(matches[0]?.conversation.conversationId)
+    : undefined;
 }
 
 function resolveSlackPluginSystemEventPayload(
@@ -139,7 +169,7 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
       const channelId = metadata.channelId ?? session?.channelId;
-      const threadTs = session?.threadId;
+      let threadTs = session?.threadId;
       const inputs = summarizeSlackViewState(typedBody.view?.state?.values);
       const stateValues = typedBody.view?.state?.values;
       const payload = {
@@ -275,6 +305,23 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
+      if (session?.forkKey) {
+        if (
+          eventScope ||
+          !channelId ||
+          (auth.channelType !== "channel" && auth.channelType !== "group")
+        ) {
+          return;
+        }
+        threadTs = await resolveSlackModalForkThread(
+          runtimeCtx.accountId,
+          channelId,
+          session.forkKey,
+        ).catch(() => undefined);
+        if (!threadTs) {
+          return;
+        }
+      }
       const target = await resolveSlackInteractionDestination(runtimeCtx, {
         channelId,
         channelType: auth.channelType,
@@ -312,7 +359,6 @@ export function registerModalLifecycleHandler(params: {
         senderName: auth.senderName,
         threadTs,
         sessionOnly: !metadata.channelId && !directTarget,
-        sessionKey: metadata.sessionKey,
       });
       if (!runtimeCtx.isRuntimePolicyCurrent()) {
         return;

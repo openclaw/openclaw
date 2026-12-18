@@ -496,6 +496,43 @@ describe("registerSlackInteractionEvents", () => {
     },
   );
 
+  it.each(["full", "revoked", "reassigned", "duplicate", "no response URL"])(
+    "limits private shortcut feedback before a receipt to queue saturation (%s)",
+    async (state) => {
+      let allowed = true;
+      const { getShortcutHandler, resolveSessionKey } = setupInteractions({
+        isChannelAllowed: () => allowed,
+      });
+      enqueueEvent.mockImplementationOnce(() => {
+        allowed = state !== "revoked";
+        if (state === "reassigned") {
+          resolveSessionKey.mockResolvedValue({ agentId: "ops", sessionKey: "agent:ops:other" });
+        }
+        if (state === "duplicate") {
+          throw new Error(
+            "Session event was not enqueued: an identical occurrence is already pending",
+          );
+        }
+        throw Object.assign(new Error("Queue saturated"), { name: "SystemEventQueueFullError" });
+      });
+      const body = messageShortcutBody();
+      await getShortcutHandler()({
+        ack,
+        body: state === "no response URL" ? { ...body, response_url: "" } : body,
+        respond,
+      });
+      expect(enqueueEvent).toHaveBeenCalledOnce();
+      if (state === "full") {
+        expect(respond).toHaveBeenCalledExactlyOnceWith({
+          ...PRIVATE_REPLY,
+          text: "This shortcut didn't reach the agent. Send your request as a message.",
+        });
+      } else {
+        expect(respond).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("acknowledges mismatched shortcuts before dropping them", async () => {
     const order: string[] = [];
     const { getShortcutHandler } = setupInteractions({
@@ -1543,7 +1580,11 @@ describe("registerSlackInteractionEvents", () => {
         ),
         userId,
       );
-      expectSessionEvent("main", sessionKey, userId);
+      expectSessionEvent(
+        "main",
+        grid ? sessionKey.toLowerCase() : `agent:main:slack:channel:c01234567:thread:${threadId}`,
+        userId,
+      );
       const source = captureInteraction.mock.calls[0]?.[2];
       expect(source?.context).toMatchObject({
         ChatType: "channel",
@@ -1612,7 +1653,7 @@ describe("registerSlackInteractionEvents", () => {
       ),
       userId,
     );
-    expectSessionEvent("main", sessionKey, userId);
+    expectSessionEvent("main", sessionKey.toLowerCase(), userId);
     expect(eventOptions().deliveryContext).toMatchObject({
       to: "user:U12345678",
       threadId: "1777244748.777299",
@@ -1724,9 +1765,9 @@ describe("registerSlackInteractionEvents", () => {
       privateMetadata: "[redacted]",
     });
     expect(trackEvent).toHaveBeenCalledTimes(1);
-    expect(options.sessionKey).toBe("agent:main:slack:channel:C99");
+    expect(options.sessionKey).toBe("agent:main:slack:channel:c99");
     expect(options).toMatchObject({ deliveryContext: { channel: "slack", accountId: "default" } });
-    expectSessionEvent("main", "agent:main:slack:channel:C99", "U900");
+    expectSessionEvent("main", "agent:main:slack:channel:c99", "U900");
     expect(captureInteraction.mock.calls[0]?.[2]?.context).toMatchObject({
       ChatType: "channel",
       ChatId: "C99",

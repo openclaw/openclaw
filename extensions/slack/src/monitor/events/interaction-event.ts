@@ -170,10 +170,12 @@ function formatSlackInteractionSystemEvent(payload: Record<string, unknown>): st
 
 type SessionEventOptions = Parameters<PluginRuntime["system"]["enqueueSessionEvent"]>[1];
 type Interaction = Parameters<ChannelInteractionBindingV1["captureChannelInteractionTargetV1"]>[2];
+type ReportRefusal = () => Promise<void>;
 export type SlackInteractionEventRoute = {
   target: Pick<SessionEventOptions, "agentId" | "sessionKey"> &
     Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
-  onNotStarted?: () => Promise<void>;
+  onNotStarted?: ReportRefusal;
+  onQueueFull: (report?: ReportRefusal) => Promise<void>;
 };
 
 export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
@@ -238,8 +240,7 @@ async function captureSlackInteractionEventRoute(
     senderAuthentication: "verified" | "asserted";
     senderName?: string;
     sessionOnly?: boolean;
-    sessionKey?: string;
-    onNotStarted?: () => Promise<void>;
+    onNotStarted?: ReportRefusal;
     channelId?: string;
     channelType?: SlackMessageEvent["channel_type"];
     channelName?: string;
@@ -251,9 +252,8 @@ async function captureSlackInteractionEventRoute(
   }
   const { ctx, eventScope, senderId, senderName, channelType, channelName, threadTs, channelId } =
     source;
-  const { agentId } = route;
-  const sessionKey = source.sessionKey ?? route.sessionKey;
-  const resolvedKey = normalizeSessionKeyForComparison(route.sessionKey);
+  const { agentId, sessionKey } = route;
+  const resolvedKey = normalizeSessionKeyForComparison(sessionKey);
   const { accountId } = ctx;
   const readCurrent = bindSlackInteractionPolicyReader(ctx, readRuntimeContext);
   const teamId = eventScope?.teamId ?? ctx.teamId;
@@ -320,15 +320,14 @@ async function captureSlackInteractionEventRoute(
     return { senderName: auth.senderName };
   };
   const notify = source.onNotStarted;
-  const onNotStarted =
-    notify &&
-    (async () => {
-      if (await reauthorize()) {
-        await notify();
-      }
-    });
+  const reportRefusal = async (button?: ReportRefusal) => {
+    const report = notify ?? button;
+    if (report && (await reauthorize())) {
+      await report();
+    }
+  };
   try {
-    if (isAcpSessionKey(route.sessionKey)) {
+    if (isAcpSessionKey(sessionKey)) {
       throw new Error("Cannot start an ACP turn. Send a message in the conversation instead.");
     }
     const system = runtime.system;
@@ -385,11 +384,12 @@ async function captureSlackInteractionEventRoute(
         expectedTarget,
         deliveryContext: { channel: "slack", accountId, to, threadId: threadTs },
       },
-      onNotStarted,
+      onNotStarted: notify && reportRefusal,
+      onQueueFull: reportRefusal,
     };
   } catch (error) {
     ctx.runtime.log?.(`slack:interaction follow-up capture refused: ${String(error)}`);
-    await onNotStarted?.().catch(() => {
+    await reportRefusal().catch(() => {
       ctx.runtime.log?.("slack:interaction could not report follow-up status");
     });
     return undefined;
@@ -401,10 +401,11 @@ export async function enqueueSlackInteractionEvent(
   route: SlackInteractionEventRoute,
   contextKey: string,
   log?: (message: string) => void,
-  onNotStarted?: () => Promise<void>,
+  onNotStarted?: ReportRefusal,
 ): Promise<boolean> {
+  let receipt: ReturnType<PluginRuntime["system"]["enqueueSessionEvent"]> | undefined;
   try {
-    const receipt = getSlackRuntime().system.enqueueSessionEvent(
+    receipt = getSlackRuntime().system.enqueueSessionEvent(
       typeof payload === "string" ? payload : formatSlackInteractionSystemEvent(payload),
       {
         contextKey,
@@ -439,6 +440,11 @@ export async function enqueueSlackInteractionEvent(
     return accepted.ok;
   } catch (error) {
     log?.(`slack:interaction follow-up refused: ${String(error)}`);
+    if (!receipt && error instanceof Error && error.name === "SystemEventQueueFullError") {
+      await route.onQueueFull(onNotStarted).catch(() => {
+        log?.("slack:interaction could not report follow-up status");
+      });
+    }
     return false;
   }
 }

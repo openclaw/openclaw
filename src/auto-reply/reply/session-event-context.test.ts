@@ -25,6 +25,7 @@ import {
   removeChannelAllowFromStoreEntry,
 } from "../../pairing/pairing-store.js";
 import { readChannelAllowFromStore } from "../../pairing/pairing-store.read.js";
+import { getSessionBindingService } from "../../plugin-sdk/conversation-binding-runtime.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -302,6 +303,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       const modal = "agent:main:slack:channel:c99";
       const modalThread = "1712345678.123456";
       const threadedModal = `${modal}:thread:${modalThread}`;
+      const fork = "agent:main:fork:556fdd5d-4e49-4099-8fa4-33527b988d57";
       let allowed = true;
       const capture = async (
         sessionKey: string,
@@ -346,7 +348,14 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             deliveryContext: { channel, accountId, to: destination },
           });
       };
-      for (const sessionKey of [main, peer, modal, threadedModal, "agent:main:slack:channel:c1"]) {
+      for (const sessionKey of [
+        main,
+        peer,
+        modal,
+        threadedModal,
+        fork,
+        "agent:main:slack:channel:c1",
+      ]) {
         writeSessionEntry(database, sessionKey, {
           lifecycleRevision: "original",
           sessionId: `interactions-${sessionKey.split(":").at(-1)}`,
@@ -468,7 +477,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               };
             },
           );
-          if (ctx.SessionKey === threadedModal) {
+          if (ctx.SessionKey === threadedModal || ctx.SessionKey === fork) {
             await dispatcherOptions.deliver({ text: "Received" }, { kind: "final" });
             return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
           }
@@ -527,12 +536,34 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         { sender: "U900", roomPolicy: ["exec"] },
       ]);
 
+      const queue = await capture(main, "U4");
+      const pending = Array.from({ length: 20 }, () => queue());
+      try {
+        expect(() => queue()).toThrow(
+          expect.objectContaining({ name: "SystemEventQueueFullError" }),
+        );
+      } finally {
+        for (const receipt of pending) {
+          receipt.cancel();
+        }
+        const outcomes = await Promise.all(pending.map((receipt) => receipt.settled));
+        expect(outcomes.every((outcome) => !outcome.executionStarted)).toBe(true);
+      }
       const instance = getPluginInstance(record);
       if (!instance) {
         throw new Error("Missing registered Slack instance");
       }
       using enqueue = vi.spyOn(runtime.system, "enqueueSessionEvent");
-      for (const channelId of ["C99", undefined]) {
+      for (const { channelId, requested, sessionKey } of [
+        { channelId: "C99", requested: threadedModal, sessionKey: threadedModal },
+        { channelId: undefined, requested: threadedModal, sessionKey: threadedModal },
+        {
+          channelId: "C99",
+          requested: `agent:main:slack:channel:team:t1:channel:c99:thread:${modalThread}`,
+          sessionKey: threadedModal,
+        },
+        { channelId: "C99", requested: fork, sessionKey: fork },
+      ]) {
         enqueue.mockClear();
         const form = instance.run(() =>
           createSlackShortcut({
@@ -542,10 +573,23 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             actionTs: "1700000000.000001",
             senderId: "U900",
             initialName: "Ada",
-            modal: { channelId, sessionKey: threadedModal },
+            modal: { channelId, sessionKey: requested },
           }),
         );
         try {
+          if (sessionKey === fork) {
+            await getSessionBindingService().bind({
+              targetKind: "session",
+              targetSessionKey: fork,
+              placement: "current",
+              conversation: {
+                channel,
+                accountId,
+                conversationId: modalThread,
+                parentConversationId: channelId,
+              },
+            });
+          }
           using captured = vi.spyOn(sessionEvents, "captureChannelInteractionTargetV1");
           using finalReply = vi
             .spyOn(routedReplies, "routePreparedReply")
@@ -554,7 +598,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           expect(captured).toHaveBeenCalledExactlyOnceWith(
             expect.anything(),
             "main",
-            threadedModal,
+            sessionKey,
             expect.objectContaining({
               context: expect.objectContaining({
                 SenderId: "U900",
@@ -563,7 +607,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                 ChatId: "C99",
                 ChatType: "channel",
                 GroupSpace: "T1",
-                SessionKey: threadedModal,
+                SessionKey: sessionKey,
                 MessageThreadId: modalThread,
               }),
             }),
@@ -580,7 +624,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           expect(enqueue).toHaveBeenCalledExactlyOnceWith(
             expect.any(String),
             expect.objectContaining({
-              sessionKey: threadedModal,
+              sessionKey,
               deliveryContext: destination,
             }),
           );
@@ -598,7 +642,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           });
           expect(starts.at(-1)).toMatchObject({ sender: "U900", roomPolicy: ["exec"] });
           const turn = boundary.mock.calls.at(-1)?.[0].ctx;
-          if (turn?.SessionKey !== threadedModal) {
+          if (turn?.SessionKey !== sessionKey) {
             throw new Error("Missing dispatched Slack modal");
           }
           const cfg: OpenClawConfig = {
@@ -626,7 +670,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             const toolContext = {
               ...threading,
               ...(await resolveEffectiveCurrentChannelContextForRequest(
-                { ...threading, agentSessionKey: threadedModal },
+                { ...threading, agentSessionKey: sessionKey },
                 { config: cfg, action: "send", params: {}, accountId },
               )),
             };
@@ -638,7 +682,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             const input = {
               cfg,
               action: "send" as const,
-              sessionKey: threadedModal,
+              sessionKey,
               sourceReplyDeliveryMode: mode,
               toolContext,
             };
@@ -660,7 +704,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           }
           if (channelId) {
             expect(finalReply).toHaveBeenCalledExactlyOnceWith(
-              expect.objectContaining({ ...destination, sessionKey: threadedModal }),
+              expect.objectContaining({ ...destination, sessionKey }),
             );
           } else {
             expect(finalReply).not.toHaveBeenCalled();
