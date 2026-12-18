@@ -120,8 +120,9 @@ keeps its own current-source and commit-authority checks.
 
 ## Choose the execution owner
 
-Transcript-facts backfill discovery and covered-window probes use the session-store
-read worker, independently of writer admission. Only bounded fact-publication
+Transcript-facts backfill discovery and covered-window probes use the history
+read worker for admitted databases; cold admission still uses the session-store
+read worker. Reads remain independent of writer admission. Only bounded fact-publication
 batches reserve the writer, at background priority after queued foreground work.
 Read delays scale with their own elapsed request time; write delays include
 preparation, commit and reply delivery, with the existing bounded contention backoff.

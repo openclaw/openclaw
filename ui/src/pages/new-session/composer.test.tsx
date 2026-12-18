@@ -151,30 +151,14 @@ describe("new-session submission preview", () => {
 });
 
 describe("new-session composer keyboard submission", () => {
-  it("recovers argument choices after the first catalog lookup fails", async () => {
+  it("retries Library commands and keeps completion scoped after a failed lookup", async () => {
+    const commandName = "s_harbor_gu_11111111111141118111";
     const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
     const request = vi
       .spyOn(client, "request")
       .mockRejectedValueOnce(new Error("Catalog temporarily unavailable"))
       .mockResolvedValue({
-        commands: [
-          {
-            name: "harbor_mode",
-            description: "Choose a mode.",
-            source: "plugin",
-            scope: "both",
-            textAliases: ["/harbor_mode"],
-            acceptsArgs: true,
-            args: [
-              {
-                name: "mode",
-                description: "Mode",
-                type: "string",
-                choices: [{ value: "fast", label: "Fast" }],
-              },
-            ],
-          },
-        ],
+        commands: [{ ...skillEntry(commandName), skillDisplayName: "Harbor Guide" }],
       } satisfies CommandsListResult);
     vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
     const { composer, composerTextarea } = renderComposer({ context: composerContext({ client }) });
@@ -186,28 +170,26 @@ describe("new-session composer keyboard submission", () => {
         ),
       );
     const textarea = getComposerTextarea(composer);
-    typeDraft(textarea, "/harbor_mode ");
+    const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
+    typeDraft(textarea, "/harbor");
     await settle();
     expect(request).toHaveBeenCalledOnce();
-    expect(composer.querySelector(".slash-menu")?.textContent ?? "").not.toContain("fast");
-    typeDraft(textarea, "/harbor_mode f");
+    expect(menu()).not.toContain("Harbor Guide");
+    typeDraft(textarea, "/harbor_g");
     await settle();
-    await waitForSolid(() =>
-      expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("fast"),
-    );
+    await waitForSolid(() => expect(menu()).toContain("Harbor Guide"));
     replaceSlashCommands([skill("foreign_mode")]);
-    typeDraft(textarea, "/harbor_mode f");
-    expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("fast");
+    typeDraft(textarea, "/harbor_g");
+    expect(menu()).toContain("Harbor Guide");
     expect(request).toHaveBeenCalledTimes(2);
-    typeDraft(textarea, "/harbor_mode keep this");
+    const draft = "/" + commandName + " keep this";
+    typeDraft(textarea, draft);
     textarea.setSelectionRange(4, 4);
     textarea.dispatchEvent(new Event("select", { bubbles: true }));
     await settle();
-    await waitForSolid(() =>
-      expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("/harbor_mode"),
-    );
+    await waitForSolid(() => expect(menu()).toContain("Harbor Guide"));
     enter(textarea);
-    expect(textarea.value).toBe("/harbor_mode keep this");
+    expect(textarea.value).toBe(draft);
   });
 
   it("opens slash commands and inserts the selected command with Enter", () => {
