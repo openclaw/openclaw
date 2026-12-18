@@ -3207,7 +3207,6 @@ surfaces:
             coverageIds: [observability.trace-correlation-fields]
             description: Trace correlation fields on log records and linked diagnostic events.
         docs:
-          - docs/logging.md
           - docs/gateway/logging.md
           - docs/cli/logs.md
         search_anchors:
@@ -3347,7 +3346,7 @@ surfaces:
         docs:
           - docs/plugins/hooks.md
           - docs/gateway/opentelemetry.md
-          - docs/logging.md
+          - docs/gateway/logging.md
           - docs/plugins/sdk-subpaths.md
           - docs/plugins/reference/diagnostics-otel.md
           - docs/gateway/prometheus.md
