@@ -239,6 +239,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let hadPotentialSideEffects = false;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
@@ -331,6 +332,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
         sessionKey: execution.sessionKey,
       }),
       ...(isolatedAgentSetupTimeout ? { isolatedAgentSetupTimeout } : {}),
+      ...(interruption !== "cancelled" && watchdog?.executionDeadlineExceeded()
+        ? { failureNotificationDetail: { kind: "scheduler-execution-deadline" } as const }
+        : {}),
       diagnostics: createCronRunDiagnosticsFromError("cron-setup", error, {
         nowMs: state.deps.nowMs,
       }),
@@ -420,6 +424,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
+      onPotentialSideEffects: () => {
+        hadPotentialSideEffects = true;
+      },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
       onReplyCommitted:
@@ -487,15 +494,22 @@ async function executeJobCoreWithTimeoutUnfinalized(
             "cancelled",
             watchdog?.activeExecution() ?? untimedExecution,
           )),
+          remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
           executionSettlement: runPromise,
         };
       }
-      return "status" in first
-        ? first
-        : {
-            ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-            executionSettlement: runPromise,
-          };
+      const result =
+        "status" in first
+          ? first
+          : {
+              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
+              executionSettlement: runPromise,
+            };
+      const outcome =
+        result.status === "error" && hadPotentialSideEffects
+          ? { ...result, hadPotentialSideEffects: true }
+          : result;
+      return { ...outcome, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
     } finally {
       watchdog?.dispose();
     }

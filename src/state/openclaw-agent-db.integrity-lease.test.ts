@@ -271,7 +271,7 @@ it("removes a refused worker claim while preserving the live borrower's validati
 });
 
 it.each(["forced cleanup", "stale admission"])(
-  "recovers a killed process via %s without certifying a surviving handle",
+  "certifies after %s of a killed owner when full verification was complete",
   async (recovery) => {
     const owner = openOwner();
     const child = await openChild(owner.database.path, owner.env);
@@ -336,7 +336,7 @@ it.each(["forced cleanup", "stale admission"])(
         .all(child.pid!),
     ).toEqual([]);
     closeOpenClawAgentDatabaseByPath(owner.database.path);
-    expect(owner.cleanClose()).toBe(recovery !== "forced cleanup");
+    expect(owner.cleanClose()).toBe(true);
   },
 );
 

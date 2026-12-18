@@ -17,8 +17,6 @@ afterEach(() => {
   }
 });
 
-// Fake gh: the dispatched run's jobs return 404 for the first two reads, and
-// `run watch` fails the same way GitHub's CLI did while they are unreadable.
 function runStep() {
   const dir = mkdtempSync(join(tmpdir(), "closeout-website-watch-"));
   dirs.push(dir);

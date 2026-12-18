@@ -102,6 +102,7 @@ export type ResolveImageModelRequest = (
   entry: MediaUnderstandingModelConfig,
   headerNames: string[],
   useBearer: boolean,
+  useHeader?: boolean,
 ) => Promise<MediaUnderstandingModelConfig["request"]>;
 
 export async function resolveImageRequestEndpoint(

@@ -1,18 +1,7 @@
-/**
- * Warm models.list projection over the checkout's bundled/provider manifest catalog.
- * Run unchanged on base and candidate, alternating launch order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/models-list-read-measure.ts \
- *   --iterations 100 --warmup 20
- * Repeat with --iterations 2000, then --allocations for a separate sampled-allocation pass.
- * --profile writes the allocation profile to that path; timings with tracing are diagnostic.
- * Preparation, manifest loading, and response serialization are outside the measured loop.
- * Synthetic API-key profiles exercise the real prepared reader, without provider requests.
- * This is the catalog owner's warm read, not RPC/serialization or whole-Gateway throughput.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { performance, PerformanceObserver } from "node:perf_hooks";
@@ -22,7 +11,7 @@ import { parseArgs } from "node:util";
 import type { AuthProfileStore } from "../../src/agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { BuildModelsListResultParams } from "../../src/gateway/server-methods/models-list-context.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -64,7 +53,6 @@ const observer = new PerformanceObserver((list) => {
   }
 });
 try {
-  // Import after selecting isolated state; no operator configuration or account files are read.
   const { loadPluginManifest } = await import("../../src/plugins/manifest.js");
   const { createPluginMetadataSnapshotFixture } =
     await import("../../src/plugins/plugin-metadata.test-support.js");
@@ -193,8 +181,6 @@ try {
   }
   const sorted = samples.toSorted((a, b) => a - b);
   const percentile = (fraction: number) => sorted[Math.ceil(sorted.length * fraction) - 1];
-  const allocated = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
   console.log(
     JSON.stringify({
       mode: values.allocations ? "allocation" : "timing",
@@ -212,7 +198,7 @@ try {
       elapsedMs,
       msPerCall: elapsedMs / iterations,
       mainThreadCpuMsPerCall: (cpu.user + cpu.system) / 1000 / iterations,
-      allocatedBytesPerCall: profile ? allocated(profile.head) / iterations : undefined,
+      allocatedBytesPerCall: profile ? sumSampledHeapBytes(profile.head) / iterations : undefined,
       gcMs,
       gcMsPerCall: gcMs / iterations,
       gcMaxMs: Math.max(0, ...measuredGc.map(({ duration }) => duration)),

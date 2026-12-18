@@ -57,7 +57,7 @@ export interface SessionDataInputs {
   readonly sessionCatalogRowsVisible: boolean;
   samePresence(previous: PresencePayload | undefined, next: PresencePayload | undefined): boolean;
   getRouteSessionKey(): string;
-  childSessionParents(): Set<string>;
+  childSessionParents(moved?: Set<string>): Set<string>;
   readonly sessionDataContext: ApplicationContext;
   dismissTransientMenus(): boolean;
   expandedAgentId(): string;
@@ -440,9 +440,10 @@ export async function loadMoreSessionCatalog(
     return;
   }
   const catalog = owner.sessionCatalogs.find((candidate) => candidate.id === catalogId);
+  const selectedHostIds = hostIds ? new Set(hostIds) : undefined;
   const cursors = Object.fromEntries(
     (catalog?.hosts ?? []).flatMap((host) =>
-      host.nextCursor && (!hostIds || hostIds.includes(host.hostId))
+      host.nextCursor && (!selectedHostIds || selectedHostIds.has(host.hostId))
         ? [[host.hostId, host.nextCursor] as const]
         : [],
     ),

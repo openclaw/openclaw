@@ -1,16 +1,6 @@
-/**
- * Measures real cron/config owners against 10,000 jobs and 40 agent/channel inputs.
- * node --import ./scripts/tsx.mjs scripts/perf/core-object-copy-measure.ts \
- *   --workload cron --iterations 5000 --mode timing --owner-dir .local/base
- * Repeat for config/migration; omit --owner-dir for candidate source. The base
- * directory holds row-codec.ts, run-config.ts and channel-compat-normalization.ts.
- * Run five alternating AB/BA pairs, timing separately from sampled allocation.
- * No Gateway or production data is used; these are owner costs, not RPC latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
@@ -18,7 +8,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -139,9 +129,7 @@ const used = process.threadCpuUsage(cpu);
 let allocatedBytes: number | undefined;
 if (values.mode === "allocation") {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 assert.equal(JSON.stringify([jobs, configs, channels]), before, "owners must not mutate fixtures");

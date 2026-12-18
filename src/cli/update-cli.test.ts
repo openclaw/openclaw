@@ -229,4 +229,23 @@ describe("update-cli", () => {
     );
     expect(runtime.exit).not.toHaveBeenCalledWith(1);
   });
+
+  it("does not describe the in-place updater in help", () => {
+    const program = new Command();
+    cli.registerUpdateCli(program);
+    const update = check.requireValue(
+      program.commands.find((command) => command.name() === "update"),
+      "update command",
+    );
+    let help = "";
+    update.configureOutput({
+      writeOut: (str) => {
+        help += str;
+      },
+    });
+    update.outputHelp();
+
+    expect(help).not.toContain("fetches, rebases");
+    expect(help).not.toContain("Skips update if the working directory has uncommitted changes");
+  });
 });

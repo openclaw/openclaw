@@ -160,6 +160,7 @@ it.each([
               preferBuiltPluginArtifacts: false,
               pluginSdkResolution: "src",
             });
+            await harness.warmRegisteredDecisionProvider(registry, "openai");
             const agentId = resolveDefaultAgentId(config);
             await using prepared =
               route === "unresolved header"
@@ -177,6 +178,19 @@ it.each([
               expect(modelCatalog.entries).toContainEqual(
                 expect.objectContaining({ provider: "openai", id: "gpt-6-luna" }),
               );
+            }
+            if (route === "platform") {
+              const luna = prepared?.snapshot.modelCatalog.entries.find(
+                (entry) => entry.provider === "openai" && entry.id === "gpt-6-luna",
+              );
+              expect(luna?.inference).toMatchObject({
+                chat: true,
+                decision: {
+                  protocol: "openai-decisions",
+                  input: ["text", "image"],
+                  reasoning: { modes: ["auto"] },
+                },
+              });
             }
             const events = harness.trackDecisionUsage();
             const expectNoEffects = () => {
@@ -335,6 +349,13 @@ it.each([
                 },
               ],
             });
+            expect(sent.body).toStrictEqual({
+              model: "gpt-6-luna",
+              input: expect.any(Array),
+              questions: [
+                { name: "visible", type: "predicate", instructions: "Is the object visible?" },
+              ],
+            });
             const legacy = await evaluateDecisionInRegistry(
               { state: "legacy text", questions: { visible: { type: "boolean" } } },
               options,
@@ -344,6 +365,27 @@ it.each([
             expect(legacy.status).toBe("ok");
             expect(requests).toHaveLength(2);
             expect(requests[1]?.body).toMatchObject({ input: "legacy text" });
+            expect(requests[1]?.body).toStrictEqual({
+              model: "gpt-6-luna",
+              input: "legacy text",
+              questions: [{ name: "visible", type: "predicate", instructions: "" }],
+            });
+            if (route === "platform") {
+              for (const reasoning of ["off", "on"] as const) {
+                await expect(
+                  evaluateDecisionV2InRegistry(
+                    {
+                      state: { type: "text", text: "legacy text" },
+                      questions: { visible: { type: "boolean" } },
+                    },
+                    { ...options, reasoning },
+                    registry,
+                    config,
+                  ),
+                ).resolves.toEqual(harness.unavailable("unsupported-input"));
+              }
+              expect(requests).toHaveLength(2);
+            }
             expect(registry.decisionProviders[0]?.host.inspect(config).activeRequests).toBe(0);
           });
         } finally {

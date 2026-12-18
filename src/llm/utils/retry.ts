@@ -15,6 +15,7 @@ import {
 import { extractFailoverSignalDetails } from "../../agents/failover/signal-details.js";
 import { isSessionTranscriptTurnMismatchErrorMessage } from "../../agents/sessions/transcript-turn-error.js";
 import { isLocalStorageOutcomeError } from "../../infra/sqlite-error-diagnostics.js";
+import { PROVIDER_CYBER_POLICY_ERROR_CODE } from "../../shared/assistant-error-format.js";
 import {
   DEGENERATE_OUTPUT_ERROR_CODE,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
@@ -31,6 +32,7 @@ const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
+  PROVIDER_CYBER_POLICY_ERROR_CODE,
 ]);
 
 export function isTerminalAssistantError(

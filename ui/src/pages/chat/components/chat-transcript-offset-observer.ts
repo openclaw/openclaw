@@ -17,10 +17,18 @@ import type {
   TranscriptMessageTarget,
 } from "./chat-transcript-session.ts";
 
+type TranscriptRevealAnchor = { messageKey: string; rowKey: string; top: number };
+
 export class TranscriptOffsetState {
   pendingScrollOffset: ChatTranscriptPendingScrollOffset | null = null;
   scrollCommand:
-    | { behavior: ScrollBehavior; target: "end" | "message-offset"; offset?: number }
+    | { behavior: ScrollBehavior; target: "end"; offset?: number }
+    | {
+        behavior: ScrollBehavior;
+        target: "message-offset";
+        offset?: number;
+        anchor?: TranscriptRevealAnchor;
+      }
     | { behavior: ScrollBehavior; target: "message"; message: TranscriptMessageTarget }
     | null = null;
   touching = false;
@@ -184,6 +192,7 @@ type OffsetOwner = {
   hasPrepend(): boolean;
   readerMoved(): void;
   releaseAnchor(): void;
+  pinMessage?(anchor: TranscriptRevealAnchor): void;
   motionSettled(): void;
   readonly endAnchor: TranscriptEndAnchor;
   canFollowEnd(): boolean;
@@ -239,11 +248,17 @@ export function observeTranscriptOffset(
       return;
     }
     const max = maxTranscriptScrollOffset(element);
-    if (max === null || Math.abs(element.scrollTop - Math.min(command.offset, max)) > 1) {
+    const offset = element.scrollTop;
+    if (max === null || Math.abs(offset - Math.min(command.offset, max)) > 1) {
       return;
     }
+    const atEnd = max - offset <= CHAT_TRANSCRIPT_END_THRESHOLD_PX;
+    owner.state.maintenanceScrollOffset = offset;
     owner.state.scrollCommand = null;
-    publishReaderIntent(max - element.scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX);
+    publishReaderIntent(atEnd);
+    if (!atEnd && command.anchor) {
+      owner.pinMessage?.(command.anchor);
+    }
   };
   let inputGesture = false;
   const recordProgrammaticScroll = (before: number, after: number) => {

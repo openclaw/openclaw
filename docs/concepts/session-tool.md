@@ -87,7 +87,7 @@ do not yield expecting one.
   succeeds but startup fails, `runError` reports the failure and the session remains
   available. Inspect that session before retrying creation.
 
-`sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
+By default, `sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
 Any turn that can start a visible spawn can create a session, including a channel
 turn from a sender without a linked operator profile. The new session records the
 requesting session as its parent and inherits its sandbox requirement and permission
@@ -124,6 +124,63 @@ needs to revisit or steer. Use `suggest_task` for proactive, unrequested follow-
 proposals: it records a suggestion and starts nothing until accepted. An explicit request
 to start work is not a suggestion request.
 
+### Let one agent start sessions as you
+
+**Dangerous.** A worker can use tools that you have denied to the agent that starts it.
+Give this permission only to an agent you trust to act as you.
+
+Start the Gateway with the ID of one existing agent you trust, such as `research`.
+OpenClaw rejects agents whose creation record names another agent or a template
+as the creator. If the record is missing, OpenClaw accepts your explicit choice
+at startup. This includes agents installed with Template Add that have no such record.
+After an unclean shutdown, OpenClaw inspects the selected agent’s database before
+checking eligibility. Other agents can still finish inspection in the background.
+
+```sh
+openclaw gateway run --dangerously-allow-sessions-as-user research
+```
+
+As an administrator, start from a top-level chat you created with that agent.
+It must have no parent or spawning session. A chat an agent started on your
+behalf cannot grant this permission again, even if it has no parent. A new
+chat opened from another conversation can still have a parent. To create
+a chat without one, run
+this command and open the chat identified by the returned `key`.
+
+```sh
+openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
+```
+
+Ask the agent directly to start work. On eligible requests, `sessions_create`
+starts a top-level session as you by default. The worker uses its own tools,
+model and [new-session permission mode](/gateway/permission-modes#session-root-and-defaults)
+from the first message. The agent can include a `message` or use the returned
+`sessionKey` with `sessions_send` to send the brief later. Later sends still
+follow [session visibility](#visibility) and messaging rules. A top-level
+worker has no parent link, so `tree` visibility can leave it out of reach.
+If the coordinator cannot message the worker later, include the brief in
+`message` when creating the chat.
+
+For both top-level chats and child chats, stopping the coordinator cancels
+an opening message the worker hasn't accepted yet. A saved chat stays
+available even if it's empty. Once the worker accepts the message, stop
+the worker in its own chat to cancel the work.
+
+If your coordinator plugin relies on a parent link for follow-ups or restart
+recovery, leave the startup option off until the plugin can track workers by
+the returned `sessionKey` and `sessionId`. With the option on, use `asUser: false`
+to create a child session using normal delegation rules. The child keeps a
+parent link. A named worker can still use tools the coordinator lacks if
+the host grants them.
+
+Omit `user` when acting as the owner. A coordinator running in a sandbox
+cannot start a session as you. The same applies if someone steers the
+coordinator during the turn or the request comes from another session.
+In these cases, omitting `asUser` requests a child under normal delegation
+rules. Set `asUser: true` to require a top-level session and get an error
+if the coordinator cannot create one. To turn the feature off, restart
+the Gateway without the flag.
+
 ## Listing and reading sessions
 
 `sessions_list` is a metadata inventory, not a transcript search. Rows include session key and ID, agent, kind, channel, title/label, sidebar group, current owner and original creator, stored project/workspace associations, visible parent/child links, archive/pin state, state version, model/token counts, and run status. Unknown associations remain absent; a stored worktree association does not prove that its checkout still exists.
@@ -134,7 +191,7 @@ and `running` indicate current work; `done` (success), `failed` (error),
 outcome. A run outcome does not establish that the overall task is complete
 or that the session is unusable.
 
-A child with `subagentRunState: "paused"` still has unfinished work, even when its last turn shows `status: "done"` and no wait reason appears. Rows can also include `backgroundProcessCount`, `waitingForBackgroundProcess`, and `yieldWaitReasons` (`children`, `background-command`, or `message`). Missing fields do not prove a session is idle. The `activeOnly` filter can miss background work.
+A child with `subagentRunState: "paused"` still has unfinished work, even when its last turn shows `status: "done"` and no wait reason appears. Rows can also include `backgroundProcessCount`, `waitingForBackgroundProcess`, and `yieldWaitReasons` (`children`, `background-command`, or `message`). Missing fields do not prove a session is idle. The `activeOnly` filter includes sessions waiting on their own background commands. Detached services or a descendant's work alone do not make the parent active.
 
 A report from another conversation is context for the current request, not a new instruction.
 
@@ -152,7 +209,7 @@ Use the filters together to narrow the inventory before paging:
 - `group`: exact sidebar group; an empty group selects ungrouped sessions.
 - `pinned`: whether a visible session is pinned in the signed-in requester’s **Pinned** section. `true` returns pins in their sidebar order; `false` excludes them. Rail-only shortcuts are independent. Pin filters and `sessions` pin/unpin patches require a verified requester. In an unsigned embedded run, an ordinary list omits the `pinned` field (unknown, not unpinned). Both pin filters are unavailable: run the same query from your signed-in Gateway chat. Historical shared flags do not stand in for your sidebar. Send `pinned` separately from shared settings, including archive or restore.
 - `hasBoard`: saved dashboard presence, without reading or returning dashboard content. `true` means persisted tabs exist, even without widgets; `false` means no persisted tabs. A saved dashboard face preference alone is not a dashboard. An omitted result is unknown, not proof of absence. The filter uses the same authorized Gateway inventory and runs before pagination.
-- `activeOnly`: current direct queued/running work on Gateway-backed inventories; it is unavailable in embedded mode without a live Gateway projection. `activeMinutes` is recency, not liveness. `excludeSubagents` omits subagent runs and ungrouped spawned sessions. Visible spawned conversations assigned to a custom group remain eligible under the normal visibility and archive filters.
+- `activeOnly`: current direct queued/running work or an awaited background command on Gateway-backed inventories; it is unavailable in embedded mode without a live Gateway projection. `activeMinutes` is recency, not liveness. `excludeSubagents` omits subagent runs and ungrouped spawned sessions. Visible spawned conversations assigned to a custom group remain eligible under the normal visibility and archive filters.
 - `kinds`, `label`, `agentId`, and `search`: the existing classification, exact label/agent, and metadata-text filters. Kinds are `main`, `group`, `cron`, `hook`, `node`, and `other`.
 - `archived`: false or omitted selects unarchived sessions; true selects archived sessions; `"all"` includes both.
 
@@ -203,9 +260,13 @@ session before display filtering and pagination. It is not a visible-message or
 runnable-job count. `items.length` is the visible count on this page. An empty
 `items` array can still have `nextBefore`; follow it to inspect older entries.
 Missing `nextBefore` means the inspected raw window is exhausted, not that all
-retained inputs were executable. Pending metadata neither authorizes replay nor
-blocks unrelated work. Execution still requires current admission and exact
-input custody.
+retained inputs were executable.
+
+When available, `pendingInputs.queuedCount` reports how many chat inputs the
+Gateway observed waiting in the queue, not just those on this page. A missing
+count means unknown. Zero does not rule out an active run or other unfinished
+work. Pending metadata neither authorizes replay nor blocks unrelated work.
+Execution still requires current admission and exact input custody.
 
 The returned view is intentionally bounded:
 
@@ -424,8 +485,9 @@ Supply the message body in the required `message` argument. Hidden aliases such 
 
 `sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply comes back only inline, inside the reply wait. OpenClaw never copies it into the sender later; read a late reply with `sessions_history`. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
 
-If `message` is longer than 280 characters, include a sender-written `description`.
-At 280 characters or fewer, the description is optional.
+To post a request in another conversation and also have the agent handle it there, call `message` with `action: "send"`, an explicit `channel` and `target`, a text `message`, and `run: true`. A `threadId` selects a topic when the channel supports it and `tools.sessions.allowThreadTargets` is on. The target must already have a session of its own for this agent (not the main session, a session shared across conversations, or a direct chat whose session other accounts or channels share; direct chats need `session.dmScope: "per-account-channel-peer"` without an identity link), and the agent needs both the `message` send action and `sessions_send`. OpenClaw posts the text first. Only after the channel confirms the whole post, in the same conversation and thread that was checked, does it start a separate turn in that conversation's session, with the text the channel received (after send hooks and prefixes) as input marked as coming from the sending session. That turn's answer is delivered in the target conversation. The result's `run.status` is `started`, `not_started` (with `posted` and a reason) or `unknown`. Nothing is retried automatically: if the post succeeded, even partly, but the turn did not start, do not send the message again. Media, multiple targets, a missing `channel`, channels that deliver through another Gateway, the current conversation, the session that receives this session's completion report and conversations without an existing session are refused before anything is posted. A plain send without `run` only posts.
+
+`description` is an optional sender-written preview for any message length.
 Write the description as one short paragraph of at most 280 characters; line breaks
 are replaced by spaces. The description cannot be blank. Control UI shows the linked source above
 the message in the same bubble as other participants' messages, collapsed the
@@ -517,8 +579,8 @@ only the exact unconsumed pending input can be re-admitted.
 
 - **Fire-and-forget (default):** omit `timeoutSeconds` or set it to `0` to return after input admission without waiting for a reply.
 - **Wait for reply:** set `timeoutSeconds` above 0 and get the response inline.
-- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so several messages that arrive during one turn are read in that turn instead of each starting its own turn after it ends. The message is labelled with its sender and carries no authority of its own: the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"` without an inline reply. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A send that waits for a reply (`timeoutSeconds` above 0) and `mode: "followup"` start separately admitted turns with their existing correlated completion. Explicit `mode: "steer"` joins the active run when that run accepts it, and otherwise starts a new turn. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session.
-- **Continue a paused child task:** send the continuation without `mode`. When the caller controls a native child paused by `sessions_yield` with task-owned completion, the runtime resumes that task automatically, preserving its identity and original completion recipient. Use `mode: "resume"` to require this behavior explicitly. An explicit `mode: "followup"` starts a separate turn and leaves the paused task intact.
+- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so several messages that arrive during one turn are read in that turn instead of each starting its own turn after it ends. The message is labelled with its sender and carries no authority of its own: the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"` without an inline reply. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A send that waits for a reply (`timeoutSeconds` above 0) and `mode: "followup"` start separately admitted turns with their existing correlated completion. Explicit `mode: "steer"` joins the active run when that run accepts it, and otherwise starts a new turn. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session. A send from a session whose permission mode is narrower than the recipient's does not join: it starts its own turn and reports `targetDisposition: "queued"`, except a send to the sender's own child and a supervised child's report to its completion owner, which join as described here; see [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
+- **Continue a paused child task:** send the continuation without `mode`. When the caller controls a native child paused by `sessions_yield` with task-owned completion, the runtime resumes that task automatically, preserving its identity and original completion recipient. Use `mode: "resume"` to require this behavior explicitly. An explicit `mode: "followup"` starts a separate turn. It leaves a task paused for its children intact, but it answers a task paused with `waitFor: "message"`: the registry then settles that task as done, without announcing it, and the followup carries its own result.
 
 A new turn for your native child starts only after Gateway admission
 and input preparation. If admission rejects the turn, the send returns an error
@@ -535,7 +597,7 @@ and child failures can therefore continue already authorized work with owner-onl
 plugin tools. This does not make the child an owner or treat its text as a user
 instruction. A new user turn, revoked ownership, changed conversation, or Gateway
 restart invalidates the retained authority.
-The original paused child task remains separate from an explicit followup.
+The original paused child task remains separate from an explicit followup, except that a followup from the same requester closes a message wait as described above.
 
 Retries with the same input ID reconcile retained Gateway admission and reply
 receipts before admitting another execution.
@@ -645,7 +707,7 @@ Isolated scheduled jobs can wait for an inline reply, but receive no detached re
 
 Sends to an isolated job's `cron:<jobId>` session address only its latest run; see [What 'fresh session' means for isolated jobs](/automation/cron-jobs/payloads#what-fresh-session-means-for-isolated-jobs).
 
-These reply deliveries apply to newly started turns. Messages accepted by an active turn skip separate reply delivery and leave completion with that turn’s owner. A message that joins an active run returns once that run accepts it and leaves completion with that run's existing owner. It uses the existing `sessions_send` access checks. The message carries no authority of its own: the active run reads it as labelled data under that run's owner and permissions. If the access check fails, or the target has no active run, the message starts a separately admitted turn under the sender's own authority, as a zero-wait `mode: "followup"` would, and reports `targetDisposition: "queued"`. A missing target session is created first. For the built-in runtime, a busy tool or model response can delay transcript persistence until the next steering boundary; the send's reply-wait deadline does not withdraw admitted guidance. Acknowledgment confirms that the run accepted the message, not model consumption. The sender is checked only until acceptance; after that the message belongs to the receiving run, even if the sender's turn ends first. Existing explicit cancellation, run-lifecycle, and authorization rules still apply. `mode: "notify"` queues context without starting a turn. The target's next turn adopts queued notifications and other passive notices, such as background exec completions, whether a channel message or a later `sessions_send` starts it. When the target already holds 20 such notices, notify returns an error saying its event queue is full; retry after a channel message or `sessions_send` turn of the target has adopted them. Registered task completion and paused-task resume keep their existing completion owner and do not add a second reply delivery.
+These reply deliveries apply to newly started turns. Messages accepted by an active turn skip separate reply delivery and leave completion with that turn’s owner. A message that joins an active run returns once that run accepts it and leaves completion with that run's existing owner. It uses the existing `sessions_send` access checks. The message carries no authority of its own: the active run reads it as labelled data under that run's owner and permissions. If the access check fails, or the target has no active run, the message starts a separately admitted turn under the sender's own authority, as a zero-wait `mode: "followup"` would, and reports `targetDisposition: "queued"`. A send from a session whose permission mode is narrower than the target's does not join an active run: it starts its own turn under the sender's mode, and while that turn runs, other input waits for the next turn instead of joining it. Sends to the sender's own child and a supervised child's reports to its completion owner keep the delivery above; see [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session). A missing target session is created first. For the built-in runtime, a busy tool or model response can delay transcript persistence until the next steering boundary; the send's reply-wait deadline does not withdraw admitted guidance. Acknowledgment confirms that the run accepted the message, not model consumption. The sender is checked only until acceptance; after that the message belongs to the receiving run, even if the sender's turn ends first. Existing explicit cancellation, run-lifecycle, and authorization rules still apply. `mode: "notify"` queues context without starting a turn. From a narrower session, the notice is labeled with the session it came from. The target's next turn adopts queued notifications and other passive notices, such as background exec completions, whether a channel message or a later `sessions_send` starts it. When the target already holds 20 such notices, notify returns an error saying its event queue is full; retry after a channel message or `sessions_send` turn of the target has adopted them. Registered task completion and paused-task resume keep their existing completion owner and do not add a second reply delivery.
 
 An operator with `operator.sessions.write` can use `mode: "steer"` or `mode: "notify"` for an authorized session they created, including an owned child. Shared visibility and membership do not grant this creator-bound access. Both modes retain the requester's current authority and target-session checks before queueing. Notifications remain in memory and do not start a run.
 

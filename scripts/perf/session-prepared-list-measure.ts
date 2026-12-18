@@ -7,9 +7,10 @@ import { Session } from "node:inspector/promises";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { PerformanceObserver } from "node:perf_hooks";
+import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { getHeapSpaceStatistics, getHeapStatistics } from "node:v8";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.js";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
@@ -55,6 +56,8 @@ const { values } = parseArgs({
     "identified-viewer": { type: "boolean", default: false },
     "plain-result": { type: "boolean", default: false },
     "search-discovery": { type: "boolean", default: false },
+    "list-tool": { type: "boolean", default: false },
+    "retained-profile": { type: "boolean", default: false },
     "search-fts": { type: "boolean", default: false },
     "search-query": { type: "string", default: "searchwalkcommon" },
     "search-concurrency": { type: "string", default: "1" },
@@ -67,6 +70,7 @@ const { values } = parseArgs({
 assert(values["state-dir"], "--state-dir must name a new synthetic directory");
 assert(values.mode === "timing" || values.mode === "allocation" || values.mode === "verify");
 assert(!values["cpu-profile"] || values.mode === "timing", "Separate CPU and heap sampling");
+assert(!values["retained-profile"] || values.mode === "allocation");
 assert(global.gc, "Run with --expose-gc");
 assert(!values["count-path-calls"] || values.mode === "verify");
 assert(
@@ -102,6 +106,10 @@ if (values["source-ref"]) {
       "src/gateway/session-row-projection-publication.ts",
       "src/gateway/session-row-publication.ts",
       "src/agents/tools/sessions-search-tool.ts",
+      "src/agents/tools/sessions-list-tool.ts",
+      "src/agents/tools/embedded-gateway-stub.ts",
+      "src/gateway/session-list-filters.ts",
+      "src/gateway/session-list-order.ts",
     ].map((file) => [new URL(`../../${file}`, import.meta.url).href, readSource(file)]),
   );
   registerHooks({
@@ -144,7 +152,7 @@ const presentationSourceHash = createHash("sha256")
   .update(readSource("src/gateway/session-row-presentation.ts"))
   .digest("hex");
 const filterSourceHash = createHash("sha256")
-  .update(readFileSync(new URL("../../src/gateway/session-list-filters.ts", import.meta.url)))
+  .update(readSource("src/gateway/session-list-filters.ts"))
   .digest("hex");
 const discoverySourceHash = values["search-discovery"]
   ? createHash("sha256")
@@ -813,7 +821,7 @@ try {
     ? await import("../../src/agents/tools/sessions-search-tool.js")
     : { createSessionsSearchTool: undefined };
   const embedded =
-    values["search-discovery"] || values["runtime-auth-snapshots"]
+    values["search-discovery"] || values["runtime-auth-snapshots"] || values["list-tool"]
       ? await import("../../src/agents/tools/embedded-gateway-stub.js")
       : undefined;
   const searchConcurrency = parseStrictIntegerOption({
@@ -845,6 +853,22 @@ try {
     },
   );
   const releaseEmbedded = embedded?.bindEmbeddedSessionRowProjection(Promise.resolve(projection!));
+  const listTools =
+    values["list-tool"] && embedded
+      ? await (async () => {
+          const { createSessionsListTool } =
+            await import("../../src/agents/tools/sessions-list-tool.js");
+          return Array.from({ length: searchConcurrency }, (_, index) =>
+            createSessionsListTool({
+              config: cfg,
+              agentSessionKey: `agent:${["main", ...siblings][index % agents]}:inventory-caller-${index}`,
+              callGateway: embedded.createEmbeddedCallGateway(),
+              requireSessionReadOwner: true,
+            }),
+          );
+        })()
+      : undefined;
+  let listToolDigest: string | undefined;
   const authSnapshotGateway = values["runtime-auth-snapshots"]
     ? embedded?.createEmbeddedCallGateway()
     : undefined;
@@ -930,7 +954,22 @@ try {
       } satisfies SessionsListResult)
     );
   };
-  const read = async (index: number) => {
+  const read = async (index: number): Promise<SessionsListResult> => {
+    if (listTools) {
+      const results = await Promise.all(
+        listTools.map((tool) =>
+          tool.execute("synthetic-inventory", { agentId: "reviewer", search: "dashboard" }),
+        ),
+      );
+      const result = results[0]!.details as Pick<SessionsListResult, "count" | "sessions">;
+      assert(result.count > 0);
+      if (listToolDigest === undefined) {
+        listToolDigest = createHash("sha256")
+          .update(JSON.stringify(results[0]!.content))
+          .digest("hex");
+      }
+      return { ...result, totalCount: result.count } as SessionsListResult;
+    }
     const results = await Promise.all(
       Array.from({ length: searchConcurrency }, () => readOne(index)),
     );
@@ -1132,12 +1171,15 @@ try {
         return owner(...args);
       };
     }
-    const prepared = lists.prepareSessionRowSelection(
+    const current = lists.prepareSessionRowSelection(
       projection,
       { archived: "all" },
       { ordered: true, metadataPrepared: true },
     );
-    for (const { entries } of prepared.partitions ?? []) {
+    const prepared: typeof current & {
+      partitions?: ReturnType<NonNullable<typeof current.readPartitions>>;
+    } = current;
+    for (const { entries } of prepared.readPartitions?.() ?? prepared.partitions ?? []) {
       const forEach = entries.forEach.bind(entries);
       const mapValues = entries.values.bind(entries);
       entries.forEach = (visit, thisArg) =>
@@ -1156,13 +1198,15 @@ try {
   }
   global.gc();
   await nextTurn();
+  const heapBefore = process.memoryUsage().heapUsed;
+  const heapSpacesBefore = getHeapSpaceStatistics();
   inspector.connect();
   connected = true;
   if (values.mode === "allocation") {
     await inspector.post("HeapProfiler.startSampling", {
       samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
+      includeObjectsCollectedByMajorGC: !values["retained-profile"],
+      includeObjectsCollectedByMinorGC: !values["retained-profile"],
     });
   } else if (values["cpu-profile"]) {
     await inspector.post("Profiler.enable");
@@ -1170,6 +1214,8 @@ try {
     await inspector.post("Profiler.start");
   }
   const started = performance.now();
+  const eventLoopDelay = monitorEventLoopDelay({ resolution: 1 });
+  eventLoopDelay.enable();
   const collections: Array<{ startTime: number; duration: number }> = [];
   const observer = new PerformanceObserver((list) => collections.push(...list.getEntries()));
   observer.observe({ entryTypes: ["gc"] });
@@ -1179,6 +1225,7 @@ try {
   const workersBefore = structuredClone(workerPhases);
   const processBefore = process.cpuUsage();
   const before = process.threadCpuUsage();
+  const allocatedBefore = getHeapStatistics().total_allocated_bytes;
   const pathCalls: Record<string, number> = {};
   const restore = new DisposableStack();
   function countCalls<T>(owner: T, key: keyof T, name: string) {
@@ -1246,14 +1293,19 @@ try {
   );
   const measuredOwnerProjections = ownerProjections;
   const used = process.threadCpuUsage(before);
+  const allocatedDelta = getHeapStatistics().total_allocated_bytes - allocatedBefore;
   const elapsedMs = performance.now() - started;
   await nextTurn();
+  eventLoopDelay.disable();
   await nextTurn();
   observer.disconnect();
   const measuredGc = collections.filter(
     (entry) => entry.startTime >= started && entry.startTime < started + elapsedMs,
   );
   const afterSelections = workMetrics.getSessionRowSelectionMetrics();
+  if (values["retained-profile"]) {
+    global.gc();
+  }
   const allocation =
     values.mode === "allocation"
       ? (await inspector.post("HeapProfiler.stopSampling")).profile
@@ -1262,6 +1314,12 @@ try {
   const materializedRows = projection.materializedCount - materializedBefore;
   global.gc();
   const retainedHeapBytes = process.memoryUsage().heapUsed;
+  const retainedSpaceBytes = Object.fromEntries(
+    getHeapSpaceStatistics().map((space, index) => [
+      space.space_name,
+      space.space_used_size - (heapSpacesBefore[index]?.space_used_size ?? 0),
+    ]),
+  );
   if (values["search-workload"]) {
     for (let index = sequence - iterations; index < sequence; index++) {
       const query = cases[index % cases.length]!;
@@ -1377,6 +1435,14 @@ try {
     filterSourceHash,
     discoverySourceHash,
     listShape: values["list-shape"],
+    listToolDigest,
+    maxEventLoopDelayMs: eventLoopDelay.max / 1_000_000,
+    retainedBytesPerCall: (retainedHeapBytes - heapBefore) / (iterations * searchConcurrency),
+    retainedSpaceBytes,
+    ...(Number.isFinite(allocatedDelta)
+      ? { mainThreadAllocatedBytesPerCall: allocatedDelta / (iterations * searchConcurrency) }
+      : {}),
+    mainThreadCpuMsPerCall: listCpuMicros / 1000 / iterations / searchConcurrency,
     identifiedViewer: values["identified-viewer"],
     plainResult: values["plain-result"],
     gcCount: measuredGc.length,

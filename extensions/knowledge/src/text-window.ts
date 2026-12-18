@@ -13,6 +13,12 @@ export function splitsPair(text: string, offset: number): boolean {
   );
 }
 
+export function snippetBounds(text: string, offset: number, maxChars: number) {
+  const start = splitsPair(text, offset) ? offset - 1 : offset;
+  const limit = Math.min(text.length, start + maxChars);
+  return { start, end: splitsPair(text, limit) ? limit - 1 : limit };
+}
+
 export function textWindow(text: string, offset = 0, maxChars = TEXT_PAGE_DEFAULT_CHARS) {
   if (
     !Number.isSafeInteger(offset) ||

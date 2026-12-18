@@ -1,17 +1,3 @@
-/**
- * Safe-config setup plus a real packed blob read and ref transaction.
- * First generate the large repo with git-operation-allocation-fixture.py. This
- * script changes only that synthetic repo's eight layout settings and one ref.
- * Usage: node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/worktree-git-config-measure.ts <fixture-dir> [iterations=200] [baseline-source|-] [allocations]
- * Save the old checkout-git-config.ts with git show before editing. The optional
- * source replaces only that owner, keeping its original relative imports.
- * Alternate baseline/candidate launches; use untraced CPU/latency and a separate
- * allocations pass. CPU is owner main-thread CPU, excluding child Git CPU. Counts are Git executor invocations (no retries in this local
- * fixture). Accept fewer config writes and lower CPU/allocation with exact blob
- * bytes and ref OIDs preserved. Tails below 1,000 samples are descriptive only.
- * This measures the owner, not whole-Gateway latency or production frequency.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -19,7 +5,7 @@ import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const fixture = path.resolve(process.argv[2]!);
 const iterations = Number(process.argv[3] ?? 200);
@@ -111,8 +97,7 @@ const elapsedMs = performance.now() - started;
 const used = process.threadCpuUsage(cpu);
 let sampledBytes: number | undefined;
 if (inspector) {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 const measuredCounts = { ...counts };

@@ -64,7 +64,6 @@ function processFixture(version = "2026.7.1-2", source = "") {
     ipcRoot,
     manifest,
     entrypoint,
-    env,
     run: (command: string, extraEnv: NodeJS.ProcessEnv = {}, args: string[] = []) =>
       runNode(["--import", observer, entrypoint, command, ...args], { ...env, ...extraEnv }),
     reports: () =>
@@ -382,8 +381,6 @@ describe("upgrade survivor first-hop process evidence", () => {
     const artifacts = join(root, "artifacts");
     mkdirSync(artifacts);
     const migration = code === 1 ? seedSessionMigration(root, 4791) : null;
-    // Files change under the running parent. Reading package.json at exit would
-    // falsely attribute that parent's result to the newly installed updater.
     writeFileSync(
       entrypoint,
       `import fs from 'node:fs';
@@ -452,7 +449,6 @@ if (process.argv[2] === 'update') {
         manifest: migration.manifest,
         failureReport: migration.failureReport,
       });
-      // Publication must still work after the failed container's runtime is gone.
       rmSync(migration.directory, { recursive: true });
     }
     const { publishDiagnostics } = await import(observer);

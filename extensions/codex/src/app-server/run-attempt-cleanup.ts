@@ -189,6 +189,7 @@ export async function cleanupCodexAttempt(
       "codex-shared-client-release",
       releaseSharedClientLeaseAndRetireOneShotClient,
     );
+    prompt.context.historyState.messages = [];
     const nativeHookRelay = resourceState.nativeHookRelay;
     resourceState.nativeHookRelay = undefined;
     await runCleanupStep("codex-native-hook-relay-release", async () => {

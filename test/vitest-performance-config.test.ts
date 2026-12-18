@@ -78,7 +78,6 @@ describe("filesystem module cache ownership", () => {
     );
     const generation = path.join(root, "dependency-generation.txt");
     const transitionLock = (version: string) => {
-      // bun.lock is only a recognized hash input; no package manager is invoked.
       files.write("bun.lock", JSON.stringify({ version }));
       fs.writeFileSync(generation, version);
     };
@@ -310,8 +309,6 @@ assert.deepEqual(counts(), [2, 6], 'shared plugin changes must invalidate both p
       const checkout = path.join(root, name);
       const { write } = filesAt(checkout);
       fs.mkdirSync(checkout);
-      // Stop Vite's workspace search before it reaches this repository. The
-      // symlink points only at this fixture's dependencies and writable cache.
       write("package.json", JSON.stringify({ name, type: "module", workspaces: [] }));
       fs.symlinkSync(sharedModules, path.join(checkout, "node_modules"), "junction");
       write("fixture.test.js", 'test("runs the fixture", () => expect(2 + 2).toBe(4));\n');
@@ -342,8 +339,6 @@ assert.deepEqual(counts(), [2, 6], 'shared plugin changes must invalidate both p
   it("reuses shared project transforms after a lock transition without serving a stale later project", () => {
     const { root, generation, transitionLock, write, read, append } =
       prepareCacheFixture("projects");
-    // Reporter imports precede test execution and must observe the same dependency
-    // generation as the selected projects after a lock transition.
     const reporterEvents = path.join(root, "reporter-events.txt");
     const versionSource = 'export const version = "__DEPENDENCY_VERSION__";\n';
     write("reporter-subject.js", versionSource);
@@ -454,7 +449,6 @@ export default {
     check(["B"], [2, 2, 2]);
     check(["B"], [2, 2, 2]);
 
-    // Reuse must still respect ordinary source and config invalidation.
     append("A/subject.js", "\n// source edit\n");
     check(["A", "B"], [3, 2, 2]);
     write(

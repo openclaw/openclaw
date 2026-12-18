@@ -104,6 +104,30 @@ async function runManagedRepair(
     materializeSharedStateDatabase(state.env);
     await seedCompletedRuntimePinMigration(state.env);
     const interactive = outcome.startsWith("interactive-");
+    const legacyService = outcome === "interactive-ready" && process.platform === "linux";
+    if (legacyService) {
+      vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
+        false,
+      );
+      vi.spyOn(
+        await import("../daemon/systemd-command-query.js"),
+        "createSystemdCommandQuery",
+      ).mockRejectedValue(new ServiceInspectionError("service-manager-unavailable"));
+      vi.spyOn(
+        await import("../daemon/systemd-unavailable.js"),
+        "isSystemdNotBooted",
+      ).mockResolvedValue(true);
+      const packages = await import("../infra/package-json.js");
+      const readName = packages.readPackageName;
+      vi.spyOn(packages, "readPackageName").mockImplementation(async (root) =>
+        root === "/opt/clawdbot" ? "clawdbot" : readName(root),
+      );
+      vi.stubEnv("XDG_CONFIG_HOME", state.stateDir);
+      await state.writeText(
+        "systemd/user/clawdbot-gateway.service",
+        "[Service]\nExecStart=/usr/bin/node /opt/clawdbot/dist/entry.js gateway\n",
+      );
+    }
     const declined = outcome === "interactive-declined";
     const clean = declined || outcome.startsWith("clean-") || outcome.startsWith("update-");
     const archiveVerification = is("archive-verification", "update-parent-stopped");
@@ -201,6 +225,14 @@ async function runManagedRepair(
       releaseOpenClawAgentDatabaseLease(leaseId, { env });
     }
     const pid = outcome === "ancestor-blocked" ? process.pid : process.pid + 1;
+    if (legacyService) {
+      const wait = mocks.waitForGatewayHealthyRestart.getMockImplementation()!;
+      mocks.waitForGatewayHealthyRestart.mockImplementationOnce(async (params) => {
+        const result = await wait(params);
+        result.portUsage.listeners.push({ pid });
+        return result;
+      });
+    }
     mocks.resident.mockImplementation(() => (running ? { pid } : undefined));
     const packageRoot = process.cwd();
     mocks.packageRoot.mockReturnValue(packageRoot);
@@ -502,6 +534,19 @@ async function runManagedRepair(
         expectUnchanged();
         return;
       }
+      if (legacyService) {
+        expect(mocks.confirm).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining(
+              "The service may keep running. Remove the service file clawdbot-gateway.service?",
+            ),
+            initialValue: false,
+          }),
+        );
+        expect(mocks.confirm.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+          mocks.waitForGatewayHealthyRestart.mock.invocationCallOrder[0]!,
+        );
+      }
       if (outcome === "ready") {
         expect(runtime.log).not.toHaveBeenCalledWith(
           expect.stringContaining("Gateway maintenance drain deadline reached"),
@@ -571,7 +616,7 @@ async function runManagedRepair(
       archiveRepair?.mockRestore();
       archiveTransform?.mockRestore();
       releaseOpenClawAgentDatabaseLease(leaseId, { env });
-      if (linuxService) {
+      if (linuxService || legacyService) {
         vi.restoreAllMocks();
       }
     }

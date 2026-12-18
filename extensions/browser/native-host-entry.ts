@@ -15,6 +15,13 @@ function requiredArgument(name: string): string {
 }
 
 async function main(): Promise<void> {
+  if (import.meta.url.includes("/releases/")) {
+    try {
+      const { holdPackageReleaseLeaseForModule } =
+        await import("openclaw/plugin-sdk/process-runtime");
+      holdPackageReleaseLeaseForModule(import.meta.url);
+    } catch {}
+  }
   const { callerOrigin, expectedOrigins } = parseBrowserNativeHostOrigins(process.argv.slice(2));
   const response = await runBrowserNativeHost({
     manifestPath: requiredArgument("--manifest"),

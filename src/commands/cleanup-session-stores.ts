@@ -8,6 +8,7 @@ export async function removeAgentSessionStores(
   runtime: RuntimeEnv,
   dryRun: boolean,
   skippedPaths: readonly string[] = [],
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   const { previewSessionStoreReset, resetSessionStore } =
     await import("../config/sessions/session-accessor.sqlite-reset.js");
@@ -20,7 +21,7 @@ export async function removeAgentSessionStores(
   const request = prepareSessionStoreTargetInventory(
     cfg,
     listConfiguredSessionStoreAgentIds(cfg),
-    process.env,
+    env,
     "recovery",
   );
   const targets = await prepareSessionStoreTargetInventoryRead(request).withRead(

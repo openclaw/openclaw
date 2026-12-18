@@ -29,7 +29,7 @@ Read:
 - `.github/workflows/codeql-critical-quality.yml`
 - `docs/ci.md`
 - `test/scripts/ci-workflow-guards.test.ts`
-- `test/scripts/ci-workflow-planning.test.ts`
+- `test/scripts/ci-workflow-planning*.test.ts`
 - `test/scripts/ci-workflow-evidence.test.ts`
 - touched planner files under `scripts/lib/*ci*`, `scripts/lib/*test-plan*`, or
   `scripts/ci-changed-scope.mjs`
