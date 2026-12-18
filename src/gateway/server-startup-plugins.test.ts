@@ -4,6 +4,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
@@ -197,13 +198,9 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
 
   it("joins admitted registry refresh when the Gateway closes during maintenance", async () => {
     await withOpenClawTestState({ label: "startup-registry-maintenance" }, async () => {
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const controller = new AbortController();
-      refreshPluginRegistryAfterConfigMutation.mockImplementationOnce(async () => {
-        started.resolve();
-        await release.promise;
-      });
+      refreshPluginRegistryAfterConfigMutation.mockImplementationOnce(gate.wait);
       const log = createLog();
       let settled = false;
       const maintenance = runGatewayPostReadyStartupMaintenance({
@@ -215,7 +212,7 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
       try {
         expect(
           await Promise.race([
-            started.promise.then(() => "started"),
+            gate.entered.then(() => "started"),
             maintenance.then(() => "completed"),
           ]),
         ).toBe("started");
@@ -223,7 +220,7 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
         await Promise.resolve();
         expect(settled).toBe(false);
       } finally {
-        release.resolve();
+        gate.release();
         await maintenance;
       }
       expect(log.warn).not.toHaveBeenCalled();

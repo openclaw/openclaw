@@ -5,6 +5,7 @@ import type { GatewaySuspendPrepareResult } from "../../packages/gateway-protoco
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { writeConfigFile } from "../config/config.js";
 import { approveNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import { withTimeout } from "../infra/fs-safe.js";
@@ -112,14 +113,13 @@ test.for(["direct", "restart"] as const)(
     const stopRequested = createDeferredCore();
     const releaseStopReply = createDeferredCore();
     const ordinaryDispatched = createDeferredCore();
-    const finalizerEntered = createDeferredCore();
-    const releaseFinalizer = createDeferredCore();
+    const finalizerGate = createEnteredGate();
     const stopRequests: unknown[] = [];
     const stopDependencies = vi.fn(async () => {});
     const closeSettled = vi.fn();
     const unblock = () => {
       releaseStopReply.resolve();
-      releaseFinalizer.resolve();
+      finalizerGate.release();
     };
     signal.addEventListener("abort", unblock, { once: true });
     void stopped.promise.catch(() => undefined);
@@ -137,8 +137,7 @@ test.for(["direct", "restart"] as const)(
           vi.spyOn(runtime.nodeRegistry, "invoke").mockImplementation(async (params) => {
             const result = await invoke(params);
             if (params.command === "camera.list") {
-              finalizerEntered.resolve();
-              await releaseFinalizer.promise;
+              await finalizerGate.hold();
             }
             return result;
           });
@@ -336,10 +335,10 @@ test.for(["direct", "restart"] as const)(
           await expect(waitForShutdown(stopped.promise, "node shutdown reply")).resolves.toEqual({
             ok: true,
           });
-          await waitForShutdown(finalizerEntered.promise, "ordinary invocation finalizer");
+          await waitForShutdown(finalizerGate.entered, "ordinary invocation finalizer");
           expect(stopDependencies).not.toHaveBeenCalled();
           expect(closeSettled).not.toHaveBeenCalled();
-          releaseFinalizer.resolve();
+          finalizerGate.release();
           await withinTest(closing, signal);
           expect(stopDependencies).toHaveBeenCalledOnce();
           expect(stopRequests).toEqual([

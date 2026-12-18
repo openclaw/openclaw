@@ -4,8 +4,8 @@ import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -61,9 +61,8 @@ it(
       ]),
     );
     setUserProfileRole(people.admin!.id, "administrator");
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    cleanup.defer(() => release.resolve());
+    const gate = createEnteredGate();
+    cleanup.defer(() => gate.release());
     const errors: unknown[] = [];
     let issued = false;
     let receipt: Receipt | undefined;
@@ -86,8 +85,7 @@ it(
       }
       if (!title && !issued) {
         issued = true;
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         writeToolCall(response, "sessions_create", {
           label: "Causal creator proof",
           user: people.selected!.id,
@@ -208,12 +206,12 @@ it(
       { runId: run.runId, timeoutMs: 60_000 },
       { timeoutMs: 65_000 },
     );
-    await awaitGateBeforeSettlement(entered.promise, terminal, "model did not request creation");
+    await gate.waitForEntry(terminal, "model did not request creation");
     const participants = expectDefined(
       getSessionControllerOperation(parent.key)?.personalToolParticipants,
       "active turn participants",
     );
-    const steerAccepted = createDeferredCore();
+    const steerAccepted = createTestCheckpoint();
     const acceptParticipant = participants.accept.bind(participants);
     const participantAcceptance = vi.spyOn(participants, "accept").mockImplementation((input) => {
       acceptParticipant(input);
@@ -227,12 +225,11 @@ it(
       "Use my selected execution identity for this request.",
       "steer",
     );
-    await awaitGateBeforeSettlement(
-      steerAccepted.promise,
+    await steerAccepted.waitBefore(
       terminal,
       "selected steering did not reach participant acceptance",
     );
-    release.resolve();
+    gate.release();
     expect(await terminal).toMatchObject({ status: "ok" });
     expect(
       await admin.request("agent.wait", { runId: steer.runId, timeoutMs: 30_000 }),
@@ -263,8 +260,7 @@ it(
     await share(creator, false);
     expect(entry()?.publicShare).toBeUndefined();
 
-    const admitted = createDeferredCore();
-    const resume = createDeferredCore();
+    const admittedGate = createEnteredGate();
     const settled = createDeferredCore();
     const prepare = sharingAuthority.prepareManagedSessionAccess;
     const handler = sessionSharingHandlers["session.publicShare.set"]!;
@@ -273,8 +269,7 @@ it(
       .mockImplementation(async (params) => {
         const access = await prepare(params);
         if (params.sessionKey === child.sessionKey && access) {
-          admitted.resolve();
-          await resume.promise;
+          await admittedGate.hold();
         }
         return access;
       });
@@ -291,18 +286,14 @@ it(
     const denied = share(creator, true);
     void denied.catch(() => undefined);
     try {
-      await awaitGateBeforeSettlement(
-        admitted.promise,
-        denied,
-        "sharing mutation did not reach real admission",
-      );
+      await admittedGate.waitForEntry(denied, "sharing mutation did not reach real admission");
       await admin.request("users.setRole", { profileId: creatorId, role: "revoked" });
-      resume.resolve();
+      admittedGate.release();
       await expect(denied).rejects.toThrow();
       await settled.promise;
       expect(entry()).toEqual(beforeRevocation);
     } finally {
-      resume.resolve();
+      admittedGate.release();
       hold.mockRestore();
       observed.mockRestore();
     }

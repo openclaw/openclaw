@@ -4,12 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsCompanionStateResult } from "../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { AgentHarnessSessionCleanupError } from "../agents/harness/errors.js";
 import { listRegisteredAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
@@ -658,7 +655,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
 }) => {
   const { sessionKey } = await createStoredSession("active-generation");
   const pending = createDeferred<string>();
-  const started = createDeferred();
+  const started = createTestCheckpoint();
   const service = await createCompanion(() => {
     started.resolve();
     return pending.promise;
@@ -669,10 +666,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
     pending.resolve("Late answer from the deleted session.");
     await active.catch(() => undefined);
   });
-  await withinTest(
-    awaitGateBeforeSettlement(started.promise, active, "Side chat settled before model start"),
-    signal,
-  );
+  await started.waitBefore(active, "Side chat settled before model start", signal);
   await deleteSession(sessionKey);
   expect(runLoop.mock.calls[0]?.[1].runParams.abortSignal?.aborted).toBe(true);
   pending.resolve("Late answer from the deleted session.");

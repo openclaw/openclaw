@@ -6,7 +6,8 @@ import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { openContextEngineTurnOutboxWorkerStore } from "../agents/harness/context-engine-turn-outbox-store.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
@@ -102,9 +103,8 @@ it("settles accepted incognito outbox work after the close prelude and before ac
   signal,
 }) => {
   const fixture = await closeFixture("gateway-incognito-outbox-close");
-  const release = createDeferredCore();
-  const accepted = createDeferredCore();
-  const joining = createDeferredCore();
+  const acceptedGate = createEnteredGate();
+  const joining = createTestCheckpoint();
   let actor: SessionActor | undefined;
   let writing: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
@@ -163,15 +163,14 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       id: "accepted-incognito-outbox",
       delayMs: 0,
       async run() {
-        accepted.resolve();
-        await release.promise;
+        await acceptedGate.hold();
         writing = outbox.enqueueIntent({ ...filter, admission });
         await writing;
         persisted = await outbox.readNextPending(filter);
       },
     });
     await vi.advanceTimersByTimeAsync(0);
-    await withinTest(accepted.promise, signal);
+    await withinTest(acceptedGate.entered, signal);
     vi.useRealTimers();
     const stop = kernel.scheduler.stop.bind(kernel.scheduler);
     vi.spyOn(kernel.scheduler, "stop").mockImplementation(() => {
@@ -179,10 +178,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       return stop();
     });
     closing = server.close({ reason: "incognito outbox close regression" });
-    await withinTest(
-      awaitGateBeforeSettlement(joining.promise, closing, "Gateway skipped scheduler settlement"),
-      signal,
-    );
+    await joining.waitBefore(closing, "Gateway skipped scheduler settlement", signal);
     expect(kernel.scheduler.signal.aborted).toBe(true);
     expect(() => actor?.assertReadable()).not.toThrow();
     expect(persisted).toBeUndefined();
@@ -191,7 +187,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       .schedule({ id: "refused-incognito-outbox", delayMs: 0, run: late })
       .stop();
     expect(late).not.toHaveBeenCalled();
-    release.resolve();
+    acceptedGate.release();
     await withinTest(Promise.all([writing, closing]), signal);
     expect(persisted).toMatchObject({
       advancement_key: admission.logicalTurnId,
@@ -199,7 +195,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
     });
     expect(() => actor?.assertReadable()).toThrow("closed");
   } finally {
-    release.resolve();
+    acceptedGate.release();
     await Promise.allSettled([writing, closing]);
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -214,7 +210,7 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
   const fixture = await closeFixture("gateway-retained-deleted-agent-close");
   const stopEntered = createDeferredCore();
   const rootJoinEntered = createDeferredCore();
-  const lifecycleDrainEntered = createDeferredCore();
+  const lifecycleDrainEntered = createTestCheckpoint();
   const releaseRootWork = createDeferredCore();
   let closing: Promise<void> | undefined;
   let heldWriter: ReturnType<typeof patchSessionEntryCore> | undefined;
@@ -455,12 +451,9 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
       return stopScheduler();
     });
     closing = server.close({ reason: "gateway stopping" });
-    await withinTest(
-      awaitGateBeforeSettlement(
-        lifecycleDrainEntered.promise,
-        closing,
-        "Gateway closed before joining its accepted terminal lifecycle write",
-      ),
+    await lifecycleDrainEntered.waitBefore(
+      closing,
+      "Gateway closed before joining its accepted terminal lifecycle write",
       signal,
     );
     expect(stopService).toHaveBeenCalledOnce();
@@ -548,8 +541,7 @@ it.skipIf(process.platform === "win32")(
   "releases restart-aborted run leases before sidecar settlement and completes managed SIGTERM cleanup",
   async ({ signal }) => {
     const fixture = await closeFixture("gateway-agent-resource-close");
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const started = createDeferredCore<GatewayServer>();
     const exit = vi.fn();
     let running: Promise<number> | undefined;
@@ -650,8 +642,7 @@ it.skipIf(process.platform === "win32")(
       await getSessionRowProjection(kernel.gatewayRequestContext)?.ensureMaterialized();
       unregister = kernel.registerConnectionDependentSidecars({
         async stop() {
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
         },
       });
       expect(
@@ -667,7 +658,7 @@ it.skipIf(process.platform === "win32")(
       stop("SIGTERM");
       await withinTest(waitForAbortSignal(getGatewayRestartDrainSignal()), signal);
       await vi.advanceTimersByTimeAsync(0);
-      await withinTest(entered.promise, signal);
+      await withinTest(enteredGate.entered, signal);
       expect(close).toHaveBeenCalledWith({
         reason: "gateway restarting",
         restartExpectedMs: 1_500,
@@ -684,7 +675,7 @@ it.skipIf(process.platform === "win32")(
       expect(completeBoot).not.toHaveBeenCalled();
       expect(shared.isOpen).toBe(true);
       operation.complete();
-      release.resolve();
+      enteredGate.release();
       await closing;
       await expect(running).resolves.toBe(0);
       expect(completeBoot).toHaveBeenCalledExactlyOnceWith({
@@ -718,7 +709,7 @@ it.skipIf(process.platform === "win32")(
           .get(),
       ).toEqual({ state_json: "{}" });
     } finally {
-      release.resolve();
+      enteredGate.release();
       operation?.complete();
       await Promise.allSettled([closing]);
       vi.useRealTimers();

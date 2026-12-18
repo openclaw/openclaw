@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -132,11 +133,9 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     prepareInstallation: unexpectedWorkerWork,
     bootstrapWorker: unexpectedWorkerWork,
   });
-  const reclaimStarted = createDeferredCore();
-  const releaseReclaim = createDeferredCore();
+  const reclaimGate = createEnteredGate();
   const reclaim = vi.fn(async () => {
-    reclaimStarted.resolve();
-    await releaseReclaim.promise;
+    await reclaimGate.hold();
     if (reclaim.mock.calls.length === 1) {
       throw new Error("provider cleanup pending");
     }
@@ -144,13 +143,11 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     fixture.placement = local;
     return local;
   });
-  const dispatchEntered = createDeferredCore();
-  const releaseDispatch = createDeferredCore();
+  const dispatchGate = createEnteredGate();
   const reconcile = vi.fn(async () => {});
   const coordinated = coordinate({
     dispatch: async (request) => {
-      dispatchEntered.resolve();
-      await releaseDispatch.promise;
+      await dispatchGate.hold();
       return { ...ACTIVE_PLACEMENT, ...request };
     },
     reconcile,
@@ -161,7 +158,7 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     sessionId: "unrelated-session",
     sessionKey: "agent:main:unrelated-session",
   });
-  await dispatchEntered.promise;
+  await dispatchGate.entered;
   const sweep = coordinated.reconcile();
   const archive = () =>
     fixture.patch({
@@ -170,7 +167,7 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     });
   const first = archive();
   try {
-    await waitForPhase(reclaimStarted.promise, first);
+    await waitForPhase(reclaimGate.entered, first);
     expect(reclaim).toHaveBeenCalledOnce();
     const duplicate = await archive();
     expect(duplicate).toMatchObject({
@@ -183,15 +180,15 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     });
     expect(reclaim).toHaveBeenCalledOnce();
     expect(archivedAt(storePath)).toBeUndefined();
-    releaseReclaim.resolve();
+    reclaimGate.release();
     expect(await first).toMatchObject({ ok: false });
     expect(await archive()).toMatchObject({ ok: true });
     expect(reclaim).toHaveBeenCalledTimes(2);
     expect(archivedAt(storePath)).toEqual(expect.any(Number));
     expect(reconcile).toHaveBeenCalledOnce();
   } finally {
-    releaseReclaim.resolve();
-    releaseDispatch.resolve();
+    reclaimGate.release();
+    dispatchGate.release();
     await Promise.all([first, dispatch, sweep]);
     await environments.stop();
   }
@@ -209,11 +206,9 @@ test.each([false, true])(
       entries: { [REQUEST.sessionKey]: sessionStoreEntry(REQUEST.sessionId) },
     });
     const destroy = vi.mocked(harness.environments.destroy).getMockImplementation()!;
-    const destroying = createDeferredCore();
-    const release = createDeferredCore();
+    const destroyingGate = createEnteredGate();
     vi.mocked(harness.environments.destroy).mockImplementation(async (environmentId) => {
-      destroying.resolve();
-      await release.promise;
+      await destroyingGate.hold();
       return await destroy(environmentId);
     });
     const reclaimed = createDeferredCore();
@@ -262,9 +257,9 @@ test.each([false, true])(
       },
     );
     try {
-      await waitForPhase(destroying.promise, archive);
+      await waitForPhase(destroyingGate.entered, archive);
       expect(archivedAt(storePath, REQUEST.sessionKey)).toBeUndefined();
-      release.resolve();
+      destroyingGate.release();
       if (destroyFails) {
         await expect(archive).resolves.toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
         expect(placements.get(REQUEST.sessionId)?.state).toBe("failed");
@@ -277,7 +272,7 @@ test.each([false, true])(
       expect(harness.environments.get(harness.ready.environmentId)?.state).toBe("destroyed");
       expect(archivedAt(storePath, REQUEST.sessionKey)).toEqual(expect.any(Number));
     } finally {
-      release.resolve();
+      destroyingGate.release();
       await archive;
     }
   },
