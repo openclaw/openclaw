@@ -205,7 +205,7 @@ Archives and Git backups capture each PostgreSQL store online from a
 anchor, a sanitized SQLite export, and a format-2 manifest without the DSN; keep
 them together. Before upgrading, keep a verified backup from the release you
 might roll back to: releases such as 2026.11.3 reject `typed-v1` exports. See
-[Database engines](/reference/database-engines#anchors-and-backups).
+[PostgreSQL operator guide](/gateway/postgresql#backup-and-restore).
 
 Archives made before capsule inventories restore only global and agent stores;
 re-run backup on the source to recover plugin stores.

@@ -171,7 +171,7 @@ export async function materializeRepositoryWorktree(
       // advance; those creates resolve the base and advance the clone instead.
       const templateBase =
         ready && !(await isSandboxWritableWorktreeSource(repository, config, env))
-          ? await resolveTemplateBase(repository.repoRoot, params, ready.record, {
+          ? await resolveTemplateBase(repository.repoRoot, params, ready.record.sourceCommit, {
               // Without Gateway maintenance nothing refreshes the template, so only its exact
               // tip is used.
               allowStale: hasManagedTemplateRefreshOwner(env),
@@ -222,7 +222,6 @@ export async function materializeRepositoryWorktree(
   params.signal?.throwIfAborted();
   params.commitGuard?.();
   const gitBase = params.profiles?.length ? base.commit : base.gitOperand;
-  let coldTemplate: ManagedTemplateRequest | undefined;
   const addCheckout = async () => {
     const sourceProfile = params.profiles?.length
       ? await resolveWorktreeSourceProfile(repository.repoRoot, gitBase, params.profiles, {
@@ -247,22 +246,6 @@ export async function materializeRepositoryWorktree(
       base: sourceProfile?.commit ?? gitBase,
       sourceProfile,
       readyTemplate: ready,
-      onColdTemplate:
-        ready === null &&
-        onPromptReady &&
-        params.ownerKind === "session" &&
-        !params.baseRef &&
-        !params.checkoutCommit &&
-        params.provisionIgnoredFiles !== false &&
-        hasManagedTemplateRefreshOwner(env)
-          ? async (request) => {
-              if (await isSandboxWritableWorktreeSource(repository, config, env)) {
-                return false;
-              }
-              coldTemplate = request;
-              return true;
-            }
-          : undefined,
       ...(onPromptReady
         ? {
             onPromptReady: async (commit: string) =>
@@ -345,7 +328,7 @@ export async function materializeRepositoryWorktree(
     provisionedBytes,
     setupBytes: setupBytes(),
     runRepositorySetup,
-    recipe: base.fetchSucceeded === false ? undefined : (added.recipe ?? coldTemplate),
+    recipe: base.fetchSucceeded === false ? undefined : added.recipe,
   };
 }
 
@@ -363,7 +346,7 @@ export async function advanceManagedTemplate(
     undefined,
     guard.workerAuthority,
   );
-  if (current ? current.status !== "ready" : !request.initialBuild) {
+  if (current?.status !== "ready") {
     throw new Error("Managed template recipe is no longer ready");
   }
   const prepared = await prepareManagedWorktreeTemplate({
@@ -374,7 +357,7 @@ export async function advanceManagedTemplate(
     repoRoot: template.repoRoot,
     commonDir: template.commonDir,
     worktreeRoot: template.worktreeRoot,
-    destination: current?.path ?? template.repoRoot,
+    destination: current.path,
     base: request.targetCommit,
     sourceOnly,
     backgroundUsedAt: request.backgroundUsedAt,
