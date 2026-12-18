@@ -21,7 +21,10 @@ import {
   type PreparedThinkingPolicy,
 } from "../../plugins/provider-thinking-catalog.js";
 import { isThinkingLevelSupported } from "../thinking.js";
-import { prepareModelSelectionRuntime } from "./model-runtime-normalization.js";
+import {
+  findSelectedCatalogEntry,
+  prepareModelSelectionRuntime,
+} from "./model-runtime-normalization.js";
 import { createInitialState, makeEntry } from "./model-selection.inputs.test-support.js";
 import { createModelSelectionState } from "./model-selection.js";
 
@@ -280,6 +283,38 @@ describe("catalog and thinking selection", () => {
         expect(state.modelPolicy.allows({ provider: "fixture", model: id })).toBe(false);
         await expect(state.resolveDefaultReasoningLevel()).resolves.toBe("on");
       }
+    },
+  );
+
+  it.each([true, false])(
+    "retains the selected thinking row during partial refresh (nested=%s)",
+    async (nested) => {
+      const provider = "lab";
+      const selected = {
+        provider,
+        id: nested ? "lab/vision" : "vision",
+        name: "Selected",
+      };
+      const sibling = {
+        provider,
+        id: nested ? "vision" : "lab/vision",
+        name: "Other",
+      };
+      const model = selected.id;
+      const catalog = [selected, sibling];
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([sibling]);
+      const runtime = await prepareModelSelectionRuntime({
+        cfg: {},
+        agentId: "main",
+        provider,
+        model,
+        catalog,
+      });
+      expect(runtime).toMatchObject({ status: "ready", catalog });
+      expect(findSelectedCatalogEntry({ provider, model, catalog: [sibling] })).toBeUndefined();
+      expect(
+        findSelectedCatalogEntry({ provider: "LAB", model, catalog: [sibling, selected] }),
+      ).toBe(selected);
     },
   );
 
