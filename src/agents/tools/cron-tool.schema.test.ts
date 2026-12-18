@@ -69,7 +69,7 @@ describe("cron model schema regressions", () => {
     }
     expect(restricted.description).not.toContain("ADD: job");
     expect(restricted.description).not.toContain("Schedule saved reminders");
-    expect(restricted.description).toContain("remove");
+    expect(restricted.description).toContain("remove only to permanently stop future runs");
     const active = createCronToolSchema({ selfRemoveOnly: true, activeRun: true });
     const paced = createCronToolSchema({
       selfRemoveOnly: true,

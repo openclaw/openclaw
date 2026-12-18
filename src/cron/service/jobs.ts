@@ -368,8 +368,11 @@ export function applyJobPatch(
   ) {
     job.deleteAfterRun = true;
   } else if (
-    (previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
-    (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron")
+    (patch.schedule &&
+      patch.schedule.kind !== previousScheduleKind &&
+      (patch.schedule.kind === "event" || previousScheduleKind === "event")) ||
+    ((previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
+      (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron"))
   ) {
     delete job.deleteAfterRun;
   }
@@ -586,6 +589,9 @@ export function applyDeclarativeJobSpec(
     delete job.displayName;
   }
 
+  if (job.schedule.kind === "event" || input.schedule.kind === "event") {
+    job.deleteAfterRun = input.deleteAfterRun;
+  }
   job.schedule = normalizeJobSchedule(input.schedule, {
     kind: "declarative",
     previous: job.schedule,

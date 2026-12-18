@@ -19,13 +19,10 @@ export function describeExecTool(params?: {
         ];
   const base = [
     params?.hasCronTool
-      ? "For continuous monitoring with future alerts, check automations for supported saved watchers. Ordinary background output cannot wake you to report new events."
+      ? "Use automations for event alerts, saved reminders, recurring work or cross-session follow-ups. For a local wait without an event source, run one background command that exits when done. Output alone does not wake you."
       : undefined,
     ...continuation,
     "Omit host/node to use the session's configured host.",
-    params?.hasCronTool
-      ? "A one-time wait in this conversation is one background command; saved, recurring or cross-session follow-ups use automations."
-      : undefined,
     "TTY CLI/UI/coding agent: pty=true.",
   ]
     .filter(Boolean)

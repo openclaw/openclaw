@@ -10,9 +10,10 @@ import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
 import type { CronDeliveryDefaultsScope } from "./delivery-config-defaults.js";
 import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
+import { isTemporaryEventWatch } from "./source-schedule.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronAgentScope } from "./types-shared.js";
-import type { CronDelivery, CronJob } from "./types.js";
+import type { CronDelivery, CronJob, CronStoredJob } from "./types.js";
 
 export {
   resolveCronDefaultDeliveryDestination,
@@ -37,10 +38,16 @@ type CronDeliveryRouteFields = Partial<
 >;
 
 export function cronDeliveryUsesDefaultDestination(
-  job: { delivery?: CronDeliveryRouteFields },
+  job: { delivery?: CronDeliveryRouteFields } & Partial<
+    Pick<CronStoredJob, "schedule" | "deleteAfterRun" | "sourceConversation" | "createdAtMs">
+  >,
   mode: CronDelivery["mode"],
 ): boolean {
-  if (mode !== "announce") {
+  const temporary =
+    job.createdAtMs === undefined
+      ? isTemporaryEventWatch(job)
+      : job.sourceConversation?.watchSchedulerId !== undefined;
+  if (mode !== "announce" || temporary) {
     return false;
   }
   const delivery = job.delivery;

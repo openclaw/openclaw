@@ -123,7 +123,8 @@ function createCronScheduleSchema(params: {
               ),
               options: Type.Optional(
                 Type.Record(Type.String(), Type.Unknown(), {
-                  description: "Event source options from its plugin catalog (kind=event)",
+                  description:
+                    "Event source options from the catalog. Replace empty placeholders with all required values and requested filters from the event input schema.",
                 }),
               ),
             }
@@ -502,7 +503,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         deleteAfterRun: Type.Optional(
           Type.Boolean({
             description:
-              "Delete one-shot after successful completion: delivery confirmed, not requested, intentionally silent, or explicitly bestEffort. Failed/unknown required delivery retains it disabled.",
+              "For events, use false (default) for repeated alerts, even with a narrow filter. Use true only for a single alert in this chat. For timed or process one-shots, delete after successful completion: delivery confirmed, not requested, intentionally silent, or explicitly bestEffort. Failed/unknown required delivery retains it disabled.",
           }),
         ),
         sessionKey: nullableStringSchema("Explicit session key, or null to clear it"),

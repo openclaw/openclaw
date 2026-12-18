@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithSessionControllerCleanup } from "../sessions/session-controller.cleanup-context.js";
@@ -80,6 +81,7 @@ function nextMaintenanceSlot(slotMs: number, clockMs: number, everyMs: number): 
 }
 
 export class GatewayScheduler {
+  readonly instanceId = randomUUID();
   private readonly clock: GatewaySchedulerClock;
   private readonly jobs = new Map<string, ScheduledWork>();
   private readonly pending = new Set<Promise<void>>();

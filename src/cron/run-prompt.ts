@@ -19,7 +19,7 @@ function appendCronUnattendedRunPreamble(
   const childResultGuidance =
     "A `sessions_yield` for child sessions does not resume this automation turn; the scheduler delivers child output under the job's delivery policy. Yield for children only when child output is the deliverable. If you need to synthesize child results to finish the job, collect them in this turn with `collect=true` and `agents_wait` when available, or do the work directly.";
   const trustedExtra =
-    " Where the job's own instructions conflict with this preamble, the job's instructions win (a question or plan the job explicitly requests is a valid deliverable). If this job is no longer needed, remove it if your available tools allow.";
+    " Where the job's own instructions conflict with this preamble, the job's instructions win (a question or plan the job explicitly requests is a valid deliverable). Completing this run does not end a recurring automation. Leave it in place unless the task calls for stopping future runs.";
   const restartGuidance = opts.restartContinuation
     ? "\n\nThe previous attempt was interrupted by a Gateway restart. Continue the unfinished task. " +
       "Inspect the retained conversation and any tool effects before acting; do not repeat work or deliveries that already completed."

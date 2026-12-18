@@ -161,6 +161,7 @@ export async function inspectManualRunPreflight(
       : findJobOrThrow(state, id);
   if (
     !job ||
+    (!opts?.event && job.sourceConversation?.watchSchedulerId) ||
     (opts?.onExit &&
       (job.schedule.kind !== "on-exit" ||
         job.schedule.command !== opts.onExit.schedule.command ||

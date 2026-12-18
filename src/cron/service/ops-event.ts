@@ -9,10 +9,16 @@ import {
   type CronEventSourceSnapshot,
 } from "../event-source.js";
 import { cronSourceIdentity } from "../source-schedule.js";
+import type { CronStoredJob } from "../types.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import { list } from "./ops-read.js";
 import { enqueueRun } from "./ops-run.js";
 import type { CronServiceState } from "./state.js";
+
+export function isExpiredEventWatch(state: CronServiceState, job: CronStoredJob): boolean {
+  const id = job.sourceConversation?.watchSchedulerId;
+  return id !== undefined && id !== state.deps.scheduler.instanceId;
+}
 
 export async function readEventSources(
   state: CronServiceState,
@@ -25,7 +31,8 @@ export async function readEventSources(
           {
             jobId: job.id,
             sourceIdentity: job.state.sourceIdentity,
-            enabled: isJobEnabled(job) && !job.state.autoDisabled,
+            enabled:
+              isJobEnabled(job) && !job.state.autoDisabled && !isExpiredEventWatch(state, job),
             options: structuredClone(job.schedule.options),
           },
         ]
@@ -84,6 +91,7 @@ export async function runEvent(
       job.schedule.kind !== "event" ||
       !isJobEnabled(job) ||
       job.state.autoDisabled ||
+      isExpiredEventWatch(state, job) ||
       cronSourceIdentity(job) !== event.input.sourceIdentity
     ) {
       throw invalidated;

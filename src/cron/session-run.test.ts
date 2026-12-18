@@ -403,7 +403,7 @@ describe("scheduled session prompts", () => {
         /<<<EXTERNAL_UNTRUSTED_CONTENT id="[^"]+">>>[\s\S]*Check the report\.[\s\S]*<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[^"]+">>>[\s\S]*This is an unattended scheduled run/,
       );
       expect(text).not.toContain("the job's instructions win");
-      expect(text).not.toContain("remove it if your available tools allow");
+      expect(text).not.toContain("stopping future runs");
     },
   );
 
