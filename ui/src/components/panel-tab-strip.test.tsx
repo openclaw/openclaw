@@ -382,6 +382,7 @@ it.each(["ltr", "rtl"])("refreshes scroll edges across disconnect/reconnect (%s)
   const measure = () => {
     const group = tabStrip(container)!;
     measureEdges(group, () => [0, 100]);
+    group.scrollBy = vi.fn();
     const reads = [...group.children].map((child) => measureEdges(child, () => contentEdges));
     return { group, reads };
   };
@@ -460,3 +461,25 @@ it("omits dragging and ignores dragstart for a tab with draggable false", async 
   expect(tabStrip(container)?.hasAttribute("data-dragged-panel-tab")).toBe(false);
   expect(onReorder).not.toHaveBeenCalled();
 });
+
+it.each(["tab", "strip"])(
+  "skips a pending active-tab reveal when the %s detaches",
+  async (detached) => {
+    const clock = tabMeasurementClock();
+    const tabs = [makeTab(1), makeTab(2)];
+    const container = await renderStrip({ tabs });
+    await clock.settle(container);
+    const group = tabStrip(container);
+    const scrollBy = vi.fn();
+    group.scrollBy = scrollBy;
+    measureEdges(group, () => [0, 100]);
+    const tab = renderedTabs(container)[1]!;
+    const read = measureEdges(tab, () => [150, 180]);
+
+    const update = renderStrip({ tabs, activeId: "tab-2", container });
+    (detached === "tab" ? tab : container).remove();
+    await update;
+    expect(read).not.toHaveBeenCalled();
+    expect(scrollBy).not.toHaveBeenCalled();
+  },
+);

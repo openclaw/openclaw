@@ -1,15 +1,22 @@
 // @vitest-environment node
+import { setImmediate as afterMicrotasks } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { setDictationAudioEnabled } from "../../app/settings.ts";
+import * as dialogs from "../../components/confirm-dialog.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { createDictationAudio } from "./chat-dictation.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { retireChatHistoryRead } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { findChatSendPayload, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { flushStoredChatOutbox } from "./chat-outbox-drain.ts";
-import { resumeStoredChatOutboxes as drain } from "./chat-send-actions.ts";
+import { moveQueuedChatMessage, resumeStoredChatOutboxes as drain } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { beginQueuedMessageEdit, cancelQueuedMessageEdit } from "./queued-message-edit.ts";
+
 useChatSendBrowserFixture();
 function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHost>[0] = {}) {
   const history = createDeferred<ChatHistoryResult>();
@@ -39,6 +46,170 @@ function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHo
   });
   return { history, result, host, loading: loadChatHistory(host, { deferBranches: true }) };
 }
+
+async function establishedDictationChat(chatMessage: string) {
+  const sessionKey = "agent:main:refresh";
+  const sessionId = "established";
+  const snapshot = {
+    sessionId,
+    sessionInfo: {
+      key: sessionKey,
+      kind: "direct",
+      updatedAt: 1,
+      sessionId,
+      activeLeafEntryId: "current",
+      hasActiveRun: false,
+    },
+    messages: [],
+  } satisfies ChatHistoryResult;
+  const history = createDeferred<ChatHistoryResult>();
+  const read = vi.fn(async () => history.promise).mockResolvedValueOnce(snapshot);
+  const support = createDeferred<{ supported: boolean; maxRequestBytes?: number }>();
+  const check = vi.fn(() => support.promise);
+  const send = vi.fn().mockResolvedValue({ status: "started" });
+  const host = makeChatHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    chatMessage,
+    requestHandlers: { "chat.history": read, "chat.dictationSupport": check, "chat.send": send },
+  });
+  const refresh = () => loadChatHistory(host, { deferBranches: true });
+  await refresh();
+  return { sessionId, snapshot, host, read, history, refresh, check, support, send };
+}
+
+it.each([
+  "audio",
+  "keep",
+  "text",
+  "during support",
+  "replacement",
+  "branch",
+  "revoked",
+  "cancel edit",
+] as const)("keeps dictation in memory across an established chat refresh (%s)", async (mode) => {
+  const { sessionId, snapshot, host, read, history, refresh, check, support, send } =
+    await establishedDictationChat("Original words");
+  const choice = vi.spyOn(dialogs, "showConfirmDialog").mockResolvedValue(mode === "text");
+  const dictationAudio = createDictationAudio();
+  let loading = mode === "during support" ? undefined : refresh();
+  const sending = handleSendChat(host, undefined, { dictationAudio });
+  try {
+    if (!loading) {
+      await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+      loading = refresh();
+    }
+    const oversized = mode === "keep" || mode === "text";
+    support.resolve({ supported: true, ...(oversized ? { maxRequestBytes: 4 } : {}) });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(host.chatLoading).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    if (mode === "cancel edit") {
+      expect(beginQueuedMessageEdit(host, host.chatQueue[0]!.id)).toBe("started");
+    } else if (mode === "replacement") {
+      host.chatMessage = "Newer draft";
+    } else if (mode === "revoked") {
+      setDictationAudioEnabled(false);
+    }
+    const nextSession = mode === "replacement" ? "replacement" : sessionId;
+    history.resolve({
+      ...snapshot,
+      sessionId: nextSession,
+      sessionInfo: {
+        ...snapshot.sessionInfo,
+        sessionId: nextSession,
+        activeLeafEntryId: mode === "branch" ? "other" : "current",
+      },
+    });
+    if (mode === "cancel edit") {
+      await loading;
+      expect(send).not.toHaveBeenCalled();
+      expect(cancelQueuedMessageEdit(host)).toBe(true);
+    }
+    await Promise.all([loading, sending]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(choice).toHaveBeenCalledTimes(oversized ? 1 : 0);
+    expect(dictationAudio.available).toBe(false);
+    if (mode === "keep" || mode === "replacement" || mode === "branch") {
+      expect(host.chatMessage).toBe(mode === "replacement" ? "Newer draft" : "Original words");
+      if (mode === "branch") {
+        expect(host.chatError).toContain("Check the current branch");
+      }
+      await drain(host);
+      expect(send).not.toHaveBeenCalled();
+      return;
+    }
+    expect(send).toHaveBeenCalledOnce();
+    const sent = findChatSendPayload(host);
+    expect(sent).toMatchObject({
+      sessionId,
+      message: "Original words",
+      expectedLeafEntryId: "current",
+    });
+    expect(sent.dictationAudio).toEqual(
+      mode === "text" || mode === "revoked" ? undefined : { wavBase64: "clip" },
+    );
+  } finally {
+    if (host.chatQueuedEdit) {
+      cancelQueuedMessageEdit(host);
+    }
+    history.resolve(snapshot);
+    support.resolve({ supported: true });
+    await Promise.allSettled([loading, sending]);
+    choice.mockRestore();
+  }
+});
+
+it.each(["before support", "during support"])(
+  "drains both texts in their new order after an idle refresh %s",
+  async (timing) => {
+    const { snapshot, host, history, refresh, check, support, send } =
+      await establishedDictationChat("Dictated words");
+    send.mockResolvedValue({ status: "ok" });
+    let loading = timing === "before support" ? refresh() : undefined;
+    const recording = createDictationAudio();
+    const first = handleSendChat(host, undefined, { dictationAudio: recording });
+    let peer: ReturnType<typeof handleSendChat> | undefined;
+    try {
+      if (!loading) {
+        await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+        loading = refresh();
+      }
+      support.resolve({ supported: true });
+      await afterMicrotasks();
+      expect(host.chatLoading).toBe(true);
+      expect(host.chatQueue).toHaveLength(1);
+      host.chatMessage = "Send me first";
+      peer = handleSendChat(host);
+      await vi.waitFor(() => expect(host.chatQueue).toHaveLength(2));
+      const [original, other] = host.chatQueue;
+      expect(moveQueuedChatMessage(host, other!.id, original!.id)).toBe("moved");
+      await vi.waitFor(() => expect(requestCalls(host.request, "chat.history")).toHaveLength(2));
+      expect(send).not.toHaveBeenCalled();
+      history.resolve(snapshot);
+      await Promise.all([first, peer, loading]);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      await drain(host);
+      expect(check).toHaveBeenCalledTimes(timing === "before support" ? 0 : 1);
+      expect(host.chatMessage).toBe("");
+      expect(host.chatError).toBeFalsy();
+      expect(
+        send.mock.calls.map(([payload]) => [payload.message, Boolean(payload.dictationAudio)]),
+      ).toEqual([
+        ["Send me first", false],
+        ["Dictated words", false],
+      ]);
+      expect(host.chatQueue).toEqual([]);
+      expect(recording.available).toBe(false);
+    } finally {
+      support.resolve({ supported: true });
+      history.resolve(snapshot);
+      await Promise.allSettled([first, peer, loading]);
+    }
+  },
+);
+
 it("keeps a readiness wake that arrives while a foreground send leaves retired history", async () => {
   const { history, result, host, loading } = pendingHistory(false, { chatMessage: "Send once" });
   const delivery = vi.spyOn(chatOutboxDrainDependencies, "sendQueuedChatMessage");
