@@ -291,15 +291,12 @@ export function buildMinimaxSpeechProvider({
       }
       if (req.target === "voice-note") {
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
-        req.signal?.throwIfAborted();
         const opusBuffer = await transcodeAudioBufferToOpus({
           audioBuffer,
           inputExtension: outputFormat,
           tempPrefix: "tts-minimax-",
           timeoutMs: req.timeoutMs,
-          signal: req.signal,
         });
-        req.signal?.throwIfAborted();
         return {
           audioBuffer: opusBuffer,
           outputFormat: "opus",

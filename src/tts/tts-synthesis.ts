@@ -57,7 +57,6 @@ export async function textToSpeechCore(
             audioBuffer,
             sourceExtension: sourceExt,
             targetExtension: preferred,
-            signal: params.signal,
           });
         const outcome = await (params.signal
           ? withCommandProcessScope(convert, params.signal)

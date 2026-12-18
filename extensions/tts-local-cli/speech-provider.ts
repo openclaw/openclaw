@@ -218,9 +218,7 @@ async function synthesizeCli(
             stderr: MAX_CLI_STDERR_BYTES,
           },
           timeoutMs: config.timeoutMs,
-          signal: req.signal,
         });
-        req.signal?.throwIfAborted();
         if (result.termination === "timeout") {
           throw new Error(`CLI TTS timed out after ${config.timeoutMs}ms`);
         }
@@ -274,7 +272,6 @@ async function synthesizeCli(
         throw new Error("CLI TTS produced no output");
       };
       const speechResult = await runCli();
-      req.signal?.throwIfAborted();
       if (!telephony) {
         log.debug(
           `synthesize: format=${speechResult.actualFormat}, size=${speechResult.buffer.length}`,
@@ -311,9 +308,7 @@ async function synthesizeCli(
           rootDir: temp.dir,
           path: outputFileName,
           write: async (tempPath) => {
-            req.signal?.throwIfAborted();
-            await runFfmpeg([...args, tempPath], { signal: req.signal });
-            req.signal?.throwIfAborted();
+            await runFfmpeg([...args, tempPath]);
           },
         });
         audioBuffer = await readAudioFile(path.join(temp.dir, outputFileName));
