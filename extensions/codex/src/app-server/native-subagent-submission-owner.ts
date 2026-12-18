@@ -1066,6 +1066,7 @@ export class CodexNativeSubagentSubmissionOwner {
           previous.nativeTurnId !== submissionId &&
           this.isObserving(state, custody)
         ) {
+          this.admitTurn(state, custody, observed.turn, observed.turns, { deferPromotion: true });
           await this.dependencies.recovery
             .reconcileRegisteredChild(previous)
             .catch((error: unknown) => logRecoveryFailure(childThreadId, error));
@@ -1127,6 +1128,7 @@ export class CodexNativeSubagentSubmissionOwner {
     { receipt, owner, completionCustody }: SubmissionCustody,
     turn: JsonObject,
     history?: readonly JsonObject[],
+    options?: { deferPromotion: boolean },
   ): boolean {
     if (
       readString(turn, "id") !== receipt.submissionId ||
@@ -1155,7 +1157,7 @@ export class CodexNativeSubagentSubmissionOwner {
       return false;
     }
     const currentChild = this.dependencies.currentChild(receipt.childThreadId);
-    let queuedOnly = false;
+    let queuedOnly = options?.deferPromotion ?? false;
     if (history) {
       const current = history.findIndex(
         (entry) => readString(entry, "id") === known.assignment.nativeTurnId,
@@ -1164,7 +1166,7 @@ export class CodexNativeSubagentSubmissionOwner {
       if (current < 0 || current > target) {
         return false;
       }
-      queuedOnly = history
+      queuedOnly ||= history
         .slice(current + 1, target)
         .some((entry) => this.hasSubmission(receipt.childThreadId, readString(entry, "id")));
     }
@@ -1204,7 +1206,12 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     if (queuedOnly) {
       const completion = hasTerminalPayload && readTurnCompletion(turn, receipt.childThreadId);
-      if (!completion || isNoFinalCompletion(completion) || currentChild?.cancellationRequested) {
+      if (
+        !completion ||
+        isNoFinalCompletion(completion) ||
+        currentChild?.cancellationRequested ||
+        known.assignment.runId === runId
+      ) {
         return false;
       }
     }

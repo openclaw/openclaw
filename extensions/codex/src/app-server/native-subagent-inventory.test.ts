@@ -3723,6 +3723,66 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it("saves a queued reply before client disposal during a blocked predecessor read", async () => {
+    const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
+    const resumed = prependHistory(finalHistory("continued", "Resumed"), stopped);
+    const third = prependHistory(finalHistory("third-turn", "Third reply"), resumed);
+    const waiting = holdHistory(client, { first: third });
+    const blocked = vi.fn();
+    void waiting.entered.then(blocked);
+    const release = createDeferred<void>();
+    const saving = vi.fn();
+    const committed = vi.fn();
+    interceptMutation(f, async (mutation, commit) => {
+      if (
+        mutation.kind === "record-native-subagent-assignment" &&
+        mutation.assignment.nativeTurnId === "third-turn" &&
+        mutation.assignment.recordedCompletion
+      ) {
+        saving(mutation.assignment.recordedCompletion.result);
+        await release.promise;
+        const applied = await commit();
+        committed(applied);
+        return applied;
+      }
+      return commit();
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(2000);
+    } finally {
+      client.close();
+      release.resolve();
+    }
+    try {
+      expect(blocked).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(committed).toHaveBeenCalledExactlyOnceWith(true));
+      expect(saving).toHaveBeenCalledExactlyOnceWith("Third reply");
+      expect(
+        (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn")
+          ?.recordedCompletion?.result,
+      ).toBe("Third reply");
+      expect(f.deliver).not.toHaveBeenCalled();
+    } finally {
+      waiting.history.resolve(stopped);
+      parent.closeCaller();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const full = prependHistory(threadRead({ turnId: "third-turn" }), resumed);
+    const peer = createClient();
+    onTestFinished(() => peer.close());
+    peer.setThreadRead("child-thread", full);
+    const next = await f.settle(peer);
+    onTestFinished(() => next.closeCaller());
+    await vi.waitFor(() =>
+      expect(f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result])).toEqual([
+        ["codex-thread:child-thread:turn:followup-turn", "Resumed"],
+        ["codex-thread:child-thread:turn:third-turn", "Third reply"],
+      ]),
+    );
+    expect(await f.assignments()).toEqual([]);
+    expect(storedReceipts(f)).toEqual([]);
+  });
+
   it.each(["empty", "omitted", "revoked", "failed after revoke", "revoked then closed"] as const)(
     "keeps the queued reply behind a resumed turn across client disposal (%s)",
     async (scenario) => {

@@ -2145,12 +2145,15 @@ it.each(["ordered", "missing", "earlier", "reversed"] as const)(
       runtime,
     } = await startQueuedWorker();
     if (snapshot !== "ordered") {
+      const stale =
+        threadRead({ turnId: "turn-c", result: "unverified reply", resultPhase: "final_answer" })
+          .thread.turns ?? [];
       history.thread.turns =
         snapshot === "missing"
-          ? [...a, ...c]
+          ? [...a, ...stale]
           : snapshot === "earlier"
-            ? [...a, ...c, ...b]
-            : [...b, ...a, ...c];
+            ? [...a, ...stale, ...b]
+            : [...b, ...a, ...stale];
       await vi.advanceTimersByTimeAsync(4_000);
       expect(read).toHaveBeenCalled();
       expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
