@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { makeClient } from "../node-registry.test-helpers.js";
 import { SerializedJsonArray } from "../serialized-json.js";
 import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -126,7 +127,30 @@ it.each(["ready", "busy", "failed"] as const)(
         );
         expect(subscribers.get(scope.sessionKey)).toEqual(new Set([client.connId]));
         expect(subscribers.getLiveToolOutput(scope.sessionKey)).toEqual(new Set([client.connId]));
-        subscribers.unsubscribe(client.connId, scope.sessionKey, "foreground");
+        if (outcome === "ready") {
+          const phone = makeClient("phone-connection", "phone");
+          const subscribe = vi.fn<RespondFn>();
+          await handleGatewayRequest({
+            req: {
+              type: "req",
+              id: "phone-chat",
+              method: "sessions.messages.subscribe",
+              params: { key: scope.sessionKey },
+            },
+            client,
+            context,
+            respond: subscribe,
+            isWebchatConnect: () => false,
+            personalNodeSubscriptionOwner: phone,
+            extraHandlers: sessionSubscriptionHandlers,
+          });
+          expect(subscribe.mock.calls[0]?.[0]).toBe(true);
+          subscribers.unsubscribe(client.connId, scope.sessionKey, "foreground");
+          expect(subscribers.get(scope.sessionKey)).toEqual(new Set([client.connId]));
+          subscribers.unsubscribePersonalNode(phone);
+        } else {
+          subscribers.unsubscribe(client.connId, scope.sessionKey, "foreground");
+        }
         expect(subscribers.get(scope.sessionKey).size).toBe(0);
         expect(subscribers.getLiveToolOutput(scope.sessionKey).size).toBe(0);
       } finally {

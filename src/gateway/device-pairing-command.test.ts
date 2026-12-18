@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { approveNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import {
   getPairedDevice,
@@ -194,5 +195,98 @@ it("preserves manual pairing authorization, scope ceiling, and lifecycle for com
     } finally {
       stop();
     }
+  });
+});
+
+it("keeps another person's personal device out of a non-admin pairing command", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const phone = loadDeviceIdentity("command-personal-phone");
+    const enrollment = await requestDevicePairing({
+      deviceId: phone.identity.deviceId,
+      publicKey: phone.publicKey,
+      role: "node",
+      scopes: [],
+    });
+    await expect(
+      approveDevicePairing(enrollment.request.requestId, {
+        callerScopes: ["operator.read", "operator.write"],
+        personalNode: {
+          profileId: "phone-owner",
+          deviceId: phone.identity.deviceId,
+          publicKey: phone.publicKey,
+        },
+      }),
+    ).resolves.toMatchObject({ status: "approved" });
+    const upgrade = (
+      await requestDevicePairing({
+        deviceId: phone.identity.deviceId,
+        publicKey: phone.publicKey,
+        role: "operator",
+        scopes: ["operator.read"],
+      })
+    ).request.requestId;
+    const context = createDirectChatContext();
+    const create = (profileId: string, scopes: string[], channelOwner = false) => {
+      const pairing = createCommandDevicePairing({
+        operatorAuthority: createAdmittedRunOperatorAuthority({
+          profileId,
+          canonicalIdentity: null,
+          scopes,
+          grant: decideTurnGrant(scopes),
+          authPolicy: { grantGeneration: "test", authMethod: "trusted-proxy" },
+        }),
+        channelOwner,
+        resolveGatewayContext: () => context,
+        assertCurrent: () => {},
+      });
+      if (!pairing) {
+        throw new Error("Expected pairing capability");
+      }
+      return pairing;
+    };
+    const lists = async (pairing: PluginCommandDevicePairingV1) => {
+      const listed = await pairing.list();
+      return {
+        pending: listed.pending.some((entry) => entry.requestId === upgrade),
+        paired: listed.paired.some((entry) => entry.deviceId === phone.identity.deviceId),
+      };
+    };
+    const manager = create("pairing-manager", ["operator.read", "operator.pairing"]);
+    expect(await lists(manager)).toEqual({ pending: false, paired: false });
+    await expect(manager.approve(upgrade)).rejects.toThrow("device pairing approval denied");
+    await expect(manager.reject(upgrade)).rejects.toThrow("device pairing rejection denied");
+    expect(await getPendingDevicePairing(upgrade)).not.toBeNull();
+    expect(await lists(create("phone-owner", ["operator.read", "operator.pairing"]))).toEqual({
+      pending: true,
+      paired: true,
+    });
+    expect(await lists(create("an-admin", ["operator.admin"]))).toEqual({
+      pending: true,
+      paired: true,
+    });
+    const unadmitted = (
+      operatorAuthority?: Parameters<typeof createCommandDevicePairing>[0]["operatorAuthority"],
+    ) =>
+      createCommandDevicePairing({
+        operatorAuthority,
+        resolveGatewayContext: () => context,
+        assertCurrent: () => {},
+      });
+    expect(unadmitted()).toBeUndefined();
+    expect(
+      unadmitted(
+        createAdmittedRunOperatorAuthority({
+          profileId: "reader",
+          canonicalIdentity: null,
+          scopes: ["operator.read"],
+          grant: decideTurnGrant(["operator.read"]),
+          authPolicy: { grantGeneration: "test", authMethod: "trusted-proxy" },
+        }),
+      ),
+    ).toBeUndefined();
+    const owner = create("channel-owner", ["operator.read"], true);
+    expect(await lists(owner)).toEqual({ pending: true, paired: true });
+    await expect(owner.reject(upgrade)).resolves.toMatchObject({ requestId: upgrade });
+    expect(await getPendingDevicePairing(upgrade)).toBeNull();
   });
 });

@@ -3,11 +3,12 @@ import {
   getSessionActorStorageBinding,
 } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { SystemPresence } from "../infra/system-presence.js";
+import { getSystemPresencePersonalOwner, type SystemPresence } from "../infra/system-presence.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { READ_SCOPE, SESSION_READ_SCOPE } from "./operator-scopes.js";
 import { isGatewayClientProfilePending } from "./server-methods/gateway-client-identity.js";
+import { canAccessPersonalNode } from "./server-methods/nodes-policy.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { resolveSessionEventAgentScope } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
@@ -43,6 +44,7 @@ export function createPresenceRecipientProjection(params: {
   >;
 }): (client: GatewayClient | null) => SystemPresence[] {
   const keys = [...new Set(params.presence.flatMap((row) => row.watchedSessions ?? []))];
+  const personalOwners = params.presence.map(getSystemPresencePersonalOwner);
   const memory = getSessionActorStorageBinding({});
   const memoryOwners = new Map<string, ReturnType<typeof captureSessionActorStorageOwner>>();
   for (const key of keys) {
@@ -93,7 +95,13 @@ export function createPresenceRecipientProjection(params: {
     if (!fullDetail && !operatorScopeSatisfied(SESSION_READ_SCOPE, scopes)) {
       return [];
     }
-    const detail = fullDetail ? "full" : "person";
+    const hidden = new Set<number>();
+    for (const [index, owner] of personalOwners.entries()) {
+      if (owner && !canAccessPersonalNode(owner, client)) {
+        hidden.add(index);
+      }
+    }
+    const detail = `${fullDetail ? "full" : "person"}:${[...hidden].join(",")}`;
     const cfg = params.projection?.getPolicyConfig() ?? params.cfg;
     if (routingConfig !== cfg) {
       routingConfig = cfg;
@@ -151,17 +159,19 @@ export function createPresenceRecipientProjection(params: {
     const signature = `${detail}:${indexes.join(",")}`;
     let view = views.get(signature);
     if (!view) {
-      view = params.presence.map((row) => {
-        if (!fullDetail) {
-          return projectPersonPresence(row, visible);
-        }
-        if (!row.watchedSessions) {
-          return row;
-        }
-        const watchedSessions = row.watchedSessions.filter((key) => visible.has(key));
-        const { watchedSessions: _watchedSessions, ...person } = row;
-        return watchedSessions.length ? { ...person, watchedSessions } : person;
-      });
+      view = params.presence
+        .filter((_row, index) => !hidden.has(index))
+        .map((row) => {
+          if (!fullDetail) {
+            return projectPersonPresence(row, visible);
+          }
+          if (!row.watchedSessions) {
+            return row;
+          }
+          const watchedSessions = row.watchedSessions.filter((key) => visible.has(key));
+          const { watchedSessions: _watchedSessions, ...person } = row;
+          return watchedSessions.length ? Object.assign(person, { watchedSessions }) : person;
+        });
       views.set(signature, view);
     }
     if (audience !== undefined) {

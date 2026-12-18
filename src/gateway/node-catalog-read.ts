@@ -89,6 +89,7 @@ function compareKnownNodes(left: NodeListNode, right: NodeListNode): number {
 
 type CatalogView = "nodes" | "environments" | "worker-environments";
 type PreparedNodeCatalog = {
+  personalOwners: ReadonlyMap<string, string | undefined>;
   nodes: readonly NodeListNode[];
   connectedNodes: readonly NodeSession[];
 };
@@ -168,6 +169,9 @@ export async function readKnownNodeCatalog(
     const catalog: NodeListNode[] = [];
     for (const nodeId of nodeIds) {
       const devicePairing = devicePairingById.get(nodeId);
+      if (view !== "nodes" && devicePairing?.tokens?.node?.person?.profileId) {
+        continue;
+      }
       const approved = nodePairingById.get(nodeId);
       const nodePairing = approved?.node;
       const live = liveById.get(nodeId);
@@ -286,6 +290,9 @@ export async function readKnownNodeCatalog(
       });
     }
     result = Object.freeze({
+      personalOwners: new Map(
+        pairing.paired.map((device) => [device.deviceId, device.tokens?.node?.person?.profileId]),
+      ),
       nodes: freezeJsonSnapshot(structuredClone(catalog.toSorted(compareKnownNodes))),
       connectedNodes: Object.freeze(prepared.connectedNodes),
     });

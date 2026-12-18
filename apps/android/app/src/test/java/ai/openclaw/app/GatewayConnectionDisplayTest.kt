@@ -62,6 +62,19 @@ class GatewayConnectionDisplayTest {
     assertSame(nodeProblem, display.problem)
   }
 
+  @Test
+  fun conflictingPairingRequestsLeaveTheManualCommandWithoutAnExactId() {
+    val operator = problem("PAIRING_REQUIRED").copy(requestId = "operator-request")
+    val node = problem("PAIRING_REQUIRED").copy(requestId = "merged-request", recommendedNextStep = "wait_then_retry")
+
+    fun display(nodeProblem: GatewayConnectionProblem?) = gatewayConnectionDisplay(false, false, "Operator approval required", "Node approval required", operator, nodeProblem)
+
+    assertEquals(operator.copy(requestId = null), display(node).problem)
+    assertEquals("merged-request", node.requestId)
+    assertSame(operator, display(null).problem)
+    assertSame(operator, display(node.copy(requestId = operator.requestId)).problem)
+  }
+
   private fun problem(code: String): GatewayConnectionProblem =
     GatewayConnectionProblem(
       code = code,

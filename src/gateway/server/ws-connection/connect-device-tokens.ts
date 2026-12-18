@@ -3,7 +3,7 @@ import { resolveAuthenticatedDeviceTokenIdentity } from "../../../infra/device-p
 import { deviceAuthTokenForWire } from "../../../infra/device-pairing-token-utils.js";
 import { ensureDeviceToken, revokeDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import { getPairedDevice } from "../../../infra/device-pairing.js";
-import type { DeviceAuthToken, PairedDevice } from "../../../infra/device-pairing.types.js";
+import type { DeviceOperatorPerson, PairedDevice } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
 import { captureGatewayCredentialAuthPolicy } from "../../auth-policy.js";
 import { retireSupersededDeviceTokenClients } from "../../device-token-client-lifecycle.js";
@@ -25,7 +25,7 @@ import type {
   DeviceAuthorizedGatewayConnect,
 } from "./message-handler-types.js";
 
-type DeviceTokenInputs = Pick<
+type DeviceTokenInputs = { personalNodeOwnerProfileId?: string } & Pick<
   AuthenticatedGatewayConnect,
   | "role"
   | "device"
@@ -58,7 +58,7 @@ type DeviceTokenContext = Pick<
 async function issueGatewayConnectDeviceTokens(params: {
   state: DeviceTokenInputs;
   scopes: string[];
-  person?: DeviceAuthToken["person"];
+  person?: DeviceOperatorPerson;
   hasApprovedDeviceBaseline: boolean;
   issueToTrustedProxyCliUi: boolean;
   isIssuanceCurrent: () => boolean;
@@ -88,7 +88,10 @@ async function issueGatewayConnectDeviceTokens(params: {
   const nodePrincipal = role === "node" ? state.authResult.openclawId : undefined;
   const trustedProxyCliUi = params.issueToTrustedProxyCliUi && !isBrowserOperatorUi && !isWebchat;
   const issuedDeviceGrant =
-    (!trustedProxyAuthOk || trustedProxyCliUi || params.person) &&
+    (!trustedProxyAuthOk ||
+      trustedProxyCliUi ||
+      params.person ||
+      state.personalNodeOwnerProfileId) &&
     device &&
     hasApprovedDeviceBaseline
       ? await ensureDeviceToken({
@@ -98,7 +101,7 @@ async function issueGatewayConnectDeviceTokens(params: {
           authenticatedToken: state.authResult.deviceTokenPerson
             ? (state.authenticatedDeviceToken ?? "")
             : undefined,
-          person: params.person,
+          ...(params.person ? { person: params.person } : {}),
           issuer: sharedGatewayAuthIssuer,
           approval:
             nodePrincipal?.kind === "node" && nodePrincipal.authority

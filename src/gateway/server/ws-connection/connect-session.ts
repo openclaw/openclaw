@@ -39,6 +39,7 @@ import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
 import { operatorRoleSubject } from "../../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../../operator-role-policy.js";
+import { preparePersonalNodeConnectOwner } from "../../personal-node-connect-owner.js";
 import {
   buildPluginNodeCapabilityScopedHostUrl,
   indexPluginNodeCapabilitySurfaces,
@@ -283,6 +284,27 @@ export async function attachAuthenticatedGatewayConnect(
   const preparedProfile = profileAdmission.prepared;
   const authenticatedUserProfile =
     remoteIngressPrincipal?.authenticatedUserProfile ?? preparedProfile?.profile;
+  let mergedNodeOwner: Awaited<ReturnType<typeof preparePersonalNodeConnectOwner>>;
+  if (
+    state.personalNodeOwnerProfileId &&
+    authenticatedUserProfile &&
+    authenticatedUserProfile.profileId !== state.personalNodeOwnerProfileId
+  ) {
+    try {
+      mergedNodeOwner = await preparePersonalNodeConnectOwner(
+        state.personalNodeOwnerProfileId,
+        authenticatedUserProfile.profileId,
+      );
+    } catch (error) {
+      await rejectUnavailableProfileConnect(context, error);
+      return;
+    }
+    if (!mergedNodeOwner) {
+      await rejectNodePairing("personal node belongs to another account");
+      return;
+    }
+    state.personalNodeOwnerProfileId = mergedNodeOwner.profileId;
+  }
   const scopesStartedAt = performance.now();
   const rolePolicy = remoteIngressPrincipal
     ? remoteIngressPrincipal.operatorRolePolicy
@@ -324,7 +346,9 @@ export async function attachAuthenticatedGatewayConnect(
     return;
   }
   const pluginSurfaceUrls: Record<string, string> = {};
-  const pluginNodeCapabilitySurfaces = indexPluginNodeCapabilitySurfaces(pluginNodeCapabilities);
+  const pluginNodeCapabilitySurfaces = indexPluginNodeCapabilitySurfaces(
+    state.personalNodeOwnerProfileId ? [] : pluginNodeCapabilities,
+  );
   const pendingPluginNodeCapabilities: Array<{
     surface: PluginNodeCapabilitySurface;
     capability: string;
@@ -392,6 +416,9 @@ export async function attachAuthenticatedGatewayConnect(
     authenticatedOperator && connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
   const controlUiAdmin = authenticatedControlUi && scopes.includes(ADMIN_SCOPE);
   const internal: NonNullable<GatewayWsClient["internal"]> = {
+    ...(state.personalNodeOwnerProfileId
+      ? { personalNodeOwnerProfileId: state.personalNodeOwnerProfileId }
+      : {}),
     ...(isLocalClient ? { isLocalClient: true as const } : {}),
     ...(isLocalBackendClient ? { localBackendClient: true as const } : {}),
     ...(context.handler.ingressAttribution.kind === "openclaw-id-tunnel"
@@ -527,7 +554,9 @@ export async function attachAuthenticatedGatewayConnect(
     if (
       !currentPairingState ||
       currentPairingState.identity.key !== admittedNodePairing.identity.key ||
-      currentPairingState.generation?.key !== admittedNodePairing.generation?.key
+      currentPairingState.generation?.key !== admittedNodePairing.generation?.key ||
+      (currentPairingState.generation &&
+        currentPairingState.generation.personalOwnerProfileId !== state.personalNodeOwnerProfileId)
     ) {
       await rejectNodePairing("node pairing changed during connect", {
         deviceId: admittedNodePairing.identity.nodeId,
@@ -572,7 +601,10 @@ export async function attachAuthenticatedGatewayConnect(
     await rejectGatewayConnectOperatorAccess(context, error);
     return;
   }
-  if (!profileLifecycle.isCurrent(preparedProfile)) {
+  if (
+    !profileLifecycle.isCurrent(preparedProfile) ||
+    (mergedNodeOwner && !mergedNodeOwner.isCurrent())
+  ) {
     await rejectUnavailableProfileConnect(
       context,
       new Error("Gateway profile changed before registration"),

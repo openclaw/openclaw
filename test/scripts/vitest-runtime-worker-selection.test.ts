@@ -33,6 +33,7 @@ const agentCommand = "src/commands/agent.test.ts";
 const pluginVersionDrift =
   "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts";
 const unitSrc = "test/vitest/vitest.unit-src.config.ts";
+const personalEnrollment = "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts";
 const configPatch = "src/gateway/server.config-patch.test.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
@@ -108,6 +109,7 @@ it.each<ReturnType<typeof runtimeWorkers> & { env?: NodeJS.ProcessEnv; pattern?:
     runtimeWorkers("CI status text", unitSrc, [statusText]),
     runtimeWorkers("aggregate recap freshness", gatewayAggregate, [recapFreshness]),
     runtimeWorkers("Gateway lifecycle", gatewayServer, gatewayLifecycle),
+    runtimeWorkers("personal enrollment", gatewayServer, [personalEnrollment]),
     runtimeWorkers("Gateway scope matrix", gatewayServer, [scopeMatrix]),
     runtimeWorkers("Gateway stop follow-up", gatewayServer, [stopFollowup]),
     runtimeWorkers("Gateway runtime proofs", gatewayAggregate, gatewayRuntimeProofs),
@@ -261,6 +263,12 @@ it.each([
   { targets: [googleMeetStartup], extraArgs: false, preset: "runtime" },
   { targets: [googleMeetStartup, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [googleMeetStartup], extraArgs: true, preset: "full" },
+  { targets: [personalEnrollment], extraArgs: false, preset: "runtime" },
+  { targets: [`./${personalEnrollment}`], extraArgs: false, preset: "runtime" },
+  { targets: [personalEnrollment.replaceAll("/", "\\")], extraArgs: false, preset: "runtime" },
+  { targets: [`./${changedLanes}`], extraArgs: false, preset: "tooling" },
+  { targets: [], extraArgs: false, preset: "full" },
+  { targets: [personalEnrollment, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [changedLanes], extraArgs: false, preset: "tooling" },
   { targets: [changedLanes, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [changedLanes], extraArgs: true, preset: "full" },

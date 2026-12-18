@@ -3,7 +3,7 @@ import { getPublishedPairedDeviceTokenGrant } from "../infra/device-pairing-publ
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { isDeviceTokenIssuerCurrent } from "../infra/device-pairing-token-policy.js";
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
-import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
+import type { DeviceOperatorPerson } from "../infra/device-pairing.types.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
@@ -13,7 +13,7 @@ export type PairedDeviceAccessReference = {
   scopes: string[];
 };
 export type PairedDeviceAccess = PairedDeviceAccessReference & {
-  authPolicy?: NonNullable<DeviceAuthToken["person"]>["authPolicy"];
+  authPolicy?: DeviceOperatorPerson["authPolicy"];
 };
 
 export function resolvePairedDeviceAccessGrant(

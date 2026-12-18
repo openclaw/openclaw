@@ -34,7 +34,13 @@ export async function prepareVitestWorkerCache(preset: VitestWorkerPreset = "ful
 
 if (import.meta.main) {
   try {
-    await prepareVitestWorkerCache();
+    const targets = process.argv.slice(2);
+    const preset = targets.length
+      ? (await import("./lib/vitest-runtime-selection.mts")).resolveCiVitestWorkerPreset(
+          targets.map((target) => ({ target })),
+        )
+      : "full";
+    await prepareVitestWorkerCache(preset);
   } catch (error) {
     console.error(error);
     process.exitCode = 1;

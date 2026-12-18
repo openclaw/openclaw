@@ -3320,6 +3320,7 @@
     {"path":"apps/ios/Sources/Gateway/DeepLinkAgentPromptAlert.swift","kind":"ui-call","surface":"apple","id":"native.apple.addaba7d7374d016","source":"Cancel"},
     {"path":"apps/ios/Sources/Gateway/DeepLinkAgentPromptAlert.swift","kind":"ui-call","surface":"apple","id":"native.apple.4bf71fe3e547a4ed","source":"Run"},
     {"path":"apps/ios/Sources/Gateway/DeepLinkAgentPromptAlert.swift","kind":"ui-call","surface":"apple","id":"native.apple.5e753074f38db79e","source":"Run OpenClaw agent?"},
+    {"path":"apps/ios/Sources/Gateway/DeepLinkAgentPromptAlert.swift","kind":"ui-localized-call-multiline","surface":"apple","id":"native.apple.2abac5b3ea9c87c5","source":"Message:\n%1$@\n\nSession:\n%2$@\n\nURL:\n%3$@"},
     {"path":"apps/ios/Sources/Gateway/DeepLinkAgentPromptAlert.swift","kind":"ui-localized-call-multiline","surface":"apple","id":"native.apple.b89529ccffe62e45","source":"Message:\n%1$@\n\nURL:\n%2$@"},
     {"path":"apps/ios/Sources/Voice/TalkModeManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.9c581c70331a03b1","source":"Aborted"},
     {"path":"apps/ios/Sources/Voice/TalkModeManager.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.19464c6d29546e0f","source":"Chat error"},

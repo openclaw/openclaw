@@ -158,22 +158,29 @@ export function createGatewayConnectProfileLifecycle(
 
 async function resolveAuthenticatedProfile(
   profileId: string,
-  updatedAt: number,
+  updatedAt: number | undefined,
   assertCurrent?: () => void,
   recordTiming?: GatewayConnectPhaseContext["recordAttachTiming"],
 ) {
   assertCurrent?.();
   const authorityStartedAt = performance.now();
-  const authority = await prepareUserProfileRoleAuthority(profileId);
+  const authority =
+    updatedAt === undefined
+      ? await prepareUserProfileRoleAuthority(profileId, { includeProfile: true })
+      : await prepareUserProfileRoleAuthority(profileId);
   recordTiming?.("profileAuthorityMs", authorityStartedAt);
   assertCurrent?.();
   if (!authority?.isCurrent()) {
     throw new Error("Gateway profile changed during acquisition");
   }
+  const profileUpdatedAt = updatedAt ?? authority.listItem?.updatedAt;
+  if (profileUpdatedAt === undefined) {
+    throw new Error("Gateway profile metadata unavailable");
+  }
   const projectionStartedAt = performance.now();
   const { id, displayName, avatarRevision, hasAvatar } = authority.display;
   const prepared = {
-    profile: { profileId: id, displayName, avatarRevision, hasAvatar, updatedAt },
+    profile: { profileId: id, displayName, avatarRevision, hasAvatar, updatedAt: profileUpdatedAt },
     authority,
     recipient: {
       profileId: authority.profileId,
@@ -195,7 +202,10 @@ export async function resolveGatewayConnectProfileAdmission(params: {
     Parameters<typeof rejectUnavailableProfileConnect>[0] & {
       handler: Pick<GatewayConnectPhaseContext["handler"], "connId" | "logWsControl">;
     };
-  state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod"> &
+  state: Pick<
+    DeviceAuthorizedGatewayConnect,
+    "authResult" | "role" | "authMethod" | "personalNodeOwnerProfileId"
+  > &
     Partial<
       Pick<DeviceAuthorizedGatewayConnect, "isBrowserOperatorUi" | "isWebchat" | "isNativeAppUi">
     >;
@@ -208,7 +218,7 @@ export async function resolveGatewayConnectProfileAdmission(params: {
   assertCurrent?: () => void;
 }): Promise<{ ok: true; prepared?: PreparedConnectProfile } | { ok: false }> {
   const { context, state, ownerProfileExpected, authenticatedUserId } = params;
-  if (state.authResult.deviceTokenPerson) {
+  if (state.role === "operator" && state.authResult.deviceTokenPerson) {
     try {
       const prepared = await resolveAuthenticatedProfile(
         state.authResult.deviceTokenPerson.profileId,
@@ -219,6 +229,20 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       if (prepared.profile.profileId !== state.authResult.deviceTokenPerson.profileId) {
         throw new Error("Personal device credential identity changed");
       }
+      return { ok: true, prepared };
+    } catch (error) {
+      await rejectUnavailableProfileConnect(context, error);
+      return { ok: false };
+    }
+  }
+  if (state.personalNodeOwnerProfileId && !authenticatedUserId) {
+    try {
+      const prepared = await resolveAuthenticatedProfile(
+        state.personalNodeOwnerProfileId,
+        undefined,
+        params.assertCurrent,
+        context.recordAttachTiming,
+      );
       return { ok: true, prepared };
     } catch (error) {
       await rejectUnavailableProfileConnect(context, error);
@@ -247,6 +271,7 @@ export async function resolveGatewayConnectProfileAdmission(params: {
     }
   }
   const profileRequired =
+    Boolean(state.personalNodeOwnerProfileId) ||
     Boolean(state.authResult.delegation) ||
     Boolean(state.role === "operator" && isPersonalCredentialUi(state) && authenticatedUserId) ||
     isNamedOperatorRoleEnforcementEnabled(context.configSnapshot) ||
@@ -330,11 +355,12 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       `user profile resolution failed conn=${context.handler.connId} user=${formatForLog(authenticatedUserId)}: ${formatForLog(error)}`,
     );
     if (
-      !ownerProfileExpected &&
-      profileRequired &&
-      state.role === "operator" &&
-      state.authMethod !== "token" &&
-      state.authMethod !== "password"
+      state.personalNodeOwnerProfileId ||
+      (!ownerProfileExpected &&
+        profileRequired &&
+        state.role === "operator" &&
+        state.authMethod !== "token" &&
+        state.authMethod !== "password")
     ) {
       await rejectUnavailableProfileConnect(context, error);
       return { ok: false };

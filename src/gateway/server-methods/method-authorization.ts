@@ -71,6 +71,15 @@ function authorizeGatewayMethodScopes(
   return scopeAuth;
 }
 
+const PERSONAL_NODE_METHODS = new Set([
+  "node.event",
+  "node.invoke.result",
+  "node.invoke.progress",
+  "node.pending.pull",
+  "node.pending.ack",
+  "node.pending.drain",
+]);
+
 export function authorizeGatewayMethod(
   method: string,
   client: GatewayRequestOptions["client"],
@@ -116,7 +125,12 @@ export function authorizeGatewayMethod(
     return { error: errorShape(ErrorCodes.INVALID_REQUEST, `unauthorized role: ${role}`) };
   }
   if (role === "node") {
-    return { error: null };
+    return {
+      error:
+        client.internal?.personalNodeOwnerProfileId && !PERSONAL_NODE_METHODS.has(method)
+          ? errorShape(ErrorCodes.FORBIDDEN, "personal nodes cannot provide shared infrastructure")
+          : null,
+    };
   }
   if (client.invalidated) {
     return {

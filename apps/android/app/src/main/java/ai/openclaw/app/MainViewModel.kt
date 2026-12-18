@@ -523,6 +523,7 @@ class MainViewModel internal constructor(
   val desktopObserveAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.desktopObserveAvailable }
   val isNodeConnected: StateFlow<Boolean> = runtimeState(initial = false) { it.nodeConnected }
+  val isPersonalNode: StateFlow<Boolean> = runtimeState(initial = false) { it.nodeIsPersonal }
   val nodeCapabilityApproval: StateFlow<GatewayNodeCapabilityApproval> =
     runtimeState(initial = GatewayNodeCapabilityApproval.Loading) { it.nodeCapabilityApproval }
   val nodeApprovalAction: StateFlow<GatewayNodeApprovalActionState> =

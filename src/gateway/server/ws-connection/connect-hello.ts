@@ -119,6 +119,7 @@ export async function sendGatewayHello(
     handoffBootstrapProfile,
     deviceToken,
     bootstrapDeviceTokens,
+    personalNodeOwnerProfileId,
   } = state;
   const authenticatedPrincipal = authResult.user
     ? (authenticatedUserProfileId ?? authResult.user)
@@ -323,6 +324,7 @@ export async function sendGatewayHello(
       ...(role === "operator"
         ? { roleAllowsAdmin: !rolePolicy || rolePolicy.scopes.includes(ADMIN_SCOPE) }
         : {}),
+      ...(role === "node" && personalNodeOwnerProfileId ? { personalNode: true as const } : {}),
       ...(sessionCap !== undefined ? { sessionCap } : {}),
       ...(profileActivityViewerId !== undefined ? { profileActivityViewerId } : {}),
       ...(recoveryScope ? { recoveryScope } : {}),

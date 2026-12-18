@@ -1,4 +1,5 @@
 import type { DeviceAuthToken } from "../../infra/device-pairing.js";
+import { canAccessPersonalNode } from "./nodes-policy.js";
 import type { GatewayClient } from "./types.js";
 
 export type DeviceSessionAuthz = {
@@ -39,6 +40,24 @@ export function deniesCrossDeviceManagement(authz: DeviceManagementAuthz): boole
     authz.callerDeviceId !== authz.normalizedTargetDeviceId &&
     !authz.isAdminCaller,
   );
+}
+
+export function deniesPersonalNodeManagement(
+  client: GatewayClient | null,
+  device: { tokens?: Record<string, DeviceAuthToken> } | null | undefined,
+): boolean {
+  return !canAccessPersonalNode(device?.tokens?.node?.person?.profileId, client);
+}
+
+export type PersonalNodeReach = (
+  device: { tokens?: Record<string, DeviceAuthToken> } | null | undefined,
+) => boolean;
+
+export function personalNodeReachForProfile(profileId: string): PersonalNodeReach {
+  return (device) => {
+    const owner = device?.tokens?.node?.person?.profileId;
+    return !owner || owner === profileId;
+  };
 }
 
 export function deniesDeviceTokenRoleManagement(

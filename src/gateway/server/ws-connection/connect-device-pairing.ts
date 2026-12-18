@@ -697,9 +697,11 @@ export async function authorizeGatewayConnectDevice(
     return undefined;
   }
 
+  const personalNodeOwnerProfileId =
+    role === "node" ? pairedDeviceForTokens?.tokens?.node?.person?.profileId : undefined;
   const prepareDeviceTokens = createGatewayConnectDeviceTokenPreparation(
     context,
-    { ...state, scopes, handoffBootstrapProfile },
+    { ...state, scopes, handoffBootstrapProfile, personalNodeOwnerProfileId },
     hasServerApprovedDeviceTokenBaseline,
     pairedDeviceForTokens,
   );
@@ -713,5 +715,6 @@ export async function authorizeGatewayConnectDevice(
     scopes,
     handoffBootstrapProfile,
     ...tokens,
+    personalNodeOwnerProfileId,
   };
 }

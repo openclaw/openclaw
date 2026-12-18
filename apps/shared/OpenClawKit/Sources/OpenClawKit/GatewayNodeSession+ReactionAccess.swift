@@ -7,6 +7,7 @@ public struct GatewayReactionAccessFacts: Sendable {
     public let scopes: Set<String>?
     public let roleAllowsAdmin: Bool?
     public let sessionCap: String?
+    public let personalNode: Bool
     public let methods: Set<String>?
     public let connectionID: String?
     public internal(set) var userID: String?
@@ -17,6 +18,7 @@ public struct GatewayReactionAccessFacts: Sendable {
         self.scopes = hello.advertisedOperatorScopes()
         self.roleAllowsAdmin = hello.auth["roleAllowsAdmin"]?.value as? Bool
         self.sessionCap = hello.auth["sessionCap"]?.stringValue
+        self.personalNode = hello.auth["personalNode"]?.value as? Bool == true
         self.methods = hello.advertisedServerMethods()
         self.connectionID = hello.server["connId"]?.stringValue
         if let connectionID = hello.server["connId"]?.stringValue,
@@ -32,6 +34,10 @@ public struct GatewayReactionAccessFacts: Sendable {
 }
 
 extension GatewayNodeSession {
+    public func connectedAsPersonalNode() -> Bool {
+        self.reactionAccess?.personalNode == true
+    }
+
     public func currentReactionAccess(ifCurrentRoute route: GatewayNodeSessionRoute) async
         -> GatewayReactionAccessFacts?
     {

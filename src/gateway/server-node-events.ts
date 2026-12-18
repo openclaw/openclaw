@@ -12,6 +12,7 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { updatePairedDevicePresence } from "../infra/device-pairing.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
@@ -62,6 +63,10 @@ const NODE_PRESENCE_PERSIST_MIN_INTERVAL_MS = 60_000;
 const MAX_RECENT_NODE_PRESENCE_KEYS = 1024;
 
 const recentVoiceTranscripts = new Map<string, { fingerprint: string; ts: number }>();
+const personalVoiceReservations = new Map<
+  string,
+  { fingerprint: string; ts: number; idempotencyKey: string }
+>();
 type VoiceTranscriptReservationAdmission = { work: Promise<unknown> } | null;
 type VoiceTranscriptReservation = {
   fingerprint: string;
@@ -112,19 +117,67 @@ function resolveVoiceTranscriptFingerprint(obj: Record<string, unknown>, text: s
   return `text:${text}`;
 }
 
-function shouldDropDuplicateVoiceTranscript(params: {
-  sessionKey: string;
-  fingerprint: string;
-  now: number;
-}): boolean {
+type VoiceTranscriptReceipt = { sessionKey: string; fingerprint: string; now: number };
+
+function isRecentVoiceTranscript(params: VoiceTranscriptReceipt): boolean {
   const previous = recentVoiceTranscripts.get(params.sessionKey);
-  if (
+  return Boolean(
     previous &&
     previous.fingerprint === params.fingerprint &&
-    params.now - previous.ts <= VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS
-  ) {
+    params.now - previous.ts <= VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS,
+  );
+}
+
+function shouldDropDuplicateVoiceTranscript(params: VoiceTranscriptReceipt): boolean {
+  if (isRecentVoiceTranscript(params)) {
     return true;
   }
+  recordVoiceTranscript(params);
+  return false;
+}
+
+export async function reservePersonalVoiceTranscript(params: {
+  cfg: OpenClawConfig;
+  nodeId: string;
+  payload: Record<string, unknown>;
+  text: string;
+  sessionKey: string;
+}): Promise<{ idempotencyKey: string; release: () => void }> {
+  const { canonicalKey } = await loadGatewaySessionEntryReadOnlyInWorker({
+    cfg: params.cfg,
+    key: params.sessionKey,
+    excludeInternalEffects: true,
+  });
+  const fingerprint = resolveVoiceTranscriptFingerprint(params.payload, params.text);
+  const now = Date.now();
+  const reservationKey = JSON.stringify([params.nodeId, canonicalKey]);
+  const previous = personalVoiceReservations.get(reservationKey);
+  if (
+    previous &&
+    previous.fingerprint === fingerprint &&
+    now - previous.ts <= VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS
+  ) {
+    return { idempotencyKey: previous.idempotencyKey, release: () => {} };
+  }
+  const reserved = {
+    fingerprint,
+    ts: now,
+    idempotencyKey: `personal-node-voice:${randomUUID()}`,
+  };
+  personalVoiceReservations.set(reservationKey, reserved);
+  pruneMapToMaxSize(personalVoiceReservations, MAX_RECENT_VOICE_TRANSCRIPTS);
+  return {
+    idempotencyKey: reserved.idempotencyKey,
+    release: () => {
+      if (personalVoiceReservations.get(reservationKey) === reserved) {
+        personalVoiceReservations.delete(reservationKey);
+      }
+    },
+  };
+}
+
+function recordVoiceTranscript(params: VoiceTranscriptReceipt): void {
+  // Keep only a bounded last fingerprint per session to avoid duplicate sends.
   recentVoiceTranscripts.set(params.sessionKey, {
     fingerprint: params.fingerprint,
     ts: params.now,
@@ -142,8 +195,6 @@ function shouldDropDuplicateVoiceTranscript(params: {
     }
     pruneMapToMaxSize(recentVoiceTranscripts, MAX_RECENT_VOICE_TRANSCRIPTS);
   }
-
-  return false;
 }
 
 type LoadedSessionEntry = Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;

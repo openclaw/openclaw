@@ -5,10 +5,61 @@ import {
   listSystemPresence,
   upsertPresence,
 } from "../infra/system-presence.js";
-import { preparePresenceDelivery } from "./presence-delivery.js";
+import { makeClient } from "./node-registry.test-helpers.js";
+import { createPresenceReset, preparePresenceDelivery } from "./presence-delivery.js";
+import { createPresenceRecipientProjection } from "./presence-projection.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
 describe("presence wire size", () => {
+  it("omits personal rows and their keys from unrelated reset and delta audiences", () => {
+    upsertPresence(
+      "personal-wire-node",
+      { text: "personal-wire", deviceId: "private-phone", roles: ["node"] },
+      { personalOwnerProfileId: "owner" },
+    );
+    upsertPresence("personal-wire-shared", {
+      text: "shared-wire",
+      deviceId: "shared-node",
+      roles: ["node"],
+    });
+    const source = listSystemPresence().filter(
+      (row) => row.text === "personal-wire" || row.text === "shared-wire",
+    );
+    const phone = source.find((row) => row.deviceId === "private-phone")!;
+    const shared = source.find((row) => row.deviceId === "shared-node")!;
+    const project = createPresenceRecipientProjection({ cfg: {}, presence: source });
+    const reader = (profileId: string, admin = false) => {
+      const client = makeClient(profileId, profileId);
+      client.connect.role = "operator";
+      client.connect.scopes = admin ? ["operator.admin"] : ["operator.read"];
+      client.internal = { operatorRoleActor: { kind: "operator", profileId } };
+      return client;
+    };
+    const owner = reader("owner");
+    const other = reader("other");
+    const admin = reader("admin", true);
+    expect(project(owner)).toEqual(source);
+    expect(project(admin)).toEqual(source);
+    expect(project(other)).toEqual([shared]);
+    expect(createPresenceReset(source, project(other), 1, other)).toEqual({
+      reset: true,
+      version: 1,
+      presence: [shared],
+      keys: [getSystemPresenceKey(shared)],
+    });
+    const owned = preparePresenceDelivery(owner, source, project(owner), 1);
+    const hidden = preparePresenceDelivery(other, source, project(other), 1);
+    expect(hidden.snapshot.rows.has(getSystemPresenceKey(phone))).toBe(false);
+    expect([...hidden.snapshot.rows.keys()]).toEqual([getSystemPresenceKey(shared)]);
+    expect(owned.snapshot.rows.has(getSystemPresenceKey(phone))).toBe(true);
+    other.presenceSnapshot = hidden.snapshot;
+    const updated = preparePresenceDelivery(other, source, project(other), 2);
+    const payload = JSON.parse(`{${String(updated.fragment).slice(1)}}`).payload;
+    expect(JSON.stringify(payload)).not.toContain("private-phone");
+    expect(payload.keys ?? payload.order).toEqual([getSystemPresenceKey(shared)]);
+    expect(updated.snapshot.rows.size).toBe(1);
+  });
+
   it("encodes interleaved audiences and delivery baselines once per publication", () => {
     upsertPresence("shared-delivery", { text: "x".repeat(400), watchedSessions: ["visible"] });
     const source = listSystemPresence().filter((row) => row.watchedSessions?.[0] === "visible");

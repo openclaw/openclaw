@@ -8,6 +8,57 @@ import SafariServices
 import Testing
 @testable import OpenClaw
 
+@MainActor
+private func seedPairedIngressNode(
+    for gatewayID: String,
+    authorization: GatewayIngressAuthorization) throws -> @MainActor () -> Void
+{
+    let principal = try #require(authorization.principal)
+    let device = try #require(DeviceIdentityStore.loadOrCreatePersisted(profile: .primary))
+    let token = UUID().uuidString
+    let persistence = GatewayAccessDeviceAuthBindingStore.Persistence.keychain
+    var bindingAccount: String?
+    let store = GatewayAccessDeviceAuthBindingStore(persistence: .init(load: persistence.load, save: { account, value in
+        guard persistence.load(account) == nil, persistence.save(account, value) else { return false }
+        bindingAccount = account
+        return true
+    }))
+    let cleanup: @MainActor () -> Void = {
+        DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "node", gatewayID: gatewayID, observedToken: token)
+        if let bindingAccount {
+            let service = "\(Bundle.main.bundleIdentifier ?? "ai.openclaw.ios").gateway-access-device-auth"
+            _ = GenericPasswordKeychainStore.delete(service: service, account: bindingAccount)
+        }
+    }
+    do {
+        try #require(DeviceAuthStore.storeTokenPersisted(
+            deviceId: device.deviceId,
+            role: "node",
+            token: token,
+            gatewayID: gatewayID,
+            onlyIfUnchanged: true))
+        try #require(store.bind(
+            token,
+            principal: principal,
+            deviceID: device.deviceId,
+            gatewayID: gatewayID,
+            role: "node",
+            profile: .primary))
+        let persisted = GatewayAccessDeviceAuthBindingStore.shared
+        try #require(persisted.allowsStoredDeviceAuth(
+            entry: persisted.storedDeviceAuth(role: "node", gatewayID: gatewayID, profile: .primary),
+            principal: principal,
+            gatewayID: gatewayID,
+            role: "node",
+            profile: .primary,
+            fallbackAllowed: true))
+    } catch {
+        cleanup()
+        throw error
+    }
+    return cleanup
+}
+
 extension GatewayIngressControllerTests {
     @Test @MainActor
     func `discovery diagnostics do not restart operator fleet reconciliation`() async throws {
@@ -541,6 +592,8 @@ extension GatewayIngressControllerTests {
             userInitiated: false,
             admissionCheckpoint: ingress.admissionCheckpoint())
         let old = try #require(admitted)
+        let clearPairedNode = try seedPairedIngressNode(for: fixture.stableID, authorization: old)
+        defer { clearPairedNode() }
         let activeProbes = AsyncTestGate()
         fixture.probeStableID = fixture.stableID
         fixture.probeGate = activeProbes
@@ -870,7 +923,10 @@ extension GatewayIngressControllerTests {
             gatewayStableID: fixture.stableID,
             suppressStoredDeviceAuth: false,
             instanceId: instanceID))
+        let clearPairedNode = try seedPairedIngressNode(for: fixture.stableID, authorization: authorization)
+        defer { clearPairedNode() }
         let gate = AsyncTestGate()
+        defer { gate.open() }
         fixture.probeGate = gate
         try model.applyGatewayConnectConfig(fixture.config(authorization))
         let generation = model.gatewayConnectGeneration

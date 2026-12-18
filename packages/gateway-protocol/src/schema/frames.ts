@@ -130,6 +130,7 @@ export const HelloOkSchema = closedObject({
       ]),
     ),
     deviceToken: Type.Optional(NonEmptyString),
+    personalNode: Type.Optional(Type.Literal(true)),
     recoveryMigrationAllowed: Type.Optional(Type.Literal(true)),
     recoveryScope: Type.Optional(NonEmptyString),
     role: NonEmptyString,

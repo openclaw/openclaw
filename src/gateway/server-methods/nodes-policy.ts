@@ -1,6 +1,7 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { NODE_AGENT_CLI_CLAUDE_RUN_COMMAND } from "../../infra/node-commands.js";
-import { ADMIN_SCOPE, PAIRING_SCOPE } from "../operator-scopes.js";
+import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
+import { ADMIN_SCOPE, PAIRING_SCOPE, hasGatewayAdminScope } from "../operator-scopes.js";
 import type { GatewayClient, RespondFn } from "./shared-types.js";
 
 export const nodeInvokePolicy = {
@@ -28,3 +29,14 @@ export const nodeInvokePolicy = {
     return true;
   },
 };
+
+export function canAccessPersonalNode(
+  ownerProfileId: string | undefined,
+  client: GatewayClient | null,
+): boolean {
+  if (!ownerProfileId || hasGatewayAdminScope(client)) {
+    return true;
+  }
+  const actor = resolveGatewayOperatorRoleActor(client);
+  return actor?.kind === "operator" && actor.profileId === ownerProfileId;
+}

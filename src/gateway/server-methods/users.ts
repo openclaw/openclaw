@@ -579,6 +579,7 @@ export const usersHandlers: GatewayRequestHandlers = {
           retirement.disconnectProfiles(profileIds);
         },
       });
+      await retirement.rebindPersonalNodes(profile.id);
       await retirement.settle();
       let canPublish = true;
       try {
@@ -612,6 +613,7 @@ export const usersHandlers: GatewayRequestHandlers = {
       let result: Awaited<typeof pending>;
       try {
         result = await pending;
+        await retirement.rebindPersonalNodes(result.profile.id);
       } finally {
         await retirement.settle();
       }

@@ -71,12 +71,28 @@ export const devicePairingOperations = {
       core.requestDevicePairingInWorker(input.request, input.nowMs),
   ),
   "devicePairing.reject": devicePairingMutation(
-    (input: { requestId: string; nowMs: number }, { database }) =>
-      core.rejectDevicePairingInWorker(database, input.requestId, input.nowMs),
+    (
+      input: { requestId: string; nowMs: number; permittedPersonalOwner?: string | null },
+      { database },
+    ) =>
+      core.rejectDevicePairingInWorker(
+        database,
+        input.requestId,
+        input.nowMs,
+        input.permittedPersonalOwner,
+      ),
   ),
   "devicePairing.remove": devicePairingMutation(
-    (input: { deviceId: string; nowMs: number }, { database }) =>
-      core.removePairedDeviceInWorker(database, input.deviceId, input.nowMs),
+    (
+      input: { deviceId: string; nowMs: number; permittedPersonalOwner?: string | null },
+      { database },
+    ) =>
+      core.removePairedDeviceInWorker(
+        database,
+        input.deviceId,
+        input.nowMs,
+        input.permittedPersonalOwner,
+      ),
   ),
   "devicePairing.pruneSilent": devicePairingMutation(
     core.pruneSupersededSilentPairedDevicesInWorker,
@@ -87,8 +103,14 @@ export const devicePairingOperations = {
       deviceId: string;
       patch: Parameters<typeof core.updatePairedDeviceMetadataInWorker>[1];
       accessIdentity?: Parameters<typeof core.updatePairedDeviceMetadataInWorker>[2];
+      permittedPersonalOwner?: string | null;
     }) =>
-      core.updatePairedDeviceMetadataInWorker(input.deviceId, input.patch, input.accessIdentity),
+      core.updatePairedDeviceMetadataInWorker(
+        input.deviceId,
+        input.patch,
+        input.accessIdentity,
+        input.permittedPersonalOwner,
+      ),
     { pairedDeviceId: (input) => input.deviceId },
   ),
   "devicePairing.updatePresence": devicePairingMutation(

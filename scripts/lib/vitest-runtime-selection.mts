@@ -81,6 +81,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server-methods/sessions-github-read.target.test.ts",
   "src/gateway/server-methods/sessions-lifecycle-dormant.test.ts",
   "src/gateway/server-reload-hot.cron-lazy.test.ts",
+  "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts",
   "src/gateway/server.beam-owned-view.test.ts",
   "src/gateway/server.config-patch.test.ts",
   "src/gateway/server.cron-schedule-validation.test.ts",
@@ -218,7 +219,7 @@ export function resolveCiVitestWorkerPreset(
     plans.length > 0 &&
     plans.every((plan) =>
       plan.target !== undefined
-        ? files([plan.target])
+        ? files([normalizeSelectedFile(plan.target)])
         : plan.configs?.length === 1 &&
           (Boolean(plan.includePatterns?.length) ||
             (plan.includePatterns == null &&
@@ -250,6 +251,10 @@ function areToolingOnlyVitestUnitFiles(files: readonly string[]): boolean {
   return files.length > 0 && files.every((file) => toolingOnlyUnitFiles.has(file));
 }
 
+function normalizeSelectedFile(file: string): string {
+  return file.replaceAll("\\", "/").replace(/^\.\//u, "");
+}
+
 function selectedFiles(
   args: string[],
   env: NodeJS.ProcessEnv,
@@ -258,8 +263,8 @@ function selectedFiles(
 ) {
   const included = includePatterns ?? loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", env);
   const files = included ?? collectVitestFileFilters(args);
-  return (included === null && files.length === 0 ? unfilteredFiles : files).map((file) =>
-    file.replaceAll("\\", "/").replace(/^\.\//u, ""),
+  return (included === null && files.length === 0 ? unfilteredFiles : files).map(
+    normalizeSelectedFile,
   );
 }
 

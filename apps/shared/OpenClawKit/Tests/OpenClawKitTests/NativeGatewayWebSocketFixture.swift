@@ -17,6 +17,8 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         let message: String
         let detailCode: String
         let requestId: String
+        var code = "AUTH_UNAUTHORIZED"
+        var retryable: Bool?
 
         static let pairingRequired = ConnectFailure(
             message: "pairing required",
@@ -68,6 +70,18 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     }
 
     private var operatorScopes: [String]?
+    var connectFailuresByRole: [String: ConnectFailure] {
+        get { self.queue.sync { self.roleConnectFailures } }
+        set { self.queue.sync { self.roleConnectFailures = newValue } }
+    }
+
+    private var roleConnectFailures: [String: ConnectFailure] = [:]
+    var personalNodeHello: Bool {
+        get { self.queue.sync { self.nodeHelloIsPersonal } }
+        set { self.queue.sync { self.nodeHelloIsPersonal = newValue } }
+    }
+
+    private var nodeHelloIsPersonal = false
     var issuedDeviceTokensByRole: [String: String]? {
         get { self.queue.sync { self.roleDeviceTokens } }
         set { self.queue.sync { self.roleDeviceTokens = newValue } }
@@ -501,7 +515,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         client.role = role
         self.clients[index] = client
         self.connectRoleEvents.continuation.yield(role)
-        if let failure = self.connectFailures[index] {
+        if let failure = self.roleConnectFailures[role] ?? self.connectFailures[index] {
             self.sendConnectFailure(id: id, failure: failure, index: index)
         } else {
             self.sendConnectOK(id: id, role: role, index: index)
@@ -528,6 +542,8 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         if role == "operator", let scopes = self.operatorScopes {
             auth["role"] = "operator"
             auth["scopes"] = scopes
+        } else if self.nodeHelloIsPersonal {
+            auth["personalNode"] = true
         }
         let token: String? = if let roleDeviceTokens = self.roleDeviceTokens {
             roleDeviceTokens[role]
@@ -584,20 +600,13 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     }
 
     private func sendConnectFailure(id: String, failure: ConnectFailure, index: Int) {
-        let frame: [String: Any] = [
-            "type": "res",
-            "id": id,
-            "ok": false,
-            "error": [
-                "code": "AUTH_UNAUTHORIZED",
-                "message": failure.message,
-                "details": [
-                    "code": failure.detailCode,
-                    "requestId": failure.requestId,
-                ],
-            ],
+        var error: [String: Any] = [
+            "code": failure.code,
+            "message": failure.message,
+            "details": ["code": failure.detailCode, "requestId": failure.requestId],
         ]
-        self.sendJSON(frame, index: index)
+        if let retryable = failure.retryable { error["retryable"] = retryable }
+        self.sendJSON(["type": "res", "id": id, "ok": false, "error": error], index: index)
     }
 
     private func sendJSON(_ frame: [String: Any], index: Int) {

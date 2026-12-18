@@ -6,7 +6,13 @@ import type {
   PresenceDelta,
   PresenceReset,
 } from "../../packages/gateway-protocol/src/presence-deltas.js";
-import { getSystemPresenceKey, type SystemPresence } from "../infra/system-presence.js";
+import {
+  getSystemPresenceKey,
+  getSystemPresencePersonalOwner,
+  type SystemPresence,
+} from "../infra/system-presence.js";
+import type { GatewayClient } from "./server-methods/client-types.js";
+import { canAccessPersonalNode } from "./server-methods/nodes-policy.js";
 import type { GatewayWsClient, PresenceDeliverySnapshot } from "./server/ws-types.js";
 
 export function acceptsPresenceDeltas(client: Pick<GatewayWsClient, "connect">): boolean {
@@ -17,8 +23,15 @@ export function createPresenceReset(
   source: SystemPresence[],
   presence: SystemPresence[],
   version: number,
+  client: GatewayClient | null = null,
 ): PresenceReset {
-  return { reset: true, version, presence, keys: source.map(getSystemPresenceKey) };
+  return { reset: true, version, presence, keys: visiblePresenceKeys(source, client) };
+}
+
+function visiblePresenceKeys(source: SystemPresence[], client: GatewayClient | null): string[] {
+  return source
+    .filter((row) => canAccessPersonalNode(getSystemPresencePersonalOwner(row), client))
+    .map(getSystemPresenceKey);
 }
 
 export type PresenceDelivery = {
@@ -31,11 +44,11 @@ const publications = new WeakMap<
   SystemPresence[],
   {
     version: number;
-    keys: string[];
     audiences: WeakMap<
       SystemPresence[],
       {
         reset?: string | PresenceDelivery;
+        keys: string[];
         snapshot: PresenceDeliverySnapshot;
         deltas: WeakMap<PresenceDeliverySnapshot, PresenceDelivery>;
       }
@@ -89,15 +102,17 @@ export function preparePresenceDelivery(
 ): PresenceDelivery {
   let publication = publications.get(source);
   if (!publication || publication.version !== version) {
-    publication = { version, keys: source.map(getSystemPresenceKey), audiences: new WeakMap() };
+    publication = { version, audiences: new WeakMap() };
     publications.set(source, publication);
   }
-  const { keys, audiences } = publication;
+  const { audiences } = publication;
   let audience = audiences.get(presence);
   if (!audience) {
+    const keys = visiblePresenceKeys(source, client);
     const rows = new Map<string, SystemPresence>();
     keys.forEach((key, index) => rows.set(key, presence[index]!));
     audience = {
+      keys,
       snapshot: { version, rows },
       deltas: new WeakMap(),
     };
@@ -108,7 +123,7 @@ export function preparePresenceDelivery(
   if (delivery) {
     return delivery;
   }
-  const { snapshot } = audience;
+  const { keys, snapshot } = audience;
   const resetText = () => JSON.stringify({ reset: true, version, presence, keys });
   if (previous) {
     const { rows } = snapshot;

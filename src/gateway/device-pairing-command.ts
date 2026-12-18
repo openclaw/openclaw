@@ -3,7 +3,10 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operat
 import type { PluginCommandDevicePairingV1 } from "../plugins/plugin-command.types.js";
 import { captureGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatch.js";
-import type { DeviceSessionAuthz } from "./server-methods/device-management-authz.js";
+import {
+  personalNodeReachForProfile,
+  type DeviceSessionAuthz,
+} from "./server-methods/device-management-authz.js";
 import type { ManualDevicePairingDecision } from "./server-methods/devices.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 
@@ -34,6 +37,10 @@ export function createCommandDevicePairing(params: {
     callerScopes,
     isAdminCaller: callerScopes.includes("operator.admin"),
   };
+  const reach =
+    channelOwner || authz.isAdminCaller || !authority
+      ? undefined
+      : personalNodeReachForProfile(authority.profileId);
   const resolveContext = captureGatewayContextResolver(params.resolveGatewayContext);
   if (!resolveContext?.()) {
     return undefined;
@@ -66,6 +73,7 @@ export function createCommandDevicePairing(params: {
         result = payload;
       },
       allowNonOperatorRoles: channelOwner,
+      reach,
       assertCurrent: () => {
         context();
       },
@@ -78,7 +86,7 @@ export function createCommandDevicePairing(params: {
   return {
     async list() {
       const { listManualDevicePairing } = await import("./server-methods/devices.js");
-      return await listManualDevicePairing(authz, context());
+      return await listManualDevicePairing(authz, context(), reach);
     },
     async approve(requestId) {
       const { approveManualDevicePairing } = await import("./server-methods/devices.js");

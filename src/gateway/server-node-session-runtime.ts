@@ -425,6 +425,7 @@ export function createGatewayNodeSessionRuntime(params: {
           params.resolveCurrentPairingState ?? resolveCurrentPairedDeviceNodeBinding,
         isPairingStateCurrent: params.isPairingStateCurrent ?? isPairedDeviceNodeBindingCurrent,
         onPairingInvalidated: params.onPairingInvalidated,
+        onPersonalNodeRetired: params.sessionMessageSubscribers.unsubscribePersonalNode,
         onDesktopAvailabilityChanged: (nodeId) => {
           params.broadcast(
             GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
@@ -485,6 +486,9 @@ export function createGatewayNodeSessionRuntime(params: {
   };
   const nodeSubscribe = (nodeId: string, sessionKey: string, connId?: string) => {
     const pairingGeneration = resolveSubscriptionGeneration(nodeId, connId);
+    if (nodeRegistry.get(nodeId)?.client.internal?.personalNodeOwnerProfileId) {
+      return false;
+    }
     const canReceive = pairingGeneration
       ? params.captureNodeSessionRead(nodeId, sessionKey)
       : undefined;
@@ -503,6 +507,9 @@ export function createGatewayNodeSessionRuntime(params: {
   const sendVoiceWakeEventToCurrentNodes = (event: string, payload: unknown) => {
     const payloadJSON = serializeEventPayload(payload);
     for (const node of nodeRegistry.listConnected()) {
+      if (node.client.internal?.personalNodeOwnerProfileId) {
+        continue;
+      }
       const pairingGeneration = node.pairingGeneration;
       if (!pairingGeneration) {
         if (node.pairingIdentity) {

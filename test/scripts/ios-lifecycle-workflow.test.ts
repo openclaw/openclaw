@@ -92,6 +92,8 @@ if (tool === "installer") {
   if (mode.endsWith("install-failed")) process.exit(28);
   mkdirSync(args[0], { recursive: true });
   copyFileSync(path.join(root, "bin", "simslim"), path.join(args[0], "simslim"));
+} else if (tool === "python3" && args[0] === "scripts/ios-personal-node-proof.py" && mode === "personal-proof-failed") {
+  process.exit(27);
 } else if (tool === "uname") {
   console.log("arm64");
 } else if (tool === "xcrun") {
@@ -124,7 +126,7 @@ if (tool === "installer") {
   writeFileSync(
     pythonWrapper,
     `#!/bin/sh
-if [ "$1" = "scripts/ios-access-restart-proof.py" ]; then
+if [ "$1" = "scripts/ios-access-restart-proof.py" ] || [ "$1" = "scripts/ios-personal-node-proof.py" ]; then
   exec '${process.execPath}' '${runner}' python3 "$@"
 fi
 exec '${pythonExecutable}' "$@"
@@ -191,6 +193,15 @@ exec '${pythonExecutable}' "$@"
 }
 
 describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", () => {
+  it("fails the lane when native personal-node proof fails", () => {
+    const { result, commands } = runSimulatorStep("personal-proof-failed", [
+      ...configuredSteps,
+      iosStep,
+    ]);
+    expect(result.status, result.stderr).toBe(1);
+    expect(commands.at(-1)?.args).toEqual(["scripts/ios-personal-node-proof.py", "watch-fixture"]);
+    expect(result.stdout).toContain("iOS personal-node Gateway proof");
+  });
   it.each([
     ["smoke", "voice"],
     ["tests", "voice"],
@@ -223,16 +234,17 @@ describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", (
       "SettingsHubTests",
       "SettingsHubVisualProofTests/testIngressAuthorizedDashboardEntryPointsLoadTheSelectedGatewayPage",
       "GatewayAccessDeviceAuthBindingTests",
+      "AgentDeepLinkDispatchTests",
       "GatewayConnectionSecurityTests",
       "QRScannerResultHandoffTests",
     ]);
     expect(tests[0]?.args).toEqual(expect.arrayContaining(lifecycleSelectors));
     expect(selectedTests(tests[0]!.args).join("\n")).not.toMatch(/\/(?:ESPSetup|Security2)/u);
-    expect(commands.filter((command) => command.tool === "python3")).toHaveLength(1);
+    expect(commands.filter((command) => command.tool === "python3")).toHaveLength(2);
     if (phase === "smoke") {
       expect(commands.at(-1)).toEqual({
         tool: "python3",
-        args: ["scripts/ios-access-restart-proof.py", "watch-fixture"],
+        args: ["scripts/ios-personal-node-proof.py", "watch-fixture"],
         destination: "platform=iOS Simulator,id=watch-fixture",
         settings: buildSettings,
       });
@@ -245,7 +257,11 @@ describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", (
     ]);
     const restart = commands.findIndex((command) => command.tool === "python3");
     expect(restart).toBeGreaterThan(commands.indexOf(tests[0]!));
-    expect(commands.at(-1)).toBe(commands[restart]);
+    expect(commands[restart]?.args).toEqual([
+      "scripts/ios-access-restart-proof.py",
+      "watch-fixture",
+    ]);
+    expect(commands.at(-1)?.args).toEqual(["scripts/ios-personal-node-proof.py", "watch-fixture"]);
   });
 });
 

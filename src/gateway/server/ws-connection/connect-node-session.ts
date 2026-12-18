@@ -5,6 +5,7 @@ import {
   requestNodePairing,
 } from "../../../infra/device-pairing-node.js";
 import { getPairedDevice } from "../../../infra/device-pairing.js";
+import { isPersonalNodeCommand } from "../../../infra/node-pairing-authz.js";
 import { normalizeNodeApprovalSurfaceList } from "../../../infra/node-pairing-surface.js";
 import { AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING } from "../../auth-rate-limit.js";
 import { ADMIN_SCOPE, PAIRING_SCOPE, WRITE_SCOPE } from "../../method-scopes.js";
@@ -53,6 +54,10 @@ export async function prepareGatewayNodeConnect(
   pendingNodePairingCleanup.value = nodePairingSnapshot.cleanupClaim;
   const pairedDeviceForSurface =
     device && devicePublicKey ? await getPairedDevice(device.id) : null;
+  state.personalNodeOwnerProfileId =
+    pairedDeviceForSurface?.publicKey === devicePublicKey
+      ? pairedDeviceForSurface?.tokens?.node?.person?.profileId
+      : undefined;
   const deviceApprovedVia =
     pairedDeviceForSurface?.publicKey === devicePublicKey
       ? pairedDeviceForSurface?.approvedVia
@@ -186,6 +191,9 @@ export async function prepareGatewayNodeConnect(
   const sessionCeiling = usesLegacyNodeProtocol
     ? filterLegacyNodeProtocolFeatures({ ...declaredFeatures, pluginSurfaces })
     : declaredFeatures;
+  if (state.personalNodeOwnerProfileId) {
+    sessionCeiling.commands = sessionCeiling.commands.filter(isPersonalNodeCommand);
+  }
   nodeConnectParams.sessionCapsCeiling = sessionCeiling.caps;
   nodeConnectParams.sessionCommandsCeiling = sessionCeiling.commands;
   const effectiveFeatures = usesLegacyNodeProtocol
@@ -198,6 +206,9 @@ export async function prepareGatewayNodeConnect(
         caps: reconciliation.effectiveCaps,
         commands: reconciliation.effectiveCommands,
       };
+  if (state.personalNodeOwnerProfileId) {
+    effectiveFeatures.commands = effectiveFeatures.commands.filter(isPersonalNodeCommand);
+  }
   connectParams.caps = effectiveFeatures.caps;
   connectParams.commands = effectiveFeatures.commands;
   connectParams.computerUse = resolveEffectiveComputerUseDescriptor({

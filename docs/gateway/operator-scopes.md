@@ -856,6 +856,12 @@ self-scoped on every transport, including HTTP plugin routes such as
 `/pair pending` and `/pair approve` follow the same rules. A verified channel command
 owner can approve a node with only the `operator.pairing` ceiling.
 
+Without `operator.admin`, you cannot see another person's
+[personal device](/gateway/pairing#personal-devices-on-a-shared-gateway) in
+`device.pair.list` or `node.pair.list`. You cannot approve, reject, rename, or
+remove it, or rotate or revoke its tokens. The same restriction applies to
+`/pair` commands from an admitted run.
+
 ## Node pairing approvals
 
 `node.pair.*` approvals are stored on the paired device record. See

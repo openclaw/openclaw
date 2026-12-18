@@ -14,6 +14,7 @@ import {
   createToolEventRecipientRegistry,
   type ChatRunToolRecipientState,
 } from "./server-chat-tool-recipients.js";
+import type { GatewayWsClient } from "./server/ws-types.js";
 
 export type ChatRunTiming = {
   ackedAtMs: number;
@@ -442,6 +443,8 @@ export type SessionEventSubscriberRegistry = {
   getAll: () => ReadonlySet<string>;
 };
 
+type SessionMessageObserver = string | GatewayWsClient;
+
 export type SessionMessageSubscriberRegistry = {
   subscribe: (
     connId: string,
@@ -451,11 +454,16 @@ export type SessionMessageSubscriberRegistry = {
       includeLiveToolOutput?: boolean;
       provisional?: boolean;
       mode?: "narration";
-      subscriptionId?: string;
+      subscriptionId?: SessionMessageObserver;
     },
   ) => SessionMessageSubscription | undefined;
-  unsubscribe: (connId: string, sessionKey: string, subscriptionId?: string) => void;
+  unsubscribe: (
+    connId: string,
+    sessionKey: string,
+    subscriptionId?: SessionMessageObserver,
+  ) => void;
   unsubscribeAll: (connId: string) => void;
+  unsubscribePersonalNode: (owner: GatewayWsClient) => void;
   get: (sessionKey: string) => ReadonlySet<string>;
   getApprovals: (sessionKey: string) => ReadonlySet<string>;
   getLiveToolOutput: (sessionKey: string) => ReadonlySet<string>;
@@ -478,7 +486,10 @@ type ProvisionalSubscriptionState = {
   inflight: Map<number, SessionMessageSubscriptionMode>;
 };
 
-type SessionMessageSubscriptionOwners = Map<string | undefined, ProvisionalSubscriptionState>;
+type SessionMessageSubscriptionOwners = Map<
+  SessionMessageObserver | undefined,
+  ProvisionalSubscriptionState
+>;
 
 export function createSessionEventSubscriberRegistry(
   isConnectionActive?: (connId: string) => boolean,
@@ -658,7 +669,7 @@ export function createSessionMessageSubscriberRegistry(
       }
       return rollback;
     },
-    unsubscribe: (connId: string, sessionKey: string, subscriptionId?: string) => {
+    unsubscribe: (connId, sessionKey, subscriptionId) => {
       const normalizedConnId = connId.trim();
       const normalizedSessionKey = sessionKey.trim();
       if (!normalizedConnId || !normalizedSessionKey) {
@@ -693,6 +704,15 @@ export function createSessionMessageSubscriberRegistry(
       connections.delete(normalizedConnId);
       for (const sessionKey of states.keys()) {
         setSubscription(normalizedConnId, sessionKey);
+      }
+    },
+    unsubscribePersonalNode: (subscriptionId) => {
+      for (const [connId, states] of connections) {
+        for (const [sessionKey, owners] of states) {
+          if (owners.has(subscriptionId)) {
+            registry.unsubscribe(connId, sessionKey, subscriptionId);
+          }
+        }
       }
     },
     get: (sessionKey) => sessionToConnIds.get(sessionKey.trim()) ?? empty,

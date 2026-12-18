@@ -124,7 +124,10 @@ checks.
 `HelloOkSchema` (`packages/gateway-protocol/src/schema/frames.ts`). `auth`
 reports the negotiated role and the current socket's effective authorization
 scopes even when no device token is issued (shape above). `deviceToken`, when
-present, is the primary reusable credential for the same device and role.
+present, is the primary reusable credential for the same device and role. On a
+`node` connection, `personalNode: true` means the device is enrolled as an
+account-owned [personal device](/gateway/pairing#personal-devices-on-a-shared-gateway);
+it never names the owner, and a missing field means a shared node.
 
 The `session-approval-recipients-v1` hello capability allows authenticated people
 without global `operator.approvals` scope to request session approval replay with
