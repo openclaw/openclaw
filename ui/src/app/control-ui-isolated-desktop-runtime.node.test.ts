@@ -348,6 +348,7 @@ it("keeps shared path labels out of the chat presentation chunk", async () => {
     return chunk;
   };
   expect(chunkFor(labels).fileName).toBe(chunkFor(fileKind).fileName);
+  expect(chunkFor(fileKind).name).not.toBe(chunkFor(chat).name);
   const dependencies = new Set<string>();
   const pending = [chunkFor(catalog).fileName];
   for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
