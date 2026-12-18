@@ -36,6 +36,18 @@ import { resolveSession } from "./session.js";
 
 const { loadSessionEntry } = sessionAccessor;
 
+const fastModeWarn = vi.hoisted(() => vi.fn());
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "fast-mode" ? { ...logger, warn: fastModeWarn } : logger;
+    },
+  };
+});
+
 vi.mock("../model-selection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../model-selection.js")>()),
   isCliProvider: (provider: string, _cfg?: OpenClawConfig) =>
@@ -645,6 +657,7 @@ describe("updateSessionStoreAfterAgentRun", () => {
       lifecycleRevision: "replacement",
       fastMode: true,
     });
+    fastModeWarn.mockClear();
     await s.update({
       preserveUserFacingSessionModelState: true,
       result: runResult({
@@ -654,6 +667,9 @@ describe("updateSessionStoreAfterAgentRun", () => {
       }),
     });
     expect(s.read()).not.toHaveProperty("_fastModeDeclined");
+    // The refusal was observed but not saved, so the warning must not promise later turns omit Fast.
+    expect(fastModeWarn).toHaveBeenCalledWith(expect.stringContaining("extra_usage_disabled"));
+    expect(fastModeWarn).not.toHaveBeenCalledWith(expect.stringContaining("stops requesting Fast"));
   });
 
   it("invalidates empty usage after compaction (#67667)", async ({ s }) => {
