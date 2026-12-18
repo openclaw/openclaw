@@ -273,7 +273,7 @@ class Monitor {
         this.admitFollowupChild(known, undefined, verifiedTurnId),
       resumeChild: (child) => this.resumeChild(child),
       completeChild: (notification, child) => this.handleChildTurnCompletion(notification, child),
-      replay: (notification) => this.processNotification(notification, true),
+      replay: (notification, mode) => this.processNotification(notification, mode ?? "full"),
       startWait: (child, wait, project) => this.turnObservation.startWait(child, wait, project),
       retain: (state, threadId) => {
         const releases = [
@@ -409,6 +409,7 @@ class Monitor {
       return this.disposal;
     }
     this.disposed = true;
+    this.submissions.beginDisposal();
     this.removeNotificationHandler();
     this.removeCloseHandler();
     for (const childState of this.childStates.values()) {
@@ -454,7 +455,7 @@ class Monitor {
   }
 
   private finishDisposal(): void {
-    this.submissions.dispose();
+    this.submissions.dispose(this.childStates);
     for (const childState of this.childStates.values()) {
       releaseNativeDirectChild(childState);
       releaseNativeModelExecution(childState);
@@ -1015,7 +1016,7 @@ class Monitor {
 
   private async processNotification(
     notification: CodexServerNotification,
-    replay = false,
+    replay?: "full" | "recovery",
   ): Promise<void> {
     if (!NATIVE_SUBAGENT_NOTIFICATION_METHODS.has(notification.method)) {
       return;
@@ -1031,7 +1032,7 @@ class Monitor {
 
   private async handleNotification(
     notification: CodexServerNotification,
-    replay: boolean,
+    replay?: "full" | "recovery",
   ): Promise<void> {
     if (this.disposed) {
       return;
@@ -1185,6 +1186,7 @@ class Monitor {
       });
     }
     if (
+      replay !== "recovery" &&
       childState &&
       !childState.terminal &&
       (!pendingTurns?.length || notification.method === "turn/completed")
@@ -2252,7 +2254,7 @@ class Monitor {
       releaseCompletionCustody(pending);
       known.turnId = known.pendingTurns.at(-1)?.turnId ?? child.nativeTurnId;
       if (pending.completion && !child.terminal) {
-        void this.processNotification(pending.completion, true).catch((error: unknown) =>
+        void this.processNotification(pending.completion, "full").catch((error: unknown) =>
           logRecoveryFailure(threadId, error),
         );
         return undefined;

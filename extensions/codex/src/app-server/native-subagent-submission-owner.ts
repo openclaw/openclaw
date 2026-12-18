@@ -74,7 +74,7 @@ type SubmissionDependencies = NativeSubmissionCallDependencies & {
   admitFollowup: (known: KnownChild, verifiedTurnId?: string) => ChildState | undefined;
   resumeChild: (child: ChildState) => void;
   completeChild: (notification: CodexServerNotification, child: ChildState) => Promise<void>;
-  replay: (notification: CodexServerNotification) => Promise<void>;
+  replay: (notification: CodexServerNotification, mode?: "recovery") => Promise<void>;
   startWait: (child: ChildState, wait: CollaborationWait, project: boolean) => void;
   retain: (state: ParentState, childThreadId: string) => () => void;
   recordPendingAssignment: (
@@ -99,7 +99,12 @@ export class CodexNativeSubagentSubmissionOwner {
   private readonly writes = new Map<ParentState, Set<Promise<void>>>();
   private readonly deferredStarts = new WeakMap<
     KnownChild,
-    { custody: SubmissionCustody; status?: CodexServerNotification; wait?: CollaborationWait }
+    {
+      custody: SubmissionCustody;
+      status?: CodexServerNotification;
+      statusSuperseded?: true;
+      wait?: CollaborationWait;
+    }
   >();
   readonly modelInputs: ReturnType<typeof createNativeSubagentSubmissionCalls>;
   private disposed = false;
@@ -109,6 +114,11 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   isCurrent(state: ParentState): boolean {
+    // A late observer during the final write drain cannot retire the receipts
+    // still owned by detached deliveries. Explicit parent retirement can.
+    if (this.disposed) {
+      return false;
+    }
     if (this.dependencies.isCurrent(state)) {
       return true;
     }
@@ -355,25 +365,45 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  retire(state: ParentState): void {
+  retire(state: ParentState, deliveries?: ReadonlyMap<string, ChildState>): void {
     for (const call of this.calls.get(state)?.values() ?? []) {
       this.modelInputs.settleSubmissionModelInput(call, false);
       call.completionCustody?.release();
     }
     this.calls.delete(state);
-    for (const custody of this.pending.get(state)?.values() ?? []) {
+    const entries = this.pending.get(state);
+    for (const [key, custody] of entries ?? []) {
+      if (deliveries) {
+        const { childThreadId, submissionId } = custody.receipt;
+        const child = deliveries.get(codexNativeSubagentRunId(childThreadId, submissionId));
+        // Delivery survives client close. Keep its exact receipt through retry
+        // so settleChild can acknowledge it before the next client restores it.
+        if (
+          child?.terminal &&
+          child.pendingCompletion &&
+          child.parentThreadId === state.parentThreadId
+        ) {
+          continue;
+        }
+      }
+      entries?.delete(key);
       custody.phase = "settled";
       clearTimeout(custody.timer);
       custody.release();
       custody.completionCustody?.release();
     }
-    this.pending.delete(state);
+    if (!entries?.size) {
+      this.pending.delete(state);
+    }
   }
 
-  dispose(): void {
+  beginDisposal(): void {
     this.disposed = true;
+  }
+
+  dispose(deliveries: ReadonlyMap<string, ChildState>): void {
     for (const state of new Set([...this.pending.keys(), ...this.calls.keys()])) {
-      this.retire(state);
+      this.retire(state, deliveries);
     }
   }
 
@@ -482,6 +512,7 @@ export class CodexNativeSubagentSubmissionOwner {
       if (method === "thread/status/changed") {
         if (isJsonObject(params) && isJsonObject(params.status)) {
           previous.status = notification;
+          previous.statusSuperseded = undefined;
           if (params.status.type !== "active") {
             previous.wait = undefined;
           }
@@ -492,12 +523,11 @@ export class CodexNativeSubagentSubmissionOwner {
       if (method === "item/started" || method === "item/completed") {
         if (isJsonObject(params) && params.turnId === id) {
           const wait = readCollaborationWait(readItem(params.item));
-          if (wait) {
-            if (method === "item/started") {
-              previous.wait = wait;
-            } else if (previous.wait?.itemId === wait.itemId) {
-              previous.wait = undefined;
-            }
+          if (wait && (method === "item/started" || previous.wait?.itemId === wait.itemId)) {
+            // A newer wait event owns the activity, but an earlier system error
+            // still needs its recovery timer when the turn is admitted.
+            previous.statusSuperseded = true;
+            previous.wait = method === "item/started" ? wait : undefined;
           }
         }
         return true;
@@ -570,11 +600,11 @@ export class CodexNativeSubagentSubmissionOwner {
       return;
     }
     if (wait) {
-      this.dependencies.startWait(child, wait, !status);
+      this.dependencies.startWait(child, wait, !status || entry.statusSuperseded === true);
     }
     if (status) {
       void this.dependencies
-        .replay(status)
+        .replay(status, entry.statusSuperseded ? "recovery" : undefined)
         .catch((error: unknown) => logRecoveryFailure(child.childThreadId, error));
     }
   }

@@ -627,73 +627,107 @@ it("admits a delayed exact start under warm backing and retains its completion o
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
 });
 
-it.each(["children", "ended", "adjacent"] as const)(
-  "tracks only outstanding collaboration waits across admission (%s)",
-  async (mode) => {
-    vi.useFakeTimers();
-    const open = createDeferred<void>();
-    let closed = false;
-    const custody = createCustody(() => (closed ? () => open.promise : true));
-    const { client, submit, runtime, submissionStore } = await createSubmissionFixture(
-      true,
-      custody.root,
-      true,
-    );
-    const emit = vi.fn();
-    runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
-    await submit("turn-b");
-    closed = mode !== "adjacent";
-    const started = startTurn(client, "turn-b");
-    const wait = (phase: "started" | "completed", id = "wait-b") =>
-      client.notify({
-        method: `item/${phase}`,
-        params: {
-          threadId: "child-thread",
-          turnId: "turn-b",
-          item: collabItem("wait", phase === "started" ? ["grandchild"] : [], {
-            id,
-            senderThreadId: "child-thread",
-            status: phase === "started" ? "inProgress" : "completed",
-          }),
-        },
-      });
-    await Promise.all([started, wait("started")]);
-    await wait("completed", mode === "ended" ? "wait-b" : "other");
-    if (closed) {
-      expect(emit).not.toHaveBeenCalled();
-    }
-    closed = false;
-    open.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    if (mode !== "ended") {
-      expect(
-        emit.mock.calls.filter(
-          ([event]) => event.stream === "execution" && event.data.state === "waiting",
-        ),
-      ).toHaveLength(1);
-      expect(emit).toHaveBeenLastCalledWith({
-        stream: "execution",
-        data: expect.objectContaining({
-          executionId: "turn-b",
-          state: "waiting",
-          wait: {
-            kind: "children",
-            pendingCount: 1,
-            dependencies: [{ runId: "codex-thread:grandchild" }],
-          },
+it.each([
+  "children",
+  "ended",
+  "adjacent",
+  "idle then wait",
+  "approval then end",
+  "approval cleared",
+  "error then wait",
+  "error then end",
+] as const)("tracks only outstanding collaboration waits across admission (%s)", async (mode) => {
+  vi.useFakeTimers();
+  const open = createDeferred<void>();
+  let closed = false;
+  const custody = createCustody(() => (closed ? () => open.promise : true));
+  const { client, submit, runtime, submissionStore } = await createSubmissionFixture(
+    true,
+    custody.root,
+    true,
+  );
+  const emit = vi.fn();
+  runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+  await submit("turn-b");
+  closed = mode !== "adjacent";
+  const started = startTurn(client, "turn-b");
+  const status = (type: string, activeFlags: string[] = []) =>
+    client.notify({
+      method: "thread/status/changed",
+      params: { threadId: "child-thread", status: { type, activeFlags } },
+    });
+  const wait = (phase: "started" | "completed", id = "wait-b") =>
+    client.notify({
+      method: `item/${phase}`,
+      params: {
+        threadId: "child-thread",
+        turnId: "turn-b",
+        item: collabItem("wait", phase === "started" ? ["grandchild"] : [], {
+          id,
+          senderThreadId: "child-thread",
+          status: phase === "started" ? "inProgress" : "completed",
         }),
-      });
-      await wait("completed");
+      },
+    });
+  const failed = mode === "error then wait" || mode === "error then end";
+  const ended = mode === "ended" || mode === "approval then end" || mode === "error then end";
+  if (mode === "idle then wait" || failed) {
+    await started;
+    await status(failed ? "systemError" : "idle");
+  }
+  await Promise.all([started, wait("started")]);
+  if (mode === "approval then end" || mode === "approval cleared") {
+    await status("active", ["waitingOnApproval"]);
+    if (mode === "approval cleared") {
+      await status("active");
     }
+  }
+  await wait("completed", ended ? "wait-b" : "other");
+  if (closed) {
+    expect(emit).not.toHaveBeenCalled();
+  }
+  closed = false;
+  open.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  if (!ended) {
+    expect(
+      emit.mock.calls.filter(
+        ([event]) => event.stream === "execution" && event.data.state === "waiting",
+      ),
+    ).toHaveLength(1);
     expect(emit).toHaveBeenLastCalledWith({
       stream: "execution",
-      data: expect.objectContaining({ executionId: "turn-b", state: "running" }),
+      data: expect.objectContaining({
+        executionId: "turn-b",
+        state: "waiting",
+        wait: {
+          kind: "children",
+          pendingCount: 1,
+          dependencies: [{ runId: "codex-thread:grandchild" }],
+        },
+      }),
     });
+    await wait("completed");
+  }
+  expect(emit).toHaveBeenLastCalledWith({
+    stream: "execution",
+    data: expect.objectContaining({ executionId: "turn-b", state: "running" }),
+  });
+  if (failed) {
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        childSessionKey: followupRunId,
+        status: "failed",
+        result: "Subagent runtime reported a system error.",
+      }),
+    );
+  } else {
     await completeTurn(client, "turn-b", "result B");
-    expect(await submissionStore.read()).toEqual([]);
-    expect(custody.live()).toEqual([]);
-  },
-);
+  }
+  expect(await submissionStore.read()).toEqual([]);
+  expect(custody.live()).toEqual([]);
+});
 
 it.each(["systemError", "approval", "user_input", "cleared", "rejected"] as const)(
   "applies the latest status to a deferred worker start (%s)",
@@ -1019,6 +1053,74 @@ it.each(["during cleanup", "between attempts"] as const)(
     expect(interrupts).toBe(1);
     expect(cleanups).toBe(2);
     await expectDelivered();
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each(["stalled", "retry", "throw", "blocked", "adjacent", "closed"] as const)(
+  "holds later replies through an earlier delivery attempt (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const custody = createCustody(() => true);
+    const { client, runtime, submissionStore, readWorkerStatus } = await queueFollowups(
+      custody.root,
+    );
+    const release = createDeferred<void>();
+    const delivered: string[] = [];
+    const deliver = runtime.deliverAgentHarnessCompletion;
+    deliver.mockImplementation(async ({ result }) => {
+      delivered.push(result);
+      return { delivered: true, path: "direct" };
+    });
+    deliver.mockImplementationOnce(async ({ result }) => {
+      if (mode === "throw") {
+        throw new Error("requester temporarily unavailable");
+      }
+      if (mode === "retry" || mode === "closed") {
+        return { delivered: false, path: "none" };
+      }
+      await release.promise;
+      if (mode === "blocked") {
+        return { delivered: false, path: "none", recoveryBlocked: true };
+      }
+      delivered.push(result);
+      return { delivered: true, path: "direct" };
+    });
+    await startTurn(client, "turn-b");
+    await startTurn(client, "turn-c");
+    if (mode !== "adjacent") {
+      await completeTurn(client, "turn-c", "result C");
+    }
+    const first = completeTurn(client, "turn-b", "result B");
+    const retry = mode === "retry" || mode === "throw" || mode === "closed";
+    let second: Promise<void> | undefined;
+    try {
+      if (mode === "adjacent") {
+        // Let B's receipt check start before C releases the shared parent hold.
+        await Promise.resolve();
+        second = completeTurn(client, "turn-c", "result C");
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: "result B" }),
+      );
+      expect(readWorkerStatus()).toBe("completed");
+      expect(await submissionStore.read()).toHaveLength(2);
+      expect(custody.executions.size).toBe(retry ? 0 : 1);
+    } finally {
+      release.resolve();
+      await Promise.all([first, second]);
+    }
+    if (mode === "closed") {
+      client.close();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.advanceTimersByTimeAsync(retry ? 5_000 : 0);
+    expect(delivered).toEqual(mode === "blocked" ? ["result C"] : ["result B", "result C"]);
+    // A blocked requester did not acknowledge B. Preserve that receipt for recovery.
+    expect((await submissionStore.read()).map((receipt) => receipt.submissionId)).toEqual(
+      mode === "blocked" ? ["turn-b"] : [],
+    );
     expect(custody.live()).toEqual([]);
   },
 );

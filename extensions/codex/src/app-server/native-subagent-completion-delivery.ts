@@ -31,6 +31,23 @@ type CompletionDeliveryDependencies = {
 export class CodexNativeSubagentCompletionDelivery {
   constructor(private readonly dependencies: CompletionDeliveryDependencies) {}
 
+  private readonly deliveries = new Map<string, Set<ChildState>>();
+
+  private reserveDelivery(child: ChildState) {
+    const queue = this.deliveries.get(child.childThreadId) ?? new Set<ChildState>();
+    queue.add(child);
+    this.deliveries.set(child.childThreadId, queue);
+    return queue.values().next().value;
+  }
+
+  private deliveryReadiness(child: ChildState): "ready" | "waiting" {
+    if (this.reserveDelivery(child) === child) {
+      return "ready";
+    }
+    child.completionCustody?.settleExecution();
+    return "waiting";
+  }
+
   deliverPending(state: ParentState, child: ChildState): Promise<void> {
     if (!child.pendingCompletion || !this.isCurrent(state, child)) {
       return Promise.resolve();
@@ -43,6 +60,11 @@ export class CodexNativeSubagentCompletionDelivery {
       return Promise.resolve();
     }
     child.completionDelivery ??= registerAgentHarnessCompletion(registration);
+    // Reserve in detach order before joining an in-flight attempt. Its receipt
+    // read may yield past the next reply. A restoring parent orders its own batch.
+    if (!state.owners.size && !state.preparing) {
+      this.reserveDelivery(child);
+    }
     return child.completionDelivery.complete(child.pendingCompletion);
   }
 
@@ -104,6 +126,20 @@ export class CodexNativeSubagentCompletionDelivery {
   release(child: ChildState): void {
     child.completionCustody?.release();
     child.completionDelivery?.release();
+    const queue = this.deliveries.get(child.childThreadId);
+    const head = queue?.values().next().value;
+    if (!queue?.delete(child)) {
+      return;
+    }
+    const next = queue.values().next().value;
+    if (!next) {
+      this.deliveries.delete(child.childThreadId);
+    } else if (head === child) {
+      const parent = this.dependencies.parents.get(next.parentThreadId);
+      if (parent) {
+        void this.deliverPending(parent, next);
+      }
+    }
   }
 
   private isCurrent(state: ParentState, child: ChildState): boolean {
@@ -158,7 +194,7 @@ export class CodexNativeSubagentCompletionDelivery {
         return state.owners.size > 0 ||
           this.dependencies.isParentThreadRetained(state.parentThreadId)
           ? "waiting"
-          : "ready";
+          : this.deliveryReadiness(child);
       },
       observeConsumption: async (assertCurrent: () => void) => {
         const consumed = await this.dependencies.settleNestedCompletion(state, child, () => {

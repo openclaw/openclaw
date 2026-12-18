@@ -39,6 +39,9 @@ export type AgentHarnessCompletionCustody = {
   readonly signal: AbortSignal;
   isCurrent(): boolean;
   retain(): AgentHarnessCompletionCustody;
+  // A pause keeps delivery current without holding Gateway work. If paused,
+  // call the returned function for admission. Wait and retry on a waiter.
+  // False is final, including after settlement or release.
   pauseExecution?(): ResumeExecution | undefined;
   settleExecution(): void;
   release(): void;
