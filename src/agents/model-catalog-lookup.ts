@@ -42,6 +42,8 @@ export type PreparedModelThinkingCapability = Readonly<{
   compat: ModelThinkingCompat;
 }>;
 
+// Prepared overlays carry transport facts only. Replaying a full profile here
+// would overwrite the policy selected for the actual runtime model.
 export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat | undefined {
   const record = asOptionalRecord(compat);
   if (!record) {
