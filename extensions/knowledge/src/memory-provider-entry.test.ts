@@ -1,10 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, writeFile, readFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile, readFile, symlink } from "node:fs/promises";
 import path from "node:path";
+import {
+  createWorkspaceMemoryFileClient,
+  registerAgentWorkspaceAccess,
+} from "openclaw/plugin-sdk/agent-workspace-runtime";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
+import { listMemoryFiles } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
 import { selectedMemoryFilePage } from "./memory-import-sources.js";
@@ -344,30 +349,54 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
 
-for (const { sourcePath, enabled, extraPaths, sandbox } of [
-  { sourcePath: "memory/2026-12-07.md", enabled: true, extraPaths: [], sandbox: false },
+for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
+  {
+    sourcePath: "memory/2026-12-07.md",
+    enabled: true,
+    extraPaths: [],
+    sandbox: false,
+    remote: false,
+  },
   {
     sourcePath: "custom-memory/client.md",
     enabled: false,
     extraPaths: ["custom-memory"],
     sandbox: false,
+    remote: false,
   },
   {
     sourcePath: "custom-memory/client.md",
     enabled: false,
     extraPaths: ["custom-memory"],
     sandbox: true,
+    remote: false,
+  },
+  {
+    sourcePath: "custom-memory/client.md",
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: false,
+    remote: true,
   },
 ]) {
   it.runIf(!sandbox || process.platform === "linux")(
-    `imports ${sourcePath} with search enabled=${enabled} and sandbox=${sandbox}, refusing unverified completion`,
+    `imports ${sourcePath} with search enabled=${enabled}, sandbox=${sandbox}, remote=${remote}, refusing unverified completion`,
     async () => {
       const f = await memoryFixture(tempDirs);
       const workspace = tempDirs.make("knowledge-daily-notes-");
-      const logicalWorkspace = sandbox ? path.join(workspace, "logical-workspace") : workspace;
+      const logicalWorkspace =
+        sandbox || remote ? path.join(workspace, "logical-workspace") : workspace;
       const sandboxCwd = sandbox ? path.join(workspace, "working-copy") : workspace;
+      const sandboxBin = path.join(workspace, "sandbox-bin");
       if (sandbox) {
         await mkdir(sandboxCwd);
+        await mkdir(sandboxBin);
+        for (const utility of ["sh", "python3", "stat", "readlink", "sha256sum", "awk"]) {
+          const executable = spawnSync("sh", ["-c", 'command -v "$1"', "lookup", utility], {
+            encoding: "utf8",
+          }).stdout.trim();
+          await symlink(executable, path.join(sandboxBin, utility));
+        }
         await writeFile(
           path.join(sandboxCwd, "MEMORY.md"),
           "A working copy is not the source corpus.",
@@ -386,6 +415,42 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
       await writeFile(path.join(workspace, excluded), "This excluded fact must not be imported.");
       const checkpoints = new Map<string, unknown>();
       const checkedFiles = new Set<string>();
+      let denyRemoteRead = false;
+      if (remote) {
+        const unexpected = async () => {
+          throw new Error("Unexpected remote workspace operation");
+        };
+        const files = createWorkspaceMemoryFileClient({
+          workspaceDir: logicalWorkspace,
+          remoteWorkspaceDir: workspace,
+          signal: new AbortController().signal,
+          request: unexpected,
+          subscribe: unexpected,
+        });
+        onTestFinished(
+          registerAgentWorkspaceAccess(logicalWorkspace, {
+            bridge: {
+              readFile: async ({ filePath }) => {
+                if (denyRemoteRead) {
+                  throw new Error("Remote workspace read denied");
+                }
+                return await readFile(
+                  path.resolve(workspace, path.relative(logicalWorkspace, filePath)),
+                );
+              },
+              writeFile: unexpected,
+              stat: unexpected,
+            },
+            memoryFiles: {
+              ...files,
+              listFiles: async (_root, paths, multimodal, skipped, excludedPaths) =>
+                (await listMemoryFiles(workspace, paths, multimodal, skipped, excludedPaths)).map(
+                  (source) => path.resolve(logicalWorkspace, path.relative(workspace, source)),
+                ),
+            },
+          }),
+        );
+      }
       Object.assign(f.api.runtime.state, {
         openKeyedStoreV2: () => ({
           lookup: checkpoints.get.bind(checkpoints),
@@ -408,7 +473,7 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
                     cwd: sandboxCwd,
                     input,
                     encoding: "utf8",
-                    env: { PATH: process.env.PATH },
+                    env: { PATH: sandboxBin },
                     timeout: 5_000,
                     maxBuffer: 4_000_000,
                   });
@@ -473,6 +538,23 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
       ).rejects.toThrow(/not selected/);
       const complete = { operation: "complete" as const, file };
       const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+      if (remote) {
+        await mkdir(path.dirname(path.join(logicalWorkspace, file.path)), { recursive: true });
+        await writeFile(
+          path.join(logicalWorkspace, file.path),
+          "The local shadow is not the source.",
+        );
+        await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+          files: [file],
+          completed: [],
+        });
+        denyRemoteRead = true;
+        await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow();
+        await expect(
+          f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
+        ).rejects.toThrow();
+        denyRemoteRead = false;
+      }
       await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
         /without a source outcome/,
       );

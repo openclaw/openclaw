@@ -496,31 +496,51 @@ sha256sum < "$1"
     return file;
   }
   const absolutePath = path.resolve(workspace, file.path);
-  const opened = await openRootFile({
-    rootPath: memoryImportReadRoot(workspace, absolutePath, tool),
-    absolutePath,
-    boundaryLabel: "Memory import workspace",
-    rejectSymlinks: true,
-    rejectHardlinks: true,
-  });
-  if (!opened.ok) {
-    const error = "error" in opened ? opened.error : undefined;
-    if (
-      opened.reason === "path" &&
-      error instanceof Error &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "ENOTDIR")
-    ) {
-      return undefined;
+  const rootPath = memoryImportReadRoot(workspace, absolutePath, tool);
+  const { getAgentWorkspaceAccess } = await import("openclaw/plugin-sdk/agent-workspace-runtime");
+  const access = getAgentWorkspaceAccess(workspace);
+  let input: Buffer[] | ReturnType<typeof createReadStream>;
+  if (access) {
+    try {
+      input = [await access.bridge.readFile({ filePath: absolutePath, cwd: workspace, signal })];
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        (error.code === "ENOENT" || error.code === "ENOTDIR")
+      ) {
+        return undefined;
+      }
+      throw error;
     }
-    throw new Error(`Could not read Memory import file: ${file.path}`);
+  } else {
+    const opened = await openRootFile({
+      rootPath,
+      absolutePath,
+      boundaryLabel: "Memory import workspace",
+      rejectSymlinks: true,
+      rejectHardlinks: true,
+    });
+    if (!opened.ok) {
+      const error = "error" in opened ? opened.error : undefined;
+      if (
+        opened.reason === "path" &&
+        error instanceof Error &&
+        "code" in error &&
+        (error.code === "ENOENT" || error.code === "ENOTDIR")
+      ) {
+        return undefined;
+      }
+      throw new Error(`Could not read Memory import file: ${file.path}`);
+    }
+    input = createReadStream(absolutePath, { fd: opened.fd, signal });
   }
   const hash = createHash("sha256");
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
   let offset: number | undefined;
   let size = 0;
-  for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
+  for await (const bytes of input) {
     hash.update(bytes);
     if (needle && offset === undefined) {
       const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;

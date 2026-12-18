@@ -21,23 +21,31 @@ async function inspectEntries(
   signal?: AbortSignal,
 ): Promise<Entry[]> {
   const result = await sandbox.run({
-    argv: ["find", "-P", target, "-maxdepth", String(depth), "-printf", "%y\\0%P\\0"],
+    argv: [
+      "python3",
+      "-c",
+      `import os, stat, sys
+target, depth = sys.argv[1:]
+try:
+    mode = os.lstat(target).st_mode
+    entries = [("", mode)]
+    if depth == "1" and stat.S_ISDIR(mode):
+        with os.scandir(target) as directory:
+            entries.extend((entry.name, entry.stat(follow_symlinks=False).st_mode) for entry in directory)
+except (FileNotFoundError, NotADirectoryError):
+    sys.exit(3)
+for name, mode in entries:
+    kind = "f" if stat.S_ISREG(mode) else "d" if stat.S_ISDIR(mode) else "l" if stat.S_ISLNK(mode) else "o"
+    sys.stdout.write(kind + "\\0" + name + "\\0")`,
+      target,
+      String(depth),
+    ],
     signal,
   });
+  if (result.code === 3) {
+    throw Object.assign(new Error(`Memory source does not exist: ${target}`), { code: "ENOENT" });
+  }
   if (result.code !== 0) {
-    const parent = path.posix.dirname(target);
-    if (parent !== target) {
-      const entries = await inspectEntries(sandbox, parent, 1, signal);
-      if (
-        entries[0]?.kind !== "l" &&
-        (entries[0]?.kind !== "d" ||
-          !entries.slice(1).some((entry) => entry.name === path.posix.basename(target)))
-      ) {
-        throw Object.assign(new Error(`Memory source does not exist: ${target}`), {
-          code: "ENOENT",
-        });
-      }
-    }
     throw new Error(`Could not inspect sandbox memory source: ${target} (exit ${result.code}).`);
   }
   const fields = nulFields(result.stdout);
@@ -49,7 +57,7 @@ async function inspectEntries(
     const kind = fields[index]!;
     const name = fields[index + 1]!;
     if (
-      !/^[bcdflpsD]$/u.test(kind) ||
+      !/^[dflo]$/u.test(kind) ||
       (index === 0 ? name !== "" : !name || name === "." || name === ".." || name.includes("/"))
     ) {
       throw new Error("Invalid sandbox memory directory entry.");
