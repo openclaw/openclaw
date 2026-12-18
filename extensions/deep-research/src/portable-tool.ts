@@ -90,6 +90,7 @@ export async function executePortableResearch(
           : {
               execution: {
                 mode: "isolated-agent-runtime" as const,
+                timeoutMs: request.budget?.durationMs,
                 ...(nativeWebSearch ? { nativeWebSearch } : {}),
               },
             }),

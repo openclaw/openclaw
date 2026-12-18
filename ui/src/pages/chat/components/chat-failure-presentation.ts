@@ -8,7 +8,6 @@ import {
 } from "../../../../../src/shared/run-failure-notice.js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import { getLocale } from "../../../lib/reactive/i18n.ts";
-import { dictationSizeGuidance } from "../chat-dictation.ts";
 
 export function readChatFailurePresentation(
   failure: RunFailureNotice,
@@ -16,10 +15,6 @@ export function readChatFailurePresentation(
   available?: { startNewSession: boolean; openModels: () => boolean; chooseModel: boolean },
 ) {
   const { cause, presentation, summaryAsTitle } = failure;
-  const recordingError = dictationSizeGuidance(cause?.providerRuntimeFailureKind);
-  if (recordingError) {
-    return { title: recordingError, recoveries: [] };
-  }
   if (summaryAsTitle && presentation?.recoveries) {
     return presentation;
   }

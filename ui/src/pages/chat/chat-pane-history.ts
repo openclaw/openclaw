@@ -558,7 +558,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       if (this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
         return;
       }
-      state.discardDraftRecording?.();
       const draft = restoreChatEditorDraft(result);
       persistChatComposerState(state, result.sessionKey, {
         agentId: parseAgentSessionKey(result.sessionKey)?.agentId,

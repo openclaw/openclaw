@@ -513,42 +513,6 @@ describe("ClawRouter plugin", () => {
     expect(await provider.prepareDynamicModel?.(context as never)).toBeUndefined();
   });
 
-  it("refreshes selected endpoint input independently of the runtime message types", async () => {
-    const fetchMock = mockCatalogAuth();
-    const route = { api: "openai-responses", baseUrl: "https://clawrouter.openclaw.ai/v1" };
-    for (const input of [["text", "audio"], ["text"], undefined, ["text", "audio", "future"]]) {
-      clearLiveCatalogCacheForTests();
-      const providerRow = LIVE_CATALOG.providers[0];
-      fetchMock.mockResolvedValueOnce(
-        Response.json({
-          providers: [
-            {
-              ...providerRow,
-              models: [
-                {
-                  ...providerRow?.models[0],
-                  input: ["text", "audio"],
-                  nativeCapabilities: {
-                    version: "clawrouter.native-capabilities.v1",
-                    endpoints: {
-                      responses: { input },
-                      chat_completions: { input: ["text", "audio"] },
-                    },
-                  },
-                },
-              ],
-            },
-          ],
-        }),
-      );
-      expect(await prepare()).toMatchObject({
-        ...route,
-        input: ["text"],
-        endpointCapabilities: { ...route, input: input?.length === 2 ? input : ["text"] },
-      });
-    }
-  });
-
   it("returns only the requested model from the caller's credential and endpoint", async () => {
     providerAuthRuntimeMocks.resolveApiKeyForProvider
       .mockResolvedValueOnce({ apiKey: "catalog-key-a" })

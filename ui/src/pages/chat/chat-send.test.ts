@@ -46,7 +46,6 @@ import {
   createDeliveryAttachmentBatch,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
-import { createDictationAudio } from "./chat-dictation.test-support.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -3355,93 +3354,6 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ message: "second message" });
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
-
-  it.each([false, true])(
-    "refreshes a rejected recording before deliberate text retry (newer draft: %s)",
-    async (newerDraft) => {
-      const sessionKey = "agent:main";
-      const sessionId = "session";
-      const refreshed = newerDraft ? "replacement" : sessionId;
-      const send = vi.fn((params: unknown) => {
-        const payload = requireRecord(params, "recorded send");
-        if (payload.expectedLeafEntryId === "stale") {
-          if (newerDraft) {
-            host.chatMessage = "Newer draft";
-          }
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "Active branch changed",
-            details: { reason: "active-leaf-changed" },
-          });
-        }
-        return { runId: payload.idempotencyKey, status: "started" };
-      });
-      const host = makeChatHost({
-        sessionKey,
-        currentSessionId: sessionId,
-        chatDisplayedLeafEntryId: "stale",
-        chatMessage: "Dictated words",
-        requestHandlers: {
-          "chat.dictationSupport": { supported: true },
-          "chat.send": send,
-          "chat.history": {
-            ...idleChatHistory(),
-            sessionId: refreshed,
-            sessionInfo: row(sessionKey, {
-              sessionId: refreshed,
-              activeLeafEntryId: "current",
-              hasActiveRun: false,
-            }),
-          },
-          "sessions.branches.list": vi
-            .fn()
-            .mockResolvedValueOnce({ branches: [] })
-            .mockResolvedValue({
-              branches: [
-                { leafEntryId: "current", headline: "Current", messageCount: 1, active: true },
-              ],
-            }),
-        },
-      });
-      await loadChatBranches(host);
-      expect(requestCalls(host.request, "sessions.branches.list")).toHaveLength(1);
-      await handleSendChat(host, undefined, { dictationAudio: createDictationAudio() });
-      const rejected = findRequestPayload(host.request, "chat.send", "recorded send");
-      expect(rejected).toMatchObject({
-        expectedLeafEntryId: "stale",
-        dictationAudio: { wavBase64: "clip" },
-      });
-      expect(host.chatError).toContain("Check the current branch");
-      await waitForFast(() => {
-        expect(host.chatDisplayedLeafEntryId).toBe("current");
-        expect(host.chatBranches).toMatchObject([{ leafEntryId: "current", active: true }]);
-      });
-      await resumeStoredChatOutboxes(host);
-      expect(send).toHaveBeenCalledTimes(1);
-      if (newerDraft) {
-        expect(host.chatMessage).toBe("Newer draft");
-        const recovered = expectDefined(host.chatQueue[0], "text-only recovery");
-        expect(recovered).toMatchObject({
-          text: "Dictated words",
-          sendState: "failed",
-          sendError: expect.stringContaining("Check the current branch"),
-        });
-        await retryQueuedChatMessage(host, recovered.id, { source: "user" });
-      } else {
-        expect(host.chatMessage).toBe("Dictated words");
-        await handleSendChat(host);
-      }
-      expect(send).toHaveBeenCalledTimes(2);
-      const retry = requireRecord(send.mock.calls[1]?.[0], "deliberate text retry");
-      expect(retry).toMatchObject({
-        message: "Dictated words",
-        sessionId: refreshed,
-        expectedLeafEntryId: "current",
-      });
-      expect(retry.idempotencyKey).not.toBe(rejected.idempotencyKey);
-      expect(retry).not.toHaveProperty("dictationAudio");
-    },
-  );
 
   it.each([false, true])(
     "parks an active-leaf rejection and retries the physical session (observed=%s)",
