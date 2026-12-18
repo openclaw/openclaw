@@ -36,6 +36,7 @@ import {
 import { createDispatchCommentaryProgress } from "./dispatch-from-config.commentary.js";
 import {
   acquireAcpDispatchTurn,
+  resolveAcpQuestionTakeover,
   acquireDispatchTurn,
 } from "./dispatch-from-config.dispatch-admission.js";
 import { admittedSessionSettingsRestrictRuntime } from "./dispatch-from-config.events.js";
@@ -107,7 +108,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
   const shouldSuppressProgressDelivery = async () =>
     state.sendPolicyDenied ||
     (state.suppressDelivery && !(await shouldDeliverVerboseProgressDespiteSourceSuppression()));
-  // The released reply_dispatch getter retains its synchronous contract.
   const shouldSendToolSummaries = () =>
     replyOptions?.suppressToolProgressMessages !== true && state.shouldEmitVerboseProgress();
   const shouldSendToolSummariesAsync = async () =>
@@ -314,7 +314,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       }
     };
     throwIfFinalDeliveryAborted();
-    // Trailing commentary must land ahead of the final answer.
     await flushPendingCommentaryProgress();
     throwIfFinalDeliveryAborted();
     const preparation = prepareReplyPayloadForDispatcher(dispatcher, "final", inputPayload);
@@ -426,8 +425,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       ) {
         return { blockDeliveryOutcome, pendingBlock, queuedFinal: false, routedFinalCount: 0 };
       }
-      // The block already owns the text. Preserve final-only media without
-      // letting an audio receipt finalize the block's pending text completion.
       normalizedPayload = copyReplyPayloadMetadata(normalizedPayload, {
         ...normalizedPayload,
         text: undefined,
@@ -559,8 +556,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     | { payload: ReplyPayload; deliveryId: string; recordProcessed: () => void }
     | undefined;
   if (state.allowInboundHandlers && !restrictedRuntime && hookRunner?.hasHooks("before_dispatch")) {
-    // This outer lookup key is resolved from the routed context; fields inside
-    // sessionStoreEntry.entry cannot redirect hook or requester lineage.
     const beforeDispatchSessionKey = sessionStoreEntry.sessionKey ?? sessionKey;
     const pluginSubagentRequester = createPluginSubagentRequesterContext({
       sessionKey: beforeDispatchSessionKey,
@@ -632,6 +627,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         state.recordProcessed("error", { reason: "restricted_runtime_takeover", error }),
     };
   }
+  takeover ??= await resolveAcpQuestionTakeover(state);
   if (takeover) {
     const { queuedFinal, routedFinalCount } =
       takeover.payload.text && !state.suppressDelivery

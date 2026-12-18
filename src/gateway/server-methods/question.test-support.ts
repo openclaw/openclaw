@@ -19,6 +19,8 @@ import { QuestionManager } from "../question-manager.js";
 import type { GatewayBroadcastFn } from "../server-broadcast-types.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import type { SessionRowProjection } from "../session-row-projection.js";
 import { createQuestionHandlers } from "./question.js";
 import { createSecretStoreWriteService } from "./secrets.js";
 import type { GatewayClient, GatewayRequestOptions, RespondFn } from "./types.js";
@@ -37,7 +39,6 @@ export let reloadSecrets: ReturnType<typeof vi.fn<SecretStoreReload>>;
 export function installQuestionTestHooks() {
   beforeEach(() => {
     setRuntimeConfigSnapshot({});
-    // Keep projection metadata alive independently of the exact admitted authority.
     registerAgentRunContext(requestParams.runId, {
       sessionKey: requestParams.sessionKey,
       agentId: requestParams.agentId,
@@ -91,6 +92,7 @@ export async function callQuestionRpc(
     clients?: readonly GatewayClient[];
     cfg?: OpenClawConfig;
     registered?: true;
+    projection?: SessionRowProjection;
   } & Pick<GatewayRequestOptions, "hasCurrentClientAuthority">,
 ) {
   const calls: Parameters<RespondFn>[] = [];
@@ -116,6 +118,9 @@ export async function callQuestionRpc(
       getRuntimeConfig: () => cfg,
     }),
   };
+  if (options?.projection) {
+    bindSessionRowProjection(request.context, () => options.projection);
+  }
   if (options?.registered) {
     const { handleGatewayRequest } = await import("../server-methods.js");
     await handleGatewayRequest({ ...request, extraHandlers: handlers });

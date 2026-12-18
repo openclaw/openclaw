@@ -1,6 +1,5 @@
 import { AsyncContext } from "../../shared/async-context.js";
 
-// Fixed owner names keep reader metrics independent of session and request data.
 export type SessionTranscriptHydrationCaller =
   | "session-manager"
   | "model-open"

@@ -215,7 +215,6 @@ it("keeps deferred native admission publication with its original state director
       }
     } finally {
       await retirePluginCache(cache);
-      // The fixture owns this second database in addition to its primary state directory.
       await closeOpenClawStateDatabaseByPathAsync(
         resolveOpenClawStateSqlitePath({ ...state.env, OPENCLAW_STATE_DIR: replacementState }),
       );
@@ -398,7 +397,6 @@ it.each(["npm", "clawhub"] as const)(
         expect(warm.value.sourceDigest).toBe(first.value.sourceDigest);
         expect(fs.realpathSync(warm.value.resolve(fixture.filename))).toBe(retainedNativePath);
         expectBytes(warm.value.resolve(fixture.filename), fixture.bytes);
-        // A native executable resolves a sibling helper from its real installed image path.
         const readChildSdk = (artifact: Artifact) => {
           const native = fs.realpathSync(artifact.resolve(fixture.filename));
           return createRequire(native)(path.join(path.dirname(native), "child.cjs"));
@@ -413,7 +411,6 @@ it.each(["npm", "clawhub"] as const)(
           const installed = fs.statSync(installedPath);
           const retained = fs.statSync(retainedPath);
           if (companion === "child.cjs") {
-            // Public-surface files retain the existing independent-copy safety contract.
             expect(installed.nlink).toBe(1);
             expect([retained.dev, retained.ino]).not.toEqual([installed.dev, installed.ino]);
           } else {
@@ -476,6 +473,97 @@ it.each(["npm", "clawhub"] as const)(
     });
   },
 );
+
+it("keeps a correct capture host junction and repairs a missing or redirected one", async () => {
+  await withOpenClawTestState({ label: "capture-host-link" }, async (state) => {
+    await using resources = captureResources();
+    const host = createSdkHost(state.path("host"), "expected");
+    const otherHost = createSdkHost(state.path("other-host"), "unexpected");
+    const plugin = state.path("source");
+    writeTree(plugin, { "index.cjs": "module.exports = 'fixture';" });
+    const artifact = resources.capture(resources.cache(), plugin);
+    const modules = path.join(artifact.boundaryRoot, "node_modules");
+    const link = path.join(modules, "openclaw");
+    const symlink = vi.spyOn(fs, "symlinkSync");
+    try {
+      artifact.linkHost(host);
+      expect(symlink).toHaveBeenCalledExactlyOnceWith(fs.realpathSync(host), link, "junction");
+      if (process.platform !== "win32") {
+        expect(fs.statSync(modules).mode & 0o777).toBe(0o700);
+      }
+      artifact.linkHost(host);
+      expect(symlink).toHaveBeenCalledTimes(1);
+      fs.unlinkSync(link);
+      artifact.linkHost(host);
+      expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
+      fs.unlinkSync(link);
+      fs.symlinkSync(otherHost, link, "junction");
+      artifact.linkHost(host);
+      expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
+      expect(fs.statSync(otherHost).isDirectory()).toBe(true);
+    } finally {
+      symlink.mockRestore();
+    }
+  });
+});
+
+it("readmits a retained native capture after a package swap strands its host link", async () => {
+  await withOpenClawTestState({ label: "native-host-package-swap" }, async (state) => {
+    await using resources = captureResources();
+    const fixture = createFixture(state.path("installed"), true);
+    const firstHost = createSdkHost(state.path(".pnpm/openclaw@1/node_modules/openclaw"), "first");
+    const nextHost = createSdkHost(state.path(".pnpm/openclaw@2/node_modules/openclaw"), "next");
+    const logicalHost = state.path("node_modules/openclaw");
+    fs.mkdirSync(path.dirname(logicalHost), { recursive: true });
+    fs.symlinkSync(firstHost, logicalHost, "junction");
+
+    await writePersistedInstalledPluginIndex(fixture.index, { stateDir: state.stateDir });
+    const firstCache = resources.cache();
+    preparePluginNativeAdmissions(fixture.index, firstCache);
+    const original = resources.capture(firstCache, fixture.root);
+    original.linkHost(logicalHost);
+    const originalNative = fs.realpathSync(original.resolve(fixture.filename));
+    await settlePluginNativeAdmissions(firstCache);
+
+    const nextCache = resources.cache();
+    const persisted = (await readIndex(nextCache, state.stateDir))!;
+    const originalReceipt = onlyReceipt(persisted);
+    const originalHostLink = path.join(
+      originalReceipt.nativeArtifacts[fixture.filename]!.namespace,
+      "node_modules/openclaw",
+    );
+    expect(fs.realpathSync(originalHostLink)).toBe(fs.realpathSync(firstHost));
+    const heldHost = state.path("package-rollback");
+    fs.renameSync(firstHost, heldHost);
+    fs.unlinkSync(logicalHost);
+    fs.symlinkSync(nextHost, logicalHost, "junction");
+    expect(() => fs.statSync(originalHostLink)).toThrow(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+
+    preparePluginNativeAdmissions(persisted, nextCache);
+    const successor = resources.capture(nextCache, fixture.root);
+    successor.linkHost(logicalHost);
+    const nextNative = fs.realpathSync(successor.resolve(fixture.filename));
+    expect(nextNative).not.toBe(originalNative);
+    expectBytes(nextNative, fixture.bytes);
+    await settlePluginNativeAdmissions(nextCache);
+    const nextReceipt = onlyReceipt(await readIndex(resources.cache(), state.stateDir));
+    expect(nextReceipt.nativeArtifacts[fixture.filename]!.capturedPath).toBe(nextNative);
+    const nextHostLink = path.join(
+      nextReceipt.nativeArtifacts[fixture.filename]!.namespace,
+      "node_modules/openclaw",
+    );
+    expect(fs.realpathSync(nextHostLink)).toBe(fs.realpathSync(nextHost));
+
+    fs.unlinkSync(logicalHost);
+    fs.symlinkSync(firstHost, logicalHost, "junction");
+    fs.renameSync(heldHost, firstHost);
+    expect(fs.realpathSync(originalHostLink)).toBe(fs.realpathSync(firstHost));
+    expect(fs.realpathSync(original.resolve(fixture.filename))).toBe(originalNative);
+    expectBytes(originalNative, fixture.bytes);
+  });
+});
 
 it.each([false, true])(
   "admits native source with an unavailable persisted capture (unrelated=%s)",
@@ -584,7 +672,6 @@ it.each(["direct", "transitive"] as const)(
       await writePersistedInstalledPluginIndex(fixture.index, { stateDir: state.stateDir });
       const caches = [resources.cache(), resources.cache()];
       const capture = (cache: Cache) => {
-        // Independent readers can begin from the same index before either publishes its receipt.
         preparePluginNativeAdmissions(fixture.index, cache);
         return resources.capture(cache, fixture.root);
       };
@@ -715,7 +802,6 @@ it("snapshots a mutable native edit once while retained generations keep their p
       expect(readHelper(first.value)).toBe("module.exports = 'original helper';");
       expect(readHelper(changed.value)).toBe("module.exports = 'replacement helper';");
 
-      // A companion edit must replace the namespace even when the native inode is unchanged.
       fs.writeFileSync(helper, "module.exports = 'helper-only edit';");
       const helperChanged = capture();
       expectNativeCopy(helperChanged.io, false);

@@ -1,4 +1,3 @@
-// Wire-client contract types shared by GatewayProtocolClient and its adapters.
 import type { ErrorShape, EventFrame, HelloOk } from "@openclaw/gateway-protocol";
 import type { GatewayClientMode, GatewayClientName } from "@openclaw/gateway-protocol/client-info";
 import type { GatewayProtocolRequestTiming } from "./pending-request.js";
@@ -131,7 +130,7 @@ export type GatewayProtocolClientOptions<TPlan> = {
   onParseError?: (error: unknown) => void;
   onEvent?: (event: EventFrame) => void;
   onGap?: (info: { expected: number; received: number }) => void;
-  onActivity?: () => void;
+  onActivity?: (responseId?: string) => void;
   onTiming?: (timing: GatewayProtocolTiming<TPlan>) => void;
   onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
   onCallbackError?: (label: string, error: unknown) => void;
@@ -143,6 +142,7 @@ export type GatewayProtocolClientOptions<TPlan> = {
         timeoutMessage?: (elapsedMs: number) => string;
       };
   reconnect: { initialMs: number; multiplier: number; maxMs: number };
+  connectTimeoutMs?: number;
   requestTimeoutMs?: number;
   nowMs?: () => number;
   shouldRetrySocketFactoryError?: (error: Error) => boolean;

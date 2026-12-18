@@ -23,8 +23,6 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
 });
 
-// A real, closed ledger whose next generation read meets a connection that has
-// only begun building its WAL index: the index file exists but has no header yet.
 async function ledgerBeingOpened() {
   const env = { OPENCLAW_STATE_DIR: fs.realpathSync(dirs.make("update-ledger-read-")) };
   openOpenClawStateDatabase({ env });
@@ -52,7 +50,6 @@ it("keeps the update going without restoration when the ledger generation cannot
     /^update ledger database generation could not be observed: .*WAL commit header is unavailable or changing/,
   );
   expect(backup.migration).toBeUndefined();
-  // Doctor admits from the generations the parent hands it once the opener finishes.
   fs.rmSync(`${key}-shm`);
   const warnings: string[] = [];
   const doctor = createUpdateDoctorDatabaseWriteCapture(
@@ -63,7 +60,6 @@ it("keeps the update going without restoration when the ledger generation cannot
   await doctor.settle();
   expect(warnings).toEqual([]);
   expect(doctor.receipt).toMatchObject({ unchanged: true, generations: sourceGenerations });
-  // A clean Doctor receipt cannot restore authority the ledger read already withdrew.
   const step = recordUpdateDatabaseWrites(backup, doctor.receipt, { name: "post-update doctor" });
   expect(step.warnings?.[0]).toMatch(
     /^Automatic database restoration unavailable: update ledger database generation could not be observed: /,

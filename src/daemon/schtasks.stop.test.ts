@@ -5,6 +5,7 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { describe, expect, it, vi } from "vitest";
 import { resolveDoctorUpdateAdmission } from "../commands/doctor-maintenance-admission.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import * as gatewayStateOwner from "../infra/gateway-state-owner.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
@@ -200,7 +201,6 @@ describe("Scheduled Task stop/restart cleanup", () => {
           "without an active schema lease or maintenance scope",
         );
       } finally {
-        // The test retains handles only to clean its fixture; production retires the CLI process.
         failCleanup = false;
         await resources?.close();
         captured.exclusion?.release();
@@ -385,7 +385,6 @@ describe("Scheduled Task stop/restart cleanup", () => {
 
       await expect(terminateScheduledTaskGatewayListeners(env)).resolves.toEqual([4242]);
 
-      // The installed launcher declares its port, not the inspecting CLI's profile.
       expect(readWindowsProcessStartTimeSync).toHaveBeenCalledWith(4242, 5_000, {
         USERPROFILE: env.USERPROFILE,
         APPDATA: env.APPDATA,
@@ -444,7 +443,6 @@ describe("Scheduled Task stop/restart cleanup", () => {
       () => {
         removed = true;
       },
-      // Model the lagging CIM result from the packaged Windows failure.
       () => [installedGateway, powershellProcess],
     );
 
@@ -478,7 +476,11 @@ describe("Scheduled Task stop/restart cleanup", () => {
     expect(tasklistCallsAfterForce).toBe(76);
   });
 
-  taskTest("stops the exact installed task-supervisor before it binds", async ({ env, stdout }) => {
+  taskTest("stops the installed supervisor after startup maintenance", async ({ env, stdout }) => {
+    readGatewayOwnerLease.mockImplementationOnce(() => {
+      expectNoTermination();
+      throw new StateDatabaseOfflineMaintenanceError("fixture.sqlite", "startup maintenance");
+    });
     vi.stubEnv("BOUNDARY_PARENT_ONLY", "synthetic");
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     pushSuccessfulSchtasksResponses(3);

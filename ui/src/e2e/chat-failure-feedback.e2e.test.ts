@@ -36,12 +36,26 @@ const plugin = `export default { id: "ui-fixture", activate(host) {
 } };`;
 
 suite.define(() => {
-  it("renders a plugin receipt without sending a message and removes it when disabled", async () => {
+  it.each(["disabled", "retired"] as const)("renders a plugin receipt until %s", async (ending) => {
     await suite.withPage(
       { viewport: { width: 1160, height: 850 }, serviceWorkers: "block" },
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           sessionKey,
+          ...(ending === "retired"
+            ? {
+                sessions: [
+                  {
+                    key: sessionKey,
+                    sessionId: "main",
+                    status: "failed",
+                    endedAt: 2,
+                    lastRunId: "failed-example-run",
+                    lastRunError: summary,
+                  },
+                ],
+              }
+            : {}),
           historyMessages: [
             { role: "user", content: "Check the example operation.", timestamp: 1 },
             {
@@ -72,22 +86,17 @@ suite.define(() => {
         );
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         const notice = page.locator(".chat-run-failure");
-        const toggle = notice.getByRole("button", { name: "Couldn’t finish this reply" });
-        await toggle.waitFor();
-        await toggle.click();
-        await notice.locator('[role="dialog"][data-phase="open"]').waitFor();
-        expect(await notice.locator(".chat-run-failure__log").textContent()).toBe(summary);
+        const title = notice.getByText("Couldn’t finish this reply", { exact: true });
+        await title.waitFor();
+        expect(await notice.textContent()).not.toContain(summary);
         expect(await notice.getByRole("link", { name: "Report a bug" }).count()).toBe(0);
         await page.getByRole("button", { name: "Use plugin feedback", exact: true }).click();
         const receipt = notice.locator("[data-plugin-failure-feedback]");
         await expect
           .poll(() => receipt.textContent())
           .toContain("Synthetic report ID: fixture-report");
-        // The header action is an outside click; reopen the ordinary details popover.
-        await toggle.click();
-        await notice.locator('[role="dialog"][data-phase="open"]').waitFor();
-        expect(await toggle.getAttribute("aria-expanded")).toBe("true");
-        expect(await notice.locator(".chat-run-failure__log").textContent()).toBe(summary);
+        expect(await title.count()).toBe(1);
+        expect(await notice.textContent()).not.toContain(summary);
         const request = await gateway.waitForRequest("fixture.failureFeedback");
         expect(request.params).toEqual({
           sessionKey,
@@ -98,7 +107,29 @@ suite.define(() => {
         expect(
           await receipt.getByRole("link", { name: "Example log artifact" }).getAttribute("href"),
         ).toBe("https://example.invalid/synthetic-log.zip");
-        const after = await takeControlUiScreenshotFrame(page, notice, [toggle, receipt], {
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("agent")).toHaveLength(0);
+        if (ending === "retired") {
+          expect(await notice.locator(".chat-run-failure__description").count()).toBe(1);
+          await gateway.deferNext("chat.send");
+          await page.locator(".agent-chat__input textarea").fill("Try a different task.");
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
+          await gateway.waitForRequest("chat.send");
+          await expect.poll(() => receipt.count()).toBe(0);
+          await notice.waitFor({ state: "detached" });
+          await gateway.resolveDeferred("chat.send", {
+            __mockError: { code: "INVALID_REQUEST", message: "Synthetic send rejected" },
+          });
+          const rejected = page.getByText("Not sent", { exact: true });
+          await rejected.waitFor();
+          await page.reload();
+          await rejected.waitFor();
+          await notice.waitFor({ state: "detached" });
+          expect(await receipt.count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          return;
+        }
+        const after = await takeControlUiScreenshotFrame(page, notice, [title, receipt], {
           elements: [receipt],
           animations: "disabled",
         });
@@ -111,8 +142,6 @@ suite.define(() => {
             target: after.elements[0]!.bounds,
           }),
         );
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        expect(await gateway.getRequests("agent")).toHaveLength(0);
         await gateway.setMethodResponse("plugins.controlUi.list", {
           revision: "disabled",
           plugins: [],
@@ -120,7 +149,7 @@ suite.define(() => {
         });
         await gateway.emitGatewayEvent("plugins.controlUi.changed", { revision: "disabled" });
         await expect.poll(() => receipt.count()).toBe(0);
-        expect(await notice.locator(".chat-run-failure__log").textContent()).toBe(summary);
+        expect(await title.count()).toBe(1);
         expect(await page.locator(".agent-chat__input textarea").count()).toBe(1);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       },

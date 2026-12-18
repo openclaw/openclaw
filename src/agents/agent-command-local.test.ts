@@ -8,7 +8,6 @@ import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import type { CronCreatorAuthorityCapability } from "../gateway/cron-creator-authority-grant.types.js";
 import type { GatewaySchedulerClock } from "../infra/gateway-scheduler.js";
 import { resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -19,7 +18,7 @@ import {
 import { resetPluginLoaderTestStateForTest, writePlugin } from "../plugins/loader.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
-import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   createGatewaySchedulerClock,
@@ -47,6 +46,7 @@ import {
 } from "./cli-runner/cli-run-settlement.js";
 import type { AgentCommandOpts } from "./command/types.js";
 import { bindActiveOperatorTurnAuthority } from "./cron-creator-authority-context.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
 const mocks = vi.hoisted(() => {
@@ -85,7 +85,6 @@ let state: OpenClawTestState;
 let clock: ReturnType<typeof createGatewaySchedulerClock>;
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
-  // A drained manager still retains the previous file's transport loader.
   Reflect.deleteProperty(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);
   clock = createGatewaySchedulerClock();
   mocks.scheduler.clock = clock.clock;
@@ -181,16 +180,15 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
     { name: "borrowed retained", borrowed: true, cleanup: false, preparationFailure: false },
     { name: "borrowed cleanup", borrowed: true, cleanup: true, preparationFailure: false },
   ])("settles $name without retiring another session", async (scenario) => {
+    const listing = await createMcpPeer("listing");
     const survivor = await createMcpPeer("survivor");
     const commandPeer = await createMcpPeer("command");
     const survivorClock = createGatewaySchedulerClock();
     const { scheduler, host } = createHost(survivorClock.clock);
-    const closeStarted = createDeferred();
-    const finishClose = createDeferred();
+    const closeGate = createEnteredGate();
     const closeTransport = commandPeer.transport.close.bind(commandPeer.transport);
     vi.spyOn(commandPeer.transport, "close").mockImplementationOnce(async () => {
-      closeStarted.resolve();
-      await finishClose.promise;
+      await closeGate.hold();
       await closeTransport();
     });
     const revoked = new Error("preparation authority revoked");
@@ -241,9 +239,9 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
       void command.catch(() => undefined);
       const retires = !scenario.borrowed || scenario.cleanup;
       if (retires) {
-        await Promise.race([closeStarted.promise, command.catch(() => undefined)]);
+        await Promise.race([closeGate.entered, command.catch(() => undefined)]);
         expect(settled).toBe(false);
-        finishClose.resolve();
+        closeGate.release();
       }
       if (scenario.preparationFailure) {
         await expect(command).rejects.toBe(revoked);
@@ -269,12 +267,14 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
       await survivorClock.advanceBy(10);
       expect(maintenance).toHaveBeenCalledOnce();
     } finally {
-      finishClose.resolve();
+      closeGate.release();
       await command?.catch(() => undefined);
       await disposeAllSessionMcpRuntimes();
       await scheduler.stop();
       await host.close();
-      await Promise.all([survivor.server.close(), commandPeer.server.close()]);
+      await Promise.all(
+        [listing, survivor, commandPeer].map(async (peer) => await peer.server.close()),
+      );
     }
   });
 });
@@ -290,8 +290,7 @@ describe("runLocalAgentCommand resource lifetime", () => {
   ])(
     "joins owned resources after $outcome (cleanup failure=$cleanupFails) and cancels their scheduled work",
     async ({ outcome, cleanupFails }) => {
-      const releaseStarted = createDeferred();
-      const finishRelease = createDeferred();
+      const releaseGate = createEnteredGate();
       const failure = new Error(outcome);
       const cleanupFailure = new Error("resource release failed");
       const maintenance = vi.fn();
@@ -307,8 +306,7 @@ describe("runLocalAgentCommand resource lifetime", () => {
         acquired = lease;
         host.adopt(lease.runtime, {
           release: async () => {
-            releaseStarted.resolve();
-            await finishRelease.promise;
+            await releaseGate.hold();
             await releaseSessionMcpRuntime(lease);
             if (cleanupFails) {
               throw cleanupFailure;
@@ -332,14 +330,14 @@ describe("runLocalAgentCommand resource lifetime", () => {
       });
       void command.catch(() => undefined);
       try {
-        await Promise.race([releaseStarted.promise, command]);
+        await Promise.race([releaseGate.entered, command]);
         expect(settled).toBe(false);
         expect(acquired?.runtime.activeLeases).toBe(1);
         expect(clock.armedAtMs).toBeNull();
         await clock.advanceBy(10);
         expect(maintenance).not.toHaveBeenCalled();
 
-        finishRelease.resolve();
+        releaseGate.release();
         if (cleanupFails && outcome !== "success") {
           await expect(command).rejects.toMatchObject({
             errors: [failure, expect.objectContaining({ errors: [cleanupFailure] })],
@@ -355,7 +353,7 @@ describe("runLocalAgentCommand resource lifetime", () => {
         expect(acquired?.runtime.activeLeases).toBe(0);
         expect(() => host?.assertOpen()).toThrow("Plugin SDK resource host is closed");
       } finally {
-        finishRelease.resolve();
+        releaseGate.release();
         await command.catch(() => undefined);
         acquired?.releaseLease();
         await host?.close().catch(() => undefined);
@@ -439,7 +437,6 @@ describe("runLocalAgentCommand operator authority", () => {
         },
         { operatorAuthority },
       );
-      // The local-host grant names the sender owner; no caller option narrows it.
       expect(mocks.prepare.mock.calls.at(-1)?.[0]).toMatchObject({ senderIsOwner: true });
       if (operatorAuthority) {
         expect(() => retained?.assertActive()).toThrow();
@@ -511,7 +508,6 @@ it("runs on the prepared plugin registry without another registration", async ()
   try {
     await runCommand(
       async () => {
-        // Headless local runs still enforce the prepared registry's tool policy.
         expect(await runBeforeToolCallHook({ toolName: "exec", params: {} })).toMatchObject({
           blocked: true,
           reason: "local policy",
@@ -527,9 +523,6 @@ it("runs on the prepared plugin registry without another registration", async ()
   expect(registrations).toEqual(["discovery"]);
 });
 
-// This suite owns LiteLLM first-request capability proof. Authored models must
-// have capabilities that differ from the bundled defaults in both merge and
-// replace modes, or the cases cannot show which source won.
 describe("agent command static capabilities", () => {
   const cases = [
     { inventory: "empty", contextTokens: 1_000_000, thinking: "medium" },
@@ -598,9 +591,6 @@ describe("agent command static capabilities", () => {
           const baseUrl = `http://127.0.0.1:${address.port}/proxy/v1`;
           const env = { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: configPath };
           const primary = "litellm/claude-opus-4-6";
-          // LiteLLM onboarding and replace-mode config generation are covered in
-          // extensions/litellm/index.test.ts. This integration test needs only the
-          // exact config inputs for each isolated first local request.
           const litellmProvider = {
             baseUrl,
             api: "openai-completions",

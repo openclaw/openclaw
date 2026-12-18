@@ -9,6 +9,7 @@ import {
   type Project,
   type Snapshot,
 } from "typescript/sync";
+import { launchableCompilerPath } from "./local-check-runtime.mts";
 
 export type NativeTypeScriptSource = { fileName: string; text: string };
 export type NativeTypeScriptParser = ReturnType<typeof createNativeTypeScriptParser>;
@@ -18,17 +19,8 @@ export type NativeTypeScriptObserver = (
   facts?: Readonly<Record<string, string | number>>,
 ) => void;
 
-// Every escape selects its span: it can spell a token (\u0041, identity escapes) or split
-// one in the raw text (`\nDELETE` reads as the token `nDELETE`).
 const escapes = /\\/g;
 
-/**
- * Native nodes stay cached for their snapshot's lifetime, so a whole-tree walk keeps every
- * node of every file resident. Return a predicate that selects only nodes whose source span
- * contains a trigger token; a walk that descends only into those never materializes the
- * rest. Escape sequences also select their span, because an escaped literal or identifier
- * can spell a token that the raw text does not. `pattern` must be global.
- */
 export function containsTrigger(
   text: string,
   pattern: RegExp,
@@ -59,7 +51,6 @@ export function containsTrigger(
   };
 }
 
-/** Identifier tokens, after any listed non-identifier names (module export names may be strings). */
 export function identifierTokens(names: Iterable<string>): RegExp {
   const identifier = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u;
   const other = [...names]
@@ -71,7 +62,6 @@ export function identifierTokens(names: Iterable<string>): RegExp {
   );
 }
 
-/** Diagnostics must never replace an analysis or disposal outcome. */
 export function reportNativeTypeScriptPhase(
   observer: NativeTypeScriptObserver | undefined,
   phase: string,
@@ -79,9 +69,7 @@ export function reportNativeTypeScriptPhase(
 ) {
   try {
     observer?.(phase, facts);
-  } catch {
-    // The analysis remains authoritative when its diagnostic sink fails.
-  }
+  } catch {}
 }
 
 function nativePhaseReporter(getApi: () => API | undefined, observer: NativeTypeScriptObserver) {
@@ -110,9 +98,7 @@ function nativePhaseReporter(getApi: () => API | undefined, observer: NativeType
           ).map((metric) => [metric, timing[metric]]),
         );
         fresh = true;
-      } catch {
-        // Timing is an extra RPC; retain the last successful snapshot if it fails.
-      }
+      } catch {}
     }
     reportNativeTypeScriptPhase(observer, phase, {
       ...totals,
@@ -128,21 +114,19 @@ type ProjectOptions = {
   fs?: FileSystemCallbacks;
 };
 
-/** Select the same installed compiler as the native API, including in relocated tooling. */
 export function resolveInstalledNativeTypeScriptCompiler() {
   const require = createRequire(import.meta.url);
   const packageJson = require.resolve("typescript/package.json");
   const getExePath: { default: () => string } = require(
     path.join(path.dirname(packageJson), "lib/getExePath.js"),
   );
-  return { executable: getExePath.default(), packageJson };
+  return { executable: launchableCompilerPath(getExePath.default()), packageJson };
 }
 
 function compilerFileName(cwd: string, file: string) {
   return path.resolve(cwd, file).split(path.sep).join("/");
 }
 
-/** Own one native compiler process and its immutable semantic snapshot. */
 export function createNativeTypeScriptProject(
   options: ProjectOptions & { observer?: NativeTypeScriptObserver },
 ) {
@@ -151,6 +135,7 @@ export function createNativeTypeScriptProject(
   const api = new API({
     cwd,
     fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
     collectTiming: options.observer ? true : undefined,
   });
   const checkpoint = options.observer && nativePhaseReporter(() => api, options.observer);
@@ -187,13 +172,11 @@ export function createNativeTypeScriptProject(
     }
     closed = true;
     api.close();
-    // Error unwinding must not issue another RPC to a possibly failed compiler.
     checkpoint?.("close", false);
   };
   return { api, snapshot, project, checkpoint, close, [Symbol.dispose]: close };
 }
 
-/** The async transport keeps its child referenced while close ends the server's input. */
 export async function createNativeTypeScriptProjectAsync(options: ProjectOptions) {
   const { API: AsyncAPI } = await import("typescript/async");
   const cwd = path.resolve(options.cwd);
@@ -201,6 +184,7 @@ export async function createNativeTypeScriptProjectAsync(options: ProjectOptions
   const api = new AsyncAPI({
     cwd,
     fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
   });
   try {
     const snapshot = await api.createSnapshot({
@@ -228,7 +212,6 @@ export async function createNativeTypeScriptProjectAsync(options: ProjectOptions
   }
 }
 
-/** Batch syntax scans share one explicit process; source trees remain local after disposal. */
 export function createNativeTypeScriptParser({
   cwd = process.cwd(),
   tsserverPath,
@@ -280,7 +263,7 @@ export function createNativeTypeScriptParser({
     });
     api ??= new API({
       cwd: root,
-      tsserverPath,
+      tsserverPath: tsserverPath ?? resolveInstalledNativeTypeScriptCompiler().executable,
       collectTiming: observer ? true : undefined,
     });
     const previousNames = new Set(sourceNames);
@@ -288,7 +271,6 @@ export function createNativeTypeScriptParser({
     const changes: CreateSnapshotParams = {
       ...(previous ? {} : { openProjects: [configFileName] }),
       fileSystem: createFileSystem(Object.entries(files)),
-      // A config-file change reloads its root list; invalidateAll retains the old roots.
       fileNotifications: {
         changed: [configFileName, ...names.filter((name) => previousNames.has(name))],
         created: names.filter((name) => !previousNames.has(name)),

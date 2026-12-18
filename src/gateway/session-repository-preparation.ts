@@ -63,8 +63,6 @@ export function prepareSessionRepositoryWorkspace(
       ...(!existing
         ? {
             rollback: async () => {
-              // Creation still holds the session lifecycle lock. Cleanup owns only the
-              // untouched row it allocated, even when the initiating caller has gone away.
               source.admission.assertCurrent();
               const prepared = await store.prepare(workspace.workspaceId);
               await store.delete({

@@ -70,7 +70,6 @@ it("freezes only the hook-enriched current user projection before native dispatc
   await run;
   expect(dispatchProjection).toEqual({ version: 1, text: expected });
   expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.mirrorIdentity).toBe("turn-1:prompt");
-  // The same admitted turn can cross into the embedded fallback after native dispatch.
   await expect(recorder.captureModelPromptProjection!(expected, () => {})).resolves.toMatchObject({
     content: "hello",
     __openclaw: { modelPromptProjection: { version: 1, text: expected } },
@@ -105,7 +104,6 @@ it("keeps a projection an earlier embedded fallback attempt froze", async () => 
     target: { ...target, sessionEntry: undefined },
   });
   await recorder.persistApproved();
-  // The embedded candidate froze its own prompt before the provider rejected it.
   const frozen = "embedded attempt context\n\nhello";
   await recorder.captureModelPromptProjection!(frozen, () => {});
   params.userTurnTranscriptRecorder = recorder;
@@ -117,12 +115,50 @@ it("keeps a projection an earlier embedded fallback attempt froze", async () => 
   await harness.completeTurn();
   await run;
   const sentText = getRequestInputText(harness);
-  // Codex sends the frozen bytes in place of its retry-marked request; this attempt's hook
-  // context stays around them, as embedded fallback runtime context does.
   expect(sentText.endsWith(`codex attempt context\n\n${frozen}`)).toBe(true);
   expect(sentText).not.toContain("Retry after");
   expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection).toEqual({
     version: 1,
     text: frozen,
   });
+});
+
+it("runs after an earlier candidate dispatched the turn without a projection", async () => {
+  setRuntimeConfigSnapshot({});
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      {
+        hookName: "before_prompt_build",
+        handler: () => ({ prependContext: "codex attempt context" }),
+      },
+    ]),
+  );
+  const params = createParams(path.join(tempDir, "dispatched.jsonl"), tempDir);
+  const target = {
+    agentId: "main",
+    sessionId: "dispatched",
+    sessionKey: "agent:main:dispatched",
+    storePath: path.join(tempDir, "dispatched.sqlite"),
+  };
+  await attachSqliteSessionTarget(params, target.storePath, target.sessionId);
+  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const recorder = createRecorder({
+    input: {
+      text: params.prompt,
+      idempotencyKey: "dispatched:user",
+      provenance: { kind: "internal_system", sourceTool: "test" },
+    },
+    target: { ...target, sessionEntry: undefined },
+  });
+  await recorder.persistApproved();
+  recorder.markSentToProvider?.();
+  params.userTurnTranscriptRecorder = recorder;
+  await bindProductionHarnessHostCapabilitiesForTest(params);
+  const harness = createInputRecordingHarness();
+  const run = runCodexAppServerAttempt(params);
+  await run.waitForTurnAccepted();
+  await harness.completeTurn();
+  await run;
+  expect(getRequestInputText(harness)).toContain(params.prompt);
+  expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection).toBeUndefined();
 });

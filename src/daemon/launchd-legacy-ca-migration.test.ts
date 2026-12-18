@@ -309,8 +309,6 @@ it.each([
     const fixture = await installedFixture();
     await stageLaunchAgent(fixture.args);
     expect((await fixture.read())?.environment?.NODE_EXTRA_CA_CERTS).toBeUndefined();
-    // Unsupported key encodings must refuse automatic trust as ambiguous. Node's
-    // supported EC path additionally exercises same-key native Deny exclusion.
     expect(fixture.warnings.join("\n")).toMatch(unresolved ? /ambiguous/u : /excluded|ambiguous/u);
   },
 );

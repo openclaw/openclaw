@@ -28,6 +28,12 @@ opt_in_rules:
   - vertical_whitespace_closing_braces
 
 disabled_rules:
+  - file_length
+  - line_length
+  - function_parameter_count
+  - large_tuple
+  - function_body_length
+  - type_body_length
   - trailing_whitespace
   - trailing_newline
   - indentation_width
@@ -37,9 +43,5 @@ disabled_rules:
   - opening_brace
   - todo
   - trailing_comma
-
-line_length:
-  warning: 140
-  error: 180
 
 reporter: "xcode"

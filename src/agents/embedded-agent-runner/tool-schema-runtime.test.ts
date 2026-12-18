@@ -1,10 +1,6 @@
-// Tool schema runtime tests cover provider plugin schema normalization and
-// compact diagnostics for invalid provider-facing tool schemas.
 import { describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  // Hoisted mocks let the module under test import logger/provider runtime once
-  // while each case controls plugin diagnostics.
   inspectProviderToolSchemasWithPlugin: vi.fn(),
   normalizeProviderToolSchemasWithPlugin: vi.fn(),
   log: {
@@ -40,8 +36,9 @@ describe("tool schema runtime diagnostics", () => {
 
   it("passes through provider runtime loading policy for normalization", () => {
     const tools = [{ name: "alpha" }] as never;
+    const normalizedTools = [{ name: "normalized-alpha" }];
     const runtimeHandle = { provider: "example", plugin: { id: "example-plugin" } } as never;
-    mocks.normalizeProviderToolSchemasWithPlugin.mockReturnValueOnce(tools);
+    mocks.normalizeProviderToolSchemasWithPlugin.mockReturnValueOnce(normalizedTools);
 
     expect(
       normalizeProviderToolSchemas({
@@ -50,7 +47,7 @@ describe("tool schema runtime diagnostics", () => {
         runtimeHandle,
         allowRuntimePluginLoad: false,
       }),
-    ).toBe(tools);
+    ).toBe(normalizedTools);
 
     expect(mocks.normalizeProviderToolSchemasWithPlugin).toHaveBeenCalledWith(
       expect.objectContaining({

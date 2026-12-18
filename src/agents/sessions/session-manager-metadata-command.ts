@@ -3,7 +3,6 @@ import type {
   SessionMetadataOperations,
 } from "../../config/sessions/session-manager-write-contract.js";
 
-/** Both backends receive the same prepared pending-input custody facts. */
 export function prepareSessionManagerMetadataCommand<Key extends keyof SessionMetadataOperations>(
   command: { type: Key; input: SessionMetadataOperations[Key]["input"] },
   control: SessionMetadataMessageControl,

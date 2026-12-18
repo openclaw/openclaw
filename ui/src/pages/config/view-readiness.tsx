@@ -10,6 +10,7 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import type { ConfigProps } from "./view-types.ts";
 
 export function ConfigReadLoading(props: { message: string; embedded?: boolean; title?: string }) {
@@ -45,12 +46,20 @@ export function isConfigReadDenied(error: unknown): boolean {
   return error instanceof ConfigReadFailure && error.denied;
 }
 
-export function ConfigReadError(props: { message: string; onRetry?: () => void }) {
+export function ConfigReadError(props: {
+  message: string;
+  onRetry?: () => void;
+  children?: JSX.Element;
+}) {
   return (
     <div class="config-content-callout">
       <InlineAlert tone="danger" role="alert">
         {props.message}{" "}
-        {props.onRetry ? <RetryAction type="button" onRetry={() => props.onRetry?.()} /> : null}
+        {props.onRetry ? (
+          <RetryAction type="button" onRetry={() => props.onRetry?.()} />
+        ) : (
+          props.children
+        )}
       </InlineAlert>
     </div>
   );
@@ -72,10 +81,11 @@ export function ConfigReadBoundary(props: {
   children: JSX.Element;
   fallback?: JSX.Element;
   displayReady?: boolean;
+  retryFocusRegion?: () => HTMLElement | undefined;
 }) {
+  let retryFocus: { region: HTMLElement; href: string } | undefined;
   const configResult = createMemo(() => props.config.configRead ?? undefined);
   const configReady = () => {
-    // Loaded drafts and publication recovery retain the owner's editor interlocks.
     if (!props.config.configLoaded && !props.config.configRecoveryError) {
       const result = configResult();
       if (result?.ok === false) {
@@ -101,19 +111,55 @@ export function ConfigReadBoundary(props: {
               fallback={props.fallback ?? <ConfigReadLoading message={t("common.loading")} />}
             >
               <Errored
-                fallback={(error, reset) => (
-                  <ConfigReadError
-                    message={formatUiError(error())}
-                    onRetry={
-                      isConfigReadDenied(error())
-                        ? undefined
-                        : () => {
-                            props.config.onRetryConfig();
-                            reset();
-                          }
+                fallback={(error, reset) => {
+                  let retryButton: HTMLButtonElement | undefined;
+                  createPendingFocus(error, {
+                    requested: () => retryFocus !== undefined,
+                    focus: () => {
+                      requestAnimationFrame(() => {
+                        const focus = retryFocus;
+                        if (!retryButton?.isConnected || !focus) {
+                          return;
+                        }
+                        retryFocus = undefined;
+                        if (
+                          focus.href === focus.region.ownerDocument.URL &&
+                          focus.region.ownerDocument.activeElement === focus.region
+                        ) {
+                          retryButton.focus({ preventScroll: true });
+                        }
+                      });
+                    },
+                  });
+                  const retry = () => {
+                    const region = props.retryFocusRegion?.();
+                    if (region) {
+                      retryFocus = { region, href: region.ownerDocument.URL };
+                      region.focus({ preventScroll: true });
                     }
-                  />
-                )}
+                    props.config.onRetryConfig();
+                    reset();
+                  };
+                  return (
+                    <ConfigReadError
+                      message={formatUiError(error())}
+                      onRetry={
+                        !props.retryFocusRegion && !isConfigReadDenied(error()) ? retry : undefined
+                      }
+                    >
+                      <Show when={props.retryFocusRegion && !isConfigReadDenied(error())}>
+                        <button
+                          ref={(button) => (retryButton = button)}
+                          type="button"
+                          class="btn btn--sm"
+                          onClick={retry}
+                        >
+                          {t("common.retry")}
+                        </button>
+                      </Show>
+                    </ConfigReadError>
+                  );
+                }}
               >
                 {configReady() ? props.children : null}
               </Errored>
@@ -127,7 +173,6 @@ export function ConfigReadBoundary(props: {
   );
 }
 
-/** Keep section controls mounted while their shared config owner loads or retries. */
 export function ConfigReadStatus(props: { config: ConfigReadState }) {
   const loading = () => <SettingsLoadingSkeleton rows={2} />;
   return (

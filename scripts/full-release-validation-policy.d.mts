@@ -2,6 +2,7 @@ export const MAX_RELEASE_ARTIFACT_BYTES: number;
 export function validateReleaseManifestAdvisoryJobs(
   manifest: unknown,
   options?: {
+    authenticatedEvidence?: unknown;
     deferWaiverPolicy?: boolean;
     waiverPolicy?: import("./lib/release-validation-waivers.mjs").ReleaseValidationWaiver[];
   },
@@ -9,6 +10,10 @@ export function validateReleaseManifestAdvisoryJobs(
 export const SPLIT_CHANGELOG_EVIDENCE_REUSE_POLICY: "split-changelog-release-v1";
 export const GHOST_JOBS_ADVICE: string;
 export function isSplitChangelogEvidenceDelta(paths: unknown, version: unknown): boolean;
+export function classifyReleaseNotesDelta(
+  files: { filename: string; status: string }[],
+  version: string,
+): { changedPaths: string[]; policy: string };
 export function classifyReleaseEvidenceComparison(
   comparison: unknown,
   identity: {
@@ -94,6 +99,15 @@ export interface ReleaseChildSpec {
 }
 export type ReleaseGhTransportErrorClass = "ambiguous" | "hard" | "transient";
 export function classifyReleaseGhTransportError(error: unknown): ReleaseGhTransportErrorClass;
+export function releaseEvidenceRead(
+  args: readonly string[],
+  deadlineMs?: number,
+): {
+  args: readonly string[];
+  body(output: string): string;
+  remainingMs(delay?: number): number;
+  quotaDelay(error: unknown, attempt: number): number | undefined;
+};
 export function evidenceReadRetryDelay(
   args: readonly string[],
   error: unknown,
@@ -107,6 +121,7 @@ export function releaseGhRateLimitRetryAt(
   error: unknown,
   now?: number,
   failures?: number,
+  resetGraceMs?: number,
 ): number | undefined;
 export function isReleaseGhArtifactMissingError(error: unknown): boolean;
 export function releaseChildSpec(key: string): ReleaseChildSpec;
@@ -146,6 +161,7 @@ export function matchesReleaseChildAttemptEvidence(
   live: ReleaseRecord,
 ): boolean;
 export function compareReleaseJobsByName(left: { name: string }, right: { name: string }): number;
+export function normalizeReleaseAttemptJob(job: ReleaseRecord, runAttempt: number): ReleaseRecord;
 export function resolveReleaseAttemptJobs<T extends ReleaseRecord>(
   jobs: T[],
   runAttempt: number,

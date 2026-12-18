@@ -1,14 +1,3 @@
-/**
- * Measure transcript SQL owners on a synthetic schema-39 fixture.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-read-transactions-owners.mjs \
- *   --database .local/lane2035/fixture/agent.sqlite --session-id session-0 \
- *   --session-key agent:main:session-0 --operation bounded --mode timing --output result.json
- * A/A arms are counterbalanced controls unless --baseline supplies an earlier
- * cache-TTL prefix, navigation, or transcript-match owner; --control uses the baseline in both arms.
- * The controls workload isolates the legacy-control scan used by bounded hydration. Timing, sampled
- * V8 allocation, SQL plans/counts and CPU profiles run separately. This directly
- * invokes worker-owned SQL code; it does not measure Gateway transport or btrfs.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

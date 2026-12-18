@@ -25,10 +25,7 @@ export function buildNodeInvokeRequest(params: {
   };
 }
 
-/** Snapshot the node's work budget and wire request together before dispatch can yield. */
 export function prepareNodeInvokeRequest(params: Parameters<typeof buildNodeInvokeRequest>[0]) {
-  // The Gateway waits through human input. The node gets only its active-work budget,
-  // including on older hosts that ignore the optional elicitation grant.
   const hasMcpQuestionGrant =
     params.command === NODE_MCP_TOOLS_CALL_COMMAND &&
     isRecord(params.params) &&
@@ -39,7 +36,6 @@ export function prepareNodeInvokeRequest(params: Parameters<typeof buildNodeInvo
   };
 }
 
-/** Measure the same outer encoding sent to nodes, including paramsJSON escaping. */
 export function serializeNodeEvent(event: string, payload: unknown): string {
   return JSON.stringify({ type: "event", event, payload });
 }

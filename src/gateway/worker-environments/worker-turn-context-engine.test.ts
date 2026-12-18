@@ -5,6 +5,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
+import { gateAgentToolExecution } from "../../agents/agent-tool-availability.js";
 import { bindAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
 import { createContextEngineLogicalTurnLease } from "../../agents/harness/context-engine-logical-turn.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
@@ -13,10 +14,14 @@ import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
 } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { createStubTool } from "../../agents/test-helpers/agent-tool-stubs.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { registerContextEngineInRegistry } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
-import { resetGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
@@ -42,7 +47,13 @@ it.each(["direct", "outer"] as const)(
     const followUpFile = path.join(input.workspaceDir, "engine-follow-up.txt");
     await writeFile(acceptedFile, "previous Gateway content");
     const engineId = `worker-context-${owner}`;
-    const config = { ...input.config, plugins: { slots: { contextEngine: engineId } } };
+    const config = {
+      ...input.config,
+      plugins: {
+        ...input.config.plugins,
+        slots: { ...input.config.plugins?.slots, contextEngine: engineId },
+      },
+    };
     const previous = await worker.openSessionManager();
     await previous.appendMessageAsync(
       makeAgentUserMessage({ content: "Unassembled history", timestamp: 1 }),
@@ -64,7 +75,9 @@ it.each(["direct", "outer"] as const)(
       fences.push(resolveSessionTranscriptReadFence(worker.sessionTarget));
       return { bootstrapped: true };
     });
-    const assemble = vi.fn<ContextEngine["assemble"]>(async () => {
+    let initialTools: Set<string> | undefined;
+    const assemble = vi.fn<ContextEngine["assemble"]>(async ({ availableTools }) => {
+      initialTools = new Set(availableTools);
       events.push("assemble");
       fences.push(resolveSessionTranscriptReadFence(worker.sessionTarget));
       return {
@@ -122,6 +135,13 @@ it.each(["direct", "outer"] as const)(
     expect(registerContextEngineInRegistry(registry, engineId, () => engine, "core")).toEqual({
       ok: true,
     });
+    registry.typedHooks.push({
+      pluginId: "policy",
+      hookName: "before_prompt_build",
+      handler: async () => ({ toolsAllow: ["read"] }),
+      source: "test",
+    });
+    initializeGlobalHookRunner(registry);
     const lease =
       owner === "outer"
         ? await withPluginRuntimeGenerationScope(runtime.snapshot, () =>
@@ -164,6 +184,10 @@ it.each(["direct", "outer"] as const)(
       publishAcceptedWorkspace: published,
       environments: worker.workerTurnEnvironments(tunnel, {
         acknowledgeCredentialDelivery: async () => true,
+        createGatewayTools: async ({ prepareTools }) => [
+          ...((await prepareTools?.([])) ?? []),
+          gateAgentToolExecution(createStubTool("unavailable"), "Unavailable this turn"),
+        ],
       }),
     });
     try {
@@ -174,7 +198,7 @@ it.each(["direct", "outer"] as const)(
           config,
           pluginGeneration: runtime.pluginGeneration,
           contextTokenBudget: 32_768,
-          toolsAllow: ["read"],
+          toolsAllow: ["read", "write"],
           userTurnTranscriptRecorder: recorder,
           ...(lease
             ? { contextEngineLogicalTurnLease: lease, onContextEngineTurnCandidate: candidate }
@@ -197,6 +221,8 @@ it.each(["direct", "outer"] as const)(
         limits: { promptTokenBudget: 32_768 },
       });
       const assembly = assemble.mock.calls[0]?.[0];
+      // A write grant also covers apply_patch. The gated definition stays out.
+      expect(initialTools).toEqual(new Set(["read", "write", "apply_patch"]));
       expect(assembly).toMatchObject({
         model: input.model,
         prompt: input.prompt,
@@ -206,7 +232,8 @@ it.each(["direct", "outer"] as const)(
       expect(assembly?.tokenBudget).toBeGreaterThan(0);
       expect(assembly?.tokenBudget).toBeLessThan(32_768);
       const assignment = launchTurn.mock.calls[0]?.[0].plan.assignment;
-      expect(assignment?.systemPrompt).toContain("Selected engine memory enrichment.");
+      expect(assignment?.toolAuthority.allowedToolNames).toEqual(["read"]);
+      expect(assignment?.systemPrompt?.split("Selected engine memory enrichment.")).toHaveLength(2);
       expect(JSON.stringify(assignment?.initialMessages)).toContain(history);
       expect(JSON.stringify(assignment?.initialMessages)).not.toContain("Unassembled history");
       expect(commitTurn).not.toHaveBeenCalled();
@@ -260,8 +287,8 @@ it.each(["direct", "outer"] as const)(
 
 it("retains plugin tool authority when a worker RPC enters from a separate async context", async () => {
   await worker.seedActivePlacement();
-  const input = worker.turn("retained-plugin-tool");
   const pluginId = "retained-worker-tool";
+  const input = worker.turn("retained-plugin-tool", { extraPlugins: [pluginId] });
   const pluginDir = path.join(input.workspaceDir, pluginId);
   await mkdir(pluginDir, { recursive: true });
   await writeFile(
@@ -272,7 +299,11 @@ it("retains plugin tool authority when a worker RPC enters from a separate async
   await writeFile(pluginEntry, `module.exports = { id: "${pluginId}", register() {} };`);
   const config = {
     ...input.config,
-    plugins: { load: { paths: [pluginEntry] }, entries: { [pluginId]: { enabled: true } } },
+    plugins: {
+      ...input.config.plugins,
+      load: { paths: [pluginEntry] },
+      entries: { [pluginId]: { enabled: true } },
+    },
   };
   await using runtime = await acquireAgentRunPreparedModelRuntime({
     config,
@@ -325,7 +356,6 @@ it("retains plugin tool authority when a worker RPC enters from a separate async
       });
       throw completed;
     },
-    runWorkspaceCommand: vi.fn(),
     syncWorkspace: vi.fn(),
     reconcileWorkspace: vi.fn(worker.reconcileUnchangedLocalWorkspace),
     stop: vi.fn(),

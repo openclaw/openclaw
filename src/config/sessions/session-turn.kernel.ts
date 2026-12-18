@@ -3,14 +3,6 @@ import {
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
-import {
-  applySessionGoalOperation,
-  prepareSessionTurnGoalMessage,
-} from "./goals-operation-policy.js";
-import {
-  readSessionGoalOperationReceipt,
-  writeSessionGoalOperationReceipt,
-} from "./goals-operation-receipts.js";
 import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equality.js";
 import {
   readQualifiedSessionEntryRow,
@@ -41,6 +33,7 @@ import type {
   TranscriptMessageAppendResult,
   ResolvedSessionTranscriptRuntimeTarget,
 } from "./session-accessor.types.js";
+import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { applySessionMentionInvitationsInTransaction } from "./session-mention-invitation.js";
 import type { SessionMentionInvitationCommit } from "./session-sharing-authority.types.js";
@@ -66,7 +59,6 @@ import { mergeSessionEntry, type SessionEntry } from "./types.js";
 export function createSessionTranscriptTurnKernel(
   requested: ResolvedTranscriptScope,
   options: SqliteSessionTurnOptions,
-  assertRouting?: (database: OpenClawAgentDatabase) => void,
 ) {
   const { initialEntry, resolveExpectedEntry } = prepareSessionTranscriptTurnEntry(options);
   const readEntry = (
@@ -96,16 +88,11 @@ export function createSessionTranscriptTurnKernel(
         resolved: ResolvedTranscriptScope,
       ) => void,
     ) {
-      const mutation = options.sessionTurnMutation;
       options.assertCurrent?.();
-      mutation?.assertCurrent?.();
-      assertRouting?.(transactionDb);
       let resolved = requested;
       let selected = readEntry(transactionDb, true);
       let runtimeTarget: ResolvedSessionTranscriptRuntimeTarget | undefined;
       if (options.resolveRuntimeTarget) {
-        // The writer already holds its advisory lock. A shared ID's window,
-        // not the requested node, decides which physical key receives the turn.
         const window = selected?.row.window;
         const persistedKey =
           window?.session_id === requested.sessionId
@@ -133,57 +120,35 @@ export function createSessionTranscriptTurnKernel(
       const commit = () => {
         let result: SqliteExpectedSessionTranscriptTurnResult;
         validateSelected?.(fresh, resolved);
-        const replay = mutation
-          ? readSessionGoalOperationReceipt(
-              transactionDb.db,
-              resolved.sessionKey,
-              options.expectedSessionId,
-              mutation.operation,
-            )
-          : undefined;
-        if (replay) {
-          if (fresh?.entry.sessionId !== options.expectedSessionId) {
-            result = sqliteSessionTranscriptTurnRebound(fresh, options.sessionFile);
-            return { result: resultForTarget(result) };
-          }
-          result = {
-            appendedMessages: [],
-            sessionEntry: fresh.entry,
-            sessionFile: options.sessionFile,
-            sessionTurnMutationResult: { result: replay, replayed: true },
-          };
-          return { result: resultForTarget(result) };
-        }
         const currentEntry = resolveExpectedEntry(fresh);
         if (!currentEntry) {
           result = sqliteSessionTranscriptTurnRebound(fresh, options.sessionFile);
           return { result: resultForTarget(result) };
         }
         assertSessionTurnAcceptedResult(resolved.sessionKey, currentEntry, options);
-        let predicateSkipped = false;
-        const goal = mutation
-          ? applySessionGoalOperation(currentEntry, mutation.operation, Date.now())
+        const actor = initialEntry
+          ? readSessionActorTransactionState(transactionDb, { sessionKey: resolved.sessionKey })
           : undefined;
-        if (goal && options.preparedGoalId) {
-          goal.id = options.preparedGoalId;
+        if (actor && !actor.hot.entry) {
+          actor.hot.entry = structuredClone(currentEntry);
         }
+        let predicateSkipped = false;
         const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];
         const deferredInvitations: SessionMentionInvitationCommit[] = [];
         let membershipChanged = false;
         let postimage: TranscriptAppendPostimage | undefined;
-        const batch =
-          !mutation && !options.assertCurrent
-            ? appendFreshLinearTranscriptMessagesInTransaction(
-                transactionDb,
-                resolved,
-                messages.map((append) => ({
-                  ...append,
-                  cwd: append.cwd ?? options.cwd,
-                  config: append.config ?? options.config,
-                })),
-                projection,
-              )
-            : undefined;
+        const batch = !options.assertCurrent
+          ? appendFreshLinearTranscriptMessagesInTransaction(
+              transactionDb,
+              resolved,
+              messages.map((append) => ({
+                ...append,
+                cwd: append.cwd ?? options.cwd,
+                config: append.config ?? options.config,
+              })),
+              projection,
+            )
+          : undefined;
         if (batch) {
           for (const appended of batch.commits) {
             appendedMessages.push(appended.result);
@@ -215,14 +180,12 @@ export function createSessionTranscriptTurnKernel(
             predicateSkipped = true;
             continue;
           }
-          const message = prepareSessionTurnGoalMessage(appendOptions.message, mutation, goal?.id);
           const appended = appendTranscriptMessageInTransaction(
             transactionDb,
             resolved,
             {
               ...appendOptions,
               ...append.workerPreparation,
-              message,
               ...((append.cwd ?? options.cwd) ? { cwd: append.cwd ?? options.cwd } : {}),
               ...((append.config ?? options.config)
                 ? { config: append.config ?? options.config }
@@ -249,22 +212,18 @@ export function createSessionTranscriptTurnKernel(
         }
 
         if (
-          (mutation || initialEntry) &&
+          initialEntry &&
           (appendedMessages.length === 0 ||
             appendedMessages.length !== messages.length ||
             appendedMessages.some((message) => !message.appended))
         ) {
           throw new Error(
-            mutation
-              ? "Goal admission requires a new transcript turn in the same transaction."
-              : "Session initialization requires a new transcript turn in the same transaction.",
+            "Session initialization requires a new transcript turn in the same transaction.",
           );
         }
 
         options.assertCurrent?.();
 
-        // Later explicit parents can abandon earlier rows. Capture every cursor
-        // from the final active projection before this atomic transaction commits.
         if (batch) {
           installCommittedTranscriptMessageSequences(appendedMessages, batch.sequences);
         } else {
@@ -276,8 +235,6 @@ export function createSessionTranscriptTurnKernel(
           );
         }
 
-        // Append-owned metadata (including history coverage) is part of this same
-        // transaction. Do not overwrite it with the pre-append entry snapshot.
         const appended =
           batch?.version && fresh?.row.window
             ? {
@@ -305,9 +262,6 @@ export function createSessionTranscriptTurnKernel(
           sessionLifecyclePatch: options.sessionLifecyclePatch,
           touchSessionEntry: options.touchSessionEntry,
         });
-        if (mutation) {
-          sessionPatch.goal = goal;
-        }
         let next =
           Object.keys(sessionPatch).length > 0
             ? mergeSessionEntry(appendedEntry, sessionPatch)
@@ -317,8 +271,6 @@ export function createSessionTranscriptTurnKernel(
           | { previous: Map<string, SessionEntry>; current: Map<string, SessionEntry> }
           | undefined;
         const writesEntry = initialEntry || next !== appendedEntry;
-        // Deferred turns publish this locked postimage even without a metadata
-        // patch, so the next turn can reuse its scoped-token entry admission.
         if (
           runtimeTarget ||
           writesEntry ||
@@ -329,7 +281,6 @@ export function createSessionTranscriptTurnKernel(
             transactionDb,
             identityKeys.filter((key) => key !== resolved.sessionKey),
           );
-          // The selected row is still current in this write reservation; read only its siblings.
           if (appended) {
             previousIdentity.set(resolved.sessionKey, appended.entry);
           }
@@ -362,26 +313,11 @@ export function createSessionTranscriptTurnKernel(
             membershipChanged;
         }
         if (membershipChanged && deferredInvitations.length) {
-          // Include the first session's committed involvement in its publication receipt.
           next = readEntry(transactionDb, true, resolved)!.entry;
           identity?.current.set(resolved.sessionKey, next);
           postimages.delete(resolved.sessionKey);
         }
-        const sessionTurnMutationResult = mutation
-          ? {
-              result: writeSessionGoalOperationReceipt(
-                transactionDb.db,
-                resolved.sessionKey,
-                options.expectedSessionId,
-                mutation.operation,
-                goal,
-                mutation.runId,
-              ),
-              replayed: false,
-            }
-          : undefined;
         result = {
-          sessionTurnMutationResult,
           predicateSkipped,
           appendedMessages,
           sessionEntry: structuredClone(next),

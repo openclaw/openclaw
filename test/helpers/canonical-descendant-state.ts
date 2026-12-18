@@ -17,7 +17,6 @@ import {
 } from "../../src/test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../src/test-utils/session-state-cleanup.js";
 
-/** Keep admitted databases warm; native transports and registries remain case-owned. */
 export function useCanonicalDescendantState(env: Record<string, string>) {
   let shared: OpenClawTestState;
   let sequence = 0;
@@ -35,7 +34,6 @@ export function useCanonicalDescendantState(env: Record<string, string>) {
 
   return async (run: (state: OpenClawTestState) => Promise<void>, isolated = false) => {
     if (isolated) {
-      // Worker-claim cases also own placement/environment rows and projections.
       await withOpenClawTestState({ label: "canonical-descendant-worker", env }, run);
       return;
     }
@@ -50,12 +48,9 @@ export function useCanonicalDescendantState(env: Record<string, string>) {
       try {
         await work.drain();
         await drainSessionStateForTest({ stateDir: shared.stateDir, rootPath: shared.root });
-        // Cascades remove windows, transcript rows, and their indexes without
-        // replacing admitted database handles or terminating their workers.
         runOpenClawAgentWriteTransaction(
           ({ db }) => {
             const kysely = getNodeSqliteKysely<AgentDatabase>(db);
-            // FTS identities have no foreign key; their delete trigger clears search content.
             executeSqliteQuerySync(db, kysely.deleteFrom("session_transcript_fts_rows"));
             executeSqliteQuerySync(db, kysely.deleteFrom("session_nodes"));
           },

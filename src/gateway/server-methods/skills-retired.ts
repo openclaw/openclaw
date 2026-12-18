@@ -31,7 +31,6 @@ const RETIRED_METHOD_GROUPS = [
   ],
 ] as const;
 
-/** Retired methods stay registered (the catalog is append-only) so old clients get guidance. */
 export const skillsRetiredHandlers: GatewayRequestHandlers = Object.fromEntries(
   RETIRED_METHOD_GROUPS.flatMap(([message, methods]) =>
     methods.map((method): [string, GatewayRequestHandler] => [

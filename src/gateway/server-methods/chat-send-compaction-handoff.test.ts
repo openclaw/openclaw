@@ -1,11 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as dispatch from "../../auto-reply/dispatch.js";
 import * as dispatchRuntimeLoaders from "../../auto-reply/reply/dispatch-from-config.runtime-loaders.js";
 import type { InternalGetReplyFromConfig } from "../../auto-reply/reply/get-reply.types.js";
@@ -82,7 +78,6 @@ it("retains the accepted chat target through successive compactions during prepa
     const ownedWork: Promise<unknown>[] = [];
     const observeOwned = <T>(work: Promise<T>): Promise<T> => {
       ownedWork.push(work);
-      // Observe immediately; retirement below still joins and reports every rejection.
       void work.catch(() => {});
       return work;
     };
@@ -98,16 +93,13 @@ it("retains the accepted chat target through successive compactions during prepa
       }),
     };
     const context = createGatewayRequestContext(makeContextParams());
-    const prepared = createDeferred();
-    const releasePreparation = createDeferred();
-    const capturedSuccessor = createDeferred();
-    const releaseRuntimePlugins = createDeferred();
+    const preparationGate = createEnteredGate();
+    const runtimePluginsGate = createEnteredGate();
     const originalLoadRuntimePlugins = dispatchRuntimeLoaders.loadRuntimePlugins;
     const holdRuntimePlugins = vi
       .spyOn(dispatchRuntimeLoaders, "loadRuntimePlugins")
       .mockImplementation(async () => {
-        capturedSuccessor.resolve();
-        await releaseRuntimePlugins.promise;
+        await runtimePluginsGate.hold();
         return await originalLoadRuntimePlugins();
       });
 
@@ -118,7 +110,6 @@ it("retains the accepted chat target through successive compactions during prepa
     const observeChatDispatch = vi
       .spyOn(chatDispatch, "startChatDispatch")
       .mockImplementation((params) => {
-        // The ACK and preparation gate can fail before the test resumes.
         owned = params;
         void observeOwned(params.admission.gatewayWorkAdmission.released);
         completion = observeOwned(originalStart(params));
@@ -152,15 +143,13 @@ it("retains the accepted chat target through successive compactions during prepa
     const holdPreparation = vi
       .spyOn(dispatch, "dispatchInboundMessageWithProjectedDispatcher")
       .mockImplementation(async (options) => {
-        prepared.resolve();
-        await releasePreparation.promise;
+        await preparationGate.hold();
         return await originalDispatch({ ...options, replyResolver: resolver });
       });
     let primaryFailure: unknown;
     let failed = false;
     const cleanupFailures = new Set<unknown>();
     try {
-      // The queued compaction precedes this chat input in the same mailbox.
       successorInput = reserveSessionControllerSource(sessionKey, {
         target: captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
         policy: { mode: "followup" },
@@ -171,12 +160,9 @@ it("retains the accepted chat target through successive compactions during prepa
       expect([ok, response]).toEqual([true, expect.objectContaining({ runId, status: "started" })]);
       const admitted = expectDefined(owned, "chat.send did not start detached dispatch");
       const dispatchCompletion = expectDefined(completion, "chat.send completion");
-      await withinTest(
-        awaitGateBeforeSettlement(
-          prepared.promise,
-          dispatchCompletion,
-          "chat dispatch settled before preparation",
-        ),
+      await preparationGate.waitForEntry(
+        dispatchCompletion,
+        "chat dispatch settled before preparation",
         signal,
       );
       await replaceSessionEntry(scope, { ...entry, sessionId: nextSessionId });
@@ -201,14 +187,11 @@ it("retains the accepted chat target through successive compactions during prepa
         void observeOwned(successor.ownerSettlement);
         successor.setPhase("running");
       }
-      releasePreparation.resolve();
+      preparationGate.release();
       if (successor) {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            capturedSuccessor.promise,
-            dispatchCompletion,
-            "chat dispatch settled before successor preparation",
-          ),
+        await runtimePluginsGate.waitForEntry(
+          dispatchCompletion,
+          "chat dispatch settled before successor preparation",
           signal,
         );
         await replaceSessionEntry(scope, { ...entry, sessionId: finalSessionId });
@@ -219,9 +202,8 @@ it("retains the accepted chat target through successive compactions during prepa
           releaseSessionControllerClaim(successorClaim);
           await successorClaim.settlement.promise;
         }
-        releaseRuntimePlugins.resolve();
+        runtimePluginsGate.release();
       }
-      // Dispatch finalization and the asynchronous input-actor release own distinct tails.
       await dispatchCompletion;
       await admitted.admission.gatewayWorkAdmission.released;
       expect(rpcSourceTesting.has(runId)).toBe(false);
@@ -256,9 +238,8 @@ it("retains the accepted chat target through successive compactions during prepa
           cleanupFailures.add(error);
         }
       };
-      // Unblock all test-owned producers before joining either chat receipt.
-      release(() => releasePreparation.resolve());
-      release(() => releaseRuntimePlugins.resolve());
+      release(() => preparationGate.release());
+      release(() => runtimePluginsGate.release());
       release(() => predecessor.complete());
       release(() => successor?.complete());
       release(() => {

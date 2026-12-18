@@ -9,7 +9,6 @@ import type {
 type Policy = "before_model_request";
 type Observation = "model_call_started" | "model_call_ended" | "llm_input" | "llm_output";
 
-/** Keep model policy and observation bindings together; incognito only omits observations. */
 export function createModelHookBindings(
   bindPolicy: (
     name: Policy,

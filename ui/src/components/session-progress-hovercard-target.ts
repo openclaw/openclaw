@@ -3,7 +3,6 @@ export type SessionTitleDisplay = {
   onTitle: (title: string | undefined) => void;
 };
 
-// Producers can mount before the app's lazy hovercard bootstrap has loaded.
 export const { promise: sessionTitleRegistrar, resolve: installSessionTitleRegistrar } =
   Promise.withResolvers<
     (target: HTMLElement, label: HTMLElement, display?: SessionTitleDisplay) => () => void

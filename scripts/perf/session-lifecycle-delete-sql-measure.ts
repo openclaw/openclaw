@@ -1,16 +1,3 @@
-/**
- * Native deletion-owner proof on synthetic retained history; no Gateway/model/transport claim.
- * nice -n 19 node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-delete-sql-measure.ts --state-dir .local/lane2033/large
- * Defaults: 1M transcript rows, 10k sessions, 36 KiB/event (~35 GiB), 12,497 completions,
- * 14 deliveries. Completion outcome bodies are synthetic 4 KiB, not sampled production data.
- * --transcript-rows 1000 --payload-bytes 512 provides a setup smoke. Use a fresh directory.
- * The same real reclamation entry kernel runs inside canonical agent writer transactions.
- * Rollback restores identical rows after each sample; timing includes rollback, excludes admission
- * before BEGIN and worker receipt transport. Two A/A controls precede five counterbalanced pairs.
- * Separate heap-sampling passes include collected JS allocations, not native SQLite allocation.
- * Acceptance: preserved fixture census/digest, completion/delivery scans removed, shorter median
- * writer hold and CPU without a material allocation regression. Index build costs are reported.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";
@@ -20,7 +7,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { SqliteSessionReclamationPlan } from "../../src/config/sessions/session-accessor.sqlite-lifecycle-types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -57,8 +44,6 @@ const indexes = [
     sql: "CREATE INDEX IF NOT EXISTS idx_agent_conversation_deliveries_source_session ON conversation_deliveries(source_session_key, operation_id)",
   },
 ];
-// Keep the baseline admission contract fixed while the candidate adds harmless extra indexes.
-// This avoids reopening baseline samples through a candidate owner that repairs the missing index.
 const schemaUrl = new URL("../../src/state/openclaw-agent-schema.ts", import.meta.url);
 const schema = readFileSync(
   new URL("../../src/state/openclaw-agent-schema.sql", import.meta.url),
@@ -332,11 +317,7 @@ inspector.connect();
 async function measure(mode: "timing" | "allocation", arm: string) {
   global.gc?.();
   if (mode === "allocation") {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const cpuBefore = process.threadCpuUsage();
   const hostLoad = loadavg();
@@ -402,8 +383,6 @@ try {
     limitation:
       "Native owner/kernel with rollback; no worker transport, production tail attribution, native allocation, or btrfs/workspace proof. Transcript payload digest samples one untouched session; exact row counts cover all transcripts.",
   });
-  // Maximum Board HTML envelope: one row-bound artifact delete may still free many pages.
-  // zeroblob creates the fixture in SQLite without a 480 MiB JavaScript allocation.
   indexArm(true);
   runOpenClawAgentWriteTransaction(() => {
     db.prepare(

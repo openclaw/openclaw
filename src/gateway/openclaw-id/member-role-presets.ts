@@ -1,10 +1,9 @@
-import { logConfigWarningsOnce } from "../../config/io.warnings.js";
-import { resolveConfigPath } from "../../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import {
+  ADMIN_SCOPE,
   APPROVALS_SCOPE,
   QUESTIONS_SCOPE,
   READ_SCOPE,
@@ -13,29 +12,34 @@ import {
   TALK_SCOPE,
   WRITE_SCOPE,
 } from "../operator-scopes.js";
-import { openClawIdAccessWarning } from "./access-plugin.js";
 import type { OpenClawIdStatus } from "./service-status.js";
 
-/** Ordinary editable definitions installed when OpenClaw ID is activated. */
-const MEMBER_ROLE_PRESETS: Record<"operator" | "viewer" | "guest", GatewayOperatorRoleDefinition> =
-  {
-    operator: {
-      sessions: { others: "write" },
-      agents: "*",
-      scopes: [READ_SCOPE, WRITE_SCOPE, APPROVALS_SCOPE, QUESTIONS_SCOPE, TALK_SCOPE],
-    },
-    guest: {
-      sessions: { others: "view" },
-      agents: "*",
-      scopes: [SESSION_WRITE_SCOPE],
-      sandbox: "required",
-    },
-    viewer: {
-      sessions: { others: "view" },
-      agents: "*",
-      scopes: [SESSION_READ_SCOPE],
-    },
-  };
+const MEMBER_ROLE_PRESETS: Record<
+  "admin" | "operator" | "viewer" | "guest",
+  GatewayOperatorRoleDefinition
+> = {
+  admin: {
+    sessions: { others: "write" },
+    agents: "*",
+    scopes: [ADMIN_SCOPE],
+  },
+  operator: {
+    sessions: { others: "write" },
+    agents: "*",
+    scopes: [READ_SCOPE, WRITE_SCOPE, APPROVALS_SCOPE, QUESTIONS_SCOPE, TALK_SCOPE],
+  },
+  guest: {
+    sessions: { others: "invited", maxInvitedAccess: "send" },
+    agents: "*",
+    scopes: [SESSION_READ_SCOPE, SESSION_WRITE_SCOPE],
+    sandbox: "required",
+  },
+  viewer: {
+    sessions: { others: "view" },
+    agents: "*",
+    scopes: [SESSION_READ_SCOPE],
+  },
+};
 
 function missingMemberRolePresets(config: OpenClawConfig) {
   return Object.entries(MEMBER_ROLE_PRESETS).filter(
@@ -43,12 +47,10 @@ function missingMemberRolePresets(config: OpenClawConfig) {
   );
 }
 
-/** Names needed by diagnostics; preset definitions remain owned by this module. */
 export function listMissingMemberRolePresets(config: OpenClawConfig): string[] {
   return missingMemberRolePresets(config).map(([name]) => name);
 }
 
-/** Shared activation/Doctor transform: add missing presets without changing existing policy. */
 export function withMissingMemberRolePresets(config: OpenClawConfig): OpenClawConfig {
   if (!isOpenClawIdEnabled(config.gateway?.openclawId)) {
     return config;
@@ -70,13 +72,11 @@ export function withMissingMemberRolePresets(config: OpenClawConfig): OpenClawCo
   };
 }
 
-/** Seeds once per activation, never on ordinary definition edits or deletions. */
 export function createMemberRolePresetActivation(log: { warn: (message: string) => void }) {
   let active = false;
   let failure: string | undefined;
   let activationRequiresRestart = false;
   return {
-    /** Observe saved-but-unapplied activation through the existing config owner. */
     observeConfigApplication(this: void, config: OpenClawConfig, runtimeApplied: boolean): void {
       const liveConfig = getRuntimeConfigSnapshot();
       const liveDefinitions = liveConfig?.gateway?.roles?.definitions;
@@ -100,22 +100,7 @@ export function createMemberRolePresetActivation(log: { warn: (message: string) 
       }
       return failure && status.state !== "off" ? { state: "failed", reason: failure } : status;
     },
-    async reconcile(
-      enabled: boolean,
-      observedConfig = getRuntimeConfigSnapshot(),
-    ): Promise<boolean> {
-      const warning =
-        enabled && observedConfig ? openClawIdAccessWarning(observedConfig) : undefined;
-      // Hand-edited/immutable config must stay untouched when Access is blocked.
-      // Doctor owns the consented allowlist repair.
-      if (warning) {
-        logConfigWarningsOnce({
-          configPath: resolveConfigPath(),
-          warnings: [{ path: "gateway.openclawId.enabled", message: warning }],
-          logger: log,
-        });
-        return false;
-      }
+    async reconcile(enabled: boolean): Promise<boolean> {
       if (active === enabled) {
         return false;
       }
@@ -128,15 +113,12 @@ export function createMemberRolePresetActivation(log: { warn: (message: string) 
         const { replaceConfigFile, withConfigMutationExclusive } =
           await import("../../config/mutate.js");
         return await withConfigMutationExclusive(async (config) => {
-          // Read the latest authored config under its normal writer lock.
           const sourceConfig = withMissingMemberRolePresets(config);
           if (sourceConfig === config) {
             return false;
           }
           await replaceConfigFile({
             sourceConfig,
-            // Reconcile can run inside a managed reload. Publish the write but
-            // never wait for the recursive runtime-application receipt here.
             afterWrite: { mode: "auto" },
           });
           return true;

@@ -63,7 +63,7 @@ suite.define(() => {
           const mention = input.locator(".chat-composer-mention");
           expect(await mention.getAttribute("data-profile-id")).toBe(profileId);
           expect(await tooltipTitleText(mention)).toBe(
-            "Guest invitations require the session creator or an admin.",
+            "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",
           );
           const avatar = mention.locator(".markdown-person-reference__avatar");
           await expect
@@ -115,7 +115,6 @@ suite.define(() => {
       suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
         const users = Array.from({ length: count }, (_, index) => ({
           profileId: `${String(index + 1).padStart(8, "0")}-1111-4111-8111-${String(index + 101).padStart(12, "0")}`,
-          // The directory decorates duplicate names before returning them to the composer.
           displayName:
             index < 2 ? `Robin (${String(index + 1).padStart(8, "0")})` : `Viewer ${index + 1}`,
           online: index === 0,
@@ -146,7 +145,6 @@ suite.define(() => {
         }
         for (const viewport of viewports) {
           await page.setViewportSize(viewport);
-          // Re-enter the last option so its owner scrolls after the viewport changes.
           await input.press("ArrowDown");
           await input.press("ArrowUp");
           await expect

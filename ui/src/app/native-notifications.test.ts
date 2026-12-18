@@ -32,7 +32,6 @@ afterEach(() => {
 });
 
 function publish(detail: unknown) {
-  // Literal wire contract shared with the Mac app bridge.
   window.dispatchEvent(new CustomEvent("openclaw:native-notifications-status", { detail }));
 }
 
@@ -61,9 +60,10 @@ it("shares a test receipt and settles only after the native pending acknowledgem
   await Promise.resolve();
   expect(settled).not.toHaveBeenCalled();
   publish({ permission: "granted", test: { state: "pending" } });
-  publish({ permission: "granted", test: { state: "error", message: "Try again." } });
-  await expect(completion).resolves.toEqual({ state: "error", message: "Try again." });
-  expect(capability?.snapshot.test).toEqual({ state: "error", message: "Try again." });
+  const failed = { permission: "denied", test: { state: "error", message: "Native feedback." } };
+  publish(failed);
+  await expect(completion).resolves.toEqual(failed);
+  expect(capability?.snapshot).toEqual(failed);
 });
 
 it("forwards completion to the native permission owner without prompting", () => {

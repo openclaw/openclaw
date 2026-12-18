@@ -1,3 +1,4 @@
+import { t } from "../../i18n/index.ts";
 import type { CardSessionState } from "./session-state.ts";
 import type { WorkboardCard, WorkboardDependencyState, WorkboardLifecycle } from "./types.ts";
 
@@ -9,6 +10,7 @@ export type CardAlert = {
   timestamp: number;
   ageMs?: number;
   count?: number;
+  firstParentTitle?: string;
   repeatsSessionState?: CardSessionState;
 };
 
@@ -68,7 +70,6 @@ export function getCardAlerts(
     count: diagnostic.count,
   }));
   const runId = card.runId ?? card.execution?.runId;
-  // Only the current run can explain its blocker. Match the store's notification ordering.
   const notification = runId
     ? metadata?.notifications
         ?.filter((entry) => entry.runId === runId)
@@ -111,6 +112,7 @@ export function getCardAlerts(
       kind: "dependency",
       severity: "warning",
       title: dependencies.blockedParents.map((parent) => parent.title).join(", "),
+      firstParentTitle: dependencies.blockedParents.find((parent) => !parent.missing)?.title,
       timestamp: card.updatedAt,
       count: dependencies.blockedParents.length,
     });
@@ -125,7 +127,7 @@ export function getCardAlerts(
       kind: "stale",
       repeatsSessionState: "stale",
       severity: "warning",
-      title: stale?.reason ?? "Linked session has not reported recent activity.",
+      title: stale?.reason ?? t("workboard.staleSessionReason"),
       timestamp: stale?.detectedAt ?? lastActivity ?? card.updatedAt,
       ageMs: getCardStaleAgeMs(card, lifecycle, now),
     });

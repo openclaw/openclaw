@@ -4,6 +4,7 @@ import { prepareAgentRequestPreflight } from "../agent-turn/agent-request-prefli
 import { createAgentTurnService } from "../agent-turn/agent-turn-service.js";
 import { createAgentTurnIo } from "../agent-turn/io.js";
 import { captureAgentTurnPrincipal, resolveAgentTurnRunObserver } from "../agent-turn/principal.js";
+import { MODEL_RUN_OUTPUT } from "../events.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { captureGatewayClientUploadCommitGuard } from "../upload-policy.js";
 import type { AgentRunRequest } from "./agent-request-types.js";
@@ -11,6 +12,7 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 export const agentRunHandler: GatewayRequestHandlers["agent"] = async ({
+  req: { id: requestId },
   params,
   respond,
   context,
@@ -27,15 +29,23 @@ export const agentRunHandler: GatewayRequestHandlers["agent"] = async ({
   });
   const assertAdmissionCurrent = captureExternalSessionCommitGuard(sessionMutationCommitGuard);
   assertAdmissionCurrent?.();
-  const io = createAgentTurnIo(respond);
-  if (
-    !assertValidParams(params, validateAgentParams, "agent", (ok, payload, error, meta) =>
-      io.emitAcceptance([ok, payload, error], meta),
-    )
-  ) {
+  if (!assertValidParams(params, validateAgentParams, "agent", respond)) {
     return;
   }
   const request = params as AgentRunRequest;
+  const recipient =
+    request.modelRun && client?.connId && client.connect.caps?.includes(MODEL_RUN_OUTPUT)
+      ? new Set([client.connId])
+      : undefined;
+  const io = createAgentTurnIo(
+    respond,
+    recipient
+      ? {
+          signal: client?.connectionSignal,
+          send: () => context.broadcastToConnIds(MODEL_RUN_OUTPUT, { requestId }, recipient),
+        }
+      : undefined,
+  );
   const principal = captureAgentTurnPrincipal(client);
   const preflight = await prepareAgentRequestPreflight({ request, context, client: principal, io });
   if (!preflight) {

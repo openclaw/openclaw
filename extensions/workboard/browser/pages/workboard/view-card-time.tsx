@@ -20,7 +20,6 @@ function schedule() {
     return;
   }
   scheduleQueued = true;
-  // A render can add or remove hundreds of clocks; reconcile their timer once.
   queueMicrotask(() => {
     scheduleQueued = false;
     if (timer !== undefined) {

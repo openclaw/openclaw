@@ -1,4 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  isOwnedTranscriptPayload,
+  retainOwnedTranscriptPayload,
+} from "../../config/sessions/transcript-json.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
   freezeJsonSnapshot,
@@ -54,7 +58,6 @@ export function getToolResultProjectionKeys(
     if (!message || message.role !== "toolResult") {
       return undefined;
     }
-    // Stable identities keep ambiguous tool ids from rewriting cache-tail projections (#99495).
     // SAFETY: Imported transcript messages may carry an entry id; only a string id is accepted below.
     const messageId = (message as { id?: unknown }).id;
     const sourceIdentity =
@@ -67,7 +70,6 @@ export function getToolResultProjectionKeys(
     const key = `${fallbackBase}:${occurrence}`;
     const previousSource = baseKey ? projectionState.sourceHashByKey.get(baseKey) : undefined;
     if (baseKey && previousSource && previousSource === hashToolResultText(message)) {
-      // A later duplicate must move the original projection, not make its sent bytes disappear.
       const replacement = projectionState.replacements.get(baseKey);
       if (replacement) {
         projectionState.replacements.set(key, replacement);
@@ -83,15 +85,12 @@ export function getToolResultProjectionKeys(
   });
 }
 
-// Unambiguous keys depend only on the message and survive attempt-state recreation.
-// Ambiguous keys retain their branch owner's separate weak slot.
 const canonicalProjectionKeyScope = {};
 const boundProjectionKeys = new WeakMap<
   AgentMessage,
   WeakMap<object, { key: string; message: AgentMessage }>
 >();
 
-/** Keep canonical transcript identity when provider replay rewrites tool-call ids. */
 export function bindToolResultPromptProjectionKeys(
   messages: AgentMessage[],
   projectionState: ToolResultPromptProjectionState,
@@ -112,8 +111,14 @@ export function bindToolResultPromptProjectionKeys(
       return cached.message;
     }
     const projected = Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key });
-    if (isDeeplyFrozenPlainData(message)) {
-      freezeJsonSnapshot(projected);
+    const owned =
+      isOwnedTranscriptPayload(message) && Object.getPrototypeOf(projected) === Object.prototype;
+    if (owned || isDeeplyFrozenPlainData(message)) {
+      if (owned) {
+        retainOwnedTranscriptPayload(Object.freeze(projected));
+      } else {
+        freezeJsonSnapshot(projected);
+      }
       if (!bound) {
         bound = new WeakMap();
         boundProjectionKeys.set(message, bound);
@@ -138,9 +143,7 @@ export function getToolResultTextBlocks(message: AgentMessage): string[] {
     : [];
 }
 
-// Frozen transcript identities survive attempt recreation; mutable SDK messages must be rehashed.
 export const hashToolResultText = memoizeFrozenPlainDataProjection(
   (message: AgentMessage): string =>
-    // JSON framing preserves block boundaries and lone surrogates, including persisted fallback keys.
     sha256Base64Url(JSON.stringify(getToolResultTextBlocks(message))),
 );

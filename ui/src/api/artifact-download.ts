@@ -32,8 +32,6 @@ export async function downloadArtifact(
   if (!state.connected || !client) {
     return null;
   }
-  // Prefer same-origin HTTP without assuming a remote WebSocket exposes media
-  // routes. Preview intent also survives inline transport and HTTP fallback.
   const managedArtifact = /^artifact_managed_(?:image|media)_/u.test(params.artifactId);
   const useHttp =
     !managedArtifact &&
@@ -100,14 +98,16 @@ export async function downloadArtifact(
     const blobType = blob.type.split(";", 1)[0]?.trim().toLowerCase();
     if (
       blobType !== (mimeType || "application/octet-stream") &&
-      !(variant === "thumbnail" && result.artifact.type === "image" && blobType === "image/webp")
+      !(
+        variant === "thumbnail" &&
+        result.artifact.type === "image" &&
+        (blobType === "image/jpeg" || blobType === "image/webp")
+      )
     ) {
       throw new Error("Artifact download returned an unexpected content type");
     }
     return isCurrent() ? { ...download, blob } : null;
   } catch {
-    // Some proxies expose only WebSocket. Reauthorize on the same connection;
-    // previewWidth keeps this fallback bounded instead of requesting originals.
     return await request(false);
   }
 }

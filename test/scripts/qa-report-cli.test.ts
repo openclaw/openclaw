@@ -6,7 +6,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const repoRoot = path.resolve(__dirname, "../..");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// Release reports must still work when the execution runtime is unavailable.
 const withoutExecutionRuntime = `data:text/javascript,${encodeURIComponent(`
   import nodeModule from "node:module";
   nodeModule.registerHooks({

@@ -21,7 +21,7 @@ scenario:
   docsRefs:
     - docs/gateway/diagnostics.md
     - docs/concepts/messages.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/gateway/server-methods/diagnostics.ts
     - src/logging/diagnostic-stability.ts

@@ -7,8 +7,6 @@ export async function readWarmChatStartup(
   ws: Parameters<typeof rpcReq>[0],
   params: Record<string, unknown>,
 ) {
-  // rpcReq resets the runtime config before each request. Warm startup must reuse
-  // the exact config that prepared metadata, as an ordinary client does.
   const config = getRuntimeConfig();
   const id = randomUUID();
   const response = onceMessage<{

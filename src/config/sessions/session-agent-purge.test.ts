@@ -27,7 +27,6 @@ vi.mock("./session-history-eviction.js", async (importOriginal) => ({
   kickSessionHistoryDiskBudgetMaintenance() {},
 }));
 
-// Collection owns plugin loading; each native-binding fixture retains its normal deadline.
 await loadBundledPluginFacade({
   pluginId: "codex",
   artifactBasename: "native-session-binding.test-api.js",

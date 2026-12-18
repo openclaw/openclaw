@@ -44,7 +44,6 @@ export function createPendingApprovalRegistry<TValue>() {
       return { status: "missing" } as const;
     }
     if (entry.delivering) {
-      // First terminal event wins, but its notice waits until pending delivery finishes.
       entry.queued ??= terminal;
       return { status: "queued" } as const;
     }

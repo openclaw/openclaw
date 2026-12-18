@@ -86,7 +86,6 @@ function recordClaim(source: SessionControllerInput, turns: string[], id = sourc
   });
 }
 
-/** Calls public owner operations, never the runtime reducer under test. */
 async function replay(events: readonly PilotEvent[], label: string) {
   let model = initialPilotState();
   let live = true;
@@ -303,7 +302,7 @@ describe("session controller executable pilot", () => {
       for (const source of unique) {
         retireSessionControllerInput(source);
       }
-      clearSessionControllerMailbox(unique[0]!.mailbox, () => {});
+      clearSessionControllerMailbox(unique[0]!.mailbox, () => {}, "reset");
     }
   });
 
@@ -315,7 +314,7 @@ describe("session controller executable pilot", () => {
     ]).toSorted((a, b) => a.owedAt - b.owedAt);
     const rebuild = () => owed.map((input) => reserve(key, { reservationId: input.id }));
     const initial = rebuild();
-    clearSessionControllerMailbox(initial[0]!.mailbox, () => {});
+    clearSessionControllerMailbox(initial[0]!.mailbox, () => {}, "reset");
     await Promise.allSettled(initial.map((source) => source.settlement.promise));
     const rebuilt = rebuild();
     const turns: string[] = [];
@@ -404,8 +403,6 @@ describe("session controller executable pilot", () => {
           await releaseClaim(id);
         };
         let dispatchAvailable = false;
-        // Only the execution endpoint is intercepted. Acceptance, original-source
-        // restoration, startup discovery, row consumption, and transcript writes are real.
         const dispatch = vi
           .spyOn(gatewayDispatch, "dispatchGatewayRequestInProcess")
           .mockImplementation(async (method, params) => {
@@ -439,9 +436,7 @@ describe("session controller executable pilot", () => {
                 expectedExecutions.push(event.id);
                 break;
               case "crash": {
-                // Release test-process resources without changing accepted rows.
-                // No session resume marker or queued-input source map is persisted.
-                const captured = await captureSessionQueuedInputsForRestart(target);
+                const captured = await captureSessionQueuedInputsForRestart(target, [target]);
                 captured.preserve();
                 for (const [id, receipt] of receipts) {
                   await releaseClaim(id);
@@ -472,7 +467,6 @@ describe("session controller executable pilot", () => {
               }
               case "resend": {
                 const receipt = await stage(event.id);
-                // A committed replay receipt retains completion custody, not another admission.
                 await receipt.validateCommittedReplay!();
                 receipt.release();
                 await receipt.settled?.();
@@ -621,13 +615,7 @@ describe("session controller executable pilot", () => {
     "conserves overflow identities against the existing %s queue boundary",
     (dropPolicy) => {
       let model: PilotMailbox = { capacity: 2, waiting: [], retired: [] };
-      const queue = {
-        cap: 2,
-        items: [] as PilotInput[],
-        dropPolicy,
-        droppedCount: 0,
-        summaryLines: [] as string[],
-      };
+      const queue = { cap: 2, items: [] as PilotInput[], dropPolicy };
       const retired: string[] = [];
       for (let n = 0; n < 6; n++) {
         const input = { id: "mail-" + n, authority: n % 2 ? "alice-policy" : "bob-policy" };
@@ -635,7 +623,6 @@ describe("session controller executable pilot", () => {
         if (
           applyQueueDropPolicy({
             queue,
-            summarize: (item) => item.id,
             onDrop: (items) => retired.push(...items.map((item) => item.id)),
           })
         ) {

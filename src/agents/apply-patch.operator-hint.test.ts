@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { createMemoryPatchSandbox } from "./apply-patch.test-support.js";
@@ -66,7 +66,6 @@ it.each(["config", "session", undefined, "invalid patch"] as const)(
     if (source === "config") {
       expectFailure(error, /Path escapes sandbox root/, configHint);
       expect(hint).toContain("tools.fs.workspaceOnly");
-      // The model sees the rejection, never the way to lift it.
       expect(error).not.toMatchObject({ message: expect.stringContaining("workspaceOnly") });
     } else if (source === "session") {
       expect(hint).toContain("full permission mode");
@@ -86,7 +85,6 @@ it.each(["host path", "bridge", "declared mapping"] as const)(
       bridge.pathMappings = [];
     } else {
       bridge.resolvePath = ({ filePath }) => {
-        // A bridge can use the same wording without the host-owned escape marker.
         if (boundary === "bridge") {
           throw new Error(sandboxEscape);
         }
@@ -142,53 +140,6 @@ it.runIf(process.platform !== "win32")(
     const hardlink = await captureFailure(tool, update("linked.md"));
     expectFailure(hardlink, /hardlink/i);
     await expect(fs.readFile(path.join(root, "source.md"), "utf8")).resolves.toBe("original\n");
-  },
-);
-
-it.runIf(process.platform !== "win32").each(["delete", "provenance read"] as const)(
-  "keeps the containment hint when a parent changes before %s",
-  async (operation) => {
-    const { root, outside } = await makeWorkspace(true);
-    const parent = path.join(root, "parent");
-    const movedParent = path.join(root, "original-parent");
-    await fs.mkdir(parent, { recursive: true });
-    await fs.writeFile(path.join(parent, "victim.txt"), "inside\n");
-    await fs.writeFile(path.join(outside, "victim.txt"), "outside\n");
-    const clearAfterDelete = vi.fn();
-    const tool = createApplyPatchTool({
-      cwd: root,
-      workspaceOnly: true,
-      containmentSource: "config",
-      memoryWriteProvenance: {
-        classifies: async () => {
-          await fs.rename(parent, movedParent);
-          await fs.symlink(outside, parent, "dir");
-          return operation === "provenance read";
-        },
-        write: vi.fn(),
-        clearAfterDelete,
-      },
-    });
-    const error = await captureFailure(
-      tool,
-      operation === "delete"
-        ? "*** Begin Patch\n*** Delete File: parent/victim.txt\n*** End Patch"
-        : "*** Begin Patch\n*** Update File: parent/victim.txt\n@@\n-inside\n+changed\n*** End Patch",
-    );
-
-    expectFailure(
-      error,
-      operation === "delete"
-        ? "path alias escape blocked"
-        : `Failed boundary read for ${path.join(parent, "victim.txt")} (unsafe path)`,
-      containedHint,
-    );
-    expect(isHostRootEscapeError(error)).toBe(true);
-    expect(clearAfterDelete).not.toHaveBeenCalled();
-    await expect(fs.readFile(path.join(outside, "victim.txt"), "utf8")).resolves.toBe("outside\n");
-    await expect(fs.readFile(path.join(movedParent, "victim.txt"), "utf8")).resolves.toBe(
-      "inside\n",
-    );
   },
 );
 

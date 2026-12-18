@@ -1,5 +1,4 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-// Implements guided and non-interactive `openclaw channels add` account setup.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
@@ -20,7 +19,9 @@ import {
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
+import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
@@ -43,7 +44,6 @@ export type ChannelsAddOptions = {
 
 const CHANNEL_ADD_CONTROL_OPTION_KEYS = new Set(["agent", "channel", "account"]);
 
-// CLI registration is selection-scoped; only legacy setup needs metadata coercion.
 function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "contract") {
   const valueMetadataByAttributeName =
     mode === "legacy"
@@ -80,14 +80,18 @@ function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "cont
   return input;
 }
 
-/** Add or configure a channel account, using the wizard when no concrete flags are supplied. */
 export async function channelsAddCommand(
   opts: ChannelsAddOptions,
   runtime: RuntimeEnv = defaultRuntime,
   params?: { hasFlags?: boolean; beforePersistentEffect?: () => Promise<void> },
 ) {
   try {
-    parseAccountSelector(opts.account);
+    const account = parseAccountSelector(opts.account);
+    if (account !== undefined && !normalizeOptionalAccountId(account)) {
+      throwExpectedCliError(
+        "--account must be a valid account ID. Use --name for the display name.",
+      );
+    }
     const writeSnapshot = await requireValidConfigForWrite(runtime);
     if (!writeSnapshot) {
       return;
@@ -153,7 +157,6 @@ export async function channelsAddCommand(
           { cfg: nextConfig, workspaceDir: resolveWorkspaceDir() },
         )
       : undefined;
-    // May load a scoped plugin when the channel is not already registered.
     const loadScopedPlugin = async (
       channelId: ChannelId,
       pluginId?: string,
@@ -203,6 +206,7 @@ export async function channelsAddCommand(
           prompter,
           workspaceDir,
           promptInstall: false,
+          promptLocalFallback: isTerminalInteractive(),
           failureOutput: "caller",
           ...effectContext(),
         });
@@ -257,7 +261,7 @@ export async function channelsAddCommand(
         const prepared = await prepareChannelAccountConfiguration({
           cfg: nextConfig,
           plugin,
-          requestedAccountId: opts.account,
+          requestedAccountId: account,
           resolveInput: () =>
             buildChannelSetupInput(opts, plugin.setupContract ? "contract" : "legacy"),
           ...effectContext(),

@@ -59,8 +59,6 @@ export function writeMemoryChunks(
     return;
   }
   const db = getNodeSqliteKysely<ChunkDatabase>(database);
-  // PostgreSQL cannot update the same conflict key twice in one statement.
-  // Preserve SQLite's last-write behavior separately for content and metadata.
   const written = new Map<string, MemoryChunkWrite & { embedding: number[] }>();
   const metadata = new Map<string, MemoryChunkWrite>();
   for (const row of rows) {

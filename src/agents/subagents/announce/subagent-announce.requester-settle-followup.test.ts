@@ -77,7 +77,6 @@ it("continues a followup only with the partition that leaves no cohort member wo
     withGateway(context, () =>
       maybeWakeRequesterAfterAllChildrenSettled(wakeParams(settledEntry, completeBatch)),
     );
-  // The ready result wakes the requester as an ordinary turn; the caller keeps waiting.
   await expect(wake(done)).resolves.toBe(true);
   expect(completeBatch.mock.calls.map(([batch]) => batch.map((entry) => entry.runId))).toEqual([
     ["settled-child"],

@@ -1,5 +1,5 @@
 ---
-summary: "Built-in memory search, admission exclusions, and dreaming configuration"
+summary: "Built-in memory search and indexing configuration"
 title: "Memory configuration reference"
 sidebarTitle: "Memory config"
 doc-schema-version: 1
@@ -7,7 +7,6 @@ read_when:
   - You want to configure memory search providers or embedding models
   - You want to understand hybrid search, MMR, or temporal-decay defaults
   - You want to enable multimodal memory indexing
-  - You need to exclude specific session sources from automatic dreaming ingestion
   - You see a memory file-watching pressure warning
 ---
 
@@ -28,7 +27,7 @@ This page lists every configuration knob for OpenClaw memory search. For concept
   </Card>
 </CardGroup>
 
-All shared memory settings live under top-level `memory` in `openclaw.json`. Search defaults use `memory.search`; per-agent search overrides use `agents.entries.*.memory.search`.
+In `openclaw.json`, `memory` holds shared settings. `agents.entries.*.memory.search` overrides `memory.search`; switching providers uses the new provider's model defaults.
 
 <Note>
 For the recommended personal-agent workflow, use
@@ -106,16 +105,16 @@ does not open the memory index, download a local model, or re-index your files.
 Ollama and LM Studio use their running servers and already-downloaded embedding
 models; see [interactive memory setup](/cli/configure#memory-section).
 
-| Key        | Type      | Default          | Description                                                                                                                                                                                                                                                                                         |
-| ---------- | --------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`  | `boolean` | `true`           | Enable or disable memory search                                                                                                                                                                                                                                                                     |
-| `provider` | `string`  | `"openai"`       | Embedding adapter ID such as `bedrock`, `deepinfra`, `gemini`, `github-copilot`, `local`, `mistral`, `ollama`, `omlx`, `openai`, `openai-compatible`, or `voyage`; may also be a configured `models.providers.<id>` whose `api` points at a memory embedding adapter or OpenAI-compatible model API |
-| `model`    | `string`  | provider default | Embedding model name                                                                                                                                                                                                                                                                                |
-| `fallback` | `string`  | `"none"`         | Fallback adapter ID when the primary fails                                                                                                                                                                                                                                                          |
+| Key        | Type      | Default          | Description                                                                                                                                                                                                                                                     |
+| ---------- | --------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`  | `boolean` | `true`           | Enable or disable memory search                                                                                                                                                                                                                                 |
+| `provider` | `string`  | `"openai"`       | Embedding adapter ID from [Supported embedding providers](/concepts/memory-builtin#supported-embedding-providers), `openai-compatible`, or a configured `models.providers.<id>` whose `api` points at a memory embedding adapter or OpenAI-compatible model API |
+| `model`    | `string`  | provider default | Embedding model name                                                                                                                                                                                                                                            |
+| `fallback` | `string`  | `"none"`         | Fallback adapter ID when the primary fails                                                                                                                                                                                                                      |
 
 When `provider` is not set, OpenClaw uses OpenAI embeddings. Set `provider`
-explicitly to use Bedrock, DeepInfra, Gemini, GitHub Copilot, Mistral, Ollama,
-Voyage, a local GGUF model, or an OpenAI-compatible `/v1/embeddings` endpoint.
+explicitly to select another [embedding provider](/concepts/memory-builtin#supported-embedding-providers)
+or an OpenAI-compatible `/v1/embeddings` endpoint.
 Legacy configs that still say `provider: "auto"` resolve to `openai`.
 The provider sentinels `none` and `auto`, and fallback `none`, are case-insensitive.
 Custom provider IDs retain their spelling; config writes keep authored casing and environment references.
@@ -355,6 +354,11 @@ server does not expose tags or a digest, as with some embedding-only proxies,
 OpenClaw retains the configured model and endpoint identity. Run
 `openclaw memory reset` after retargeting an alias on those servers, then index
 again to avoid reusing vectors from the previous model.
+Connection failures, timeouts, and server errors from `/api/tags` instead report
+Ollama as unavailable; they do not change the index identity. Only HTTP 404/405
+or a successful response without a matching model digest use the digest-less identity.
+A proxy returning HTTP 501 for an unsupported route is reported as unavailable.
+The error shows the server origin and `/api/tags`, not credentials or private proxy paths.
 
 ## Provider-specific config
 
@@ -380,7 +384,7 @@ again to avoid reusing vectors from the previous model.
     `gemini-embedding-2` can trigger the same pause even when you do not edit the
     configuration. Before 2026.8.1, the stable model's dimension was
     omitted from index identity whether `outputDimensionality` was absent or
-    explicitly set. From 2026.8.1 ([#128716](https://github.com/openclaw/openclaw/pull/128716)),
+    explicitly set. From 2026.8.1,
     an absent setting resolves to 3072, while an
     explicit setting between 128 and 3072 becomes part of the identity. The
     default `gemini-embedding-001` keeps its existing identity when this setting
@@ -440,9 +444,9 @@ again to avoid reusing vectors from the previous model.
     }
     ```
 
-    OpenClaw checks every returned vector against the requested size. When an endpoint returns a different size, the request fails with `expected <requested> dimensions, got <returned>` instead of storing those vectors under the requested size. The failure is not retried or split into smaller batches. Some servers ignore `dimensions` and always return the model's native size; for those, remove `outputDimensionality` or use a runtime that honors it. The managed `local` provider instead truncates the native vector to the requested size and L2-normalizes it locally. Use a model that supports this projection; requesting more dimensions than the model returns fails.
+    These endpoints must return vectors of the requested size. Otherwise OpenClaw fails with `expected <requested> dimensions, got <returned>` without storing them, retrying, or splitting the batch. If the server ignores `dimensions`, omit the setting for native vectors or use a runtime that honors it. The `local` and `ollama` providers truncate and L2-normalize native vectors instead. Use a model that supports this projection; requests above its native size fail.
 
-    `outputDimensionality` is part of the index identity. After changing or removing it, rebuild with `openclaw memory index --force --agent <id>`. Also rebuild existing managed-local indexes if they were created with `outputDimensionality` but still contain native-size vectors.
+    The `lmstudio` provider warns at initialization and keeps native vectors; changing or removing the setting needs no rebuild. For providers that apply `outputDimensionality`, it changes index identity: rebuild with `openclaw memory index --force --agent <id>` after changing or removing it. Also rebuild managed-local indexes that kept native vectors despite this setting.
 
   </Accordion>
   <Accordion title="Bedrock">
@@ -466,26 +470,27 @@ again to avoid reusing vectors from the previous model.
     | Key                    | Type     | Default                        | Description                     |
     | ---------------------- | -------- | ------------------------------- | -------------------------------- |
     | `model`                | `string` | `amazon.titan-embed-text-v2:0` | Any Bedrock embedding model ID  |
-    | `outputDimensionality` | `number` | model default                  | For Titan V2: 256, 512, or 1024 |
+    | `outputDimensionality` | `number` | model default                  | Choose a supported length |
 
-    **Supported models** (with family detection and dimension defaults):
+    **Bedrock embedding dimensions**
 
     | Model ID                                   | Provider   | Default Dims | Configurable Dims          |
     | ------------------------------------------- | ---------- | ------------- | -------------------------- |
     | `amazon.titan-embed-text-v2:0`             | Amazon     | 1024         | 256, 512, 1024             |
     | `amazon.titan-embed-text-v1`               | Amazon     | 1536         | --                          |
     | `amazon.titan-embed-g1-text-02`            | Amazon     | 1536         | --                          |
-    | `amazon.titan-embed-image-v1`              | Amazon     | 1024         | --                          |
+    | `amazon.titan-embed-image-v1`              | Amazon     | 1024         | 256, 384, 1024             |
     | `amazon.nova-2-multimodal-embeddings-v1:0` | Amazon     | 1024         | 256, 384, 1024, 3072       |
     | `cohere.embed-english-v3`                  | Cohere     | 1024         | --                          |
     | `cohere.embed-multilingual-v3`             | Cohere     | 1024         | --                          |
-    | `cohere.embed-v4:0`                        | Cohere     | 1536         | 256, 384, 512, 768, 1024, 1536 |
+    | `cohere.embed-v4:0`                        | Cohere     | 1536         | 256, 512, 1024, 1536       |
     | `twelvelabs.marengo-embed-3-0-v1:0`        | TwelveLabs | 512          | --                          |
     | `twelvelabs.marengo-embed-2-7-v1:0`        | TwelveLabs | 1024         | --                          |
 
-    Throughput-suffixed variants (e.g., `amazon.titan-embed-text-v1:2:8k`) and region-prefixed inference profile IDs (e.g., `us.amazon.titan-embed-text-v2:0`) inherit the base model's configuration.
+    Throughput suffixes and region prefixes inherit the same limits. Leave fixed lengths unset.
+    Use 384 or 768 for Cohere v4 only on endpoints supporting those lengths.
 
-    **Region:** resolved in this order: the `memory.search.remote.baseUrl` override, the `models.providers.amazon-bedrock.baseUrl` config, `AWS_REGION`, `AWS_DEFAULT_REGION`, then a default of `us-east-1`.
+    **Region** follows `memory.search.remote.baseUrl`, `models.providers.amazon-bedrock.baseUrl`, `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1`.
 
     **Authentication:** OpenClaw checks for `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` or `AWS_BEARER_TOKEN_BEDROCK` first, then falls through to the standard AWS SDK default credential provider chain:
 
@@ -520,8 +525,13 @@ again to avoid reusing vectors from the previous model.
 
     Install the official [llama.cpp provider](/plugins/llama-cpp), then choose llama.cpp once in
     interactive setup. OpenClaw installs a pinned, verified `llama-server` and
-    writes its loopback `localService` configuration. Default model:
-    `embeddinggemma-300m-qat-Q8_0.gguf` (~0.3 GB, auto-downloaded).
+    writes its loopback `localService` configuration. Fresh setup saves the default
+    model explicitly:
+    `embeddinggemma-2-Q8_0.gguf` (~0.3 GB, auto-downloaded, text-only).
+    Doctor preserves an existing managed router's implicit legacy model selection
+    as EmbeddingGemma 300M; explicit selections remain unchanged. See
+    [upgrading local embeddings](/plugins/llama-cpp#upgrading-local-embeddings)
+    to opt into the new model and rebuild the affected indexes.
 
     Use the standalone CLI to verify the same provider path the Gateway uses:
 
@@ -553,8 +563,10 @@ The "Memory file watching is tracking ..." warning reports an advisory count of
 watched paths or directories, not a measured host limit or confirmed exhaustion.
 Remove unnecessary `memory.search.extraPaths` entries or narrow their directory
 roots. Global entries and `agents.entries.<id>.memory.search.extraPaths` entries
-are combined: an empty per-agent list does not remove global roots. Changing only
-an entry's `pattern` filters indexed files, not the directory tree being watched.
+are combined: an empty per-agent list does not remove global roots. A `pattern`
+without `**`, braces, brackets, parentheses, or `.`/`..` segments also stops the
+watcher at the depth the pattern can match (`*/README.md` watches two levels);
+other patterns filter indexed files, not the directory tree being watched.
 Events outside every applicable pattern are ignored when they cannot affect an
 indexed file or directory. Events with no path or an unknown entry type remain
 conservative when indexed content could have changed.
@@ -615,9 +627,10 @@ auto-injected.
 
 ## Additional memory paths
 
-| Key          | Type                                                                       | Description                              |
-| ------------ | -------------------------------------------------------------------------- | ---------------------------------------- |
-| `extraPaths` | `Array<string \| { path: string; pattern?: string; evergreen?: boolean }>` | Additional directories or files to index |
+| Key            | Type                                                                       | Description                                    |
+| -------------- | -------------------------------------------------------------------------- | ---------------------------------------------- |
+| `extraPaths`   | `Array<string \| { path: string; pattern?: string; evergreen?: boolean }>` | Additional directories or files to index       |
+| `excludePaths` | `string[]`                                                                 | Workspace-relative globs omitted from indexing |
 
 ```json5
 {
@@ -627,6 +640,7 @@ auto-injected.
         "../team-docs",
         { path: "/srv/shared-notes", pattern: "runbooks/**/*.md", evergreen: true },
       ],
+      excludePaths: ["memory/archive/**"],
     },
   },
 }
@@ -654,14 +668,27 @@ Before downgrading to a version that does not support `evergreen`, remove that p
 every global and per-agent `extraPaths` object. Older strict configuration schemas reject the
 unknown property, including `evergreen: false`; removing it restores the older decay policy.
 
+`excludePaths` is opt-in; when omitted, all otherwise eligible files keep their current indexing
+behavior. Dreaming's generated reports under `memory/dreaming/` are never indexed, with or
+without this setting, including through an overlapping `extraPaths` entry. Patterns use `/` separators and the same glob rules as `extraPaths` patterns on Node
+and Bun, and match paths relative to the workspace, including default memory files and
+overlapping `extraPaths`. Outside-workspace extra roots are unaffected. A leading `./` or `/` is
+ignored, and a trailing `/` covers the whole directory (`memory/archive/` equals
+`memory/archive/**`). Per-agent `excludePaths` add to the global list.
+Changing this list changes the index scope: the next memory search or sync rebuilds the index
+automatically and drops rows for excluded files, which can re-embed content (see the warning under
+[Provider selection](/reference/memory-config#provider-selection)).
+`openclaw memory index --agent <id>` rebuilds on demand. Exclusions apply to search indexing and
+file watching only: they do not delete source files or block `memory_get` reads.
+
 For shared notes, keep each workspace's `memory/` directory local and add the shared directory's
 resolved filesystem path to `extraPaths`. This setting indexes notes; it does not authorize legacy host-event
 migration through a symlink.
 
 If `openclaw doctor --fix` reports an unsafe Memory Core host-event source, check the named path and
-permissions. Back up the legacy journal before replacing any symlink. To import it, preserve its
+permissions. Back up the legacy journal before replacing any symlink. To import ordinary recall events, preserve its
 contents at `memory/.dreams/events.jsonl` as a regular file under regular directories inside the intended
-workspace, then rerun `openclaw doctor --fix`. Doctor leaves rejected sources untouched. A symlink to
+workspace, then rerun `openclaw doctor --fix`. Doctor skips retired Dreaming events and leaves rejected sources untouched. A symlink to
 the workspace root itself is supported. Symlinks below that root are refused when a legacy event
 source, import claim, or migrated archive is present; directories without those sources need no repair.
 
@@ -672,21 +699,39 @@ does not mean its edited contents were imported. Unsafe source paths and failed 
 
 ---
 
-## Multimodal memory (Gemini)
+<a id="multimodal-memory-gemini" />
 
-Index images and audio alongside Markdown using Gemini Embedding 2:
+## Multimodal memory
+
+Index images and audio alongside Markdown with an embedding model that embeds
+them, such as Gemini Embedding 2:
 
 | Key                       | Type       | Default    | Description                            |
 | ------------------------- | ---------- | ---------- | -------------------------------------- |
 | `multimodal.enabled`      | `boolean`  | `false`    | Enable multimodal indexing             |
+| `multimodal.allowPartial` | `boolean`  | `false`    | Skip unsupported media modalities      |
 | `multimodal.modalities`   | `string[]` | --         | `["image"]`, `["audio"]`, or `["all"]` |
 | `multimodal.maxFileBytes` | `number`   | `10485760` | Max file size for indexing (10 MiB)    |
 
 <Note>
-Only applies to files in `extraPaths`. Default memory roots stay Markdown-only. Requires `gemini-embedding-2` (the legacy preview identifier is also accepted). `fallback` must be `"none"`.
+Only applies to files in `extraPaths`. Default memory roots stay Markdown-only. `fallback` must be `"none"`.
 </Note>
 
-Supported formats: `.jpg`, `.jpeg`, `.png` (images); `.mp3`, `.wav` (audio).
+Each embedding provider declares which media its models embed. By default,
+memory search rejects an embedding model that cannot embed every configured
+modality and leaves the existing index unchanged.
+
+Set `memory.search.multimodal.allowPartial` to `true` to index the supported
+subset, or only Markdown if the model supports no media. `openclaw memory status`
+shows unsupported modalities under **Skipped media**. Rebuilding then removes
+their entries from the index, not the original files.
+
+`gemini-embedding-2` (and its legacy preview identifier) embeds images and audio.
+Other providers are treated as text-only unless their plugin declares media support.
+
+Supported formats: `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.heic`, `.heif`
+(images); `.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.m2a`, `.aac`, `.flac`
+(audio). The provider may reject formats it does not accept.
 
 ---
 
@@ -858,7 +903,7 @@ Cited snippets preserve leading indentation; trailing whitespace is removed befo
 
 ## Memory admission policy
 
-Configure session exclusions for **dreaming ingestion and session backfill** under
+Configure session exclusions for [manual session imports](/cli/memory#memory-session-backfill) under
 `plugins.entries.memory-core.config.memoryPolicy.excludeSessions`. These
 settings do not disable transcript search, restrict workspace writes, or
 erase existing memories. See
@@ -888,8 +933,6 @@ stores, scoped to the source agent. Missing metadata does not match a rule.
 Older retained records may contain only a coarse `webhook` classification;
 when the original exact source is gone, neither `email` nor `webhook` is
 inferred for matching. Explicitly forget those sessions by full ID when needed.
-Automatic dreaming separately skips retained archives; these lists do not
-establish whether another memory path can read an archived transcript.
 
 ```json5
 {
@@ -923,75 +966,18 @@ configured rule does not undo it. It excludes the selected IDs, not every
 future session from the same source.
 
 <Warning>
-Configured admission rules apply to automatic dreaming ingestion and manual
-`memory session-backfill` previews, REM output, and apply runs. Raw transcript
+Configured admission rules apply to `memory session-backfill` previews and imports. Raw transcript
 indexing does not apply these lists. Direct agent writes and session-memory hooks are also
 outside this policy. Use tool permissions and hook configuration when a
 session must not write memory files at all.
 </Warning>
 
-Adding a rule does not remove an existing corpus, short-term candidate, or
-promoted memory. Preview existing attributable artifacts with
+Adding a rule does not remove existing imported excerpts or saved memories. Preview existing attributable artifacts with
 `memory forget --dry-run`, then review its
 [deletion boundaries](/concepts/memory-provenance#what-deletion-does-not-cover)
 before applying it. Source session transcripts remain in the session store.
 
 ---
-
-## Dreaming
-
-Dreaming user settings for Memory CLI commands are configured under `plugins.entries.memory-core.config.dreaming`, not under `memory.search`.
-
-The managed Gateway dreaming sidecar may additionally read dreaming settings from the selected memory-slot owner (for example `plugins.entries.<memory-slot-owner>.config.dreaming`) when that plugin exposes them. Slot-owned Gateway settings are separate from any plugin-specific vector-native dreaming pipeline.
-
-Dreaming runs as one scheduled sweep and uses internal light/deep/REM phases as an implementation detail.
-
-For conceptual behavior and slash commands, see [Dreaming](/concepts/dreaming).
-
-### User settings
-
-| Key                                     | Type      | Default       | Description                                                                                                                      |
-| --------------------------------------- | --------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                               | `boolean` | `true`        | Enable or disable dreaming entirely                                                                                              |
-| `frequency`                             | `string`  | `0 3 * * *`   | Optional cron cadence for the full dreaming sweep                                                                                |
-| `model`                                 | `string`  | default model | Optional Dream Diary subagent model override                                                                                     |
-| `phases.deep.maxPromotedSnippetTokens`  | `number`  | `160`         | Maximum estimated tokens kept from each short-term recall snippet promoted into `MEMORY.md`; provenance metadata remains visible |
-| `phases.deep.maxPriorEntryLossFraction` | `number`  | `0.25`        | Reject consolidation or append compaction that removes more than this fraction of prior entries                                  |
-
-### Example
-
-```json5
-{
-  plugins: {
-    entries: {
-      "memory-core": {
-        subagent: {
-          allowModelOverride: true,
-          allowedModels: ["anthropic/claude-sonnet-4-6"],
-        },
-        config: {
-          dreaming: {
-            enabled: true,
-            frequency: "0 3 * * *",
-            model: "anthropic/claude-sonnet-4-6",
-          },
-        },
-      },
-    },
-  },
-}
-```
-
-<Note>
-- Dreaming keeps machine state (recall store, phase signals, ingestion checkpoints, locks) in SQLite-backed plugin state; under `memory/.dreams/` it writes only the derived session corpus. See [What dreaming writes](/concepts/dreaming#what-dreaming-writes).
-- Dreaming combines Light, REM, and promoted Deep memories into at most one diary entry per workspace per sweep in `DREAMS.md` (or existing `dreams.md`). Phase reports remain separate, and sweeps without new material produce no diary entry.
-- Deep consolidation stores the prior `MEMORY.md` in SQLite-backed plugin state and records rewrite counts and highlights in `DREAMS.md`.
-- Untrusted and system-derived candidates are structurally excluded before consolidation and durable promotion.
-- `dreaming.model` uses the existing plugin subagent trust gate; set `plugins.entries.memory-core.subagent.allowModelOverride: true` before enabling it.
-- Dream Diary retries once with the session default model when the configured model is unavailable. Trust or allowlist failures are logged and are not silently retried.
-- The light/deep/REM phase policy and thresholds are internal behavior, not user-facing config.
-
-</Note>
 
 ## Related
 

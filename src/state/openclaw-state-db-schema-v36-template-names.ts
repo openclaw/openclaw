@@ -38,7 +38,7 @@ type VersionedTemplateTable = keyof Pick<
   | "template_cron_refs"
   | "template_mcp_server_refs"
 >;
-export const TEMPLATE_RECORD_VERSIONS: readonly (readonly [
+const TEMPLATE_RECORD_VERSIONS: readonly (readonly [
   VersionedTemplateTable,
   readonly (readonly [string, string])[],
 ])[] = [
@@ -62,7 +62,6 @@ export const TEMPLATE_RECORD_VERSIONS: readonly (readonly [
 ];
 const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-/** Historical schema/backup metadata only; runtime readers use canonical names. */
 export function legacyTemplateStateIdentifier(value: string): string {
   for (const [oldName, newName] of [
     ...TEMPLATE_STATE_TABLE_RENAMES,
@@ -75,7 +74,6 @@ export function legacyTemplateStateIdentifier(value: string): string {
   return value;
 }
 
-/** Exact predecessor DDL, not a live alias or a data-string rewrite. */
 export function withLegacyTemplateStateSchema(schema: string): string {
   return schema
     .replace(
@@ -111,13 +109,10 @@ function versionUpdates(table: string, versions: readonly (readonly [string, str
     ELSE schema_version END WHERE schema_version IN (${versions.map(([oldValue]) => literal(oldValue)).join(", ")});`;
 }
 
-/** The existing schema owner has disabled foreign keys before BEGIN. */
 function migrateTemplateStateNames(db: DatabaseSync, previousVersion: number): boolean {
   if (previousVersion >= 36) {
     return false;
   }
-  // Admitted facts describe the predecessor until this owner publishes. Plan
-  // from one physical snapshot instead of consulting those facts after ALTER.
   const before = captureSqliteSchemaFacts(db);
   const tables = new Set(before.tables);
   const scopedTables = new Set<string>([
@@ -172,7 +167,6 @@ function migrateTemplateStateNames(db: DatabaseSync, previousVersion: number): b
       changed = true;
     }
   }
-  // Older supported stores may still lack released additive provenance columns.
   for (const { tableName, columnName, dataType } of additiveColumns) {
     addColumn(tableName, `${columnName} ${dataType}`);
   }
@@ -188,7 +182,6 @@ function migrateTemplateStateNames(db: DatabaseSync, previousVersion: number): b
   for (const [table, definition] of ORDERED_STARTUP_ADDITIVE_STATE_COLUMNS.packageIntegrity) {
     addColumn(table, definition);
   }
-  // Capture once after SQLite has rewritten table/column references in local objects.
   const schema = captureSqliteSchemaFacts(db);
   const values: Readonly<Record<string, readonly [string, string, string]>> = {
     template_package_refs: ["origin", "claw-introduced", "template-introduced"],
@@ -202,8 +195,6 @@ function migrateTemplateStateNames(db: DatabaseSync, previousVersion: number): b
     }
     const original = create.slice(create.indexOf("("));
     let declaration = original;
-    // ALTER COLUMN quotes the renamed identifier. Rebuild its declaration in
-    // canonical spelling without relaxing the schema comparator for all stores.
     for (const [owner, , newName] of columns) {
       if (owner === table) {
         declaration = declaration.replaceAll(quote(newName), newName);
@@ -273,8 +264,6 @@ export const stateTemplateNamesMigration = {
   applied: "Migrated released starter tables and provenance to canonical Template names (v36)",
 };
 
-// PostgreSQL retains table/constraint identity through ALTER; the owner verifies
-// the exact predecessor and successor catalogs and publishes both version seals.
 export const TEMPLATE_STATE_POSTGRES_MIGRATION_SQL = `DO $template_names_v36$
 DECLARE item record; column_item record; constraint_name text; next_constraint_name text;
 BEGIN

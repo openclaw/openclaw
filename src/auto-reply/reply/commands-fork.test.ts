@@ -329,6 +329,7 @@ it.each([false, true])(
       expect(child?.forkSource).toEqual({
         sessionKey: parentKey,
         sessionId: source.entry.sessionId,
+        conversationScope: { channel: "telegram", kind: "group", id: "room" },
       });
       expect(child?.sessionId).not.toBe(source.entry.sessionId);
       expect(sends).toHaveBeenCalledTimes(1);

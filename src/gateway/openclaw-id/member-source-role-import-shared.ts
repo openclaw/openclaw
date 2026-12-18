@@ -12,7 +12,6 @@ import { operatorStandingGrantPublication } from "../operator-approval-store.pub
 import { migrateWorkerEnvironmentMemberSources } from "../worker-environments/store.js";
 import type { LegacyOpenClawIdMemberRoleImport } from "./member-source-role-import.js";
 
-/** Source owners settle before the caller commits the imported profile role. */
 export async function migrateSharedOpenClawIdMemberSources(
   input: LegacyOpenClawIdMemberRoleImport,
   assertCurrent: () => void,

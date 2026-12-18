@@ -182,7 +182,6 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     const settledTooSoon = delivering.then(() => {
       throw new Error("final caller settled before saved-final recovery");
     });
-    // Observe this branch immediately even when the first transport deadline fails.
     void settledTooSoon.catch(() => undefined);
     try {
       await Promise.race([firstArrived.promise, settledTooSoon]);
@@ -196,7 +195,6 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       };
       await vi.advanceTimersByTimeAsync(60_000);
       await Promise.race([retryArrived.promise, settledTooSoon]);
-      // The abandoned request must terminate without a later fixture acceptance.
       firstRelease.reject(new Error("discard the expired response"));
       expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toMatchObject([
         {
@@ -229,12 +227,10 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       call.method === "sendMessage" && call.fields.text === recoveredAnswer
         ? {
             error_code: 429,
-            // Longer than the five-minute flood budget: the limiter gives up at once.
             description: "Too Many Requests: retry after 600",
             parameters: { retry_after: 600 },
           }
         : undefined;
-    // The existing "final reply failed" log is allowed; only chat text decides the result.
     await dispatch(
       async () => {
         manager.appendMessage(assistant(recoveredAnswer));
@@ -246,12 +242,10 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(http.texts().filter((text) => notice.test(text) || text === recoveredAnswer)).toEqual(
       [],
     );
-    // Recorded as not sent (fail-before-send clears the send markers), so recovery may replay it.
     const [entry] = readQueuedDeliveryEntriesForTest(http.state.stateDir);
     expect(entry).toMatchObject({ attemptCount: 1, lastError: expect.stringContaining("429") });
     expect(entry?.recoveryState).toBeUndefined();
     expect(entry?.platformSendAttemptId).toBeUndefined();
-    // Telegram allows sends again after its wait: the existing recovery drain delivers once.
     http.respondToCall = undefined;
     await vi.advanceTimersByTimeAsync(601_000);
     await drainPendingDeliveries({

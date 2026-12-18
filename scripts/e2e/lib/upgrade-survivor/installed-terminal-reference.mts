@@ -1,5 +1,3 @@
-// Host-only reference preparation. The native lock owner selects allowed
-// versions/peer contexts; this is never a claim about actual npm placements.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -96,8 +94,6 @@ function prepareInstalledTerminalDependencyReference(role: "current" | "historic
   const requiredPackages = {
     "@openclaw/fs-safe-linux-x64-gnu": role === "current" ? "0.27.1" : "0.26.0",
   };
-  // Bind the reviewed allowed resolved closure, not unrelated workspace rules
-  // or pnpm placement. Actual npm edges and content qualify each installation.
   const reference = {
     policy: {
       dependencies,

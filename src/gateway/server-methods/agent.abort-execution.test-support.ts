@@ -70,7 +70,6 @@ async function checkCancellation(cancellation: Cancellation, signal: AbortSignal
             params: { sessionKey, message: "/stop", idempotencyKey: "idem-late-failure-stop" },
             req: { type: "req", id: "stop-req", method: "chat.send" },
           });
-    // Cancellation must acknowledge while the raw producer is still blocked.
     await withinTest(abort, signal);
     expect(capturedSignal?.aborted).toBe(true);
     if (!staleKey) {

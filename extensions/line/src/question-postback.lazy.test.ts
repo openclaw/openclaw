@@ -41,7 +41,8 @@ it("loads the question Gateway only when resolving a tap", async () => {
     cfg,
     questionId: callback.questionId,
     optionIndex: callback.optionIndex,
-    senderId: "user-one",
+    version: 2,
+    caller: { channelId: "line", accountId: "default", senderId: "user-one" },
     clientDisplayName: "LINE question (default)",
     authorize,
   });

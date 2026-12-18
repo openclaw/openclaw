@@ -1,6 +1,5 @@
 import type { EventEmitter } from "node:events";
 
-// Node runtime messages to the process that owns executable selection and restart.
 const CHANNEL_MARKER = Symbol.for("openclaw.node-host.launcher-channel");
 const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
 const MANAGED_STATE_MARKER = Symbol.for("openclaw.node-host.managed-state-path");
@@ -17,7 +16,6 @@ function launcherChannel(): LauncherChannel | undefined {
   return Reflect.get(process, CHANNEL_MARKER) as LauncherChannel | undefined;
 }
 
-/** A companion retains stdin's write end; EOF also retires the node after an app crash. */
 export function watchNodeHostParentStdin(onClose: () => void): () => void {
   const input = process.stdin;
   let closed = false;

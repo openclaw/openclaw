@@ -8,7 +8,6 @@ import {
   type WorkerEnvironmentNativePatch,
 } from "./store-projection.js";
 
-/** Reserve order while the caller holds the physical writer lock or grants its worker commit. */
 export function reserveWorkerEnvironmentNativePublication(identity: DatabasePathIdentity) {
   const owner = workerEnvironmentProjections.get(identity);
   if (!owner?.active) {
@@ -24,7 +23,6 @@ export function reserveWorkerEnvironmentNativePublication(identity: DatabasePath
   };
 }
 
-/** Pairing and placement keep their atomic writes, then publish through the inventory owner. */
 export function publishWorkerEnvironmentNativeMutation(
   db: EngineConnection,
   environmentId: string,

@@ -200,6 +200,26 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     return entry?.card;
   }
 
+  async requireCardByIdOrPrefix(id: string): Promise<WorkboardCard> {
+    const exact = await this.get(id);
+    if (exact) {
+      return exact;
+    }
+    const prefix = id.trim();
+    if (!prefix) {
+      throw new Error(`card not found: ${id}`);
+    }
+    const [match, other] = await this.store.findCardIdsByPrefix(prefix);
+    if (other !== undefined) {
+      throw new Error(`Ambiguous card id prefix: ${prefix} (at least 2 matches)`);
+    }
+    const card = match === undefined ? undefined : (await this.store.lookup(match))?.card;
+    if (!card) {
+      throw new Error(`card not found: ${id}`);
+    }
+    return card;
+  }
+
   protected async requireCard(id: string): Promise<WorkboardCard> {
     const card = await this.get(id);
     if (!card) {
@@ -279,18 +299,16 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         return existing;
       }
     }
-    const cardsById = new Map(cards.map((card) => [card.id, card]));
-    const parentCards = parents.map((parentId) => {
-      const parent = cardsById.get(parentId);
-      if (!parent) {
-        throw new Error(`card not found: ${parentId}`);
-      }
+    const resolvedParentIds = new Set<string>();
+    for (const parentId of parents) {
+      const parent = await this.requireCardByIdOrPrefix(parentId);
       assertCanMutateClaimedCard(parent, scope);
-      return parent;
-    });
+      resolvedParentIds.add(parent.id);
+    }
+    const [onlyParentId] = resolvedParentIds;
     const childAutomation =
-      parents.length === 1
-        ? { ...automation, createdByCardId: automation?.createdByCardId ?? parents[0] }
+      resolvedParentIds.size === 1
+        ? { ...automation, createdByCardId: automation?.createdByCardId ?? onlyParentId }
         : automation;
     const normalizedPosition = resolveNonNegativeIntegerOption(input.position, Number.NaN);
     const notes = normalizeNotes(input.notes);
@@ -376,8 +394,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     } else {
       await this.store.register(card.id, { version: 1, card });
     }
-    for (const parent of parentCards) {
-      card = await this.linkCardsDirect(parent.id, card.id, now, {
+    for (const parentId of resolvedParentIds) {
+      card = await this.linkCardsDirect(parentId, card.id, now, {
         allowStatusOnlyActiveChild: true,
         scope,
       });
@@ -415,8 +433,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         .update("openclaw.workboard.session-capture.v1\0")
         .update(sessionKey)
         .digest();
-      // RFC 9562 version 8 keeps the documented UUID-shaped card id while the
-      // existing primary key becomes the cross-process session identity.
       digest.writeUInt8((digest.readUInt8(6) & 0x0f) | 0x80, 6);
       digest.writeUInt8((digest.readUInt8(8) & 0x3f) | 0x80, 8);
       const hex = digest.toString("hex", 0, 16);
@@ -877,4 +893,3 @@ export class WorkboardCardConflictError extends Error {
     this.name = "WorkboardCardConflictError";
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

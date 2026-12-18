@@ -6,7 +6,6 @@ export type UpdateTimeoutHandoff = {
   timeout: { version: 1; serialized: string; operator: string | null };
 };
 
-/** Keep a compatibility allowance for shipped receivers and retain the caller's intent. */
 export function createUpdateTimeoutHandoff(
   operatorTimeout: string | undefined,
   fallbackTimeoutMs: number,
@@ -21,7 +20,6 @@ export function createUpdateTimeoutHandoff(
   };
 }
 
-/** Unknown or mismatched private input cannot remove a shipped caller's deadline. */
 export function isOmittedUpdateTimeout(serialized: string | undefined, handoff: unknown): boolean {
   if (!serialized || !parseStrictPositiveInteger(serialized) || !isRecord(handoff)) {
     return false;

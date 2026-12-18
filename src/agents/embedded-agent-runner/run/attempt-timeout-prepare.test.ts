@@ -1,4 +1,3 @@
-// Coverage for attempt timeout ownership and cleanup.
 import { getEventListeners } from "node:events";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -118,9 +117,6 @@ describe("prepareEmbeddedAttemptTimeout", () => {
 
     expect(harness.markTimedOutByRunBudget).toHaveBeenCalledOnce();
     expect(harness.abortRun).toHaveBeenCalledWith(true);
-    // The run-budget marker must be recorded before the abort so settlement
-    // can re-confirm terminal ownership before committing partial output; the
-    // timeout callback itself never commits buffered text.
     expect(harness.markTimedOutByRunBudget.mock.invocationCallOrder[0]).toBeLessThan(
       harness.abortRun.mock.invocationCallOrder[0] ?? -1,
     );

@@ -149,7 +149,6 @@ it("allocates above live SQLite short ids with a lagging counter after reload", 
 
   await loadReplyCache({ preservePersistentState: true });
 
-  // Allocate first so a resolver cannot pre-hydrate the cache.
   const issued = await remember("00000000-0000-4000-8000-000000000008", context);
   expect(issued.shortId).toBe("8");
   for (const entry of [...entries, issued]) {

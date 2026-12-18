@@ -91,6 +91,12 @@ function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
   });
   const view = createMemo(() => {
     const current = props.menu.view;
+    if (current === "microphone") {
+      return props.menu.microphoneOptions ? current : "root";
+    }
+    if (current === "resources") {
+      return props.menu.resourceCatalog ? current : "root";
+    }
     if (current.startsWith("plugin:")) {
       return props.menu.pluginActions?.some((action) => `plugin:${action.pluginId}` === current)
         ? current
@@ -98,7 +104,6 @@ function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
     }
     return props.menu.capabilityMenu ? current : "root";
   });
-  // Native opening validates a row before the controlled open prop settles.
   const loadingItems = (): MenuEntry[] => [
     { id: "plus-menu-loading", label: t("common.loading"), disabled: true },
   ];
@@ -218,6 +223,7 @@ export function ChatComposerPlusMenu(props: { menu: ChatComposerPlusMenuProps })
     Boolean(
       props.menu.pluginActions?.length ||
       props.menu.capabilityMenu ||
+      props.menu.microphoneOptions ||
       props.menu.rootToggles?.length ||
       uploadsEnabled(props.menu.attachments.uploadConfig),
     ),

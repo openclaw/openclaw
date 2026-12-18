@@ -233,7 +233,7 @@ const runSetup = (command, workspaceDir, homeDir) => {
     const preparedBytes = readManifest(completedManifest, preparedManifestRef);
     readManifest(path.join(manifestRoot, preparedFile), preparedManifestRef);
     manifestEntries(sourceBytes, baseCommit);
-    if (verified === undefined && manifest(workspaceDir, baseCommit, [preparedManifestRef, sourceManifestRef], homeDir) !== preparedManifestRef) throw new Error("Prepared project completed workspace changed");
+    if (verified === undefined && baseCommit !== input.baseCommit && manifest(workspaceDir, baseCommit, [preparedManifestRef, sourceManifestRef], homeDir) !== preparedManifestRef) throw new Error("Prepared project completed workspace changed");
     phase("retainedManifest");
     previous = { workspaceDir, homeDir, sourceManifestRef, preparedManifestRef, baseCommit, sourceBytes, preparedBytes, completedManifest, completionDirectory, manifestRoot };
     if (inspectOnly) { phase("inspection"); return { workspaceDir, homeDir, sourceManifestRef, preparedManifestRef, baseCommit, recipePreparation: { source: input.recipe?.source ?? (input.setupRecipe ? "script" : "none"), phaseDurationsMs } }; }
@@ -371,7 +371,6 @@ const runSetup = (command, workspaceDir, homeDir) => {
   return { workspaceDir, homeDir, sourceManifestRef, preparedManifestRef, recipePreparation, ...(captureSkipped ? { captureSkipped } : {}) };
 }`;
 
-/** Setup runs at the final absolute paths, before enrollment or session overlays. */
 export function createProjectSetupScript(
   input: {
     namespace: string;
@@ -390,7 +389,6 @@ export function createProjectSetupScript(
 ): string {
   const setupEnv =
     input.setupEnv === undefined ? undefined : PreparedSetupEnvironment.parse(input.setupEnv);
-  // Inspection also bootstraps Node before its canonical directory checks can run.
   return `set -eu
 if [ -n "\${HOME:-}" ] && [ -L "$HOME/.openclaw-worker" ]; then
   echo 'Prepared project directory escaped its owner' >&2
@@ -406,7 +404,6 @@ node <<'PROJECT_SETUP_SCRIPT'
 PROJECT_SETUP_SCRIPT`;
 }
 
-/** Binding follows enrollment and capture; lifecycle writes never enter a shared image. */
 export async function runWorkerProjectLifecycle(params: {
   recipe: EnvironmentRecipe;
   tunnel: Pick<WorkerTunnelHandle, "runWorkspaceCommand">;

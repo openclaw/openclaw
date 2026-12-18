@@ -92,7 +92,6 @@ module.exports = { id: "disposal-proof", register(api) {
         }),
         OPENCLAW_UPDATE_IN_PROGRESS: "0",
         OPENCLAW_NO_RESPAWN: "1",
-        // The Doctor API must share the selected child generation, including its SDK.
         OPENCLAW_BUNDLED_PLUGINS_DIR: path.dirname(path.dirname(fileURLToPath(doctorHealth))),
         OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
         VITEST: "1",
@@ -116,7 +115,6 @@ module.exports = { id: "disposal-proof", register(api) {
         const signals = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.signalExitBarrier);
         const output = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.outputDrain);
         const harness = path.join(root, "supervise-lint.mjs");
-        // Prepared runtime entries keep source transformation outside the measured disposal budget.
         fs.writeFileSync(
           harness,
           `
@@ -145,9 +143,7 @@ try {
           onStdout(stdout) {
             try {
               report.resolve(JSON.parse(stdout));
-            } catch {
-              /* Wait for the complete JSON envelope. */
-            }
+            } catch {}
           },
           async interact(child) {
             child.stdin.end();

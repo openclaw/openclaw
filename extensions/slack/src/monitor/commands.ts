@@ -1,13 +1,26 @@
+import {
+  createChannelCommandSource,
+  replaceChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type { SlackSlashCommandConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/**
- * Strip Slack mentions (<@U123>, <@U123|name>) so command detection works on
- * normalized text. Use in both prepare and debounce gate for consistency.
- */
+export function resolveSlackCommandSource(
+  text: string,
+  renderedMentions?: ReadonlyMap<string, string | null>,
+) {
+  return replaceChannelCommandSource(
+    createChannelCommandSource(text),
+    /<@([A-Z0-9]+)(?:\|[^>]+)?>/gi,
+    (match) => {
+      const rendered = renderedMentions?.get(match[1]!) ?? match[0];
+      return createChannelCommandSource(rendered, [{ start: 0, end: rendered.length }]);
+    },
+  );
+}
+
 export function stripSlackMentionsForCommandDetection(text: string): string {
   const body = text.replace(/<@[^>]+>/g, " ").trim();
-  // Multiline command arguments must survive mention removal before core dispatch.
   return body.startsWith("/") && /[\r\n]/.test(body) ? body : body.replace(/\s+/g, " ");
 }
 

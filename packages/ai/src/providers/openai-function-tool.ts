@@ -17,7 +17,6 @@ export function prepareOpenAIFunctionTool(
   responses: OpenAIFunctionDescriptor & { type: "function" };
   completions: { type: "function"; function: OpenAIFunctionDescriptor };
 } {
-  // Payload hooks own writable parameters; serialization can share published schemas.
   const descriptor: OpenAIFunctionDescriptor = {
     name,
     description,

@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import * as telegramTransport from "./fetch.js";
+import * as telegramTransport from "./fetch-transport.js";
 import type {
   TelegramIngressWorkerCommand,
   TelegramIngressWorkerMessage,
@@ -74,7 +74,7 @@ function createRuntime(
     const responseIndex = Math.min(calls.length - 1, responses.length - 1);
     return expectDefined(responses[responseIndex], `Telegram response ${responseIndex}`);
   };
-  vi.spyOn(telegramTransport, "resolveTelegramTransport").mockReturnValue({
+  vi.spyOn(telegramTransport, "createTelegramTransport").mockReturnValue({
     fetch: fetchImpl,
     sourceFetch: fetchImpl,
     close: async () => {},
@@ -163,7 +163,6 @@ it("advances getUpdates offset only after the whole response is acknowledged", a
   );
 
   await flushRuntime();
-  // The response stays intact while its one spool-ack is held.
   expect(messages.filter((message) => message.type === "updates")).toEqual([
     expect.objectContaining({ updates, queued: 3 }),
   ]);
@@ -178,14 +177,11 @@ it("advances getUpdates offset only after the whole response is acknowledged", a
   expect(messages.filter((message) => message.type === "spooled")).toEqual([
     expect.objectContaining({ type: "spooled", updateId: 44 }),
   ]);
-  // Second getUpdates must use offset = lastUpdateId + 1 only after spool-ack.
   expect(pollBodies[1]?.offset).toBe(45);
   expect(pollBodies.map((body) => body.timeout)).toEqual([0, 1]);
 });
 
 it("confirms a response whose update ids restarted below the previous offset", async () => {
-  // Telegram restarts update ids at a random number after a week without updates, and
-  // the Bot API serves an offset past its queue tail from the queue head.
   const { pollBodies, done } = createRuntime(
     [jsonResponse(200, { ok: true, result: [{ update_id: 30_739_880 }] }), emptyPoll()],
     {

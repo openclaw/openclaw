@@ -586,6 +586,12 @@ worker can advertise additional commands. Check the actual advertised and
 permitted commands, not just the host platform. Nodes exposing only list,
 transcript, and terminal commands remain readable without Chat continuation.
 
+Continuation also requires Full access under the device's current execution
+policy for the OpenClaw session. A saved native thread or an earlier approved
+command does not grant that access. If the device requires command approvals,
+use an execution workflow that supports those approvals or ask an administrator
+to configure [Full access](/tools/exec-approvals#yolo-mode-no-approval).
+
 Open an eligible non-archived interactive row in the Control UI Chat pane and
 send a text message. Continuation freshly checks that the source is `idle` or
 `notLoaded`, creates or reopens a model-locked Chat, and binds it to the exact
@@ -720,6 +726,6 @@ settings.
 - [Codex harness](/plugins/codex-harness)
 - [Codex harness reference](/plugins/codex-harness-reference)
 - [Codex harness runtime](/plugins/codex-harness-runtime)
-- [Codex supervision architecture](/specs/codex-supervision)
+- [Codex supervision architecture](https://github.com/openclaw/openclaw/blob/main/contributing/specs/codex-supervision.md)
 - [Nodes](/nodes)
 - [Gateway security](/gateway/security)

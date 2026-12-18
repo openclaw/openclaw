@@ -180,7 +180,6 @@ type BuildApprovalPresentationParams = {
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
 };
 
-/** Build the shipped command-backed portable approval controls. */
 export function buildApprovalButtonPresentation(
   params: BuildApprovalPresentationParams,
 ): MessagePresentation | undefined {
@@ -206,7 +205,6 @@ export function buildTypedApprovalPresentation(
   );
 }
 
-/** Build the shipped command-backed exec-approval presentation. */
 export function buildExecApprovalPresentation(
   params: BuildExecApprovalActionDescriptorsParams,
 ): MessagePresentation | undefined {

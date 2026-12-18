@@ -15,7 +15,6 @@ export const LEGACY_MEMORY_REVISION_TRIGGER_NAMES = LEGACY_MEMORY_REVISION_SQLIT
   (trigger) => trigger.name,
 );
 
-/** Historical admission and rollback retain the row triggers written before schema 31. */
 export function withLegacyAgentMemoryRevisionTriggers(schema: string): string {
   const triggers = LEGACY_MEMORY_REVISION_SQLITE_TRIGGERS.map((trigger) => trigger.sql).join(
     "\n\n",

@@ -7,6 +7,7 @@ import {
   Show,
   type Element,
 } from "solid-js";
+import { subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import {
   cancelStaleChunkRecovery,
   isStaleChunkImportError,
@@ -14,12 +15,12 @@ import {
 } from "../../../app/stale-chunk-reload.ts";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
 
-/** Retire failed-import recovery with its source without remounting loaded content. */
 export function ChatImportBoundary(props: {
   children: Element;
   identity: readonly unknown[];
   fallback: () => Element;
   connected?: () => boolean;
+  inline?: boolean;
   subtitle?: string;
 }) {
   const [attempt, setAttempt] = createSignal(0);
@@ -39,16 +40,26 @@ export function ChatImportBoundary(props: {
                 const recovered = createMemo(() => recovery());
                 let active = true;
                 let retryButton: HTMLButtonElement | undefined;
-                onSettled(() => () => {
-                  active = false;
-                  if (stale) {
-                    cancelStaleChunkRecovery();
-                  }
-                });
                 const retryImport = () => {
                   setAttempt((value) => value + 1);
                   reset();
                 };
+                const isCurrent = () =>
+                  active && source() === failedSource && (props.connected?.() ?? true);
+                const stopAuthRestored = stale
+                  ? subscribeBrowserAuthRestored(() => {
+                      if (isCurrent()) {
+                        retryImport();
+                      }
+                    })
+                  : undefined;
+                onSettled(() => () => {
+                  active = false;
+                  stopAuthRestored?.();
+                  if (stale) {
+                    cancelStaleChunkRecovery();
+                  }
+                });
                 const retry = () => {
                   if (!active || !(props.connected?.() ?? retryButton?.isConnected)) {
                     return;
@@ -57,8 +68,6 @@ export function ChatImportBoundary(props: {
                     retryImport();
                     return;
                   }
-                  const isCurrent = () =>
-                    active && source() === failedSource && (props.connected?.() ?? true);
                   void setRecovery(
                     retryStaleChunkReloadWhenReachable({ canReload: isCurrent }).then(
                       (reloading) => {
@@ -75,6 +84,7 @@ export function ChatImportBoundary(props: {
                     {recovered()}
                     <LazyViewError
                       error={failure}
+                      inline={props.inline}
                       stale={stale}
                       subtitle={props.subtitle}
                       onRetry={retry}

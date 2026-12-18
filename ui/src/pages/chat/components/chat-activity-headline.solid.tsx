@@ -8,7 +8,7 @@ import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
 import type { ActivityHeadline } from "./chat-activity-headline-selection.ts";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 
-export type ChatActivityHeadlineProps = {
+type ChatActivityHeadlineProps = {
   bubbleMode?: boolean;
   contentRef?: (element: HTMLSpanElement) => void;
   activity: ActivityHeadline | undefined;
@@ -17,12 +17,10 @@ export type ChatActivityHeadlineProps = {
   outcomes?: readonly string[];
 };
 
-/** One cadence owner for both the group's arrival and its changing headline. */
 export function createActivityHeadlinePresentation(props: {
   scope: string;
   activity: ActivityHeadline | undefined;
   resolveActivity?: (key: string) => ActivityHeadline | undefined;
-  /** Eligible live disclosure; history and expanded content bypass the hold. */
   active: boolean;
 }) {
   const presented = useContext(ContentPresentation);
@@ -58,8 +56,6 @@ export function createActivityHeadlinePresentation(props: {
       !urgent &&
       !(previous?.scope === scope && previous.revealed) &&
       now < initialDeadline;
-    // Give transient replacements time to settle, but keep advancing during a
-    // continuous burst. The displayed operation's outcome always refreshes immediately.
     const nextAt = Math.max(
       (previous?.shownAt ?? now) + 1_000,
       Math.min(candidateAt + 200, pendingAt + 1_000),
@@ -125,7 +121,7 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
           >
             <Show
               when={name()}
-              fallback={<Icon name={shown()?.compaction ? "layers" : "listTree"} />}
+              fallback={<Icon name={shown()?.compaction ? "layers" : "listCollapse"} />}
             >
               {(tool) => (
                 <ChatToolIcon

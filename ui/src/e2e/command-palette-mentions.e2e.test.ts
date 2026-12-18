@@ -56,7 +56,6 @@ function mentionScenario() {
 }
 async function anchors(palette: Locator) {
   return palette.evaluate((element) =>
-    // The people row sits between the text and the docked footer, as in the composer.
     [".cmd-palette", ".cmd-palette__input"].map((selector) => {
       const rect = element.querySelector(selector)!.getBoundingClientRect();
       return { x: rect.x, y: rect.y };
@@ -153,7 +152,6 @@ suite.define(() => {
         await page.setViewportSize({ width, height: 900 });
         await twoFrames(page);
         await palette.locator(".composer-context-strip__more").waitFor({ state: "visible" });
-        // The existing +more chip can stay visible until ResizeObserver sizes the new person.
         await expect
           .poll(
             () =>

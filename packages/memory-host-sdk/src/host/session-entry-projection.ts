@@ -8,7 +8,6 @@ import { avoidTrailingHighSurrogateBreak } from "@openclaw/normalization-core/ut
 import type { SessionResetRecallCutoff } from "./session-reset-recall.js";
 import type { MemoryEntryProvenance } from "./types.js";
 
-/** One exported message: all of its wrapped lines share these facts. */
 type SessionEntryLineRun = {
   sourceLine: number;
   timestampMs: number;
@@ -18,12 +17,6 @@ type SessionEntryLineRun = {
 
 const HASH_FLUSH_CHARS = 64 * 1024;
 
-/**
- * Computes the persisted entry hash while lines stream in, without retaining the rendered
- * content: sha256 over the content, then "\n"-separated comma-joined line map and timestamps,
- * the JSON line provenance and the JSON reset recall cutoff. Line facts are retained run-length
- * encoded per message, because that format places them after the complete content.
- */
 export function createSessionEntryHasher(prefixLineCount?: number) {
   let content = createHash("sha256");
   let runs: SessionEntryLineRun[] = [];
@@ -69,7 +62,6 @@ export function createSessionEntryHasher(prefixLineCount?: number) {
     write("\n");
     writeFacts((run) => String(run.timestampMs), ",");
     write("\n[");
-    // JSON.stringify(array) joins each element's own encoding with commas.
     writeFacts((run) => JSON.stringify(run.provenance), ",");
     write("]\n");
     write(JSON.stringify(resetRecallCutoff));
@@ -80,7 +72,6 @@ export function createSessionEntryHasher(prefixLineCount?: number) {
     get lineCount() {
       return lineCount;
     },
-    /** Appends one message's rendered lines. */
     append(lines: readonly string[], facts: Omit<SessionEntryLineRun, "lines">): void {
       for (const line of lines) {
         content.update(lineCount === 0 ? line : `\n${line}`);
@@ -91,7 +82,6 @@ export function createSessionEntryHasher(prefixLineCount?: number) {
         runs.push({ ...facts, lines: lines.length });
       }
     },
-    /** Discards every appended line. */
     reset(): void {
       content = createHash("sha256");
       runs = [];
@@ -129,7 +119,6 @@ export function collectRawSessionText(content: unknown): string | null {
   return parts.length > 0 ? parts.join("\n") : null;
 }
 
-/** Retain memory's input facts, not tool results, attachments, or provider replay payloads. */
 export function projectSessionEntryRecord(
   value: unknown,
   prepareTranscriptText: (message: unknown, text: string | undefined) => string | undefined,
@@ -187,10 +176,6 @@ export function projectSessionEntryRecord(
   };
 }
 
-// Keep the historical one-line-per-message export shape for normal turns, but
-// wrap pathological long messages so downstream indexers never ingest a single
-// toxic line. Wrapped continuation lines still map back to the same JSONL line.
-// This limit applies to content only; the role label adds up to 11 chars.
 const SESSION_EXPORT_CONTENT_WRAP_CHARS = 800;
 
 function splitLongSessionLine(text: string): string[] {

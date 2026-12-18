@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -47,7 +48,7 @@ function makeTurnParams(
   runId: string,
   overrides: Partial<Omit<TurnParams, "request">> & {
     request?: Partial<TurnParams["request"]>;
-  } = {},
+  },
 ): TurnParams {
   return {
     assertCurrent: () => {},
@@ -418,7 +419,6 @@ describe("requester-settle processing survives later user turns", () => {
       }
       rotateAgentEventLifecycleGeneration();
       const replay = await prepare();
-      // Timeouts remain nonfinal; they must not become a successful duplicate acknowledgement.
       expectNoReconciliation(replay);
       await release(replay);
     },
@@ -518,7 +518,6 @@ it("persists subagent completion handoff prompts as hidden inter-session turns",
       ],
     },
   });
-  // The completion's runtime context is saved after this turn; replay needs the turn itself.
   await withTurn(params, async (recorder) => {
     expect(await recorder.persistApproved()).toMatchObject({ appended: true });
   });
@@ -554,11 +553,22 @@ it.each([
     const { profile: original } = await rename(originalName);
     const clientFor = (displayName: string | null, profileId = profile.id, resumed = false) =>
       createSyntheticPluginRuntimeClient({
-        agentToolCaller: {
-          agentId: "main",
-          sessionKey,
-          requesterOrigin: { sessionKey, operatorProfileId: profileId },
-        },
+        operatorRunAuthority: resumed
+          ? createTestOperatorAuthority({ profileId, scopes: [] })
+          : undefined,
+        agentToolCaller: resumed
+          ? undefined
+          : {
+              agentId: "main",
+              sessionKey,
+              requesterOrigin: {
+                sessionKey,
+                operatorProfileId: profileId,
+                messageProvider: "webchat",
+                chatType: "direct",
+                senderId: profileId,
+              },
+            },
         authenticatedUserProfile: resumed
           ? undefined
           : {
@@ -599,11 +609,10 @@ it.each([
       const retained = await pendingInputs.listSessionPendingInputs(target);
       expect(retained.items).toMatchObject([{ state: "queued", message: input }]);
       const prepareAndRelease = (candidate: TurnParams) => withTurn(candidate, async () => {});
-      // A renamed connection still matches the accepted input, but cannot take its live custody.
       await expect(prepareAndRelease(retryParams)).rejects.toThrow("already admitted");
       for (const mismatch of [
         { message: "Changed result", effectiveTranscriptInputText: "Changed result" },
-        { client: clientFor(original.displayName, "different-profile") },
+        { client: clientFor(original.displayName, "different-profile", restored) },
       ]) {
         await expect(prepareAndRelease({ ...retryParams, ...mismatch })).rejects.toThrow(
           "conflicts with the accepted input",

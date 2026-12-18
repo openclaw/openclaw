@@ -1,15 +1,16 @@
 # Publish pages
 
-## Rules for every write
+## Page writes
 
-- Each distinct write gets a fresh lowercase UUID `requestId`. Keep the exact
+- Each distinct page write gets a fresh lowercase UUID `requestId`. Keep the exact
   payload so you can replay it. Pass imported text as JSON arguments, never
   through shell interpolation.
 - Creates omit `id`, `expectedRevision` and `expectedHash`; the backend picks the
   ID and filename. Edits supply all three from a current read.
 - Collections (`aliases`, `tags`, `dependencies`, `fields`) replace when supplied
   and are preserved when omitted. Empty clears. Supplying `fields` replaces the
-  whole object.
+  whole object. To add or remove only aliases, use `knowledge_annotate`
+  `aliases` instead of a page save.
 - `save_page` cannot set lifecycle, entity IDs, claim kinds, relationships or
   arbitrary frontmatter. Don't smuggle them into `fields`. Unsupported facts go
   in attributed prose.
@@ -49,8 +50,8 @@ Claims have no budget.
   receipt with `state: "rejected"` and `budget.pages`: current and attempted
   size, the budget, the page's link degree and hub status, its largest sections
   with `start` offsets, and connected pages each section links to or names.
-- Edits that keep a body the same size or smaller always succeed, even on a page
-  already over budget. Such a page can only shrink.
+- Edits that keep a body the same size or smaller pass the size check even on
+  an over-budget page. Verify the publication receipt; other checks still apply.
 - On rejection, don't cut text to fit or park it on an unrelated nearby page.
   Work in this order, then reread and retry your edit:
   1. Retire a written `## Timeline` section
@@ -100,6 +101,8 @@ the move: write the section's links inline or as `[[id|label]]` first.
   follow-up batches.
 
 Use individual tools (`knowledge_save_page`, `knowledge_create_claim`,
-`knowledge_create_relationship`) for isolated or follow-on writes.
+`knowledge_create_relationship`) for isolated or follow-on writes. Only a new
+claim can omit `requestId`. For relationships and [claim retries after a lost
+receipt](assertions.md), supply a fresh UUID on the first call.
 
 If anything is uncertain after a write, read [recovery](recovery.md).

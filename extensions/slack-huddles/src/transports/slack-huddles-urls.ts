@@ -49,8 +49,6 @@ export function normalizeSlackHuddleUrl(input: unknown): string {
   return `https://app.slack.com/huddle/${identity.team ? `${identity.team}/` : ""}${identity.channel}`;
 }
 
-// Channel ids are only workspace-scoped, so team-qualified links keep their team; a bare channel
-// reference stays channel-only and never matches a team-qualified session.
 export function normalizeSlackHuddleUrlForReuse(url: string | undefined): string | undefined {
   const identity = parseSlackHuddleIdentity(url);
   if (!identity) {
@@ -70,7 +68,6 @@ export function isRecoverableSlackHuddleTab(
   tab: MeetingBrowserCandidateTab,
   url?: string,
 ): boolean {
-  // Recovery only discovers huddle links; client routes are interpreted inside the tracked page.
   return url
     ? isSameSlackHuddleUrl(tab.url, url)
     : Boolean(normalizeSlackHuddleUrlForReuse(tab.url));

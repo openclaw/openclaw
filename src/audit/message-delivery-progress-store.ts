@@ -1,4 +1,3 @@
-/** Lazy owner-native persistence for nonterminal outbound message progress. */
 import { randomUUID } from "node:crypto";
 import type { Insertable, Selectable } from "kysely";
 import {
@@ -297,7 +296,6 @@ function pruneProgressAfterInsert(db: EngineConnection, now: number): void {
   progressRowCounts.set(db, rowCount);
 }
 
-/** Persist one progress fact idempotently; first use installs only this owner table. */
 export function recordOutboundMessageProgressInDatabase(
   input: OutboundMessageProgressInput,
   options: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase },
@@ -462,7 +460,6 @@ export function hasOutboundMessageProgressCursorInDatabase(
   return Boolean(executeSqliteQueryTakeFirstSync(db, query));
 }
 
-/** Prune existing progress without creating its lazy table. */
 export function pruneExpiredOutboundMessageProgressInDatabase(params: {
   now?: number;
   database: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase };

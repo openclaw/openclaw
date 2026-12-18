@@ -105,8 +105,6 @@ export async function defaultMantisCommandRunner(
   execution: MantisCommandExecution,
 ): Promise<MantisCommandResult> {
   if (process.platform === "win32") {
-    // taskkill cannot attest descendants after their root exits. Do not start
-    // a stage whose ownership this default runner cannot later settle.
     throw new MantisCommandCleanupError(
       "Mantis default commands require POSIX process-tree ownership; run on Linux or macOS",
       undefined,
@@ -129,7 +127,6 @@ export async function defaultMantisCommandRunner(
     cwd: execution.cwd,
     env: execution.env,
     killProcessTree: true,
-    // Worktree cleanup must not race descendants after a successful launcher exits.
     requireProcessTreeExtinction: true,
     outputCapture: capturesWorktreeList ? { stdout: "head", stderr: "tail" } : "discard",
     signal: execution.signal,

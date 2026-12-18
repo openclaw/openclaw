@@ -41,7 +41,6 @@ export async function readAuthorizedSessionCatalog(params: {
     agentId: params.agentId,
     allowProcessHomeFallback: params.allowProcessHomeFallback,
   });
-  // Source IO can outlive the caller's role grant; current policy owns data release.
   if (
     params.provider.audience === "session-viewers" &&
     !isPublishedCatalogVisible(

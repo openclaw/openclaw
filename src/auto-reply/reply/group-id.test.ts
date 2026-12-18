@@ -1,4 +1,3 @@
-// Tests group id derivation for channel sessions and persisted routes.
 import { describe, expect, it } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";

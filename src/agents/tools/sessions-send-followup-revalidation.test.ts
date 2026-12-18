@@ -1,11 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { retainSessionEntryWorkerPublication } from "../../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
 import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { prepareSessionMutationFacts } from "../../gateway/session-sharing-preparation.js";
 import * as runs from "../../infra/agent-run-registry.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
@@ -15,6 +17,8 @@ import {
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
 import {
@@ -33,6 +37,7 @@ it.each([
   "revision",
   "policy",
   "revoked",
+  "child writer handoff",
   "unchanged while blocked",
   "revision while blocked",
 ] as const)("revalidates a retained requester completion after %s", async (change) => {
@@ -67,8 +72,6 @@ it.each([
       { kind: "unknown" },
       { source: "channel-owner" },
       () => true,
-      undefined,
-      { senderId: "synthetic-owner", channel: "telegram" },
     )!;
     const { operationalRunInstance } = createTestAdmittedRunContext("parent");
     const approvalAuthority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
@@ -121,6 +124,43 @@ it.each([
           { agentId: "main", sessionKey: requesterSessionKey },
           { ...requester, updatedAt: 2, label: "Progress after retaining completion" },
         );
+      } else if (change === "child writer handoff") {
+        const sharing = await prepareSessionMutationFacts({
+          cfg,
+          agentId: "main",
+          sessionKey: targetSessionKey,
+        });
+        using _ = { [Symbol.dispose]: sharing.release };
+        const child = sharing.readCurrent(cfg).target.entry!;
+        const database = openOpenClawAgentDatabase({ agentId: "main" });
+        const { identity } = readOpenClawAgentDatabaseIdentity(database);
+        if (typeof identity !== "string") {
+          throw new Error("Expected a file-backed child session");
+        }
+        const publication = retainSessionEntryWorkerPublication({
+          agentId: "main",
+          storePath: database.path,
+          databaseIdentity: identity,
+        });
+        try {
+          publication.begin(
+            [targetSessionKey],
+            [],
+            [],
+            [targetSessionKey],
+            undefined,
+            new Map([
+              [
+                targetSessionKey,
+                { ...child, activeWriterRunId: "child-followup", lifecycleRunId: "child-followup" },
+              ],
+            ]),
+          );
+          expect(() => sharing.readCurrent(cfg)).toThrow("Session access facts are unavailable");
+          expect(() => request!.custody.assertCurrent()).not.toThrow();
+        } finally {
+          publication.settle(undefined, false);
+        }
       } else if (change === "policy") {
         setRuntimeConfigSnapshot({
           ...cfg,

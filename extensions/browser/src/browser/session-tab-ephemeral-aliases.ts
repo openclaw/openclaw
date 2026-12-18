@@ -1,6 +1,3 @@
-/**
- * Process-local aliases for durable storage keys and non-durable tab rows.
- */
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { normalizeTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { browserSessionTabRouteKey, type BrowserSessionTabRoute } from "./session-tab-route.js";

@@ -13,7 +13,6 @@ import {
 import { parseInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 
-/** Lazy publication never overwrites a successor selected while its source was captured. */
 export function updateInstalledPluginSourceSnapshotsInDatabase(
   changes: InstalledPluginIndexWriteOperations["plugins.metadata.index.sourceSnapshots"]["input"]["changes"],
   database: OpenClawStateDatabase,
@@ -76,7 +75,6 @@ export function updateInstalledPluginSourceSnapshotsInDatabase(
         false,
         undefined,
         changes,
-        // Lazy recapture must not erase the diagnostic before status/Doctor can see it.
         true,
       );
       return { ...receipt, index };

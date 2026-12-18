@@ -1,1 +1,4 @@
-{"cache_key":"1aa582921081faf264a4312e20e150354fa3c4fa662f3e1022dbc002420833f2","segment_id":"common.details","source_path":"extensions/whatsapp/browser/i18n/locales/en.ts","src_lang":"en","text":"Details","text_hash":"45989de49fb7f66dfe17a8fc26f3a02c7abcd74f7e8e6cf9f39fa0e3775780df","tgt_lang":"zh-TW","translated":"詳細資訊","updated_at":"2026-11-03T20:52:05.860Z"}
+{"source_path":"extensions/whatsapp/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"zh-TW"}
+["channels.whatsapp.logoutNamedTitle","Log out of {name} on WhatsApp?","要在 WhatsApp 上登出 {name} 嗎？","2026-11-30T03:13:27.680Z"]
+["channels.whatsapp.waitingForScan","Waiting for a scan. The code refreshes on its own.","正在等待掃描。此代碼會自動更新。","2026-12-06T01:07:41.166Z"]
+["common.details","Details","詳細資訊","2026-11-03T20:52:05.860Z"]

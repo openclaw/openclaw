@@ -13,7 +13,6 @@ export type TranscriptRow<T = unknown> = {
   compactActivity?: true;
   estimatedSize?: number;
   retainDom?: boolean;
-  /** Prepare Markdown data while idle; visited DOM can still be retained. */
   prewarm?: boolean;
   streaming?: boolean;
 } & (

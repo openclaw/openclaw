@@ -6,7 +6,6 @@ import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 
-/** Model a future release whose catalog this build cannot interpret. */
 export function writeUnreadableNewerStateSchema(databasePath: string) {
   const { DatabaseSync } = requireNodeSqlite();
   const database = new DatabaseSync(databasePath);
@@ -40,13 +39,10 @@ export function writeUnreadableNewerStateSchema(databasePath: string) {
   }
 }
 
-/** Capture persistent artifacts without releasing the test writer's POSIX locks. */
 export function snapshotPreflightSourceManifest(
   stateDir: string,
   allowAgentReadMarks?: string,
 ): [string, string][] {
-  // Opening/closing the main file in the writer's process releases its POSIX
-  // locks. Observe in a child so SQLite still sees a live owner during inspection.
   const entries = listDirectoryTreeStrictSync(stateDir).map((entry) => entry.relativePath);
   const result = spawnSync(
     process.execPath,
@@ -88,7 +84,6 @@ function expectAddedReadSidecars(databasePath: string, additions: string[]) {
   }
 }
 
-/** Live SQLite reads may create coordination files, but cannot change persistent data. */
 export function expectLiveReadSourceManifest(
   stateDir: string,
   before: [string, string][],

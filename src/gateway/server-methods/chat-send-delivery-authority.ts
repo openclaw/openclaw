@@ -76,6 +76,7 @@ export async function createChatSendReplyFinalizationAuthority(
     }
     params.context.logGateway.warn(
       `webchat settled final reply skipped: session writer changed before ${stage}`,
+      { runId: params.session.clientRunId, sessionId: params.session.backingSessionId },
     );
     onUnauthorized?.();
     return false;

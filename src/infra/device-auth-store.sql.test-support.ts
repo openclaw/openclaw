@@ -4,7 +4,6 @@ import { vi } from "vitest";
 
 const emptyCounts = () => ({ prepare: 0, exec: 0, close: 0, get: 0, all: 0, run: 0, iterate: 0 });
 
-/** Observe token-data and unexpected host SQLite work without exempting control databases. */
 export function observeDeviceAuthHostSql(databasePath: string) {
   type Source = string | null;
   const databaseLocations = new WeakMap<DatabaseSync, Source>();

@@ -37,7 +37,6 @@ export function requireWorkerProfile(value: unknown): WorkerProfile {
   return value as WorkerProfile;
 }
 
-/** Allocation and prepared-worker retention compare the same admitted profile fields. */
 export function snapshotWorkerAllocationProfile(profile: CloudWorkerProfileConfig): WorkerProfile {
   return {
     install: profile.install ?? "bundle",

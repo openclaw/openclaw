@@ -1,6 +1,15 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it } from "vitest";
 import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import {
+  createApiKeyCredential,
+  createAuthProfileStoreFixture,
+} from "../agents/auth-profiles/credential-fixtures.test-support.js";
+import { resolveApiKeyForProviderCore } from "../agents/model-auth-provider.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
+import { ProviderHttpError } from "../agents/provider-http-errors.js";
+import { resolveProviderHttpRequestConfig } from "../media-understanding/shared.js";
 import { buildDashscopeVideoGenerationProvider } from "../plugin-sdk/video-generation.js";
 import {
   resolveCapabilityModelCandidates,
@@ -38,7 +47,9 @@ function providerConfig(id: string, apiKey: string, baseUrl: string, auth?: "api
   };
 }
 
-function candidateRequest(capability: "image" | "video", providers: string[]) {
+type RunParams = Parameters<typeof runMediaGenerationCandidates>[0];
+
+function candidateRequest(capability: RunParams["capability"], providers: string[]) {
   const [primary, ...fallbacks] = providers.map((provider) => `${provider}/model`);
   const mediaModels = { [capability]: { primary, fallbacks } };
   return { cfg: { agents: { defaults: { mediaModels } } }, autoProviderFallback: false };
@@ -213,4 +224,167 @@ it("collapses abort cascades behind the non-abort failure", () => {
   expect(() => throwCapabilityGenerationFailure(params)).toThrow(
     "All music generation models failed (3): google/clip: deadline too short | 2 fallback(s) aborted after the request was cancelled or timed out: minimax/music-2.6, minimax-portal/music-2.6",
   );
+});
+
+function policyFixture(
+  capability: RunParams["capability"],
+  rules: { allow?: string[]; deny?: string[] },
+) {
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "guest",
+    scopes: ["operator.write"],
+    modelPolicy: prepareOperatorModelPolicy({
+      cfg: {},
+      policy: { sourceAgent: "main", ...rules },
+      manifestPlugins: [],
+    }),
+  });
+  const generated: string[] = [];
+  const generate = (providers: string[], modelOverride?: string) =>
+    runMediaGenerationCandidates({
+      request: { ...candidateRequest(capability, providers), modelOverride },
+      listProviders: () => [],
+      capability,
+      getProvider: (id) => ({ id }),
+      prepareCandidate: (candidate) => async () => {
+        generated.push(`${candidate.provider}/${candidate.model}`);
+        return candidate.provider;
+      },
+      operatorAuthority,
+    });
+  return { generate, generated };
+}
+
+const refusal = "Your operator role cannot use this model.";
+it("limits generation candidates to the requester's role model policy", async () => {
+  const { generate, generated } = policyFixture("image", { allow: ["allowed/model"] });
+  await expect(generate(["denied", "allowed"])).resolves.toBe("allowed");
+  await expect(generate(["allowed"], "denied/model")).rejects.toThrow(refusal);
+  await expect(generate(["denied"])).rejects.toThrow(refusal);
+  await expect(generate(["denied"], "allowed/model")).resolves.toBe("allowed");
+  expect(generated).toEqual(["allowed/model", "allowed/model"]);
+});
+
+it.each(["image", "video", "music"] as const)(
+  "follows the configured %s chain under a policy without an allow list, minus deny",
+  async (capability) => {
+    const { generate, generated } = policyFixture(capability, { deny: ["denied/model"] });
+    await expect(generate(["configured"])).resolves.toBe("configured");
+    await expect(generate(["denied", "configured"])).resolves.toBe("configured");
+    await expect(generate(["denied"])).rejects.toThrow(refusal);
+    await expect(generate(["configured"], "unlisted/model")).rejects.toThrow(refusal);
+    await expect(generate(["configured"], "denied/model")).rejects.toThrow(refusal);
+    expect(generated).toEqual(["configured/model", "configured/model"]);
+  },
+);
+
+const openRouterAgents = {
+  defaults: { mediaModels: { image: { primary: "openrouter/google/gemini-2.5-flash-image" } } },
+};
+
+function runOpenRouterFailure(
+  cfg: RunParams["request"]["cfg"],
+  authStore: RunParams["request"]["authStore"],
+  generate: () => Promise<never>,
+) {
+  return runMediaGenerationCandidates({
+    request: { cfg, authStore, autoProviderFallback: false },
+    listProviders: () => [],
+    capability: "image",
+    getProvider: (id) => ({ id }),
+    prepareCandidate: () => generate,
+  });
+}
+
+it("appends auth provenance and shadowed-env hint on HTTP 401 failures without modifying 500s", async () => {
+  const authStore = createAuthProfileStoreFixture({
+    "openrouter:default": createApiKeyCredential("openrouter", "sk-or-stale-secret"),
+  });
+  const cfg = {
+    env: { vars: { OPENROUTER_API_KEY: "sk-or-fresh-secret" } },
+    agents: openRouterAgents,
+  };
+
+  const fail = (status: number, message: string) =>
+    runOpenRouterFailure(cfg, authStore, async () => {
+      throw new ProviderHttpError(
+        `OpenRouter image generation failed (HTTP ${status}): ${message}`,
+        {
+          status,
+        },
+      );
+    });
+
+  await expect(fail(401, "User not found.")).rejects.toThrow(
+    /OpenRouter image generation failed \(HTTP 401\): User not found\. \(auth source: profile openrouter:default; note: env: OPENROUTER_API_KEY is set but shadowed by this saved profile/,
+  );
+  await expect(fail(500, "Internal error")).rejects.toThrow(
+    /^OpenRouter image generation failed \(HTTP 500\): Internal error$/,
+  );
+});
+
+it("uses the credential actually resolved by resolveApiKeyForProviderCore for 401 provenance", async () => {
+  const authStore = createAuthProfileStoreFixture({
+    "openrouter:first": createApiKeyCredential("openrouter", "sk-or-first-secret"),
+    "openrouter:second": createApiKeyCredential("openrouter", "sk-or-second-secret"),
+  });
+  const cfg = {
+    env: { vars: { OPENROUTER_API_KEY: "sk-or-env-secret" } },
+    models: {
+      providers: {
+        openrouter: {
+          baseUrl: "https://openrouter.ai/api/v1",
+          apiKey: "openrouter:second",
+          models: [],
+        },
+      },
+    },
+    agents: openRouterAgents,
+  };
+
+  await expect(
+    runOpenRouterFailure(cfg, authStore, async () => {
+      const resolved = await resolveApiKeyForProviderCore({
+        provider: "openrouter",
+        cfg,
+        store: authStore,
+      });
+      expect(resolved.profileId).toBe("openrouter:second");
+      throw new ProviderHttpError("OpenRouter image generation failed (HTTP 401): Invalid key", {
+        status: 401,
+      });
+    }),
+  ).rejects.toThrow(
+    /auth source: profile openrouter:second; note: env: OPENROUTER_API_KEY is set but shadowed by this saved profile — update it with `openclaw models auth paste-api-key --provider openrouter --profile-id openrouter:second`/,
+  );
+});
+
+it("attributes 401 provenance to request.auth only when transport applies the override", async () => {
+  const authStore = createAuthProfileStoreFixture({
+    "openrouter:default": createApiKeyCredential("openrouter", "sk-or-saved-secret"),
+  });
+  const cfg = { agents: openRouterAgents };
+
+  await expect(
+    runOpenRouterFailure(cfg, authStore, async () => {
+      await resolveApiKeyForProviderCore({
+        provider: "openrouter",
+        cfg,
+        store: authStore,
+      });
+      resolveProviderHttpRequestConfig({
+        provider: "openrouter",
+        defaultBaseUrl: "https://openrouter.ai/api/v1",
+        request: {
+          auth: {
+            mode: "authorization-bearer",
+            token: "sk-or-transport-override",
+          },
+        },
+      });
+      throw new ProviderHttpError("OpenRouter image generation failed (HTTP 401): Invalid key", {
+        status: 401,
+      });
+    }),
+  ).rejects.toThrow(/auth source: models\.providers\.openrouter\.request\.auth/);
 });

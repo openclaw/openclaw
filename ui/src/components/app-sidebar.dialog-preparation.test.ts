@@ -112,7 +112,7 @@ it.each<[string, DialogAction]>([
   expect(sessions.patch).not.toHaveBeenCalled();
   expect(sessions.patchMany).not.toHaveBeenCalled();
   expect(sessions.groupsDelete).not.toHaveBeenCalled();
-  expect(sessions.groupsPut).not.toHaveBeenCalled();
+  expect(sessions.groupsCreate).not.toHaveBeenCalled();
   expect(sessions.groupsRename).not.toHaveBeenCalled();
   expect(sessions.groupsUpdate).not.toHaveBeenCalled();
   expect(request.mock.calls.some(([method]) => method === "sessions.reclaim")).toBe(false);
@@ -169,5 +169,5 @@ it("does not publish a retired group dialog preparation error to a replacement c
   preparation.reject(failure);
   await expect(pending).resolves.toBeUndefined();
   expect(document.querySelector(".app-toast[role=alert]")).toBeNull();
-  expect(sessions.groupsPut).not.toHaveBeenCalled();
+  expect(sessions.groupsCreate).not.toHaveBeenCalled();
 });

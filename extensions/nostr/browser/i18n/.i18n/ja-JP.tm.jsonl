@@ -1,2 +1,12 @@
-{"cache_key":"3ee00feb7c8a3586e7ba532054052534ab8c1511a108bcde87ea6442aa63a993","segment_id":"channels.nostr.setupProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"Set up Nostr to add or edit a profile.","text_hash":"2ad4257d0f7e42fb3bc080b515d8fb5b32d259764508a62104d49b9397c8b434","tgt_lang":"ja-JP","translated":"プロフィールを追加または編集するには、Nostrを設定してください。","updated_at":"2026-11-15T22:10:56.883Z"}
-{"cache_key":"f2860ce0566f7c6acd033cd586b8f975b15e45321f377c036ffafcf6b432cd9e","segment_id":"channels.nostr.readOnlyProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"You need administrator access to edit this profile.","text_hash":"11979d8ec9bfda11739f7a82380309ebef3dc5b5865a8d17403e759f2494ba19","tgt_lang":"ja-JP","translated":"このプロフィールを編集するには、管理者権限が必要です。","updated_at":"2026-11-15T22:10:56.883Z"}
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"ja-JP"}
+["channels.nostr.hideAdvanced","Hide advanced","詳細設定を非表示","2026-11-29T03:00:53.009Z"]
+["channels.nostr.importFromRelays","Import from relays","リレーからインポート","2026-11-29T03:00:53.009Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:00:53.009Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","OpenClaw がプロフィールをインポートしたかどうか確認できませんでした。","2026-11-29T03:00:53.009Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","プロフィールの更新回数が多すぎます。1 分待ってから再試行してください。","2026-11-29T03:00:53.009Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","OpenClaw がプロフィールを保存したかどうか確認できませんでした。","2026-11-29T03:00:53.009Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","プロフィールを保存できませんでした。プロフィールの各項目を確認してください。","2026-11-29T03:00:53.009Z"]
+["channels.nostr.publicKey","Public key","公開鍵","2026-11-29T03:00:53.009Z"]
+["channels.nostr.saveAndPublish","Save and publish","保存して公開","2026-11-29T03:00:53.009Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","プロフィールを追加または編集するには、Nostrを設定してください。","2026-11-15T22:10:56.883Z"]
+["channels.nostr.showAdvanced","Show advanced","詳細設定を表示","2026-11-29T03:00:53.009Z"]

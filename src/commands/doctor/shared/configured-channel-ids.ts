@@ -1,4 +1,3 @@
-// Canonical configured-channel enumeration for doctor flows with intentionally distinct policies.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { isChannelConfigMetadataKey } from "../../../channels/config-metadata.js";
 import {
@@ -39,7 +38,6 @@ function includesConfigEntry(
     : (isRecord(value) && value.enabled === true) || meaningful;
 }
 
-/** Lists configured channel ids while leaving caller-specific activation policy at the caller. */
 export function listDoctorConfiguredChannelIds(
   config: unknown,
   options: DoctorConfiguredChannelIdOptions,

@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 
-// Enforces core tsgo project boundaries and sparse-checkout safety.
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import { runTasksWithConcurrency } from "../src/utils/run-with-concurrency.ts";
 import { reportLimitViolations } from "./lib/check-limits.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveRepoToolBinPath, resolveTypeCheckTool } from "./lib/local-check-runtime.mts";
-import { runManagedCommand, signalExitCode } from "./lib/managed-child-process.mts";
+import {
+  hasUnjoinedWork,
+  runManagedCommand,
+  signalExitCode,
+} from "./lib/managed-child-process.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   expandTsgoExecutionGraphs,
@@ -68,7 +72,6 @@ async function runCompilerQuery(
               return;
             }
             outputBytes += chunk.byteLength;
-            // Inventory must be complete; preserve spawnSync's bound and fail rather than truncate.
             if (outputBytes > 256 * 1024 * 1024) {
               overflow.abort();
               return;
@@ -118,21 +121,17 @@ export type CoreTsgoGraph = {
   files: readonly string[];
 };
 
-/** Complete config membership, excluding the selected compiler's own libraries. */
 export async function readTsconfigFileMembership(
   config: string,
   cwd = repoRoot,
 ): Promise<string[]> {
   const bin = resolveRepoToolBinPath(resolveTypeCheckTool(), { cwd: repoRoot });
-  // Both compiler packages colocate their bundled libraries with the resolved
-  // native executable. Those are compiler identity, not repository membership.
   const libraryDirectory = `${realpathSync(path.dirname(bin))}${path.sep}`;
   return (await runCompilerQuery(bin, config, "--listFilesOnly", `${config} file listing`, cwd))
     .split(/\r?\n/u)
     .filter((file) => file && !path.resolve(cwd, file).startsWith(libraryDirectory));
 }
 
-/** Validates all boundaries and returns this invocation's compiler-resolved inputs. */
 export async function checkCoreTsgoGraphBoundary(
   options: { cwd?: string } = {},
 ): Promise<CoreTsgoGraph[]> {
@@ -154,7 +153,6 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
     name: shard.name,
     roots: (shard.expanded.files ?? []).map(normalize).filter((file) => testRootPattern.test(file)),
   }));
-  // Shard size is a cost signal no single change owns: report it, never fail on it.
   reportLimitViolations(
     findOversizedTsgoCoreTestShards({ shards: shardRoots }).map((message) => ({
       file: canonicalCoreTestConfig,
@@ -193,8 +191,32 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
   }
   const violations: string[] = [];
   const graphs: CoreTsgoGraph[] = [];
-  for (const graph of TSGO_CORE_GRAPHS) {
-    const files = (await readTsconfigFileMembership(graph.config, cwd)).map(normalize);
+  const failures: unknown[] = [];
+  const memberships = await runTasksWithConcurrency({
+    tasks: TSGO_CORE_GRAPHS.map(
+      ({ config }) =>
+        () =>
+          readTsconfigFileMembership(config, cwd),
+    ),
+    limit: 2,
+    errorMode: "stop",
+    onTaskError(error) {
+      failures.push(error);
+    },
+  });
+  if (failures.some(hasUnjoinedWork)) {
+    throw new AggregateError(failures, "Core tsgo graph query cleanup failed");
+  }
+  // A prior diagnostic must not turn cancellation into fallback type builds.
+  const interruption = failures.find((error) => error instanceof CoreTsgoBoundaryInterruptedError);
+  if (interruption) {
+    throw interruption;
+  }
+  if (memberships.hasError) {
+    throw memberships.firstError;
+  }
+  for (const [index, graph] of TSGO_CORE_GRAPHS.entries()) {
+    const files = memberships.results[index]!.map(normalize);
     graphs.push({
       ...graph,
       files,
@@ -229,7 +251,6 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
   return graphs;
 }
 
-/** Noncore discovery requires the caller to retain a separate blocking core boundary. */
 export async function inspectCiTsgoCheckGraphs(
   options: { cwd?: string; scope?: "all" | "noncore" } = {},
 ): Promise<CoreTsgoGraph[]> {
@@ -248,7 +269,9 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   try {
     await checkCoreTsgoGraphBoundary();
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(
+      hasUnjoinedWork(error) ? error : error instanceof Error ? error.message : String(error),
+    );
     process.exitCode = error instanceof CoreTsgoBoundaryInterruptedError ? error.exitCode : 1;
   }
 }

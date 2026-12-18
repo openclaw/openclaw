@@ -16,7 +16,7 @@ scenario:
     - The resolved request leaves the pending approval inventory.
   docsRefs:
     - docs/gateway/protocol.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/gateway/server-methods/exec-approvals.ts
     - src/gateway/server-methods/exec-approval.ts

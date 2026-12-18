@@ -1,4 +1,9 @@
 import {
+  isValidGeminiEmbeddingValues,
+  sanitizeGeminiEmbedding,
+  type GeminiEmbeddingRequest,
+} from "openclaw/plugin-sdk/embedding-native-runtime";
+import {
   buildEmbeddingBatchGroupOptions,
   runEmbeddingBatchGroups,
   buildBatchHeaders,
@@ -19,12 +24,7 @@ import {
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
 } from "openclaw/plugin-sdk/provider-http";
-import {
-  isValidGeminiEmbeddingValues,
-  sanitizeGeminiEmbedding,
-  type GeminiEmbeddingClient,
-  type GeminiEmbeddingRequest,
-} from "./embedding-provider.js";
+import type { GeminiEmbeddingClient } from "./embedding-provider.js";
 import { parseGeminiAuth } from "./gemini-auth.js";
 
 type GeminiBatchRequest = {
@@ -48,7 +48,6 @@ type GeminiBatchOperation = {
 type GeminiBatchState = "pending" | "succeeded" | "failed" | "cancelled" | "expired" | "unknown";
 
 type GeminiBatchOutputLine = {
-  // Alternate ids and direct embeddings are shipped compatible-endpoint shapes.
   key?: string;
   custom_id?: string;
   request_id?: string;
@@ -67,8 +66,6 @@ function bindGeminiBatchAuth(client: GeminiEmbeddingClient): GeminiEmbeddingClie
   if (!apiKey) {
     throw new Error("gemini batch requires an API key");
   }
-  // Files and batch operations are credential-scoped. Keep one selected
-  // credential for upload, creation, polling, and output download.
   return {
     ...client,
     headers: {
@@ -85,7 +82,6 @@ function getGeminiBatchFileUrl(
 ): string {
   const base = new URL(baseUrl);
   const pathname = base.pathname.replace(/\/+$/, "");
-  // Google file routes precede the API version; custom download gateways own their prefix.
   if (route === "upload" || base.origin === "https://generativelanguage.googleapis.com") {
     const version = pathname.match(/^(.*)\/(v\d+(?:alpha|beta)?)$/);
     base.pathname = version
@@ -107,8 +103,6 @@ function getGeminiBatchFileUrl(
 }
 
 function getGeminiBatchState(operation: GeminiBatchOperation): GeminiBatchState {
-  // REST discovery uses BATCH_STATE_* while the public guide and SDK expose
-  // JOB_STATE_* for the same operation metadata.
   const rawState = operation.metadata?.state?.replace(/^(?:BATCH|JOB)_STATE_/, "");
   if (rawState === "FAILED") {
     return "failed";
@@ -138,8 +132,6 @@ function getGeminiBatchState(operation: GeminiBatchOperation): GeminiBatchState 
 }
 
 function getGeminiBatchOutputFileId(operation: GeminiBatchOperation): string | undefined {
-  // Google currently documents response.responsesFile while the official SDK
-  // consumes metadata.output.responsesFile. Accept both raw Operation shapes.
   const responseFile = operation.response?.responsesFile;
   const metadataFile = operation.metadata?.output?.responsesFile;
   if (responseFile && metadataFile && responseFile !== metadataFile) {
@@ -369,7 +361,6 @@ export async function runGeminiEmbeddingBatches(
           const applyOutputLine = (line: GeminiBatchOutputLine): void => {
             const expectedDimensions = gemini.outputDimensionality;
             const customId = line.key ?? line.custom_id ?? line.request_id;
-            // Only the first response for a submitted id may mutate results.
             if (!customId || !remaining.delete(customId)) {
               return;
             }

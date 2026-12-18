@@ -118,10 +118,6 @@ async function normalizeRow(
           sessionId: current.entry.sessionId,
           ...(requester.kind === "session-key" ? { sessionKey: current.sessionKey } : {}),
         });
-        // Keep exactly what native recovery can still deliver: it requires equal
-        // revisions, including both absent on shipped legacy owners. A revision on
-        // only one side means a reset or cut minted a new lifecycle, and revisions
-        // are never reissued, so that assignment is obsolete.
         assignments = assignments.filter(
           (assignment) =>
             currentKey === entry.key &&
@@ -203,11 +199,8 @@ async function* inspect(params: Params) {
     let evidence: IdentityEvidence[] = [];
     if (requested.length && params.context.readSessionIdentityEvidenceBatch) {
       try {
-        // The host verifies each legacy source once within this bounded page.
         evidence = await params.context.readSessionIdentityEvidenceBatch(requested);
-      } catch {
-        // Missing evidence preserves every affected row with its existing warning.
-      }
+      } catch {}
     }
     let evidenceIndex = 0;
     for (const row of prepared) {
@@ -224,7 +217,6 @@ async function* inspect(params: Params) {
       return;
     }
     after = rows.at(-1)?.key;
-    // Synchronous evidence reads and settled promises must still admit timers and owner messages.
     await nextTurn();
   }
 }
