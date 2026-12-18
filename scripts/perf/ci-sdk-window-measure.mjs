@@ -22,7 +22,9 @@ export function sdkWorkDeadline(root, sample, env = process.env) {
   ) {
     return undefined;
   }
-  if (!sdkBudgetSampleMatchesJob(env, sample)) throw new Error("Invalid companion deadline sample");
+  if (!sdkBudgetSampleMatchesJob(env, sample)) {
+    throw new Error("Invalid companion deadline sample");
+  }
   const file = path.join(root, ".artifacts/ci-sdk-benchmark", sample, "deadline.txt");
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32) {

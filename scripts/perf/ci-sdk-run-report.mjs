@@ -835,7 +835,10 @@ function validateConsumerReceipt(name, text, selection) {
     "Full boundary consumer did not compile every selected plugin",
   );
   one(/^canary plugins: 0$/gmu, "compile canary count");
-  return { packages: packages.toSorted(), compiled };
+  return {
+    packages: packages.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
+    compiled,
+  };
 }
 
 export function summarizeSdkConsumers(entries, expected) {
@@ -946,11 +949,12 @@ export function summarizeSdkConsumers(entries, expected) {
       maxNativeProcessRssBytes = Math.max(maxNativeProcessRssBytes, measured.processRssBytes);
       maxNativeFamilyRssBytes = Math.max(maxNativeFamilyRssBytes, measured.familyRssBytes);
       emissions.push(...measured.emits);
-      if (name === "restore")
+      if (name === "restore") {
         requireFact(
           entry.phases[name].sdkRestores === 1,
           "Consumer restore was not natively validated",
         );
+      }
     }
     requireFact(
       emissions.length === (s.cohort === "exact" ? 0 : 1),
@@ -1067,9 +1071,10 @@ export async function collectSdkConsumers(directory, expected) {
   ]);
   const receipts = new Set(["key", "extensions", "scripts", "boundary-compile", "boundary-canary"]);
   const entries = [];
-  for (const name of wanted)
+  for (const name of wanted) {
     entries.push(
       await readSdkArtifact(path.join(root, name), allowed, receipts, validateConsumerReceipt),
     );
+  }
   return summarizeSdkConsumers(entries, expected);
 }

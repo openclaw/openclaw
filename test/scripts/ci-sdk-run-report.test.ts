@@ -280,8 +280,7 @@ function consumerFixture() {
       const phases = Object.fromEntries(
         sequence.map((name, phaseIndex) => [
           name,
-          {
-            ...requiredPhase(entry, "key"),
+          Object.assign({}, requiredPhase(entry, "key"), {
             phase: name,
             stripe,
             sample,
@@ -291,7 +290,7 @@ function consumerFixture() {
             sdkFreshChecks:
               cohort === "exact" && (name === "extensions" || name === "boundary-compile") ? 1 : 0,
             sdkEmits: cohort !== "exact" && phaseIndex === 1 ? [15362] : [],
-          },
+          }),
         ]),
       );
       const operation = consumer === "producer" ? "save" : "restore";

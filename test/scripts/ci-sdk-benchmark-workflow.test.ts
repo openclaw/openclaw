@@ -117,8 +117,11 @@ describe("SDK companion consumers", () => {
           });
           expect(result.status).toBe(remaining < 60_000 ? 1 : 0);
           const minutes = readWorkflowOutputs(resultFile).minutes;
-          if (remaining < 60_000) expect(minutes).toBeUndefined();
-          else expect(Number(minutes)).toBe(2);
+          if (remaining < 60_000) {
+            expect(minutes).toBeUndefined();
+          } else {
+            expect(Number(minutes)).toBe(2);
+          }
         }
       } finally {
         rmSync(root, { recursive: true, force: true });
