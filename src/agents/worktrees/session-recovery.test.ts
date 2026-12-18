@@ -9,6 +9,7 @@ import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
 import {
   reconcileSessionWorktreeAvailability,
+  resolveSessionWorktree,
   sessionWorktreeAvailability,
 } from "./session-lifecycle.js";
 
@@ -16,6 +17,80 @@ const directories = useStateDatabaseTempDirs();
 const initialize = useManagedWorktreeTestRepository();
 
 describe("missing session worktree registry recovery", () => {
+  it.each([
+    { operation: "list", separateRepository: false },
+    { operation: "list", separateRepository: true },
+    { operation: "cleanup", separateRepository: false },
+    { operation: "session", separateRepository: false },
+    { operation: "restore", separateRepository: false },
+  ])(
+    "retains a registered checkout during a storage outage ($operation, separate repository: $separateRepository)",
+    async ({ operation, separateRepository }) => {
+      const root = directories.make("openclaw-worktree-storage-outage-");
+      const volume = path.join(root, "volume");
+      const repoRoot = await initialize(separateRepository ? root : volume);
+      const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
+      const service = new ManagedWorktreeService({
+        env,
+        getConfig: () => ({
+          worktreeRoot: path.join(volume, "worktrees"),
+          worktreeAcceleration: false,
+        }),
+      });
+      const sessionKey = "agent:main:dashboard:storage-outage";
+      const created = await service.create({
+        repoRoot,
+        name: "storage-outage",
+        baseRef: "HEAD",
+        ownerKind: "session",
+        ownerId: sessionKey,
+      });
+      const localWork = path.join(created.path, "local-edits.txt");
+      await fs.writeFile(localWork, "unsaved user work\n");
+      process.env.OPENCLAW_STATE_DIR = env.OPENCLAW_STATE_DIR;
+      const resolve = () =>
+        resolveSessionWorktree({
+          binding: { id: created.id, branch: created.branch, repoRoot: created.repoRoot },
+          sessionKey,
+          label: "storage outage",
+          assertCurrent: () => {},
+          turn: true,
+        });
+      const offline = path.join(root, "offline");
+      await fs.rename(volume, offline);
+      try {
+        switch (operation) {
+          case "list":
+            expect(await service.list()).toContainEqual(created);
+            break;
+          case "cleanup": {
+            const result = await service.gc();
+            expect(result.orphansRetired).toBe(0);
+            expect(result.protectionReasons["storage-unavailable"]).toBe(1);
+            break;
+          }
+          case "session": {
+            await expect(resolve()).rejects.toThrow(/storage.*temporarily unavailable/i);
+            const observation = await reconcileSessionWorktreeAvailability(created, env, () => {});
+            expect(sessionWorktreeAvailability(observation, sessionKey)).toBeUndefined();
+            break;
+          }
+          case "restore":
+            await expect(service.restore({ id: created.id })).rejects.toThrow(
+              /storage.*temporarily unavailable/i,
+            );
+            break;
+        }
+        expect(getRegistryWorktree(env, created.id)).toEqual(created);
+      } finally {
+        await fs.rename(offline, volume);
+      }
+      expect(await service.list()).toContainEqual(created);
+      expect((await resolve())?.worktree).toEqual(created);
+      expect(await fs.readFile(localWork, "utf8")).toBe("unsaved user work\n");
+    },
+  );
+
   it("reconciles and re-adopts an existing managed checkout when its registry row is missing without losing local edits", async () => {
     const root = directories.make("openclaw-missing-record-adopt-");
     const repoRoot = await initialize(root);
