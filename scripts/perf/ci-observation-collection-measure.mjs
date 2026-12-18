@@ -14,7 +14,12 @@ const { collectTestObservations, compactTestObservations, maxDependencyEdges } =
     : new URL("../lib/ci-test-observations.mjs", import.meta.url).href
 );
 const files = Array.from({ length: 600 }, (_, index) => ({
-  file: `src/example-${index}.test.ts`,
+  file:
+    index % 3 === 0
+      ? `src/a/example-${index}.test.ts`
+      : index % 3 === 1
+        ? `src/shared/aaaaaaaa/module-${index * 27}.test.ts`
+        : `src/z/example-${index}.test.ts`,
   project: "unit",
   pool: "forks",
 }));
@@ -37,7 +42,8 @@ const graph = {
   },
 };
 const projection = {
-  inputs: Array.from({ length: 16509 }, (_, index) => `src/shared/aaaaaaaa/module-${index}.ts`),
+  inputs: Array.from({ length: 16509 }, (_, index) => `src/shared/aaaaaaaa/module-${index}.ts`)
+    .toSorted((a, b) => a.localeCompare(b)),
   outputs: [output],
 };
 const event = (kind, value) => `[vitest:${kind}] ${JSON.stringify({ invocation: "run-1", ...value })}`;
@@ -64,16 +70,18 @@ const log = [
 ].join("\n");
 
 function measure(phase) {
-  const sorts = { calls: 0, elements: 0, comparisons: 0 };
+  const sorts = { calls: 0, elements: 0, localeComparisons: 0 };
   const original = Array.prototype.toSorted;
+  const originalCompare = String.prototype.localeCompare;
   if (values.counts) {
     Array.prototype.toSorted = function (compare) {
       sorts.calls++;
       sorts.elements += this.length;
-      return original.call(this, (left, right) => {
-        sorts.comparisons++;
-        return compare(left, right);
-      });
+      return original.call(this, compare);
+    };
+    String.prototype.localeCompare = function (...args) {
+      sorts.localeComparisons++;
+      return originalCompare.apply(this, args);
     };
   }
   const started = performance.now();
@@ -82,17 +90,18 @@ function measure(phase) {
     observations = collectTestObservations(log, context, graph, projection);
   } finally {
     Array.prototype.toSorted = original;
+    String.prototype.localeCompare = originalCompare;
   }
   const collected = performance.now();
+  const serialized = JSON.stringify(compactTestObservations(observations));
+  const finished = performance.now();
   const rows = observations.invocations[0].files;
   assert.equal(rows.filter((row) => row.dependencies === null).length, 91);
   assert.equal(rows.filter((row) => row.dependencies?.length > 2).length, 508);
-  assert.deepEqual(rows.at(-1).dependencies, [files.at(-1).file, "src/native.ts"]);
+  assert.deepEqual(rows.at(-1).dependencies, ["src/native.ts", files.at(-1).file]);
   const edges = rows.reduce((sum, row) => sum + (row.dependencies?.length ?? 0), 0);
   assert.equal(edges, 8387082);
   assert.ok(edges <= maxDependencyEdges);
-  const serialized = JSON.stringify(compactTestObservations(observations));
-  const finished = performance.now();
   return {
     phase,
     collectionMs: collected - started,
