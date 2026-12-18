@@ -200,7 +200,7 @@ struct OpenClawIDV2JoinTests {
         let advanced = try await credential.resolveNodeChannel(discovery: discovery(two))
         #expect(advanced.route.checkpoint == two.checkpoint)
         writable.withLock { $0 = false }
-        for reader in [credential, try restore()] {
+        for reader in try [credential, restore()] {
             for stale in [one, fork, unrelated] {
                 await #expect(throws: Failure.rollback) {
                     try await reader.resolveNodeChannel(discovery: discovery(stale))

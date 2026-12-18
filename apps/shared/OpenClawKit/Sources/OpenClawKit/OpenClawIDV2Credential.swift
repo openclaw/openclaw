@@ -226,7 +226,7 @@ public struct OpenClawIDV2Credential: Sendable {
         let scope = try record["scopeDigest"]!.text()
         try target.verifyGrant(id: id, scope: scope)
         let route = try target.verifiedRoute(record["route"]!.text())
-        return Self(
+        return try Self(
             identity: keys.peer,
             channel: OpenClawIDV2Channel(
                 device: keys.device,
@@ -237,7 +237,7 @@ public struct OpenClawIDV2Credential: Sendable {
                 clientKey: keys.peer.peerKey),
             serverKey: route.serverKey,
             relayURL: target.relayURL,
-            nodeRoute: try target.context.role == .node ? nodeRoute() : nil)
+            nodeRoute: target.context.role == .node ? nodeRoute() : nil)
     }
 
     #if os(macOS) || os(iOS)
