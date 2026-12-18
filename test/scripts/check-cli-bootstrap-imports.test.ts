@@ -21,6 +21,7 @@ function snapshotAcornParserPrototype() {
 }
 const acornPrototypeBeforeCheck = snapshotAcornParserPrototype();
 const {
+  checkCliBootstrapExternalImports: checkBootstrap,
   collectCliBootstrapExternalImportErrors: bootstrapErrors,
   collectGatewayRunChunkErrors: gatewayErrors,
   collectNativeHookRelayBundleErrors: relayErrors,
@@ -162,6 +163,26 @@ describe("check-cli-bootstrap-imports", () => {
     expect(relayErrors({ rootDir: root })).toEqual([
       'Native hook relay static graph imports unexpected package "commander" from dist/native-hook-relay/entry.js.',
     ]);
+  });
+
+  it("rejects static gateway cold imports in GitHub Actions", () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
+    const root = makeTempRoot({ "dist/server-close.js": "export {};\n" });
+    const error = vi.fn();
+    const check = () =>
+      checkBootstrap({
+        rootDir: root,
+        entrypoints: [],
+        workerDeployEntrypoints: [],
+        logger: { error },
+      });
+    writeGatewayRunChunk(root);
+    expect(check).not.toThrow();
+    writeGatewayRunChunk(root, 'import "./server-close.js";');
+    expect(check).toThrow();
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('static graph imports cold path "./server-close.js"'),
+    );
   });
 
   it("keeps whole-file worker bindings and exports without changing the Acorn prototype", () => {
