@@ -7,8 +7,16 @@ Release notes: https://docs.openclaw.ai/releases
 Each release has its complete changelog below. Audited contribution records are retained separately when available.
 
 - [2026.12.18-beta.1](CHANGELOG/2026.12.18-beta.1.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.18-beta.1.md)
+- [2026.12.15](CHANGELOG/2026.12.15.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.15.md)
+- [2026.12.15-beta.3](CHANGELOG/2026.12.15-beta.3.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.15-beta.3.md)
+- [2026.12.15-beta.2](CHANGELOG/2026.12.15-beta.2.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.15-beta.2.md)
+- [2026.12.15-beta.1](CHANGELOG/2026.12.15-beta.1.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.15-beta.1.md)
+- [2026.12.14](CHANGELOG/2026.12.14.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.14.md)
 - [2026.12.13](CHANGELOG/2026.12.13.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.13.md)
 - [2026.12.12](CHANGELOG/2026.12.12.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.12.md)
+- [2026.12.12-beta.3](CHANGELOG/2026.12.12-beta.3.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.12-beta.3.md)
+- [2026.12.12-beta.2](CHANGELOG/2026.12.12-beta.2.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.12-beta.2.md)
+- [2026.12.12-beta.1](CHANGELOG/2026.12.12-beta.1.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.12-beta.1.md)
 - [2026.12.11](CHANGELOG/2026.12.11.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.11.md)
 - [2026.12.10](CHANGELOG/2026.12.10.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.10.md)
 - [2026.12.9](CHANGELOG/2026.12.9.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.9.md)
