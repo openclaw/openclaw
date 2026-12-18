@@ -120,12 +120,20 @@ function preservesThinkingChoice(statement: string): boolean {
   ) {
     return true;
   }
-  // The second default() argument can replace an explicit false.
-  const filter =
-    /^\|\s*default\s*\(\s*([Tt]rue|[Ff]alse)(?:\s*,\s*([Tt]rue|[Ff]alse))?\s*\)$/u.exec(tail);
-  return (
-    filter !== null && !(filter[1]?.toLowerCase() === "true" && filter[2]?.toLowerCase() === "true")
-  );
+  const args = /^\|\s*(?:default|d)\s*\((.*)\)$/su.exec(tail)?.[1];
+  if (args === undefined) {
+    return false;
+  }
+  const [fallback, mode, extra] = args.split(",", 3).map((arg) => arg.trim());
+  const value = /^(?:default_value\s*=\s*)?([Tt]rue|[Ff]alse)$/u.exec(fallback ?? "")?.[1];
+  if (!value || extra !== undefined) {
+    return false;
+  }
+  // With boolean=true, default() replaces even an explicit false.
+  if (mode === undefined || /^(?:boolean\s*=\s*)?[Ff]alse$/u.test(mode)) {
+    return true;
+  }
+  return value.toLowerCase() === "false" && /^(?:boolean\s*=\s*)?[Tt]rue$/u.test(mode);
 }
 
 function hasThinkingSwitch(template: unknown): boolean {
