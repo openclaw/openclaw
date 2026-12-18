@@ -158,8 +158,15 @@ describe("google provider policy public artifact", () => {
     });
   });
 
-  it.each(["gemini-4-argon", "google/gemini-4-argon"])(
-    "keeps the Gemini 4 thinking profile for %s despite stale catalog reasoning",
+  it.each([
+    "gemini-4-argon",
+    "google/gemini-4-argon",
+    "gemini-helium",
+    "google/gemini-helium",
+    "gemini-4-helium",
+    "google/gemini-4-helium",
+  ])(
+    "keeps the mapped Gemini thinking profile for %s despite stale catalog reasoning",
     (modelId) => {
       expect(thinking(modelId)?.preserveWhenCatalogReasoningFalse).toBe(true);
     },

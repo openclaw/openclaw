@@ -8,14 +8,19 @@ import type {
 } from "openclaw/plugin-sdk/provider-model-types";
 import {
   isGoogleGemini3ProModel,
-  isGoogleGemini3ThinkingLevelModel,
+  isGoogleThinkingLevelModel,
 } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import {
   normalizeFastMode,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { normalizeAntigravityModelId, normalizeGoogleModelId } from "./model-id.js";
+import {
+  normalizeAntigravityModelId,
+  normalizeGoogleModelId,
+  stripGoogleProviderPrefix,
+} from "./model-id.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
   isGoogleGenerativeAiApi,
@@ -152,8 +157,15 @@ export function resolveGoogleThinkingProfile({
   modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
-  const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
-  if (reasoning === false && !isGemini3ThinkingModel) {
+  const effectiveThinkingLevelMap =
+    thinkingLevelMap ??
+    GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(stripGoogleProviderPrefix(normalizedModelId))
+      ?.thinkingLevelMap;
+  const isGeminiThinkingLevelModel = isGoogleThinkingLevelModel({
+    id: normalizedModelId,
+    thinkingLevelMap: effectiveThinkingLevelMap,
+  });
+  if (reasoning === false && !isGeminiThinkingLevelModel) {
     return undefined;
   }
 
@@ -164,19 +176,19 @@ export function resolveGoogleThinkingProfile({
     { id: "medium" },
     { id: "adaptive" },
     { id: "high" },
-    ...(typeof thinkingLevelMap?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
+    ...(typeof effectiveThinkingLevelMap?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
   ];
 
   const requestedDefaultLevel =
     reasoning === true &&
     modelProfileDefaultThinkingLevel === "medium" &&
-    thinkingLevelMap?.medium !== null
+    effectiveThinkingLevelMap?.medium !== null
       ? modelProfileDefaultThinkingLevel
       : undefined;
   return {
     levels,
     ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
-    ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
+    ...(isGeminiThinkingLevelModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }
 

@@ -479,6 +479,57 @@ it("finishes a timed-out maintenance sweep before retrying the slow retirement",
   expect(s.warn).toHaveBeenCalledOnce();
 });
 
+it.each(["scheduled", "manual", "replacement"])(
+  "paces repeated retirement timeouts without delaying %s recovery",
+  async (recovery) => {
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    let blocked = true;
+    const s = scenario(({ argv }) => {
+      if (blocked && argv[3] === "chk_expired") {
+        clock += 60_000;
+        return commandResult({ termination: "timeout", code: null, killed: true });
+      }
+      return commandResult();
+    });
+    const record = warmRecord({ image: warmImage("chk_expired"), operation: retirement });
+    s.store.register("a-blocked", record);
+    const sweep = () => s.provider.maintain!(context());
+    await sweep();
+    await sweep();
+    s.store.register("b-idle", expiredImage("chk_idle"));
+    blocked = false;
+    clock += 5 * 60_000 - 1;
+    await sweep();
+    expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual([
+      "chk_expired",
+      "chk_expired",
+      "chk_idle",
+    ]);
+    expect(s.warn).toHaveBeenCalledTimes(2);
+    expect(s.store.lookup("a-blocked")).toEqual(record);
+    expect(s.store.lookup("b-idle")).toBeUndefined();
+
+    if (recovery === "manual") {
+      await expect(s.provider.images.delete("chk_expired", [PROFILE])).resolves.toEqual({
+        status: "deleted",
+      });
+    } else {
+      if (recovery === "replacement") {
+        s.store.register("a-blocked", {
+          ...record,
+          image: warmImage("chk_expired", { createdAtMs: 2 }),
+        });
+      } else {
+        clock += 1;
+      }
+      await sweep();
+    }
+    expect(s.checkpoints("delete")).toHaveLength(4);
+    expect(s.store.lookup("a-blocked")).toBeUndefined();
+  },
+);
+
 it("continues with surviving profiles when the next deferred key disappears", async () => {
   const s = slowRetirementScenario();
   s.store.register("a-blocked", warmRecord({ operation: retirement }));
