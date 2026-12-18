@@ -1,10 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
@@ -126,28 +122,23 @@ it("chat.metadata rechecks membership after asynchronous placement preparation",
   withInvitedMetadata(async (fixture) => {
     const placement = createWorkerSessionPlacementStore();
     fixture.context.workerSessionPlacementService = placement;
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const getMany = placement.getManyAsync.bind(placement);
     vi.spyOn(placement, "getManyAsync").mockImplementationOnce(async (ids) => {
       const result = await getMany(ids);
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       return result;
     });
     const request = fixture.dispatch(fixture.client, signal);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          request.pending,
-          "metadata did not reach placement preparation",
-        ),
+      await gate.waitForEntry(
+        request.pending,
+        "metadata did not reach placement preparation",
         signal,
       );
       await fixture.revoke();
     } finally {
-      release.resolve();
+      gate.release();
       await request.pending;
     }
     expectHidden(request.respond);
@@ -158,12 +149,10 @@ it.for(["publication", "guard consumption"] as const)(
   "chat.metadata rechecks membership before %s after preparation yields",
   async (boundary, { signal }) =>
     withInvitedMetadata(async (fixture) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const consume = vi.fn();
       fixture.readChatMetadata.mockImplementationOnce(async (scope) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         if (boundary === "guard consumption") {
           expectDefined(scope.beforeRequest, "saved-session dispatch authority")();
           consume();
@@ -172,17 +161,10 @@ it.for(["publication", "guard consumption"] as const)(
       });
       const request = fixture.dispatch(fixture.client, signal);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            request.pending,
-            "metadata service was not entered",
-          ),
-          signal,
-        );
+        await gate.waitForEntry(request.pending, "metadata service was not entered", signal);
         await fixture.revoke();
       } finally {
-        release.resolve();
+        gate.release();
         await request.pending;
       }
       expectHidden(request.respond);

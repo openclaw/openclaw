@@ -3,11 +3,8 @@ import type {
   BoardSnapshot,
   BoardWidgetDataQuery,
 } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
@@ -334,7 +331,7 @@ it("isolates same-name query parameters and projections while sharing only equiv
     });
     const titleTicket = await f.ticketFor(target, "title");
     const allTicket = await f.ticketFor(target, "all");
-    const started = createDeferred();
+    const started = createTestCheckpoint();
     const release = createDeferred();
     let upstream = 0;
     f.setActions(async () => {
@@ -351,10 +348,7 @@ it("isolates same-name query parameters and projections while sharing only equiv
       f.read({ ticket: allTicket }),
     ]);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(started.promise, pending, "Expected distinct upstream queries"),
-        signal,
-      );
+      await started.waitBefore(pending, "Expected distinct upstream queries", signal);
     } finally {
       release.resolve();
     }
@@ -395,23 +389,14 @@ it.for(["visibility", "grant"] as const)(
     withReader(async (f) => {
       await f.grantQuery("cache-control");
       const controlTicket = await f.ticketFor(target, "cache-control");
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       f.setActions(async () => {
-        started.resolve();
-        await release.promise;
+        await gate.hold();
         return new Response(JSON.stringify(result));
       });
       const pending = f.read();
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            started.promise,
-            pending,
-            "Expected an admitted upstream query",
-          ),
-          signal,
-        );
+        await gate.waitForEntry(pending, "Expected an admitted upstream query", signal);
         if (change === "visibility") {
           await upsertSessionEntryCore(target, { ...f.entry, visibility: "draft" });
         } else {
@@ -422,7 +407,7 @@ it.for(["visibility", "grant"] as const)(
           await boardStore.grant(target, "ci", "rejected", updated.revision, updated.instanceId);
         }
       } finally {
-        release.resolve();
+        gate.release();
       }
       await expectDenied(pending);
       await expectDenied(f.read());
