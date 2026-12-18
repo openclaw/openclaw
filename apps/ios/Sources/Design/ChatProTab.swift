@@ -37,6 +37,7 @@ struct ChatProTab: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var compactToolbarInset: CGFloat = 0
+    @State private var usesVerticalToolbar = false
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
@@ -137,9 +138,15 @@ struct ChatProTab: View {
 
     private var usesSideToolbar: Bool {
         if #available(iOS 27.1, *) {
-            return self.verticalSizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone
+            return UIDevice.current.userInterfaceIdiom == .phone &&
+                (self.verticalSizeClass == .compact || self.usesVerticalToolbar)
         }
         return false
+    }
+
+    /// The system's vertical bar keeps the floating header's controls and main-chat identity.
+    private var showsMainChatIdentity: Bool {
+        self.isMainChat && (!self.usesSideToolbar || self.usesVerticalToolbar)
     }
 
     private var sessionLinkAvailability: (@MainActor (URL) -> Bool?)? {
@@ -213,6 +220,7 @@ struct ChatProTab: View {
                     self.chatToolbar
                 }
             }
+            .modifier(ChatVerticalToolbarReader(isVertical: self.$usesVerticalToolbar))
             .environment(\.openClawChatUsesFloatingComposer, true)
             .environment(\.openClawCreatedAutomations) { jobs in
                 let gatewayID = self.appModel.isLocalChatFixtureEnabled
@@ -436,7 +444,7 @@ struct ChatProTab: View {
         ToolbarItem(placement: .principal) {
             self.headerAgentIdentity
         }
-        .axisBehavior(.horizontalOnly)
+        .axisBehavior(self.showsMainChatIdentity ? .verticalPreferred : .horizontalOnly)
         .sharedBackgroundVisibility(.hidden)
         if self.viewModel?.sessionViewers.isEmpty == false {
             ToolbarItem(placement: .topBarTrailing) {
@@ -580,7 +588,6 @@ struct ChatProTab: View {
             .clipShape(Circle())
         }
         .accessibilityElement(children: .ignore)
-        .openClawToolbarGlyphScale()
     }
 
     private var isMainChat: Bool {
@@ -663,7 +670,7 @@ struct ChatProTab: View {
             Button {
                 self.openInfo()
             } label: {
-                if self.isMainChat, !self.usesSideToolbar {
+                if self.showsMainChatIdentity {
                     self.mainChatIdentity
                 } else {
                     self.headerAgentIdentityLabel
@@ -1133,6 +1140,31 @@ struct ChatVoiceAvatar<Avatar: View>: View {
                 speechActive: self.talkMode.isUserSpeechDetected)
         }
         return .idle
+    }
+}
+
+/// Reports whether the system places this screen's bars in a vertical side bar, as on iPhone Duo.
+private struct ChatVerticalToolbarReader: ViewModifier {
+    @Binding var isVertical: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.modifier(Edge(isVertical: self.$isVertical))
+        } else {
+            content
+        }
+    }
+
+    @available(iOS 27.1, *)
+    private struct Edge: ViewModifier {
+        @Environment(\.toolbarVerticalEdge) private var edge
+        @Binding var isVertical: Bool
+
+        func body(content: Content) -> some View {
+            content.onChange(of: self.edge != nil, initial: true) { _, isVertical in
+                self.isVertical = isVertical
+            }
+        }
     }
 }
 
