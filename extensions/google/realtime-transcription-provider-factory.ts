@@ -34,6 +34,7 @@ type GoogleLiveTranscriptionEvent = {
 function normalizeProviderConfig(
   config: RealtimeTranscriptionProviderConfig,
   cfg?: OpenClawConfig,
+  requestedModel?: string,
 ) {
   const raw = asOptionalRecord(config);
   const google =
@@ -44,9 +45,14 @@ function normalizeProviderConfig(
   return {
     apiKey: normalizeResolvedSecretInputString({
       value: google.apiKey ?? cfg?.models?.providers?.google?.apiKey,
-      path: "plugins.entries.voice-call.config.streaming.providers.google.apiKey",
+      path:
+        google.apiKey == null
+          ? "models.providers.google.apiKey"
+          : "plugins.entries.voice-call.config.streaming.providers.google.apiKey",
     }),
-    model: normalizeOptionalString(google.model)?.replace(/^models\//u, ""),
+    model: (
+      normalizeOptionalString(requestedModel) ?? normalizeOptionalString(google.model)
+    )?.replace(/^models\//u, ""),
   };
 }
 
@@ -69,7 +75,9 @@ export function buildGoogleRealtimeTranscriptionProvider({
     label: "Gemini Live Transcription",
     defaultModel: GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL,
     autoSelectOrder: 50,
-    resolveConfig: ({ cfg, rawConfig }) => normalizeProviderConfig(rawConfig, cfg),
+    apiKeyRequired: true,
+    resolveConfig: ({ cfg, rawConfig, requestedModel }) =>
+      normalizeProviderConfig(rawConfig, cfg, requestedModel),
     isConfigured,
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
@@ -84,6 +92,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
       const directApiKey = normalizedConfig.apiKey || resolveGoogleEnvApiKey();
       const model = normalizedConfig.model ?? GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL;
       let ending = false;
+      let pendingUtterances = 0;
       let finalizeTimer: ReturnType<typeof setTimeout> | undefined;
 
       const finish = (transport: RealtimeTranscriptionWebSocketTransport) => {
@@ -114,18 +123,21 @@ export function buildGoogleRealtimeTranscriptionProvider({
           }
           return;
         }
+        if (event.voiceActivity?.type === "ACTIVITY_START") {
+          pendingUtterances++;
+          req.onSpeechStart?.();
+        }
         const interim = normalizeOptionalString(
           event.serverContent?.interimInputTranscription?.text,
         );
         if (interim) {
+          pendingUtterances = Math.max(1, pendingUtterances);
           req.onPartial?.(interim);
         }
         const final = normalizeOptionalString(event.serverContent?.inputTranscription?.text);
         if (final) {
+          pendingUtterances = Math.max(0, pendingUtterances - 1);
           req.onTranscript?.(final);
-        }
-        if (event.voiceActivity?.type === "ACTIVITY_START") {
-          req.onSpeechStart?.();
         }
       };
 
@@ -158,6 +170,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
         connectClosedBeforeReadyMessage: "Gemini Live transcription connection closed before ready",
         reconnectLimitMessage: "Gemini Live transcription reconnect limit reached",
         onOpen: (transport) => {
+          pendingUtterances = 0;
           transport.sendJson({ setup: { model: `models/${model}`, inputAudioTranscription: {} } });
         },
         sendAudio: (audio, transport) => {
@@ -174,10 +187,19 @@ export function buildGoogleRealtimeTranscriptionProvider({
           ending = true;
           // audioStreamEnd can flush multiple utterances. One final does not end the stream.
           transport.sendJson({ realtimeInput: { audioStreamEnd: true } });
-          finalizeTimer = setTimeout(
-            () => finish(transport),
-            GOOGLE_REALTIME_TRANSCRIPTION_FINALIZE_MS,
-          );
+          finalizeTimer = setTimeout(() => {
+            try {
+              if (pendingUtterances > 0) {
+                req.onError?.(
+                  new Error(
+                    "Google did not confirm all speech before closing. Retry the missing segment.",
+                  ),
+                );
+              }
+            } finally {
+              finish(transport);
+            }
+          }, GOOGLE_REALTIME_TRANSCRIPTION_FINALIZE_MS);
         },
         onMessage: handleEvent,
       });

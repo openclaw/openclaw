@@ -82,6 +82,17 @@ it("asks Gemini Live for input transcription and is ready on setupComplete", asy
   expect(transport.markReady).toHaveBeenCalledOnce();
 });
 
+it("requires an API key and honors the requested model over nested settings", () => {
+  expect(provider.apiKeyRequired).toBe(true);
+  expect(
+    provider.resolveConfig?.({
+      cfg: {},
+      rawConfig: { providers: { google: { model: "gemini-transcribe-live-1" } } },
+      requestedModel: "gemini-live-1",
+    })?.model,
+  ).toBe("gemini-live-1");
+});
+
 it("rejects conversational models before opening a transcription socket", async () => {
   const { options } = createScenario({ apiKey: "fixture-key", model: "gemini-live-1" });
   await expect((options.headers as () => Promise<object>)()).rejects.toThrow(
@@ -156,13 +167,31 @@ it("drains every confirmed utterance when the caller stops mid-sentence", () => 
   expect(transport.closeNow).toHaveBeenCalledOnce();
 });
 
+it("reports a missing second confirmation instead of silently completing", () => {
+  vi.useFakeTimers();
+  const { options, transport, receive, onTranscript, onError } = createScenario();
+  receive(
+    { setupComplete: {} },
+    activity("ACTIVITY_START"),
+    activity("ACTIVITY_END"),
+    activity("ACTIVITY_START"),
+  );
+  options.onClose?.(transport);
+  receive(final("First."), interim("Second"));
+  vi.advanceTimersByTime(2_500);
+  expect(onTranscript).toHaveBeenCalledExactlyOnceWith("First.");
+  expect(onError).toHaveBeenCalledOnce();
+  expect(transport.closeNow).toHaveBeenCalledOnce();
+});
+
 it("closes without a transcript when Gemini never confirms an interim result", () => {
   vi.useFakeTimers();
-  const { options, transport, onTranscript, receive } = createScenario();
+  const { options, transport, onTranscript, onError, receive } = createScenario();
   receive(interim("Allume la"));
   options.onClose?.(transport);
   vi.advanceTimersByTime(2_500);
   expect(onTranscript).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledOnce();
   expect(transport.closeNow).toHaveBeenCalledOnce();
 });
 
