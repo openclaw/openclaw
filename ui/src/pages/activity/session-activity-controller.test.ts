@@ -290,13 +290,12 @@ describe("Activity recap generation", () => {
     routeRunningReads(client, request);
   });
 
-  const replayKeyReads = async (index = 0) => {
+  const watchKey = (index: number) => {
     const published = controller.result!.sessions[index]!;
     const key = published.key;
     const readKey = vi.fn(() => key);
     Object.defineProperty(published, "key", { get: readKey });
-    await controller.load(client, filters, "query", true);
-    return readKey.mock.calls.length;
+    return readKey;
   };
 
   it("skips recap keys on an unchanged query with no attempts or retries", async () => {
@@ -306,7 +305,9 @@ describe("Activity recap generation", () => {
     request.mockResolvedValueOnce(listing([current]));
     await controller.load(client, filters, "query", true);
 
-    expect(await replayKeyReads()).toBe(0);
+    const readKey = watchKey(0);
+    await controller.load(client, filters, "query", true);
+    expect(readKey).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -315,27 +316,44 @@ describe("Activity recap generation", () => {
     const current = row("agent:main:other", {
       activitySummary: { state: "current", canEnsure: true, text: "Done" },
     });
-    request
-      .mockResolvedValueOnce(listing([source, current]))
-      .mockResolvedValueOnce(updating(source));
+    await startBackfill([source, current]);
+    const readOther = watchKey(1);
+    held.resolve(updating(source));
+    await waitForSummary(0, "updating");
+    expect(readOther).not.toHaveBeenCalled();
+
+    const readTracked = watchKey(0);
+    await controller.load(client, filters, "query", true);
+    expect(readTracked).not.toHaveBeenCalled();
+    expect(readOther).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("rescans a settled stale row when write access returns", async () => {
+    const source = row();
+    await startBackfill([source], updating(source));
+    const pending = controller.result;
+    held.resolve(updating());
+    await vi.waitFor(() => expect(controller.result).not.toBe(pending));
+    await controller.load(client, filters, "query", true);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    await controller.load(client, filters, "query", false);
     await controller.load(client, filters, "query", true);
     await waitForSummary(0, "updating");
-
-    expect(await replayKeyReads()).toBe(1);
-    expect(await replayKeyReads(1)).toBe(0);
-    expect(request).toHaveBeenCalledTimes(2);
+    expectEnsure(source);
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("reuses qualified recap keys only for the matching agent", async () => {
     const first = row();
     const second = row(first.key, { agentId: "work", sessionId: "other" });
     await startBackfill([first, second]);
+    const stringify = vi.spyOn(JSON, "stringify");
     held.resolve(updating(row(first.key, { agentId: undefined })));
     await waitForSummary(0, "updating");
     expect(controller.result!.sessions[1]!.activitySummary?.state).toBe("stale");
 
-    const stringify = vi.spyOn(JSON, "stringify");
-    await controller.load(client, filters, "query", true);
     expect(stringify).not.toHaveBeenCalledWith([first.agentId, first.key]);
     stringify.mockRestore();
     expect(request).toHaveBeenCalledTimes(2);
