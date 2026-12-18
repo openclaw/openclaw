@@ -1,8 +1,7 @@
-import { MEMORY_IMPORT_PATH_PATTERN } from "openclaw/plugin-sdk/memory-host-markdown";
 import { Type, type Static } from "typebox";
 import { RememberInput, RememberItem } from "./remember-contract.js";
 
-const MemoryImportPath = Type.String({ pattern: MEMORY_IMPORT_PATH_PATTERN });
+const MemoryImportPath = Type.String({ minLength: 1, maxLength: 4096 });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const relativeDate = Type.Object(
