@@ -129,6 +129,11 @@ export type ChannelConfigAdapter<ResolvedAccount> = {
     cfg: OpenClawConfig;
     accountId?: string | null;
   }) => string | undefined;
+  collectModelProfileRefs?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    agentId: string;
+  }) => readonly string[];
 };
 
 export type ChannelSecretsAdapter = {

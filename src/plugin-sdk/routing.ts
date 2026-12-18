@@ -28,6 +28,7 @@ export {
   sanitizeAgentId,
 } from "../routing/session-key.js";
 export { resolveAccountEntry } from "../routing/account-lookup.js";
+export { collectChannelAccountRouteAgentIds } from "../routing/channel-route-targets.js";
 export { listBoundAccountIds, resolveDefaultAgentBoundAccountId } from "../routing/bindings.js";
 export {
   formatSetExplicitDefaultInstruction,

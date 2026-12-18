@@ -382,6 +382,23 @@ when initialization must finish before the child runs.
     that projection. A separate accessor type requires its own resolver. The
     builders do not convert a runtime account into another account shape.
 
+    Channels with account-scoped model selectors can provide the optional
+    `config.collectModelProfileRefs({ cfg, accountId, agentId }): readonly string[]`.
+    Return the effective model selectors whose credential-profile pins belong to
+    that agent, using the channel's account inheritance, feature enablement, and
+    final session routing. The host parses the profile suffixes; the callback does
+    not return credentials. Keep it synchronous and setup-safe, without token
+    resolution, network requests, or runtime loading. Return an empty list when
+    ownership depends on unavailable destination metadata; account reachability
+    alone does not establish ownership of a feature's model.
+
+    `collectChannelAccountRouteAgentIds` from `openclaw/plugin-sdk/routing` samples
+    configured routes through the host router. Its optional fourth argument can
+    constrain `peerKind` and override sampled `guildId`, `teamId`, or
+    `memberRoleIds` through `routeContext`. Supply only context the channel's
+    feature actually passes to routing; feature-specific target selection remains
+    channel-owned.
+
     For channel-specific secret activation, `createChannelSecretContract` from
     `openclaw/plugin-sdk/channel-secret-basic-runtime` combines `channelKey`,
     `account`/`channel` registry specs, and a `collect` callback. The callback receives

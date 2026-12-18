@@ -9,6 +9,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveConfigPathCandidate } from "../config/paths.js";
 import type { HookMappingConfig, HooksConfig, HookSessionMode } from "../config/types.hooks.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGmailHookMaxBytes } from "../hooks/gmail.js";
 import { resolveFunctionModuleExport } from "../hooks/module-loader.js";
 import {
@@ -17,6 +18,12 @@ import {
 } from "../infra/path-containment.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
+import { resolveHookExternalContentSource } from "../security/external-content-source.js";
+import {
+  isHookAgentAllowed,
+  resolveEffectiveHookTargetAgentId,
+  resolveHookAgentPolicy,
+} from "./hooks-policy.js";
 import type { HookMessageChannel } from "./hooks.types.js";
 
 export type HookMappingResolved = {
@@ -153,7 +160,7 @@ type HookTransformFn = (
   ctx: HookMappingContext,
 ) => HookTransformResult | Promise<HookTransformResult>;
 
-export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] {
+function resolveHookMappingConfigs(hooks?: HooksConfig): HookMappingConfig[] {
   const presets = hooks?.presets ?? [];
   const gmailAllowUnsafe = hooks?.gmail?.allowUnsafeExternalContent;
   const mappings: HookMappingConfig[] = [];
@@ -176,6 +183,11 @@ export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] 
     }
     mappings.push(...presetMappings);
   }
+  return mappings;
+}
+
+export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] {
+  const mappings = resolveHookMappingConfigs(hooks);
   if (mappings.length === 0) {
     return [];
   }
@@ -198,6 +210,64 @@ export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] 
     }
     return normalized;
   });
+}
+
+type HookModelProfileRef = { model: string; source: "mapping" | "gmail" };
+
+export function collectHookModelProfileRefs(
+  cfg: OpenClawConfig,
+  agentId: string,
+): HookModelProfileRef[] {
+  if (cfg.hooks?.enabled !== true) {
+    return [];
+  }
+  const mappings = resolveHookMappingConfigs(cfg.hooks).map((mapping) => ({
+    mapping,
+    ...normalizeHookMappingMatch(mapping),
+  }));
+  const scope = { agentPolicy: resolveHookAgentPolicy(cfg) };
+  const refs: HookModelProfileRef[] = [];
+  for (const candidate of mappings) {
+    for (const hookPath of candidate.matchPath ? [candidate.matchPath] : ["", "gmail"]) {
+      const selected = mappings.find((entry) =>
+        mappingMatches(entry, { path: hookPath, payload: { source: candidate.matchSource } }),
+      );
+      if (!selected) {
+        continue;
+      }
+      const { mapping } = selected;
+      if (
+        mapping.action === "wake" ||
+        mapping.transform ||
+        !normalizeOptionalString(mapping.messageTemplate)
+      ) {
+        continue;
+      }
+      const target = resolveEffectiveHookTargetAgentId(scope, mapping.agentId, "mapping");
+      if (
+        !target.ok ||
+        target.effectiveAgentId !== agentId ||
+        !isHookAgentAllowed(scope, target.effectiveAgentId)
+      ) {
+        continue;
+      }
+      const override = normalizeOptionalString(mapping.model);
+      const sessionKey =
+        normalizeOptionalString(mapping.sessionKey) ?? cfg.hooks.defaultSessionKey ?? "";
+      const gmail =
+        hookPath === "gmail" || resolveHookExternalContentSource(sessionKey) === "gmail";
+      const model =
+        override ?? (gmail ? normalizeOptionalString(cfg.hooks.gmail?.model) : undefined);
+      if (!model || hasHookTemplateExpressions(model)) {
+        continue;
+      }
+      const source = override ? "mapping" : "gmail";
+      if (!refs.some((ref) => ref.source === source && ref.model === model)) {
+        refs.push({ model, source });
+      }
+    }
+  }
+  return refs;
 }
 
 export async function applyHookMappings(
@@ -284,8 +354,6 @@ function normalizeHookMapping(
   transformsDir: string,
 ): HookMappingResolved {
   const id = normalizeOptionalString(mapping.id) || `mapping-${index + 1}`;
-  const matchPath = normalizeHookMatchPath(mapping.match?.path);
-  const matchSource = mapping.match?.source?.trim();
   const action = mapping.action ?? "agent";
   const wakeMode = mapping.wakeMode ?? "now";
   const forEach = normalizeForEachKey(mapping.forEach);
@@ -298,8 +366,7 @@ function normalizeHookMapping(
 
   return {
     id,
-    matchPath,
-    matchSource,
+    ...normalizeHookMappingMatch(mapping),
     action,
     wakeMode,
     forEach,
@@ -331,7 +398,17 @@ function normalizeForEachKey(raw: string | undefined): string | undefined {
   return key;
 }
 
-function mappingMatches(mapping: HookMappingResolved, ctx: HookMappingContext) {
+function normalizeHookMappingMatch(mapping: HookMappingConfig) {
+  return {
+    matchPath: normalizeHookMatchPath(mapping.match?.path),
+    matchSource: mapping.match?.source?.trim(),
+  };
+}
+
+function mappingMatches(
+  mapping: Pick<HookMappingResolved, "matchPath" | "matchSource">,
+  ctx: Pick<HookMappingContext, "path" | "payload">,
+) {
   return (
     (!mapping.matchPath || mapping.matchPath === normalizeHookMatchPath(ctx.path)) &&
     (!mapping.matchSource || mapping.matchSource === readStringValue(ctx.payload.source))

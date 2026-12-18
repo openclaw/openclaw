@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   applyHookMappings,
+  collectHookModelProfileRefs,
   commitHookTransformMappingReload,
   resolveHookMappings,
 } from "./hooks-mapping.js";
@@ -435,6 +437,96 @@ describe("hooks mapping", () => {
       ),
       "type: ",
     );
+  });
+});
+
+describe("configured hook model profile refs", () => {
+  function config(mappings: Mapping[]): OpenClawConfig {
+    return {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, helper: {} },
+      },
+      hooks: {
+        enabled: true,
+        token: "synthetic-hook-token",
+        allowRequestSessionKey: true,
+        allowedSessionKeyPrefixes: ["hook:"],
+        gmail: { model: "mail@openai:gmail" },
+        presets: ["gmail"],
+        mappings,
+      },
+    };
+  }
+
+  it.each([undefined, "openai/chat@openai:hook", "openai/chat"])(
+    "assigns Gmail fallback or mapping override %s to the effective mapping owner",
+    (model) => {
+      const cfg = config([agentMapping({ match: { path: "/gmail/" }, agentId: "helper", model })]);
+      expect(collectHookModelProfileRefs(cfg, "main")).toEqual([]);
+      expect(collectHookModelProfileRefs(cfg, "helper")).toEqual([
+        { model: model ?? "mail@openai:gmail", source: model ? "mapping" : "gmail" },
+      ]);
+    },
+  );
+
+  it("honors source-specific first matches and does not evaluate transforms", () => {
+    const cfg = config([
+      agentMapping({
+        match: { path: "gmail", source: "wake" },
+        action: "wake",
+        textTemplate: "Wake",
+      }),
+      agentMapping({
+        match: { path: "gmail", source: "dynamic" },
+        model: "openai/chat@openai:dynamic",
+        transform: { module: "missing-transform.mjs" },
+      }),
+      agentMapping({
+        match: { path: "gmail", source: "template" },
+        model: "openai/{{model}}@openai:dynamic",
+      }),
+      agentMapping({
+        match: { path: "gmail", source: "inbox" },
+        agentId: "helper",
+        model: "openai/chat@openai:inbox",
+      }),
+      agentMapping({ model: "openai/chat@openai:main" }),
+      agentMapping({ agentId: "helper", model: "openai/chat@openai:shadowed" }),
+    ]);
+    expect(collectHookModelProfileRefs(cfg, "helper")).toEqual([
+      { model: "openai/chat@openai:inbox", source: "mapping" },
+    ]);
+    expect(collectHookModelProfileRefs(cfg, "main")).toEqual([
+      { model: "openai/chat@openai:main", source: "mapping" },
+    ]);
+  });
+
+  it("uses the persisted global owner and effective allowlist for the Gmail preset", () => {
+    const cfg = config([]);
+    cfg.session = { scope: "global", store: path.join(os.tmpdir(), "hook-model-profiles.sqlite") };
+    cfg.agents!.defaults!.sessionStore = { agentId: "helper" };
+    cfg.hooks!.allowedAgentIds = ["helper"];
+    expect(collectHookModelProfileRefs(cfg, "main")).toEqual([]);
+    expect(collectHookModelProfileRefs(cfg, "helper")).toEqual([
+      { model: "mail@openai:gmail", source: "gmail" },
+    ]);
+    cfg.hooks!.allowedAgentIds = [];
+    expect(collectHookModelProfileRefs(cfg, "helper")).toEqual([]);
+    cfg.hooks!.allowedAgentIds = ["helper"];
+    cfg.hooks!.enabled = false;
+    expect(collectHookModelProfileRefs(cfg, "helper")).toEqual([]);
+  });
+
+  it("recognizes Gmail session sources outside the Gmail path", () => {
+    const cfg = config([
+      agentMapping({ match: { path: "mail" }, agentId: "helper", sessionKey: "hook:gmail:fixed" }),
+    ]);
+    cfg.hooks!.presets = [];
+    expect(collectHookModelProfileRefs(cfg, "helper")).toEqual([
+      { model: "mail@openai:gmail", source: "gmail" },
+    ]);
   });
 });
 

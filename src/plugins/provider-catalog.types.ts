@@ -29,15 +29,15 @@ export type ProviderCatalogContext = {
   providerIds?: readonly string[];
   resolveProviderApiKey: (
     providerId?: string,
-    options?: Parameters<ProviderApiKeyResolver>[1],
+    options?: Parameters<ProviderApiKeyResolver>[1] & { baseUrl?: string },
   ) => ReturnType<ProviderApiKeyResolver>;
   resolveProviderAuth: (
     providerId?: string,
-    options?: Parameters<ProviderAuthResolver>[1],
+    options?: Parameters<ProviderAuthResolver>[1] & { baseUrl?: string },
   ) => ReturnType<ProviderAuthResolver>;
   resolveRuntimeProviderAuth?: (
     providerId?: string,
-    options?: { profileId?: string; excludeProfileIds?: readonly string[] },
+    options?: { profileId?: string; excludeProfileIds?: readonly string[]; baseUrl?: string },
   ) => Promise<ResolvedProviderAuth | undefined>;
 };
 

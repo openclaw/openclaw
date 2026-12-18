@@ -1,5 +1,6 @@
 import { normalizeModelCostConfig } from "@openclaw/llm-core";
 import { normalizeOptionalLowercaseString } from "../../packages/normalization-core/src/string-coerce.js";
+import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import {
   buildFamilyForwardCompatModel,
@@ -122,16 +123,20 @@ export function defineSelfHostedOpenAICompatibleProvider(
           order: "late",
           run: async (ctx) => {
             const discovery = await loadDiscovery();
+            const baseUrl = (
+              resolveMergedModelProviderConfig(ctx.config, options.id)?.baseUrl?.trim() ||
+              options.defaultBaseUrl
+            ).replace(/\/+$/, "");
             let listing: SelfHostedModelListingStatus | undefined;
             return await discovery.discoverOpenAICompatibleSelfHostedProvider({
-              ctx,
+              ctx: {
+                ...ctx,
+                resolveProviderApiKey: (providerId, authOptions) =>
+                  ctx.resolveProviderApiKey(providerId, { ...authOptions, baseUrl }),
+              },
               providerId: options.id,
               listing: () => listing,
               buildProvider: async (params) => {
-                const baseUrl = (params?.baseUrl?.trim() || options.defaultBaseUrl).replace(
-                  /\/+$/,
-                  "",
-                );
                 const models = await discovery.discoverOpenAICompatibleLocalModels({
                   baseUrl,
                   apiKey: params?.apiKey,

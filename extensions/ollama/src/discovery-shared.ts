@@ -1,5 +1,8 @@
 import { isIPv4 } from "node:net";
-import type { ProviderCatalogResult } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ProviderCatalogContext,
+  ProviderCatalogResult,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type {
   ModelProviderConfig,
@@ -40,7 +43,10 @@ type OllamaDiscoveryContext = {
     };
   };
   env: NodeJS.ProcessEnv;
-  resolveProviderApiKey: (providerId: string) => {
+  resolveProviderApiKey: (
+    providerId: string,
+    options?: Parameters<ProviderCatalogContext["resolveProviderApiKey"]>[1],
+  ) => {
     apiKey?: unknown;
     discoveryApiKey?: unknown;
     profileId?: string;
@@ -230,7 +236,9 @@ export async function resolveOllamaDiscoveryResult(params: {
   if (skipDiscovery && !hasExplicitModels) {
     return null;
   }
-  const resolvedOllamaAuth = params.ctx.resolveProviderApiKey(OLLAMA_PROVIDER_ID);
+  const resolvedOllamaAuth = params.ctx.resolveProviderApiKey(OLLAMA_PROVIDER_ID, {
+    baseUrl: resolveOllamaApiBase(configuredBaseUrl),
+  });
   const ollamaKey = resolvedOllamaAuth.apiKey;
   const hasOllamaDiscoveryOptIn = typeof ollamaKey === "string" && ollamaKey.trim().length > 0;
   const env = params.ctx.env;

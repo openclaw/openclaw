@@ -64,9 +64,27 @@ it.each([
   { providerId: "openai", withChatKey: true },
   { providerId: "openai", withChatKey: false },
   { providerId: "lmstudio", withChatKey: true },
+  {
+    providerId: "lmstudio",
+    withChatKey: true,
+    baseUrl: "http://localhost:1234/v1",
+    mediaBaseUrl: "http://localhost:1234/v1",
+    configuredBaseUrl: "http://localhost:1234",
+  },
+  {
+    providerId: "lmstudio",
+    withChatKey: true,
+    baseUrl: "http://localhost:1234/v1",
+  },
+  {
+    providerId: "lmstudio",
+    withChatKey: true,
+    baseUrl: "http://localhost:1234/v1",
+    chatPin: true,
+  },
 ])(
-  "keeps private media keys out of $providerId catalogs (chat key present: $withChatKey)",
-  async ({ providerId, withChatKey }) => {
+  "scopes media keys in $providerId catalogs to $baseUrl (media: $mediaBaseUrl, chat key: $withChatKey)",
+  async ({ providerId, withChatKey, baseUrl, mediaBaseUrl, configuredBaseUrl, chatPin }) => {
     const profileId = `${providerId}:private-media`;
     const chatProfileId = `${providerId}:chat`;
     const store = createAuthProfileStoreFixture({
@@ -81,6 +99,11 @@ it.each([
         ? {
             models: { providers: { openai: { baseUrl: "https://api.openai.com/v1", models: [] } } },
           }
+        : configuredBaseUrl
+          ? { models: { providers: { [providerId]: { baseUrl: configuredBaseUrl, models: [] } } } }
+          : {}),
+      ...(chatPin
+        ? { agents: { defaults: { model: `${providerId}/chat-model@${profileId}` } } }
         : {}),
       tools: {
         media: {
@@ -89,26 +112,42 @@ it.each([
               provider: providerId,
               model: "media-model",
               profile: profileId,
-              baseUrl: "https://media.example.test/v1",
+              baseUrl: mediaBaseUrl ?? "https://media.example.test/v1",
               capabilities: providerId === "openai" ? ["audio"] : ["image"],
             },
           ],
         },
       },
     };
+    vi.mocked(resolveApiKeyForProfile).mockImplementation(async ({ store, profileId }) => {
+      const credential = store.profiles[profileId];
+      return credential?.type === "api_key" && typeof credential.key === "string"
+        ? {
+            apiKey: credential.key,
+            provider: credential.provider,
+            profileId,
+            profileType: credential.type,
+            credential,
+            readCurrentCredential: null,
+          }
+        : null;
+    });
     const requestedKeys: string[] = [];
     const outcomes: ProviderCatalogOutcome[] = [];
     const provider = catalogProvider(
       providerId,
       providerId,
       async (ctx) => {
-        const auth = ctx.resolveProviderAuth();
-        const apiKey = ctx.resolveProviderApiKey();
+        const auth = ctx.resolveProviderAuth(undefined, { baseUrl });
+        const apiKey = ctx.resolveProviderApiKey(undefined, { baseUrl });
         expect(apiKey.profileId).toBe(auth.profileId);
         expect(apiKey.discoveryApiKey).toBe(auth.discoveryApiKey);
         if (!auth.discoveryApiKey) {
           return null;
         }
+        const runtimeAuth = await ctx.resolveRuntimeProviderAuth?.(undefined, { baseUrl });
+        expect(runtimeAuth?.profileId).toBe(auth.profileId);
+        expect(runtimeAuth?.apiKey).toBe(auth.discoveryApiKey);
         requestedKeys.push(auth.discoveryApiKey);
         return {
           providers: {},
@@ -133,9 +172,15 @@ it.each([
       reportCatalogOutcome: (outcome) => outcomes.push(outcome),
     });
     await runProviderCatalog(prepared);
-    expect(requestedKeys).toEqual(withChatKey ? ["synthetic-chat-key"] : []);
+    const shared = (baseUrl !== undefined && baseUrl === mediaBaseUrl) || chatPin;
+    const expectedProfileId = shared ? profileId : withChatKey ? chatProfileId : undefined;
+    expect(requestedKeys).toEqual(
+      shared ? ["synthetic-private-key"] : withChatKey ? ["synthetic-chat-key"] : [],
+    );
     expect(outcomes).toEqual(
-      withChatKey ? [{ provider: providerId, profileId: chatProfileId, status: "ready" }] : [],
+      expectedProfileId
+        ? [{ provider: providerId, profileId: expectedProfileId, status: "ready" }]
+        : [],
     );
     expect(store.profiles[profileId]).toEqual(
       createApiKeyCredential(providerId, "synthetic-private-key"),

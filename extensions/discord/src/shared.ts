@@ -35,6 +35,7 @@ import {
 import { discordSecurityAdapter } from "./security.js";
 import { deriveLegacySessionChatType } from "./session-contract.js";
 import { parseDiscordTarget } from "./target-parsing.js";
+import { collectDiscordVoiceModelProfileRefs } from "./voice/model-profile-refs.js";
 
 const DISCORD_CHANNEL = "discord" as const;
 const livePolicyConfigPrefixes = Object.keys(selectDiscordLivePolicyConfig({})).flatMap((key) => [
@@ -175,6 +176,7 @@ export function createDiscordPluginBase(params: {
     configSchema: DiscordChannelConfigSchema,
     config: {
       ...discordConfigAdapter,
+      collectModelProfileRefs: collectDiscordVoiceModelProfileRefs,
       hasConfiguredState: ({ env }) =>
         typeof env?.DISCORD_BOT_TOKEN === "string" && env.DISCORD_BOT_TOKEN.trim().length > 0,
       isEnabled: isDiscordAccountEnabledForRuntime,

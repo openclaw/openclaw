@@ -212,13 +212,16 @@ authentication scheme; a separate `resolveProviderAuth()` call may select a
 different profile. Omitted mode metadata does not change existing callback behavior.
 
 Both `ctx.resolveProviderAuth()` and `ctx.resolveProviderApiKey()` accept an
-optional `excludeProfileIds` list. The host also excludes profiles bound to media
-requests on a different endpoint from automatic catalog discovery. Explicit
-selected-account catalogs retain the selected profile.
+optional `excludeProfileIds` list and `baseUrl`. Resolve the catalog's destination
+before looking up auth and pass it as `baseUrl` when the catalog chooses an endpoint
+not declared in config or the manifest. The host retains profiles bound to that
+same media endpoint and excludes them for a different or unknown destination
+during automatic discovery. Ordinary unbound profiles remain eligible. Explicit
+selected-account catalogs retain the selected profile; caller exclusions still apply.
 
-For runtime credential resolution, use the optional
-`ctx.resolveRuntimeProviderAuth(providerId?, { profileId?, excludeProfileIds? })` callback when present. It resolves
-through the host's captured catalog auth store, preserving profile exclusions and
+For runtime credential resolution, use the optional callback
+`ctx.resolveRuntimeProviderAuth(providerId?, { profileId?, excludeProfileIds?, baseUrl? })`.
+It resolves through the host's captured catalog auth store, preserving profile exclusions and
 the selected account without exposing the store or refresh credentials to plugins.
 Older hosts may omit the callback; plugins can retain their existing SDK runtime
 auth fallback for those hosts. An empty synchronous auth result does not by itself

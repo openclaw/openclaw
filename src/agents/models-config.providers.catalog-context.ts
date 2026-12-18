@@ -144,13 +144,14 @@ export async function prepareProviderCatalogRun(
           });
         })
       : undefined;
-  const excludedProfiles = (provider: string) => {
+  const excludedProfiles = (provider: string, baseUrl?: string) => {
     const route = findNormalizedProviderValue(params.config.models?.providers, provider);
     return (
       resolveMediaProfileExclusions?.({
         provider,
         api: route?.api,
         baseUrl: route?.baseUrl,
+        resolvedBaseUrl: baseUrl,
       }) ?? []
     );
   };
@@ -159,7 +160,10 @@ export async function prepareProviderCatalogRun(
     const provider = providerId?.trim() || params.provider.id;
     return params.resolveProviderAuth(provider, {
       ...options,
-      excludeProfileIds: [...(options?.excludeProfileIds ?? []), ...excludedProfiles(provider)],
+      excludeProfileIds: [
+        ...(options?.excludeProfileIds ?? []),
+        ...excludedProfiles(provider, options?.baseUrl),
+      ],
     });
   };
   catalogParams.resolveProviderApiKey = (providerId, options) => {
@@ -168,7 +172,7 @@ export async function prepareProviderCatalogRun(
       ...options,
       excludeProfileIds: [
         ...(options?.excludeProfileIds ?? []),
-        ...excludedProfiles(provider),
+        ...excludedProfiles(provider, options?.baseUrl),
         ...failedProfileIds,
       ],
     });
@@ -184,7 +188,7 @@ export async function prepareProviderCatalogRun(
     }
     const excluded = new Set([
       ...(options?.excludeProfileIds ?? []),
-      ...excludedProfiles(provider),
+      ...excludedProfiles(provider, options?.baseUrl),
       ...failedProfileIds,
     ]);
     const profileId = selectedProfileId ?? options?.profileId ?? auth.profileId;

@@ -496,14 +496,19 @@ export async function discoverOmlxProvider(ctx: ProviderCatalogContext) {
   if (!ctx.providerIds && !ctx.config.models?.providers?.omlx && !ctx.env[OMLX_API_KEY_ENV_VAR]) {
     return null;
   }
-  const configuredKey = ctx.config.models?.providers?.omlx?.apiKey;
+  const configured = ctx.config.models?.providers?.omlx;
+  const baseUrl = (configured?.baseUrl ?? OMLX_DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
+  const configuredKey = configured?.apiKey;
   const auth =
-    configuredKey === undefined ? ctx.resolveProviderApiKey(OMLX_PROVIDER_ID) : undefined;
+    configuredKey === undefined
+      ? ctx.resolveProviderApiKey(OMLX_PROVIDER_ID, { baseUrl })
+      : undefined;
   const result = await runLiveProviderCatalog({
     providerId: OMLX_PROVIDER_ID,
     run: async () => {
       const listing = await listOmlxModels({
         ...ctx,
+        baseUrl,
         apiKey: auth?.discoveryApiKey,
         captureServingLimits: true,
       });

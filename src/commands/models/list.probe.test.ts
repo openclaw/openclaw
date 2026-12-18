@@ -209,7 +209,14 @@ it.each(["media route", "provider binding", "chat pin", "subagent pin", "hook pi
       cfg.hooks = {
         enabled: true,
         token: "synthetic-hook-secret",
-        mappings: [{ action: "agent", agentId: "main", model: "openai/gpt-5.5@openai:profile" }],
+        mappings: [
+          {
+            action: "agent",
+            agentId: "main",
+            model: "openai/gpt-5.5@openai:profile",
+            messageTemplate: "Fixture message",
+          },
+        ],
       };
     } else if (selection === "subagent pin") {
       cfg.agents = { defaults: { subagents: { model: "openai/gpt-5.5@openai:profile" } } };
@@ -274,6 +281,10 @@ it.each([
   "voice account",
   "voice default",
   "voice catch-all",
+  "voice target",
+  "overridden defaults",
+  "ignored selectors",
+  "gmail owner",
 ])("does not borrow another agent's profile through a %s", async (selection) => {
   await state.writeAuthProfiles(
     {
@@ -288,7 +299,10 @@ it.each([
   cfg.agents = {
     entries: {
       main: {},
-      helper: selection === "agent model" ? { model: "openai/gpt-5.5@openai:profile" } : {},
+      helper:
+        selection === "agent model" || selection === "ignored selectors"
+          ? { model: "openai/gpt-5.5@openai:profile" }
+          : {},
     },
   };
   if (selection === "hook model" || selection === "global hook owner") {
@@ -300,6 +314,7 @@ it.each([
           action: "agent",
           ...(selection === "hook model" ? { agentId: "helper" } : {}),
           model: "openai/gpt-5.5@openai:profile",
+          messageTemplate: "Fixture message",
         },
       ],
     };
@@ -312,8 +327,50 @@ it.each([
       sessionStore: { agentId: "helper" },
     };
   }
+  if (selection === "gmail owner") {
+    cfg.agents.ownership = "explicit";
+    cfg.agents.defaults = { systemAgent: { agentId: "main" } };
+    cfg.hooks = {
+      enabled: true,
+      token: "synthetic-hook-secret",
+      gmail: { model: "openai/gpt-5.5@openai:profile" },
+      mappings: [
+        {
+          match: { path: "gmail" },
+          action: "agent",
+          agentId: "helper",
+          messageTemplate: "Fixture email",
+        },
+      ],
+    };
+  }
+  if (selection === "ignored selectors") {
+    const ignored = "openai/gpt-5.5@openai:profile";
+    cfg.agents.defaults = { imageModel: ignored, pdfModel: ignored };
+    cfg.tts = { summaryModel: ignored };
+  }
+  if (selection === "overridden defaults") {
+    const pinned = "openai/gpt-5.5@openai:profile";
+    const unpinned = "openai/gpt-5.5";
+    cfg.agents.defaults = { model: pinned, utilityModel: pinned, subagents: { model: pinned } };
+    cfg.agents.entries!.main = {
+      model: unpinned,
+      utilityModel: unpinned,
+      subagents: { model: unpinned },
+      tts: { summaryModel: unpinned },
+      tools: { exec: { reviewer: { model: unpinned } } },
+    };
+    cfg.tts = { summaryModel: pinned };
+    cfg.tools!.exec = { reviewer: { model: pinned } };
+  }
   if (selection.startsWith("voice ")) {
-    const voice = { enabled: true, model: "openai/gpt-5.5@openai:profile" };
+    const voice = {
+      enabled: true,
+      model: "openai/gpt-5.5@openai:profile",
+      ...(selection === "voice target"
+        ? { agentSession: { mode: "target" as const, target: "user:123456789012345678" } }
+        : {}),
+    };
     cfg.channels = {
       discord: {
         enabled: true,
@@ -336,7 +393,19 @@ it.each([
             })),
             { agentId: "main", match: { channel: "discord", accountId: "helper-bot" } },
           ]
-        : [{ agentId: "helper", match: { channel: "discord", accountId: "helper-bot" } }];
+        : selection === "voice target"
+          ? [
+              {
+                agentId: "helper",
+                match: {
+                  channel: "discord",
+                  accountId: "helper-bot",
+                  peer: { kind: "direct", id: "123456789012345678" },
+                },
+              },
+              { agentId: "main", match: { channel: "discord", accountId: "helper-bot" } },
+            ]
+          : [{ agentId: "helper", match: { channel: "discord", accountId: "helper-bot" } }];
   }
   const input = probeInput(cfg, { profileIds: ["openai:profile"] });
   expect((await probe.runAuthProbes(input)).results).toMatchObject([
@@ -370,42 +439,58 @@ it.each([false, true])(
   },
 );
 
-it("keeps a private chat pin from authorizing another endpoint", async () => {
-  const cfg = privateMediaConfig();
-  cfg.agents = {
-    defaults: {
-      model: "openai/gpt-5.5",
-      subagents: { model: "openai/private-chat@openai:profile" },
-    },
-  };
-  cfg.models = {
-    providers: {
-      openai: providerConfig({
-        models: [
-          {
-            id: "private-chat",
-            name: "Private chat",
-            baseUrl: "https://speech.example.test/v1",
-            reasoning: false,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 4096,
-            maxTokens: 512,
-          },
-        ],
-      }),
-    },
-  };
-  const input = probeInput(cfg, { profileIds: ["openai:profile"] });
-  expect((await probe.runAuthProbes(input)).results).toMatchObject([
-    { profileId: "openai:profile", status: "skipped" },
-  ]);
-  expect(mocks.runner).not.toHaveBeenCalled();
-  input.modelCandidates = ["openai/private-chat"];
-  expect((await probe.runAuthProbes(input)).results).toMatchObject([
-    { profileId: "openai:profile", status: "ok" },
-  ]);
-});
+it.each(["subagent", "gmail"])(
+  "keeps a private %s pin from authorizing another endpoint",
+  async (source) => {
+    const cfg = privateMediaConfig();
+    cfg.agents = {
+      defaults: {
+        model: "openai/gpt-5.5",
+        ...(source === "subagent"
+          ? { subagents: { model: "openai/private-chat@openai:profile" } }
+          : { models: { "openai/private-chat": { alias: "mail" } } }),
+      },
+      ...(source === "gmail"
+        ? { entries: { main: { models: { "openai/gpt-5.5": { alias: "mail" } } } } }
+        : {}),
+    };
+    if (source === "gmail") {
+      cfg.hooks = {
+        enabled: true,
+        token: "synthetic-hook-secret",
+        presets: ["gmail"],
+        gmail: { model: "mail@openai:profile" },
+      };
+    }
+    cfg.models = {
+      providers: {
+        openai: providerConfig({
+          models: [
+            {
+              id: "private-chat",
+              name: "Private chat",
+              baseUrl: "https://speech.example.test/v1",
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 4096,
+              maxTokens: 512,
+            },
+          ],
+        }),
+      },
+    };
+    const input = probeInput(cfg, { profileIds: ["openai:profile"] });
+    expect((await probe.runAuthProbes(input)).results).toMatchObject([
+      { profileId: "openai:profile", status: "skipped" },
+    ]);
+    expect(mocks.runner).not.toHaveBeenCalled();
+    input.modelCandidates = ["openai/private-chat"];
+    expect((await probe.runAuthProbes(input)).results).toMatchObject([
+      { profileId: "openai:profile", status: "ok" },
+    ]);
+  },
+);
 
 it("does not classify an unused video preference as a media-only profile", async () => {
   await state.writeAuthProfiles({

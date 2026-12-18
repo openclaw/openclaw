@@ -1,3 +1,4 @@
+import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -36,7 +37,11 @@ export default defineSingleProviderPluginEntry({
           LiveModelCatalogHttpError,
           runLiveProviderCatalog,
         } = await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
-        const auth = ctx.resolveProviderApiKey(PROVIDER_ID);
+        const baseUrl = (
+          resolveMergedModelProviderConfig(ctx.config, PROVIDER_ID)?.baseUrl?.trim() ||
+          LLMMAN_DEFAULT_BASE_URL
+        ).replace(/\/+$/, "");
+        const auth = ctx.resolveProviderApiKey(PROVIDER_ID, { baseUrl });
         return await runLiveProviderCatalog({
           providerId: PROVIDER_ID,
           profileId: auth.profileId,
@@ -45,10 +50,6 @@ export default defineSingleProviderPluginEntry({
               ctx: { ...ctx, resolveProviderApiKey: () => auth },
               providerId: PROVIDER_ID,
               buildProvider: async (params) => {
-                const baseUrl = (params.baseUrl?.trim() || LLMMAN_DEFAULT_BASE_URL).replace(
-                  /\/+$/,
-                  "",
-                );
                 const result = await discoverOpenAICompatibleLocalModels({
                   baseUrl,
                   apiKey: params.apiKey,

@@ -4,7 +4,8 @@ import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import { listRouteBindings } from "../config/bindings.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAgentRoute } from "./resolve-route.js";
+import { peerKindMatches } from "./peer-kind-match.js";
+import { resolveAgentRoute, type ResolveAgentRouteInput, type RoutePeer } from "./resolve-route.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId, normalizeAgentId } from "./session-key.js";
 
 type ChannelRouteTarget = {
@@ -95,6 +96,10 @@ export function collectChannelAccountRouteAgentIds(
   cfg: OpenClawConfig,
   channel: string,
   accountId: string,
+  options: {
+    peerKind?: RoutePeer["kind"];
+    routeContext?: Pick<ResolveAgentRouteInput, "guildId" | "teamId" | "memberRoleIds">;
+  } = {},
 ): string[] {
   const scopes = listRouteBindings(cfg)
     .filter((binding) => normalizeLowercaseStringOrEmpty(binding.match.channel) === channel)
@@ -112,9 +117,22 @@ export function collectChannelAccountRouteAgentIds(
           { kind: "direct" as const, id: "*" },
           { kind: "group" as const, id: "*" },
         ];
-    for (const peer of peers) {
+    for (const sampledPeer of peers) {
+      if (options.peerKind && !peerKindMatches(sampledPeer.kind, options.peerKind)) {
+        continue;
+      }
+      const peer = options.peerKind ? { ...sampledPeer, kind: options.peerKind } : sampledPeer;
       try {
-        agents.add(resolveAgentRoute({ cfg, channel, accountId, ...scope, peer }).agentId);
+        agents.add(
+          resolveAgentRoute({
+            cfg,
+            channel,
+            accountId,
+            ...scope,
+            ...options.routeContext,
+            peer,
+          }).agentId,
+        );
       } catch (error) {
         if (!(error instanceof AgentSelectionRequiredError)) {
           throw error;

@@ -560,6 +560,30 @@ it.each<[string, string | undefined, Record<string, string> | undefined, string]
   },
 );
 
+it("uses a profile bound to the default catalog endpoint without an explicit provider", async () => {
+  const fetchMock = vi.fn(async () =>
+    Response.json({ models: [{ type: "llm", key: "qwen3-8b-instruct" }] }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const result = await runCatalog({
+    ...context(),
+    config: {},
+    resolveProviderApiKey: (_providerId, options) =>
+      options?.baseUrl === "http://localhost:1234/v1"
+        ? {
+            apiKey: "profile-key",
+            discoveryApiKey: "profile-key",
+            profileId: "lmstudio:profile",
+          }
+        : { apiKey: undefined },
+  });
+  expectRequest(fetchMock, { Authorization: "Bearer profile-key" });
+  expect(result).toMatchObject({
+    provider: { baseUrl: "http://localhost:1234/v1" },
+    outcomes: [{ provider: "lmstudio", profileId: "lmstudio:profile", status: "ready" }],
+  });
+});
+
 it.each([401, 503, "disconnect", "invalid-json", "missing-models", "header"])(
   "reports %s as failed acquisition while preserving the public advisory helper",
   async (failure) => {

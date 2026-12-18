@@ -23,7 +23,8 @@ export async function discoverLlamaServerProvider(
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
 ): Promise<ProviderCatalogResult> {
   const configured = ctx.config.models?.providers?.[server.id];
-  const auth = ctx.resolveProviderApiKey(server.id);
+  const baseUrl = resolveLlamaServerEndpoint(configured?.baseUrl, server).inferenceBaseUrl;
+  const auth = ctx.resolveProviderApiKey(server.id, { baseUrl });
   const headers = await resolveLlamaServerProviderHeaders({
     server,
     config: ctx.config,
@@ -43,7 +44,7 @@ export async function discoverLlamaServerProvider(
         captureServingLimits: true,
         useRuntimeDefaults: false,
         configuredModels: configured?.models,
-        baseUrl: configured?.baseUrl,
+        baseUrl,
         requireAppListener: server.id === LLAMA_APP_SERVER.id && !configured,
         apiKey,
         headers,
