@@ -17,6 +17,7 @@ import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-fil
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -27,7 +28,6 @@ export type PreflightResult = { ok: true } | { ok: false; reason: string; messag
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
-    // The filesystem root is returned unchecked; a missing root fails at the caller's realpath.
     if (
       path.dirname(current) === current ||
       (await fs.access(current).then(() => true, ignoreMissingPath))
@@ -110,7 +110,7 @@ export async function preflight(params: {
     const ancestor = await existingAncestor(params.prefix);
     reason = "unsupported-install";
     const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
-    if (env.IN_NIX_SHELL || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
+    if (env.OPENCLAW_NIX_MODE === "1" || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
     if (/(?:^|[\\/])(?:Cellar|Homebrew)[\\/]/u.test(realInstallPath)) {
@@ -118,11 +118,6 @@ export async function preflight(params: {
         "homebrew-install",
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
-    }
-    reason = "service-pins-release";
-    const pin = await checkGatewayReleasePin(params.prefix, env);
-    if (pin) {
-      return { ok: false, ...pin };
     }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
@@ -187,9 +182,8 @@ export async function preflight(params: {
     }
     if (params.target.schemaVersions) {
       reason = "database-schema-preflight";
-      const context = await captureTargetDatabaseSchemaContext(env);
       const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        context,
+        await captureTargetDatabaseSchemaContext(env),
       ]);
       if (hasSchemaRefusal(schemas)) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
@@ -205,6 +199,7 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
+    reason = error instanceof UpdatePreMutationError ? error.reason : reason;
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))

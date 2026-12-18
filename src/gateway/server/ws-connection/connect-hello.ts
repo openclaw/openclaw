@@ -253,6 +253,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.WORKTREES_GC_OWNER,
         GATEWAY_SERVER_CAPS.WORKTREES_RECOVER_REMOVAL_OWNER,
         GATEWAY_SERVER_CAPS.WORKTREES_RETIRE_SNAPSHOT_OWNER,
+        GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
         GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
         GATEWAY_SERVER_CAPS.NODE_WORKER_DEVICE_FOLDERS,
         ...(context.configSnapshot.mcp?.apps?.enabled ? [NODE_MCP_ELICITATION_CAPABILITY] : []),
@@ -286,6 +287,7 @@ export async function sendGatewayHello(
           : []),
         GATEWAY_SERVER_CAPS.SESSION_ABORT_KEEPS_QUEUE,
         GATEWAY_SERVER_CAPS.SESSION_APPROVAL_RECIPIENTS,
+        GATEWAY_SERVER_CAPS.SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_MODEL_CATALOG,
         GATEWAY_SERVER_CAPS.PERSONAL_SESSION_PINS,
         ...(supportsSessionArchiveUndo(activityClient, context.configSnapshot)
@@ -437,7 +439,10 @@ export async function sendGatewayHello(
         }
       } else {
         try {
-          await restoreGenericDeviceBootstrapToken({ record: bootstrapHandoff.record });
+          await restoreGenericDeviceBootstrapToken({
+            recoveryGeneration: bootstrapHandoff.recoveryGeneration,
+            record: bootstrapHandoff.record,
+          });
         } catch (restoreError) {
           logGateway.warn(
             `generic bootstrap token restore after hello-send failure failed device=${device?.id ?? "unknown"}: ${formatForLog(restoreError)}`,

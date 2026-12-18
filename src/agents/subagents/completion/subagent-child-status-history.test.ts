@@ -207,6 +207,43 @@ it.for(["missing", "current", "stable"])("recovers once with a %s notice", (noti
   }),
 );
 
+it("keeps one result and notice per child when a sibling settles before a retry", () =>
+  withOpenClawTestState({ label: "child-status-sibling-retry" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    const sibling = {
+      ...completedChild(scope),
+      runId: "sibling-run",
+      childSessionKey: "agent:main:subagent:sibling",
+      label: "Check the docs",
+      completion: { required: true, resultText: "DOCS CHECKED" },
+    };
+    seedSubagentCompletionOwner({ subagent: child });
+    seedSubagentCompletionOwner({ subagent: sibling });
+    await expect(
+      settleSubagentCompletionInHistory({
+        subagent: child,
+        assertCurrent() {
+          throw new Error("Registry write interrupted");
+        },
+      }),
+    ).rejects.toThrow("Registry write interrupted");
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    expect(await customRows(scope, "subagent-completion-notice")).toHaveLength(1);
+    await settleSubagentCompletionInHistory({ subagent: sibling });
+    await settleSubagentCompletionInHistory({ subagent: child });
+    for (const type of ["subagent-completion", "subagent-completion-notice"]) {
+      expect(await customRows(scope, type)).toMatchObject([
+        { content: expect.stringContaining("Fix the parser") },
+        { content: expect.stringContaining("Check the docs") },
+      ]);
+    }
+    for (const entry of [child, sibling]) {
+      expect(subagentRuns.get(entry.runId)?.delivery?.status).toBe("delivered");
+    }
+  }));
+
 it("keeps a successful child without a result in context without notifying an idle parent", () =>
   withOpenClawTestState({ label: "child-status-silent" }, async (state) => {
     const scope = await seedRequester(state);

@@ -208,6 +208,7 @@ export async function prepareEmbeddedAttemptHistory(
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
       messages: replayBound,
+      currentTurn: input.prepared.sessionRuntime.preparedUserTurnMessage,
       allowedToolNames: replayAllowedToolNames,
       sessionManager,
     });
@@ -238,12 +239,12 @@ export async function prepareEmbeddedAttemptHistory(
         const entries = await readSessionEntrySummariesInWorker({
           agentId: sessionAgentId,
           storePath,
-          spawnedBy: sessionEntry.sessionId,
+          spawnedBy: attempt.sessionKey,
           fields: ["spawnedBy", "subagentRole"],
         });
         assertActive();
         const subagents = entries.flatMap(({ entry }) =>
-          entry.spawnedBy === sessionEntry.sessionId
+          entry.spawnedBy === attempt.sessionKey
             ? [{ sessionId: entry.sessionId, role: entry.subagentRole, lastStatus: entry.status }]
             : [],
         );

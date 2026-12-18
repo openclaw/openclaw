@@ -17,22 +17,30 @@ export type ContextHandoffFact = {
 
 export function readContextHandoffFact(message: unknown): ContextHandoffFact | undefined {
   const record = asOptionalRecord(message);
-  const fact = asOptionalRecord(asOptionalRecord(record?.["__openclaw"])?.contextHandoff);
-  const omitted = fact?.omitted;
   if (
     record?.role !== "assistant" ||
     typeof record.provider !== "string" ||
-    typeof record.model !== "string" ||
-    typeof omitted !== "number" ||
-    !Number.isSafeInteger(omitted) ||
-    omitted < 0
+    typeof record.model !== "string"
   ) {
+    return undefined;
+  }
+  return readContextHandoff(
+    asOptionalRecord(record["__openclaw"])?.contextHandoff,
+    `${record.provider}/${record.model}`,
+  );
+}
+
+/** A handoff record sent to `route`, from a saved reply or the run's live `model` event. */
+export function readContextHandoff(value: unknown, route: string): ContextHandoffFact | undefined {
+  const fact = asOptionalRecord(value);
+  const omitted = fact?.omitted;
+  if (typeof omitted !== "number" || !Number.isSafeInteger(omitted) || omitted < 0) {
     return undefined;
   }
   return {
     ...(typeof fact?.previousModel === "string" ? { previousModel: fact.previousModel } : {}),
     omitted,
-    route: `${record.provider}/${record.model}`,
+    route,
     ...(fact?.idle === true ? { idle: true as const } : {}),
   };
 }

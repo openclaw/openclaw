@@ -134,6 +134,23 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     pending: [input.sessionKey],
     covered: [{ ...legacy, through: legacy.updatedAt }],
   });
+  expect(
+    await f.service.plan_conversations({ sources: [{ ...legacy, updatedAt }] }, f.owner),
+  ).toEqual({
+    pending: [legacy.sessionKey],
+    covered: [],
+    previousCursors: [{ sessionKey: legacy.sessionKey, through: legacy.updatedAt }],
+  });
+  await expect(
+    f.service.finish_conversation(
+      { ...input, sessionKey: legacy.sessionKey, through: legacy.updatedAt },
+      f.owner,
+    ),
+  ).rejects.toThrow("No published receipt");
+  expect(await f.service.plan_conversations({ sources: [legacy] }, f.owner)).toEqual({
+    pending: [],
+    covered: [{ ...legacy, through: legacy.updatedAt }],
+  });
   await expect(
     f
       .stopAt("attachment-after-chunk")
@@ -159,7 +176,9 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect(await f.service.plan_conversations(newerListing, f.owner)).toEqual({
     pending: [input.sessionKey],
     covered: [],
-    previousCursors: [{ sessionKey: input.sessionKey, through: input.through }],
+    previousCursors: [
+      { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
+    ],
   });
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);

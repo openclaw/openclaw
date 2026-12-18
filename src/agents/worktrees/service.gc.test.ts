@@ -27,6 +27,7 @@ import {
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import { formatWorktreeGcResult } from "./gc-result.js";
 import { git } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
 import { requireGit } from "./git.js";
@@ -596,7 +597,9 @@ describe("ManagedWorktreeService garbage collection", () => {
           presentFirst,
           admitRemoval: (alreadyRemoved) => (alreadyRemoved ? remaining-- > 0 : physical),
         },
-        (_error, id) => failures.push(id),
+        (_error, id) => {
+          failures.push(id);
+        },
       ).then(() => failures);
     };
 
@@ -617,6 +620,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
+    const fresh = await materializeRunOwnedFixture("recent", "workboard");
     await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", created.path);
     for (const record of [manual, created]) {
       await ageForCollection(record.id);
@@ -624,9 +628,138 @@ describe("ManagedWorktreeService garbage collection", () => {
 
     const result = await service.gc();
     expect(result.removed).toEqual([created.id]);
+    expect(result.idleSkips).toEqual({ notIdle: 1, ownerKind: 1 });
+    expect(formatWorktreeGcResult(result)).toContain(
+      "not yet idle 1; not idle-collected by owner kind 1",
+    );
+    expect(getRegistryWorktree(env, fresh.id)?.removedAt).toBeUndefined();
     expect(getRegistryWorktree(env, created.id)?.snapshotRef).toBeTruthy();
     expect(getRegistryWorktree(env, manual.id)?.removedAt).toBeUndefined();
     expect(await fs.stat(manual.path)).toBeTruthy();
+  });
+
+  it("keeps a broken scratch clone inside a session checkout from failing cleanup or blocking eviction", async () => {
+    const parent = await materializeRunOwnedFixture("scratch-parent", "session");
+    const scratch = path.join(parent.path, ".openclaw", "tmp", "repos", "openclaworg");
+    await fs.mkdir(scratch, { recursive: true });
+    await git(scratch, "init", "-q");
+    const child = path.join(root, "scratch-child");
+    await fs.mkdir(child);
+    await insertRegistryWorktree(env, {
+      ...parent,
+      id: "scratch-child",
+      ownerKind: "manual",
+      ownerId: undefined,
+      repoRoot: scratch,
+      path: child,
+      branch: "openclaw/scratch-child",
+    });
+    await fs.rm(path.join(scratch, ".git"), { recursive: true, force: true });
+    await fs.writeFile(path.join(scratch, ".git"), "gitdir: missing\n");
+
+    const active = await service.gc();
+    expect(active.issues).not.toContainEqual(expect.objectContaining({ id: scratch }));
+    expect(active.failedCount).toBe(0);
+    await ageForCollection(parent.id);
+    const idle = await service.gc();
+    expect(idle.failedCount).toBe(0);
+    expect(idle.eligibleCount).toBe(1);
+    expect(idle.removed).toEqual([parent.id]);
+  });
+
+  it.each([
+    ["ordinary", "continue"],
+    ["ordinary", "reject"],
+    ["retired", "continue"],
+    ["retired", "reject"],
+  ] as const)(
+    "reports a failed %s template removal before proceeding when checkpoints %s",
+    async (kind, action) => {
+      const blocked = path.join(root, "blocked-templates");
+      await fs.writeFile(blocked, "marker");
+      for (const id of ["first", "second"]) {
+        await reserveTemplateAsync(
+          env,
+          {
+            id,
+            cacheKey: kind === "retired" ? `retired:${id}` : id,
+            repoRoot: path.join(blocked, "repo"),
+            commonDir: path.join(blocked, "repo", ".git"),
+            worktreeRoot: blocked,
+            path: path.join(blocked, ".templates", id),
+            backend: "native",
+            sourceCommit: "d".repeat(40),
+            contentKey: id,
+            status: "preparing",
+            createdAt: 1,
+            lastUsedAt: 1,
+          },
+          () => {},
+        );
+      }
+      const stopped = new Error("checkpoint unavailable");
+      const observed: number[] = [];
+      let published = 0;
+      const observe = async () => {
+        observed.push(published);
+      };
+      const run = service.gc({
+        beforeTemplateRemoval: observe,
+        beforeOrphanRemoval: observe,
+        checkpoint: async (result) => {
+          const failures = result.failuresByStage?.templates ?? 0;
+          if (failures === 1 && action === "reject") {
+            throw stopped;
+          }
+          published = failures;
+        },
+      });
+      if (action === "reject") {
+        await expect(run).rejects.toBe(stopped);
+        expect(observed).toEqual([0]);
+      } else {
+        await expect(run).resolves.toMatchObject({
+          failedCount: 2,
+          failuresByStage: { templates: 2 },
+        });
+        expect(observed).toEqual([0, 1]);
+      }
+      expect(await fs.readFile(blocked, "utf8")).toBe("marker");
+    },
+  );
+
+  it("reclaims preparing templates abandoned by an earlier process and keeps live builds", async () => {
+    const started = Math.floor(Date.now() - process.uptime() * 1000);
+    const row = async (id: string, createdAt: number) => {
+      const record = {
+        cacheKey: `preparing:${id}`,
+        id,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        path: path.join(root, "templates", ".templates", id),
+        backend: "native",
+        sourceCommit: id,
+        contentKey: id,
+        status: "preparing" as const,
+        createdAt,
+        lastUsedAt: createdAt,
+      };
+      await fs.mkdir(record.path, { recursive: true });
+      await reserveTemplateAsync(env, record, () => {});
+      return record;
+    };
+    const abandoned = await row("abandoned", started - 60_000);
+    const building = await row("building", Date.now());
+    const builder = await retainWorktreeTemplate(env, building, () => {});
+    try {
+      await service.gc();
+      expect((await listTemplatesAsync(env)).map(({ id }) => id)).toEqual([building.id]);
+      await expect(fs.stat(abandoned.path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await fs.stat(building.path)).isDirectory()).toBe(true);
+    } finally {
+      await builder!.release();
+    }
   });
 
   it("drains retired siblings after restart despite activity and a new checkout claim", async () => {

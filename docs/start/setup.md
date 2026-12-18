@@ -8,7 +8,7 @@ title: "Setup"
 
 <Note>
 If you are setting up for the first time, start with [Getting Started](/start/getting-started).
-For onboarding details, see [Onboarding (CLI)](/start/wizard).
+For onboarding details, see [Onboarding](/start/onboarding#cli-onboarding).
 </Note>
 
 ## TL;DR
@@ -21,7 +21,7 @@ Pick a setup workflow based on how often you want updates and whether you want t
 
 ## Prereqs (from source)
 
-- Node 24.22.1+ LTS or Node 26.12.1+ (recommended)
+- Node 24.24.0+ LTS or Node 26.15.1+ (recommended)
 - `pnpm` required for source checkouts. OpenClaw loads bundled plugins from the
   `extensions/*` pnpm workspace packages in dev mode, so root `npm install` does
   not prepare the full source tree.
@@ -161,7 +161,7 @@ openclaw health
   For developer workers, use the intended executable's absolute path for both
   `--version` and `exec`, and confirm the worker's startup version. A package
   manifest or a version check in another shell does not identify a running worker.
-  OpenClaw's [managed Codex app-server](/plugins/codex-harness-reference#app-server-transport)
+  OpenClaw's [managed Codex app-server](/plugins/codex-harness/app-server-transport#app-server-transport)
   has a separate pinned-version contract; do not change that pin or your model/auth
   settings to fix developer CLI selection. If the installed workspace package and
   native executable disagree with the lockfile, repair the install with `pnpm install`

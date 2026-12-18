@@ -181,6 +181,7 @@ export interface ToolCall {
   partialJson?: string;
   argumentsSignature?: { value: string; raw: string };
   thoughtSignature?: string;
+  thoughtSignatureFormat?: "google" | "provider_specific_fields" | "tool_call" | "function";
   executionMode?: "sequential" | "parallel";
 }
 
@@ -190,6 +191,8 @@ export interface Usage {
   cacheRead: number;
   cacheWrite: number;
   cacheTelemetry?: { state: "available" | "unavailable" };
+  /** Input and writes without a read measurement in a mixed set of calls. */
+  cacheUnmeasuredInput?: number;
   cacheWrite1h?: number;
   cacheWrite5m?: number;
   usageReport?: { state: "available" | "unavailable" };
@@ -539,6 +542,9 @@ export interface OpenAIResponsesCompat {
 }
 
 export interface AnthropicMessagesCompat {
+  supportsTemperature?: boolean;
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsEagerToolInputStreaming?: boolean;
   supportsLongCacheRetention?: boolean;
   sendSessionAffinityHeaders?: boolean;

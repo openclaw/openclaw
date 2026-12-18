@@ -46,6 +46,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { sidebarPluginTabs } from "./app-sidebar-nav-menus.tsx";
+import { isSidebarSessionChild } from "./app-sidebar-session-parent.ts";
 import {
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
@@ -196,6 +197,7 @@ export function buildSidebarSessionNavigationState(input: {
   });
   const toSidebarSession = (row: SessionRow, isChild = false): SidebarRecentSession => {
     const { active, visuallyActive, hasComposerDraft } = selectionForSession(row);
+    const hasSidebarParent = context && isSidebarSessionChild(row, context);
     const selfUserId = context?.gateway.snapshot.selfUser?.id;
     const isRunVisuallyActive =
       row.archived !== true &&
@@ -213,6 +215,7 @@ export function buildSidebarSessionNavigationState(input: {
       [
         context,
         defaultAgentId,
+        hasSidebarParent,
         selfUserId,
         i18n.getLocale(),
         active,
@@ -260,7 +263,11 @@ export function buildSidebarSessionNavigationState(input: {
           kind: row.kind,
           pinned: row.pinned === true,
           pinnable: isPinnableUiSessionRow(row),
+          hasSidebarParent,
           sidebarRoot: row.sidebarRoot,
+          hasSidebarMoves: Boolean(row.sidebarMoves),
+          sidebarParentKey: row.sidebarParentKey,
+          sidebarParentHidden: row.sidebarParentHidden,
           snoozedUntil: row.snoozedUntil,
           archived: row.archived === true,
           visibility: row.visibility,
@@ -313,6 +320,7 @@ export function buildSidebarSessionNavigationState(input: {
             row.archived === true ? SIDEBAR_SESSION_NO_ATTENTION : input.resolveAttention(row),
           agentStatusNote,
           observerDigest: row.observerDigest,
+          parentSessionKey: row.parentSessionKey,
           spawnedBy: row.spawnedBy,
           forkSource: row.forkSource,
           status: row.status,

@@ -115,7 +115,7 @@ built, and calls a participant's cell makes are refused the same way. Under the 
 Code Mode, so a session that uses Code Mode lists different tools for the owner
 and a participant.
 
-An isolated cron run and a Side chat question each start their own request series.
+An isolated cron run starts its own request series. `/btw` and Side chat questions fork the session and reuse its request series.
 They list only the tools allowed for that run. A memory flush reuses matching
 session prompts and tools without widening what it can execute; overflow recovery
 and flushes without a usable pin keep their smaller request.
@@ -485,8 +485,9 @@ prewarm. That slot sends the
 [warm compaction request](#warm-compaction-requests) as a background session
 fork: the session's own request plus the compaction instruction, with the same
 cache key, service tier and thinking settings, `tool_choice: none` and no tool
-execution. A reply that fails the checkpoint check is asked for once more;
-no separate cold summary request is ever sent. The last response must report
+execution. The fork reuses the session's runtime context without refreshing
+live facts such as the current date. A reply that fails the checkpoint check is
+asked for once more; no separate cold summary request is ever sent. The last response must report
 a cache hit for the summary slot to count in the prewarm record. An error or a second failed
 check holds nothing. A cache miss stops the prewarm series, but a valid
 summary is kept. A miss or missing usage does not extend the previous cache
@@ -818,7 +819,7 @@ For `openrouter/anthropic/*` model refs, including `openrouter/~anthropic/*-late
 
 For `openrouter/google/gemini*` refs (including `~google/` aliases and `:variant` suffixes), both builders mark the complete system/developer message with one `cache_control: { type: "ephemeral" }` breakpoint. OpenClaw moves only producer-delimited Runtime facts to the first eligible user turn; other instructions keep their system authority. If no user carrier is emitted, the Runtime facts stay in the system message. [OpenRouter caches Gemini's whole `systemInstruction`](https://openrouter.ai/docs/guides/best-practices/prompt-caching), so marking a stable block inside a message would not isolate a dynamic tail. Tools and history receive no marker. The same verified-route restriction applies; direct Google routes are unchanged. `"none"` disables markers; `"short"` and `"long"` use the provider's default cache window without a TTL override. Gemini's model-specific minimum cacheable size still applies.
 
-`contextPruning.mode: "cache-ttl"` is allowed for `openrouter/anthropic/*`, `openrouter/deepseek/*`, `openrouter/moonshot/*`, `openrouter/moonshotai/*`, `openrouter/x-ai/*`, `openrouter/zai/*`, `openrouter/google/gemini-2.5*`, and `openrouter/google/gemini-3*` model refs. Older Gemini models and other `google/*` models (for example Gemma) remain excluded from cache-TTL pruning eligibility.
+`contextPruning.mode: "cache-ttl"` is allowed for `openrouter/anthropic/*`, `openrouter/deepseek/*`, `openrouter/moonshot/*`, `openrouter/moonshotai/*`, `openrouter/x-ai/*`, `openrouter/zai/*`, and `openrouter/google/gemini-*` model refs from Gemini 2.5 on, including Gemini 4 and Gemini Helium. Gemini 1.x and 2.0 models and other `google/*` models (for example Gemma) remain excluded from cache-TTL pruning eligibility.
 
 Source: `extensions/openrouter/index.ts` (`OPENROUTER_CACHE_TTL_MODEL_FAMILY`).
 

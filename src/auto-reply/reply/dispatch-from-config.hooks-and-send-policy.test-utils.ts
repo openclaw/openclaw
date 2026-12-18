@@ -670,40 +670,33 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     },
   );
 
-  it.each(["internal event"] as const)(
-    "does not add a missing-answer backstop after an empty %s",
-    async (kind) => {
-      const dispatcher = createDispatcher();
-      const result = await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
-          Provider: "telegram",
-          Surface: "telegram",
-          ChatType: "direct",
-          ...(kind === "internal event"
-            ? {
-                InputProvenance: { kind: "internal_system", sourceTool: "background-test" },
-                InternalTurnSource: "event",
-              }
-            : {}),
-        }),
-        cfg: emptyConfig,
-        dispatcher,
-        replyOptions: {},
-        replyResolver: async (_ctx, opts) => {
-          const runState = resolveReplyOperationRunState(opts);
-          if (!runState) {
-            throw new Error("expected reply operation run state");
-          }
-          runState.replyCompletion = resolveReplyCompletion("optional", "empty");
-          opts?.onAgentRunTerminalOutcome?.("failed");
-          return undefined;
-        },
-      });
-      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-      expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
-      expect(readAgentRunTerminalOutcome(result)).toBe("failed");
-    },
-  );
+  it("does not add a missing-answer backstop after an empty internal event", async () => {
+    const dispatcher = createDispatcher();
+    const result = await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "direct",
+        InputProvenance: { kind: "internal_system", sourceTool: "background-test" },
+        InternalTurnSource: "event",
+      }),
+      cfg: emptyConfig,
+      dispatcher,
+      replyOptions: {},
+      replyResolver: async (_ctx, opts) => {
+        const runState = resolveReplyOperationRunState(opts);
+        if (!runState) {
+          throw new Error("expected reply operation run state");
+        }
+        runState.replyCompletion = resolveReplyCompletion("optional", "empty");
+        opts?.onAgentRunTerminalOutcome?.("failed");
+        return undefined;
+      },
+    });
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
+    expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+  });
 
   it("does not send a second missing-answer notice after the system error settles", async () => {
     const deliver = vi.fn(async () => {});

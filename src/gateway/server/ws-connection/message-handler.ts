@@ -18,6 +18,7 @@ import {
   GATEWAY_SUSPEND_UNAVAILABLE_REASON,
 } from "../../../../packages/gateway-protocol/src/restart-unavailable.js";
 import { getRuntimeConfig } from "../../../config/io.js";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
   withDevicePairingWaitObservation,
   type DevicePairingWaitObservation,
@@ -42,6 +43,7 @@ import {
   tryBeginGatewayRestartStartupRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { isWebchatClient } from "../../../utils/message-channel.js";
 import {
   assertRemoteControlUiIngressCurrent,
@@ -152,9 +154,25 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
   }
 
   const isWebchatConnect = (p: ConnectParams | null | undefined) => isWebchatClient(p?.client);
+  let connectCompletion: Promise<void> | undefined;
+  const admittedConnectWork = new Set<Promise<void>>();
   const authenticatedRequestDispatcher = createGatewayAuthenticatedRequestDispatcher({
     handler: params,
     isWebchatConnect,
+    waitForConnectWork: async (signal) => {
+      if (getGatewaySuspendAdmissionPhase() !== "accepting") {
+        return;
+      }
+      const waitSignal = signal
+        ? AbortSignal.any([signal, params.connectionWork.signal])
+        : params.connectionWork.signal;
+      if (connectCompletion) {
+        await racePromiseWithAbortSignal(connectCompletion, waitSignal);
+      }
+      if (getGatewaySuspendAdmissionPhase() === "accepting") {
+        await racePromiseWithAbortSignal(Promise.allSettled(admittedConnectWork), waitSignal);
+      }
+    },
   });
   const browserSecurity = resolveHandshakeBrowserSecurityContext({
     requestOrigin,
@@ -169,11 +187,23 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     authRateLimiter,
   } = browserSecurity;
   const runDetachedConnectWork = (run: () => Promise<void>, onError: (error: unknown) => void) => {
+    const completion = createDeferredCore();
     void params.connectionWork
       .track(() =>
-        runWithGatewayIndependentRootWorkAdmission(run, "ws:preauth", params.connectionWork.signal),
+        runWithGatewayIndependentRootWorkAdmission(
+          () => {
+            admittedConnectWork.add(completion.promise);
+            return run();
+          },
+          "ws:preauth",
+          params.connectionWork.signal,
+        ),
       )
-      .catch(onError);
+      .catch(onError)
+      .finally(() => {
+        admittedConnectWork.delete(completion.promise);
+        completion.resolve();
+      });
   };
 
   const rejectOversizedPreauthFrame = (data: GatewayConnectionFrame): boolean => {
@@ -741,7 +771,12 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     }
 
     queuedHandshakeFrames = [];
-    dispatchIncomingMessage(data, flushQueuedHandshakeFrames);
+    const completion = createDeferredCore();
+    connectCompletion = completion.promise;
+    dispatchIncomingMessage(data, () => {
+      completion.resolve();
+      flushQueuedHandshakeFrames();
+    });
   };
 
   socket.on("message", onMessage);
