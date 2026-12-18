@@ -11,7 +11,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { runNodeWorkerWorkspaceTransfer } from "../../node-host/node-worker-transfer-client.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
-import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
@@ -333,74 +332,6 @@ it("reports cleanup failure and reclaims the inputs before the next turn without
   await execute(turn("cleanup-recovery"), runLocal);
   expect(runLocal).toHaveBeenCalled();
   expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
-});
-
-it("dispatches a sessions_spawn child onto the parent's exact profile during a remote-exec turn", async () => {
-  const remote = path.join(await fs.realpath(root), "remote");
-  await fs.mkdir(remote);
-  const placement = await activePlacement(remote);
-  const tunnel = workspaceTunnel({
-    runWorkspaceCommand: async (command) =>
-      await runCommandWithTimeout([...command.argv], {
-        cwd: remote,
-        input: command.input,
-        timeoutMs: 5_000,
-      }),
-  });
-  const dispatchChild = vi.fn(
-    async (_request: unknown, _expected: unknown, _assert: unknown, _signal?: AbortSignal) => {
-      throw new Error("synthetic dispatch stop");
-    },
-  );
-  const waitForInitialPlacement = vi.fn();
-  const input = turn("child-spawn");
-  const turnClaim = await claimLocalTurn(input.runId);
-  const child = {
-    sessionId: "child-session",
-    sessionKey: "agent:main:dashboard:cloud-child",
-    agentId: "main",
-  };
-  let placed: Promise<unknown> | undefined;
-  const stop = new AbortController();
-  await withWorkerTurnTranscriptDatabase(
-    input,
-    {
-      assertCurrent() {},
-      prepareAuthority: () => placements.prepareTurnClaimAuthority(turnClaim),
-    },
-    () =>
-      executeRemoteExecTurnCore({
-        environments: { get: attachedEnvironment, startTunnel: async () => tunnel },
-        onHandoff: () => {},
-        placement,
-        placements,
-        workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
-        turn: input,
-        turnClaim,
-        workspace: { kind: "local", path: root },
-        childPlacement: { dispatchChild, waitForInitialPlacement },
-        runLocal: async () => {
-          const inherited = getPluginRuntimeGatewayRequestScope()?.inheritedChildPlacement;
-          expect(inherited?.parentSessionKey).toBe(placement.sessionKey);
-          placed = inherited!.place(child, () => {}, stop.signal).catch((error: unknown) => error);
-          await placed;
-          return { meta: { durationMs: 1 } };
-        },
-      }),
-  );
-
-  const parent = attachedEnvironment();
-  expect(dispatchChild).toHaveBeenCalledOnce();
-  expect(dispatchChild.mock.calls[0]?.[0]).toEqual({
-    ...child,
-    profileId: parent.profileId,
-    executionMode: "remote-exec",
-    inheritedProfile: { providerId: parent.providerId, profileSnapshot: parent.profileSnapshot },
-  });
-  // Stop during cold provisioning reaches the dispatch coordinator.
-  expect(dispatchChild.mock.calls[0]?.[3]).toBe(stop.signal);
-  expect(waitForInitialPlacement).not.toHaveBeenCalled();
-  expect(await placed).toBeInstanceOf(Error);
 });
 
 it.each([1, 2])(

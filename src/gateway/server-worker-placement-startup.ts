@@ -369,7 +369,6 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     reconcileActivePlacement: async (id) => await dispatchService.reconcileActive(id),
     waitForAdmissionNode: runtimeRefresh.wait,
     waitForInitialPlacement: dispatchService.waitForInitialPlacement,
-    dispatchChild: dispatchService.dispatch,
     redispatchPlacement,
     workspaceOperations,
     prepareAcceptedWorkspacePublication,

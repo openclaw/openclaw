@@ -20,23 +20,17 @@ import {
   validateSessionWorktreeSelection,
 } from "../../gateway/server-methods/session-create-project.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { createDispatchEnvironmentFixtures } from "../../gateway/worker-environments/placement-dispatch-test-fixtures.js";
-import { createPlacementSandbox } from "../../gateway/worker-environments/placement-sandbox.js";
-import { activePlacement } from "../../gateway/worker-environments/placement-suite.test-support.js";
-import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
 } from "../../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
-import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
   withSpawnTestModel,
 } from "../subagents/spawn/subagent-spawn.test-helpers.js";
-import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-visible-cloud-spawn-");
@@ -69,7 +63,6 @@ vi.mock("../../plugins/hook-runner-global.js", () => ({
 }));
 
 let createSessionsSpawnTool: typeof import("./sessions-spawn-tool.js").createSessionsSpawnTool;
-let createSessionsCreateTool: typeof import("./sessions-create-tool.js").createSessionsCreateTool;
 let acpRuntimeRegistry: typeof import("../../acp/runtime/registry.js");
 const requireRecord = createRequireRecord("record", "expected-label");
 
@@ -84,7 +77,6 @@ async function withCloudGateway<T>(run: () => Promise<T>, localEmbedded = false)
 describe("visible session placement and authority", () => {
   beforeAll(async () => {
     ({ createSessionsSpawnTool } = await import("./sessions-spawn-tool.js"));
-    ({ createSessionsCreateTool } = await import("./sessions-create-tool.js"));
     acpRuntimeRegistry = await import("../../acp/runtime/registry.js");
   });
   beforeEach(() => {
@@ -508,271 +500,6 @@ describe("visible session placement and authority", () => {
     ]);
     expect(callGateway.mock.calls[1]?.[1]).toEqual({ key, deviceId: "office-mac" });
     expect(result.details).toMatchObject({ status: "accepted", runId: "device-run", placement });
-  });
-
-  // Builds sessions_spawn through the native tool assembly for a device-placed
-  // turn, so its sandbox classification comes from the real placement sandbox.
-  async function spawnFromPlacedParent({
-    policy,
-    args = { task: "Run the tests next to the parent" },
-    create = false,
-    toolOptions,
-    parentRepositoryWorkspaceId,
-    repositoryIntegration = false,
-    childAgentId = "main",
-    parentDeviceFolder,
-  }: {
-    policy?: { sandbox: { mode: "all" } };
-    args?: Record<string, unknown>;
-    create?: boolean;
-    toolOptions?: { inheritedToolPolicySource: "sender" };
-    parentRepositoryWorkspaceId?: string;
-    repositoryIntegration?: boolean;
-    childAgentId?: string;
-    parentDeviceFolder?: { deviceId: string; path: string };
-  } = {}) {
-    const storePath = path.join(sessionDirs.make(), "sessions.json");
-    const parentKey = "agent:main:main";
-    if (parentRepositoryWorkspaceId || parentDeviceFolder) {
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey: parentKey, storePath },
-        {
-          sessionId: "placed-parent",
-          updatedAt: 1,
-          ...(parentRepositoryWorkspaceId
-            ? { repositoryWorkspaceId: parentRepositoryWorkspaceId }
-            : {}),
-          ...(parentDeviceFolder ? { deviceFolder: parentDeviceFolder } : {}),
-        },
-      );
-    }
-    const key = `agent:${childAgentId}:dashboard:inherited-child`;
-    const placement = { state: "active", runner: { kind: "profile", profileId: "office" } };
-    const callGateway = vi.fn(async (method: string, _request: unknown) => {
-      if (method === "sessions.create") {
-        await upsertSessionEntryCore(
-          { agentId: childAgentId, sessionKey: key, storePath },
-          { sessionId: "inherited-child", updatedAt: 1 },
-        );
-        return { key, sessionId: "inherited-child", runStarted: false };
-      }
-      return { runId: "inherited-run", status: "accepted" };
-    });
-    const place = vi.fn(async (child: { sessionId: string; sessionKey: string }) => ({
-      ok: true as const,
-      key: child.sessionKey,
-      sessionId: child.sessionId,
-      placement: placement as never,
-    }));
-    const config = withSpawnTestModel({
-      session: { store: storePath },
-      ...(repositoryIntegration ? { gateway: { repositoryIntegration: "github" } } : {}),
-      agents: {
-        ...(policy ? { defaults: policy } : {}),
-        entries:
-          childAgentId === "main"
-            ? { main: {} }
-            : { main: { subagents: { allowAgents: [childAgentId] } }, [childAgentId]: {} },
-      },
-    });
-    setRuntimeConfigSnapshot(config);
-    const environmentId = "worker:environment-1";
-    const environment = {
-      ...createDispatchEnvironmentFixtures().attached,
-      environmentId,
-      ownerEpoch: 7,
-      providerId: "device",
-      nodeDeviceId: "paired-node-1",
-      sharedHost: true,
-      sshEndpoint: null,
-    };
-    const sandbox = await createPlacementSandbox({
-      environments: { get: () => environment, openNodeSandboxProcess: vi.fn() },
-      placement: activePlacement("session-1", {
-        executionMode: "remote-exec",
-        generation: 11,
-        environmentId,
-        activeOwnerEpoch: 7,
-        remoteWorkspaceDir: "/srv/openclaw/workspaces/parent",
-      }),
-      workspaceDir: "/local/managed-worktree",
-      nativeTools: true,
-    });
-    const spawnModule = await import("./sessions-spawn-tool.js");
-    using assembled = vi.spyOn(spawnModule, "createSessionsSpawnTool");
-    createOpenClawCodingToolsInternal({
-      config,
-      sessionKey: parentKey,
-      sandbox: sandbox as never,
-      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
-    });
-    // sessions_create reuses the factory with independent: true; take sessions_spawn's.
-    const options = assembled.mock.calls.find(
-      ([opts]) => opts?.agentSessionKey === parentKey && !opts.independent,
-    )?.[0];
-    expect(options?.sandboxed).toBe(true);
-    const toolOpts = {
-      ...options,
-      ...toolOptions,
-      callGateway: callGateway as never,
-      registerRun: vi.fn(async () => {}),
-      countActiveRuns: () => 0,
-    };
-    const tool = create ? createSessionsCreateTool(toolOpts) : createSessionsSpawnTool(toolOpts);
-    const result = await withCloudGateway(() =>
-      withPluginRuntimeGatewayRequestScope(
-        {
-          isWebchatConnect: () => false,
-          inheritedChildPlacement: { parentSessionKey: parentKey, place },
-        },
-        () => tool.execute("inherited-spawn", args),
-      ),
-    );
-    return { callGateway, place, placement, key, result };
-  }
-
-  it("places a device-placed parent's child on the parent's profile in a managed worktree", async () => {
-    const { callGateway, place, placement, key, result } = await spawnFromPlacedParent();
-
-    expect(callGateway.mock.calls.map(([method]) => method)).toEqual(["sessions.create", "agent"]);
-    expect(callGateway.mock.calls[0]?.[1]).toMatchObject({ worktree: true });
-    expect(place).toHaveBeenCalledOnce();
-    expect(place.mock.calls[0]?.[0]).toEqual({
-      sessionId: "inherited-child",
-      sessionKey: key,
-      agentId: "main",
-    });
-    expect(result.details).toMatchObject({ status: "accepted", runId: "inherited-run", placement });
-    expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
-  });
-
-  it("keeps refusing an inherited child when the placed parent has a sandbox policy", async () => {
-    const { callGateway, place, result } = await spawnFromPlacedParent({
-      policy: { sandbox: { mode: "all" } },
-    });
-
-    expect(result.details).toMatchObject({
-      status: "forbidden",
-      error: "Sandboxed sessions cannot spawn unsandboxed sessions.",
-    });
-    expect(callGateway).not.toHaveBeenCalled();
-    expect(place).not.toHaveBeenCalled();
-    expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
-  });
-
-  it("checks a hidden-only sender against the inherited child's visibility", async () => {
-    const { callGateway, place, result } = await spawnFromPlacedParent({
-      toolOptions: { inheritedToolPolicySource: "sender" },
-    });
-
-    expect(result.details).toMatchObject({
-      status: "forbidden",
-      error: "This sender may only start hidden helpers of the same agent.",
-    });
-    expect(callGateway).not.toHaveBeenCalled();
-    expect(place).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [{ blind: true }, 'blind=true requires a hidden runtime="subagent" child.'],
-    [
-      { completionTarget: "parent" },
-      'sessions_spawn completionTarget="parent" requires a hidden native subagent run.',
-    ],
-  ])("refuses hidden-only option %j for an inherited visible child", async (option, error) => {
-    const pending = spawnFromPlacedParent({
-      args: { task: "Run the tests next to the parent", ...option },
-    });
-
-    await expect(pending).rejects.toThrow(error);
-  });
-
-  it.each([
-    { projectGitUrl: "https://github.com/openclaw/openclaw.git" },
-    { projectId: "office-project" },
-  ])(
-    "refuses repository selector %j for an inherited child before creating it",
-    async (selector) => {
-      const pending = spawnFromPlacedParent({
-        args: { task: "Run the tests next to the parent", ...selector },
-      });
-
-      await expect(pending).rejects.toThrow(
-        "A placed session's child runs in a managed worktree on the parent's profile",
-      );
-      await expect(pending).rejects.toThrow("start the helper from a Gateway session");
-    },
-  );
-
-  it("keeps a device-folder parent's inherited child in the same folder", async () => {
-    const deviceFolder = { deviceId: "paired-node-1", path: "/projects/example" };
-    const { callGateway, place, result } = await spawnFromPlacedParent({
-      parentDeviceFolder: deviceFolder,
-    });
-
-    const createParams = callGateway.mock.calls[0]?.[1];
-    expect(createParams).toMatchObject({ deviceFolder });
-    expect(createParams).not.toHaveProperty("worktree");
-    expect(place).toHaveBeenCalledOnce();
-    expect(result.details).toMatchObject({ status: "accepted", runId: "inherited-run" });
-  });
-
-  it.each([{ worktreeName: "review" }, { worktreeBaseRef: "release" }])(
-    "refuses checkout selector %j for a device-folder parent's child before creating it",
-    async (selector) => {
-      const pending = spawnFromPlacedParent({
-        parentDeviceFolder: { deviceId: "paired-node-1", path: "/projects/example" },
-        args: { task: "Review the release branch", worktree: true, ...selector },
-      });
-
-      await expect(pending).rejects.toThrow("its children share that folder");
-    },
-  );
-
-  it("refuses a same-agent child that would inherit an admitted repository checkout", async () => {
-    const { callGateway, place, result } = await spawnFromPlacedParent({
-      parentRepositoryWorkspaceId: "repository-workspace-1",
-      repositoryIntegration: true,
-    });
-
-    expect(result.details).toMatchObject({
-      status: "forbidden",
-      error: expect.stringContaining(
-        "This session's repository checkout cannot be handed to a child on its cloud profile.",
-      ),
-    });
-    expect(callGateway).not.toHaveBeenCalled();
-    expect(place).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { case: "a public checkout without a repository integration", repositoryIntegration: false },
-    { case: "a different agent with its own workspace", childAgentId: "helper" },
-  ])("places a repository-workspace parent's child for $case", async (variant) => {
-    const { childAgentId = "main", repositoryIntegration = true } = variant;
-    const { place, key, result } = await spawnFromPlacedParent({
-      parentRepositoryWorkspaceId: "repository-workspace-1",
-      repositoryIntegration,
-      childAgentId,
-      args: {
-        task: "Run the tests next to the parent",
-        ...(childAgentId === "main" ? {} : { agentId: childAgentId }),
-      },
-    });
-
-    expect(result.details).toMatchObject({ status: "accepted", runId: "inherited-run" });
-    expect(place.mock.calls[0]?.[0]).toMatchObject({ sessionKey: key, agentId: childAgentId });
-  });
-
-  it("keeps sessions_create out of child placement inheritance", async () => {
-    const { callGateway, place, result } = await spawnFromPlacedParent({ create: true, args: {} });
-
-    expect(place).not.toHaveBeenCalled();
-    expect(callGateway.mock.calls.map(([method]) => method)).not.toContain("agent");
-    for (const [, request] of callGateway.mock.calls) {
-      expect(request).not.toMatchObject({ worktree: true });
-    }
-    expect(result.details).not.toHaveProperty("placement");
   });
 
   it.each([

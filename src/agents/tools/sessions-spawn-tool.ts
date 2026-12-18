@@ -72,7 +72,6 @@ import {
 import { readSessionsSpawnCyberAccessProgram } from "./sessions-spawn-access-program.js";
 import { resolveSessionsSpawnAcpUnavailableMessage } from "./sessions-spawn-acp-availability.js";
 import { describeSessionsSpawnAgentId } from "./sessions-spawn-agent-id.js";
-import { readInheritedChildPlacement } from "./sessions-spawn-cloud.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { resolveSessionsSpawnThreadAvailability } from "./sessions-spawn-thread-availability.js";
 import { createSessionsSpawnToolSchema } from "./sessions-spawn-tool.schema.js";
@@ -240,19 +239,10 @@ export function createSessionsSpawnTool(
         if (params.groupId !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "groupId" requires collect=true.');
         }
-        const runtime = params.runtime === "acp" ? "acp" : "subagent";
-        const expectedParentSessionKey = opts?.agentSessionKey?.trim();
-        if (opts?.expectedParentSessionId && !expectedParentSessionKey) {
-          throw new Error("Exact parent session access requires a session key");
-        }
-        // A placed parent's delegated children run on its exact profile in a managed
-        // worktree, so they are visible; sessions_create keeps its own contract.
-        const inheritedPlacement =
-          runtime === "subagent" && params.placement === undefined && !opts?.independent
-            ? readInheritedChildPlacement(expectedParentSessionKey)
-            : undefined;
-        const visible = params.visible === true || inheritedPlacement !== undefined;
-        if (collect && (params.thread === true || visible || params.mode === "session")) {
+        if (
+          collect &&
+          (params.thread === true || params.visible === true || params.mode === "session")
+        ) {
           throw new ToolInputError(
             "sessions_spawn collect=true does not support thread, visible, or session mode.",
           );
@@ -286,6 +276,7 @@ export function createSessionsSpawnTool(
         }
         const taskName = taskNameResult.taskName;
         const label = readToolStringParam(params, "label") ?? "";
+        const runtime = params.runtime === "acp" ? "acp" : "subagent";
         if (runtime === "subagent" && opts?.delegatedToolPolicyUnavailable) {
           throw new ToolInputError(
             "This mediated tool surface cannot preserve the active delegated execution grant. Start the helper from a Gateway-side native tool surface.",
@@ -295,7 +286,7 @@ export function createSessionsSpawnTool(
         if (completionTarget !== undefined && completionTarget !== "parent") {
           throw new ToolInputError('sessions_spawn completionTarget must be "parent" or omitted.');
         }
-        if (completionTarget === "parent" && (runtime === "acp" || visible)) {
+        if (completionTarget === "parent" && (runtime === "acp" || params.visible === true)) {
           throw new ToolInputError(
             'sessions_spawn completionTarget="parent" requires a hidden native subagent run.',
           );
@@ -303,7 +294,7 @@ export function createSessionsSpawnTool(
         if (collect && runtime === "acp") {
           throw new ToolInputError('sessions_spawn collect=true supports runtime="subagent" only.');
         }
-        if (params.blind === true && (runtime === "acp" || visible)) {
+        if (params.blind === true && (runtime === "acp" || params.visible === true)) {
           throw new ToolInputError('blind=true requires a hidden runtime="subagent" child.');
         }
         const requestedAgentId = readToolStringParam(params, "agentId");
@@ -311,7 +302,7 @@ export function createSessionsSpawnTool(
           inheritedToolPolicySource: opts?.inheritedToolPolicySource,
           requesterAgentId,
           targetAgentId: requestedAgentId ? normalizeAgentId(requestedAgentId) : undefined,
-          visible,
+          visible: params.visible === true,
         });
         if (requesterPolicyError) {
           return jsonResult({ status: "forbidden", error: requesterPolicyError });
@@ -335,15 +326,15 @@ export function createSessionsSpawnTool(
               ? { ...result, role: requestedAgentId }
               : result,
           );
-        const visibleParams = inheritedPlacement
-          ? { ...params, visible: true, worktree: true }
-          : params;
+        const expectedParentSessionKey = opts?.agentSessionKey?.trim();
+        if (opts?.expectedParentSessionId && !expectedParentSessionKey) {
+          throw new Error("Exact parent session access requires a session key");
+        }
         const spawnVisible = async () => {
           const { maybeSpawnVisibleSession } = await loadVisibleSpawnModule();
           assertActive();
           return maybeSpawnVisibleSession({
-            raw: visibleParams,
-            inheritedPlacement,
+            raw: params,
             task,
             taskName,
             label,
@@ -366,7 +357,7 @@ export function createSessionsSpawnTool(
           });
         };
         const visibleResult =
-          visibleParams.visible === true && opts?.expectedParentSessionId
+          params.visible === true && opts?.expectedParentSessionId
             ? await runWithScopedSessionAccess({
                 cfg: effectiveConfig,
                 expectedSessionId: opts.expectedParentSessionId,

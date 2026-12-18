@@ -389,14 +389,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 placement,
                 placements: options.placements,
                 workspace,
-                ...(options.dispatchChild && options.waitForInitialPlacement
-                  ? {
-                      childPlacement: {
-                        dispatchChild: options.dispatchChild,
-                        waitForInitialPlacement: options.waitForInitialPlacement,
-                      },
-                    }
-                  : {}),
                 prepareAcceptedWorkspacePublication: options.prepareAcceptedWorkspacePublication,
                 publishAcceptedWorkspace: options.publishAcceptedWorkspace,
                 workspaceOperations: options.workspaceOperations,
