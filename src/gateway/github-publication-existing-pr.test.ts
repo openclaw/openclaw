@@ -482,6 +482,147 @@ describe("shared publication to a prepared original PR", () => {
   });
 
   it.each([
+    "rate limit",
+    "service unavailable",
+    "forbidden",
+    "not found",
+    "wrong target",
+    "moved remote head",
+    "retargeted base",
+    "wrong exact PR",
+    "exact PR unavailable",
+  ])("recovers an accepted named update after paginated lookup failure: %s", async (scenario) => {
+    const f = await unboundPublisherFork(true);
+    f.openPullRequests.unshift(
+      ...Array.from({ length: 100 }, (_, index) => ({
+        ...f.pr,
+        number: 1000 + index,
+        html_url: `https://github.com/openclaw/openclaw/pull/${1000 + index}`,
+      })),
+    );
+    f.afterPush(async () => {
+      throw Object.assign(new Error("Gateway stopping after accepted push"), {
+        name: "AbortError",
+      });
+    });
+    await expect(f.publish("interrupted-named-update", f.pr.html_url)).rejects.toThrow(
+      "Gateway stopping after accepted push",
+    );
+    f.afterPush(undefined);
+    const pending = (await f.coordinator.latestShared(f.publicationSession))!.result;
+    const headCommit = f.pr.head.sha;
+    expect(pending).toMatchObject({ status: "publishing" });
+    expect(f.readReceipt(pending.requestId)).toMatchObject({
+      head_commit: headCommit,
+      workspace_tree: await f.local.git("rev-parse", `${headCommit}^{tree}`),
+    });
+    await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Later unrequested work\n");
+    const before = await readPublicationWorktreeState(f.local);
+    const failures: string[] = [];
+    let offline = true;
+    let recoveringBranch = false;
+    if (scenario === "retargeted base") {
+      f.pr.base.ref = "release";
+    }
+    if (scenario === "wrong target") {
+      f.openPullRequests.pop();
+    }
+    overrideCommands((argv) => {
+      if (argv.includes("ls-remote")) {
+        recoveringBranch = true;
+        if (scenario === "moved remote head") {
+          return commandResult(`${f.originalHead}\trefs/heads/${f.pr.head.ref}\n`);
+        }
+      }
+      if (recoveringBranch && argv.includes(`repos/${f.baseRepo.full_name}/pulls/${f.pr.number}`)) {
+        if (scenario === "wrong exact PR") {
+          return commandResult(
+            JSON.stringify({
+              ...f.pr,
+              number: 8,
+              html_url: "https://github.com/openclaw/openclaw/pull/8",
+            }),
+          );
+        }
+        if (offline && scenario === "exact PR unavailable") {
+          failures.push("exact PR");
+          return {
+            ...commandResult("", 1),
+            stderr: Buffer.from("gh: Service Unavailable (HTTP 503)"),
+          };
+        }
+      }
+      const endpoint = argv.find(
+        (arg) => arg.includes("/pulls?") && arg.endsWith("&per_page=100&page=2"),
+      );
+      if (
+        !offline ||
+        !endpoint ||
+        !["rate limit", "service unavailable", "forbidden", "not found"].includes(scenario)
+      ) {
+        return undefined;
+      }
+      failures.push(endpoint);
+      const reason =
+        scenario === "rate limit"
+          ? "gh: API rate limit exceeded (HTTP 403)"
+          : scenario === "service unavailable"
+            ? "gh: Service Unavailable (HTTP 503)"
+            : scenario === "forbidden"
+              ? "gh: Forbidden (HTTP 403)"
+              : "gh: Not Found (HTTP 404)";
+      return { ...commandResult("", 1), stderr: Buffer.from(reason) };
+    });
+    const restarted = f.restart();
+    await restarted.resumeSessionRequests();
+    if (["rate limit", "service unavailable", "exact PR unavailable"].includes(scenario)) {
+      const duringOutage = await restarted.readAsync(pending.requestId);
+      expect(duringOutage, JSON.stringify(duringOutage)).toMatchObject({
+        requestId: pending.requestId,
+        status: "publishing",
+      });
+      offline = false;
+      await restarted.resumeSessionRequests();
+      const recovered = await restarted.readAsync(pending.requestId);
+      expect(recovered, JSON.stringify(recovered)).toMatchObject({
+        requestId: pending.requestId,
+        status: "published",
+        url: f.pr.html_url,
+        headCommit,
+      });
+    } else {
+      expect(await restarted.readAsync(pending.requestId)).toMatchObject({
+        requestId: pending.requestId,
+        status: "failed",
+        code:
+          scenario === "moved remote head"
+            ? "workspace_changed"
+            : scenario === "retargeted base"
+              ? "push_rejected"
+              : "github_rejected",
+      });
+    }
+    if (
+      [
+        "rate limit",
+        "service unavailable",
+        "forbidden",
+        "not found",
+        "exact PR unavailable",
+      ].includes(scenario)
+    ) {
+      expect(failures).toHaveLength(1);
+    }
+    expect((await restarted.latestShared(f.publicationSession))!.result.requestId).toBe(
+      pending.requestId,
+    );
+    expect(f.pr.head.sha).toBe(headCommit);
+    expect(await f.local.git("show", `${headCommit}:continued.txt`)).toBe("Guest continuation");
+    expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+    f.expectWrites(1);
+  });
+
+  it.each([
     "missing",
     "closed",
     "head branch",

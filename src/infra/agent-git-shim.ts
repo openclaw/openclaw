@@ -21,6 +21,17 @@ while :; do
 done
 `;
 
+const SHARED_PACK_DEFAULTS = `
+        case $remote_settings in *'
+core.packedgitwindowsize '*) ;;
+          *) set -- -c core.packedGitWindowSize=32m "$@" ;;
+        esac
+        case $remote_settings in *'
+core.packedgitlimit '*) ;;
+          *) set -- -c core.packedGitLimit=256m "$@" ;;
+        esac
+`;
+
 export const AGENT_GIT_SHIM = `
 if [ ! -x "$git" ]; then
   wrapper_bin=\${0%/*}
@@ -232,7 +243,6 @@ query_repository() {
   shift "$tail_count"
   case $query in
     projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
-    object_dir) "$git" "$@" rev-parse --path-format=absolute --git-path objects 2>/dev/null ;;
     pre_commit_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/pre-commit 2>/dev/null ;;
     shared)
       common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
@@ -361,6 +371,9 @@ EOF
         resolve_fetch_path "$@" || return 1
         if is_fetch_bundle "$@"; then
           [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
+          if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -z "$fetch_stdin" ]; then
+            ref_walk=bundle
+          fi
           continue
         fi
         case $remote in -*)
@@ -437,7 +450,11 @@ EOF
       # A have commit implies its blobs exist. For known missing blobs that can
       # suppress explicit wants; blob-only roots need no history negotiation.
       case $query in
-        fetch) set -- "$@" -c fetch.negotiationAlgorithm=consecutive fetch --filter=blob:none ;;
+        fetch)
+          if [ "$log_repository" != shared ]; then
+            ${SHARED_PACK_DEFAULTS}
+          fi
+          set -- "$@" -c fetch.negotiationAlgorithm=consecutive fetch --filter=blob:none ;;
         fetch_blobs) set -- "$@" -c fetch.negotiationAlgorithm=noop fetch --filter=blob:none ;;
         fetch_checkout_blobs) set -- "$@" fetch --refetch --no-prune --no-prune-tags --no-write-commit-graph --refmap= ;;
       esac
@@ -845,10 +862,10 @@ filter_local_prefetch() {
   '
 }
 handle_prefetch_git() {
-  objects=$GIT_EXEC_PATH/.objects-$PPID
+  common=$GIT_EXEC_PATH/.common-$PPID
   PATH=\${PATH#"$GIT_EXEC_PATH":}
   unset GIT_EXEC_PATH
-  if is_lazy_blob_fetch "$@" && [ -L "$objects" ]; then
+  if is_lazy_blob_fetch "$@" && [ -L "$common" ]; then
     chunk=$(
       count=0
       while [ "$count" -le 2048 ] && IFS= read -r oid; do
@@ -860,7 +877,12 @@ handle_prefetch_git() {
     chunk=\${chunk%.}
     if missing=$(filter_local_prefetch); then
       [ -n "$missing" ] || exit 0
-      printf '%s\\n' "$missing" | "$git" "$@"
+      # Git can walk every ref to check connectivity. Only wait after consuming the batch.
+      printf '%s\\n' "$missing" | {
+        command=fetch
+        pace_shared_walk "$@"
+        exec "$git" "$@"
+      }
       exit $?
     fi
     { printf '%s' "$chunk"; command -p cat; } | "$git" "$@"
@@ -1052,6 +1074,26 @@ EOF
 $expressions
 EOF
 }
+zero_context_show() {
+  [ "$command" = show ] || return 1
+  shift "$global_count"
+  shift
+  # Only opt in a single full object ID with an explicit zero-context patch.
+  # Unknown options may consume the next argument or suppress the patch.
+  show_zero=
+  show_oid=
+  for arg do
+    case $arg in
+      -U0|--unified=0) show_zero=1 ;;
+      --format=*|--pretty=*|--no-color|-p|--patch) ;;
+      *[!0-9a-fA-F]*) return 1 ;;
+      *)
+        [ -z "$show_oid" ] || return 1
+        case \${#arg} in 40|64) show_oid=1 ;; *) return 1 ;; esac ;;
+    esac
+  done
+  [ "$show_zero$show_oid" = 11 ]
+}
 detached_target() {
   shift "$global_count"
   [ "$#" = 3 ] || return 1
@@ -1122,14 +1164,13 @@ check_local_prefetch() {
   if [ "$command" = commit ]; then
     hook=$(query_repository pre_commit_hook "$@") && [ -f "$hook" ] && [ -x "$hook" ] || return 0
   fi
-  objects=$(query_repository object_dir "$@") || return 0
   if prepare_prefetch_helpers; then
     GIT_EXEC_PATH=$helper_dir PATH=$native_exec_path:$PATH \\
       /bin/sh -c '
-        command -p ln -s "$1" "$GIT_EXEC_PATH/.objects-$$" 2>/dev/null || :
+        command -p ln -s "$1" "$GIT_EXEC_PATH/.common-$$" 2>/dev/null || :
         shift
         exec "$@"
-      ' sh "$objects" "$git" "$@"
+      ' sh "$common" "$git" "$@"
   else
     "$git" "$@"
   fi
@@ -1150,17 +1191,12 @@ if ! is_probe "$@"; then
     log_max_parents=
     log_tips=
     if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
-    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ]; then
+    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] || zero_context_show "$@"; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
-        case $remote_settings in *'
-core.packedgitwindowsize '*) ;;
-          *) set -- -c core.packedGitWindowSize=32m "$@"; global_count=$((global_count + 2)) ;;
-        esac
-        case $remote_settings in *'
-core.packedgitlimit '*) ;;
-          *) set -- -c core.packedGitLimit=256m "$@"; global_count=$((global_count + 2)) ;;
-        esac
+        before_pack_defaults=$#
+        ${SHARED_PACK_DEFAULTS}
+        global_count=$((global_count + $# - before_pack_defaults))
       else
         log_repository=other
       fi
@@ -1180,7 +1216,7 @@ core.packedgitlimit '*) ;;
     fi
     case $verb in log|blame|show|diff|merge-tree|grep) prepare_content_search "$@" ;; esac
   fi
-  case $command in commit|rebase) check_local_prefetch "$@" ;; esac
+  case $command in commit|rebase|merge) check_local_prefetch "$@" ;; esac
   if [ "$projection_fetch" = 1 ]; then fetch_defaults "$@" || exit 2; fi
   if [ "$shallow_change" = 1 ] || [ -n "$fetch_depth" ]; then
     check_shared_shallow "$@" || exit 2
@@ -1201,9 +1237,11 @@ core.packedgitlimit '*) ;;
     while [ "$tail_count" -gt 0 ]; do
       set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
     done
-    exec "$git" "$@"
   fi
-  if [ "$ref_walk" = 1 ]; then
+  if [ "$ref_walk" = bundle ]; then
+    ${SHARED_PACK_DEFAULTS}
+    pace_shared_walk "$@"
+  elif [ "$ref_walk" = 1 ]; then
     if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
       pace_shared_walk "$@"
     fi

@@ -110,13 +110,14 @@ export async function prepareGitHubPublicationTarget(params: {
       env: params.identity.env,
       assertCurrent: params.assertCurrent ?? (() => {}),
       unavailable,
-      requireSuccess: true,
+      requireSuccess: false,
     });
     for (const owner of new Set([target.push.owner, params.identity.account.login])) {
       const head = encodeURIComponent(`${owner}:${branch}`);
       for (let page = 1; ; page += 1) {
         const pulls = await read(
           `repos/${repository}/pulls?head=${head}&state=open&per_page=100&page=${page}`,
+          { requireResponse: true },
         );
         if (!Array.isArray(pulls)) {
           throw unavailable();

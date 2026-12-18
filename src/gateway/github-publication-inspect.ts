@@ -32,7 +32,10 @@ import {
 } from "./github-publication-availability.js";
 import { findGitHubPullRequestContributor } from "./github-publication-contributors.js";
 import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
-import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
+import {
+  createGitHubPublicationJsonReader,
+  GitHubPublicationReadUnavailableError,
+} from "./github-publication-json-read.js";
 import {
   requestGitHubBranchRebase,
   type GitHubToolRebaseParams,
@@ -372,8 +375,11 @@ export async function inspectOwnGitHubPullRequest(params: {
             inspected.assertIdentityCurrent();
           },
         }));
-      } catch {
+      } catch (error) {
         assertRequester();
+        if (error instanceof GitHubPublicationReadUnavailableError) {
+          throw error;
+        }
       }
     }
   }
@@ -536,7 +542,8 @@ export async function readOwnGitHubPullRequest(params: {
       (await hasAccess(repository, accountId, user.login, write))
     );
   };
-  const baseRepository = repositoryFacts(await read(`repos/${target.repository}`));
+  const readRequired = (endpoint: string) => read(endpoint, { requireResponse: true });
+  const baseRepository = repositoryFacts(await readRequired(`repos/${target.repository}`));
   let linkedIds = admittedIds;
   if (baseRepository.private && !operatorWrite) {
     linkedIds = [];
@@ -549,7 +556,7 @@ export async function readOwnGitHubPullRequest(params: {
       throw unavailable();
     }
   }
-  const pr = await read(`repos/${baseRepository.name}/pulls/${target.number}`);
+  const pr = await readRequired(`repos/${baseRepository.name}/pulls/${target.number}`);
   const ownPublication =
     publication !== undefined &&
     isRecord(pr) &&
@@ -581,7 +588,7 @@ export async function readOwnGitHubPullRequest(params: {
     headRepository =
       candidate.id === baseRepository.id
         ? baseRepository
-        : repositoryFacts(await read(`repos/${candidate.name}`));
+        : repositoryFacts(await readRequired(`repos/${candidate.name}`));
     if (
       headRepository.id !== candidate.id ||
       headRepository.name !== candidate.name ||

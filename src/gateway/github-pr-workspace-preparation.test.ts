@@ -995,6 +995,138 @@ describe("existing PR preparation through the registered agent action", () => {
     },
   );
 
+  it.each([
+    "repository rate limit",
+    "pull request unavailable",
+    "forbidden",
+    "not found",
+    "wrong human",
+    "imported source",
+  ])(
+    "recovers an accepted unlinked continuation after source proof failure: %s",
+    async (scenario) => {
+      const f = await continuationFixture();
+      const destination = await f.createSession();
+      expect(await destination.invoke()).toMatchObject({ status: "bound" });
+      expect(destination.read().worktree?.githubPullRequest?.origin).toBe("external-pr");
+      await fs.writeFile(path.join(destination.cwd, "continued.txt"), "Accepted continuation\n");
+      const transport = mocks.runCommand.getMockImplementation()!;
+      let stopped = false;
+      let offline = false;
+      const failures: string[] = [];
+      mocks.runCommand.mockImplementation(async (argv: string[], options) => {
+        const endpoint = argv.find((arg) => arg.startsWith("repos/"));
+        const requiredRead =
+          scenario === "repository rate limit"
+            ? `repos/${f.pr.base.repo.full_name}`
+            : `repos/${f.pr.base.repo.full_name}/pulls/${f.pr.number}`;
+        if (
+          offline &&
+          endpoint === requiredRead &&
+          argv.includes("GET") &&
+          !argv.includes("--jq") &&
+          scenario !== "wrong human" &&
+          scenario !== "imported source"
+        ) {
+          failures.push(endpoint);
+          const reason =
+            scenario === "repository rate limit"
+              ? "gh: API rate limit exceeded (HTTP 403)"
+              : scenario === "pull request unavailable"
+                ? "gh: Service Unavailable (HTTP 503)"
+                : scenario === "forbidden"
+                  ? "gh: Forbidden (HTTP 403)"
+                  : "gh: Not Found (HTTP 404)";
+          return { ...commandResult("", 1), stderr: Buffer.from(reason) };
+        }
+        const result = await transport(argv, options);
+        if (!stopped && argv.includes("push")) {
+          stopped = true;
+          throw Object.assign(new Error("Gateway stopping after accepted continuation"), {
+            name: "AbortError",
+          });
+        }
+        return result;
+      });
+      await expect(f.publish(destination, "interrupted-continuation")).rejects.toThrow(
+        "Gateway stopping after accepted continuation",
+      );
+      const session = {
+        agentId: destination.agentId,
+        sessionKey: destination.sessionKey,
+        sessionId: destination.sessionId,
+      };
+      const pending = (await f.coordinator.latestShared(session))!.result;
+      const headCommit = f.pr.head.sha;
+      expect(pending).toMatchObject({ status: "publishing" });
+      expect(f.readReceipt(pending.requestId)).toMatchObject({ head_commit: headCommit });
+      await fs.writeFile(path.join(destination.cwd, "continued.txt"), "Later unrequested work\n");
+      const snapshot = async () => ({
+        head: await destination.git("rev-parse", "HEAD"),
+        index: await fs.readFile(
+          path.resolve(destination.cwd, await destination.git("rev-parse", "--git-path", "index")),
+        ),
+        diff: await destination.git("--no-optional-locks", "diff", "HEAD"),
+      });
+      const before = await snapshot();
+      if (scenario === "wrong human") {
+        f.replaceRequesterSnapshot(
+          f.published.requestId,
+          JSON.stringify({
+            ...f.readRequester(f.published.requestId),
+            actor: { kind: "operator", profileId: f.maintainerProfile },
+          }),
+        );
+        expect(f.readRequester(f.published.requestId)).toMatchObject({
+          actor: { kind: "operator", profileId: f.maintainerProfile },
+        });
+      } else if (scenario === "imported source") {
+        await patchSessionEntryCore(f.session, (entry) => ({
+          worktree: {
+            ...entry.worktree!,
+            githubPullRequest: { ...entry.worktree!.githubPullRequest!, origin: "external-pr" },
+          },
+        }));
+      }
+      offline = true;
+      const restarted = f.restart();
+      await restarted.resumeSessionRequests();
+      if (scenario === "repository rate limit" || scenario === "pull request unavailable") {
+        const duringOutage = await restarted.readAsync(pending.requestId);
+        expect(duringOutage, JSON.stringify(duringOutage)).toMatchObject({
+          requestId: pending.requestId,
+          status: "publishing",
+        });
+        offline = false;
+        await restarted.resumeSessionRequests();
+        const recovered = await restarted.readAsync(pending.requestId);
+        expect(recovered, JSON.stringify(recovered)).toMatchObject({
+          requestId: pending.requestId,
+          status: "published",
+          url: f.pr.html_url,
+          headCommit,
+        });
+      } else {
+        expect(await restarted.readAsync(pending.requestId)).toMatchObject({
+          requestId: pending.requestId,
+          status: "failed",
+          code: "identity_changed",
+        });
+      }
+      if (scenario !== "wrong human" && scenario !== "imported source") {
+        expect(failures).toHaveLength(1);
+      }
+      expect((await restarted.latestShared(session))!.result.requestId).toBe(pending.requestId);
+      expect(f.pr.head.sha).toBe(headCommit);
+      expect(await destination.git("show", `${headCommit}:continued.txt`)).toBe(
+        "Accepted continuation",
+      );
+      expect(await snapshot()).toEqual(before);
+      expect(f.pushes).toHaveLength(1);
+      expect(f.mutations).toEqual([]);
+    },
+  );
+
   it("continues the creator's later publication from another person's writable conversation", async () => {
     const f = await continuationFixture();
     const shared = await f.createSession("maintainer");

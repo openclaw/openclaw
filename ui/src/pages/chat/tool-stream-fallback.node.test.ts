@@ -630,6 +630,37 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.compactionClearTimer).toBeNull();
   });
 
+  it("ignores a foreign Matrix DM thread compaction start", () => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const host = createTimedHost({ sessionKey });
+
+    emitOperation(host, "operation-1", "start", sessionKey.replace("$Ab", "$ab"));
+
+    expect(host.compactionStatus).toBeNull();
+    expect(host.compactionClearTimer).toBeNull();
+
+    emitOperation(host, "operation-1", "start", sessionKey);
+    expect(host.compactionStatus).toMatchObject({ phase: "active", runId: "operation-1" });
+    expect(host.compactionClearTimer).not.toBeNull();
+  });
+
+  it("ignores a foreign Matrix DM thread compaction end", () => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const host = createTimedHost({ sessionKey });
+    emitOperation(host, "foreign-operation", "end", sessionKey.replace("$Ab", "$ab"), {
+      completed: true,
+    });
+
+    expect(host.compactionStatus).toBeNull();
+    expect(host.compactionClearTimer).toBeNull();
+
+    emitOperation(host, "operation-1", "start", sessionKey);
+    expect(host.compactionStatus).toMatchObject({ phase: "active", runId: "operation-1" });
+    emitOperation(host, "operation-1", "end", sessionKey, { completed: true });
+    expect(host.compactionStatus).toMatchObject({ phase: "complete", runId: "operation-1" });
+    expect(host.compactionClearTimer).toBeNull();
+  });
+
   it("ignores selected-global session operation compaction for another agent", () => {
     const host = createTimedHost({
       sessionKey: "global",

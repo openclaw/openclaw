@@ -89,6 +89,7 @@ type SessionTranscriptHydrationReader = {
   readCohort?: (
     selection: NonNullable<SessionEntryCohortRequest["transcript"]>,
     consume: (prepared: PreparedSessionTranscriptHydration) => void,
+    readBeforeWriteSettlement?: boolean,
   ) => Promise<void>;
   readCurrentTurnEntry: (
     request: SessionTranscriptCurrentTurnEntryRequest,
@@ -425,7 +426,7 @@ export function prepareSessionTranscriptHydration(
     );
   };
   const readCohort: SessionTranscriptHydrationReader["readCohort"] = contextLimits
-    ? (selection, consume) => {
+    ? (selection, consume, readBeforeWriteSettlement) => {
         return withSessionTranscriptReadSource(
           target,
           async ({ scope, resolved, owner, expectedIdentity, assertCurrent: assertSource }) => {
@@ -468,6 +469,7 @@ export function prepareSessionTranscriptHydration(
                   assertSource,
                   signal,
                   "history.hydration",
+                  readBeforeWriteSettlement,
                 ),
             );
           },
