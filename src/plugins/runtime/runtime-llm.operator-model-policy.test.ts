@@ -513,11 +513,16 @@ describe("operator model policy on plugin completions", () => {
         runWithPluginSessionWorkAuthority(borrowed, () =>
           asOperator(
             authority,
-            () =>
-              withPluginRuntimeGatewayRequestScope(
-                { ...getPluginRuntimeGatewayRequestScope(), context: borrowed.context, pluginId },
+            () => {
+              const scope = getPluginRuntimeGatewayRequestScope();
+              if (!scope) {
+                throw new Error("Expected the admitted request scope.");
+              }
+              return withPluginRuntimeGatewayRequestScope(
+                { ...scope, context: borrowed.context, pluginId },
                 () => llm.complete(params),
-              ),
+              );
+            },
             "request",
           ),
         ),
