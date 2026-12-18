@@ -29,9 +29,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -2107,12 +2105,9 @@ class GatewaySessionInvokeTest {
       bootstrapToken = bootstrapToken,
       password = null,
       options =
-        GatewayConnectOptions(
+        gatewayTestConnectOptions(
           role = role,
           scopes = scopes,
-          caps = emptyList(),
-          commands = emptyList(),
-          permissions = emptyMap(),
           client =
             GatewayClientInfo(
               id = "openclaw-android-test",
@@ -2231,27 +2226,13 @@ class GatewaySessionInvokeTest {
               return onHttpRequest?.invoke(request) ?: MockResponse().setResponseCode(404)
             }
             onHandshake?.invoke(request)
-            return MockResponse().withWebSocketUpgrade(
-              object : WebSocketListener() {
-                override fun onOpen(
-                  webSocket: WebSocket,
-                  response: Response,
-                ) {
-                  webSocket.send(challengeFrame)
-                }
-
-                override fun onMessage(
-                  webSocket: WebSocket,
-                  text: String,
-                ) {
-                  val frame = json.parseToJsonElement(text).jsonObject
-                  if (frame["type"]?.jsonPrimitive?.content != "req") return
-                  val id = frame["id"]?.jsonPrimitive?.content ?: return
-                  val method = frame["method"]?.jsonPrimitive?.content ?: return
-                  onRequestFrame(webSocket, id, method, frame)
-                }
-              },
-            )
+            return gatewayWebSocketUpgrade({ challengeFrame }) { webSocket, text ->
+              val frame = json.parseToJsonElement(text).jsonObject
+              if (frame["type"]?.jsonPrimitive?.content != "req") return@gatewayWebSocketUpgrade
+              val id = frame["id"]?.jsonPrimitive?.content ?: return@gatewayWebSocketUpgrade
+              val method = frame["method"]?.jsonPrimitive?.content ?: return@gatewayWebSocketUpgrade
+              onRequestFrame(webSocket, id, method, frame)
+            }
           }
         }
       start()

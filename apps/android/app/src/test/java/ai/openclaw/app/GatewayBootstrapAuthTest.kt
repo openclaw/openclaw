@@ -22,6 +22,7 @@ import ai.openclaw.app.gateway.GatewayTlsProbeFailure
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
 import ai.openclaw.app.gateway.GatewayTlsTestObservation
 import ai.openclaw.app.gateway.gatewayTlsTestFixture
+import ai.openclaw.app.gateway.gatewayWebSocketUpgrade
 import ai.openclaw.app.gateway.tlsTestCauses
 import ai.openclaw.app.node.ConnectionManager
 import ai.openclaw.app.node.InvokeDispatcher
@@ -1544,23 +1545,9 @@ class GatewayBootstrapAuthTest {
       prefs.setManualTls(false)
       val connectFrame = CompletableDeferred<JsonObject>()
       gatewayServer.enqueue(
-        MockResponse().withWebSocketUpgrade(
-          object : WebSocketListener() {
-            override fun onOpen(
-              webSocket: WebSocket,
-              response: Response,
-            ) {
-              webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"foreground-handshake","ts":1700000000123}}""")
-            }
-
-            override fun onMessage(
-              webSocket: WebSocket,
-              text: String,
-            ) {
-              connectFrame.complete(Json.parseToJsonElement(text).jsonObject)
-            }
-          },
-        ),
+        gatewayWebSocketUpgrade({ """{"type":"event","event":"connect.challenge","payload":{"nonce":"foreground-handshake","ts":1700000000123}}""" }) { _, text ->
+          connectFrame.complete(Json.parseToJsonElement(text).jsonObject)
+        },
       )
       val endpoint = gatewayEndpoint()
       prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
@@ -2635,23 +2622,9 @@ class GatewayBootstrapAuthTest {
       neutralizeColdStartAutoConnect(runtime)
       val connectFrame = CompletableDeferred<JsonObject>()
       gatewayServer.enqueue(
-        MockResponse().withWebSocketUpgrade(
-          object : WebSocketListener() {
-            override fun onOpen(
-              webSocket: WebSocket,
-              response: Response,
-            ) {
-              webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"bootstrap-test","ts":1700000000123}}""")
-            }
-
-            override fun onMessage(
-              webSocket: WebSocket,
-              text: String,
-            ) {
-              connectFrame.complete(Json.parseToJsonElement(text).jsonObject)
-            }
-          },
-        ),
+        gatewayWebSocketUpgrade({ """{"type":"event","event":"connect.challenge","payload":{"nonce":"bootstrap-test","ts":1700000000123}}""" }) { _, text ->
+          connectFrame.complete(Json.parseToJsonElement(text).jsonObject)
+        },
       )
       val endpoint = gatewayEndpoint()
       val auth = auth(bootstrapToken = "bootstrap")
