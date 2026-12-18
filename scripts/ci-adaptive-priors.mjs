@@ -268,16 +268,23 @@ export async function restoreCiAdaptivePriors(options = {}) {
         continue;
       }
       stage = "prior-artifact-list";
-      const artifacts = await read(`actions/runs/${run.id}/artifacts?per_page=100`);
-      if (
-        !Array.isArray(artifacts.artifacts) ||
-        artifacts.total_count !== artifacts.artifacts.length
-      ) {
-        bundle.fallbackReasons.push("prior-artifact-unavailable");
-        firstArtifactFailure ??= describeRestoreFailure(
-          "prior-artifact-list",
-          new PriorRestoreError("artifact-list-incomplete"),
+      let artifacts;
+      try {
+        artifacts = await read(`actions/runs/${run.id}/artifacts?per_page=100`);
+        requirePrior(
+          Array.isArray(artifacts.artifacts) &&
+            artifacts.total_count === artifacts.artifacts.length,
+          "artifact-list-incomplete",
         );
+      } catch (error) {
+        if (
+          Date.now() >= deadline ||
+          (error instanceof PriorRestoreError && [401, 403, 429].includes(error.status))
+        ) {
+          throw error;
+        }
+        bundle.fallbackReasons.push("prior-artifact-unavailable");
+        firstArtifactFailure ??= describeRestoreFailure("prior-artifact-list", error);
         continue;
       }
       const matches = artifacts.artifacts.filter(
@@ -309,54 +316,48 @@ export async function restoreCiAdaptivePriors(options = {}) {
         }
         try {
           const producerJobId = artifact.name.match(/-job-([0-9]+)$/u)?.[1];
-          const { archiveBytes, artifactMetadata, workflowRun } =
-            await downloadActionsArtifactArchive({
-              token,
-              fetchImpl: (input, init) => {
-                const url = input instanceof Request ? input.url : String(input);
-                if (
-                  url ===
-                  `https://api.github.com/repos/${repository}/actions/artifacts/${artifact.id}/zip`
-                ) {
-                  requirePrior(downloads < MAX_ARCHIVES, "archive-budget-exhausted");
-                  downloads++;
-                }
-                return fetchImpl(input, init);
-              },
-              deadlineMs: deadline,
-              timeoutMs: 10_000,
-              retryAttempts: 1,
-              maxArchiveBytes: MAX_ARCHIVE_BYTES,
-              expected: {
-                repository,
-                artifactId: artifact.id,
-                artifactName: artifact.name,
-                artifactDigest: artifact.digest,
-                artifactSizeBytes: artifact.size_in_bytes,
-                runId: run.id,
-                runAttempt: run.run_attempt,
-                workflowSha: run.head_sha,
-                workflowPath: ".github/workflows/ci.yml",
-                workflowEvent: "schedule",
-                workflowHeadBranch: "main",
-                runStatePolicy: producerJobId
-                  ? "completed-producer-before-cutoff"
-                  : "completed-success-or-failure",
-                ...(producerJobId
-                  ? {
-                      producerJobId: Number(producerJobId),
-                      producerStepName: "Upload adaptive CI observations",
-                      publishedBefore: current.created_at,
-                    }
-                  : {}),
-              },
-            });
-          requirePrior(
-            artifactMetadata.created_at === artifact.created_at &&
-              (producerJobId ||
-                (time(workflowRun.updated_at) && Date.parse(workflowRun.updated_at) < cutoff)),
-            "prior-created-after-cutoff",
-          );
+          const { archiveBytes } = await downloadActionsArtifactArchive({
+            token,
+            fetchImpl: (input, init) => {
+              const url = input instanceof Request ? input.url : String(input);
+              if (
+                url ===
+                `https://api.github.com/repos/${repository}/actions/artifacts/${artifact.id}/zip`
+              ) {
+                requirePrior(downloads < MAX_ARCHIVES, "archive-budget-exhausted");
+                downloads++;
+              }
+              return fetchImpl(input, init);
+            },
+            deadlineMs: deadline,
+            timeoutMs: 10_000,
+            retryAttempts: 1,
+            maxArchiveBytes: MAX_ARCHIVE_BYTES,
+            expected: {
+              repository,
+              artifactId: artifact.id,
+              artifactName: artifact.name,
+              artifactDigest: artifact.digest,
+              artifactSizeBytes: artifact.size_in_bytes,
+              artifactCreatedAt: artifact.created_at,
+              publishedBefore: current.created_at,
+              runId: run.id,
+              runAttempt: run.run_attempt,
+              workflowSha: run.head_sha,
+              workflowPath: ".github/workflows/ci.yml",
+              workflowEvent: "schedule",
+              workflowHeadBranch: "main",
+              runStatePolicy: producerJobId
+                ? "completed-producer-before-cutoff"
+                : "completed-success-or-failure",
+              ...(producerJobId
+                ? {
+                    producerJobId: Number(producerJobId),
+                    producerStepName: "Upload adaptive CI observations",
+                  }
+                : {}),
+            },
+          });
           const files = inspectActionsArtifactZipWithPolicy(archiveBytes, {
             minEntries: 1,
             maxEntries: 4,

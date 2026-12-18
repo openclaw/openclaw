@@ -299,9 +299,9 @@ describe("adaptive CI prior restore", () => {
     expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
   });
 
-  it.each([false, true])(
-    "continues to older evidence after ineligible producers (incomplete list=%s)",
-    async (incomplete) => {
+  it.each(["unfinished", "incomplete", "unavailable", "changed-metadata"])(
+    "continues to older evidence after ineligible producers: %s",
+    async (reason) => {
       const older = fixture();
       const newer = fixture({
         artifacts: 3,
@@ -309,17 +309,30 @@ describe("adaptive CI prior restore", () => {
         status: "in_progress",
         conclusion: null,
         producerJobId: 1000,
-        producerJob: { completed_at: later },
+        producerJob: {
+          completed_at:
+            reason === "unfinished" ? later : new Date(Date.parse(earlier) + 10_000).toISOString(),
+        },
       });
       const fetchImpl: typeof fetch = async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input);
         if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
           return Response.json({ workflow_runs: [newer.run, older.run] });
         }
-        if (incomplete && url.pathname.endsWith("/actions/runs/21/artifacts")) {
+        if (reason === "unavailable" && url.pathname.endsWith("/actions/runs/21/artifacts")) {
+          return new Response("not found", { status: 404 });
+        }
+        if (reason === "incomplete" && url.pathname.endsWith("/actions/runs/21/artifacts")) {
           return Response.json({
             artifacts: Array(100).fill(newer.artifacts[0]),
             total_count: 101,
+          });
+        }
+        if (reason === "changed-metadata" && /\/actions\/artifacts\/20[0-2]$/u.test(url.pathname)) {
+          const id = Number(url.pathname.split("/").at(-1));
+          return Response.json({
+            ...newer.artifacts.find((artifact) => artifact.id === id),
+            created_at: new Date(Date.parse(earlier) + 1000).toISOString(),
           });
         }
         return /\/actions\/(?:runs\/21\/|artifacts\/20[0-2](?:\/|$)|jobs\/100[0-2]$)/u.test(
@@ -333,7 +346,7 @@ describe("adaptive CI prior restore", () => {
       expect(bundle.candidates.every((candidate) => candidate.runId === 20)).toBe(true);
       expect(bundle.restoreFailure).toBeNull();
       expect(newer.requests.filter((request) => request.includes("/actions/jobs/"))).toHaveLength(
-        incomplete ? 0 : 2,
+        reason === "unfinished" ? 2 : 0,
       );
       expect(newer.requests.some((request) => request.endsWith("/zip"))).toBe(false);
       expect(older.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(1);
@@ -349,6 +362,7 @@ describe("adaptive CI prior restore", () => {
       expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl })).candidates).toEqual(
         [],
       );
+      expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
     }
   });
 

@@ -682,6 +682,14 @@ function requireArtifactIdentity(expected) {
     artifactId,
     artifactName,
     artifactSizeBytes,
+    ...(expected.artifactCreatedAt === undefined
+      ? {}
+      : {
+          artifactCreatedAt: assertTrimmedString(
+            expected.artifactCreatedAt,
+            "artifact creation time",
+          ),
+        }),
     repository,
     runId,
     workflowSha,
@@ -709,7 +717,7 @@ function requireExpectedBinding(params) {
     throw new Error(`Unsupported workflow run-state policy: ${runStatePolicy}`);
   }
   const publishedBefore =
-    runStatePolicy === "completed-producer-before-cutoff"
+    expected.publishedBefore !== undefined || runStatePolicy === "completed-producer-before-cutoff"
       ? assertTrimmedString(expected.publishedBefore, "artifact publication cutoff")
       : undefined;
   if (publishedBefore !== undefined && !Number.isFinite(Date.parse(publishedBefore))) {
@@ -765,6 +773,8 @@ export function validateArtifactMetadata(artifact, expected) {
     (expected.artifactExpiresAt !== undefined &&
       artifact.expires_at !== expected.artifactExpiresAt) ||
     artifact.digest !== expected.artifactDigest ||
+    (expected.artifactCreatedAt !== undefined &&
+      artifact.created_at !== expected.artifactCreatedAt) ||
     artifact.workflow_run?.id !== expected.runId ||
     artifact.workflow_run?.head_sha !== expected.workflowSha
   ) {
@@ -798,6 +808,14 @@ export function validateActionsArtifactBinding(params) {
   } else if (expected.runStatePolicy === "completed-success-or-failure") {
     if (run.status !== "completed" || !["success", "failure"].includes(run.conclusion)) {
       throw new Error("Observation workflow attempt must be completed successfully or failed.");
+    }
+    if (
+      expected.publishedBefore &&
+      (typeof run.updated_at !== "string" ||
+        !Number.isFinite(Date.parse(run.updated_at)) ||
+        Date.parse(run.updated_at) >= Date.parse(expected.publishedBefore))
+    ) {
+      throw new Error("Observation workflow must finish before the consumer starts.");
     }
   } else if (expected.runStatePolicy === "completed-producer-before-cutoff") {
     const active = run.status === "in_progress" && run.conclusion === null;
