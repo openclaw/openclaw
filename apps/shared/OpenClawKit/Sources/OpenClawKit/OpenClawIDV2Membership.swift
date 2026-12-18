@@ -69,7 +69,7 @@ extension OpenClawIDV2Channel {
             _ = try fields["audience"]!.fields(["kind", "value"])
         case "inviteNode": _ = try params.fields(base.union(["label", "expiresAtMs"]))
         case "deny", "revokeInvite": _ = try params.fields(base.union(["inviteId"]))
-        case "removeMember": _ = try params.fields(base.union(["accountId"]))
+        case "removeMember", "clearMemberKit": _ = try params.fields(base.union(["accountId"]))
         case "setRole": _ = try params.fields(base.union(["accountId", "role"]))
         case "removeDevice", "removeNode": _ = try params.fields(base.union(["peerKey"]))
         case "setRecoveryKey":

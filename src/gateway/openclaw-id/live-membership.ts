@@ -56,6 +56,7 @@ const change = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("approve"), ...base, inviteId: id, code: id }),
   z.strictObject({ action: z.enum(["deny", "revokeInvite"]), ...base, inviteId: id }),
   z.strictObject({ action: z.literal("removeMember"), ...base, accountId: id }),
+  z.strictObject({ action: z.literal("clearMemberKit"), ...base, accountId: id }),
   z.strictObject({ action: z.literal("setRole"), ...base, accountId: id, role: roleSchema }),
   z.strictObject({ action: z.enum(["removeDevice", "removeNode"]), ...base, peerKey: peer }),
   z.strictObject({
@@ -502,16 +503,18 @@ export function createLiveMembership(owner: {
           subjects = subjects.map((s) =>
             s === subject ? { ...s, devices: s.devices.filter((d) => !removed.has(d.peerKey)) } : s,
           );
-        } else if (op.action === "setRecoveryKey") {
-          check(actor.kind === "member");
-          const subject = subjects.find(
-            (s) => s.member && s.registration.accountId === actor.accountId,
-          );
-          check(subject);
+        } else if (op.action === "setRecoveryKey" || op.action === "clearMemberKit") {
+          const accountId =
+            op.action === "clearMemberKit"
+              ? op.accountId
+              : actor.kind === "member"
+                ? actor.accountId
+                : undefined;
+          const recoveryKey = op.action === "clearMemberKit" ? "" : (op.recoveryKey ?? "");
+          const subject = subjects.find((s) => s.member && s.registration.accountId === accountId);
+          check(subject && (op.action !== "clearMemberKit" || subject.registration.recoveryKey));
           subjects = subjects.map((s) =>
-            s === subject
-              ? { ...s, registration: { ...s.registration, recoveryKey: op.recoveryKey ?? "" } }
-              : s,
+            s === subject ? { ...s, registration: { ...s.registration, recoveryKey } } : s,
           );
         } else if (op.action === "setRole" || op.action === "removeMember") {
           const subject = subjects.find(

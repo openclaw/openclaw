@@ -3125,6 +3125,27 @@ it("keeps member and node grants distinct through join, publication, restart and
         guard,
       ),
     ).rejects.toThrow();
+    const clear = { action: "clearMemberKit", accountId: "alice" };
+    const predecessor = { revision: self.revision, digest: self.digest };
+    await expect(
+      api.membership.mutate(alice, { ...predecessor, ...clear }, guard),
+    ).rejects.toThrow();
+    const recoveryKey = bytesToBase64url((await nativeMlDsa87.generate()).publicKey);
+    await expect(change({ ...clear, recoveryKey })).rejects.toThrow();
+    await api.membership.mutate(
+      alice,
+      { ...predecessor, action: "setRecoveryKey", recoveryKey },
+      guard,
+    );
+    expect((await list()).members[0]?.hasKit).toBe(true);
+    await change(clear);
+    expect((await list()).members[0]).toMatchObject({
+      accountId: "alice",
+      hasKit: false,
+      devices: [{ peerKey: peer(20) }],
+    });
+    await service.publish();
+    expect(await service.publish()).toMatchObject({ state: "published" });
     await service.stop();
     service = f.open();
     const live = (await service.liveAuthority())!;

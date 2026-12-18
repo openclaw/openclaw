@@ -455,20 +455,60 @@ export function MembershipPanel(props: {
                     sessionTitle={sessionTitle}
                     selectedDevice={props.params?.device}
                     controls={
-                      <Show when={owner() && roles().length}>
-                        <ChangeRole
-                          member={member()}
-                          roles={roles()}
-                          disabled={disabled()}
-                          onSave={(accountId, role) =>
-                            void apply({
-                              action: "setRole",
-                              role,
-                              accountId,
-                            })
-                          }
-                        />
-                      </Show>
+                      <>
+                        <Show when={owner() && roles().length}>
+                          <ChangeRole
+                            member={member()}
+                            roles={roles()}
+                            disabled={disabled()}
+                            onSave={(accountId, role) =>
+                              void apply({
+                                action: "setRole",
+                                role,
+                                accountId,
+                              })
+                            }
+                          />
+                        </Show>
+                        <Show when={owner() && member().recoveryKit}>
+                          <div class="ocid-access__actions">
+                            <Show
+                              when={clearing() === `${version()}:${member().accountId}`}
+                              fallback={
+                                <button
+                                  type="button"
+                                  class="btn btn--sm"
+                                  disabled={disabled()}
+                                  onClick={() => setClearing(`${version()}:${member().accountId}`)}
+                                >
+                                  {roleText("kitClear")}
+                                </button>
+                              }
+                            >
+                              <button
+                                type="button"
+                                class="btn btn--sm"
+                                onClick={() => setClearing("")}
+                              >
+                                {roleText("cancel")}
+                              </button>
+                              <button
+                                type="button"
+                                class="btn btn--sm danger"
+                                disabled={disabled()}
+                                onClick={() =>
+                                  void apply({
+                                    action: "clearMemberKit",
+                                    accountId: member().accountId,
+                                  })
+                                }
+                              >
+                                {roleText("kitClearConfirm")}
+                              </button>
+                            </Show>
+                          </div>
+                        </Show>
+                      </>
                     }
                     onRemove={(row) =>
                       void apply({

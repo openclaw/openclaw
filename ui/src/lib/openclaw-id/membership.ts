@@ -72,6 +72,7 @@ type Change =
   | { action: "approve"; inviteId: string; code: string }
   | { action: "deny" | "revokeInvite"; inviteId: string }
   | { action: "removeMember"; accountId: string }
+  | { action: "clearMemberKit"; accountId: string }
   | { action: "setRole"; accountId: string; role: string }
   | { action: "removeDevice" | "removeNode"; peerKey: string }
   | { action: "setRecoveryKey"; recoveryKey: string | null };

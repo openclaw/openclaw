@@ -290,3 +290,19 @@ it("expires an open member review at the Gateway deadline", async () => {
     vi.useRealTimers();
   }
 });
+
+it("clears only the reviewed member kit after owner confirmation", async () => {
+  const { container, mutate } = setup();
+  await waitForSolid(() => expect(button(container, "Clear recovery kit")).toBeDefined());
+  button(container, "Clear recovery kit")!.click();
+  flush();
+  expect(mutate).not.toHaveBeenCalled();
+  button(container, "Disable this recovery kit")!.click();
+  await waitForSolid(() =>
+    expect(mutate).toHaveBeenCalledExactlyOnceWith({
+      ...head,
+      action: "clearMemberKit",
+      accountId: "other-account",
+    }),
+  );
+});
