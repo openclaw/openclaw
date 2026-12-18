@@ -91,6 +91,65 @@ describe("installPackageDir", () => {
     return { fixtureRoot, sourceDir, targetDir };
   }
 
+  it.each(["alias", "outbound link", "aliased parent", "archive"])(
+    "preserves install input: %s",
+    async (kind) => {
+      const { fixtureRoot, sourceDir, targetDir } = await createFixture("overlap");
+      const inner = path.join(targetDir, "input");
+      const alias = path.join(fixtureRoot, "alias");
+      if (kind === "outbound link" || kind === "aliased parent") {
+        if (kind === "aliased parent") {
+          await fs.symlink(targetDir, alias, "junction");
+        }
+        await fs.symlink(sourceDir, inner, "junction");
+      } else if (kind === "archive") {
+        await fs.writeFile(inner, "archive");
+      } else {
+        await fs.mkdir(inner);
+        if (kind === "alias") {
+          await fs.symlink(inner, alias, "junction");
+        }
+      }
+      const input =
+        kind === "alias" ? alias : kind === "aliased parent" ? path.join(alias, "input") : inner;
+      const result = await installPackageDir({
+        ...updateOptions(kind === "archive" ? sourceDir : input, targetDir),
+        sourceInputPath: kind === "archive" ? inner : undefined,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("inside the install directory"),
+      });
+      expect((await fs.readdir(targetDir)).toSorted()).toEqual(["input", "marker.txt"]);
+      expect(await fs.readFile(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "protects an outward archive link when given an extracted source",
+    async () => {
+      const { fixtureRoot, sourceDir, targetDir } = await createFixture("archive-link");
+      const external = path.join(fixtureRoot, "outside.tgz");
+      const sourceArchivePath = path.join(targetDir, "local.tgz");
+      await fs.writeFile(external, "archive");
+      await fs.symlink(external, sourceArchivePath, "file");
+      const result = await installPackageDir({
+        ...updateOptions(sourceDir, targetDir),
+        sourceArchivePath,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(
+          `source ${sourceArchivePath} is inside the install directory`,
+        ),
+      });
+      await expectText(targetDir, "old");
+      expect((await fs.lstat(sourceArchivePath)).isSymbolicLink()).toBe(true);
+      expect(await fs.readlink(sourceArchivePath)).toBe(external);
+      expect(await fs.readFile(external, "utf8")).toBe("archive");
+    },
+  );
+
   it("preserves install input before creating a nested staging base", async () => {
     const { sourceDir, fixtureRoot } = await createSourceFixture();
     const alias = path.join(fixtureRoot, "alias");

@@ -98,15 +98,24 @@ function isInstallBaseChangedError(error: unknown): boolean {
 function describeInstallSourceOverlap(params: {
   sourceDir?: string;
   sourceArchivePath?: string;
+  sourceInputPath?: string;
   targetDir: string;
   stageParentDir: string;
 }): string | undefined {
   const targetDir = resolvePathViaExistingAncestorSync(params.targetDir);
-  const inputs = [params.sourceDir, params.sourceArchivePath].filter(
+  const inputs = [params.sourceDir, params.sourceArchivePath, params.sourceInputPath].filter(
     (input) => input !== undefined,
   );
   for (const input of inputs) {
-    if (isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input))) {
+    // Protect both the link entry (including through an aliased parent) and its referent.
+    if (
+      isPathStrictlyInside(params.targetDir, input) ||
+      isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input)) ||
+      isPathStrictlyInside(
+        targetDir,
+        path.join(resolvePathViaExistingAncestorSync(path.dirname(input)), path.basename(input)),
+      )
+    ) {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
@@ -187,6 +196,7 @@ export async function installPackageDir<
   sourceDir?: string;
   /** Local archive that sourceDir was extracted from; the install must not delete it. */
   sourceArchivePath?: string;
+  sourceInputPath?: string;
   targetDir: string;
   mode: "install" | "update";
   timeoutMs: number;
@@ -244,6 +254,7 @@ export async function installPackageDir<
     const sourceOverlap = describeInstallSourceOverlap({
       sourceDir: params.sourceDir,
       sourceArchivePath: params.sourceArchivePath,
+      sourceInputPath: params.sourceInputPath,
       targetDir: params.targetDir,
       stageParentDir,
     });
