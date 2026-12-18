@@ -216,10 +216,12 @@ describe("sessions_send communication boundary", () => {
     async ({ agentId, direction, legacy, global }) => {
       state.config = {
         agents: {
-          list: [{ id: "main" }, { id: "worker" }],
+          entries: { main: {}, worker: {} },
           ...(global ? { defaults: { sessionStore: { agentId: "main" } } } : {}),
         },
-        ...(global ? { session: { scope: "global", communication: { send: "never" } } } : {}),
+        ...(global
+          ? { session: { scope: "global", store: "/sessions", communication: { send: "never" } } }
+          : {}),
         tools: {
           sessions: { visibility: "all" },
           agentToAgent: { enabled: true, allow: ["main", "worker"] },
