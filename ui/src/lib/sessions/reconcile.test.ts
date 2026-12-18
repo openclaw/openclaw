@@ -3,7 +3,11 @@ import { expect, it, test, vi } from "vitest";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { resolveChatThinkingSelectState } from "../chat/thinking.ts";
-import { reconcileSessionChanged, reconcileSessionHistory } from "./reconcile.ts";
+import {
+  reconcileRosterPresentationMetadata,
+  reconcileSessionChanged,
+  reconcileSessionHistory,
+} from "./reconcile.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import * as sessionKeys from "./session-key.ts";
 
@@ -40,6 +44,26 @@ it("does not resolve unrelated row ownership while applying a targeted event", (
   } finally {
     parse.mockRestore();
   }
+});
+
+it("resolves roster owners only when carrying presentation fields", () => {
+  const row = sessionRow({ sessionId: "same", derivedTitle: "Current" });
+  const incoming = buildResult(row);
+  const previous = { ...row, derivedTitle: "Earlier" };
+  using parse = vi.spyOn(sessionKeys, "parseAgentSessionKey");
+
+  expect(reconcileRosterPresentationMetadata(incoming, buildResult(previous))).toBe(incoming);
+  expect(parse).not.toHaveBeenCalled();
+
+  const details = {
+    lastMessagePreview: "Preview",
+    lastAssistantMessage: { text: "Reply", timestamp: 1 },
+  };
+  const held = buildResult({ ...previous, ...details });
+  const next = reconcileRosterPresentationMetadata(incoming, held);
+  expect(next?.sessions).toEqual([{ ...row, ...details }]);
+  expect(parse).toHaveBeenCalledTimes(2);
+  expect(row.lastMessagePreview).toBeUndefined();
 });
 
 it("compares unchanged history once and only confirms fields received", () => {
