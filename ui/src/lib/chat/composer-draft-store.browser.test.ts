@@ -8,7 +8,6 @@ import { t } from "../../i18n/index.ts";
 import "../toast-host.tsx";
 import {
   getChatAttachmentDataUrl,
-  getChatAttachmentBlob,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayload,
   releaseChatAttachmentPayloads,
