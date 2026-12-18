@@ -289,13 +289,7 @@ export async function sendPreparedChatQueueItem(
           message,
           dictationAudio: options?.dictationAudio,
           onAudioSend: () => {
-            settleDictation = trackDictationTurn(
-              host,
-              runId,
-              sessionKey,
-              prepared.agentId,
-              message,
-            );
+            settleDictation = trackDictationTurn(host, runId, route, prepared.agentId, message);
             return () => {
               settleDictation?.();
               settleDictation = undefined;

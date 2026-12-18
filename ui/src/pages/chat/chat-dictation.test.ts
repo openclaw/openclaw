@@ -7,6 +7,7 @@ import * as dialogs from "../../components/confirm-dialog.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { trackDictationTurn } from "./chat-dictation-recovery.ts";
 import { createDictationAudio } from "./chat-dictation.test-support.ts";
+import { hasPendingDictationTurn, settleDictationTurn } from "./chat-dictation.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -24,27 +25,33 @@ import {
 
 useChatSendBrowserFixture();
 
-it.each(["error", "final", "volatile"] as const)(
-  "settles a background dictation on %s before returning to the chat",
-  async (scenario) => {
+it.each(
+  (["error", "final", "volatile"] as const).flatMap((scenario) =>
+    [false, true].map((opaque) => ({ scenario, opaque })),
+  ),
+)(
+  "settles background $scenario dictation before returning (opaque: $opaque)",
+  async ({ scenario, opaque }) => {
     const state = scenario === "volatile" ? "error" : scenario;
     const dictationAudio = createDictationAudio();
     const send = vi
       .fn()
       .mockResolvedValueOnce({ status: "started", runId: "accepted" })
       .mockResolvedValue({ status: "started" });
-    const sessionKey = `agent:main:dictation-${state}`;
+    const sessionKey = opaque ? "agent:main:main:thread:$Ab" : `agent:main:dictation-${state}`;
+    const sibling = opaque ? "agent:main:main:thread:$ab" : "agent:main:b";
     const host = makeChatHost({
       sessionKey,
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
       chatMessage: "Original words",
       requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
     });
     await handleSendChat(host, undefined, { dictationAudio });
     expect(send).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ dictationAudio: { wavBase64: "clip" } }),
+      expect.objectContaining({ sessionKey, dictationAudio: { wavBase64: "clip" } }),
     );
     const owner = chatOutboxOwner(host);
-    host.sessionKey = "agent:main:b";
+    host.sessionKey = sibling;
     host.chatRunId = null;
     host.chatMessage = "B draft";
     host.chatError = "B notice";
@@ -53,6 +60,10 @@ it.each(["error", "final", "volatile"] as const)(
       vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
         throw new DOMException("Storage full", "QuotaExceededError");
       });
+    }
+    if (opaque) {
+      settleDictationTurn(host, { sessionKey: sibling, runId: "accepted", outcome: "done" });
+      expect(hasPendingDictationTurn(host, "accepted")).toBe(true);
     }
     const terminal = { sessionKey, runId: "accepted", state };
     handleChatGatewayEvent(host, terminal);
@@ -81,12 +92,16 @@ it.each(["error", "final", "volatile"] as const)(
       },
     ]);
     const row = expectDefined(host.chatQueue[0], "failed row");
+    if (opaque) {
+      expect(row).toMatchObject({ sessionKey: sibling, routingSessionKey: sessionKey });
+      expect(owner.locate(host, row.id)?.scope.sessionKey).toBe(sibling);
+    }
     expect(row).not.toHaveProperty("dictationAudio");
     reconcileOriginalMessage(host, terminal.runId);
     expect(send).toHaveBeenCalledTimes(1);
     await retryQueuedChatMessage(host, row.id, { source: "user" });
     expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[1]?.[0]).toMatchObject({ message: "Original words" });
+    expect(send.mock.calls[1]?.[0]).toMatchObject({ sessionKey, message: "Original words" });
     expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
   },
 );

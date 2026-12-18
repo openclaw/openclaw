@@ -1,6 +1,7 @@
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -67,7 +68,12 @@ export function trackDictationTurn(
       const id = generateUUID();
       const delivery = recoveredDictationDelivery(guidance);
       const outbox = chatOutboxOwner(host);
-      outbox.keep(host, scope, { id, text, createdAt: Date.now(), ...delivery }, true);
+      outbox.keep(
+        host,
+        resolveStoredUiConversationIdentity(host, scope.sessionKey, scope.agentId),
+        { id, text, createdAt: Date.now(), routingSessionKey: scope.sessionKey, ...delivery },
+        true,
+      );
       return {
         queueId: id,
         current: () => isCurrent() && outbox.hasVolatile(host, id),
