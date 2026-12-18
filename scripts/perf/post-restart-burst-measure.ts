@@ -221,7 +221,6 @@ cfg.plugins = coldRowReads
   : {
       ...cfg.plugins,
       enabled: true,
-      entries: { "memory-core": { config: { dreaming: { enabled: false } } } },
     };
 if (
   values["writer-reads"] ||

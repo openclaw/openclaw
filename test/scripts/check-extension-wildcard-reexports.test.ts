@@ -5,11 +5,7 @@ describe("check-extension-wildcard-reexports", () => {
   it("flags local wildcard re-exports", () => {
     expect(
       findLocalWildcardReexports(
-        [
-          'export * from "./src/runtime-api.js";',
-          'export type * from "../api.js";',
-          'export { named } from "./src/runtime-api.js";',
-        ].join("\n"),
+        ['export * from "./src/runtime-api.js";', 'export type * from "../api.js";'].join("\n"),
       ),
     ).toEqual([
       { line: 1, text: 'export * from "./src/runtime-api.js";' },

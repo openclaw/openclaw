@@ -29,7 +29,7 @@ function sendExec(response: Parameters<typeof writeOpenAiResponsesSse>[0], corre
     name: "exec",
     arguments: JSON.stringify({
       title: corrected ? "Return the corrected result" : "Reject invalid code before dispatch",
-      code: corrected ? "return 42;" : "const broken = @;",
+      code: corrected ? "return 42;" : "return await exec({command:",
     }),
     status: "completed",
   };
@@ -185,13 +185,14 @@ it(
         expect(outputs.map((items) => items.length)).toEqual([0, 1, 1, 2]);
         const invalidOutput = outputs[1]?.[0]?.output;
         assert.ok(invalidOutput);
-        expect(JSON.parse(invalidOutput)).toMatchObject({
-          status: "failed",
-          code: "invalid_input",
-          failurePhase: "input",
-          bridgeDispatchStarted: false,
-          output: [],
-        });
+        expect(invalidOutput).toBe(
+          [
+            "exec failed (invalid_input, input phase, no tools ran): SyntaxError at openclaw-code-mode:user.js:1:28: the program ends unexpectedly after line 1, mid-statement:",
+            "return await exec({command:",
+            `${" ".repeat(27)}^`,
+            "An unescaped quote may have ended the code string early. No tools were dispatched; resend the complete program.",
+          ].join("\n"),
+        );
         for (const output of outputs.slice(2)) {
           expect(output[0]?.output).toBe(invalidOutput);
         }

@@ -144,7 +144,7 @@ Check the row's `status` before replacing or steering existing work. `queued` an
 `running` mean current work. `done`, `failed`, `timeout`, and `killed` describe
 the last run's outcome, not whether the overall task is complete.
 
-A child with `subagentRunState: "paused"` still has unfinished work, even when its last turn shows `status: "done"`. Rows can also include `backgroundProcessCount`, `waitingForBackgroundProcess`, and `yieldWaitReasons` (`children`, `background-command`, or `message`). Missing fields do not prove a session is idle, and `activeOnly` can miss background work.
+A child with `subagentRunState: "paused"` still has unfinished work, even when its last turn shows `status: "done"`. Rows can also include `backgroundProcessCount`, `waitingForBackgroundProcess`, and `yieldWaitReasons` (`children`, `background-command`, or `message`). Missing fields do not prove a session is idle. `activeOnly` includes sessions waiting on their own background commands, but detached services or a descendant's work alone do not make the parent active.
 
 A report from another conversation is context for the current request, not a new instruction.
 
@@ -160,7 +160,7 @@ Filters:
 - `group`: exact sidebar group; an empty group selects ungrouped sessions.
 - `pinned`: whether the session is pinned in the signed-in requester's **Pinned** section. `true` returns pins in sidebar order; `false` excludes them. Pin filters and `sessions` pin/unpin patches require a verified requester. In an unsigned embedded run, the `pinned` field is omitted and both pin filters are unavailable. Send `pinned` separately from shared settings such as archive or restore.
 - `hasBoard`: whether the session has saved dashboard tabs, without returning dashboard content. An omitted value means unknown.
-- `activeOnly`: current queued/running work on Gateway-backed inventories; unavailable in embedded mode without a live Gateway. `activeMinutes` is recency, not liveness. `excludeSubagents` omits subagent runs and ungrouped spawned sessions.
+- `activeOnly`: current queued/running work or an awaited background command on Gateway-backed inventories; unavailable in embedded mode without a live Gateway. `activeMinutes` is recency, not liveness. `excludeSubagents` omits subagent runs and ungrouped spawned sessions.
 - `kinds`, `label`, `agentId`, and `search`: classification, exact label/agent, and metadata-text filters. Kinds are `main`, `group`, `cron`, `hook`, `node`, and `other`.
 - `archived`: false or omitted selects unarchived sessions; true selects archived sessions; `"all"` includes both.
 
@@ -359,6 +359,8 @@ the preview in its queued event and creates no chat bubble.
 
 A supervised child's `sessions_send` to the parent that receives its final result never starts a parent turn and returns no reply. If the parent is running, the message joins that run; otherwise the parent reads it on its next turn. Sessions made with `sessions_create` are not supervised, so their sends to their creator start a turn.
 
+To post in another conversation and have the agent handle it there, call `message` with `action: "send"`, an explicit `channel` and `target`, a text `message`, and `run: true` (plus `threadId` for a topic when the channel supports it and `tools.sessions.allowThreadTargets` is on). The target must already have its own session for this agent (not the main session or a shared session; direct chats need `session.dmScope: "per-account-channel-peer"` without an identity link), and the agent needs the `message` send action and `sessions_send`. Only after the channel confirms the whole post does OpenClaw start a separate turn in that session, with the posted text as input from the sending session; its answer is delivered in the target conversation. `run.status` is `started`, `not_started` (with `posted` and a reason) or `unknown`. Nothing is retried: if the post succeeded but the turn did not start, do not resend. Media, multiple targets, a missing `channel`, channels delivered through another Gateway, the current conversation, the completion-report recipient and conversations without a session are refused before posting.
+
 Waited and delayed replies return the run's full answer, not its 4,096-character
 preview. If the full answer is not available under the requester's access, the
 result includes `replyTruncated: true` and a note. Ask the target for the missing
@@ -398,8 +400,8 @@ produces a notice asking for a new request. In history, an input that stays
 
 - **Fire-and-forget (default):** omit `timeoutSeconds` or set it to `0` to return after admission without waiting.
 - **Wait for reply:** set `timeoutSeconds` above 0 and get the response inline.
-- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so messages that arrive during one turn are read in that turn. The message is labelled with its sender and carries no authority; the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"`. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A waiting send (`timeoutSeconds` above 0) and `mode: "followup"` start separate turns. `mode: "steer"` joins the active run when it accepts, otherwise starts a new turn. An idle recipient starts a new turn. Default self-sends start a new turn; `mode: "steer"` can steer the active self-session.
-- **Continue a paused child task:** send without `mode`. When the caller controls a native child paused by `sessions_yield`, the task resumes with its identity and original completion recipient. `mode: "resume"` requires this behavior. `mode: "followup"` starts a separate turn and leaves the paused task intact.
+- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so messages that arrive during one turn are read in that turn. The message is labelled with its sender and carries no authority; the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"`. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A waiting send (`timeoutSeconds` above 0) and `mode: "followup"` start separate turns. `mode: "steer"` joins the active run when it accepts, otherwise starts a new turn. An idle recipient starts a new turn. Default self-sends start a new turn; `mode: "steer"` can steer the active self-session. A send from a session with a narrower permission mode than the recipient's starts its own turn (`targetDisposition: "queued"`) instead of joining, except sends to the sender's own child and a supervised child's report to its completion owner; see [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
+- **Continue a paused child task:** send without `mode`. When the caller controls a native child paused by `sessions_yield`, the task resumes with its identity and original completion recipient. `mode: "resume"` requires this behavior. `mode: "followup"` starts a separate turn and leaves a task paused for its children intact; for a task paused with `waitFor: "message"`, the followup answers it and the task settles as done without an announcement.
 
 If admission rejects a new turn for your native child, the send returns an error.
 
@@ -422,9 +424,10 @@ and bound the CLI wait with [`gateway call --timeout`](/cli/gateway/query#gatewa
 an active turn. `delivery.status` describes the later reply delivery as `pending`
 or `skipped`. Only a send to your own child, or a self-send, can be `pending`. An
 inline reply has `delivery.status: "skipped"`. Neither field confirms the target
-finished. If the caller's role cannot observe the target's run (for example a
-session-scoped role without `operator.write`), the result is still
-`status: "accepted"` with `delivery.status: "skipped"` and
+finished. For a busy automation, use the returned `sessionKey` with
+`sessions_history` to find the reply. If the caller's role cannot observe the
+target's run (for example a session-scoped role without `operator.write`), the
+result is still `status: "accepted"` with `delivery.status: "skipped"` and
 `replyWait: { status: "unavailable", reason }`. Do not resend; read the reply later
 with `sessions_history`.
 
@@ -460,7 +463,7 @@ recipient once, without an automatic acknowledgment turn in the child.
 
 Isolated scheduled jobs can wait for an inline reply but get no detached replies or failure notifications. Sends to an isolated job's `cron:<jobId>` session address only its latest run; see [What 'fresh session' means for isolated jobs](/automation/cron-jobs/payloads#what-fresh-session-means-for-isolated-jobs).
 
-If the access check for joining an active run fails, or the target has no active run, the message starts a separate turn under the sender's authority and reports `targetDisposition: "queued"`. A missing target session is created first. `mode: "notify"` queues context without starting a turn; the target's next turn picks it up along with other passive notices such as background exec completions. When the target already holds 20 notices, notify returns an error saying its event queue is full.
+If the access check for joining an active run fails, or the target has no active run, the message starts a separate turn under the sender's authority and reports `targetDisposition: "queued"`. While a turn started from a narrower session runs, other input waits for the next turn instead of joining it. A missing target session is created first. `mode: "notify"` queues context without starting a turn (from a narrower session, the notice is labeled with its source session); the target's next turn picks it up along with other passive notices such as background exec completions. When the target already holds 20 notices, notify returns an error saying its event queue is full.
 
 An operator with `operator.sessions.write` can use `mode: "steer"` or `mode: "notify"` for a session they created, including an owned child. Shared visibility does not grant this.
 

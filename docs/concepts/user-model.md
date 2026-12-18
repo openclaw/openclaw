@@ -62,9 +62,11 @@ Gateway, a token/password or device-token shared-owner login edits the shared
 owner profile's file; use individual sign-in to keep people's files separate.
 
 Saves check the version you loaded. If another editor changed the file, keep a
-copy of your draft and reload. Personal instructions must fit the 4,000-character
-bootstrap budget (or a lower configured budget). Do not store secrets. Remotely
-hosted agent workspaces report an error instead of saving.
+copy of your draft and reload. Conflict detection against host-side editors is
+best effort, so avoid editing the same file from the UI and a host process at
+once. Personal instructions must fit the 4,000-character bootstrap budget (or a
+lower configured budget). Do not store secrets. Remotely hosted agent workspaces
+report an error instead of saving.
 
 Keep the workspace-root `USER.md` for shared defaults. Personal preferences live
 at `users/<canonical-profile-id>/USER.md` in the **agent workspace**, not the
@@ -97,11 +99,11 @@ shared defaults only, and subagent sessions never receive a personal `USER.md`.
 Symlink aliases are not accepted. A personal file that does not fit the
 4,000-character USER budget (or a lower configured per-file or total budget) is
 omitted with a warning, not partially injected. Harness bootstrap settings still
-apply, such as the embedded runner's `contextInjection: "never"` and
-`continuation-skip`, and lightweight bootstrap modes; use the default `always`
-mode to refresh personal instructions on later turns. Per-person selection works
-in the local embedded, generic CLI, and native Codex paths. ACP agents, realtime
-sessions, and remote worker execution do not support it.
+apply, such as the embedded runner's `contextInjection: "never"` and lightweight
+bootstrap modes; the `always` and `continuation-skip` modes both refresh personal
+instructions on later turns. Per-person selection works in the local embedded,
+generic CLI, and native Codex paths. ACP agents, realtime sessions, and remote
+worker execution do not support it.
 
 This is **prompt selection, not filesystem secrecy**. Workspace tools, trusted
 plugins, shared transcripts, and earlier responses can expose other context. Do
@@ -523,7 +525,7 @@ When `USER.md` approaches the cap:
 3. Move detailed observations and running project context into daily `memory/YYYY-MM-DD.md` files.
 4. Use [standing intents](/concepts/standing-intents) for event-conditioned future actions, so the trigger stays injected without the full detail.
 
-`MEMORY.md` is injected under the normal per-file budget in eligible private sessions; subagent, cron, group, and channel sessions omit it, and memory without trusted provenance is filtered out (see [Memory provenance](/concepts/memory-provenance)). Daily memory files are retrieved on demand. When the cap limits `USER.md`, `openclaw doctor` names the cap and recommends compacting the file. If the shared total budget also limits injection, Doctor suggests reducing total bootstrap content or tuning `bootstrapTotalMaxChars`.
+`MEMORY.md` is injected under the normal per-file budget in eligible private sessions; subagent, cron, group, and channel sessions omit it. Daily memory files are retrieved on demand. When the cap limits `USER.md`, `openclaw doctor` names the cap and recommends compacting the file. If the shared total budget also limits injection, Doctor suggests reducing total bootstrap content or tuning `bootstrapTotalMaxChars`.
 
 ## Related
 

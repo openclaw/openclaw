@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import os from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { isMainThread, parentPort, type MessagePort } from "node:worker_threads";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import { summarizeBenchmarkTimings } from "../lib/benchmark-harness.mts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 if (isMainThread) {
@@ -215,9 +215,6 @@ const observer = new PerformanceObserver((list) => {
     pauses.push(entry.duration);
   }
 });
-function allocatedBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocatedBytes(child), 0);
-}
 try {
   await importSqliteSessionRowsBatch(
     scopes.map((scope) => ({
@@ -302,6 +299,7 @@ try {
       await setImmediate();
       observer.disconnect();
       assert.equal(JSON.stringify(read(scopes[0]!)), golden);
+      const allocatedBytes = sampled ? sumSampledHeapBytes(sampled.profile.head) : undefined;
       const result = {
         mode: values.mode,
         reader,
@@ -325,10 +323,9 @@ try {
         wallMs: values.mode === "timing" ? wallMs : undefined,
         cpuMs: values.mode === "timing" ? (cpu.user + cpu.system) / 1000 : undefined,
         cpuUsPerRead: values.mode === "timing" ? (cpu.user + cpu.system) / iterations : undefined,
-        allocatedBytes: sampled ? allocatedBytes(sampled.profile.head) : undefined,
-        allocatedBytesPerRead: sampled
-          ? allocatedBytes(sampled.profile.head) / iterations
-          : undefined,
+        allocatedBytes,
+        allocatedBytesPerRead:
+          allocatedBytes === undefined ? undefined : allocatedBytes / iterations,
         gcMs: values.mode === "timing" ? pauses.reduce((sum, pause) => sum + pause, 0) : undefined,
         gcCount: values.mode === "timing" ? pauses.length : undefined,
         gcMaxMs: values.mode === "timing" ? Math.max(0, ...pauses) : undefined,

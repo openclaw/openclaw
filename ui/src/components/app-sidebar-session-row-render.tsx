@@ -16,6 +16,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
 import {
   canArchiveSessionRow,
@@ -151,9 +152,27 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       }
     });
   };
-  const pinnedRowDrag = (event: DragEvent) => {
-    if (params.pinReorder) {
+  const movable = createMemo(() => {
+    const row = session();
+    return (
+      !row.snapshot &&
+      !row.archived &&
+      !row.incognito &&
+      Boolean(row.sessionId) &&
+      archiveAllowed() &&
+      readSessionMethodAccess(host().sessionDataContext?.gateway.snapshot, {
+        method: "sessions.patch",
+        params: { key: row.key, sidebarParentKey: row.key },
+        sessionScope: true,
+        session: row,
+      }).allowed
+    );
+  });
+  const rowDrag = (event: DragEvent) => {
+    if (params.pinReorder && !host().sessionOrganizer.isDraggingChildSession) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
+    } else {
+      host().sessionOrganizer.dragOverSession(event, actionSession(), movable());
     }
   };
   const archiveLabel = createMemo(() => {
@@ -170,7 +189,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
+  const rowDraggable = createMemo(() => pinnable() || movable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
       <>
@@ -218,6 +237,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--team": team(),
           "sidebar-recent-session--colored": Boolean(color()),
           "sidebar-recent-session--child": session().isChild,
+          "sidebar-recent-session--nest":
+            host().sessionOrganizer.parentDropTarget === session().key,
           "sidebar-recent-session--single-line":
             team() || (!subtitle() && !session().channelPresentation),
           "sidebar-session--archived": session().archived,
@@ -255,13 +276,14 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         }
       }}
       onDragEnd={() => host().sessionOrganizer.finishSessionDrag()}
-      onDragOver={pinnedRowDrag}
+      onDragOver={rowDrag}
       onDragLeave={(event: DragEvent) => {
+        host().sessionOrganizer.leaveSession(event, session().key);
         if (params.pinReorder) {
           host().sessionOrganizer.handleSidebarZoneDragLeave(event);
         }
       }}
-      onDrop={pinnedRowDrag}
+      onDrop={rowDrag}
       onContextMenu={openMenuFromEvent}
       onKeyDown={openMenuFromEvent}
     >
@@ -440,7 +462,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   );
   return row;
 }
-export function renderChildSessionLoadError(host: () => SessionListHost, parentKey: string) {
+export function renderChildSessionLoadError(
+  host: () => SessionListHost,
+  parentKey: string,
+  sessionLabel?: string,
+) {
   const error = createMemo(() => host().sessionData.childSessionErrorsByParent.get(parentKey));
   return (
     <Show when={error()}>
@@ -453,6 +479,7 @@ export function renderChildSessionLoadError(host: () => SessionListHost, parentK
             class="sidebar-session-tree__show-more"
             type="button"
             data-retry-child-sessions={parentKey}
+            aria-label={sessionLabel ? `${t("common.retry")}: ${sessionLabel}` : undefined}
             onClick={() => host().sessionData.retryChildSessions(parentKey)}
           >
             {t("common.retry")}
@@ -493,6 +520,24 @@ export function renderSessionTree(params: {
     ),
   );
   const hiddenChildCount = createMemo(() => session().children.length - visibleChildren().length);
+  // Involvement failures surface on the nearest rendered row; a visible child owns its own.
+  const branchLoadKeys = createMemo(() => {
+    const rendered = new Set<string>();
+    const visit = (rows: readonly SidebarRecentSession[]) =>
+      rows.forEach((child) => {
+        rendered.add(child.key);
+        visit(child.children);
+      });
+    visit(session().children);
+    return [
+      ...new Set([
+        ...(session().childLoadParentKeys?.length
+          ? session().childLoadParentKeys!
+          : [session().key]),
+        ...(session().involvementParentKeys ?? []).filter((key) => !rendered.has(key)),
+      ]),
+    ];
+  });
   return (
     <div
       ref={params.window?.rowRef(() => session().key)}
@@ -540,11 +585,25 @@ export function renderSessionTree(params: {
               {t("chat.selectors.loadMoreSessions")}
             </button>
           ) : undefined}
-          <For each={session().childLoadParentKeys ?? [session().key]}>
-            {(key) => renderChildSessionLoadError(host, key)}
+          <For each={branchLoadKeys()}>
+            {(key) => renderChildSessionLoadError(host, key, session().label)}
           </For>
         </div>
       ) : undefined}
+      {/* Without a disclosure, failed reads anywhere in the observed branch surface here. */}
+      <Show when={!expanded() && session().childSessionKeys.length === 0}>
+        <For
+          each={[
+            ...new Set([
+              session().key,
+              ...(session().childLoadParentKeys ?? []),
+              ...(session().involvementParentKeys ?? []),
+            ]),
+          ]}
+        >
+          {(key) => renderChildSessionLoadError(host, key, session().label)}
+        </For>
+      </Show>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
@@ -94,7 +95,7 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
   const opened = await openOwed(first);
   if (!opened?.pending) {
     await opened?.store.release();
-    return;
+    throw new SessionPendingInputCustodyError("Shared exec result is no longer queued");
   }
   const { store, identity, snapshot, pending } = opened;
   try {

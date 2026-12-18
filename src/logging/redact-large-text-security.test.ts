@@ -16,7 +16,7 @@ function expectMaskedAt(secret: string, sentence: string, offset: number, total:
   );
 }
 
-const hexRepeat = (count: number, chars = "0123456789abcdef"): string =>
+const hexRepeat = (count: number, chars: string): string =>
   chars.repeat(Math.ceil(count / 16)).slice(0, count);
 const redact = (text: string) => redactSensitiveText(text, { mode: "tools" });
 function elapsed(text: string) {
