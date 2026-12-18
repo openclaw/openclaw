@@ -197,16 +197,19 @@ export function createSessionActivity(notify: () => void) {
       return;
     }
     if (summaryAttempts.size || summaryRetries.size) {
-      const visible = new Set(
-        currentResult.sessions
-          .filter((row) => row.activitySummary?.canEnsure === true)
-          .map(summaryRowKey),
-      );
-      for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
-        if (!visible.has(key)) {
-          summaryAttempts.delete(key);
-          summaryRetries.delete(key);
+      // Any writable occurrence keeps a tracked key alive, even if its recap is current.
+      const unseen = new Set([...summaryAttempts.keys(), ...summaryRetries]);
+      for (const row of currentResult.sessions) {
+        if (row.activitySummary?.canEnsure === true) {
+          unseen.delete(summaryRowKey(row));
+          if (!unseen.size) {
+            break;
+          }
         }
+      }
+      for (const key of unseen) {
+        summaryAttempts.delete(key);
+        summaryRetries.delete(key);
       }
     }
     const candidates = currentResult.sessions.filter(needsSummary);
@@ -223,15 +226,18 @@ export function createSessionActivity(notify: () => void) {
       !pending.signal.aborted;
     try {
       for (let offset = 0; offset < candidates.length && current(); offset += SUMMARY_BATCH_SIZE) {
-        const latestRows = new Map<string, GatewaySessionRow>(
-          currentResult.sessions.map((row) => [summaryRowKey(row), row]),
-        );
-        const rows: GatewaySessionRow[] = candidates
-          .slice(offset, offset + SUMMARY_BATCH_SIZE)
-          .flatMap((candidate) => {
-            const row = latestRows.get(summaryRowKey(candidate));
-            return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
-          });
+        const batch = candidates.slice(offset, offset + SUMMARY_BATCH_SIZE);
+        const batchKeys = new Set(batch.map((row) => row.key));
+        const latestRows = new Map<string, GatewaySessionRow>();
+        for (const row of currentResult.sessions) {
+          if (batchKeys.has(row.key)) {
+            latestRows.set(summaryRowKey(row), row);
+          }
+        }
+        const rows: GatewaySessionRow[] = batch.flatMap((candidate) => {
+          const row = latestRows.get(summaryRowKey(candidate));
+          return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
+        });
         if (rows.length === 0) {
           continue;
         }

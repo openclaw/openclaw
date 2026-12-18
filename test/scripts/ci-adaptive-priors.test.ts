@@ -338,8 +338,14 @@ describe("adaptive CI prior restore", () => {
     if (older) {
       expect(older.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(1);
       expect(bundle.candidates).toMatchObject([{ runId: 19 }, { runId: 19 }]);
+      expect(bundle.restoreFailure).toBeNull();
     } else if (count === 600) {
       expect(bundle.candidates).toEqual([]);
+      expect(bundle.restoreFailure).toEqual({
+        stage: "prior-artifact",
+        reason: "prior-tree-diff-too-large",
+        status: null,
+      });
     } else {
       const comparison = {
         changedFiles: [
@@ -463,20 +469,44 @@ describe("adaptive CI prior restore", () => {
   });
 
   it.each([
-    ["source attempt", { sourceAttempt: 2 }],
-    ["launch binding", { launchMismatch: true }],
+    ["source attempt", { sourceAttempt: 2 }, "prior-source-mismatch"],
+    ["launch binding", { launchMismatch: true }, "prior-launch-mismatch"],
   ] as const)(
     "discards an invalid %s before comparing repository trees",
-    async (_name, options) => {
+    async (_name, options, reason) => {
       const f = fixture(options);
       const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
       expect(bundle.candidates).toEqual([]);
       expect(bundle.fallbackReasons).toContain("prior-artifact-unavailable");
+      expect(bundle.restoreFailure).toEqual({ stage: "prior-artifact", reason, status: null });
       expect(
         f.requests.filter(
           (request) => request.includes("/compare/") || request.includes("/git/trees/"),
         ),
       ).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    "reports failed artifacts only without a usable prior (recovers=%s)",
+    async (recovers) => {
+      const f = fixture({ artifacts: 2 });
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.pathname.endsWith("/artifacts/101/zip")) {
+          throw new SyntaxError(`invalid response containing ${env.GITHUB_TOKEN}`);
+        }
+        if (!recovers && url.pathname.endsWith("/artifacts/100/zip")) {
+          throw new Error(`transport error containing ${env.GITHUB_TOKEN}`);
+        }
+        return f.fetchImpl(input, init);
+      };
+      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
+      expect(bundle.candidates).toHaveLength(recovers ? 2 : 0);
+      expect(bundle.restoreFailure).toEqual(
+        recovers ? null : { stage: "prior-artifact", reason: "invalid-metadata", status: null },
+      );
+      expect(JSON.stringify(bundle)).not.toContain(env.GITHUB_TOKEN);
     },
   );
 

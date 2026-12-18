@@ -6542,7 +6542,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     { timeout: 55_000 },
     async ({ task, eventName }, { signal }) => {
       const base = "c".repeat(40);
-      const baseRef = "refs/remotes/origin/ci-ratchet-base";
+      const baseRef = "refs/remotes/origin/ci-check-base";
       const jobName = task === "bundled-protocol" ? "checks-fast-core" : "check-shard";
       const job = readCiWorkflow().jobs[jobName];
       const needsBase =
@@ -6585,7 +6585,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       expect(report.code, report.output).toBe(0);
       expect(report.fetches).toHaveLength(2);
       const sourceFetch = report.fetches.find(({ cwd }) => cwd === report.workspace);
-      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-ratchet-base`)).toBe(
+      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-check-base`)).toBe(
         needsBase,
       );
       const consumers = report.commands.filter(({ tool }) => tool === "node" || tool === "pnpm");
