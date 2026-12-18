@@ -1,6 +1,5 @@
 import { defineSettingsPage } from "../define.js";
 
-// `local.` settings are saved in this browser under the same key.
 export const APPEARANCE_SETTINGS = defineSettingsPage({
   path: "/settings/appearance",
   title: "Appearance",
@@ -33,7 +32,6 @@ export const APPEARANCE_SETTINGS = defineSettingsPage({
     "local.sidebarLiveActivity": { label: "Show live agent activity" },
     "local.sessionDeleteConfirm": { label: "Confirm before deleting sessions" },
     "gateway.controlUi.sessionObserver": { label: "Session observer" },
-    // Edits the default utility model, which the Models page lists under its config path.
     "appearance.sessionObserverModel": { label: "Small model" },
     "appearance.hiddenSessionSections.*": { label: "Hidden session sections" },
     "appearance.sessionSources.*": { label: "Session sources" },

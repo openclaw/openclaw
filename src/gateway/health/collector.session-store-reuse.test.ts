@@ -202,7 +202,6 @@ test("updates shared-store summary windows from row publications without rescann
   const prepared = await prepareStatusSessionStores(cfg, agents, 10, { projection });
   select.mockClear();
 
-  // Reverse insertion order distinguishes the key tie-breaker from publication order.
   for (let index = 255; index >= 248; index--) {
     writeSession("main", mainKey(index), 500, storePath);
   }

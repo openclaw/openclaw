@@ -28,8 +28,6 @@ import { createMSTeamsTokenProvider, loadMSTeamsSdkWithAuth } from "./sdk.js";
 import type { MSTeamsSendHandoff } from "./send-handoff.js";
 import { resolveMSTeamsCredentials } from "./token-config.js";
 
-// Keep reply policy and the Connector thread suffix together so every proactive
-// activity kind uses the same resolved destination instead of re-deriving it.
 type MSTeamsProactiveReplyTarget =
   | { replyStyle: "thread"; threadActivityId: string }
   | { replyStyle: "top-level"; threadActivityId?: never };
@@ -40,7 +38,6 @@ export async function resolveMSTeamsSendContext(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
   to: string;
-  /** Delivery authority for a Connector request this resolution makes itself. */
   assertDirectAdapterHandoff?: MSTeamsSendHandoff["assertDirectAdapterHandoff"];
 }) {
   const accountId = normalizeAccountId(
@@ -120,9 +117,6 @@ export async function resolveMSTeamsSendContext(params: {
     if (preferred) {
       return { conversationId: preferred.conversationId, ref: preferred.reference };
     }
-    // Teams opens (or returns) the 1:1 chat for any user who has the app installed,
-    // so a user target does not need an earlier inbound message. Only a Connector
-    // URL of the configured cloud may receive the authenticated create.
     const candidates = sdkCloudOptions.serviceUrl
       ? [sdkCloudOptions.serviceUrl]
       : [
@@ -152,7 +146,6 @@ export async function resolveMSTeamsSendContext(params: {
       { serviceUrl: connectorUrl, userId: recipient.id, tenantId },
       { assertDirectAdapterHandoff: params.assertDirectAdapterHandoff },
     );
-    // Teams user ids carry a "29:" prefix; anything else is an AAD object id.
     const aadObjectId = recipient.id.includes(":") ? undefined : recipient.id;
     const ref: StoredConversationReference = {
       user: { id: recipient.id, ...(aadObjectId ? { aadObjectId } : {}) },
@@ -197,10 +190,6 @@ export async function resolveMSTeamsSendContext(params: {
     ? { ...ref, serviceUrl: normalizeBotFrameworkServiceUrl(ref.serviceUrl) }
     : ref;
 
-  // Safety check: when the caller targeted a specific user (DM), verify the
-  // resolved conversation is actually a personal DM.  Without this guard a
-  // stale or mismatched conversation store could route a private DM reply
-  // into a shared channel or group chat.
   if (recipient.type === "user") {
     const resolvedType = normalizeLowercaseStringOrEmpty(
       safeRef.conversation?.conversationType ?? "",
@@ -229,9 +218,6 @@ export async function resolveMSTeamsSendContext(params: {
     storedConversationType === "personal" || storedConversationType === "channel"
       ? storedConversationType
       : "groupChat";
-  // An explicit messageid is a caller-owned destination. Ambient and stored
-  // roots still obey route policy, but explicit channel roots must not be
-  // flattened by a top-level default.
   const replyTarget: MSTeamsProactiveReplyTarget =
     recipient.threadId && conversationType === "channel"
       ? { replyStyle: "thread", threadActivityId: recipient.threadId }

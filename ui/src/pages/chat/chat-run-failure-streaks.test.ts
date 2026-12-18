@@ -39,6 +39,7 @@ it("keeps only the latest identical failure across internal updates and interrup
   const updates: ChatItem[] = [
     internalUpdate("inter_session"),
     internalUpdate("internal_system"),
+    message("hidden", { role: "user", content: "Hidden event", display: false }),
     message("tool", {
       role: "user",
       content: [{ type: "tool_result", content: "Interrupted" }],
@@ -52,6 +53,13 @@ it("keeps only the latest identical failure across internal updates and interrup
   expect(projectRunFailureStreaks(items)).toEqual([...updates, { ...latest, repeatCount: 3 }]);
   expect(first).not.toHaveProperty("repeatCount");
   expect(latest).not.toHaveProperty("repeatCount");
+});
+
+it("counts distinct failed runs, not replayed copies of one terminal receipt", () => {
+  const duplicate = failure("same-run");
+  const partial = message("partial", { role: "assistant", content: "Partial response" });
+  const latest = { ...duplicate, key: "later-receipt" };
+  expect(projectRunFailureStreaks([duplicate, partial, latest])).toEqual([partial, latest]);
 });
 
 it.each([

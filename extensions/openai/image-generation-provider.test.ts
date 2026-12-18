@@ -1,5 +1,3 @@
-// Finish lazy SDK/worker fixture initialization during collection so a cold import
-// cannot outlive a test and resume against the next test's reset mocks.
 import "openclaw/plugin-sdk/image-generation";
 import "openclaw/plugin-sdk/media-generation-runtime";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -78,7 +76,6 @@ vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => {
     assertOkOrThrowHttpError: assertOkOrThrowHttpErrorMock,
     postJsonRequest: postJsonRequestMock,
     postMultipartRequest: postMultipartRequestMock,
-    // Pass-through: bounded-reader enforcement is tested via bounded-reader unit tests.
     readProviderJsonResponse: async (response: { json(): Promise<unknown> }) => response.json(),
     resolveProviderHttpRequestConfig: resolveProviderHttpRequestConfigMock,
     sanitizeConfiguredModelProviderRequest: sanitizeConfiguredModelProviderRequestMock,
@@ -619,8 +616,6 @@ describe("openai image generation provider", () => {
   });
 
   it("falls back to the provider baseUrl when the model catalog is omitted", async () => {
-    // Plugin-scoped runtime snapshots can carry a built-in provider overlay
-    // before its model catalog is present.
     const cfg = {
       models: {
         providers: {

@@ -23,7 +23,7 @@ export type RuntimeArchiveArtifactInput = {
   lines: readonly string[];
 };
 
-export type RuntimeArchiveManifest = {
+type RuntimeArchiveManifest = {
   schemaVersion: 1;
   archiveKey: string;
   agentId: string;

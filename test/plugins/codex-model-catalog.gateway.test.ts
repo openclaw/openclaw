@@ -11,6 +11,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import * as codexPluginModule from "../../extensions/codex/index.js";
 import type { ModelsListResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import { modelDefinition } from "../../src/agents/model-auth.fixtures.test-support.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../src/agents/prepared-model-catalog.js";
 import { getRuntimeConfig } from "../../src/config/config.js";
 import type { ModelProviderConfig } from "../../src/config/types.models.js";
@@ -43,7 +44,6 @@ it("models.list selects a native user-home API-key catalog through the prepared 
         OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
       },
       async () => {
-        // macOS Unix sockets have a short path limit; keep them outside the state fixture.
         const socketDir = await mkdtemp(
           path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "oc-catalog-"),
         );
@@ -131,7 +131,6 @@ it("models.list selects a native user-home API-key catalog through the prepared 
         const codexRoot = fileURLToPath(new URL("../../extensions/codex/", import.meta.url));
         const bundledModulePath = path.join(codexRoot, "index.ts");
         const actualModuleLoader = pluginModuleLoader.getCachedPluginModuleLoader;
-        // Keep real bundled modules in the host graph; the Gateway still owns registration.
         vi.spyOn(pluginModuleLoader, "getCachedPluginModuleLoader").mockImplementation((params) => {
           const load = actualModuleLoader(params);
           return (target) => {
@@ -168,8 +167,6 @@ it("models.list selects a native user-home API-key catalog through the prepared 
               },
               { timeoutMs: null, signal: ctx.signal },
             );
-          // Cold catalog preparation and native discovery are host-dependent; wake on owner
-          // publications instead of timing the first demanded read.
           const nativeCatalogSettled = (
             available: boolean,
             start?: () => Promise<ModelsListResult>,
@@ -190,7 +187,8 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           const harness = owner?.pluginRegistry?.agentHarnesses.find(
             (entry) => entry.harness.id === "codex",
           )?.harness;
-          if (!owner || !harness?.loadModelCatalog || !harness.readModelCatalogReadiness) {
+          const loadModelCatalog = harness?.loadModelCatalog?.bind(harness);
+          if (!owner || !loadModelCatalog || !harness?.readModelCatalogReadiness) {
             throw new Error("Gateway did not publish the bundled native harness owner");
           }
           const scope = {
@@ -213,15 +211,6 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           };
           const rows =
             owner.readFullModelCatalog?.()?.entries.filter((row) => row.id === model.id) ?? [];
-          const configured = (cfg = owner.observationConfig) =>
-            listModels({
-              ...scope,
-              cfg,
-              pluginRegistry: owner.pluginRegistry,
-              catalog: rows,
-              view: "configured",
-              preparedOnly: true,
-            });
           const result = await registeredList();
           const publicRow = result.models.find((row) => row.id === model.id);
           expect(publicRow).toMatchObject({
@@ -250,39 +239,43 @@ it("models.list selects a native user-home API-key catalog through the prepared 
               return await registeredList();
             });
           }
-          // Inline model routes and unresolved credentials each block native-account fallback.
-          const hostRoutes: ModelProviderConfig[] = [
-            { api: "openai-responses", baseUrl: "https://host.example.test/v1", models: [] },
-            {
-              baseUrl: "",
-              models: [
-                {
-                  id: " openai/synthetic-opaque ",
-                  name: "Synthetic name",
-                  api: "openai-responses",
-                  baseUrl: "https://host.example.test/v1",
-                  reasoning: true,
-                  input: ["text"],
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                  maxTokens: 100,
-                },
-              ],
-            },
-            {
+          const configuredHostRow = async (openai: ModelProviderConfig) => {
+            const hostConfig = { ...owner.observationConfig, models: { providers: { openai } } };
+            await loadModelCatalog({ ...scope, config: hostConfig });
+            expect(readiness(hostConfig)).toEqual({ accountType: "apiKey", authMode: "api_key" });
+            const { models } = await listModels({
+              ...scope,
+              cfg: hostConfig,
+              pluginRegistry: owner.pluginRegistry,
+              catalog: rows,
+              view: "configured",
+              preparedOnly: true,
+            });
+            const row = models.find(
+              (entry) => entry.provider === "openai" && entry.id === model.id,
+            );
+            expect(row).toBeDefined();
+            return row;
+          };
+          const endpoint = {
+            api: "openai-responses",
+            baseUrl: "https://host.example.test/v1",
+          } as const;
+          const inlineHostRow = (id: string) =>
+            configuredHostRow({ baseUrl: "", models: [modelDefinition(id, endpoint)] });
+          expect(await configuredHostRow({ ...endpoint, models: [] })).toHaveProperty(
+            "available",
+            false,
+          );
+          expect(await inlineHostRow(model.id)).toHaveProperty("available", false);
+          expect(await inlineHostRow(" openai/synthetic-opaque ")).not.toHaveProperty("available");
+          expect(
+            await configuredHostRow({
               baseUrl: "",
               apiKey: { source: "env", provider: "default", id: "SYNTHETIC_ABSENT_KEY" },
               models: [],
-            },
-          ];
-          for (const [routeIndex, openai] of hostRoutes.entries()) {
-            const hostConfig = { ...owner.observationConfig, models: { providers: { openai } } };
-            await harness.loadModelCatalog({ ...scope, config: hostConfig });
-            expect(readiness(hostConfig)).toEqual({ accountType: "apiKey", authMode: "api_key" });
-            expect(
-              (await configured(hostConfig)).models[0]?.available,
-              `host route ${routeIndex}`,
-            ).toBe(false);
-          }
+            }),
+          ).not.toHaveProperty("available");
           expect(requests).not.toContain("account/login/start");
           for (const socket of server.clients) {
             socket.close();

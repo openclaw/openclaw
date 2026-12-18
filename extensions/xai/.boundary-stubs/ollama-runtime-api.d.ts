@@ -1,4 +1,3 @@
-// Xai type declarations define plugin contracts.
 export const buildAssistantMessage: (...args: unknown[]) => unknown;
 export const buildOllamaChatRequest: (...args: unknown[]) => unknown;
 export const convertToOllamaMessages: (...args: unknown[]) => unknown;

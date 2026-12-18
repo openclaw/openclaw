@@ -1,19 +1,3 @@
-/**
- * Synthetic real-actor/V2-worker contention proof; no real configs or accounts.
- * Prepare disjoint 160-session, 600-message cohorts with the companion Python
- * fixture helper, plus a finalized 49k path at synthetic-2 with historical facts
- * missing. This directly drives the maintenance owner; Gateway admission and
- * live-run scheduling are separate proof. Actor epochs verify natural eviction.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-facts-backfill-foreground.ts \
- *   --fixture .local/facts/ten-million.sqlite --output .local/facts --label default
- *
- * Default order: four A/A pairs, then ABBA. A predeclared extra pair uses
- * --modes idle,backfill --arm-start 13 on newly prepared cohorts. For identical
- * per-arm snapshot copies, run one --modes arm per process; each uses cohort20000.
- * Slower diagnostic pacing uses
- * --pause-multiplier 2 or 4 on fresh cohorts. It never shortens owner delays.
- */
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
@@ -301,7 +285,6 @@ await withOpenClawTestState(
           measuredCpuUsage = process.cpuUsage(measuredCpu);
           measuredAfterFacts = countFacts();
         } finally {
-          // Let an accepted batch settle before closing; interrupt only the owned pause.
           pauseController.abort();
           await background;
           controller.abort();

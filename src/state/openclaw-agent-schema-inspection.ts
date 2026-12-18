@@ -6,6 +6,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { readSqliteSchemaHeader } from "../infra/sqlite-schema-header.js";
 import { readMainTableList } from "../infra/sqlite-strict.js";
@@ -25,7 +26,6 @@ import {
 } from "./openclaw-agent-db-schema-helpers.js";
 import type { OpenClawAgentSchemaPreflightResult } from "./openclaw-database-preflight.types.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
-import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
 
 export type AgentSchemaInspectionInput = {
   pathname: string;
@@ -36,21 +36,15 @@ export type AgentSchemaInspectionInput = {
   inspectOwnership?: boolean;
   requireStartupMigrationReadiness?: boolean;
   allowClosedWal?: boolean;
-  /** Only a failed closed-WAL read falls back to the private snapshot; other reads keep their failure. */
   snapshotAfterClosedWalFailure?: boolean;
-  /** Read the source only when that changes none of its bytes; otherwise return no result. */
   preserveSourceArtifacts?: boolean;
-  deferRuntimeIntegrity?: boolean;
-  startupIntegrityVerification?: { verifiedAt: number };
   inspectEmptyStore?: boolean;
 };
 
 export type AgentSchemaInspection = {
   version: number;
   minReader?: number;
-  /** Exact current shape without repair; not an integrity verdict or writable admission. */
   readReady?: true;
-  integrityGateOutcome?: "cached" | "healthy";
   preparationPending?: true;
   writerAppVersion?: string;
   reason?: string;
@@ -59,7 +53,6 @@ export type AgentSchemaInspection = {
   emptyStore?: boolean;
 };
 
-/** Only schema/default index metadata may survive a turn-less first run. */
 function isEmptyAgentStore(
   database: DatabaseSync,
   input: AgentSchemaInspectionInput,
@@ -77,7 +70,6 @@ function isEmptyAgentStore(
   ) {
     return false;
   }
-  assertSqliteIntegrity(database, input.pathname);
   assertOpenClawAgentSchemaContains(
     database,
     input.pathname,
@@ -117,7 +109,6 @@ function isEmptyAgentStore(
   return true;
 }
 
-/** All facts belong to the caller's single read transaction or private snapshot. */
 export function inspectAgentDatabaseSchema(
   database: DatabaseSync,
   input: AgentSchemaInspectionInput,
@@ -159,8 +150,6 @@ export function inspectAgentDatabaseSchema(
       return { ...inspection, ...(writerAppVersion ? { writerAppVersion } : {}) };
     }
     if (input.inspectOwnership) {
-      // Preserve ownership even when shape validation fails: the parent must
-      // apply its existing isolation decision before reporting schema defects.
       inspection.agentSchemaMeta = metadata;
     }
     if (input.requireStartupMigrationReadiness) {
@@ -168,25 +157,6 @@ export function inspectAgentDatabaseSchema(
         version < input.supportedVersion ||
         (version === input.supportedVersion &&
           hasPendingCurrentVersionAgentDatabaseMigration(database));
-      if (input.startupIntegrityVerification !== undefined && !migrationPending) {
-        inspection.integrityGateOutcome = "cached";
-      } else if (input.deferRuntimeIntegrity && !migrationPending) {
-        // The pending Gateway owner claims the live lease and validates before writes.
-        inspection.preparationPending = true;
-      } else {
-        assertSqliteIntegrity(
-          database,
-          input.pathname,
-          version < input.supportedVersion
-            ? resolveSchemaMigrationIntegrityCheck({
-                kind: "agent",
-                foundVersion: version,
-                supportedVersion: input.supportedVersion,
-              })
-            : undefined,
-        );
-        inspection.integrityGateOutcome = "healthy";
-      }
       if (migrationPending && version === input.supportedVersion) {
         inspection.preparationPending = true;
       }
@@ -223,17 +193,16 @@ export function inspectAgentDatabaseSchema(
         ...(checkingShape ? { reason: formatErrorMessage(error) } : {}),
       };
     }
-    // Preserve the observed version even when shape validation fails, so Doctor
-    // can still report a pending migration alongside the unreadable shape.
-    return { ...inspection, reason: formatErrorMessage(error) };
+    return {
+      ...inspection,
+      ...(isSqliteCorruptionError(error) ? { failure: toStringifiedError(error) } : {}),
+      reason: formatErrorMessage(error),
+    };
   } finally {
     clearNodeSqliteKyselyCacheForDatabase(database);
   }
 }
 
-/** Validate one consolidated agent copy using this release's exact maintenance reader.
- * This never discovers, registers, migrates, or opens an ordinary runtime store.
- */
 export async function preflightOpenClawAgentDatabasePath(
   databasePath: string,
   agentId: string,
@@ -251,8 +220,6 @@ export async function preflightOpenClawAgentDatabasePath(
   let foundVersion: number | null = null;
   let status: "indeterminate" | "incompatible" = "indeterminate";
   try {
-    // The maintenance owner normalizes IDs. An explicit proof must never fall
-    // back to main or silently bless a different, normalized input identity.
     if (!isValidAgentId(agentId) || agentId !== agentId.trim().toLowerCase()) {
       throw new Error("Agent preflight requires an explicit canonical agent ID.");
     }
@@ -272,8 +239,6 @@ export async function preflightOpenClawAgentDatabasePath(
     foundVersion = readSqliteUserVersion(database);
     status = "incompatible";
     assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname: resolvedPath });
-    // Maintenance-compatible storage can still require a retired-schema repair
-    // before runtime admission. A read-only proof must never bless that repair.
     assertOpenClawAgentCurrentRuntimeSchema(database, { agentId, pathname: resolvedPath });
     return { ...base, foundVersion, status: "exact" as const };
   } catch (error) {

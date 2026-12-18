@@ -25,7 +25,6 @@ export function createPrivateHandoffStoreFixture(
   const shellQuote = (value: string) => `'${value.replace(/'/gu, `'\\''`)}'`;
   mkdirSync(bin, { recursive: true });
   writeFileSync(launches, "");
-  // Record independently of NODE_OPTIONS, and refuse access without injection.
   writeFileSync(
     join(bin, "node"),
     `#!/bin/sh

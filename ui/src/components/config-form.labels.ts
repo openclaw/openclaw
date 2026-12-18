@@ -1,7 +1,3 @@
-// The schema's English labels are Title Case and its enum values are identifiers.
-// Settings reads in sentence case, so both are presented here; the config keeps its values.
-
-// Spellings a label or enum word keeps wherever it appears.
 const CANONICAL_WORDS = new Map(
   [
     "ACP",
@@ -109,7 +105,6 @@ function sentenceCaseWord(word: string, first: boolean): string {
       if (canonical) {
         return part.replace(bare, canonical);
       }
-      // Anything else with inner capitals or digits is a name: iMessage, gpt-5.
       if (!/^[A-Z][a-z]+$/.test(bare)) {
         return part;
       }
@@ -118,9 +113,7 @@ function sentenceCaseWord(word: string, first: boolean): string {
     .join("-");
 }
 
-/** Title Case schema labels become sentence case, keeping acronyms and product names. */
 export function sentenceCaseConfigLabel(label: string): string {
-  // Labels derived from camelCase keys split these names in two.
   return label
     .replace(/\bGit Hub\b/i, "GitHub")
     .replace(/\bNo Vnc\b/i, "noVNC")
@@ -134,7 +127,6 @@ export function sentenceCaseConfigLabel(label: string): string {
 
 const IDENTIFIER_VALUE = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
 
-/** Enum identifiers read as words: "message_tool" is "Message tool". Paths and names stay raw. */
 export function humanizeConfigEnumValue(value: string): string {
   if (!IDENTIFIER_VALUE.test(value)) {
     return value;

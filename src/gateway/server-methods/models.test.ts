@@ -1,6 +1,3 @@
-// Models method tests cover published inventory, configured/all views,
-// validation errors, and protocol response shapes.
-
 import { CLAUDE_FABLE_5_THINKING_PROFILE } from "@openclaw/llm-core/model-contracts/anthropic";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -84,7 +81,6 @@ vi.mock("../../plugins/provider-thinking.js", async (importOriginal) => ({
   },
 }));
 
-// Prepared owner facts use this fixture, including when ambient discovery has bundled decisions.
 const { listModels, requestModelsList } = createModelsListClient(modelPluginMetadataSnapshot);
 
 const withoutOpenAIEnvAuth = async <T>(run: () => Promise<T>): Promise<T> =>
@@ -146,7 +142,6 @@ function createDemoOAuthStore(params: { access: string; expires: number }) {
   };
 }
 
-// Provider names are asserted in models-presentation.test.ts; these tests cover availability.
 function withoutProviderPresentation(call: unknown[] | undefined) {
   const [ok, payload, error] = call ?? [];
   const { providerPresentations: _presentations, ...result } = payload as {
@@ -499,7 +494,7 @@ describe("models.list", () => {
             reasoning: true,
             input: ["text", "image"],
             available: true,
-            thinkingLevels: thinkingLevels("off minimal low medium high ultra"),
+            thinkingLevels: thinkingLevels("off? minimal? low? medium? high? ultra"),
             thinkingDefault: "medium",
           },
         ],
@@ -1089,9 +1084,6 @@ describe("models.list", () => {
   });
 
   it("hides inline provider keys during billing cooldown from model browsing", async () => {
-    // Regression: the models.list availability checker loaded the auth store
-    // for profile checks but did not pass it to the runtime availability check,
-    // so inline provider keys in billing cooldown stayed browseable.
     await withModelsTestState({}, async (state) => {
       const runtimeConfig = configForProviders({
         cliproxyapi: {
@@ -1133,8 +1125,6 @@ describe("models.list", () => {
         },
       ]);
 
-      // Expired cooldown proves the store reaches the runtime check instead
-      // of the row being unavailable for an unrelated reason.
       await writeCooldown(Date.now() - 60_000);
       const recovered = requestModelsList({
         view: "all",
@@ -1314,7 +1304,7 @@ describe("models.list", () => {
     expect(payload.models).toEqual([
       expect.objectContaining({
         id: "reasoning-model",
-        thinkingLevels: thinkingLevels("off minimal low medium high xhigh max ultra"),
+        thinkingLevels: thinkingLevels("off? minimal? low? medium? high? xhigh max ultra"),
         thinkingDefault: "medium",
       }),
     ]);

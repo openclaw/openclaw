@@ -17,6 +17,53 @@ const canonicalTransports = {
 };
 
 describe("legacy MCP server config migrate", () => {
+  it.each(["mcp", "nodeHost"])("keeps explicit %s server options over legacy aliases", (scope) => {
+    const legacy = {
+      disabled: true,
+      workingDirectory: "/legacy",
+      supports_parallel_tool_calls: true,
+      ssl_verify: false,
+      client_cert: "legacy.crt",
+      client_key: "legacy.key",
+    };
+    const current = {
+      enabled: true,
+      cwd: "/current",
+      supportsParallelToolCalls: false,
+      sslVerify: true,
+      clientCert: "current.crt",
+      clientKey: "current.key",
+    };
+    const codex = { default_tools_approval_mode: "prompt", agents: ["main"] };
+    const mcp = {
+      servers: {
+        old: command({ ...legacy, codex }),
+        both: command({
+          ...legacy,
+          ...current,
+          codex: { ...codex, defaultToolsApprovalMode: "auto" },
+        }),
+      },
+    };
+    const raw = scope === "mcp" ? { mcp } : { nodeHost: { mcp } };
+    const result = migrateLegacyConfigForTest(raw);
+    const servers =
+      scope === "mcp" ? result.config?.mcp?.servers : result.config?.nodeHost?.mcp?.servers;
+    expect(servers).toEqual({
+      old: command({
+        enabled: false,
+        cwd: "/legacy",
+        supportsParallelToolCalls: true,
+        sslVerify: false,
+        clientCert: "legacy.crt",
+        clientKey: "legacy.key",
+        codex: { defaultToolsApprovalMode: "prompt", agents: ["main"] },
+      }),
+      both: command({ ...current, codex: { defaultToolsApprovalMode: "auto", agents: ["main"] } }),
+    });
+    expect(migrateLegacyConfigForTest(result.config)).toEqual({ config: null, changes: [] });
+  });
+
   it.each([
     {
       name: "disabled flags",
@@ -70,6 +117,41 @@ describe("legacy MCP server config migrate", () => {
       expected: { nodeHost: { mcp: { servers: { local: { cwd: "/node" } } } } },
       paths: ["nodeHost.mcp.servers"],
       message: "use camelCase spellings and cwd",
+    },
+    {
+      name: "server timeouts in both scopes",
+      raw: {
+        mcp: {
+          servers: {
+            alias: command({ connectTimeout: 2, connect_timeout: 3, timeout: 4 }),
+            canonical: command({ connectTimeout: 2, connectionTimeoutMs: 500 }),
+          },
+        },
+        nodeHost: {
+          mcp: {
+            servers: {
+              alias: command({ connect_timeout: 1.5, timeout: 4, requestTimeoutMs: 750 }),
+            },
+          },
+        },
+      },
+      expected: {
+        mcp: {
+          servers: {
+            alias: command({ connectionTimeoutMs: 2000, requestTimeoutMs: 4000 }),
+            canonical: command({ connectionTimeoutMs: 500 }),
+          },
+        },
+        nodeHost: {
+          mcp: {
+            servers: {
+              alias: command({ connectionTimeoutMs: 1500, requestTimeoutMs: 750 }),
+            },
+          },
+        },
+      },
+      paths: ["mcp.servers", "nodeHost.mcp.servers"],
+      message: "timeout aliases were retired",
     },
     ...(["mcp", "nodeHost"] as const).map((owner) => ({
       name: `${owner} transports`,

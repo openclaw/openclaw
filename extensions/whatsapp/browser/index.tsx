@@ -23,7 +23,6 @@ export const settingsViews: readonly ControlUiChannelSettingsView[] = [
             setSnapshot(next);
           }
         },
-        // The application login owner also serves setup; detaching this view never resets it.
         dispose: stop,
       };
     },

@@ -5,8 +5,6 @@ import { listen } from "../../lib/reactive/listener.ts";
 
 type PreviewScope = readonly [agentId: string, fileName: string, loaded: boolean];
 
-// Prepare each newly selected file once, then park the rendered snapshot while
-// closed. Opening refreshes the snapshot alongside the modal's presentation.
 export function AgentFilePreview<T>(props: {
   scope: PreviewScope;
   snapshot: () => T;

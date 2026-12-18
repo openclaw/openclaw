@@ -110,6 +110,7 @@ describe("buildSlackBlocksFallbackText", () => {
           { type: "channel", channel_id: "C123" },
           text(" ", "text"),
           { type: "emoji", name: "wave" },
+          { type: "future_leaf", text: "hidden-leaf-text" },
         ]),
         {
           type: "rich_text_list",

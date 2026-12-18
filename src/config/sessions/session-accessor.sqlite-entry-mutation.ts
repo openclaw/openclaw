@@ -29,7 +29,6 @@ type SessionEntryPatchMutation = {
   postimages?: SessionEntryWritePostimages;
 };
 
-/** The caller owns transaction admission and publication after the durable commit. */
 export function replaceSessionEntryInDatabase(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -45,7 +44,6 @@ export function replaceSessionEntryInDatabase(
   return { previous, current };
 }
 
-/** Revalidate prepared rows and apply the patch on the already-admitted connection. */
 export function applySessionEntryPatchInDatabase(
   database: OpenClawAgentDatabase,
   params: SessionEntryPatchWriteIntent & {
@@ -62,7 +60,6 @@ export function applySessionEntryPatchInDatabase(
     > & { workerGuard?: Pick<SessionEntryPatchGuard, "conversation"> };
   },
 ): SessionEntryPatchMutation {
-  // Canonical validation belongs to the current connection, not the captured rows.
   if (params.validateCanonicalKeys) {
     assertCanonicalSqliteSessionKeysCurrent(database);
   }
@@ -71,7 +68,6 @@ export function applySessionEntryPatchInDatabase(
   return writeSessionEntryPatchInDatabase(database, { ...params, fresh });
 }
 
-/** Apply a patch evaluated against rows read in this same synchronous transaction. */
 export function writeSessionEntryPatchInDatabase(
   database: OpenClawAgentDatabase,
   params: Pick<
@@ -91,7 +87,6 @@ export function writeSessionEntryPatchInDatabase(
   if (!params.next) {
     return { applied: false, entry: structuredClone(params.writeBase) };
   }
-  // Commit reads own these entries; update callbacks only receive detached copies.
   const previous = new Map(fresh.map((row) => [row.sessionKey, row.entry]));
   const selectedPreviousEntry = fresh[0]?.entry ?? params.writeBase;
   const postimages: SessionEntryWritePostimages = new Map();
@@ -104,7 +99,6 @@ export function writeSessionEntryPatchInDatabase(
     previousEntry: selectedPreviousEntry,
     postimages,
     canonicalPreviousEntry: fresh[0]?.sessionKey === params.sessionKey ? fresh[0].entry : null,
-    // The validated snapshot already owns this canonical row's decode.
     ...(fresh[0]?.sessionKey === params.sessionKey
       ? {
           canonicalPreviousRow: fresh[0].row,

@@ -23,7 +23,6 @@ export function formatSignalUnavailableMediaText(params: {
   });
 }
 
-/** Keeps Signal's established multi-attachment text while sharing single-item rendering. */
 export function formatSignalMediaText(media: readonly MediaPlaceholderTextFact[]): string {
   if (media.length <= 1) {
     return formatMediaPlaceholderText(media);

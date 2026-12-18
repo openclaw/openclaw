@@ -350,7 +350,6 @@ it("keeps append receipts independent of retained transcript length", async () =
       );
     });
   }
-  // Scalar sequence/count encodings may grow; retained history must not cross the worker boundary.
   expect(Math.max(...receiptBytes) - Math.min(...receiptBytes)).toBeLessThan(128);
 });
 
@@ -573,9 +572,7 @@ it.each(["append", "tool", "patch", "adopt"] as const)(
                     }),
                   },
                 };
-        while (f.receipt() !== undefined) {
-          /* Drain preceding commands. */
-        }
+        while (f.receipt() !== undefined) {}
         await f.prepare(selected);
         const outcome = f.mutate(selected);
         let native: unknown;

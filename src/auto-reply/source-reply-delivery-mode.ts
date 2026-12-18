@@ -1,14 +1,6 @@
-/** Visible-reply ownership and presentation guidance shared with agent harnesses. */
 import { hasMessageToolSourceConversation } from "../agents/tools/message-tool-discovery.js";
 import { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
 
-/**
- * True when the visible source reply must flow through the message tool, either
- * because the run forces it or because the delivery mode is message_tool_only.
- * Consumers use this to keep the message tool visible/preserved: hiding the only
- * reply path leaves the run mute. The mode is accepted as plain string because
- * harness callers carry it untyped; only "message_tool_only" is meaningful here.
- */
 export function messageToolOwnsVisibleReply(params: {
   forceMessageTool?: boolean;
   sourceReplyDeliveryMode?: string;
@@ -22,7 +14,6 @@ export function buildMessageToolTargetGuidance(requireExplicitMessageTarget: boo
     : "`send`: `message`; current source is default target. Set `target` only elsewhere.";
 }
 
-/** States when a message send ends this turn, if the run changes the default. */
 export function buildMessageToolFinalityGuidance(
   messageToolFinalByDefault: boolean | undefined,
 ): string | undefined {

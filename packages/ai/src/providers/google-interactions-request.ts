@@ -97,6 +97,7 @@ export type GoogleInteractionsRequestBody = {
     thinking_level?: string;
     thinking_summaries?: "auto" | "none";
     tool_choice?: GoogleInteractionsToolChoice;
+    stream_function_call_arguments?: boolean;
   };
   store: boolean;
   stream: boolean;
@@ -110,7 +111,6 @@ function convertMessages<T extends GoogleApiType>(
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
   const transformed = transformProviderMessages(context.messages, model);
-  // Canonical transcript types omit video, as on the GenerateContent projection.
   // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
   const messages = transformed as ProviderContext["messages"];
 
@@ -222,14 +222,12 @@ function convertMessages<T extends GoogleApiType>(
   return steps;
 }
 
-/** Interactions tool choice; a named function becomes `allowed_tools` with mode `any`. */
 export type GoogleInteractionsToolChoice =
   | "auto"
   | "none"
   | "any"
   | { allowed_tools: { mode: "any"; tools: string[] } };
 
-/** Maps the shared tool-choice vocabulary (as GenerateContent does) to Interactions. */
 export function normalizeGoogleInteractionsToolChoice(
   choice: unknown,
 ): GoogleInteractionsToolChoice | undefined {
@@ -248,6 +246,8 @@ export function normalizeGoogleInteractionsToolChoice(
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
     perUserQuota?: boolean;
+    /** Ask Google to stream tool-call arguments as `arguments_delta` events. */
+    streamFunctionCallArguments?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 
@@ -294,6 +294,9 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
+  if (options.streamFunctionCallArguments && tools?.length && options.toolChoice !== "none") {
+    generationConfig.stream_function_call_arguments = true;
+  }
   const input = convertMessages(
     { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
     context,

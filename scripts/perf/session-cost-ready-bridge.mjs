@@ -1,4 +1,3 @@
-// Synthetic-only imsg bridge. Reply text stays on loopback and is never logged.
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";

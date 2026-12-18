@@ -65,8 +65,6 @@ function normalizeSubagentControlScope(value: unknown): SubagentControlScope | u
 }
 
 function shouldInspectStoredSubagentEnvelope(sessionKey: string): boolean {
-  // ACP session keys can represent resumed subagents only when their persisted
-  // envelope carries subagent metadata or points back to a subagent parent.
   return isSubagentSessionKey(sessionKey) || isAcpSessionKey(sessionKey);
 }
 
@@ -116,8 +114,6 @@ export function resolveSubagentCapabilityStore(
   if (!normalizedSessionKey || opts?.store) {
     return opts?.store;
   }
-  // Dashboard key shape permits only a store lookup. Callers still require a
-  // persisted spawn envelope before granting subagent authority.
   if (
     !opts?.cfg ||
     (!shouldInspectStoredSubagentEnvelope(normalizedSessionKey) &&
@@ -216,8 +212,6 @@ function isStoredSubagentEnvelopeSession(
     (isSessionCapabilityLookup(params.store) && params.store.authoritative)
       ? params.store
       : undefined;
-  // Follow parent links across stored ACP envelopes to recover subagent identity
-  // for resumed sessions, while `visited` prevents malformed cycles.
   return isStoredSubagentEnvelopeSession(
     {
       sessionKey: spawnedBy,
@@ -258,7 +252,6 @@ export function isSubagentEnvelopeSession(
   });
 }
 
-/** Visible spawns are interactive sessions; a dashboard key alone grants nothing. */
 export function isVisibleSpawnedSession(
   sessionKey: string,
   opts?: {
@@ -291,11 +284,6 @@ export function visibleParentInputProvenance(
     : {};
 }
 
-/**
- * Resolve a persisted child envelope that is strong enough to carry authority.
- * Session-key shape alone is useful for fail-closed subagent restrictions, but
- * never sufficient to bypass requester-scoped policy re-resolution.
- */
 export function resolvePersistedSubagentToolPolicyEnvelope(
   sessionKey: string | undefined | null,
   opts?: {
@@ -333,8 +321,6 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
   const completionOwnerSessionKey = normalizeOptionalString(entry.completionOwnerSessionKey);
   const classified = isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry });
   if (!(classified && (hasSpawnDepth || role !== undefined || controlScope !== undefined))) {
-    // An unrestricted one-shot ACP child records a direct parent, not a subagent role.
-    // Only the exact consumed completion receipt can use that edge to replay the parent's cap.
     const receipt = opts?.directCompletion;
     if (
       classified ||
@@ -425,8 +411,6 @@ export function resolveStoredSubagentCapabilities(
       cfg: opts?.cfg,
       store: depthStore,
     });
-    // Explicit records may be partial. Lazy lookups retain their memo while
-    // the depth helper follows the parent chain.
     if (
       opts?.cfg &&
       !isSessionCapabilityLookup(depthStore) &&
@@ -440,9 +424,6 @@ export function resolveStoredSubagentCapabilities(
     store: depthStore,
     agentId: opts?.agentId,
   });
-  // Current policy is authoritative. Persisted role/scope describe the policy
-  // at creation time and must not leave existing sessions permanently stale
-  // after an operator changes the depth cap or upgrades to a new default.
   return resolveSubagentCapabilities({ depth, maxSpawnDepth });
 }
 

@@ -191,8 +191,6 @@ export function registerManagedWorktreeSpawnCases(
         dispose = async () => {
           releasePreparation.resolve();
           modelResult.resolve({ payloads: [], meta: { durationMs: 1 } });
-          // A timeout can precede admission. Join started setup and spawn before
-          // observing idle so neither can launch work after the Gateway closes.
           await setup.catch(() => undefined);
           if (signal.aborted) {
             ownedBound?.parent.controller.abort(signal.reason);
@@ -242,7 +240,6 @@ export function registerManagedWorktreeSpawnCases(
           signal.throwIfAborted();
           ownedBound = await createBoundParent();
           if (source === "parent folder") {
-            // Model an existing session opened on a registered checkout as a plain folder.
             await upsertSessionEntryCore(
               { storePath: ownedBound.storePath, sessionKey: ownedBound.parentSessionKey },
               { sessionRoot: repository, spawnedCwd: repository },
@@ -311,7 +308,6 @@ export function registerManagedWorktreeSpawnCases(
           status: "accepted",
           context: "isolated",
         });
-        // Accepted workspace preparation belongs to the child, even after the invocation ends.
         invocation.abort(new Error("Spawn invocation ended"));
         const details = expectDefined(
           normalizeAcceptedSessionSpawnResult(spawned),
@@ -346,7 +342,6 @@ export function registerManagedWorktreeSpawnCases(
           const receipt = asOptionalRecord(bound.context.dedupe.get(`agent:${details.runId}`));
           const error = asOptionalRecord(receipt?.error);
           const original = asOptionalRecord(error?.cause);
-          // Inspect only terminal errors from this synthetic child before teardown retires it.
           const diagnostic = {
             ...readBoundExecutionState(bound, details.runId),
             errorMessage:

@@ -107,8 +107,6 @@ export function renderChatView(state: UiState): string {
     if (selectedThread) {
       return message.threadId === selectedThread;
     }
-    // External thread ids have no sidebar record, even when the conversation
-    // also owns navigable threads, so keep their messages in the root view.
     return !message.threadId || !selectedConversationThreadIds.has(message.threadId);
   });
 
@@ -210,9 +208,9 @@ export function renderChatView(state: UiState): string {
 
 function messageAvatar(m: QaBusMessage): { emoji: string; bg: string; role: string } {
   if (m.direction === "outbound") {
-    return { emoji: "\uD83E\uDD80", bg: "#7c6cff", role: "Claw" }; // 🦀
+    return { emoji: "\uD83E\uDD80", bg: "#7c6cff", role: "Claw" };
   }
-  return { emoji: "\uD83E\uDD9E", bg: "#d97706", role: "Clawfather" }; // 🦞
+  return { emoji: "\uD83E\uDD9E", bg: "#d97706", role: "Clawfather" };
 }
 
 function renderMessage(m: QaBusMessage): string {

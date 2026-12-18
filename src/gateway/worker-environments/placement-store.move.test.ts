@@ -440,7 +440,6 @@ describe("worker session placement moves", () => {
     async (change) => {
       const { active, begun } = await beginGatewayMove();
       const reconciling = await reconcileMove(active, begun.placement.generation);
-      // A foreign owner has replaced the intent's source before Stop's final CAS.
       const columns = {
         generation: { name: "source_generation", value: active.generation + 1 },
         environment: { name: "source_environment_id", value: "replacement-environment" },

@@ -1,4 +1,3 @@
-// Level filter tests cover logger filtering by configured log level.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { levelToMinLevel } from "./levels.js";
 
@@ -17,7 +16,6 @@ let logging: typeof import("./logger.js");
 let consoleLogging: typeof import("./console.js");
 
 beforeAll(async () => {
-  // A sibling may retain an older logger; this suite observes its own config mock.
   vi.resetModules();
   logging = await import("./logger.js");
   consoleLogging = await import("./console.js");

@@ -646,56 +646,96 @@ it("keeps known non-exec package-manager commands argv-bound", async () => {
   await f.expectAllowed("yarn install", [{ pattern: yarn, source: "allow-always" }], false);
 });
 
-it("matches package-manager shell-script arg patterns against inner argv", async () => {
+it("binds package-manager shell-script approvals to the package-manager argv", async () => {
   const f = scriptFixture();
-  f.exe("pnpm");
+  const pnpm = f.exe("pnpm");
   f.exe("bash");
-  const analysis = await f.analyze(["pnpm", "exec", "bash", f.script, "allowed"], "win32");
+  const argv = ["pnpm", "exec", "bash", f.script, "allowed"];
+  const analysis = await f.analyze(argv, "win32");
   const entries = await f.patterns(analysis, "win32");
-  expect(entries).toEqual([
-    { pattern: f.script, argPattern: f.hash([f.script, "allowed"], "win32") },
-  ]);
+  expect(entries).toEqual([{ pattern: pnpm, argPattern: f.hash(argv, "win32") }]);
   expect(await f.allowed(analysis, [...entries], "win32")).toBe(true);
-  const extra = await f.analyze(["pnpm", "exec", "bash", f.script, "allowed", "extra"], "win32");
-  const allowlistSatisfied = await f.allowed(extra, [...entries], "win32");
-  expectApprovalRequired({ analysisOk: extra.ok, allowlistSatisfied });
+  const extra = await f.analyze([...argv, "extra"], "win32");
+  for (const allowlist of [
+    [...entries],
+    [{ pattern: f.script, argPattern: f.hash([f.script, "allowed", "extra"], "win32") }],
+  ]) {
+    const allowlistSatisfied = await f.allowed(extra, allowlist, "win32");
+    expectApprovalRequired({ analysisOk: extra.ok, allowlistSatisfied });
+  }
 });
 
-it("matches package-manager exec allow-always entries by inner executable", async () => {
+it("matches package-manager exec against the package manager, not the inner executable", async () => {
   if (process.platform === "win32") {
     return;
   }
   const f = fixture();
-  const pnpm = f.exe("pnpm");
-  const tsx = f.exe("tsx");
-  const entry = {
-    pattern: tsx,
-    source: "allow-always" as const,
-    argPattern: f.hash([tsx, "./run.ts"]),
+  const paths = {
+    pnpm: f.exe("pnpm"),
+    npm: f.exe("npm"),
+    npx: f.exe("npx"),
+    yarn: f.exe("yarn"),
+    bunx: f.exe("bunx"),
   };
-  for (const pattern of [pnpm, tsx]) {
-    await f.expectAllowed(
-      "pnpm exec -- tsx ./run.ts",
-      [{ pattern, source: "allow-always" }],
-      false,
+  const tsx = f.exe("tsx");
+  f.exe("env");
+  f.exe("nice");
+  const otherCwd = path.join(f.dir, "other");
+  fs.mkdirSync(otherCwd);
+  const innerEntries = [
+    { pattern: "tsx" },
+    { pattern: tsx },
+    { pattern: tsx, argPattern: "^\\./run\\.ts$" },
+    { pattern: tsx, source: "allow-always" as const, argPattern: f.hash([tsx, "./run.ts"]) },
+  ];
+  await f.expectAllowed("tsx ./run.ts", innerEntries, true);
+  for (const [manager, command] of [
+    ["pnpm", "pnpm exec -- tsx ./run.ts"],
+    ["pnpm", "pnpm dlx tsx ./run.ts"],
+    ["npm", "npm --loglevel=silent exec -- tsx ./run.ts"],
+    ["npm", "npm x -- tsx ./run.ts"],
+    ["npx", "npx tsx ./run.ts"],
+    ["bunx", "bunx tsx ./run.ts"],
+    ["yarn", "yarn exec -- tsx ./run.ts"],
+    ["yarn", "yarn dlx tsx ./run.ts"],
+    ["pnpm", "pnpm exec -- npm x -- tsx ./run.ts"],
+    ["npx", "env npx tsx ./run.ts"],
+    ["npx", "nice npx tsx ./run.ts"],
+    ["npx", "npx npx tsx ./run.ts"],
+  ] as const) {
+    await f.expectAllowed(command, innerEntries, false);
+    await f.expectAllowed(command, [{ pattern: paths[manager] }], true);
+    await f.expectAllowed(command, [{ pattern: paths[manager], source: "allow-always" }], false);
+    const { entries } = await f.persist(command);
+    expect(entries.map((entry) => entry.pattern)).toEqual([paths[manager]]);
+    await f.expectAllowed(command, [...entries], true);
+    await f.expectAllowed(command.replace("./run.ts", "./other.ts"), [...entries], false);
+    await f.expectAllowed("tsx ./run.ts", [...entries], false);
+    expectApprovalRequired(
+      await evaluateShellAllowlistWithAuthorization({
+        command,
+        allowlist: [...entries],
+        cwd: otherCwd,
+        env: f.env,
+        safeBins: new Set(),
+      }),
     );
   }
-  for (const [command, allowed] of [
-    ["pnpm exec -- tsx ./run.ts", true],
-    ["pnpm -C ./package exec -- tsx ./run.ts", false],
-    ["pnpm dlx --allow-build=tsx tsx ./run.ts", false],
-    ["pnpm dlx -C ./package tsx ./run.ts", false],
-    ["pnpm --allow-build=tsx dlx tsx ./run.ts", false],
-    ["npm --loglevel=silent exec -- tsx ./run.ts", true],
-    ["npm --package=tsx exec -- tsx ./run.ts", false],
-    ["npm -C ./package exec -- tsx ./run.ts", false],
-    ["npm exec --workspace=a -- tsx ./run.ts", false],
-    ["npm exec tsx ./run.ts --workspace=a", false],
-    ["npm x -- tsx ./run.ts", true],
-    ["pnpm exec -- npm x -- tsx ./run.ts", true],
-    ["yarn exec -- tsx ./run.ts", true],
+  for (const [manager, command] of [
+    ["pnpm", "pnpm -C ./package exec -- tsx ./run.ts"],
+    ["pnpm", "pnpm dlx --allow-build=tsx tsx ./run.ts"],
+    ["pnpm", "pnpm dlx -C ./package tsx ./run.ts"],
+    ["pnpm", "pnpm --allow-build=tsx dlx tsx ./run.ts"],
+    ["npm", "npm --package=tsx exec -- tsx ./run.ts"],
+    ["npm", "npm -C ./package exec -- tsx ./run.ts"],
+    ["npm", "npm exec --workspace=a -- tsx ./run.ts"],
+    ["npm", "npm exec tsx ./run.ts --workspace=a"],
   ] as const) {
-    await f.expectAllowed(command, [entry], allowed);
+    await f.expectAllowed(command, [...innerEntries, { pattern: paths[manager] }], false);
+    expect((await f.persist(command)).entries).toEqual([]);
+  }
+  for (const command of ["pnpm node ./run.js", "npx node ./run.js", "yarn exec python3 ./run.py"]) {
+    expect((await f.persist(command)).entries, command).toEqual([]);
   }
 });
 

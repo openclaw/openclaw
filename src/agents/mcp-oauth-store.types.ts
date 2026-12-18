@@ -5,13 +5,10 @@ import type {
 } from "@modelcontextprotocol/client";
 
 export type McpOAuthStore = {
-  /** Non-secret authorization incarnation; token refresh preserves it, reauthorization does not. */
   authorizationId?: string;
-  /** Provenance for token-less rows that Doctor must interpret during legacy import. */
   credentialState?: "uninitialized" | "cleared";
   clientInformation?: OAuthClientInformationMixed;
   tokens?: OAuthTokens;
-  /** A possibly consumed rotating grant cannot be replayed after owner exit. */
   refreshClaim?: string;
   tokenExpiresAt?: number;
   tokensAuthorizationServerUrl?: string;

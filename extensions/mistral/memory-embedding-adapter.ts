@@ -12,12 +12,20 @@ import { MISTRAL_BASE_URL } from "./model-definitions.js";
 const DEFAULT_MISTRAL_EMBEDDING_MODEL = "mistral-embed";
 const EXCLUDED_EMBEDDING_HEADERS = ["authorization", "content-type", "x-api-key", "api-key"];
 
+const normalizeMistralIndexModel = (model: string) =>
+  normalizeEmbeddingModelWithPrefixes({
+    model,
+    defaultModel: DEFAULT_MISTRAL_EMBEDDING_MODEL,
+    prefixes: ["mistral/"],
+  });
+
 export const mistralMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   id: "mistral",
   defaultModel: DEFAULT_MISTRAL_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "mistral",
   autoSelectPriority: 50,
+  resolveIndexModel: normalizeMistralIndexModel,
   create: async (options) => {
     const preparedOptions: MemoryEmbeddingProviderCreateOptions = {
       ...options,
@@ -28,12 +36,7 @@ export const mistralMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapt
       provider: "mistral",
       options: preparedOptions,
       defaultBaseUrl: MISTRAL_BASE_URL,
-      normalizeModel: (model) =>
-        normalizeEmbeddingModelWithPrefixes({
-          model,
-          defaultModel: DEFAULT_MISTRAL_EMBEDDING_MODEL,
-          prefixes: ["mistral/"],
-        }),
+      normalizeModel: normalizeMistralIndexModel,
     });
     const provider = createRemoteEmbeddingProvider({
       id: "mistral",

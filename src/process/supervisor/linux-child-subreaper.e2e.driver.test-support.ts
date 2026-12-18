@@ -1,9 +1,3 @@
-// Real-behavior driver for the Linux child subreaper owner. It runs as a
-// plain-node process, esbuild-bundled by linux-child-subreaper.e2e.real.test.ts,
-// inside an isolated user+mount namespace whose /proc/<pid>/task is shadowed
-// by an empty tmpfs. Per-thread children files are then genuinely absent,
-// which is the exact enumeration surface a kernel built without
-// CONFIG_PROC_CHILDREN presents to the shipped owner.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -21,7 +15,6 @@ const delay = (milliseconds: number): Promise<void> => {
   });
 };
 
-/** Field 4 of a stat line, after the comm field so comm spaces cannot shift it. */
 function statParentAndState(pid: number): { ppid: number; state: string } {
   const line = readFileSync("/proc/" + String(pid) + "/stat", "utf8");
   const fields = line.slice(line.lastIndexOf(")") + 2).split(" ");
@@ -81,9 +74,7 @@ async function main(): Promise<void> {
     log("strict cleanup drain(): " + String(owner.drain("SIGKILL")));
     try {
       process.kill(orphanPid, "SIGKILL");
-    } catch {
-      // The orphan may have exited on its own already.
-    }
+    } catch {}
     throw new Error("adopted orphan never discovered; strict cleanup cannot complete");
   }
   log(
@@ -94,8 +85,6 @@ async function main(): Promise<void> {
 
   const signalDrain = owner.drain("SIGTERM");
   log("drain(SIGTERM) on the running adopted orphan returned " + String(signalDrain));
-  // Elapsed time is not exit evidence on a loaded runner: keep observing the
-  // owner until strict cleanup completes or the deadline expires.
   const cleanupDeadline = Date.now() + 5_000;
   let cleanupDrain = false;
   while (Date.now() < cleanupDeadline) {

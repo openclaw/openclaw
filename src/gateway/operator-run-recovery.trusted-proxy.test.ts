@@ -53,7 +53,6 @@ function proxyGeneration(config: OpenClawConfig) {
   );
 }
 
-/** An automation saved by a proxy-authenticated operator, restored after config changes. */
 function withSavedProxySource(
   run: (params: {
     changeConfig: (next: OpenClawConfig) => void;
@@ -80,7 +79,6 @@ function withSavedProxySource(
     });
     expect(fixture.snapshot.authPolicy?.authMethod).toBe("trusted-proxy");
     expect(fixture.snapshot.sharedGeneration).toBe(proxyGeneration(config));
-    // Automations persist this snapshot and decode it after a restart or upgrade.
     const saved = { kind: "gateway" as const, snapshot: structuredClone(fixture.snapshot) };
     await run({
       changeConfig: (next) => {
@@ -235,7 +233,6 @@ it.each([
           resolveRuntimeSnapshotGeneration: () => proxyGeneration(next),
           clients: [],
         });
-        // The proxy generation deliberately does not identify its local fallback password.
         expect(owner.requiredGeneration).toBe(generation);
         await expect(
           restoreGatewayQueuedOperatorRecovery({ source, context, assertCurrent() {} }),

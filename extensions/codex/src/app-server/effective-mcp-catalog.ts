@@ -108,7 +108,6 @@ function buildCodexEffectiveMcpCatalog(
   };
 }
 
-/** Loads MCP inventory from the bound Codex client while retaining its lease through all pages. */
 export async function loadCodexEffectiveMcpCatalog(
   params: AgentHarnessMcpCatalogParams,
   options: { bindingStore: CodexAppServerBindingStore },
@@ -151,7 +150,6 @@ export async function loadCodexEffectiveMcpCatalog(
   }
 }
 
-/** Explicit App requests retain the thread owner, never start a second MCP client. */
 export async function acquireCodexMcpAppRuntime(
   params: Parameters<NonNullable<AgentHarness["acquireMcpAppRuntime"]>>[0],
   options: { bindingStore: CodexAppServerBindingStore; pluginConfig?: unknown },
@@ -164,7 +162,6 @@ export async function acquireCodexMcpAppRuntime(
   const appThreads = await loadMcpAppSessionPreparation();
   params.assertCurrent();
   if (retained) {
-    // A live chat client serves Apps on the chat's own thread.
     appThreads.forgetCodexMcpAppThread(identity);
   } else {
     thread = appThreads.peekCodexMcpAppThread(identity);
@@ -195,7 +192,6 @@ export async function acquireCodexMcpAppRuntime(
   const admitted = thread;
   const appThread = admitted !== binding;
   try {
-    // The chat's first turn may bind its own thread while an App thread stays open.
     const assertOwner = appThread
       ? () => {
           if (!hasCodexAppServerLiveThread(acquired.client, admitted.threadId)) {
@@ -224,8 +220,6 @@ export async function acquireCodexMcpAppRuntime(
       originCallId: "",
       assertCurrent: assertOwner,
     });
-    // codex_apps requires a tool-origin connector binding; it cannot be adopted
-    // by a generic configured-server entrypoint.
     const allowed = new Set(params.mcpServerNames.filter((name) => name !== "codex_apps"));
     const getCatalog = runtime.getCatalog;
     let catalog: McpToolCatalog | null = null;

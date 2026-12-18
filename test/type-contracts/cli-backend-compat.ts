@@ -1,6 +1,5 @@
 import type { CliBackendParsedJsonlEvent } from "openclaw/plugin-sdk/cli-backend";
 
-// Lifecycle events must not widen the released parser-event union.
 function describeLegacyCliBackendEvent(event: CliBackendParsedJsonlEvent): string {
   switch (event.kind) {
     case "text":

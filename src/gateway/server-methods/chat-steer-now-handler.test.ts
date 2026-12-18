@@ -52,7 +52,6 @@ async function fixture(
   interruptible: boolean,
   signal: AbortSignal,
   fallback: boolean,
-  // Hold a model request instead of a tool, so no tool is running while the steer waits.
   modelRequest = false,
 ) {
   const cfg = rolePolicyConfig();
@@ -256,11 +255,8 @@ async function fixture(
     interruption,
     cancel,
     operation,
-    run,
     attempt,
     client,
-    context,
-    scope,
     released,
     cleanup,
     dispatch,
@@ -400,7 +396,6 @@ it("rechecks the requesting writer after preparing a fallback retry", async ({ s
     current = false;
     release.resolve();
     await rejected;
-    // The admitted steer ended the wait itself; the stale writer's Send now added nothing.
     expect(f.interruption).not.toHaveBeenCalled();
     expect((await f.page()).items[0]).toMatchObject({ state: "queued", queued: true });
   });
@@ -463,10 +458,11 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
   });
 });
 
-it("reconciles proven queued retry withdrawal after its admission ACK", async ({ signal }) => {
+it.for([false, true])("tracks a withdrawn steer (promoted=%s)", async (promoted, { signal }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await using f = await fixture(false, signal, true, true);
     f.input.steer = {
+      timing: promoted ? "after-tool" : undefined,
       retry: (target, assertCurrent) =>
         beginSessionControllerQueuedSteer({
           input: f.input,
@@ -480,8 +476,8 @@ it("reconciles proven queued retry withdrawal after its admission ACK", async ({
     f.steeringClosed.abort();
     expect(await withinTest(pending, signal)).toBe(false);
     const page = await f.page();
+    expect(page.items[0]?.queued).toBe(promoted ? undefined : true);
     expect(page.items[0]).toMatchObject({
-      queued: true,
       state: "queued",
       steerOutcome: { status: "queued", reason: "target_ended" },
     });

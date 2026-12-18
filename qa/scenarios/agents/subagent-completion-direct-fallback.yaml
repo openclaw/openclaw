@@ -29,8 +29,8 @@ scenario:
     - A later turn of that private parent sees both privately consumed children as `delivery=consumed_privately`, while an announced child stays `delivery=delivered`.
   docsRefs:
     - docs/tools/subagents.md
-    - docs/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/help/testing.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/execution-identity-storage-inspection.ts
     - src/agents/agent-run-terminal-reply.ts
@@ -488,7 +488,7 @@ flow:
                       const requests = await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${privateFollowUpRequestCursor}`);
                       const inputs = requests.map((request) => normalizeResponsesInput(request.body?.input));
                       const input = inputs.find((candidate) => extractLastUserText(candidate).includes('Private follow-up check.')) ?? [];
-                      return extractCurrentRuntimeContextTexts(input.filter((item) => item.role === 'user')).join('\n');
+                      return extractCurrentRuntimeContextTexts(input).join('\n');
                     })()
               - set: privateFollowUpDeliveryLabels
                 value:

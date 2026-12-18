@@ -73,7 +73,6 @@ describe("chat pane workspace chip icon", () => {
     pending.resolve(unavailable());
     await pending.promise;
 
-    // Reattach in this task, before the deferred DOM-handoff release can delete the entry.
     document.body.append(container);
     await element?.updateComplete;
     await vi.advanceTimersByTimeAsync(1_000);
@@ -84,8 +83,6 @@ describe("chat pane workspace chip icon", () => {
   });
 
   it("recovers the workspace icon after a transient 503 without remounting", async () => {
-    // A previous header can disconnect with a property update still queued. Its
-    // released retry must not consume the replacement header's response.
     mockWorkspaceIconFetch().mockResolvedValue(unavailable());
     const previous = await mountChip(iconOptions("previous"));
     if (previous.element) {
@@ -154,7 +151,6 @@ describe("chat pane workspace chip icon", () => {
         password: context.gateway.connection.password,
       });
     const mounted = mountHeader({ workspaceIcon: null });
-    // Update one Solid root so recovery must retain the same workspace element.
     const paint = async () => {
       mounted.update({ workspaceIcon: iconProps() });
       const icon = mounted.container.querySelector("openclaw-workspace-icon");

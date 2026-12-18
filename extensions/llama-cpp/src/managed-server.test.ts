@@ -479,7 +479,6 @@ it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ si
         throw new Error("Reload completed without requesting the preset");
       }),
     ]);
-    // Advance the real guard's deadline only after DNS and HTTP admission.
     await vi.advanceTimersByTimeAsync(2_600);
     response.end("{}");
     await reload;
@@ -543,25 +542,28 @@ it("bounds Hugging Face manifest metadata while preserving a legitimate response
   );
 });
 
-it("keeps a verified custom Hugging Face artifact available while refreshing its preset", async () => {
-  await withHuggingFaceMetadataFixture(
-    { cacheDir: tempDirs.make("llama-cpp-hf-file-"), servers },
-    "file",
-    async ({ cacheDir, setMetadataAvailable, source }) => {
-      const presetPath = path.join(cacheDir, "models.ini");
-      const model = chatModel("custom-chat", source, 8192, 1024);
-      const provider = chatProvider(cacheDir, [model]);
+it.each(["hf:", "huggingface://"])(
+  "keeps a verified %s artifact available while refreshing its preset",
+  async (scheme) => {
+    await withHuggingFaceMetadataFixture(
+      { cacheDir: tempDirs.make("llama-cpp-hf-file-"), servers },
+      "file",
+      async ({ cacheDir, setMetadataAvailable, source }) => {
+        const presetPath = path.join(cacheDir, "models.ini");
+        const model = chatModel("custom-chat", source, 8192, 1024);
+        const provider = chatProvider(cacheDir, [model]);
 
-      await ensureManagedLlamaServerForChat({ provider, model });
-      setMetadataAvailable(false);
-      model.maxTokens = 2048;
-      await ensureManagedLlamaServerForChat({ provider, model });
+        await ensureManagedLlamaServerForChat({ provider, model });
+        setMetadataAvailable(false);
+        model.maxTokens = 2048;
+        await ensureManagedLlamaServerForChat({ provider, model });
 
-      expect(await fs.readFile(presetPath, "utf8")).toContain("n-predict = 2048");
-    },
-    "hf:owner/repo/model.gguf",
-  );
-});
+        expect(await fs.readFile(presetPath, "utf8")).toContain("n-predict = 2048");
+      },
+      `${scheme}owner/repo/model.gguf`,
+    );
+  },
+);
 
 it("reports readiness, optional metrics and bounded inspection bodies independently", async () => {
   const model = {
@@ -604,7 +606,6 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
     const route = `/${endpoint}?`;
     const original = routes[route];
     for (const size of [1024 * 1024, 32 * 1024 * 1024]) {
-      // Serialize before inspection so fixture work cannot consume its deadline.
       const padding = "x".repeat(size);
       routes[route] = Buffer.from(endpoint === "metrics" ? padding : JSON.stringify({ padding }));
       const oversized = size > 1024 * 1024;

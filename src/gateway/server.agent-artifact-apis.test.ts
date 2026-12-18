@@ -1,11 +1,10 @@
-// Gateway agent and artifact API tests cover composed RPC behavior through a real server.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
@@ -113,7 +112,6 @@ vi.mock("./server-request-context.js", async () => {
       params: Parameters<typeof actual.createGatewayRequestContext>[0],
     ) => {
       const context = actual.createGatewayRequestContext(params);
-      // The context contract is the runtime owner of environment RPC dependencies.
       context.workerEnvironmentService = injectedWorkerService.service as never;
       return context;
     },
@@ -153,7 +151,6 @@ describe("Gateway agent and artifact APIs", () => {
     }
     clearSessionStoreCacheForTest();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   });
 
   it("composes agent, environment, and artifact RPCs over one real Gateway", async () => {
@@ -202,11 +199,9 @@ describe("Gateway agent and artifact APIs", () => {
     setTestEnvValue("OPENCLAW_SKIP_PROVIDERS", "1");
     setTestEnvValue("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
 
     const claim = await acquireGatewayE2ePortBlock();
-    // Restarts reuse the port, so the claim outlives each server.
     let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
     let releaseClaim: (() => Promise<void>) | undefined = claim.release;
     cleanup.push(async () => {
@@ -223,7 +218,6 @@ describe("Gateway agent and artifact APIs", () => {
         controlUiEnabled: false,
         hotReloadRecovery: recoveryRestart,
       }).catch((error: unknown) => {
-        // Incomplete startup rollback can leave the listener bound; keep the port claimed.
         if (
           collectNestedErrorCandidates(error).some(
             (cause) => cause instanceof GatewayStartupCleanupError,
@@ -249,7 +243,6 @@ describe("Gateway agent and artifact APIs", () => {
       await server?.close();
       server = undefined;
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       server = await startServer();
       client = await connectGatewayClient({
         url: `ws://127.0.0.1:${claim.port}`,
@@ -411,7 +404,6 @@ describe("Gateway agent and artifact APIs", () => {
       stateDir,
     });
     expect(managedBlocks).toHaveLength(2);
-    // Startup maintenance may run after preparation but before transcript commit.
     await cleanupManagedOutgoingMediaRecords({ stateDir });
     expect(await listManagedImageRecordEntries({ stateDir, sessionKey })).toHaveLength(2);
     await appendTranscriptMessage(scope, {
@@ -563,7 +555,6 @@ describe("Gateway agent and artifact APIs", () => {
       content: [],
       __openclaw: { media: [expect.objectContaining({ fileName: "upload.png" })] },
     });
-    // Only the directive survives; the reply prose never leaves the Gateway.
     expect(directive?.content).toEqual([
       { type: "text", text: `MEDIA:${path.join(mainWorkspace, "report.pdf")}` },
     ]);

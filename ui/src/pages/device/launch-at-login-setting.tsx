@@ -40,7 +40,6 @@ export function LaunchAtLoginSetting(props: {
             return;
           }
           const pending = Promise.withResolvers<void>();
-          // A retired row must still consume the native operation's eventual failure.
           void pending.promise.catch(() => undefined);
           void capability.set("app.launchAtLogin", value, (error) => {
             return error ? pending.reject(error) : pending.resolve();

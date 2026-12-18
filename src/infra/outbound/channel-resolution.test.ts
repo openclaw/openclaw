@@ -1,5 +1,3 @@
-// Verifies outbound channel resolution fast paths, active-registry reads,
-// bootstrap fallback, and runtime facade projection.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import {

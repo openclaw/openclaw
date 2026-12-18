@@ -28,8 +28,6 @@ function createManifestRecord(
   };
 }
 
-// Provider thinking owns a dedicated suite. Startup logging only needs its
-// fixture-level default while proving configured modes and banner composition.
 vi.mock("../agents/model-thinking-default.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/model-thinking-default.js")>()),
   resolveThinkingDefault: modelMocks.resolveThinkingDefault,
@@ -125,12 +123,62 @@ describe("gateway startup log", () => {
         expect(info).toHaveBeenCalledWith(
           "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
         );
+        if (version === VERSION) {
+          expect(warn).not.toHaveBeenCalled();
+          return;
+        }
         expect(warn).toHaveBeenCalledExactlyOnceWith(
           expect.stringContaining(
             `PATH CLI ${version} at ${root} differs from this Gateway ${VERSION} at `,
           ),
         );
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("openclaw update"));
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "attributes a converted install's PATH symlink to its selected release",
+    async () => {
+      await withTestDir({ prefix: "startup-cli-forward-" }, async (home) => {
+        const bin = path.join(home, "bin");
+        const bootstrap = path.join(home, "lib", "node_modules", "openclaw");
+        const prefix = path.join(home, "git-install");
+        const release = path.join(prefix, "releases", "current", "openclaw");
+        await fs.mkdir(bin);
+        await fs.mkdir(bootstrap, { recursive: true });
+        await fs.mkdir(path.join(release, "dist"), { recursive: true });
+        await fs.writeFile(
+          path.join(bootstrap, "package.json"),
+          '{"name":"openclaw","version":"2026.12.1"}',
+        );
+        await fs.writeFile(path.join(bootstrap, "openclaw.mjs"), "", { mode: 0o755 });
+        await fs.writeFile(path.join(bootstrap, "release-launcher-forward.mjs"), "");
+        await fs.symlink("../lib/node_modules/openclaw/openclaw.mjs", path.join(bin, "openclaw"));
+        await fs.writeFile(
+          path.join(release, "package.json"),
+          JSON.stringify({ name: "openclaw", version: VERSION }),
+        );
+        await fs.writeFile(path.join(release, "dist", "index.js"), "");
+        await fs.symlink("releases/current/openclaw", path.join(prefix, "openclaw"));
+        const launcher = path.join(prefix, "openclaw-launcher.mjs");
+        const marker = path.join(bootstrap, ".openclaw-launcher");
+        await fs.writeFile(launcher, "");
+        const warnings = async () =>
+          (await startup({ env: { PATH: bin } })).warn.mock.calls
+            .flat()
+            .filter((line) => typeof line === "string" && line.startsWith("PATH CLI "));
+        await fs.writeFile(marker, launcher + "\n");
+        expect(await warnings()).toEqual([]);
+        await fs.writeFile(
+          path.join(release, "package.json"),
+          '{"name":"openclaw","version":"2026.12.8"}',
+        );
+        expect(await warnings()).toEqual([expect.stringContaining("PATH CLI 2026.12.8 at ")]);
+        await fs.writeFile(marker, path.join(prefix, "missing", "openclaw-launcher.mjs") + "\n");
+        expect(await warnings()).toEqual([expect.stringContaining("PATH CLI 2026.12.1 at ")]);
+        await fs.rm(marker);
+        expect(await warnings()).toEqual([expect.stringContaining("PATH CLI 2026.12.1 at ")]);
       });
     },
   );
@@ -143,6 +191,17 @@ describe("gateway startup log", () => {
     expect(warn.mock.calls).toContainEqual([
       "security warning: dangerous config flags enabled: hooks.gmail.allowUnsafeExternalContent=true. Run `openclaw security audit`.",
     ]);
+  });
+
+  it("warns when security audit suppressions are configured", async () => {
+    const { warn } = await startup({
+      cfg: { security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } } },
+    });
+
+    expect(warn.mock.calls).toContainEqual([
+      "security warning: security.audit.suppressions configured (1); audit output is filtered. Run `openclaw security audit --json` to review suppressedFindings.",
+    ]);
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("dangerous config flags enabled");
   });
 
   it("warns when a configured channel has no owning plugin", async () => {

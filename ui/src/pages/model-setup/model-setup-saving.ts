@@ -29,7 +29,6 @@ export function createModelSetupSaving(getConnection: () => ModelSetupConnection
     async present(pending: Promise<unknown>, isCurrent: () => boolean) {
       const view = presentation();
       const retired = lifetime.promise;
-      // Let the admitted owner's controls mount before joining the transition.
       await Promise.race([
         retired,
         new Promise<void>((resolve) => {

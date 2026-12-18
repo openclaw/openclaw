@@ -106,7 +106,6 @@ export function registerWorkerTurnInferenceTests(): void {
     expect(descriptor?.assignment.inferenceOptions.reasoning).toBe("off");
     expect(descriptor?.assignment.systemPrompt).toContain("Ultra active for this turn");
     expect(descriptor?.assignment.systemPrompt).not.toContain("Use `sessions_spawn`");
-    // Paired node hosts parse the launch assignment before starting the downloaded worker.
     expect(descriptor?.assignment).not.toHaveProperty("observeToolAttempts");
     expect(audit.events).toHaveLength(0);
     expect(runLocal).not.toHaveBeenCalled();

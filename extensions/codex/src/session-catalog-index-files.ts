@@ -30,7 +30,6 @@ type ReconciliationOwner = {
   remove(id: string): void;
 };
 
-/** Plan file reconciliation; the index retains every publication and lifetime decision. */
 export async function reconcileCodexCatalogFiles(
   root: string,
   owner: ReconciliationOwner,
@@ -48,7 +47,6 @@ export async function reconcileCodexCatalogFiles(
   }
   const { files, present } = await owner.scanner.scan(byPath);
   owner.assertCurrent();
-  // The scanner transfers this map; its directory cache retains separate maps.
   for (const [file, fingerprint] of files) {
     if (++processed % 128 === 0) {
       await nextTurn();
@@ -66,7 +64,6 @@ export async function reconcileCodexCatalogFiles(
       thread = await readCodexCatalogRollout(root, file);
     } catch (error) {
       owner.assertCurrent();
-      // Keep failed reads retryable without reinserting into the active iterator.
       if (known) {
         files.set(file, known);
       } else {
@@ -84,8 +81,6 @@ export async function reconcileCodexCatalogFiles(
       existing?.rolloutPath &&
       codexCatalogRolloutLogicalPath(existing.rolloutPath) !== codexCatalogRolloutLogicalPath(file)
     ) {
-      // Reverts retain older immutable files with the same thread id. Only
-      // native metadata may change which rollout the catalog considers current.
       continue;
     }
     if (!existing && !thread.preview) {

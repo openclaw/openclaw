@@ -1,4 +1,3 @@
-// Real Gateway proof: run only with isolated SQLite coordination.
 import { once } from "node:events";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -211,8 +210,6 @@ it.for([false, true])(
               "status" in payload &&
               payload.status === "accepted"
             ) {
-              // Delay only delivery of the real accepted acknowledgement, after
-              // the owner has persisted and published its approval request.
               responses.push(() => params.respond(...args));
               accepted.resolve(params.record.id);
             } else {
@@ -330,8 +327,6 @@ it.for([false, true])(
       relay?.unregister();
       host?.closeHost();
       host?.closeAdmission();
-      // Public requests intentionally survive disconnection; explicitly settle
-      // only this fixture's still-pending approvals before closing the server.
       if (reviewer?.readyState === 1) {
         for (const values of records.values()) {
           for (const { id } of values) {

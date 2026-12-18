@@ -9,13 +9,13 @@ import {
 } from "../../infra/startup-maintenance-required.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import type { RuntimeEnv } from "../../runtime.js";
+import { isAgentDatabaseCorruptionRefusal } from "../../state/agent-database-admission.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-database-preflight.types.js";
 import { isOpenClawStateWriteContentionError } from "../../state/openclaw-state-ownership.js";
 import { readOwnGatewayServiceCommand } from "../run-main-service-installation.js";
 
 const ACTIVATION_CONTENTION_RETRY_MS = 5_000;
 
-/** Another process holds state for now; only a retry can tell whether repair still applies. */
 function isTransientStateContention(error: unknown): boolean {
   const causes = collectNestedErrorCandidates(error);
   if (
@@ -38,7 +38,9 @@ function isTransientStateContention(error: unknown): boolean {
 function assertRepairable(schemas: OpenClawDatabaseSchemaPreflight): void {
   const problems = [
     ...schemas.indeterminate.map((entry) => `${entry.path}: ${entry.reason}`),
-    ...(schemas.agentRefusals ?? []).map((entry) => entry.reason),
+    ...(schemas.agentRefusals ?? [])
+      .filter((entry) => !isAgentDatabaseCorruptionRefusal(entry))
+      .map((entry) => entry.reason),
   ];
   if (problems.length) {
     throw new StartupMaintenanceRequiredError(
@@ -48,7 +50,6 @@ function assertRepairable(schemas: OpenClawDatabaseSchemaPreflight): void {
   }
 }
 
-/** The running unit owns activation; Doctor owns offline custody, backups and migrations. */
 export async function prepareSystemdGatewayActivation(params: {
   runtime: RuntimeEnv;
   beforeStatePreparation: () => Promise<boolean>;
@@ -62,8 +63,7 @@ export async function prepareSystemdGatewayActivation(params: {
     return;
   }
   try {
-    // Header inspection keeps healthy restarts out of Doctor maintenance entirely.
-    const initial = await prepareDoctorDatabasePreflight();
+    const initial = await prepareDoctorDatabasePreflight({ skipCorruptAgentStores: true });
     if (!initial.pendingMigrations?.length) {
       return;
     }
@@ -73,10 +73,6 @@ export async function prepareSystemdGatewayActivation(params: {
     }
     params.runtime.log("Systemd activation: backing up and migrating older OpenClaw databases.");
     const { beginDoctorMaintenance } = await import("../../commands/doctor-maintenance.js");
-    // A null install root deliberately excludes service stop/install/start. This
-    // process is already the unit's MainPID; only systemd may control its lifecycle.
-    // Doctor waits out recorded CLI holders on its own deadline, which can exceed
-    // this one. Unidentified holders retry here, which keeps starts under the limit.
     let announcedWait = false;
     const maintenance = await acquireWithWait({
       acquire: async () => {
@@ -106,7 +102,7 @@ export async function prepareSystemdGatewayActivation(params: {
     });
     try {
       await maintenance.run(async () => {
-        const schemas = await prepareDoctorDatabasePreflight();
+        const schemas = await prepareDoctorDatabasePreflight({ skipCorruptAgentStores: true });
         assertRepairable(schemas);
         if (!schemas.pendingMigrations?.length) {
           return;
@@ -122,12 +118,9 @@ export async function prepareSystemdGatewayActivation(params: {
           for (const change of result.changes) {
             params.runtime.log(change);
           }
-          // A completed migration can still warn about bookkeeping. Ordinary
-          // startup admission decides readiness after Doctor releases custody.
           for (const warning of result.warnings) {
             params.runtime.error(warning);
           }
-          // A blocked repair changed nothing, and admission would park it as unrepaired.
           if (isTransientStateContention(result.failure)) {
             throw result.failure;
           }
@@ -143,8 +136,6 @@ export async function prepareSystemdGatewayActivation(params: {
         if (discovery) {
           discovery.versionMigrations = prepared.versionMigrations;
         }
-        // Older migrations without a scoped version phase retain Doctor's full
-        // backup and canonical migration owners, including retained media data.
         const { prepareOpenClawStateDatabaseSchema } =
           await import("../../state/openclaw-state-db.js");
         const { migrateLegacyMediaPersistence } =
@@ -162,15 +153,11 @@ export async function prepareSystemdGatewayActivation(params: {
       throw error;
     }
     if (isTransientStateContention(error)) {
-      // Nothing is wrong with this state, so exit 78 would strand a healthy service.
-      // Restart=always retries; the unit's start limit bounds repeated repair attempts.
       params.runtime.error(
         `Systemd activation: OpenClaw state is still busy; exiting so systemd retries. ${formatErrorMessage(error)}`,
       );
       throw error;
     }
-    // Existing deployed units park exit 78; an unsuccessful activation must not
-    // retry offline repair in a Restart=always loop.
     throw new StartupMaintenanceRequiredError(
       "state-migrations",
       `Systemd activation repair failed: ${formatErrorMessage(error)}`,

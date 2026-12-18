@@ -1,4 +1,3 @@
-// Discord tests cover model picker plugin behavior.
 import { ComponentType } from "discord-api-types/v10";
 import { describe, expect, it } from "vitest";
 import { parseCustomId } from "../internal/components.base.js";
@@ -263,8 +262,6 @@ describe("provider paging", () => {
     expect(compactPage.buckets).toHaveLength(1);
     expect(compactPage.bucket?.id).toBe("all");
 
-    // 26 providers → buckets engage. First bucket has 20 items which fits a
-    // single select page; the user navigates between buckets, not pages.
     const pagedEntries: Record<string, string[]> = {};
     for (let i = 1; i <= DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX + 1; i += 1) {
       pagedEntries[`provider-${String(i).padStart(2, "0")}`] = [`model-${i}`];
@@ -346,8 +343,6 @@ describe("Discord model picker rendering", () => {
   });
 
   it("renders a bucket select when provider count exceeds the bucket threshold", () => {
-    // 29 providers (>25) trigger alpha-bucket mode; the rendered view now
-    // surfaces a `bucket` select row before the provider select.
     const entries: Record<string, string[]> = {};
     for (let i = 1; i <= DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX + 4; i += 1) {
       entries[`provider-${String(i).padStart(2, "0")}`] = [`model-${i}`];
@@ -370,7 +365,6 @@ describe("Discord model picker rendering", () => {
 
     const allComponents = rows.flatMap((row) => row.components ?? []);
     const customIds = allComponents.map((component) => component.custom_id ?? "");
-    // Exactly one bucket-action select exists; it carries view=providers.
     const bucketIds = customIds.filter((customId) => customId.includes(";a=bucket;"));
     expect(bucketIds).toHaveLength(1);
     expect(bucketIds[0]).toMatch(/a=bucket;v=providers;u=42/);
@@ -433,9 +427,6 @@ describe("Discord model picker rendering", () => {
   });
 
   it("model select customId stays under Discord's 100-char limit for long providers + 20-digit user ids", () => {
-    // Combining a long provider id, full Discord snowflake user id, and bucket
-    // fields pushed the model select customId past 100 chars and crashed the
-    // render. Dropping pb/mb keeps it within the limit.
     const models = Array.from({ length: 30 }, (_, i) => `qwen3-${String(i + 1).padStart(2, "0")}`);
     const data = createModelsProviderData({ "azure-openai-responses": models });
 
@@ -641,9 +632,6 @@ describe("Discord model picker rendering", () => {
     );
     expect(providerSelect.options).toHaveLength(DISCORD_MODEL_PICKER_PROVIDER_PAGE_SIZE);
 
-    // The nav customId carries the active bucket because pagination is
-    // bucket-scoped and the user's "current" range is the only durable
-    // hint of where to keep them.
     const navIds = customIds.filter((customId) => customId.includes(";a=nav;"));
     expect(navIds.length).toBeGreaterThan(0);
     for (const customId of navIds) {
@@ -976,8 +964,6 @@ describe("Discord model picker recents view", () => {
       anthropic: ["claude-sonnet-4-5"],
     });
 
-    // Default is openai/gpt-4.1 (first key in entries).
-    // Neither quickModel matches, so no deduping — 1 default + 2 recents + 1 back = 4 rows.
     const rows = renderRecentsViewRows({
       command: "model",
       userId: "42",
@@ -987,7 +973,6 @@ describe("Discord model picker recents view", () => {
     });
     expect(rows).toHaveLength(4);
 
-    // First row: default model button.
     const defaultBtn = requireValue(
       rows[0]?.components?.[0],
       "recents view should render a default model button",
@@ -1002,7 +987,6 @@ describe("Discord model picker recents view", () => {
     expect(defaultState.recentSlot).toBeUndefined();
     expect(defaultState.modelToken).toBe(createDiscordModelPickerModelToken("openai", "gpt-4.1"));
 
-    // Second row: first recent.
     const recentBtn1 = requireValue(
       rows[1]?.components?.[0],
       "recents view should render first recent button",
@@ -1014,7 +998,6 @@ describe("Discord model picker recents view", () => {
     expect(recentState1.recentSlot).toBeUndefined();
     expect(recentState1.modelToken).toBe(createDiscordModelPickerModelToken("openai", "gpt-4o"));
 
-    // Third row: second recent.
     const recentBtn2 = requireValue(
       rows[2]?.components?.[0],
       "recents view should render second recent button",
@@ -1028,7 +1011,6 @@ describe("Discord model picker recents view", () => {
       createDiscordModelPickerModelToken("anthropic", "claude-sonnet-4-5"),
     );
 
-    // Fourth row (after divider): Back button.
     const backBtn = requireValue(
       rows[3]?.components?.[0],
       "recents view should render a back button",
@@ -1133,7 +1115,6 @@ describe("Discord model picker recents view", () => {
       openai: ["gpt-4o"],
       anthropic: ["claude-sonnet-4-5"],
     });
-    // Default is openai/gpt-4o (first key). quickModels contains the default.
     const rows = renderRecentsViewRows({
       command: "model",
       userId: "42",
@@ -1141,7 +1122,6 @@ describe("Discord model picker recents view", () => {
       quickModels: ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"],
       currentModel: "openai/gpt-4o",
     });
-    // 1 default + 1 deduped recent + 1 back = 3 rows (openai/gpt-4o not shown twice)
     expect(rows).toHaveLength(3);
 
     const defaultBtn = requireValue(

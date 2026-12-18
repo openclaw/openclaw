@@ -4,7 +4,7 @@ import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
+import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
   partitionMcpServersByConnectionScope,
@@ -22,9 +22,7 @@ export function loadSessionMcpConfig(params: {
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   includeServerNames?: ReadonlySet<string>;
   excludeServerNames?: ReadonlySet<string>;
-  /** Server names whose url/headers must not affect the fingerprint. */
   redactConnectionServerNames?: ReadonlySet<string>;
-  /** Full-set safe-name assignments; folded into fingerprint for all partitions. */
   safeServerNamesByServer?: ReadonlyMap<string, string>;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
@@ -88,11 +86,8 @@ export function loadSessionMcpConfig(params: {
     loaded: {
       ...loaded,
       mcpServers,
-      // Launch ownership is not serialized or fingerprinted; the injected env path already
-      // participates in the server fingerprint and this sidecar only authorizes mkdir.
       prepareDataDirsByServer,
     },
-    // This hash only invalidates in-memory catalogs; requester URLs/headers are already redacted.
     fingerprint: sha256Hex(
       JSON.stringify({
         servers: fingerprintServers,
@@ -104,10 +99,18 @@ export function loadSessionMcpConfig(params: {
   };
 }
 
-/**
- * Loads enabled MCP config metadata for a session without creating runtimes,
- * connecting transports, or issuing MCP tools/list requests.
- */
+export function listSessionMcpNamespaces(
+  { loaded, safeServerNamesByServer }: ReturnType<typeof loadSessionMcpConfig>,
+  serverNames = Object.keys(loaded.mcpServers),
+) {
+  return serverNames.flatMap((name) => {
+    const safe = Object.hasOwn(loaded.mcpServers, name)
+      ? safeServerNamesByServer.get(name)
+      : undefined;
+    return safe ? [safe + TOOL_NAME_SEPARATOR] : [];
+  });
+}
+
 export function resolveSessionMcpConfigSummary(params: {
   workspaceDir: string;
   cfg?: OpenClawConfig;
@@ -121,9 +124,6 @@ export function resolveSessionMcpConfigSummary(params: {
   });
   const declaredServerNames = Object.keys(loaded.mcpServers);
   const serverNames = declaredServerNames.toSorted((a, b) => a.localeCompare(b));
-  // Mirror getOrCreate: the bare-keyed runtime folds full-set safe names into
-  // its fingerprint and excludes requester-scoped servers from its partition.
-  // Compare apples-to-apples or tools.effective reports stale-config forever.
   const { requesterScopedServerNames } = partitionMcpServersByConnectionScope(loaded.mcpServers);
   const { fingerprint } = loadSessionMcpConfig({
     ...params,

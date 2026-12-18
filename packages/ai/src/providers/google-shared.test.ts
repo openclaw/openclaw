@@ -201,8 +201,8 @@ it.each([
       input: 66,
       output: 15,
       cacheRead: 40,
+      cacheTelemetry: { state: "available" },
       totalTokens: 121,
-      // The prompt count includes cached content; tool-use prompt tokens are also prompt.
       contextUsage: { state: "available", promptTokens: 106, totalTokens: 121 },
     },
   ],
@@ -218,6 +218,27 @@ it.each([
   ],
 ] satisfies UsageCase[])("%s", async (_name, responses, usage) => {
   expect((await runFixture(responses)).output.usage).toMatchObject(usage);
+});
+
+it.each([
+  [undefined, "unavailable"],
+  [0, "available"],
+  [-1, "unavailable"],
+  [0.5, "unavailable"],
+  [Number.NaN, "unavailable"],
+] as const)("distinguishes cache measurement %s from an omitted count", async (count, state) => {
+  const result = await runFixture([
+    usageChunk(
+      { promptTokenCount: 100, candidatesTokenCount: 4, cachedContentTokenCount: count },
+      true,
+    ),
+  ]);
+  expect(result.output.usage).toMatchObject({
+    input: 100,
+    cacheRead: 0,
+    cacheTelemetry: { state },
+    totalTokens: 104,
+  });
 });
 
 it.each([FinishReason.MAX_TOKENS, FinishReason.CONTINUATION])(

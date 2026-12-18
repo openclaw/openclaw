@@ -29,9 +29,9 @@ vi.mock("./zalo-js.js", () => ({
 
 const ambient = { deliveryContext: { channel: "zalouser", to: "zalouser:g-ambient" } };
 const textMessage = { action: "send", message: "hello" };
-const sent = (messageId: string) => ({
+const sent = (messageId: string, conversationId: string) => ({
   messageId,
-  receipt: createZalouserSendReceipt({ messageId }),
+  receipt: createZalouserSendReceipt({ messageId, conversationId }),
 });
 
 async function execute(
@@ -53,7 +53,7 @@ it.each([
   ["image", image, { threadId: "g-1", isGroup: true }, "g-1", true],
   ["link", link, { threadId: "t-2" }, "t-2", undefined],
 ] as const)("routes %s to its sender", async (action, mock, overrides, target, isGroup) => {
-  mock.mockResolvedValueOnce(sent("m-1"));
+  mock.mockResolvedValueOnce(sent("m-1", target));
   expect(
     await execute(
       { action, message: "hello", url: "https://example.com", ...overrides },
@@ -85,7 +85,7 @@ it("returns tool error when send action fails", async () => {
 it("reports accepted receipts when a later send chunk fails", async () => {
   const deliveryResult = {
     messageIds: ["mid-accepted"],
-    receipt: createZalouserSendReceipt({ messageId: "mid-accepted", threadId: "t-1" }),
+    receipt: createZalouserSendReceipt({ messageId: "mid-accepted", conversationId: "t-1" }),
     visibleReplySent: true as const,
   };
   send.mockRejectedValueOnce(
@@ -104,7 +104,7 @@ it.each([
   ["matching credential profile with different case", " WORK ", 2048],
   ["native default profile", undefined, 1024],
 ] as const)("uses the authoritative media account: %s", async (_name, profile, bytes) => {
-  image.mockResolvedValueOnce(sent("cap"));
+  image.mockResolvedValueOnce(sent("cap", "123"));
   const zalouser = {
     mediaMaxMb: 1 / 1024,
     accounts: {

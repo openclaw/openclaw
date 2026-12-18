@@ -12,7 +12,6 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 import { WizardNavigationError } from "../wizard/prompts.js";
 import { WizardSession } from "../wizard/session.js";
 
-// Stable setup is the default fixture, independent of the checkout's release version.
 const coreVersion = vi.hoisted(() => ({ value: "2026.8.1" }));
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
@@ -524,8 +523,6 @@ describe("ensureOnboardingPluginInstalled", () => {
               session.cancel();
             }
             const status = session.getStatus();
-            // Unwind the broken pre-fix path before asserting, so its locked
-            // prompt cannot leak a runner into the next case.
             if (status === "running") {
               await session.answer(step.id, false);
             }
@@ -687,11 +684,10 @@ describe("ensureOnboardingPluginInstalled", () => {
     const calls = installers.clawhub.mock.calls;
     expect(calls[0]?.[0]?.spec).toBe("clawhub:demo-plugin@beta");
     expect(calls[1]?.[0]?.spec).toBe(spec);
-    expect(
-      note.mock.calls.some(([message]) =>
-        String(message).includes("No clawhub:demo-plugin@beta release is published"),
-      ),
-    ).toBe(true);
+    expect(note).not.toHaveBeenCalledWith(
+      expect.stringContaining("release is published"),
+      expect.anything(),
+    );
   });
 
   it("passes npm specs and optional expected integrity to npm installs with progress", async () => {

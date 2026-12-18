@@ -1,9 +1,4 @@
-// Owner-only receipt delivery screen; no native SQLite or Gateway claims.
-// node --import ./scripts/tsx.mjs scripts/perf/sqlite-operation-receive-measure.ts [timing|allocation]
-// Run the same script on base and candidate, alternating launch order. Allocation
-// sampling includes collected objects; use separate untraced runs for timing/GC.
 import assert from "node:assert/strict";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { performance, PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
@@ -11,7 +6,7 @@ import {
   createSqliteWorkerOperationAdmission,
   observeSqliteWorkerCommittedFacts,
 } from "../../src/infra/sqlite-worker-operation-admission.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 assert(mode === "timing" || mode === "allocation");
@@ -37,9 +32,6 @@ function batch() {
   assert.equal(publications, sequence);
   assert.equal(admission.failure, undefined);
   assert.deepEqual(admission.committed, { facts: { revision: sequence } });
-}
-function allocatedBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocatedBytes(child), 0);
 }
 const inspector = new Session();
 const gcDurations: number[] = [];
@@ -74,7 +66,7 @@ try {
       results,
       gcMs: gcDurations.reduce((total, duration) => total + duration, 0),
       gcCount: gcDurations.length,
-      sampledAllocatedBytes: profile ? allocatedBytes(profile.profile.head) : undefined,
+      sampledAllocatedBytes: profile ? sumSampledHeapBytes(profile.profile.head) : undefined,
       memory: process.memoryUsage(),
     }),
   );

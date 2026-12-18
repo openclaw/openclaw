@@ -1,24 +1,16 @@
-// Builds the SQLite sessions/transcripts schema baseline used by CI drift checks.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "../../packages/normalization-core/src/expect.js";
 
-/** Rendered baseline artifact for the sessions/transcripts SQLite schema. */
 type SqliteSessionSchemaBaselineRender = {
-  /** Normalized SQL for the session, conversation, and transcript schema objects. */
   sql: string;
 };
 
-/** Result returned after writing or checking SQLite schema baseline artifacts. */
 type SqliteSessionSchemaBaselineWriteResult = {
-  /** True when generated artifact content differs from disk. */
   changed: boolean;
-  /** True when changed artifacts were actually written. */
   wrote: boolean;
-  /** Local inspection SQL artifact path. */
   sqlPath: string;
-  /** SHA-256 hash artifact path. */
   hashPath: string;
 };
 
@@ -53,7 +45,7 @@ function normalizeIdentifier(value: string): string {
 function splitSqlStatements(sourceSql: string): string[] {
   return sourceSql
     .split(/;\s*(?:\r?\n|$)/u)
-    .map((statement) => statement.trim())
+    .map((statement) => statement.replace(/^(?:\s*--[^\r\n]*(?:\r?\n|$))+/u, "").trim())
     .filter(Boolean);
 }
 
@@ -89,7 +81,6 @@ function isTargetSessionSchemaStatement(statement: string): boolean {
   return indexedTableName ? TARGET_TABLES.has(indexedTableName) : false;
 }
 
-/** Render the normalized sessions/transcripts SQLite schema baseline. */
 export function renderSqliteSessionSchemaBaseline(
   agentSchemaSql: string,
 ): SqliteSessionSchemaBaselineRender {
@@ -102,7 +93,6 @@ export function renderSqliteSessionSchemaBaseline(
   };
 }
 
-/** Build the sha256 hash file content for the sessions/transcripts SQLite schema baseline. */
 export function computeSqliteSessionSchemaBaselineHashFileContent(
   rendered: SqliteSessionSchemaBaselineRender,
 ): string {
@@ -120,7 +110,6 @@ async function readIfExists(filePath: string): Promise<string | null> {
   }
 }
 
-/** Write or check SQLite sessions/transcripts schema baseline artifacts. */
 export async function writeSqliteSessionSchemaBaselineArtifacts(params: {
   repoRoot: string;
   check: boolean;

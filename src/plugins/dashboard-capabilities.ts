@@ -37,8 +37,6 @@ function buildCapabilityId(params: {
   localId: string;
   maxLength: number;
 }): string {
-  // Grants outlive plugin activation. Escape the owner delimiter and escape marker so
-  // different plugin/local-id splits cannot reuse one persisted authorization string.
   const pluginIdSegment = params.pluginId.replaceAll("%", "%25").replaceAll(".", "%2E");
   const capabilityId = `${pluginIdSegment}.${params.localId}`;
   if (capabilityId.length > params.maxLength) {
@@ -81,7 +79,6 @@ function requireOwnedMethod(params: {
   return handler;
 }
 
-/** Validates and publishes one plugin's manifest-declared dashboard capabilities atomically. */
 export function registerPluginDashboardCapabilities(params: {
   record: PluginRecord;
   registry: PluginRegistry;
@@ -175,7 +172,6 @@ export function registerPluginDashboardCapabilities(params: {
   }
 }
 
-/** Describe only validated, active registrations, with whole entries under one prompt budget. */
 export function describeDashboardCapabilities(registry: PluginRegistry | null | undefined): string {
   const limit = 1050;
   let text = `${GITHUB_ACTIONS_AUTHOR_GUIDANCE} Other core reads (grant the binding ID): ${CORE_BOARD_DATA_BINDING_IDS.join(", ")}.`;

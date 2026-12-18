@@ -12,6 +12,7 @@ import {
   createReleaseCheckSelection,
   createReleaseSourceSelection,
   createReleaseWorkflowMatrixPlan,
+  RELEASE_PACKAGE_ACCEPTANCE_LANES,
 } from "../../scripts/plan-release-workflow-matrix.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { resolveWorkflowBash } from "../helpers/workflow-bash.js";
@@ -86,12 +87,10 @@ function parseOutputs(text: string) {
   );
 }
 
-// Direct dispatches build from the selected ref. Only trusted workflow callers
-// may provide the complete immutable package artifact tuple.
 const WORKFLOW_CALL_ONLY_INPUTS = new Set(
   `runner_group package_sha256
 prepublish_plugin_registry_manifest_sha256 shared_image_archive_sha256
-published_upgrade_survivor_baseline_scope prepare_only emit_candidate_evidence release_soak
+published_upgrade_survivor_baseline_scope prepare_only package_only emit_candidate_evidence release_soak
 package_published package_artifact_name prepared_npm_bundle_json package_artifact_id
 package_artifact_digest package_artifact_run_id package_artifact_run_attempt package_file_name
 package_source_sha package_version enable_prepublish_plugin_registry
@@ -105,7 +104,6 @@ shared_image_artifact_digest shared_image_artifact_run_id shared_image_artifact_
 
 const PACKAGE_UPDATE_CHUNKS = [
   "package-update-openai",
-  "package-update-restart-auth",
   "package-update-onboarding",
   "package-update-migrations",
 ];
@@ -348,8 +346,6 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     const job = requiredJob(workflow(), jobName);
     const credentials = requiredStep(job.steps, "Validate Docker E2E credentials");
     const run = requiredStep(job.steps, runStepName);
-    // Credential validation must be reached only after every setup/binding step
-    // succeeds; nothing fallible may intervene before diagnostic continuation.
     expect(job.steps.indexOf(run)).toBe(job.steps.indexOf(credentials) + 1);
     expect(credentials["continue-on-error"]).not.toBe(true);
     expect(credentials.if ?? "").not.toMatch(/\b(?:always|cancelled|failure|success)\s*\(/u);
@@ -393,7 +389,6 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     ] as const) {
       const evaluate = (step: WorkflowStep) => {
         const expression = (step.if ?? "success()").replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/u, "$1");
-        // GitHub implicitly adds success() unless a status function is present.
         const implicitSuccess = /\b(?:always|cancelled|failure|success)\s*\(/u.test(expression)
           ? true
           : success;
@@ -443,7 +438,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     const { steps } = plannerJob;
     const setup = requiredStep(plannerJob.steps, "Setup admission Node.js");
     expect(setup.if).toBeUndefined();
-    expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.22.1" });
+    expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.24.0" });
     expect(setup.run).toContain("source .github/actions/setup-pnpm-store-cache/ensure-node.sh");
     expect(setup.run).toContain('openclaw_ensure_node "$REQUESTED_NODE_VERSION"');
     const planner = requiredStep(plannerJob.steps, "Plan shared live image plugins");
@@ -547,15 +542,11 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       releaseProfile: "stable",
     };
     const plan = createReleaseWorkflowMatrixPlan(options);
-    // The CLI normalization case owns the exact stable chunk/provider inventory.
-    for (const [chunk, timeout] of [
-      ["package-update-openai", 60],
-      ["package-update-restart-auth", 75],
-    ]) {
-      expect(
-        plan.dockerE2e.matrix.include.find((entry: MatrixEntry) => entry.chunk_id === chunk),
-      ).toMatchObject({ timeout_minutes: timeout });
-    }
+    expect(
+      plan.dockerE2e.matrix.include.find(
+        (entry: MatrixEntry) => entry.chunk_id === "package-update-openai",
+      ),
+    ).toMatchObject({ timeout_minutes: 60 });
     const admission = createReleaseSourceSelection(options);
     expect(admission.docker.map((entry) => ("chunk" in entry ? entry.chunk : undefined))).toEqual(
       FULL_DOCKER_CHUNKS,
@@ -565,6 +556,15 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
         .filter((entry: MatrixEntry) => entry.suite_id?.startsWith("live-codex-harness"))
         .map((entry: MatrixEntry) => entry.suite_id),
     );
+  });
+
+  it("keeps package acceptance checks out of release-path chunks except survivor variants", () => {
+    const acceptance = new Set(RELEASE_PACKAGE_ACCEPTANCE_LANES.split(" "));
+    expect(
+      allReleasePathLanes()
+        .filter(({ name }) => acceptance.has(name))
+        .map(({ name }) => name),
+    ).toEqual(["published-upgrade-survivor", "upgrade-survivor"]);
   });
 
   it("isolates migration baselines without duplicating or dropping upgrade coverage", () => {
@@ -578,8 +578,8 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     ).dockerE2e.matrix.include.filter(
       (row: MatrixEntry) => row.chunk_id === "package-update-migrations",
     );
-    expect(rows).toHaveLength(5);
-    expect(new Set(rows.map((row) => row.shard_id)).size).toBe(5);
+    expect(rows).toHaveLength(4);
+    expect(new Set(rows.map((row) => row.shard_id)).size).toBe(4);
     const selection = createReleaseSourceSelection(options).docker.filter(
       (entry) => "chunk" in entry && entry.chunk === "package-update-migrations",
     );
@@ -597,13 +597,12 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
           upgradeSurvivorBaselines: entry.baselines,
         }).plan,
     );
-    expect(plans.map((plan) => plan.lanes.length)).toEqual([1, 1, 1, 1, 1]);
+    expect(plans.map((plan) => plan.lanes.length)).toEqual([1, 1, 1, 1]);
     expect(plans.flatMap((plan) => plan.lanes.map((lane) => lane.name)).toSorted()).toEqual([
       "published-upgrade-survivor-2026.6.34",
       "published-upgrade-survivor-2026.8.35",
       "published-upgrade-survivor-2026.9.7",
       "published-upgrade-survivor-2026.9.8",
-      "update-channel-switch",
     ]);
     expect(plans.every((plan) => plan.lanes.every((lane) => lane.weight === 3))).toBe(true);
     expect(rows.map((row) => row.docker_lanes)).toEqual(
@@ -635,8 +634,6 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       );
     for (const stepName of ["Plan Docker E2E chunk", "Run Docker E2E chunk"]) {
       const step = requiredStep(job.steps, stepName);
-      // Preserve every scheduler selector from the real workflow. PLAN_JSON
-      // only substitutes scheduling for execution; it does not change lanes.
       const selectors = Object.fromEntries(
         Object.entries({ ...definition.env, ...job.env, ...step.env })
           .filter(([key]) =>

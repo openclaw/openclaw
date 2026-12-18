@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   setChannelSourceTurnId,
   setChannelSourceTurnSameThreadRequired,
@@ -63,19 +63,24 @@ describe("createRecoveryMessageActionTurnCapability", () => {
     expect(createRecoveryMessageActionTurnCapability(createParams())).toBeUndefined();
   });
 
-  it("keeps an unlimited recovered run authorized until run cleanup", () => {
-    const params = { ...createParams(), timeoutMs: 0 };
-    setChannelSourceTurnId(params, "channel-user:v1:source-1");
-    const token = createRecoveryMessageActionTurnCapability(params);
-    expect(
-      resolveMessageActionTurnCapability({
+  it.each([0, 96 * 60 * 60_000])(
+    "keeps a recovered run authorized until run cleanup (timeout %i)",
+    (timeoutMs) => {
+      const params = { ...createParams(), timeoutMs };
+      setChannelSourceTurnId(params, "channel-user:v1:source-1");
+      const token = createRecoveryMessageActionTurnCapability(params);
+      const lookup = {
         token,
         agentId: "main",
         runId: "recovery-run-1",
         sessionKey: "agent:main:telegram:direct:chat-1",
         sessionId: "session-1",
-      }),
-    ).toMatchObject({ expiresAtMs: Number.MAX_SAFE_INTEGER });
-    revokeMessageActionTurnCapability(token);
-  });
+      };
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 73 * 60 * 60_000);
+      onTestFinished(() => clock.mockRestore());
+      expect(resolveMessageActionTurnCapability(lookup)).toBeDefined();
+      revokeMessageActionTurnCapability(token);
+      expect(resolveMessageActionTurnCapability(lookup)).toBeUndefined();
+    },
+  );
 });

@@ -61,7 +61,6 @@ it.each([
       transcriptLines: events.map((event) => JSON.stringify(event)),
     });
     const scope = sessionScope(store);
-    // The real importer committed, but Doctor has not archived any source yet.
     await importSqliteSessionRows({
       ...scope,
       entry: { sessionId: "session-1", updatedAt: 2000 },

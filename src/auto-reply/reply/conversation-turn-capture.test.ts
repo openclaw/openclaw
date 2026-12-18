@@ -88,6 +88,32 @@ async function setupReefConversation(options: { agentId?: string; storePath?: st
   };
 }
 
+type ConversationSetup = Awaited<ReturnType<typeof setupReefConversation>>;
+
+function replaceCaptureTarget(
+  setup: ConversationSetup,
+  outcome: "replace" | "lifecycle" | "writer",
+) {
+  const scope = { ...setup.scope, sessionKey: setup.sessionKey };
+  const entry = sessionAccessor.loadSessionEntryReadOnly(scope)!;
+  sessionAccessor.replaceSessionEntrySync(scope, {
+    ...entry,
+    ...(outcome === "replace"
+      ? { sessionId: "replacement" }
+      : outcome === "lifecycle"
+        ? { lifecycleRevision: "replacement-lifecycle" }
+        : { activeWriterRunId: "replacement-writer" }),
+  });
+}
+
+function readMainTranscript(setup: ConversationSetup) {
+  return sessionAccessor.loadTranscriptEvents({
+    agentId: "main",
+    sessionId: setup.sessionId,
+    storePath: setup.storePath,
+  });
+}
+
 async function persistSentOperation(params: {
   scope: { agentId: string; storePath: string };
   operationId: string;
@@ -110,7 +136,7 @@ async function persistSentOperation(params: {
 }
 
 function inboundReply(
-  setup: Awaited<ReturnType<typeof setupReefConversation>>,
+  setup: ConversationSetup,
   outboundMessageId: string,
   overrides: Partial<FinalizedRuntimeMsgContext> = {},
   text = "ordinary reply",
@@ -135,8 +161,12 @@ function inboundReply(
   } as FinalizedRuntimeMsgContext;
 }
 
+function captureReply(setup: ConversationSetup, id: string) {
+  return capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) });
+}
+
 async function registerCapture(
-  setup: Awaited<ReturnType<typeof setupReefConversation>>,
+  setup: ConversationSetup,
   id: string,
   { outboundMessageId = id, timeoutMs = 50 } = {},
 ) {
@@ -180,10 +210,7 @@ describe("conversation turn capture", () => {
       await entered.promise;
       let capture: Promise<boolean> | undefined;
       try {
-        capture = capturePendingConversationTurnReply({
-          cfg: setup.cfg,
-          ctx: inboundReply(setup, id),
-        });
+        capture = captureReply(setup, id);
         await prepared.promise;
         expect(readConversationDeliveryStateForTest(setup.scope, id)?.status).toBe("sent");
         if (outcome === "cancel") {
@@ -193,14 +220,7 @@ describe("conversation turn capture", () => {
           await vi.advanceTimersByTimeAsync(50);
         }
         if (outcome === "replace" || outcome === "lifecycle") {
-          const scope = { ...setup.scope, sessionKey: setup.sessionKey };
-          const entry = sessionAccessor.loadSessionEntryReadOnly(scope)!;
-          sessionAccessor.replaceSessionEntrySync(scope, {
-            ...entry,
-            ...(outcome === "replace"
-              ? { sessionId: "replacement" }
-              : { lifecycleRevision: "replacement-lifecycle" }),
-          });
+          replaceCaptureTarget(setup, outcome);
         }
         release.resolve();
         await blocker;
@@ -245,24 +265,13 @@ describe("conversation turn capture", () => {
           if (outcome === "timeout") {
             await vi.advanceTimersByTimeAsync(50);
           } else {
-            const scope = { ...setup.scope, sessionKey: setup.sessionKey };
-            const entry = sessionAccessor.loadSessionEntryReadOnly(scope)!;
-            sessionAccessor.replaceSessionEntrySync(scope, {
-              ...entry,
-              ...(outcome === "replace"
-                ? { sessionId: "replacement" }
-                : outcome === "lifecycle"
-                  ? { lifecycleRevision: "replacement-lifecycle" }
-                  : { activeWriterRunId: "replacement-writer" }),
-            });
+            replaceCaptureTarget(setup, outcome);
           }
           return committed;
         },
       );
       try {
-        await expect(
-          capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) }),
-        ).resolves.toBe(true);
+        await expect(captureReply(setup, id)).resolves.toBe(true);
         if (outcome === "timeout") {
           await expect(pending.wait()).resolves.toBeUndefined();
         } else {
@@ -302,20 +311,10 @@ describe("conversation turn capture", () => {
           return claimReply(...args);
         },
       );
-      const capture = capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: inboundReply(setup, id),
-      });
+      const capture = captureReply(setup, id);
       try {
         await correlating.promise;
-        const scope = { ...setup.scope, sessionKey: setup.sessionKey };
-        const entry = sessionAccessor.loadSessionEntryReadOnly(scope)!;
-        sessionAccessor.replaceSessionEntrySync(scope, {
-          ...entry,
-          ...(outcome === "replace"
-            ? { sessionId: "replacement" }
-            : { lifecycleRevision: "replacement-lifecycle" }),
-        });
+        replaceCaptureTarget(setup, outcome);
         pending.markReady();
         await expect(capture).resolves.toBe(false);
         expect((await getConversationDeliveryOperation(setup.scope, id))?.reply).toBeUndefined();
@@ -343,10 +342,7 @@ describe("conversation turn capture", () => {
       toDatabaseOptions(resolveSqliteReadScope(setup.scope)),
       () => release.promise,
     );
-    const capture = capturePendingConversationTurnReply({
-      cfg: setup.cfg,
-      ctx: inboundReply(setup, id),
-    });
+    const capture = captureReply(setup, id);
     try {
       await setImmediate();
       expect(readConversationDeliveryStateForTest(setup.scope, id)?.status).toBe("queued");
@@ -383,10 +379,7 @@ describe("conversation turn capture", () => {
       vi.useFakeTimers();
       const id = `state-${refused}`;
       const pending = await registerCapture(setup, id);
-      const capture = capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: inboundReply(setup, id),
-      });
+      const capture = captureReply(setup, id);
       const refusalEnv = refused === "source" ? sourceEnv : ambientEnv;
       try {
         recordAgentDatabaseAdmissions(
@@ -429,9 +422,7 @@ describe("conversation turn capture", () => {
     const pending = await registerCapture(setup, id);
     pending.markReady();
     try {
-      await expect(
-        capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) }),
-      ).resolves.toBe(true);
+      await expect(captureReply(setup, id)).resolves.toBe(true);
       await expect(pending.wait()).resolves.toMatchObject({ messageId: "inbound-admission" });
       expect((await getConversationDeliveryOperation(setup.scope, id))?.status).toBe("replied");
       expect(physical.agentId).toBe("schema-owner");
@@ -475,10 +466,7 @@ describe("conversation turn capture", () => {
     vi.useFakeTimers();
     const id = "replaced-owner-capture";
     const pending = await registerCapture(setup, id);
-    const capture = capturePendingConversationTurnReply({
-      cfg: setup.cfg,
-      ctx: inboundReply(setup, id),
-    });
+    const capture = captureReply(setup, id);
     try {
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
@@ -580,11 +568,7 @@ describe("conversation turn capture", () => {
         text: "trusted provenance\n\n<reef-message>peer acknowledged</reef-message>",
       },
     });
-    const events = await sessionAccessor.loadTranscriptEvents({
-      agentId: "main",
-      sessionId: setup.sessionId,
-      storePath: setup.storePath,
-    });
+    const events = await readMainTranscript(setup);
     expect(events.filter((event) => "message" in (event as Record<string, unknown>))).toEqual([]);
     expect(events).toContainEqual(
       expect.objectContaining({
@@ -619,13 +603,7 @@ describe("conversation turn capture", () => {
         } as FinalizedRuntimeMsgContext,
       }),
     ).resolves.toBe(false);
-    expect(
-      await sessionAccessor.loadTranscriptEvents({
-        agentId: "main",
-        sessionId: setup.sessionId,
-        storePath: setup.storePath,
-      }),
-    ).toHaveLength(1);
+    expect(await readMainTranscript(setup)).toHaveLength(1);
   });
 
   it("preserves the durable reply and its audit artifact despite log patterns", async () => {
@@ -662,11 +640,7 @@ describe("conversation turn capture", () => {
 
     const operation = await getConversationDeliveryOperation(setup.scope, operationId);
     expect(operation?.reply?.text).toBe(replyText);
-    const events = await sessionAccessor.loadTranscriptEvents({
-      agentId: "main",
-      sessionId: setup.sessionId,
-      storePath: setup.storePath,
-    });
+    const events = await readMainTranscript(setup);
     expect(JSON.stringify(events)).toContain(replyValue);
   });
 
@@ -679,12 +653,7 @@ describe("conversation turn capture", () => {
     const appendAudit = vi
       .spyOn(transcriptEvent, "appendPreparedTranscriptEvent")
       .mockRejectedValueOnce(new Error("audit store unavailable"));
-    await expect(
-      capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: inboundReply(setup, operationId),
-      }),
-    ).resolves.toBe(true);
+    await expect(captureReply(setup, operationId)).resolves.toBe(true);
     expect(appendAudit).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: setup.sessionId, sessionKey: setup.sessionKey }),
       expect.objectContaining({
@@ -735,13 +704,7 @@ describe("conversation turn capture", () => {
     expect(
       (await getConversationDeliveryOperation(setup.scope, operationId))?.reply,
     ).toBeUndefined();
-    expect(
-      await sessionAccessor.loadTranscriptEvents({
-        agentId: "main",
-        sessionId: setup.sessionId,
-        storePath: setup.storePath,
-      }),
-    ).toEqual([]);
+    expect(await readMainTranscript(setup)).toEqual([]);
   });
 
   it("leaves replies to plain sends for ordinary inbound dispatch", async () => {

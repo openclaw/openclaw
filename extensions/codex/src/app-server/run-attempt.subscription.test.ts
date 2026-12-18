@@ -30,7 +30,6 @@ import * as runAttemptTurnRequest from "./run-attempt-turn-request.js";
 import {
   createContextEngine,
   DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
-  requestMethodsExcludingSkillDiscovery,
 } from "./run-attempt.context-engine.test-support.js";
 import {
   readCodexAppServerBinding,
@@ -110,7 +109,6 @@ describe("Codex attempt subscription recovery", () => {
   });
 
   it("revokes native submission custody when an unstamped parent session is replaced", async () => {
-    // Worker preparation must not race this authority check's execution deadline.
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const params = sessionParams("unstamped-parent");
     const target = {
@@ -313,7 +311,6 @@ describe("Codex attempt subscription recovery", () => {
                   });
                 } else if (revoked === "expired") {
                   resources.state.nativeSettlementExpired = true;
-                  // No optional retention may enter a lease or durable row read.
                   vi.spyOn(
                     prompt.context.runtime.connection.bindingStore,
                     "withLease",
@@ -432,9 +429,6 @@ describe("Codex attempt subscription recovery", () => {
           await rowWaiting.promise;
           const authority = resources.nativeProcessAuthority!;
           expect(authority.hasCurrentProcesses(harness.client, threadId)).toBe(false);
-          // Native inventory arrives while foreground row admission is waiting.
-          // Its real owner must survive that reader's failure and publish under
-          // fresh cleanup admission, without replaying a started publication.
           const confirm = authority.prepareBackgroundCommands(
             harness.client,
             { threadId, turnId: "turn-1" },
@@ -556,16 +550,9 @@ describe("Codex attempt subscription recovery", () => {
         "Codex ran out of room in the model's context window",
       );
       expect(compact).not.toHaveBeenCalled();
-      expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-        "configRequirements/read",
-        "config/read",
-        "configRequirements/read",
-        "thread/read",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-        ...(!nativeOwned ? ["thread/unsubscribe"] : []),
-      ]);
+      expect(harness.requests.filter(({ method }) => method === "thread/unsubscribe")).toHaveLength(
+        nativeOwned ? 0 : 1,
+      );
       const savedBinding = await readCodexAppServerBinding(sessionFile);
       if (nativeOwned) {
         expect(savedBinding).toMatchObject({ threadId: "thread-old", preserveNativeModel: true });

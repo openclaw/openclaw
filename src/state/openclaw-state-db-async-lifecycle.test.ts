@@ -363,7 +363,6 @@ describe("canonical shared-state resource drainage", () => {
       finish = createDeferredCore();
       const closing = closeOpenClawStateDatabaseByPathAsync(owner.path);
       await entered.promise;
-      // Readers admitted after a failed drain are sealed and drained again.
       expect(admitted.assertCurrent).toThrow(/admission is closed/);
       expect(() => captureOpenClawStateDatabaseReadAdmission(owner.path)).toThrow(/closed/);
       finish.resolve();
@@ -427,7 +426,6 @@ describe("canonical shared-state resource drainage", () => {
         await expect(failed).rejects.toBe(failure);
         const published = replacement ?? replace();
         expect(published.identity.key).not.toBe(original.key);
-        // Reads at the path must not bind the unretired original file.
         expect(() => lifecycle.capture(pathname)).toThrow(/admission is closed/);
         await expect(lifecycle.close(pathname, retireNative)).resolves.toBe(true);
         expect(close).toHaveBeenLastCalledWith(original);

@@ -10,7 +10,6 @@ type SessionEntryInspectionSnapshot = AsyncPreparedSqliteReadOnlyLocation & {
   assertCurrent?: () => void;
 };
 
-/** The enclosing inspection owns borrowed bytes through worker settlement and cleanup. */
 export function prepareSessionEntryInspectionSnapshot(
   request: Pick<SessionExactEntriesWorkerInput, "database" | "inspectionSnapshot">,
   signal: AbortSignal,

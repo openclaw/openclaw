@@ -4,7 +4,6 @@ export const AUTH_ASYNC_COMPAT_RECORD = {
   code: "auth-profile-sync-operations",
   status: "deprecated",
   owner: "sdk",
-  // Verified compatibility floor; these public methods shipped in 2026.10.1.
   deprecated: "2026-10-11",
   warningStarts: "2026-10-11",
   removeAfter: "2026-12-31",

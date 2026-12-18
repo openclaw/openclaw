@@ -29,7 +29,6 @@ export function controlUiClockAligned(durationMs: number, offsets: readonly numb
   );
 }
 
-/** A torn final journal line is explicit partial evidence, never a successful result. */
 export function parseControlUiJournal(text: string, startNs: string | null) {
   const rows = new Map<string, ControlUiRequestMeasurement>();
   const errors: string[] = [];
@@ -243,7 +242,6 @@ export async function runControlUiLoad(
         journalPath: state.journal,
       };
       await bounded(send(child, setup), options.timeoutMs);
-      // Materialize the fresh shared agent store before other setup lanes enter it.
       if (index === 0) {
         await bounded(state.ready.promise, options.timeoutMs);
       }

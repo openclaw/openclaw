@@ -21,7 +21,6 @@ import {
 import { writeUpdateCompatibilityChunks } from "../../scripts/lib/update-compat-chunks.mts";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
 import { runNodeMain } from "./run-node-boundary.test-support.js";
-// These launcher fixtures have no service. Publication custody is covered at its owner.
 vi.mock("../../src/cli/update-cli/update-command-service-publication.js", () => ({
   withGatewayRuntimeArtifactPublication: async (
     _params: unknown,
@@ -35,7 +34,6 @@ import {
 export const it = baseIt.extend<{ tmp: string }>({
   tmp: async ({ task: _task }, use) => {
     await withTestDir({ prefix: "openclaw-run-node-" }, async (tmp) => {
-      // Model a standalone checkout even when the test temp root is inside another repository.
       await fs.mkdir(path.join(tmp, ".git"));
       await use(tmp);
     });
@@ -161,7 +159,6 @@ export function createFakeProcess() {
   }) as unknown as NodeJS.Process;
 }
 
-// Launcher plumbing tests do not need the real runtime artifact copier.
 export async function skipRuntimePostBuild(): Promise<void> {}
 
 export async function syncBundledPluginMetadata(params?: {
@@ -396,7 +393,6 @@ export async function runNodeCommand(tmp: string, options: RunNodeTestOptions) {
     cwd: tmp,
     args: ["status"],
     ...overrides,
-    // Each fixture selects its CLI runtime independently of the Vitest worker.
     env: {
       ...process.env,
       OPENCLAW_RUNNER_LOG: "0",

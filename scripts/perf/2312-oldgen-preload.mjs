@@ -1,5 +1,3 @@
-// Diagnostic census through the already-built admission owner's exported reads.
-// Resolve the generated export aliases without importing a second source graph.
 import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

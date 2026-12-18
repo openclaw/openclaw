@@ -34,7 +34,6 @@ const StateSchemaDiscoveryOwnershipSchema = z.record(
   StateDatabaseDiscoverySchema.pick({ owners: true, registeredPaths: true }),
 );
 
-/** Released 2026.9.x drivers strip ownership from the plan but reuse this private directory. */
 export async function writeUpdateStateSchemaOwnership(
   stagingRoot: string | undefined,
   files: Iterable<readonly [string, StateDatabaseDiscovery]>,
@@ -106,7 +105,6 @@ export function collectRegisteredPaths(
   shared: string,
   files: Map<string, StateDatabaseDiscovery>,
 ) {
-  // Raw registries can predate agent IDs; keep their paths without inventing ownership.
   const rows = tableExists(db, "agent_databases")
     ? executeSqliteQuerySync(
         db,
@@ -123,10 +121,6 @@ export function collectRegisteredPaths(
     : [];
   return rows.map(({ path: stored, agent_id: agentId }) => {
     const source = resolveOpenClawRegisteredAgentDatabasePath(shared, stored);
-    // Discover registrations from the exact private generation being inspected.
-    // Spellings dedupe on one projection identity per database, but every raw
-    // alias stays queued: released workers reported them all, and released
-    // rollback baselines compare exact paths against the versions response.
     queueStateDatabaseSpelling(
       files,
       resolveOpenClawStateDirForDatabasePath(shared),
@@ -159,7 +153,6 @@ export async function withStateDatabaseSnapshot<T>(
         undefined,
         progress.onProgress,
       );
-  // Temporary cleanup cannot replace a candidate result or its original read failure.
   return withPreparedSqliteSnapshot(
     snapshot,
     async (location) => {
@@ -206,7 +199,6 @@ export async function readSharedDatabaseVersion(
   }
 }
 
-/** A fresh PostgreSQL anchor has header version zero; versioned SQLite needs no payload copy. */
 export async function readUpdateStoreSchemaVersion(
   file: string,
   input: StateInput & { stagingRoot?: string; preserveSourceArtifacts?: boolean },
@@ -239,20 +231,12 @@ export async function collectSupplementalStateDatabasePaths(
   const knownRealpaths = new Set(
     await Promise.all([...files.keys()].map((file) => fs.realpath(file).catch(ignoreMissingPath))),
   );
-  // The caller owns registry reads, including legacy schemas.
-  // Include declared retained plugin databases on either physical engine here.
-  // Prepared lists, including [], already own discovery; workers must not reload its graph.
-  // Shipped 9.37 drivers omit the list while holding maintenance custody in the
-  // parent. Plugin facts come from the caller's existing shared inspection, not
-  // an ordinary source reader or a second snapshot outside its cleanup/space budget.
   const additionalPaths =
     input.additionalPaths ??
     (await (
       await import("./update-candidate-state.plugin-discovery.js")
     ).discoverUpdateSupplementalDatabasePaths(input, metadata));
   for (const file of additionalPaths) {
-    // Supplemental realpaths must not add aliases to the legacy versions inventory.
-    // Registry discovery below still preserves every explicitly recorded spelling.
     if (files.has(resolveUpdateCandidateStateIdentity(input.stateDir, file))) {
       continue;
     }

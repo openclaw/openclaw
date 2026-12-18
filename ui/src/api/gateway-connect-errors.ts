@@ -77,7 +77,6 @@ export function resolveBrowserGatewayClose(
   }
   const connectError = error instanceof GatewayRequestError ? error : undefined;
   const connectErrorCode = resolveGatewayErrorDetailCode(connectError);
-  // This decision drives both scheduling and the store's reconnect rendering.
   const retry =
     connectErrorCode === ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH
       ? pendingDeviceTokenRetry
@@ -88,8 +87,6 @@ export function resolveBrowserGatewayClose(
   return {
     retry,
     notify: true,
-    // A failed liveness probe already proved this socket dead, so replace it at once.
-    // The override spends no backoff attempt: a failing replacement backs off as usual.
     reconnectDelayMs: context.reason === "inbound silence probe timeout" ? 0 : undefined,
     pendingError: error,
   };

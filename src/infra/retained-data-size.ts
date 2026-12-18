@@ -1,6 +1,5 @@
 import { types } from "node:util";
 
-/** Bounded plain-data estimate, never serialization, plugin execution, or a heap snapshot. */
 export function estimateRetainedDataSize(roots: Iterable<unknown>): {
   approximateBytes: number;
   stringBytes: number;
@@ -28,8 +27,6 @@ export function estimateRetainedDataSize(roots: Iterable<unknown>): {
       seen.add(value);
       objects++;
       approximateBytes += 16;
-      // Proxies and custom instances can execute code during inspection. Only
-      // plain records/arrays expose data descriptors without invoking their owner.
       if (types.isProxy(value)) {
         truncated = true;
         return;

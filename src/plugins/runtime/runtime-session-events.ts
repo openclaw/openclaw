@@ -9,7 +9,6 @@ import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js"
 declare const capturedTarget: unique symbol;
 export type SessionEventTarget = { readonly [capturedTarget]: true };
 
-// Source and built runtime copies redeem the same opaque handles.
 const targets = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSessionEventTargets"),
   () => new WeakMap<SessionEventTarget, HostTarget>(),
@@ -20,7 +19,6 @@ const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
   "captureSessionEventTargetForHost",
 );
 
-/** Capture the original destination before asynchronous plugin work. */
 export async function captureSessionEventTarget(
   agentId: string,
   sessionKey: string,
@@ -37,20 +35,21 @@ export async function captureSessionEventTarget(
   return handle;
 }
 
-/** Admit a bounded internal follow-up through the destination's normal session queue. */
 function enqueueSessionEvent(
   text: string,
   options: {
     agentId: string;
     sessionKey: string;
     contextKey?: string;
-    /** Stable within this plugin; acknowledges input committed in the admitted transcript. */
     idempotencyKey?: string;
     deliveryContext?: DeliveryContext;
+    groupSpace?: string;
+    groupParentId?: string;
+    groupChannel?: string;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
-    /** Explicit fresh ingress may initialize an absent session after authorization. */
     createIfMissing?: true;
+    presentation?: "internal";
   },
   enqueueForHost: typeof enqueueSessionEventForHost,
 ) {
@@ -78,13 +77,25 @@ function enqueueSessionEvent(
     }
     sourceTurnId = `plugin-event:${sha256Hex(JSON.stringify([pluginId, options.idempotencyKey]))}`;
   }
+  const internal = options.presentation === "internal";
+  if (internal && (!sourceTurnId || options.createIfMissing || options.deliveryContext)) {
+    throw new Error(
+      "Internal plugin events require a captured existing session and idempotency key, without a delivery override",
+    );
+  }
   return enqueueForHost(text, {
     agentId: options.agentId,
     sessionKey: options.sessionKey,
     source: "plugin",
+    ...(internal
+      ? { internalPluginId: scope?.pluginId, deliver: false, replyExpectation: "optional" }
+      : {}),
     ...(sourceTurnId ? { sourceTurnId } : {}),
     contextKey: options.contextKey,
     deliveryContext: options.deliveryContext,
+    groupSpace: options.groupSpace,
+    groupParentId: options.groupParentId,
+    groupChannel: options.groupChannel,
     abortSignal: options.abortSignal,
     expectedTarget,
     createIfMissing: options.createIfMissing,
@@ -92,7 +103,6 @@ function enqueueSessionEvent(
   });
 }
 
-/** Keep synchronous receipt admission behind the host's existing native runtime loader. */
 export function createSessionEventEnqueuer(enqueueForHost: typeof enqueueSessionEventForHost) {
   return (text: string, options: Parameters<typeof enqueueSessionEvent>[1]) =>
     enqueueSessionEvent(text, options, enqueueForHost);

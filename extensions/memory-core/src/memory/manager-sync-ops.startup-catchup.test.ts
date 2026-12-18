@@ -5,7 +5,6 @@ import * as memoryFoundation from "openclaw/plugin-sdk/memory-core-host-engine-f
 import * as memorySessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { deleteSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
@@ -70,7 +69,6 @@ describe("session startup catch-up", () => {
     await fs.mkdir(path.dirname(storePath), { recursive: true });
     await testState.writeConfig({ session: { store: storePath } });
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     await captureRuntimeConfigAsyncReader()();
   }
 
@@ -141,7 +139,6 @@ describe("session startup catch-up", () => {
     const session = await writeSqliteSession({
       sessionId: "cron-base",
       sessionKey: "agent:main:cron:synthetic-job",
-      // Keep the synthetic session recent so retention cannot prune it.
       updatedAt: Date.now(),
       message: {
         role: "user",
@@ -497,7 +494,6 @@ describe("session startup catch-up", () => {
       sibling.startTranscriptListener();
       restarted.startTranscriptListener();
       try {
-        // Retiring one subscriber must leave both independent native listeners attached.
         harness.stopTranscriptListener();
         await append(session, "after restart", "assistant");
         await publishSessionTranscriptUpdateByIdentity(session);

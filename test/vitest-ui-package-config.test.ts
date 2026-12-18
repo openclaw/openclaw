@@ -12,7 +12,10 @@ import { runVitestShutdownCommand } from "./helpers/vitest-shutdown-command.js";
 import { sharedVitestConfig } from "./vitest/vitest.shared.config.ts";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "./vitest/vitest.timeouts.ts";
 import { createUiIsolatedVitestConfig } from "./vitest/vitest.ui-isolated.config.ts";
-import { uiNodeDrivenBrowserTestFiles, uiTimingTestFiles } from "./vitest/vitest.ui-paths.mjs";
+import {
+  getUiNodeDrivenBrowserTestFiles,
+  getUiTimingTestFiles,
+} from "./vitest/vitest.ui-paths.mjs";
 import { createUiTimingVitestConfig } from "./vitest/vitest.ui-timing.config.ts";
 import { createUiVitestConfig } from "./vitest/vitest.ui.config.ts";
 
@@ -32,7 +35,6 @@ function globTestFiles(
   patterns: string | string[],
   options: { cwd?: string; exclude?: string[] } = {},
 ): string[] {
-  // Use the same discovery engine and options as Vitest, including for scoped owners.
   return nativeGlobSync(patterns, {
     cwd: options.cwd,
     ignore: options.exclude,
@@ -129,12 +131,13 @@ describe("ui package vitest config", () => {
       };
       expect(report.discovered.length).toBeGreaterThan(1000);
       expect(report.discovered).toContain("ui/src/solid-smoke/solid-smoke.test.tsx");
-      // Package isolated/timing/Chromium projects retain their separate owners.
       expect(report.rootNodeFiles).toEqual(report.packageNodeFiles);
       expect(report.rootNodeFiles).toContain(
         "ui/src/pages/chat/talk/shared.browser-import.test.ts",
       );
-      expect(report.rootNodeFiles).toEqual(expect.arrayContaining(uiNodeDrivenBrowserTestFiles));
+      expect(report.rootNodeFiles).toEqual(
+        expect.arrayContaining(getUiNodeDrivenBrowserTestFiles()),
+      );
       expect(report.rows).toHaveLength(3);
       expect(report.empty).toEqual({ modules: 0, errors: 0 });
       expect(report.emptyDiscoveryAllowed).toBe(false);
@@ -161,8 +164,6 @@ describe("ui package vitest config", () => {
         longestRun = Math.max(longestRun, consecutive);
         previousEnvironment = environment;
       }
-      // This balanced inventory must not collapse into one long run. This is
-      // not a general worker-lifetime or memory bound for arbitrary inventories.
       expect(longestRun).toBeLessThanOrEqual(128);
       for (const preserved of [...report.scheduling.cached, ...report.scheduling.preserved]) {
         expect(preserved.actual).toEqual(preserved.native);
@@ -246,7 +247,6 @@ it("disposes its effects and owned DOM before the next test", () => {
 });
 `,
       );
-      // The native runner keeps helpers cached; the repository's file cleanup would mask this bug.
       const configPath = path.join(root, "vitest.config.mjs");
       writeFileSync(
         configPath,
@@ -375,8 +375,8 @@ export default {
     for (const project of [rootShared, requireTestConfig(createUiIsolatedVitestConfig({}))]) {
       expect(rootTiming.sequence?.groupOrder).toBeGreaterThan(project.sequence?.groupOrder ?? 0);
     }
-    expect(discover(rootTiming)).toEqual(uiTimingTestFiles);
-    for (const file of uiTimingTestFiles) {
+    expect(discover(rootTiming)).toEqual(getUiTimingTestFiles());
+    for (const file of getUiTimingTestFiles()) {
       expect(selected.filter((candidate) => candidate === file)).toHaveLength(1);
       expect(rootFiles).not.toContain(file);
       for (const target of [file, "ui/src/components"]) {
@@ -398,7 +398,6 @@ export default {
     writeJson(runtimeIncludeFile, ["ui/src/pages/chat/chat-pane-retained-presentation.test.ts"]);
     vi.stubEnv("OPENCLAW_VITEST_INCLUDE_FILE", includeFile);
     vi.stubEnv("OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE", runtimeIncludeFile);
-    // Chromium selection (which spawns the browser) must stay lazy and run once per process.
     const resolveChromium = vi.fn((_defaultExecutablePath: string) => includeFile);
     vi.doMock("../ui/src/test-helpers/playwright-chromium.ts", async (importOriginal) => ({
       ...(await importOriginal<typeof import("../ui/src/test-helpers/playwright-chromium.ts")>()),

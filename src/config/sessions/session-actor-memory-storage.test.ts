@@ -13,18 +13,11 @@ import {
 import type { SessionActorStorageWrites } from "./session-actor-storage-contract.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory storage opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory storage allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory storage opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory storage allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-storage";
 const siblingKey = "agent:main:dashboard:incognito-sibling";
@@ -196,7 +189,6 @@ describe("actor-owned memory storage", () => {
             cwd: "/synthetic",
           }),
         );
-        // Appends leave the entry unchanged; cleanup must inspect the current transcript.
         expect(await entry(store)).toEqual(expected);
       }
       await expectCommitted(

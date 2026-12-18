@@ -26,7 +26,6 @@ import {
 import type { UpdateCommandOptions } from "./shared.js";
 import { updateExecutorNativeEntrypoints } from "./update-command-executor-native-runtime.test-support.js";
 
-/** Resolve after the execution fixture has loaded its native worker owners. */
 function resolveRollbackWorkerInputs() {
   const gatewayLockUrl = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.gatewayLock);
   const databaseGenerationsUrl = resolveRuntimeWorkerUrl(
@@ -39,10 +38,6 @@ function resolveRollbackWorkerInputs() {
   return { gatewayLockUrl, databaseGenerationsUrl, sourceLoader };
 }
 
-/**
- * Package IPC for both releases: `--check` and `--doctor` model the candidate
- * worker, and the default mode serves the fixture Gateway on retained state.
- */
 export function buildRollbackPackageSource(p: {
   files: string[];
   firstDoctorSkipsMigration: boolean;
@@ -133,7 +128,6 @@ export function buildRollbackPackageSource(p: {
   `;
 }
 
-/** The activated release writes boot bookkeeping to the migrated databases, then fails readiness. */
 export function failActivatedBootAfterWrite(
   result: UpdateRunResult,
   files: readonly string[],
@@ -160,11 +154,8 @@ export function failActivatedBootAfterWrite(
   };
 }
 
-/** Keep settlement on the real candidate's delegated native owner. */
 export async function prepareRollbackRuntime(root: string): Promise<string> {
   createUpdatePackageRuntime(() => root);
-  // The fixture supplies dependencies from its common stage/live ancestor;
-  // no checkout symlink belongs in either retained package identity.
   await fs.unlink(path.join(root, "node_modules"));
   const actual = path.join(root, "dist/infra/update-migrated-finalize.actual.js");
   await fs.copyFile(
@@ -191,7 +182,6 @@ export async function createRollbackDatabases(params: {
       `PRAGMA user_version=${version}; CREATE TABLE payload(value TEXT); INSERT INTO payload(rowid,value) VALUES(7,'first'),(42,'retained');`,
     );
     if (file === params.shared) {
-      // Test-only publication floors on canonical layout, not an old published database fixture.
       db.prepare("UPDATE schema_meta SET schema_version=? WHERE meta_key='primary'").run(version);
     }
   }
@@ -204,10 +194,6 @@ export async function createRollbackDatabases(params: {
   await closeOpenClawStateDatabaseAsync();
 }
 
-/**
- * Leaves `database` as a writer that exited just before capture would: a WAL family
- * with both sidecars and no holder. Copying it while open keeps the visible rows.
- */
 export async function leaveExitedWriterWalFamily(database: string, scratch: string) {
   await fs.mkdir(scratch);
   {
@@ -243,7 +229,6 @@ export const candidateRows = [
   { rowid: 42, value: "candidate" },
 ];
 
-/** Observe a real outside install without attributing it to the update's publication context. */
 export function createIndependentPluginRollbackWitness({
   stateDir,
   env,

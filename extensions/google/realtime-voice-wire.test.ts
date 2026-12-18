@@ -19,7 +19,6 @@ const TOOLS: RealtimeVoiceTool[] = [
   },
 ];
 
-// Only the remote peer is replaced. The plugin and the pinned SDK build both requests.
 async function listenForGoogle() {
   const posts: { method?: string; url?: string; body: string }[] = [];
   const upgrades: string[] = [];
@@ -33,7 +32,6 @@ async function listenForGoogle() {
   });
   const sockets = new WebSocketServer({ server, maxPayload: 64 * 1024 });
   sockets.on("connection", (ws, req) => {
-    // The SDK may include a doubled leading slash before the service path.
     upgrades.push((req.url ?? "").replace(/\?.*$/, "").replace(/^\/+/, ""));
     ws.addEventListener(
       "message",
@@ -101,7 +99,6 @@ describe.each(["relay", "browser token"] as const)("Google Live %s wire setup", 
       websocketUrl: `wss://generativelanguage.googleapis.com/${BIDI}Constrained`,
     });
     if (model === TRANSLATE) {
-      // Constraints with no fieldMask lock the entire setup; [] would lock only populated fields.
       expect(token).not.toHaveProperty("fieldMask");
       const setup = { model: `models/${model}` };
       expect([
@@ -119,23 +116,26 @@ describe.each(["relay", "browser token"] as const)("Google Live %s wire setup", 
     return token.bidiGenerateContentSetup;
   }
 
-  it("serializes both proactive flags, all-video coverage and level-only thinking", async () => {
-    const setup = await capture(
-      LIVE,
-      { proactiveVideo: true, thinkingLevel: "high", thinkingBudget: 1024 },
-      await listenForGoogle(),
-    );
-    expect(setup).toMatchObject({
-      model: "models/gemini-4-live",
-      proactivity: { proactiveAudio: true, proactiveVideo: true },
-      realtimeInputConfig: { turnCoverage: "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO" },
-      generationConfig: {
-        responseModalities: ["AUDIO"],
-        thinkingConfig: { thinkingLevel: "HIGH" },
-      },
-    });
-    expect(setup).not.toHaveProperty("generationConfig.thinkingConfig.thinkingBudget");
-  });
+  it.each([LIVE, "gemini-live-1"])(
+    "serializes proactive video and level-only thinking for %s",
+    async (model) => {
+      const setup = await capture(
+        model,
+        { proactiveVideo: true, thinkingLevel: "high", thinkingBudget: 1024 },
+        await listenForGoogle(),
+      );
+      expect(setup).toMatchObject({
+        model: `models/${model}`,
+        proactivity: { proactiveAudio: true, proactiveVideo: true },
+        realtimeInputConfig: { turnCoverage: "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO" },
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          thinkingConfig: { thinkingLevel: "HIGH" },
+        },
+      });
+      expect(setup).not.toHaveProperty("generationConfig.thinkingConfig.thinkingBudget");
+    },
+  );
 
   it("rejects proactive video with only-activity coverage before sending any request", async () => {
     const wire = await listenForGoogle();

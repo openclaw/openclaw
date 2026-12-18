@@ -62,7 +62,6 @@ export async function waitForReachableMatrixBaseUrl(params: {
     let reachableCandidate: string | undefined;
     const requestTimeoutMs = Math.min(MATRIX_QA_HEALTH_REQUEST_TIMEOUT_MS, remainingMs);
     try {
-      // Probe both paths in parallel so a stalled peer cannot delay a healthy one.
       reachableCandidate = await Promise.any(
         candidateBaseUrls.map(async (baseUrl) => {
           if (
@@ -110,8 +109,6 @@ export async function writeMatrixQaHarnessFiles(params: { outputDir: string }) {
   const dataDir = path.join(params.outputDir, "data");
 
   await fs.mkdir(dataDir, { recursive: true });
-  // Omitting `published` lets Docker atomically choose and bind the host port;
-  // probing a free numeric port before Compose starts races parallel harnesses.
   await fs.writeFile(
     composeFile,
     `services:

@@ -1,6 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-worker-launch.mts <fixture-root> [files=69000] [samples=5]
-// Reuse the same root across revisions. Fresh node/journal per sample, warm pages.
-// Acceptance for markers: unchanged pre-claim work counts; report timings, not a speedup.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import fs from "node:fs";
@@ -138,7 +135,6 @@ if (!childRun) {
   });
   const trace = createPreparedStartupTrace();
   try {
-    // The serving runtime starts supervisor initialization before it advertises READY.
     await supervisor.initialize();
     const identity = {
       gatewayNamespace,
@@ -206,7 +202,6 @@ if (!childRun) {
     assert.equal(receipt.state, "running");
     const spans = trace.snapshot();
     assert.equal(spans.filter((span) => span.name === "physical claim").length, 0);
-    // The physical claim is nested under the capacity owner in the timing tree.
     assert.equal(
       spans
         .find((span) => span.name === "capacity claim")

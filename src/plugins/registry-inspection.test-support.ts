@@ -1,7 +1,6 @@
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { PluginRegistry } from "./registry-types.js";
 
-/** Retire source instances without host cleanup or persistent session mutations. */
 export async function retireInspectionInstances(
   registry: PluginRegistry | undefined,
   rollbackInstances: ReadonlySet<object>,

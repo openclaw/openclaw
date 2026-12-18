@@ -62,13 +62,48 @@ const parentEnv = {
 };
 const receiptOutput = "${{ steps.receipt.outputs.parent_approval }}";
 
+it.each([
+  ["preview_plugins_clawhub", "Resolve plugin release plan", ".release-tooling"],
+  ["pack_plugins_clawhub_artifacts", "Restore exact prepared ClawHub tarball", ".release-tooling"],
+  ["approve_plugins_clawhub_release", "Recheck original packed publication absence", "."],
+])(
+  "prepares trusted verifier dependencies before original packed recovery in %s",
+  (id, consumer, root) => {
+    const job = requireJob(clawhub, id);
+    const setup = requireStep(job, "Setup original packed verifier dependencies");
+    const install = requireStep(job, "Install original packed verifier dependencies");
+    expect(setup).toMatchObject({
+      uses: `./${root === "." ? "" : `${root}/`}.github/actions/setup-pnpm-store-cache`,
+      with: { "cache-mode": "off" },
+    });
+    expect(install).toMatchObject({
+      "working-directory": root,
+      run: "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
+    });
+    expect(setup.if).toBe(install.if);
+    for (const [prepared_artifact, expected] of [
+      ["", false],
+      ["{}", false],
+      ['{"kind":"openclaw-clawhub-original-packed"}', true],
+    ] as const) {
+      expect(
+        runInNewContext(expectDefined(install.if, "recovery guard"), {
+          inputs: { prepared_artifact },
+          fromJSON: JSON.parse,
+        }),
+      ).toBe(expected);
+    }
+    expect(job.steps.indexOf(setup)).toBeLessThan(job.steps.indexOf(install));
+    expect(job.steps.indexOf(install)).toBeLessThan(job.steps.indexOf(requireStep(job, consumer)));
+  },
+);
+
 it("validates core parent authority with trusted tooling, never candidate code", () => {
   const job = requireJob(core, coreValidation);
   const root = tempDirs.make("release-trusted-approval-");
   const sha = "a".repeat(40);
   const branch = `release-publish/${sha.slice(0, 12)}-123`;
   mkdirSync(join(root, "scripts"));
-  // Candidate code must not execute while admitting a release.
   writeFileSync(
     join(root, "scripts/validate-release-publish-approval.mjs"),
     'throw new Error("candidate approval validator executed");\n',
@@ -131,6 +166,63 @@ it("validates core parent authority with trusted tooling, never candidate code",
   throw new Error("Core workflow omitted parent approval validation");
 });
 
+it("reports receipt failure before child dispatch", () => {
+  const step = requireStep(
+    requireJob("openclaw-release-publish", "publish"),
+    "Report approval attestation failure",
+  );
+  expect(step.if).toContain("steps.attest_receipt.outcome == 'failure'");
+  expect(step.run).toContain("receipt written; attestation failed");
+});
+
+it.each([
+  ["true", "verified exact bytes"],
+  ["false", "not visible"],
+  ["error", "unresolved"],
+  ["timeout", "unresolved"],
+])("reconciles an uncertain npm write: %s", (result, expected) => {
+  const step = requireStep(
+    requireJob(plugin, "publish_plugins_npm"),
+    "Reconcile failed npm publication",
+  );
+  const root = tempDirs.make("release-readback-");
+  const summary = join(root, "summary");
+  const script = `timeout() {
+    [[ "$1 $2 $3 $4 $5" == "--kill-after=5s 150s node scripts/plugin-npm-prepared-release.mjs registry" ]] || exit 98
+    [[ " $* " == *" --route npm-readback "* ]] || exit 99
+    case "$READBACK" in
+      timeout) return 124 ;;
+      error) echo "registry unavailable" >&2; return 1 ;;
+    esac
+    echo "qualified artifact ready for publication"
+    echo "already_published=$READBACK" > "\${!#}"
+  }
+  ${step.run}`;
+  const check = spawnSync("bash", ["-c", script], {
+    env: {
+      GITHUB_STEP_SUMMARY: summary,
+      GITHUB_RUN_ATTEMPT: "17",
+      GITHUB_RUN_ID: "900",
+      RUNNER_TEMP: root,
+      READBACK: result,
+      PACKAGE_NAME: "@openclaw/chutes",
+      PACKAGE_VERSION: "2026.12.12-beta.1",
+      PUBLISH_TAG: "beta",
+      PUBLISH_ROUTE: "npm-oidc",
+      TARBALL_PATH: "fixture.tgz",
+    },
+    encoding: "utf8",
+  });
+  expect(check.status, check.stderr).toBe(0);
+  expect(check.stdout).not.toContain("ready for publication");
+  expect(check.stderr.trim()).toBe(result === "error" ? "registry unavailable" : "");
+  containsAll(readFileSync(summary, "utf8"), [
+    "npm-oidc publish step failed",
+    "Confirm provenance separately",
+    `@openclaw/chutes@2026.12.12-beta.1: ${expected}`,
+  ]);
+});
+
 it("attests and uploads the gated parent receipt before dispatching children", () => {
   const publish = requireJob("openclaw-release-publish", "publish");
   expect(publish.environment).toBe("npm-release");
@@ -142,7 +234,6 @@ it("attests and uploads the gated parent receipt before dispatching children", (
     "Attest release approval receipt",
     "Upload release approval receipt",
   ]);
-  // Platform approvals may follow the parent receipt before package verification.
   const verifyIndex = names.indexOf("Verify all prepared plugin bytes before publication");
   expect(verifyIndex).toBeGreaterThan(names.indexOf("Upload release approval receipt"));
   expect(verifyIndex).toBeLessThan(names.indexOf("Dispatch publish workflows"));
@@ -292,7 +383,6 @@ it.each([
           }),
     },
   });
-  // Zizmor bot-conditions rejects `if: github.actor == ...`; the guard lives in bash.
   containsAll(step?.run, [
     'if [[ "${GITHUB_ACTOR}" != "github-actions[bot]" ]]; then',
     "release-approval-receipt.mjs verify",
@@ -419,7 +509,6 @@ it.each([
     expect(policyFor("receipt", bot)).toBe("active");
     expect(policyFor("", "release-manager")).toBe("manual-recovery");
     if (workflow === plugin) {
-      // Human-approved bot children keep the existing finish-after-failure contract.
       expect(policyFor("", bot)).toBe("active-or-failure");
     }
 

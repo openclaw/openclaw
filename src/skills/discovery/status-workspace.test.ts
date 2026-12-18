@@ -59,8 +59,6 @@ describe("buildWorkspaceSkillStatus", () => {
       description: "Lifecycle probe",
     });
 
-    // Regression: skills.status passes eligibility (node-skill merge); the
-    // loader must stay unfiltered so disabled skills still report with flags.
     const report = buildWorkspaceSkillStatus(workspaceDir, {
       config: { skills: { entries: { "hot-reload-probe": { enabled: false } } } },
       eligibility: { nodeSkills: { canExec: false } },

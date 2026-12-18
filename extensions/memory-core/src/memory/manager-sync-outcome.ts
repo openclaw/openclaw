@@ -1,8 +1,6 @@
-// Memory Core owns process-local sync outcome reporting.
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 
-/** Outcome of a sync pass that skipped its work on purpose, reported by detached maintenance. */
 export const MEMORY_SYNC_DEFERRED = Symbol("memory-sync-deferred");
 export type MemorySyncOutcome = string | typeof MEMORY_SYNC_DEFERRED | undefined | void;
 
@@ -13,7 +11,6 @@ export class MemorySyncOutcomeLedger {
     const failureAtStart = this.latestFailure;
     try {
       const incompleteReason = await operation();
-      // A skipped pass cannot clear the failure that still owns pending work.
       if (incompleteReason === MEMORY_SYNC_DEFERRED) {
         return;
       }

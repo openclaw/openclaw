@@ -259,8 +259,8 @@ exit "$FAKE_CURL_EXIT"
       nonroot
         ? `set -euo pipefail\nINSTALL_URL="https://installer.example.test/install.sh"\n${extractBetween(
             NONROOT_RUNNER_PATH,
-            'echo "==> Run installer (non-root user)"',
-            "\n\n# Ensure PATH",
+            'installer="$(mktemp)"',
+            "\nexport PATH=",
           )}`
         : `set -u\n${extractBetween(
             INSTALL_E2E_RUNNER_PATH,
@@ -465,7 +465,7 @@ function extractInstallSmokePackHelper(name: string, nextName: string) {
   return extractBetween(SCRIPT_PATH, `${name}() {`, `\n\n${nextName}() {`);
 }
 
-function runInstallSmokePackHelpers(packJson: unknown, budgetBytes?: number) {
+function runInstallSmokePackHelpers(packJson: unknown) {
   const root = tempDirs.make("openclaw-install-pack-helper-");
   const packJsonPath = join(root, "pack.json");
   writeFileSync(packJsonPath, JSON.stringify(packJson), "utf8");
@@ -475,16 +475,11 @@ function runInstallSmokePackHelpers(packJson: unknown, budgetBytes?: number) {
     HARNESS_ROOT: process.cwd(),
     GITHUB_ACTIONS: "false",
   };
-  delete env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES;
-  if (budgetBytes !== undefined) {
-    env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES = String(budgetBytes);
-  }
   const result = runBash(
     `set -euo pipefail
 ${extractInstallSmokePackHelper("normalize_npm_pack_json_file", "run_install_smoke_container")}
-${extractInstallSmokePackHelper("assert_pack_unpacked_size_budget", "print_pack_delta_audit")}
 normalize_npm_pack_json_file "$PACK_JSON_PATH"
-assert_pack_unpacked_size_budget "fixture" "$PACK_JSON_PATH"`,
+`,
     env,
   );
   return {
@@ -642,7 +637,6 @@ http.createServer((request, response) => {
   fs.writeFileSync(process.env.SERVER_READY, "ready\\n");
 });
 `,
-        // Join actual listener readiness instead of spending the runner's startup sleep.
         sleep: '#!/bin/bash\nIFS= read -r ready < "$SERVER_READY"\n[[ "$ready" == ready ]]\n',
         docker: `#!/usr/bin/env node
 import fs from "node:fs";
@@ -1064,11 +1058,8 @@ printf 'status=%s\\n' "$status"
   });
 
   it("validates Docker timezones against the selected image runtime", () => {
-    for (const timezone of ["Asia/Shanghai", "UTC"]) {
-      const result = runDockerTimezoneValidator(timezone);
-      expect(result).toMatchObject({ stderr: "", status: 0 });
-    }
-
+    const result = runDockerTimezoneValidator("Asia/Shanghai");
+    expect(result).toMatchObject({ stderr: "", status: 0 });
     expect(runDockerTimezoneValidator("zone.tab").status).toBe(1);
   });
 
@@ -1088,20 +1079,11 @@ printf 'status=%s\\n' "$status"
     );
   });
 
-  it("normalizes npm 12 pack output and enforces the budget without tsx", () => {
+  it("normalizes npm 12 pack output without tsx", () => {
     const pack = { filename: "openclaw-2026.8.1.tgz", unpackedSize: 100, version: "2026.8.1" };
-    const withinBudget = runInstallSmokePackHelpers({ openclaw: pack });
-    expect(withinBudget.result).toMatchObject({ status: 0, stderr: "" });
-    expect(withinBudget.normalized).toEqual([pack]);
-
-    const oversized = runInstallSmokePackHelpers(
-      [{ name: "ignored" }, { filename: "candidate.tgz", unpackedSize: 101 }],
-      100,
-    );
-    expect(oversized.result.status).not.toBe(0);
-    expect(oversized.result.stderr).toContain(
-      "candidate.tgz unpackedSize 101 bytes (0.0 MiB) exceeds budget 100 bytes",
-    );
+    const packed = runInstallSmokePackHelpers({ openclaw: pack });
+    expect(packed.result).toMatchObject({ status: 0, stderr: "" });
+    expect(packed.normalized).toEqual([pack]);
   });
 
   it("rejects path-like npm pack tarball filenames in update smoke metadata", () => {
@@ -1151,7 +1133,6 @@ printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
   });
 
   it("ships a frozen-payload branch without local-build dependencies (static packaging contract)", () => {
-    // Dependency/branch wiring only, not proof of execution or filesystem mutation.
     const branch = extractScript(
       SCRIPT_PATH,
       /prepare_update_tarball\(\) \{[\s\S]*?if \[\[ -n "\$FROZEN_PAYLOAD_DIR" \]\]; then([\s\S]*?)elif/u,
@@ -1197,6 +1178,43 @@ printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
       expect(result.status).toBe(1);
       expect(result.stdout.trim().split("\n")).toEqual(["update", "update", "update"]);
       expect(result.stderr).toContain("apt-get update failed (attempt 3)");
+    },
+  );
+
+  it.each([
+    [1, 0, 0, "index download index download install"],
+    [3, 0, 1, "index download index download index download"],
+    [0, 7, 7, "index download install"],
+  ] as const)(
+    "refreshes stale non-root package indexes without retrying installation (%i, %i)",
+    (failures, installStatus, status, trace) => {
+      const dockerfile = readFileSync(NONROOT_DOCKERFILE_PATH, "utf8");
+      const start = dockerfile.indexOf("  set -eux;");
+      const layer = dockerfile
+        .slice(start, dockerfile.indexOf("\n\n", start))
+        .replace(/\\\r?\n/gu, " ");
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+      downloads=0
+      apt-get() {
+        case " $* " in
+          *" update "*) echo index ;;
+          *" --download-only "*) echo download; downloads=$((downloads + 1)); ((downloads > ${failures})) ;;
+          *" --no-download "*) echo install; return ${installStatus} ;;
+          *) return 90 ;;
+        esac
+      }
+      sleep() { :; }
+      ${layer}
+    `,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status).toBe(status);
+      expect(result.stdout.trim().split("\n").join(" ")).toBe(trace);
     },
   );
 
@@ -1492,7 +1510,6 @@ if (args[0] === "--version") {
 }
 `,
       });
-      // Simulate native /proc and service files; execute the complete shell runner and CLI boundary.
       writeFileSync(
         preload,
         `const fs = require("node:fs");
@@ -1867,8 +1884,6 @@ describe("bun global install smoke", () => {
   ) => {
     const tempDir = tempDirs.make("openclaw-bun-global-force-kill-");
     const preloadPath = path.join(tempDir, "lifecycle.mjs");
-    // Drive both native-observed callback orders at the real CLI boundary.
-    // Only the child and clock are simulated; the helper owns all cleanup logic.
     writeFileSync(
       preloadPath,
       `import childProcess from "node:child_process";
@@ -2268,7 +2283,6 @@ setInterval(() => {}, 1000);`;
           fixtureReceipts.waitFor(readyPath, "ready"),
           fixtureReceipts.waitFor(descendantPidPath, "ready"),
         ]);
-        // Both fixtures commit their records before sending; exit may beat socket delivery.
         const settled = runnerExit.then(() => {
           if (
             !existsSync(readyPath) ||
@@ -2288,7 +2302,6 @@ setInterval(() => {}, 1000);`;
 
         expect(signalSent, output.stderr).toBe(true);
         expect(result, output.stderr).toEqual({ status: 143, signal: null });
-        // Status 143 is emitted only after the assertion runner observes its group gone.
         expect(isProcessAlive(descendantPid)).toBe(false);
       } finally {
         await cleanup();

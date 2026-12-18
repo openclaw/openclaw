@@ -1,4 +1,3 @@
-// Control UI browser proof covers the config snapshot and guarded-write lifecycle.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
@@ -97,7 +96,6 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const expectSaveStatus = (page: Page, status: string) =>
   expect
     .poll(async () => {
-      // Let each real config.get settle before advancing the next polling window.
       if (status === "Apply changes") {
         await page.clock.runFor(1_000);
       }
@@ -215,7 +213,6 @@ suite.define(() => {
         expect.soft(box && box.x >= 0 && box.x + box.width <= viewport.width).toBe(true);
       }
       await page.setViewportSize({ width: 1440, height: 1000 });
-      // Observe the responsive handoff before settling its layout transitions.
       const shell = page.locator(".shell");
       await expect
         .poll(() => shell.evaluate((element) => element.classList.contains("shell--mobile-nav")))
@@ -227,7 +224,6 @@ suite.define(() => {
       await gateway.resolveDeferred("config.set");
       await expectSaveStatus(page, "Saved");
       expect(await endpoint.boundingBox()).toEqual(fieldBefore);
-      // Saved gives way to Apply only once a later read still reports it unapplied.
       await expectSaveStatus(page, "Apply changes");
       expect(await endpoint.boundingBox()).toEqual(fieldBefore);
       await page.reload();
@@ -264,7 +260,6 @@ suite.define(() => {
         );
       }
 
-      // Discard asks first; cancelling keeps the edit.
       await button(page, "Discard changes").click();
       const confirm = page.getByRole("dialog");
       await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -378,8 +373,6 @@ suite.define(() => {
 
       const getsBeforeReconnect = (await gateway.getRequests("config.get")).length;
       await gateway.setOnline(false);
-      // Commit through the stateful mock after closing the socket: its late
-      // acknowledgment is dropped, but reconnect must observe the saved revision.
       await gateway.resolveDeferred("config.set");
       await gateway.setOnline(true);
       await expect
@@ -566,7 +559,6 @@ suite.define(() => {
       );
       const configGetsBeforeReload = (await gateway.getRequests("config.get")).length;
       await saveIndicator.getByRole("button", { name: "Reload" }).click();
-      // Reload drops the unsaved edit, so it asks first.
       await page
         .getByRole("dialog")
         .getByRole("button", { name: "Discard changes", exact: true })

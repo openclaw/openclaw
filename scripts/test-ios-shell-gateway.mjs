@@ -1,30 +1,7 @@
-// Synthetic loopback Gateway for native iOS navigation and model-policy UI tests.
-// This fixture never executes commands or resolves approvals.
-// First terminal, from the repository root: node scripts/test-ios-shell-gateway.mjs
-// Second terminal: pnpm ios:gen, then run the two cases on a fresh owned simulator:
-// TEST_RUNNER_OPENCLAW_IOS_LIVE_GATEWAY=1 \
-// TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE='{"url":"ws://127.0.0.1:19876","token":"synthetic-navigation-token"}' \
-// TEST_RUNNER_OPENCLAW_IOS_APPROVAL_FIXTURE_URL=http://127.0.0.1:19876 \
-// xcodebuild test -project apps/ios/OpenClaw.xcodeproj -scheme OpenClawUITests \
-//   -destination 'platform=iOS Simulator,id=<owned-simulator-udid>' \
-//   -derivedDataPath /tmp/openclaw-ios-navigation-proof -jobs 4 -parallel-testing-enabled NO \
-//   -only-testing:OpenClawUITests/OpenClawSnapshotUITests/testLiveGatewayApprovalNotificationsFromOverview \
-//   -only-testing:OpenClawUITests/OpenClawSnapshotUITests/testLiveGatewayApprovalNotificationsFromSettings
-// TEST_RUNNER_ forwards these opt-in settings to XCTest; no real Gateway credentials are used.
-// For the Guest catalog case, start this fixture with --guest-model-policy and select
-// OpenClawUITests/ChatCatalogUITests/testGuestModelPolicyRetiresOpenChoices.
-// Forward OPENCLAW_IOS_GUEST_MODEL_POLICY_PROOF=1, OPENCLAW_IOS_LIVE_SETUP_CODE,
-// and OPENCLAW_IOS_MODEL_POLICY_FIXTURE_URL=http://127.0.0.1:19876 via TEST_RUNNER_.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-// Opt-in slow connection proof: --connection-state --port=<owned-loopback-port>.
-// Forward OPENCLAW_IOS_CONNECTION_STATE_PROOF=1, OPENCLAW_IOS_LIVE_SETUP_CODE,
-// and OPENCLAW_IOS_CONNECTION_STATE_FIXTURE_URL via TEST_RUNNER_ to
-// OpenClawUITests/GatewayConnectionStateUITests/testIndependentConnectionAndRecovery.
 const connectionStateMode = process.argv.includes("--connection-state");
-// AgentWorkspacePaginationUITests uses --workspace-pagination and forwards
-// OPENCLAW_IOS_WORKSPACE_PAGINATION_URL plus OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_.
 const workspacePaginationMode = process.argv.includes("--workspace-pagination");
 let workspacePageRejected = true;
 const workspacePageReads = [];
@@ -41,21 +18,16 @@ function notifyWorkspacePageWaiters() {
     }
   }
 }
-// AgentWorkspaceFilesUITests uses --workspace-preview and forwards
-// OPENCLAW_IOS_WORKSPACE_FIXTURE_URL plus OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_.
 const workspacePreviewMode = process.argv.includes("--workspace-preview");
 let workspacePreviewPhase = "missing";
 const workspacePreviewText = {
   restored: "Restored project notes.",
   updated: "Updated project notes.",
 };
-// For CommandSessionsMutationUITests use --session-mutations and forward
-// OPENCLAW_IOS_SESSION_MUTATION_FIXTURE_URL=http://127.0.0.1:<port> and
-// OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_. Each run needs a fresh fixture.
-const sessionMutationMode = process.argv.includes("--session-mutations");
-// Root search UI tests: --search-order, with OPENCLAW_IOS_SEARCH_FIXTURE_URL via TEST_RUNNER_.
+const sessionDashboardMode = process.argv.includes("--session-dashboard");
+const sessionMutationMode = sessionDashboardMode || process.argv.includes("--session-mutations");
 const searchOrderMode = process.argv.includes("--search-order");
-const settingsAccountMode = process.argv.includes("--settings-account");
+const settingsAccountMode = sessionDashboardMode || process.argv.includes("--settings-account");
 const settingsProfile = {
   id: "avery",
   displayName: "Avery Quinn",
@@ -72,7 +44,7 @@ let avatarReads = 0;
 const pendingSelf = [];
 let sessionListRejected = false;
 let pinRejected = true;
-let railShortcuts = [];
+let railShortcuts = sessionDashboardMode ? ["session:agent:main:navigation-2"] : [];
 const port = Number(process.argv.find((arg) => arg.startsWith("--port="))?.slice(7) ?? 19876);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error("Fixture port must be an unprivileged TCP port");
@@ -154,7 +126,6 @@ function handleConnectionControl(req, res) {
   }
   return true;
 }
-// --chat-info: hold catalog replies while XCTest reopens the agent profile.
 const chatInfoMode = process.argv.includes("--chat-info");
 let holdCatalogs = false;
 let thumbnailReads = 0;
@@ -187,6 +158,7 @@ const attachmentMessage = attachmentMode
 const documentBytes = Buffer.from("name,value\nproof,1\n");
 const document = attachmentMessage?.content.at(-1).attachment;
 let documentDenied = false;
+let documentFailOnce = false;
 let documentDownloads = 0;
 const requests = [];
 const guestModelPolicy = process.argv.includes("--guest-model-policy");
@@ -232,6 +204,23 @@ const sessions = Array.from(
     outputTokens: 20,
   }),
 );
+if (sessionDashboardMode) {
+  Object.assign(sessions[1], {
+    label: "Amber A",
+    displayName: "Amber A",
+    sessionId: "amber",
+    hasBoard: false,
+  });
+  Object.assign(sessions[2], {
+    label: "Cobalt B",
+    displayName: "Cobalt B",
+    sessionId: "cobalt",
+    agentId: "main",
+    hasBoard: true,
+    boardPresentation: "expanded",
+    boardFace: "dashboard",
+  });
+}
 const searchTitles = [
   "Release checklist",
   "Release notes",
@@ -400,6 +389,16 @@ function handlePolicyControl(req, res) {
 }
 
 const server = createServer((req, res) => {
+  if (
+    sessionDashboardMode &&
+    req.url?.split("?")[0] === "/focus/dashboard/main/~key/navigation-2"
+  ) {
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    res.end(
+      '<meta name="viewport" content="width=device-width, initial-scale=1"><h1>Cobalt B panel</h1><p>Synthetic session dashboard</p>',
+    );
+    return;
+  }
   res.setHeader("content-type", "application/json");
   if (handleConnectionControl(req, res) || handlePolicyControl(req, res)) {
     return;
@@ -508,7 +507,16 @@ const server = createServer((req, res) => {
   }
   if (sessionMutationMode && url.pathname === "/session-mutations") {
     if (req.method === "POST") {
+      if (url.searchParams.get("reset") === "1") {
+        railShortcuts = [];
+        pinRejected = true;
+        sessions[1].label = "Synthetic session 1";
+        sessions[1].displayName = "Synthetic session 1";
+      }
       sessionListRejected = url.searchParams.get("rejectList") === "1";
+      if (url.searchParams.get("rejectPin") === "1") {
+        pinRejected = true;
+      }
     }
     res.end(JSON.stringify({ sessions, requests, sessionListRejected, pinRejected }));
     return;
@@ -519,6 +527,12 @@ const server = createServer((req, res) => {
     notifyAttachmentReadyWaiters();
     return;
   } else if (attachmentMode && url.pathname === document.url) {
+    if (documentFailOnce) {
+      documentFailOnce = false;
+      res.writeHead(503);
+      res.end();
+      return;
+    }
     if (documentDenied || url.searchParams.get("mediaTicket") !== "synthetic-document-ticket") {
       res.writeHead(410);
       res.end(JSON.stringify({ error: "Synthetic document expired" }));
@@ -531,6 +545,11 @@ const server = createServer((req, res) => {
       "content-disposition": 'attachment; filename="report.csv"',
     });
     res.end(documentBytes);
+    return;
+  }
+  if (attachmentMode && url.pathname === "/attachment-fail-once") {
+    documentFailOnce = true;
+    res.end();
     return;
   }
   if (attachmentMode && url.pathname === "/attachment-denied") {
@@ -575,8 +594,6 @@ wss.on("connection", (ws) => {
     }),
   );
   ws.once("close", () => {
-    // Only a client closing an unanswered connect counts. Server reconnects
-    // are a transport trigger, never a claimed timeout or app-state assertion.
     if (heldConnections.delete(ws)) {
       connectionTimeouts[ws.proofRole]++;
     }
@@ -830,7 +847,6 @@ wss.on("connection", (ws) => {
           (connectionPhase === "both-timeout" ||
             (connectionPhase === "node-timeout" && params.role === "node"))
         ) {
-          // Let the shipped client own its real handshake deadline.
           heldConnections.set(ws, { accept });
         } else {
           accept();
@@ -955,12 +971,27 @@ wss.on("connection", (ws) => {
         }
         reply({
           sessionKey: params.sessionKey ?? "agent:main:main",
-          sessionId: guestModelPolicy ? "synthetic-policy-session" : "synthetic-session",
+          sessionId: sessionDashboardMode
+            ? (sessions.find((row) => row.key === params.sessionKey)?.sessionId ?? "proof-main")
+            : guestModelPolicy
+              ? "synthetic-policy-session"
+              : "synthetic-session",
           messages: sessionMutationMode
             ? [
                 {
                   role: "assistant",
-                  content: [{ type: "text", text: `Opened ${params.sessionKey}` }],
+                  content: [
+                    {
+                      type: "text",
+                      text: sessionDashboardMode
+                        ? params.sessionKey === sessions[1].key
+                          ? "Amber keeps the orchard notes."
+                          : params.sessionKey === sessions[2].key
+                            ? "Cobalt keeps the harbor notes."
+                            : "Navigation home is ready."
+                        : `Opened ${params.sessionKey}`,
+                    },
+                  ],
                   timestamp: created,
                 },
               ]
@@ -1065,7 +1096,6 @@ wss.on("connection", (ws) => {
         break;
       case "cron.list":
         if (chatInfoMode && params.compact) {
-          // The default next-run order changes after a run; alphabetical order does not.
           const jobs = (
             params.sortBy === "name" || !holdCatalogs
               ? ["Archive", "Weekly"]
@@ -1136,6 +1166,10 @@ wss.on("connection", (ws) => {
           pinRejected = false;
           fail("Synthetic pin refused");
         } else {
+          if (railShortcuts.length > 0 && entries.length === 0) {
+            sessions[1].label = "Synthetic refreshed session";
+            sessions[1].displayName = "Synthetic refreshed session";
+          }
           railShortcuts = entries;
           reply({ status: "ok" });
         }
@@ -1147,8 +1181,6 @@ wss.on("connection", (ws) => {
           break;
         }
         policyPatches.push({ key: params.key, model: params.model });
-        // Model settings require general write even though the Guest can edit
-        // session labels. Keep this admission boundary visible to the app.
         fail("Missing scope: operator.write");
         break;
       case "sessions.preview":
@@ -1187,7 +1219,6 @@ function stop() {
     res.destroy();
   }
   attachmentReadyWaiters.clear();
-  // close() waits for existing peers; a connected simulator must not keep this fixture alive.
   for (const ws of wss.clients) {
     ws.terminate();
   }

@@ -1,4 +1,3 @@
-/** Parse a GitHub remote in HTTPS, SSH URL, or scp-like form. */
 export function parseGitHubRemoteUrl(
   raw: string,
   githubHost = "github.com",

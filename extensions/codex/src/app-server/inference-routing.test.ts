@@ -198,7 +198,6 @@ it.each(["apiKey", "chatgpt"])(
     const keyed = await prepared("openclaw-cron-job");
     const handle = keyed.route.baseUrl;
     const url = keyed.config.openai_base_url as string;
-    // The cache route follows the capability token, so native path markers stay where Codex reads them.
     const tokenEnd = (value: string) => value.indexOf("/", value.indexOf("/", 7) + 1);
     const put = (value: string, segment: string) =>
       value.slice(0, tokenEnd(value)) + segment + value.slice(tokenEnd(value));
@@ -212,7 +211,6 @@ it.each(["apiKey", "chatgpt"])(
         inferenceRoute: entry.route,
         inferenceProviderRoutes: entry.providers,
       });
-    // A keyed thread keeps the route identity of its unkeyed equivalent.
     expect(fingerprint(keyed, keyed.config)).toBe(fingerprint(keyed, { openai_base_url: handle }));
     const check = routeCheck(keyed.h.client, keyed.route);
     expect(check(keyed.config)).not.toThrow();
@@ -298,7 +296,6 @@ it.each([
     await expect(prepareConfig(input)).rejects.toBe(failure);
     expect(protect).not.toHaveBeenCalled();
     expect(h.writes).toHaveLength(1);
-    // A refused owner update must not leave the old auth route installed.
     if (rejectAdmission === 2) {
       accountType = "chatgpt";
     }
@@ -323,7 +320,6 @@ it.each([false, true])("qualifies phase1 memory (configured=%s)", async (configu
     memoryConfigured: () => configured,
     captureModelSource,
   });
-  // Stock detached extraction omits nested thread identity and has no phase2 subagent tag.
   const body = {
     model: "phase1-model",
     client_metadata: {
@@ -550,7 +546,6 @@ it.each([false, true])("projects only operator-backed routes (%s)", async (opera
     expect(check({ ...prepared.config, ...bypass }, "current", prepared.providers)).toThrow(
       "overridden",
     );
-    // A later parent configuration does not rewrite an older child's captured provenance.
     bindThread(h.client, "parent", prepared.route);
     expect(qualifyThread(h.client, "parent")?.hasProvider("restored")).toBe(false);
     expect(captured?.hasProvider("restored")).toBe(true);

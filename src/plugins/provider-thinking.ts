@@ -17,7 +17,6 @@ import type {
 } from "./provider-thinking.types.js";
 import type { PluginRegistry } from "./registry-types.js";
 
-/** Capture policy before publication; row projections cannot activate a lazy provider. */
 export function prepareModelCatalogThinkingPolicies(params: {
   catalog: ModelCatalogSnapshot;
   metadataSnapshot: PluginMetadataSnapshot;
@@ -45,8 +44,6 @@ export function prepareModelCatalogThinkingPolicies(params: {
         policy = resolve ? { resolve } : null;
         policies.set(provider, policy);
       }
-      // Configured rows can be shared across generations. Bind a private copy so
-      // publishing another owner cannot replace the policy behind retained rows.
       const owned = { ...entry, [PREPARED_THINKING_POLICY]: policy };
       ownedEntries.set(entry, owned);
       return owned;
@@ -99,7 +96,6 @@ function resolveProviderPublicPolicySurface(providerId: string) {
   });
 }
 
-/** Resolves a provider thinking profile from active plugins or bundled policy surface. */
 export function resolveEffectiveThinkingProfile(
   params: {
     provider: string;
@@ -108,10 +104,7 @@ export function resolveEffectiveThinkingProfile(
   },
   options?: { allowPublicArtifactFallback?: boolean; registry?: ProviderThinkingRegistry },
 ) {
-  // The catalog's exact provider owner outranks ambient runtime registration.
-  // Keep this process-local so worker transport and public catalog JSON stay data-only.
   const preparedPolicy = params.catalogEntry?.[PREPARED_THINKING_POLICY];
-  // A reload may retire this callback before catalog refresh; retry against the new catalog.
   if (preparedPolicy !== undefined) {
     return preparedPolicy?.resolve(params.context);
   }
@@ -119,7 +112,6 @@ export function resolveEffectiveThinkingProfile(
   if (activeProfile !== undefined) {
     return activeProfile;
   }
-  // A captured owner is authoritative even when its registry has no matching hook.
   if (options?.registry || options?.allowPublicArtifactFallback === false) {
     return undefined;
   }

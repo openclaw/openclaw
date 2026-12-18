@@ -1,4 +1,3 @@
-import { readGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -34,7 +33,6 @@ import {
 } from "./run-diagnostics.js";
 import type { RunCliAgentParams } from "./types.js";
 
-/** Prepares and runs one CLI-backed agent turn. */
 export async function runWithCliTurn(
   paramsInput: RunCliAgentParams,
   run: (
@@ -110,13 +108,10 @@ export async function runWithCliTurn(
       }
       const caller = getGatewayToolCallerIdentity();
       try {
-        admittedParams.currentInboundContext =
-          readGoalContinuationContext(params) ?? params.currentInboundContext;
         return await withGatewayToolCallerIdentity(
           caller && { ...caller, watchdogAttempt: diagnosticOwner.watchdogAttempt },
           () =>
             withAgentRunLifecycleGeneration(lifecycleGeneration, () =>
-              // Listener presence is process-stable; disabled installs skip synthetic traces.
               isClaudeCliBackend(params.provider) &&
               areDiagnosticsEnabledForProcess() &&
               hasInternalDiagnosticEventListeners()

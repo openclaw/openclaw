@@ -16,6 +16,7 @@ import {
 import {
   captureRequesterOrigin,
   resolveRequesterPrincipalKey,
+  type RequesterOrigin,
 } from "../../agents/requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
 import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
@@ -35,6 +36,7 @@ import type {
   ReplyToolAuthorityRequester,
 } from "../../sessions/session-controller.contracts.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import { internalSessionConversationId } from "../../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -47,6 +49,7 @@ import { shouldUseFromAsSenderFallback } from "../sender-identity.js";
 import type { RuntimeMsgContext } from "../templating.js";
 import {
   MessageInjectionAuthorityError,
+  MessageInjectionPolicyMismatchError,
   MessageInjectionRequesterMismatchError,
 } from "./message-injection-authority.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
@@ -60,7 +63,6 @@ export function assertIssuedOperatorAuthority(
   }
 }
 
-/** Classify ordinary guidance without changing the selected execution's authority. */
 export function captureReplyToolAuthorityContinuation({
   snapshot,
   caller,
@@ -68,6 +70,8 @@ export function captureReplyToolAuthorityContinuation({
   requesterProfileId,
   channelOwner,
   inputChannel,
+  wakeRequesterOrigin,
+  wakeSteerEligible,
 }: {
   snapshot: ReplyToolAuthorityInput;
   caller: ReplyToolAuthorityCaller | undefined;
@@ -75,6 +79,8 @@ export function captureReplyToolAuthorityContinuation({
   requesterProfileId: string | undefined;
   channelOwner: ReturnType<typeof getCommandOwnerAuthority>;
   inputChannel: string | undefined;
+  wakeRequesterOrigin?: RequesterOrigin;
+  wakeSteerEligible?: true;
 }): Pick<
   ReplyToolAuthorityCallerBinding,
   "continuationKind" | "allowPendingUserInputAnswer" | "assertCurrent"
@@ -87,10 +93,12 @@ export function captureReplyToolAuthorityContinuation({
     caller.caller.sessionKey?.trim() === snapshot.run.sessionKey?.trim()
       ? caller
       : undefined;
+  const isSubagentCompletion = isSubagentCompletionTurn(snapshot);
+  if (continuation && isSubagentCompletion && (snapshot.disableTools || snapshot.toolsAllow)) {
+    throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
+  }
   const incomingProfile = continuation && readTransferredRequesterProfile(continuation.caller);
   const provenance = snapshot.run.inputProvenance;
-  // Owner guidance joins background work without borrowing its principal or
-  // permissions. Completion reports into a parent keep normal direct-command admission.
   const backgroundOwner =
     continuation &&
     readReplyInputChannel(continuation.caller) &&
@@ -101,8 +109,6 @@ export function captureReplyToolAuthorityContinuation({
     continuation.caller.operatorAuthority?.scopes.includes("operator.admin")
       ? continuation.caller.operatorAuthority
       : undefined;
-  // A profile link records attribution; only host-attested human ingress can
-  // use it to continue another transport's execution.
   const matchingProfile =
     continuation &&
     inputChannel &&
@@ -122,8 +128,6 @@ export function captureReplyToolAuthorityContinuation({
       const incoming = continuation.caller;
       const incumbentShared = isSharedGatewayOwnerRunAuthority(snapshot.operatorAuthority);
       const incomingShared = isSharedGatewayOwnerRunAuthority(incoming.operatorAuthority);
-      // This is a continuation grant between a shared UI principal and a
-      // channel participant, never equivalence between personal administrators.
       const channel =
         incumbentShared && !incomingShared
           ? readReplyInputChannel(incoming)
@@ -146,13 +150,16 @@ export function captureReplyToolAuthorityContinuation({
       return () => assertIssuedOperatorAuthority(shared);
     })();
   const ingressChannel = continuation && readReplyInputChannel(continuation.caller);
-  const origin = snapshot.run.requesterOrigin;
+  const origin = wakeRequesterOrigin ?? snapshot.run.requesterOrigin;
+  const completionPrincipalKey = wakeRequesterOrigin
+    ? resolveRequesterPrincipalKey({ requesterOrigin: wakeRequesterOrigin })
+    : requesterPrincipalKey;
   const completionRequester =
     continuation &&
     ingressChannel &&
     !snapshot.disableTools &&
-    !snapshot.toolsAllow &&
-    isSubagentCompletionTurn(snapshot) &&
+    !snapshot.run.scheduledToolPolicy &&
+    (isSubagentCompletion || (Boolean(wakeRequesterOrigin) && wakeSteerEligible === true)) &&
     isSameReplyToolAuthorityConversation(
       origin
         ? {
@@ -168,8 +175,8 @@ export function captureReplyToolAuthorityContinuation({
         : snapshot,
       { ...continuation.caller, messageProvider: ingressChannel },
     ) &&
-    requesterPrincipalKey &&
-    requesterPrincipalKey ===
+    completionPrincipalKey &&
+    completionPrincipalKey ===
       resolveRequesterPrincipalKey({
         ...continuation.caller,
         messageChannel: continuation.caller.originatingChannel,
@@ -183,8 +190,6 @@ export function captureReplyToolAuthorityContinuation({
         : completionRequester
           ? "completion-requester"
           : undefined;
-  // Continuation permits guidance across scopes, not automatic question
-  // answers or image cancellation under the incumbent's question authority.
   const allowPendingUserInputAnswer: false | undefined =
     continuationKind &&
     caller &&
@@ -215,12 +220,12 @@ export function captureReplyToolAuthorityContinuation({
   };
 }
 
-/** Keep execution settings with their owner while projecting current caller and policy facts. */
 export function projectReplyToolAuthorityInput(
   snapshot: ReplyToolAuthorityInput,
   caller: ReplyToolAuthorityCaller | undefined,
   requesterPrincipalKey: string | undefined,
   preserveIncumbentAuthority = false,
+  hasWakeRequesterOrigin = false,
 ): ReplyToolAuthorityInput {
   const continuation = caller && "kind" in caller ? caller : undefined;
   const participant: ReplyToolAuthorityOverlay | ReplyToolAuthorityRequester | undefined =
@@ -228,8 +233,6 @@ export function projectReplyToolAuthorityInput(
       ? { ...caller.caller, traceAuthorized: snapshot.run.traceAuthorized === true }
       : caller;
   if (continuation && preserveIncumbentAuthority) {
-    // Authorized guidance follows the selected execution across transports without
-    // replacing its requester, permissions, personal tools, or delivery route.
     return snapshot;
   }
   const incomingRequester =
@@ -244,6 +247,7 @@ export function projectReplyToolAuthorityInput(
     !("requesterOrigin" in participant) &&
     participant.allowCollaborativeSteering &&
     !isSubagentCompletionTurn(snapshot) &&
+    !hasWakeRequesterOrigin &&
     requesterPrincipalKey &&
     incomingRequester &&
     incomingRequester !== requesterPrincipalKey &&
@@ -275,8 +279,6 @@ export function projectReplyToolAuthorityInput(
     throw new MessageInjectionRequesterMismatchError();
   }
   if (continuation && isSameReplyToolAuthorityConversation(snapshot, continuation.caller)) {
-    // Guidance continues this execution; it does not grant a new set of tools or destinations.
-    // The caller binding still checks both live authorities and the incumbent policy.
     return snapshot;
   }
   return continuation
@@ -285,14 +287,7 @@ export function projectReplyToolAuthorityInput(
         run: {
           ...incoming.run,
           config: captureRuntimeConfig(continuation.config),
-          // Trace output belongs to the executing turn, not its arriving caller.
           traceAuthorized: snapshot.run.traceAuthorized,
-          // Discovery can retain available capabilities; it cannot add tools or destinations.
-          clientCaps: (snapshot.run.clientCaps ?? []).every((cap) =>
-            incoming.run.clientCaps?.includes(cap),
-          )
-            ? snapshot.run.clientCaps
-            : incoming.run.clientCaps,
           gatewayUiCommandTarget: snapshot.run.gatewayUiCommandTarget
             ? incoming.run.gatewayUiCommandTarget
             : undefined,
@@ -311,7 +306,6 @@ function applyReplyToolAuthorityRequester(
       ...snapshot.run,
       config: captureRuntimeConfig(requester.config),
       requesterOrigin: captureRequesterOrigin(requester),
-      // This is a fresh request, not the incumbent's external snapshot or completion.
       conversationToolPolicy: undefined,
       trustedInternalHandoff: undefined,
       inputProvenance: undefined,
@@ -343,7 +337,6 @@ function applyReplyToolAuthorityOverlay(
   };
 }
 
-/** A joining caller revalidates permissions without replacing the execution's policy origin. */
 function applyReplyToolAuthorityCaller(
   snapshot: ReplyToolAuthorityInput,
   overlay: ReplyToolAuthorityOverlay,
@@ -377,20 +370,21 @@ function applyReplyToolAuthorityCaller(
       gitContributorProfileId: overlay.gitContributorProfileId,
       traceAuthorized: overlay.traceAuthorized,
       approvalReviewerDeviceId: overlay.approvalReviewerDeviceId,
-      clientCaps: overlay.clientCaps,
+      clientCaps: (snapshot.run.clientCaps ?? []).every((cap) => overlay.clientCaps?.includes(cap))
+        ? snapshot.run.clientCaps
+        : overlay.clientCaps,
       gatewayUiCommandTarget: overlay.gatewayUiCommandTarget,
       toolBindings: overlay.toolBindings,
     },
   };
 }
 
-/** Projects current inbound facts against the active run's frozen authority snapshot. */
 export function resolveInboundReplyToolAuthorityOverlay(params: {
   ctx: RuntimeMsgContext;
   sessionEntry?: Pick<SessionEntry, "permissionMode" | "spawnedBy" | "toolOverrides">;
   senderIsOwner: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools: boolean;
 }): ReplyToolAuthorityOverlay {
   const { ctx } = params;
@@ -412,6 +406,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
     conversationId: normalizeOptionalString(ctx.ChatId),
     messageThreadId: ctx.MessageThreadId,
     groupId: resolveGroupSessionKey(ctx)?.id,
+    groupParentId: normalizeOptionalString(ctx.ThreadParentId),
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),
@@ -422,6 +417,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
       (!senderE164 && shouldUseFromAsSenderFallback({ from: ctx.From, chatType: ctx.ChatType })
         ? normalizeOptionalString(ctx.From)
         : undefined),
+    senderAliases: ctx.SenderAliases,
     senderName: normalizeOptionalString(ctx.SenderName),
     senderUsername: normalizeOptionalString(ctx.SenderUsername),
     senderE164,
@@ -466,7 +462,6 @@ export function captureInboundRequesterOrigin(
   });
 }
 
-/** Resolve configured conversation policy from the same trusted ingress facts as steering. */
 export function resolveInboundConversationToolPolicy(params: {
   ctx: RuntimeMsgContext;
   config: OpenClawConfig;
@@ -512,7 +507,6 @@ function isSubagentCompletionTurn(snapshot: ReplyToolAuthorityInput): boolean {
   );
 }
 
-/** Session sharing alone does not establish that two inputs belong to the same conversation. */
 function isSameReplyToolAuthorityConversation(
   snapshot: ReplyToolAuthorityInput,
   caller: Pick<

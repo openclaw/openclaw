@@ -178,7 +178,6 @@ it("keeps a push ambiguous when an earlier attempt never reached LINE", async ()
   let attempt = 0;
   const failure = await runLinePushWithRetries(async () => {
     attempt += 1;
-    // A reset may follow delivery; the later refusal cannot prove nothing was sent.
     throw attempt === 1
       ? Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })
       : rejected;

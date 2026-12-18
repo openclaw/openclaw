@@ -73,7 +73,6 @@ describe("update completion ownership", () => {
       vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
       const deferred = "Model retirement deferred until configured plugin installation converges.";
       const unrelated = "An unrelated Doctor advisory remains.";
-      // Retirement waits for plugin convergence only when it has a model reference to decide.
       await state.writeConfig({
         plugins: { enabled: false },
         update: { channel: "stable" },
@@ -143,7 +142,6 @@ describe("update completion ownership", () => {
         completeDeferredPluginMigration: pending.pluginId,
       });
       mocks.plugins.mockImplementationOnce(async () => {
-        // The child completed the migration before its buffered warning reached the parent.
         expect(await readDeferredPluginMigrationsAsync()).toEqual([]);
         expect(await deferredCompletions()).toEqual([
           expect.objectContaining({ pluginId: pending.pluginId }),

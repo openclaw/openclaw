@@ -14,7 +14,6 @@ export class WorkerWorkspaceFinalFenceError extends Error {
   }
 }
 
-/** Rechecks both owners after renewing the remote quiescence lease. */
 export async function verifyReconciledWorkspaceFinal(
   reconciliation: WorkerWorkspaceReconcileResult,
   quiescence: WorkerWorkspaceQuiescence,
@@ -29,7 +28,6 @@ export async function verifyReconciledWorkspaceFinal(
     }
   };
   try {
-    // A late writer can mutate before renewal enrolls and SIGSTOPs it.
     await fence(() => quiescence.assertActive());
     await fence(() => reconciliation.verifyStable());
     if (acceptUnchanged) {
@@ -37,7 +35,6 @@ export async function verifyReconciledWorkspaceFinal(
     } else {
       await reconciliation.applyPreparedStagedResult?.();
       await reconciliation.verifyLocalStable();
-      // Applied results must survive a lost lease or final verification failure.
       disposition = "preserve-result";
       await fence(() => quiescence.assertActive());
       await fence(() => reconciliation.verifyStable());

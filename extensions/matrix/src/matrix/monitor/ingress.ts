@@ -84,19 +84,14 @@ export function createMatrixIngressMonitor(params: {
         return;
       }
       if (event.type === EventType.RoomMessageEncrypted && !params.client.crypto) {
-        // The existing event listener explains how to enable encryption.
         return;
       }
-      // Persist ciphertext before the sync cursor, then decrypt from local SDK
-      // state on every attempt so a late room key can recover a queued message.
       const [hydrated] = await params.client.hydrateEvents(roomId, [event]);
       if (
         !hydrated ||
         hydrated.type === EventType.RoomMessageEncrypted ||
         getMatrixEventProjection(hydrated)?.decryptionFailure
       ) {
-        // A rejected sender must not hold the room's ordered lane while waiting
-        // for a key. Admission uses the readable room and sender envelope.
         if (!(await params.shouldAwaitDecryption(roomId, event))) {
           return;
         }
@@ -137,10 +132,6 @@ export function createMatrixIngressMonitor(params: {
         ) {
           continue;
         }
-        // Persist first-login exclusions too, so cached sync cannot revive them
-        // after a restart. The shared drain records their intentional non-delivery.
-        // Cached sync was admitted before its cursor was saved; replaying it only
-        // finds existing rows, or revives events whose replay guard has expired.
         const historical =
           cached ||
           (!hasSavedSync &&
@@ -171,8 +162,6 @@ export function createMatrixIngressMonitor(params: {
         lastReceivedAt = Math.max(lastReceivedAt, row.receivedAt);
       }
     })());
-    // Sync-store callbacks are serialized. Matrix IDs do not encode order, so
-    // continue the queued receipt order instead of tying a whole batch on time.
     for (const event of events) {
       const result = await monitor.admit(event, {
         receivedAt: Math.max(Date.now(), lastReceivedAt + 1),

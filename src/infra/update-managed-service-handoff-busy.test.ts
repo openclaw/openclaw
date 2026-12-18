@@ -101,7 +101,6 @@ it.each([false, true])(
         env: process.env,
         meta: {},
       });
-    // The first call exercises a real helper refusing durable custody; the second joins it.
     const results = await Promise.all([start(), start()]);
     for (const result of results) {
       expect(result).toMatchObject({
@@ -133,7 +132,6 @@ it("refuses a Gateway update while an earlier Gateway's store still holds the in
   fs.mkdirSync(temporary, { mode: 0o700 });
   vi.stubEnv("TMPDIR", temporary);
   const { databasePath } = installPrivateUpdateHandoffStore(temporary);
-  // The earlier Gateway kept its lease under its state's tmp, beside the shared store.
   const earlier = state.path("gateway-tmp");
   fs.mkdirSync(earlier, { mode: 0o700 });
   const earlierDatabasePath = path.join(earlier, "managed-update-handoffs.sqlite");

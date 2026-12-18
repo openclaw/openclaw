@@ -42,8 +42,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session row DOM iden
       "/control/dashboard/main/release-board-11111111111141118111111111111111",
     );
 
-    // A newly created session sorts first (createdAt desc) and shifts every
-    // existing row's position; keyed reuse must move their DOM, not rebuild it.
     const next = createSessionState("main", [alphaKey, "agent:main:beta", "agent:main:gamma"]);
     Object.assign(next.result!.sessions[0]!, {
       displayName: "Renamed Board",
@@ -66,7 +64,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session row DOM iden
       );
       expect(betaBefore?.querySelector("a")?.getAttribute("href")).toBe("/control/chat/main/beta");
     });
-    // Unlike insertion, moving the focused row itself can blur the same DOM link.
     sidebar.setSessionSortMode("updated");
     await sidebar.updateComplete;
     const order = () =>

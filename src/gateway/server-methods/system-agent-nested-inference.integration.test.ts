@@ -1,7 +1,3 @@
-/**
- * Real openclaw.chat -> engine -> system-agent -> embedded admission proof.
- * The synthetic dispatch seam is reached only after real lane admission.
- */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -63,7 +59,6 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
 }));
 
 vi.mock("../../agents/embedded-agent-runner/cli-backend-dispatch.js", () => ({
-  // This function is called inside run-orchestrator's admitted global-lane task.
   runEmbeddedAgentViaCliBackendIfEligible: dispatch,
 }));
 // mock-isolation: Isolate machine-wide audit persistence while proving nested model admission.
@@ -288,7 +283,6 @@ describe("system-agent nested inference through real Gateway admission", () => {
         throw new Error("gateway handler did not start");
       }
       try {
-        // The parent holds the process-wide main lane until finally; bind the wait to the test.
         const observation = await withinTest(
           awaitGateBeforeSettlement(
             conversation.observed.promise,
@@ -306,8 +300,6 @@ describe("system-agent nested inference through real Gateway admission", () => {
           inference: getCommandLaneSnapshot(CommandLane.SystemAgentInference),
           dispatchCount: dispatch.mock.calls.length,
         };
-        // The repair changes this from waiting/queued-on-main to dispatched on
-        // the dedicated inference lane while main remains occupied.
         expect(observation, JSON.stringify(snapshot)).toBe("dispatched");
         expect(snapshot.main.queuedCount).toBe(0);
         expect(snapshot.inference.queuedCount).toBe(0);

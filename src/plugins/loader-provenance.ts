@@ -10,7 +10,6 @@ import { formatPluginTrustDiagnostic } from "./plugin-trust.js";
 import type { PluginRecord, PluginRegistry } from "./registry.js";
 import type { PluginLogger } from "./types.js";
 
-// Registry rebuilds keep warning history; Gateway close/restart begins a new generation.
 const lastProvenanceWarning = resolveGlobalMap<string, string>(
   Symbol.for("openclaw.pluginProvenanceWarnings"),
   "close-and-restart",
@@ -27,7 +26,6 @@ type InstallTrackingRule = {
   matcher: PathMatcher;
 };
 
-/** Provenance lookup for trusted plugin load paths and install records. */
 type PluginProvenanceIndex = {
   loadPathMatcher: PathMatcher;
   installRules: Map<string, InstallTrackingRule>;
@@ -78,7 +76,6 @@ function formatPluginInspectCommand(pluginId: string): string {
   return `openclaw plugins inspect ${quoteCliArg(pluginId)}`;
 }
 
-/** Builds provenance matchers from configured load paths and install records. */
 export function buildProvenanceIndex(params: {
   normalizedLoadPaths: string[];
   env: NodeJS.ProcessEnv;
@@ -132,7 +129,6 @@ function isTrackedByProvenance(params: {
   return matchesPathMatcher(params.index.loadPathMatcher, canonicalSourcePath);
 }
 
-/** Warns when an open plugin allowlist may auto-load non-bundled plugins. */
 export function warnWhenAllowlistIsOpen(params: {
   emitWarning: boolean;
   logger: PluginLogger;
@@ -154,8 +150,6 @@ export function warnWhenAllowlistIsOpen(params: {
   if (autoDiscoverable.length === 0) {
     return;
   }
-  // Match allow entries against every discovered plugin id, including bundled ids. Otherwise a
-  // valid bundled-only allowlist would look mismatched whenever workspace/global plugins exist.
   const allDiscoveredIds = new Set(params.discoverablePlugins.map((entry) => entry.id));
   const hasConfiguredAllowlist = params.allow.length > 0;
   const allowHasDiscoveredMatch = params.allow.some((id) => allDiscoveredIds.has(id));
@@ -200,7 +194,6 @@ export function warnWhenAllowlistIsOpen(params: {
   );
 }
 
-/** Reports untracked plugins and unverified install provenance without refusing runtime access. */
 export function warnAboutUntrackedLoadedPlugins(params: {
   registry: PluginRegistry;
   provenance: PluginProvenanceIndex;

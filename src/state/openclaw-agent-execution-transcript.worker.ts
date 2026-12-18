@@ -227,7 +227,6 @@ export async function loadAgentTranscriptReadOperations() {
     ) =>
       readResult(() => {
         open(input, context);
-        // Projection kernels admit and read the retained writer in their own deferred snapshot.
         return fence.runWithSessionTranscriptReadFence(input.admission, () =>
           visible.readSessionTranscriptVisibleMessageDeltaCore(input.scope, input.limits, {
             readOnly: true,

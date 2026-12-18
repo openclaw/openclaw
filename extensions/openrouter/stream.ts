@@ -1,6 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { rejectsClaudeAssistantPrefill } from "openclaw/plugin-sdk/claude-model-runtime";
-import { normalizeOpenRouterModelFamilyId } from "openclaw/plugin-sdk/model-ref-parse";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -11,7 +10,8 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isOpenRouterDeepSeekV4ModelId } from "./models.js";
+import { OPENROUTER_DEEPSEEK_V4_DEFAULT_THINKING_LEVEL } from "./model-profiles/deepseek-v4.generated.js";
+import { isOpenRouterDeepSeekV4ModelId, resolveOpenRouterModelFamilyId } from "./models.js";
 import {
   isOpenRouterProxyReasoningUnsupportedModel,
   normalizeOpenRouterBaseUrl,
@@ -34,7 +34,6 @@ function shouldPatchOpenRouterPayload(
   model: Parameters<StreamFn>[0],
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
 ): boolean {
-  // Standalone dispatch aliases retain the original API as their wire-policy owner.
   return (
     (sourceApi ?? model.api).trim() === "openai-completions" && isVerifiedOpenRouterRoute(model)
   );
@@ -142,7 +141,7 @@ export function wrapOpenRouterProviderStream(
       ((streamFn) =>
         wrapStreamFn({
           ...ctx,
-          modelId: normalizeOpenRouterModelFamilyId(ctx.modelId) ?? ctx.modelId,
+          modelId: resolveOpenRouterModelFamilyId(ctx.modelId) ?? ctx.modelId,
           streamFn,
           thinkingLevel: isOpenRouterProxyReasoningUnsupportedModel(ctx.modelId)
             ? undefined
@@ -157,9 +156,8 @@ export function wrapOpenRouterProviderStream(
           delete payload.reasoning_effort;
           const compat = asNonArrayRecord(model.compat);
           if (compat.supportsReasoningEffort !== false && !compat.supportedReasoningEfforts) {
-            const requestedLevel = options?.reasoning ?? thinkingLevel;
-            // Configured rows without discovery metadata retain the documented V4 aliases.
-            // Declared model efforts are already normalized by the transport owner.
+            const requestedLevel =
+              options?.reasoning ?? thinkingLevel ?? OPENROUTER_DEEPSEEK_V4_DEFAULT_THINKING_LEVEL;
             payload.reasoning = {
               ...asNonArrayRecord(payload.reasoning),
               effort:
@@ -171,7 +169,6 @@ export function wrapOpenRouterProviderStream(
             };
           }
           normalizeOpenAICompatibleReasoningReplay(payload, {
-            // DeepSeek defaults on; omitted effort is not a request to discard its required replay.
             thinkingEnabled:
               payload.reasoning === undefined || isOpenRouterReasoningPayloadEnabled(payload),
             shouldBackfillAssistantMessage: (message) =>
@@ -191,8 +188,6 @@ export function wrapOpenRouterProviderStream(
       return createPayloadPatchStreamWrapper(
         streamFn,
         ({ payload, model }) => {
-          // Claude models without prefill support reject a trailing assistant turn
-          // whether reasoning is enabled, omitted, or disabled.
           if (
             !isOpenRouterReasoningPayloadEnabled(payload) &&
             !rejectsClaudeAssistantPrefill(model)
@@ -209,7 +204,7 @@ export function wrapOpenRouterProviderStream(
         {
           shouldPatch: ({ model }) =>
             shouldPatchOpenRouterPayload(model, sourceApi) &&
-            normalizeOpenRouterModelFamilyId(model.id)?.startsWith("anthropic/") === true,
+            resolveOpenRouterModelFamilyId(model.id)?.startsWith("anthropic/") === true,
         },
       );
     },

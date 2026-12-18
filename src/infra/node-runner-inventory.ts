@@ -29,11 +29,9 @@ export const NODE_WORKER_INFERENCE_SETUP_ERROR =
 export const NODE_WORKER_PROMPT_CONTEXT_VERSION = 1;
 export const NODE_WORKER_HOST_DISABLED_REASON_MAX_LENGTH = 1_024;
 export const NODE_WORKSPACE_RESULT_VERSION = 2;
-// Couples the lease owner with foreground tree ownership; neither rolls out alone.
+export const NODE_WORKSPACE_GIT_INSPECTION_VERSION = 1;
 export const NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION = 1;
 
-// Supervisors predating launchToolNames admit this closed vocabulary: OpenClaw 2026.9.6
-// is the only published release that passes the worker-turn launch gate. Retire with the next dialect.
 const LEGACY_NODE_WORKER_LAUNCH_TOOL_NAMES = Object.freeze([
   "read",
   "write",
@@ -97,6 +95,7 @@ const WorkerHost = z
       capturedExecPolicy: z.literal(true).optional(),
       execMemoryBoundary: z.literal(true).optional(),
       workspaceResultVersion: z.literal(NODE_WORKSPACE_RESULT_VERSION).optional(),
+      workspaceGitInspection: z.literal(NODE_WORKSPACE_GIT_INSPECTION_VERSION).optional(),
       publicationIntegration: z.literal(1).optional(),
       workspaceQuiescence: z.literal(NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION).optional(),
       launchToolNames: LaunchToolNames.optional(),
@@ -111,7 +110,6 @@ const WorkerHost = z
     ),
   ])
   .transform((host) => {
-    // Optional undefined values are absent in the reconnect declaration.
     for (const [key, value] of Object.entries(host)) {
       if (value === undefined) {
         Reflect.deleteProperty(host, key);
@@ -132,7 +130,6 @@ const RunnerInventory = z.union([
     workerHost: z.unknown().optional(),
   })
     .refine((value) => Object.keys(value).length <= 2)
-    // Retired payloads never become consent or launch authority; only their marker drives recovery.
     .transform(({ protocolFeatures }) => ({ protocolFeatures })),
   workerProtocolObject({
     protocolFeatures: z.tuple([z.literal(NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE)]).readonly(),
@@ -141,7 +138,6 @@ const RunnerInventory = z.union([
 ]);
 export type NodeRunnerInventoryDeclaration = z.infer<typeof RunnerInventory>;
 
-/** Parses the closed reconnect-scoped node-host runner declaration. */
 export function parseNodeRunnerInventoryDeclaration(
   value: unknown,
 ): NodeRunnerInventoryDeclaration | null {
@@ -170,7 +166,6 @@ export function createNodeRunnerInventoryIssueError(
     : error;
 }
 
-/** Worker execution requires captured policy and the current assignment prompt context. */
 export function resolveNodeWorkerExecutionIssue(
   workerHost: NodeWorkerHostDeclaration,
 ): NodeRunnerInventoryIssue | undefined {

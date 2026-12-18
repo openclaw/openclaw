@@ -317,8 +317,6 @@ describe.runIf(browserMode)("Review layout", () => {
         split.scrollLeft = 0;
         if (!mobile) {
           const disclosure = panel.querySelector<HTMLElement>(".session-diff__disclosure")!;
-          // ResizeObserver queues Review's height animation in the next layout frame.
-          // Deliver the new content size before checking whether that animation finished.
           await new Promise<void>((resolve) => {
             const observer = new ResizeObserver(() => {
               observer.disconnect();
@@ -515,7 +513,6 @@ describe.runIf(browserMode)("Review layout", () => {
     expect(document.activeElement).toBe(reopenedSearch);
     expect(reopenedSearch.value).toBe("");
 
-    // Keep content below the selected file so viewport clamping cannot mask its scroll target.
     const lastToggle = files[2]!.querySelector<HTMLButtonElement>(".session-diff__file-toggle")!;
     lastToggle.focus();
     await userEvent.keyboard("{Enter}");
@@ -537,7 +534,6 @@ describe.runIf(browserMode)("Review layout", () => {
 
     viewport.scrollTop += 120;
     expect(selected.getBoundingClientRect().top).toBeLessThan(viewport.getBoundingClientRect().top);
-    // The sticky header remains reachable while reading farther down this file.
     await userEvent.keyboard("{Enter}");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(selected.querySelector(".session-diff__file-body")).toBeNull();
@@ -641,7 +637,6 @@ describe.runIf(browserMode)("Review layout", () => {
     await userEvent.tab();
     await waitForSolid(() => expect(panel.querySelector("openclaw-session-diff-menu")).toBeNull());
     expect(returnedToSync).toBe(true);
-    // Native Tab continues past the restored Sync trigger.
     expect(document.activeElement).toBe(view);
 
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
@@ -744,7 +739,6 @@ describe.runIf(browserMode)("Review layout", () => {
       }),
     );
     const panel = mounted.container.querySelector<HTMLElement>("openclaw-session-diff")!;
-    // The sheet's resting translate establishes a fixed-position containing block.
     panel.style.cssText =
       "display:block;position:fixed;left:0;top:400px;width:390px;height:400px;translate:0 0";
     await waitForSolid(() =>

@@ -503,7 +503,6 @@ describe("native Browser panel ownership", () => {
     if (opens[0]?.type !== "open" || opens[1]?.type !== "open") {
       throw new Error("Expected two native open requests");
     }
-    // The first tab's state lands while the second request is still pending.
     native.publish([nativeTab(opens[0].tabId, "https://example.test/first")]);
     firstReply.resolve({ ok: true, tabId: opens[0].tabId });
     await firstOpen;
@@ -531,7 +530,6 @@ describe("native Browser panel ownership", () => {
     promoteToPopoverTopLayer(card, () => [card]);
     flushFrames();
 
-    // Only the edge overlaps; center-point hit testing alone cannot catch it.
     cardRect = new DOMRect(400, 200, 300, 200);
     flushFrames();
     expectPresent(native, false);

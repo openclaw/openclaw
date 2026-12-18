@@ -91,8 +91,6 @@ export async function preflightNpmTrustedPublisher(packageName) {
     "value",
   );
 
-  // Environment approval and token acquisition can outlive preview admission.
-  // Reuse its source policy, then refresh tooling authority at the credential effect.
   execFileSync(
     "python3",
     [
@@ -111,7 +109,6 @@ export async function preflightNpmTrustedPublisher(packageName) {
     workflowSha: process.env.WORKFLOW_SHA,
   });
 
-  // npm-package-arg's escapedName preserves the scope and escapes only its slash.
   const escapedPackageName = packageName.replaceAll("/", "%2f");
   await requestToken(
     `${NPM_REGISTRY}/-/npm/v1/oidc/token/exchange/package/${escapedPackageName}`,

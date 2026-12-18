@@ -80,6 +80,7 @@ it.each(["visible", "hidden"] as const)(
       h.visibility("visible");
       await vi.advanceTimersByTimeAsync(0);
     }
+    await vi.dynamicImportSettled();
     expect(h.authRequest).toHaveBeenCalledTimes(2);
     expect(store?.entries).toMatchObject([{ kind: "modelAuthExpired", label: "Test" }]);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -103,6 +104,7 @@ it("keeps a deadline for reads made during an independent explicit refresh", asy
   pending.resolve({ ts: Date.now(), providers: [] });
   await refresh;
   await vi.advanceTimersByTimeAsync(60_000);
+  await vi.dynamicImportSettled();
   expect(h.authRequest).toHaveBeenCalledTimes(4);
   expect(store?.entries).toMatchObject([{ kind: "modelAuthExpired" }]);
 });

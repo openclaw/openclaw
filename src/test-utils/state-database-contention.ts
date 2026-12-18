@@ -1,6 +1,5 @@
 import { Worker } from "node:worker_threads";
 import { createDeferred } from "../../test/helpers/promise.js";
-/** Hold a fixture's SQLite writer transaction, with release independent of its main thread. */
 export function holdStateDatabaseWriteTransaction(databasePath: string, releaseAfterMs?: number) {
   const released = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const ready = createDeferred();

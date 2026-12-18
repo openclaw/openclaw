@@ -19,16 +19,12 @@ import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key
 
 type SystemAgentModelSelectionParams = {
   config: OpenClawConfig;
-  /** Source before provider setup added its catalog or credential metadata. */
   previousConfig?: OpenClawConfig | null;
   model: string;
   modelTarget?: "utility";
-  /** Write the model onto this configured agent instead of the default route. */
   targetAgentId?: string;
   agentRuntimeId?: string;
-  /** First-run runtime metadata must not claim the pending agent roster. */
   runtimeInDefaults?: boolean;
-  /** Pin the selected model to the exact credential that passed inference. */
   authProfileId?: string;
 };
 
@@ -60,8 +56,6 @@ export async function createSystemAgentModelSelectionUpdater(
     if (targetAgentId && !roster.some((entry) => normalizeAgentId(entry.id) === targetAgentId)) {
       throw new Error(`Could not resolve configured agent "${targetAgentId}".`);
     }
-    // Explicit fleets keep utility selections on their agent; legacy default-route
-    // selections stay global until that agent authors its own override.
     const writesAgent = Boolean(
       targetAgentId ||
       (selection.modelTarget === "utility"
@@ -77,8 +71,6 @@ export async function createSystemAgentModelSelectionUpdater(
       modelConfig.upsertCanonicalModelConfigEntry(configuredVisibleModels, target);
     }
     if (selection.runtimeInDefaults) {
-      // Provider-added metadata is not a legacy restriction. Only extend the
-      // previous model map with the newly approved selection before migrating it.
       const policySource = structuredClone(previousConfig);
       const previousModels = policySource?.agents?.defaults?.models;
       if (previousModels && Object.keys(previousModels).length > 0) {
@@ -238,7 +230,6 @@ export function mergeSavedSetupInferenceConfig(base: OpenClawConfig, saved: unkn
     return applyMergePatch(base, saved);
   }
   const providers = { ...base.models?.providers };
-  // Saved provider entries are complete snapshots; merging would revive omitted credentials.
   for (const provider of Object.keys(savedProviders)) {
     const currentKey = findNormalizedProviderKey(providers, provider);
     if (currentKey) {
@@ -279,7 +270,6 @@ export function projectSetupInferenceConfig(params: {
         if (!parseSecretRef(selectedProvider.apiKey, params.prepared.secrets?.defaults)) {
           const key =
             params.credential.type === "api_key" ? params.credential.key : params.credential.token;
-          // No-auth markers must remain visible to the provider's transport preparation.
           selectedProvider.apiKey =
             key && isNonSecretApiKeyMarker(key, { includeEnvVarName: false })
               ? key.trim()

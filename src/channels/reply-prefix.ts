@@ -9,9 +9,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 type ModelSelectionContext = Parameters<NonNullable<GetReplyOptions["onModelSelected"]>>[0];
 
-/**
- * Mutable response-prefix state shared between reply setup and model selection callbacks.
- */
 export type ReplyPrefixContextBundle = {
   prefixContext: ResponsePrefixContext;
   responsePrefix?: string;
@@ -36,7 +33,6 @@ export function createReplyPrefixContext(params: {
   };
 
   const onModelSelected = (ctx: ModelSelectionContext) => {
-    // Mutate the object directly instead of reassigning to ensure closures see updates.
     Object.assign(
       prefixContext,
       resolveModelResponsePrefixContext({ ...ctx, thinkLevel: ctx.thinkLevel ?? "off" }),
