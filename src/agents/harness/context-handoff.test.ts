@@ -45,8 +45,8 @@ const selectSwitchView = (params: Parameters<typeof selectView>[0]) => {
 
 it.each([
   [200_000, undefined, 64_000],
-  [1_000_000, undefined, 64_000],
-  [2_000_000, undefined, 64_000],
+  [1_000_000, undefined, 320_000],
+  [2_000_000, undefined, 640_000],
   [32_000, undefined, 10_240],
   [200_000, 5_000, 5_000],
 ] as const)(
@@ -112,7 +112,7 @@ it("normalizes configured handoff byte sizes and active transcript limits", () =
   ).toBe(131_072);
 });
 
-it("keeps full switch history when contextHandoff.maxBytes raises or disables the cap", () => {
+it("scales switch history to the destination unless maxBytes overrides it", () => {
   const history: AgentMessage[] = [
     userTurn("initial goal"),
     reply("openai/gpt-5", "a".repeat(30_000)),
@@ -120,34 +120,20 @@ it("keeps full switch history when contextHandoff.maxBytes raises or disables th
     reply("openai/gpt-5", "b".repeat(45_000)),
     userTurn("resume"),
   ];
-  const defaultCut = selectNativeSwitchHistory({
-    messages: history,
-    route: "google/gemini-3",
-    sessionKey: "agent:main:test",
-    historyTool: true,
-    contextTokens: 1_000_000,
-  });
-  expect(defaultCut?.record?.omitted).toBeGreaterThan(0);
-
-  const raised = selectNativeSwitchHistory({
-    messages: history,
-    route: "google/gemini-3",
-    sessionKey: "agent:main:test",
-    historyTool: true,
-    contextTokens: 1_000_000,
-    config: { agents: { defaults: { contextHandoff: { maxBytes: "256kb" } } } },
-  });
-  expect(raised).toBeUndefined();
-
-  const disabled = selectNativeSwitchHistory({
-    messages: history,
-    route: "google/gemini-3",
-    sessionKey: "agent:main:test",
-    historyTool: true,
-    contextTokens: 1_000_000,
-    config: { agents: { defaults: { contextHandoff: { maxBytes: 0 } } } },
-  });
-  expect(disabled).toBeUndefined();
+  const select = (contextTokens: number, maxBytes?: number | string) =>
+    selectNativeSwitchHistory({
+      messages: history,
+      route: "google/gemini-3",
+      sessionKey: "agent:main:test",
+      historyTool: true,
+      contextTokens,
+      config: { agents: { defaults: { contextHandoff: { maxBytes } } } },
+    });
+  expect(select(200_000)?.record?.omitted).toBeGreaterThan(0);
+  expect(select(1_000_000)).toBeUndefined();
+  expect(select(1_000_000, 64_000)?.record?.omitted).toBeGreaterThan(0);
+  expect(select(200_000, "256kb")).toBeUndefined();
+  expect(select(200_000, 0)).toBeUndefined();
 });
 
 let clock = 1_000;
