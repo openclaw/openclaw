@@ -282,7 +282,7 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attac
     const field = view.textarea();
     expect(field.value).toBe(goal.objective);
     if (scenario === "attachments") {
-      findComposerButton(view.container, "Show in text field").click();
+      view.container.querySelector<HTMLButtonElement>(".chat-attachment-text-action")!.click();
       await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + "\n\n" + pasted));
       findComposerButton(view.container, "Remove original.txt").click();
       appendChatAttachmentFiles(
@@ -327,7 +327,7 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attac
           (text) => "data:text/plain;base64," + btoa(text),
         ),
       );
-      expect(findComposerButton(view.container, "Show in text field")).toBeTruthy();
+      expect(view.container.querySelector(".chat-attachment-text-action")).toBeTruthy();
     }
   },
 );
