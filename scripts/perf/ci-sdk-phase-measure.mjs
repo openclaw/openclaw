@@ -1,0 +1,241 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+/** @param {string} phase @param {number} stripe */
+export function sdkPhaseCommand(phase, stripe) {
+  if (!Number.isInteger(stripe) || stripe < 1 || stripe > 5) {
+    throw new Error("SDK benchmark stripe must be an integer from 1 through 5");
+  }
+  if (["key", "restore", "pack", "validate"].includes(phase)) {
+    return ["scripts/ci-sdk-declarations.mts", phase];
+  }
+  if (phase === "prepare") {
+    return ["scripts/prepare-extension-package-boundary-artifacts.mts", "--mode=package-boundary"];
+  }
+  if (phase === "core" || phase === "extensions") {
+    return [
+      "--import",
+      "tsx",
+      "scripts/run-oxlint-shards.mts",
+      `--only=${phase}`,
+      ...(phase === "core"
+        ? ["--split-core", `--core-stripe=${stripe}/5`]
+        : [`--extension-stripe=${stripe}/6`]),
+      "--threads=1",
+    ];
+  }
+  throw new Error(`Unknown SDK benchmark phase: ${phase}`);
+}
+
+/** @param {{pid: number, ppid: number, rssBytes: number}[]} rows @param {number} rootPid */
+export function processFamilyRss(rows, rootPid) {
+  const family = new Set([rootPid]);
+  let previous;
+  do {
+    previous = family.size;
+    for (const { pid, ppid } of rows) {
+      if (family.has(ppid)) {
+        family.add(pid);
+      }
+    }
+  } while (family.size !== previous);
+  return rows.reduce((bytes, row) => bytes + (family.has(row.pid) ? row.rssBytes : 0), 0);
+}
+
+/** @param {number} rootPid */
+function readProcessFamilyRss(rootPid) {
+  const rows = [];
+  for (const pid of fs.readdirSync("/proc").filter((entry) => /^\d+$/u.test(entry))) {
+    let status;
+    try {
+      status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        ["ENOENT", "ESRCH"].includes(String(error.code))
+      ) {
+        continue;
+      }
+      throw error;
+    }
+    rows.push({
+      pid: Number(pid),
+      ppid: Number(status.match(/^PPid:\s+(\d+)$/mu)?.[1]),
+      rssBytes: Number(status.match(/^VmRSS:\s+(\d+)\s+kB$/mu)?.[1] ?? 0) * 1024,
+    });
+  }
+  return processFamilyRss(rows, rootPid);
+}
+
+/** @param {string} text */
+export function parsePhaseTime(text) {
+  const match = /^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\d+)$/mu.exec(text);
+  if (!match) {
+    throw new Error("Missing complete GNU time metrics for SDK phase");
+  }
+  return {
+    wallSeconds: Number(match[1]),
+    cpuSeconds: Number(match[2]) + Number(match[3]),
+    maxProcessRssBytes: Number(match[4]) * 1024,
+  };
+}
+
+/** @param {string[]} args */
+export async function measureSdkPhase(args) {
+  const [phase, stripeText, sample] = args;
+  const stripe = Number(stripeText);
+  const command = sdkPhaseCommand(phase ?? "", stripe);
+  if (args.length !== 3 || !/^[a-z0-9_-]{1,80}$/u.test(sample ?? "")) {
+    throw new Error("Use --sdk-phase <phase> <stripe> <unique-sample-name>");
+  }
+  if (process.platform !== "linux") {
+    throw new Error("SDK phase resource measurement requires Linux /proc and GNU time");
+  }
+  const root = fs.realpathSync.native(process.cwd());
+  const sourceSha = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
+  if (
+    !/^[a-f0-9]{40}$/u.test(sourceSha) ||
+    execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim()
+  ) {
+    throw new Error("SDK measurement requires a clean, committed workload checkout");
+  }
+  const lockSha256 = createHash("sha256")
+    .update(fs.readFileSync(path.join(root, "pnpm-lock.yaml")))
+    .digest("hex");
+  const { runManagedCommand } = await import(
+    pathToFileURL(path.join(root, "scripts/lib/managed-child-process.mts")).href
+  );
+  const { readProcessCgroupV2Snapshot, readProcessMemoryCapacity } = await import(
+    pathToFileURL(path.join(root, "scripts/lib/process-memory.mts")).href
+  );
+  const cgroups = readProcessCgroupV2Snapshot({}, { includeMemoryDetails: true });
+  const capacity = readProcessMemoryCapacity({});
+  const output = path.join(root, ".artifacts/ci-sdk-benchmark", sample);
+  let directory = root;
+  for (const name of [".artifacts", "ci-sdk-benchmark", sample]) {
+    directory = path.join(directory, name);
+    const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) {
+      throw new Error("SDK measurement output must stay in a regular checkout directory");
+    }
+    if (!stat) {
+      fs.mkdirSync(directory, { mode: 0o700 });
+    }
+  }
+  const logPath = path.join(output, `${phase}.log`);
+  const timePath = path.join(output, `${phase}.time`);
+  const metricsPath = path.join(output, `${phase}.json`);
+  if ([logPath, timePath, metricsPath].some((file) => fs.existsSync(file))) {
+    throw new Error("SDK phase already has output; use a new sample name");
+  }
+  const log = fs.openSync(logPath, "wx", 0o600);
+  let sampledFamilyRssBytes = 0;
+  let familySamples = 0;
+  let monitorError;
+  let timer;
+  let status;
+  const abort = new AbortController();
+  try {
+    fs.writeFileSync(timePath, "", { flag: "wx", mode: 0o600 });
+    status = await runManagedCommand({
+      bin: "/usr/bin/time",
+      args: ["-f", "%e %U %S %M", "-o", timePath, process.execPath, ...command],
+      cwd: root,
+      env: { ...process.env, LC_ALL: "C" },
+      stdio: ["ignore", "pipe", "pipe"],
+      requireProcessTreeExit: true,
+      timeoutMs: 15 * 60_000,
+      signal: abort.signal,
+      onReady(child) {
+        const pid = child.pid;
+        if (!pid || !child.stdout || !child.stderr) {
+          monitorError = new Error("SDK measurement child is missing its PID or capture pipes");
+          abort.abort(monitorError);
+          return;
+        }
+        const sampleMemory = () => {
+          try {
+            sampledFamilyRssBytes = Math.max(sampledFamilyRssBytes, readProcessFamilyRss(pid));
+            familySamples++;
+          } catch (error) {
+            monitorError = error;
+            abort.abort(error);
+          }
+        };
+        const capture = (chunk) => {
+          try {
+            fs.writeSync(log, chunk);
+          } catch (error) {
+            monitorError = error;
+            abort.abort(error);
+          }
+        };
+        child.stdout.on("data", capture);
+        child.stderr.on("data", capture);
+        sampleMemory();
+        timer = setInterval(sampleMemory, 50);
+      },
+    });
+  } finally {
+    clearInterval(timer);
+    fs.closeSync(log);
+  }
+  if (monitorError) {
+    throw new Error("SDK phase resource capture failed", { cause: monitorError });
+  }
+  const sdkEmits = [];
+  let sdkFreshChecks = 0;
+  for await (const line of createInterface({
+    input: fs.createReadStream(logPath),
+    crlfDelay: Infinity,
+  })) {
+    const emitted = /^\[plugin-sdk boundary dts\] emitted (\d+) files$/u.exec(line);
+    if (emitted) {
+      sdkEmits.push(Number(emitted[1]));
+    }
+    if (line === "[plugin-sdk boundary dts] fresh; skipping") {
+      sdkFreshChecks++;
+    }
+  }
+  const metrics = {
+    version: 1,
+    sample,
+    phase,
+    stripe,
+    status,
+    sourceSha,
+    lockSha256,
+    node: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    cpus: os.availableParallelism(),
+    memoryBytes: os.totalmem(),
+    memoryCapacityBytes: capacity.capacityBytes,
+    memoryLimitBytes: capacity.limitBytes,
+    memoryUnresolved: capacity.unresolved,
+    cpuQuotas: cgroups?.map(({ counters }) => counters["cpu.max"]),
+    memoryLimits: cgroups?.map(({ counters }) => counters["memory.max"]),
+    load: os.loadavg(),
+    ...parsePhaseTime(fs.readFileSync(timePath, "utf8")),
+    sampledFamilyRssBytes,
+    familySamples,
+    sampleIntervalMs: 50,
+    sdkEmits,
+    sdkFreshChecks,
+  };
+  fs.writeFileSync(metricsPath, `${JSON.stringify(metrics)}\n`, { flag: "wx", mode: 0o600 });
+  console.log(`CI_SDK_PHASE ${JSON.stringify(metrics)}`);
+  return status;
+}

@@ -1,14 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { detectChangedLanes } from "./changed-lanes.mts";
-import { createChangedCheckPlan } from "./check-changed.mts";
-import {
+if (process.argv[2] === "--sdk-phase") {
+  const { measureSdkPhase } = await import("./perf/ci-sdk-phase-measure.mjs");
+  process.exit(await measureSdkPhase(process.argv.slice(3)));
+}
+
+const { detectChangedLanes } = await import("./changed-lanes.mts");
+const { createChangedCheckPlan } = await import("./check-changed.mts");
+const {
   createOxlintShards,
   filterOxlintShards,
   selectCoreOxlintStripe,
   selectExtensionOxlintStripe,
-} from "./run-oxlint-shards.mts";
+} = await import("./run-oxlint-shards.mts");
 
 if (process.argv.length > 2) {
   const row = Number(process.argv[2]?.match(/^--extension-row=([1-5])$/u)?.[1]);
