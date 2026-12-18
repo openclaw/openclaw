@@ -59,6 +59,9 @@ const options = () => ({
 it("scores project-qualified inventory without consuming terminal outcomes or changing order", () => {
   const input = options();
   const first = captureAdaptiveModelRanking(input);
+  expect(first.inputSha256).toBe(
+    "26a8a567228c761ca253add97f3048744eb3edb5377c1b060841027852cb4886",
+  );
   expect(first.rows).toEqual(
     files.map((file) => ({ ...file, score: 0.9565217391304348, unknownReasons: [] })),
   );
@@ -101,6 +104,17 @@ it("does not search dependencies unused by the model", () => {
   expect(actual.inputSha256).toBe(expected.inputSha256);
   expect(actual.modelSha256).toBe(expected.modelSha256);
   expect(searches).toBe(0);
+});
+
+it("preserves input digest bytes for escaped and Unicode dependency paths", () => {
+  const input = options();
+  for (const file of input.baseline.invocations[0]!.files) {
+    file.complete = true;
+    file.dependencies = ['src/quote".ts', "src/é.ts"];
+  }
+  expect(captureAdaptiveModelRanking(input).inputSha256).toBe(
+    "af907dc3933185d780ad4e32424d285ebe3df4b8d973c1070bcdbe8d67bd624b",
+  );
 });
 
 it("keeps unknown dependency features unknown and rejects malformed model data", () => {

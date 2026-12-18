@@ -22,7 +22,7 @@ function runCli(args: readonly string[], env = process.env) {
   return spawnSync(
     process.execPath,
     ["--import", "tsx", "scripts/generate-dependency-release-evidence.mts", ...args],
-    { cwd: path.resolve("."), env, encoding: "utf8" },
+    { cwd: path.resolve("."), env: { ...env, FORCE_COLOR: undefined }, encoding: "utf8" },
   );
 }
 
@@ -186,7 +186,6 @@ it.each([[["--wat"], "Unsupported argument: --wat"]] as const)(
 
     expect(result).toMatchObject({ status: 1, stdout: "" });
     expect(result.stderr.trim()).toBe(`${error}\n[dependency-release-evidence] FAILED (exit 1)`);
-    expect(result.stderr).not.toMatch(/Node\.js|\n {4}at /u);
   },
 );
 

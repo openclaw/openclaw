@@ -183,6 +183,10 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
       { provider, modelId: id, plugin },
     );
     const authored = prepareCandidateModelProfile(route);
+    const base = prepareCandidateModelProfile({
+      ...route,
+      config: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+    });
     const alternate = prepareThinkingProfileFixture({
       provider,
       modelId: id,
@@ -205,6 +209,8 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
       [authored, "off", "off", false, {}],
       [alternate, "adaptive", "adaptive", false, {}],
       [authored, undefined, "off", false, configuredOff],
+      [base, undefined, "adaptive", false, {}],
+      [base, "off", "off", false, {}],
     ] as const) {
       const selected = resolveThinkingSelectionCore({ ...input, cfg, preparedModelProfile, level });
       expect(selected).toStrictEqual({
@@ -229,6 +235,7 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
       const stream = await agent.streamFn(model, context, {
         apiKey,
         maxTokens: 128,
+        temperature: 0.2,
         cacheRetention: "none",
         reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(effective)),
       });
@@ -245,15 +252,18 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
         max_tokens: 128,
         thinking: { type: expected === "off" ? "disabled" : "adaptive" },
       });
+      expect(body).not.toHaveProperty("temperature");
       expect(body).not.toHaveProperty("thinking.budget_tokens");
       expect(body).not.toHaveProperty("output_config.effort");
       bodies.push(body);
     }
-    expect(requests).toHaveLength(7);
+    expect(requests).toHaveLength(9);
     expect(bodies[1]).toStrictEqual(bodies[0]);
     expect(bodies[2]).toStrictEqual(bodies[0]);
     expect(bodies[4]).toStrictEqual(bodies[0]);
     expect(bodies[5]).toStrictEqual(bodies[3]);
+    expect(bodies[6]).toStrictEqual(bodies[0]);
+    expect(bodies[7]).toStrictEqual(bodies[3]);
     for (const entry of [
       { ...model, reasoning: false },
       { ...model, compat: { defaultThinkingLevel: "off" } },

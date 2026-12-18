@@ -66,6 +66,7 @@ describe("shared-state disposal ownership", () => {
       const owner = openOpenClawStateDatabase({ path: path.join(root, "old.sqlite") });
       const descriptor = fs.openSync(owner.path, "r");
       const originalFile = fs.fstatSync(descriptor, { bigint: true });
+      await using heldFile = await fs.promises.open(owner.path, "r");
       const registry = sqliteDatabaseAdmissionState.registry;
       registry.retainDescriptorCustody(owner.path, descriptor, originalFile);
       await closeOpenClawStateDatabaseAsync();
@@ -89,6 +90,7 @@ describe("shared-state disposal ownership", () => {
         expect(error).toMatchObject({ code: "EBADF" });
       }
       expect([remaining?.dev, remaining?.ino]).not.toEqual([originalFile.dev, originalFile.ino]);
+      expect((await heldFile.stat()).nlink).toBe(0);
     },
   );
 

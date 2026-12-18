@@ -593,6 +593,7 @@ describe("Codex app-server main thread cleanup", () => {
         request,
         close,
         closeAndWait,
+        getCloseError: () => undefined,
         addNotificationHandler: () => () => undefined,
         addRequestHandler: () => () => undefined,
         addCloseHandler: () => () => undefined,

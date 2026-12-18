@@ -355,6 +355,7 @@ it.for([
         const config = completionConfig(state.workspaceDir);
         const scheduled = scenario.startsWith("scheduled-");
         const failure = scenario.startsWith("scheduled-failure-");
+        const onPotentialSideEffects = vi.fn();
         const transport = scenario === "scheduled-failure-transport";
         const overflow = scenario === "scheduled-failure-context-overflow";
         using routePreparedReply = failure
@@ -464,6 +465,7 @@ it.for([
                 payloads: overflow ? [] : [{ text: "The report is complete." }],
                 meta: {
                   durationMs: 1,
+                  hadPotentialSideEffects: true,
                   error: overflow
                     ? {
                         kind: "context_overflow",
@@ -544,6 +546,7 @@ it.for([
             scheduledAutomation: scheduled
               ? {
                   ...TEST_SCHEDULED_TURN,
+                  onPotentialSideEffects,
                   job: {
                     ...makeCronJob({
                       id: "scheduled-readmission",
@@ -645,7 +648,9 @@ it.for([
               );
               expect(completedOutcome.error).not.toMatch(/\/(?:compact|new)/);
             } else {
+              expect(onPotentialSideEffects).toHaveBeenCalledOnce();
               expect(completedOutcome.automationResult).toMatchObject({
+                hadPotentialSideEffects: true,
                 provider: "openai",
                 model: "gpt-5.6-sol",
                 usage: {

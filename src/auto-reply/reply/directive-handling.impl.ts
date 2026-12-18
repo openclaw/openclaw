@@ -9,12 +9,14 @@ import {
   resolveFastModeState,
 } from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import { resolveThinkingDefault } from "../../agents/model-selection.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { realignModelFallbackPreferences } from "../../config/sessions/session-model-fallback.js";
 import { triggerSessionPatchHook } from "../../gateway/session-patch-hooks.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
@@ -59,6 +61,7 @@ import {
 } from "./directive-handling.shared.js";
 import {
   findSelectedCatalogEntry,
+  prepareReplyThinkingProfile,
   prepareModelSelectionRuntime,
 } from "./model-runtime-normalization.js";
 import { refreshQueuedFollowupSession } from "./queue.js";
@@ -260,9 +263,30 @@ export async function handleDirectiveOnly(
 
   if (directives.hasThinkDirective && !directives.thinkLevel && !directives.clearThinkLevel) {
     if (!directives.rawThinkLevel) {
+      // A combined /model and /think query hasn't committed the switch. The
+      // current default still describes the old route, but saved effort wins.
+      const target =
+        modelSelection && !sessionEntry.thinkingLevel && thinkingRuntime
+          ? resolveThinkingDefault({
+              ...thinkingPolicy,
+              cfg: params.cfg,
+              agentId: activeAgentId,
+              model: modelSelection.model,
+              catalogResolver: selectedCatalogEntry ? () => selectedCatalogEntry : undefined,
+              preparedModelProfile: prepareReplyThinkingProfile({
+                cfg: params.cfg,
+                agentId: activeAgentId,
+                sessionEntry: prospectiveSessionEntry,
+                provider: resolvedProvider,
+                model: modelSelection.model,
+                agentRuntime: thinkingRuntime,
+                row: selectedCatalogEntry,
+              }),
+            })
+          : currentThinkLevel;
       const level = resolveSupportedThinkingLevel({
         ...thinkingPolicy,
-        level: currentThinkLevel ?? "off",
+        level: target ?? "off",
       });
       return acknowledgeIgnoredDirective(
         withOptions(
@@ -440,7 +464,14 @@ export async function handleDirectiveOnly(
         allowPrivilegedPersistence,
         allowElevatedPersistence: elevatedEnabled && elevatedAllowed,
       });
+    if (!modelSelection && touchedSessionFields.includes("thinkingLevel")) {
+      realignModelFallbackPreferences(sessionEntry, touchedSessionFields);
+      // A concurrent model patch must not receive a marker from the old snapshot.
+      touchedSessionFields.push("modelFallback");
+    }
     if (modelSelection) {
+      delete sessionEntry.modelFallback;
+      touchedSessionFields.push("modelFallback");
       if (speedModelChanged && (params.persistenceState || !directives.hasFastDirective)) {
         delete sessionEntry.fastMode;
         if (!touchedSessionFields.includes("fastMode")) {

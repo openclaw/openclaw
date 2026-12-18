@@ -1,149 +1,189 @@
-import { beforeEach, expect, it, vi } from "vitest";
-import type { OpenClawConfig } from "../config/config.js";
-import { createDoctorPrompterFixture as createPrompter } from "../flows/doctor-health-context.test-support.js";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { listMemoryFiles } from "../../packages/memory-host-sdk/src/host/internal.js";
+import { createDoctorPrompterFixture } from "../flows/doctor-health-context.test-support.js";
+import { appendMemoryHostEvent } from "../memory-host-sdk/events.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { maybeRepairMemoryRecallHealth } from "./doctor-memory-recall.js";
+import { retiredMemoryOwner } from "./doctor-retired-memory.js";
 
-const { note, agentIds, memory, artifacts, workspace } = vi.hoisted(() => ({
-  note: vi.fn(),
-  agentIds: vi.fn<(cfg: OpenClawConfig) => string[]>(),
-  memory: {
-    getActiveMemorySearchManagerCore: vi.fn(),
-    resolveActiveMemoryBackendConfig:
-      vi.fn<() => { backend: "builtin" } | { backend: "provider-runtime"; providerId: string }>(),
-  },
-  artifacts: {
-    auditDreamingArtifacts: vi.fn(),
-    auditShortTermPromotionArtifacts: vi.fn(),
-    repairDreamingArtifacts: vi.fn(),
-    repairShortTermPromotionArtifacts: vi.fn(),
-  },
-  workspace: { maybeRepairWorkspaceMemoryHealth: vi.fn(async () => undefined) },
-}));
-vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
-// mock-isolation: Keep agent discovery and directories inside the synthetic fixture.
-vi.mock("../agents/agent-scope.js", () => ({
-  listAgentIds: agentIds,
-  resolveAgentDir: (_cfg: OpenClawConfig, id: string) => `/tmp/${id}`,
-  resolveAgentWorkspaceDir: (_cfg: OpenClawConfig, id: string) => `/tmp/${id}/workspace`,
-}));
-// mock-isolation: Exercise Doctor backend selection without starting a real memory runtime.
-vi.mock("../plugins/memory-runtime.js", () => memory);
-// mock-isolation: Supply artifact health results without reading or repairing real memory files.
-vi.mock("../plugin-sdk/memory-core-bundled-runtime.js", () => artifacts);
-// mock-isolation: Observe repair delegation without mutating a real workspace.
-vi.mock("./doctor-workspace.js", () => workspace);
-import { maybeRepairMemoryRecallHealth, noteMemoryRecallHealth } from "./doctor-memory-recall.js";
-
-const warning = (message: string) => ({ message, fixable: true });
-const audit = (issues: ReturnType<typeof warning>[] = []) => ({
-  storePath: "/tmp/agent-default/workspace/memory/.dreams/short-term-recall.json",
-  issues,
-});
-const closes = new Map<string, ReturnType<typeof vi.fn>>();
-function expectNotes(...values: string[]) {
-  const output = note.mock.calls.map(([message]) => String(message)).join("\n");
-  for (const value of values) {
-    expect(output).toContain(value);
+function memoryOwner(env: NodeJS.ProcessEnv) {
+  const owner = retiredMemoryOwner(env);
+  if (!owner) {
+    throw new Error("Missing bundled Memory Core test artifact");
   }
+  return owner;
 }
-beforeEach(() => {
-  note.mockClear();
-  workspace.maybeRepairWorkspaceMemoryHealth.mockClear();
-  closes.clear();
-  agentIds.mockReset().mockReturnValue(["agent-default"]);
-  memory.resolveActiveMemoryBackendConfig.mockReset().mockReturnValue({ backend: "builtin" });
-  artifacts.auditShortTermPromotionArtifacts.mockReset().mockResolvedValue(audit());
-  artifacts.auditDreamingArtifacts.mockReset().mockResolvedValue({ issues: [] });
-  artifacts.repairDreamingArtifacts.mockReset().mockResolvedValue({ changed: false });
-  artifacts.repairShortTermPromotionArtifacts.mockReset().mockResolvedValue({ changed: false });
-  memory.getActiveMemorySearchManagerCore.mockReset().mockImplementation(async ({ agentId }) => {
-    const close = vi.fn(async () => {});
-    closes.set(agentId, close);
-    return {
-      manager: {
-        status: () => ({ workspaceDir: `/tmp/${agentId}/workspace`, backend: "builtin" }),
-        close,
-      },
-    };
+
+it.each(["keep", "export", "discard"] as const)(
+  "applies %s only once to recorded Dreaming reports",
+  async (choice) => {
+    await withOpenClawTestState({ label: "retired-reports" }, async (state) => {
+      const workspace = path.join(state.root, "workspace");
+      const cfg = { agents: { defaults: { workspace } } };
+      const folder = path.join(workspace, "memory/dreaming/light");
+      await fs.mkdir(folder, { recursive: true });
+      const reportPath = path.join(folder, "2026-01-01.md");
+      const exported = path.join(workspace, "memory/dreaming/exported/light/2026-01-01.md");
+      const content = "# Light Sleep\n\n- generated\n";
+      const preserved = [
+        "MEMORY.md",
+        "DREAMS.md",
+        "memory/2026-01-01.md",
+        "memory/dreaming/light/2026-01-02.md",
+        "transcript.jsonl",
+      ];
+      for (const file of preserved) {
+        await fs.writeFile(path.join(workspace, file), "user data\n");
+      }
+      const inlinePath = path.join(workspace, "memory/2026-01-01.md");
+      const daily =
+        "user data\n\n## Light Sleep\n<!-- openclaw:dreaming:light:start -->\n- generated\n<!-- openclaw:dreaming:light:end -->\n";
+      await fs.writeFile(inlinePath, daily);
+      const copy = path.join(state.root, "daily-copy.md");
+      await fs.link(inlinePath, copy);
+      await fs.writeFile(reportPath, content);
+      await appendMemoryHostEvent(workspace, {
+        type: "memory.dream.completed",
+        timestamp: new Date().toISOString(),
+        outcome: "completed",
+        phase: "light",
+        lineCount: 1,
+        storageMode: "both",
+        inlinePath,
+        reportPath,
+      });
+      await (await memoryOwner(state.env).plan(cfg)).apply();
+      await maybeRepairMemoryRecallHealth({
+        cfg,
+        prompter: createDoctorPrompterFixture(true, false),
+      });
+      expect(await fs.readFile(reportPath, "utf8")).toBe(content);
+      const prompter = createDoctorPrompterFixture(true, true);
+      const select = vi.spyOn(prompter, "selectRuntimeRepair").mockResolvedValue(choice);
+      await maybeRepairMemoryRecallHealth({ cfg, prompter });
+      await maybeRepairMemoryRecallHealth({ cfg, prompter });
+      expect(select).toHaveBeenCalledOnce();
+      expect(await fs.readFile(copy, "utf8")).toBe(daily);
+      expect((await fs.stat(inlinePath)).nlink).toBe(2);
+      expect((await memoryOwner(state.env).plan(cfg)).preview).toEqual([]);
+      expect(await fs.readFile(reportPath, "utf8").catch(() => null)).toBe(
+        choice === "keep" ? content : null,
+      );
+      expect(await fs.readFile(exported, "utf8").catch(() => null)).toBe(
+        choice === "export" ? content : null,
+      );
+      if (choice === "export") {
+        expect(await listMemoryFiles(workspace)).not.toContain(exported);
+        expect(await listMemoryFiles(workspace, undefined, undefined, undefined, false)).toContain(
+          exported,
+        );
+      }
+      for (const file of preserved) {
+        expect(await fs.readFile(path.join(workspace, file), "utf8")).toBe(
+          path.join(workspace, file) === inlinePath ? daily : "user data\n",
+        );
+      }
+    });
+  },
+);
+
+it("preserves edited and uncorroborated reports even with unchanged timestamps", async () => {
+  await withOpenClawTestState({ label: "edited-reports" }, async (state) => {
+    const workspace = path.join(state.root, "workspace");
+    const folder = path.join(workspace, "memory/dreaming/light");
+    await fs.mkdir(folder, { recursive: true });
+    const reportPath = path.join(folder, "2026-01-01.md");
+    const inlinePath = path.join(workspace, "memory/2026-01-01.md");
+    const original = "# Light Sleep\n\n- generated\n";
+    await fs.writeFile(reportPath, original);
+    await fs.writeFile(
+      inlinePath,
+      "## Light Sleep\n<!-- openclaw:dreaming:light:start -->\n- generated\n<!-- openclaw:dreaming:light:end -->\n",
+    );
+    const mtime = (await fs.stat(reportPath)).mtime;
+    const prompter = createDoctorPrompterFixture(true, true);
+    const select = vi.spyOn(prompter, "selectRuntimeRepair").mockResolvedValue("discard");
+    const copy = path.join(state.root, "linked-report.md");
+    for (const { content, scenario } of [
+      { content: original + "My note\n", scenario: "appended" },
+      { content: "# Light Sleep\n\n- my edit\n", scenario: "edited" },
+      { content: original, scenario: "linked" },
+      { content: original, scenario: "missing-daily" },
+    ]) {
+      if (scenario === "missing-daily") {
+        await fs.unlink(inlinePath);
+      } else if (scenario === "linked") {
+        await fs.link(reportPath, copy);
+      }
+      await fs.writeFile(reportPath, content);
+      await fs.utimes(reportPath, mtime, mtime);
+      await appendMemoryHostEvent(workspace, {
+        type: "memory.dream.completed",
+        timestamp: new Date().toISOString(),
+        outcome: "completed",
+        phase: "light",
+        lineCount: 1,
+        storageMode: "both",
+        reportPath,
+        inlinePath,
+      });
+
+      await (await memoryOwner(state.env).plan({ agents: { defaults: { workspace } } })).apply();
+      await maybeRepairMemoryRecallHealth({
+        cfg: { agents: { defaults: { workspace } } },
+        prompter,
+      });
+      if (scenario === "linked") {
+        expect((await fs.stat(copy)).nlink).toBe(2);
+        expect(await fs.readFile(copy, "utf8")).toBe(original);
+        await fs.unlink(copy);
+      }
+      expect(select).not.toHaveBeenCalled();
+      expect(await fs.readFile(reportPath, "utf8")).toBe(content);
+    }
   });
 });
 
-it.each(["provider-runtime", "builtin"] as const)("reports %s recall health", async (backend) => {
-  if (backend === "provider-runtime") {
-    memory.resolveActiveMemoryBackendConfig.mockReturnValue({ backend, providerId: "records" });
-  }
-  artifacts.auditShortTermPromotionArtifacts.mockResolvedValueOnce(
-    audit([
-      warning("Short-term recall store contains 1 invalid entry."),
-      warning("Short-term promotion lock appears stale."),
-    ]),
-  );
-  await noteMemoryRecallHealth({});
-  expectNotes("Dreaming:");
-  if (backend === "provider-runtime") {
-    expect(artifacts.auditShortTermPromotionArtifacts).not.toHaveBeenCalled();
-    expect(memory.getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
-  } else {
-    expectNotes("Memory recall artifacts need attention:", "doctor --fix", "memory status --fix");
-  }
-});
-
-it.each(["dreaming", "recall"] as const)(
-  "repairs %s artifacts with isolated agent paths",
-  async (kind) => {
-    const dreaming = kind === "dreaming";
-    const agentId = dreaming ? "agent-default" : "secondary";
-    agentIds.mockReturnValue(dreaming ? [agentId] : ["agent-default", agentId]);
-    if (dreaming) {
-      artifacts.auditDreamingArtifacts.mockResolvedValueOnce({
-        issues: [warning("Self-ingested narrative content.")],
-      });
-      artifacts.repairDreamingArtifacts.mockResolvedValueOnce({
-        changed: true,
-        archiveDir: "/tmp/dreaming-archive",
-        archivedSessionCorpus: true,
-        archivedSessionIngestion: true,
-        warnings: [],
-      });
-    } else {
-      artifacts.auditShortTermPromotionArtifacts.mockImplementation(async ({ workspaceDir }) =>
-        audit(workspaceDir.includes("secondary") ? [warning("Secondary recall is invalid.")] : []),
+it.each(["before", "during"] as const)(
+  "preserves the last copy if the daily block changes %s review",
+  async (when) => {
+    await withOpenClawTestState({ label: "last-report-copy" }, async (state) => {
+      const workspace = state.workspaceDir;
+      const cfg = { agents: { defaults: { workspace } } };
+      const reportPath = path.join(workspace, "memory/dreaming/rem/2026-01-01.md");
+      const inlinePath = path.join(workspace, "memory/2026-01-01.md");
+      const content = "# REM Sleep\n\n- generated\n";
+      await fs.mkdir(path.dirname(reportPath), { recursive: true });
+      await fs.writeFile(reportPath, content);
+      await fs.writeFile(
+        inlinePath,
+        "## REM Sleep\n<!-- openclaw:dreaming:rem:start -->\n- generated\n<!-- openclaw:dreaming:rem:end -->\n",
       );
-      artifacts.repairShortTermPromotionArtifacts.mockResolvedValue({
-        changed: true,
-        removedInvalidEntries: 1,
-        rewroteStore: true,
-        removedStaleLock: true,
+      await appendMemoryHostEvent(workspace, {
+        type: "memory.dream.completed",
+        timestamp: new Date().toISOString(),
+        outcome: "completed",
+        phase: "rem",
+        lineCount: 1,
+        storageMode: "both",
+        inlinePath,
+        reportPath,
       });
-    }
-    const prompter = createPrompter(true, true);
-    await maybeRepairMemoryRecallHealth({ cfg: {}, prompter });
-    expect(prompter.confirmRuntimeRepair).toHaveBeenCalledOnce();
-    const repair = dreaming
-      ? artifacts.repairDreamingArtifacts
-      : artifacts.repairShortTermPromotionArtifacts;
-    expect(repair).toHaveBeenCalledExactlyOnceWith({ workspaceDir: `/tmp/${agentId}/workspace` });
-    for (const close of closes.values()) {
-      expect(close).toHaveBeenCalledOnce();
-    }
-    if (dreaming) {
-      expect(workspace.maybeRepairWorkspaceMemoryHealth).toHaveBeenCalledWith({
-        prompter,
-        scope: { agentId, workspaceDir: `/tmp/${agentId}/workspace`, labelAgent: false },
+      await (await memoryOwner(state.env).plan(cfg)).apply();
+      expect((await memoryOwner(state.env).reports(workspace).pending()).size).toBe(1);
+      if (when === "before") {
+        await fs.unlink(inlinePath);
+      }
+      const prompter = createDoctorPrompterFixture(true, true);
+      const select = vi.spyOn(prompter, "selectRuntimeRepair").mockImplementation(async () => {
+        await fs.writeFile(inlinePath, "Edited by hand\n");
+        return "discard";
       });
-      expectNotes(
-        "Dreaming artifacts repaired:",
-        "archived session corpus",
-        "archived session-ingestion state",
-      );
-    } else {
-      expect(memory.getActiveMemorySearchManagerCore).toHaveBeenCalledTimes(2);
-      expect([...closes.keys()]).toEqual(["agent-default", "secondary"]);
-      expectNotes(
-        'Agent "secondary":',
-        "Memory recall artifacts repaired:",
-        "rewrote recall store",
-        "removed stale promotion lock",
-      );
-    }
+      await maybeRepairMemoryRecallHealth({ cfg, prompter });
+      expect(select).toHaveBeenCalledTimes(when === "during" ? 1 : 0);
+      expect(await fs.readFile(reportPath, "utf8")).toBe(content);
+    });
   },
 );

@@ -697,7 +697,7 @@ describe("release qualification workflow authority", () => {
     });
     expect(setup).toMatchObject({
       uses: "./.github/actions/setup-node-env",
-      with: { "node-version": "24.22.1", "install-bun": "false", "cache-mode": "off" },
+      with: { "node-version": "24.24.0", "install-bun": "false", "cache-mode": "off" },
     });
     expect(prepare.env).toEqual({
       GH_TOKEN: "${{ github.token }}",
@@ -742,7 +742,7 @@ describe("release qualification workflow authority", () => {
         expect(capabilityNode.if).toBe("inputs.capability_fidelity");
         expect(capabilityNode.uses).toBe("./.github/actions/setup-node-env");
         expect(capabilityNode.with).toEqual({
-          "node-version": "24.22.1",
+          "node-version": "24.24.0",
           "install-bun": "false",
           "cache-mode": "off",
         });
@@ -886,6 +886,21 @@ describe("release qualification workflow authority", () => {
       default: "",
     });
     expect(workflow.jobs.qualify.env.TARGET_SHA).toBe("${{ inputs.target_sha || github.sha }}");
+  });
+  it("provisions exact candidate Node before cache-free toolchain verification", () => {
+    const steps = workflow.jobs.qualify.steps;
+    const prepare = requiredWorkflowStep(steps, "Prepare candidate Gateway toolchain");
+    const candidate = "inputs.client_sha != ''";
+    expect(steps[steps.indexOf(prepare) - 1]).toMatchObject({
+      if: candidate,
+      uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+      with: { "node-version": "24.24.0", "package-manager-cache": false },
+    });
+    expect(prepare).toMatchObject({
+      if: candidate,
+      uses: "./.github/actions/setup-node-env",
+      with: { "node-version": "24.24.0", "install-bun": "false", "cache-mode": "off" },
+    });
   });
   it("fails missing target harnesses and uses a step-scoped compare binary", () => {
     const steps = qualificationSteps;

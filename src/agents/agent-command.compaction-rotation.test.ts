@@ -74,6 +74,7 @@ function expectDiscordTransportCustody(entry: SessionEntry | undefined) {
   const marker = expectDefined(entry?.pendingFinalDelivery, "pending transport custody");
   expect(marker).toEqual({
     kind: "transport-only",
+    sourceRunId: expect.any(String),
     intentId: expect.any(String),
     deliveries: [{ id: expect.any(String), state: "prepared" }],
     createdAt: expect.any(Number),

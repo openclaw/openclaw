@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import * as contextReader from "../config/sessions/session-transcript-read-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -244,8 +245,13 @@ it("keeps compacted context and the tool refusal note in the fork run", async ()
       run: (work) => work(),
       onSettled: (outcome) => outcome,
     };
+    const contextReads = vi.spyOn(contextReader, "readSessionTranscriptModelContextInWorker");
+    onTestFinished(() => contextReads.mockRestore());
     const forked = await forkSessionLatestTurn(input);
     expect(forked.status).toBe("settled");
+    expect(contextReads.mock.results).toHaveLength(3);
+    const contexts = await Promise.all(contextReads.mock.results.map(({ value }) => value));
+    expect(contexts.map(({ events }) => events.length > 0)).toEqual([false, false, true]);
     expect(spy.mock.calls[0]?.[0]).toMatchObject({
       prompt: "what is it doing?",
       sessionForkRequest: { toolRefusalNote: "Do not continue the task." },

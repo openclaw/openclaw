@@ -29,7 +29,49 @@ const featureNames = [
   "changedPathCountLog",
 ];
 const schema = "native-graph-v1";
-const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function inputHash(
+  context: Observations["context"],
+  prior: unknown,
+  changedFiles: string[],
+  inputs: ModelInput[],
+) {
+  const digest = createHash("sha256");
+  let pending = "";
+  const write = (value: string) => {
+    pending += value;
+    if (pending.length >= 64 * 1024) {
+      digest.update(pending);
+      pending = "";
+    }
+  };
+  write(`${JSON.stringify({ context, prior, changedFiles }).slice(0, -1)},"inputs":[`);
+  const quoted = new Map<string, string>();
+  let rowSeparator = "";
+  for (const input of inputs) {
+    const { dependencies, ...identity } = input;
+    write(`${rowSeparator}${JSON.stringify(identity).slice(0, -1)},"dependencies":`);
+    rowSeparator = ",";
+    if (dependencies === null) {
+      write("null");
+    } else {
+      write("[");
+      let separator = "";
+      for (const dependency of dependencies) {
+        let value = quoted.get(dependency);
+        if (value === undefined) {
+          value = JSON.stringify(dependency);
+          quoted.set(dependency, value);
+        }
+        write(separator + value);
+        separator = ",";
+      }
+      write("]");
+    }
+    write("}");
+  }
+  write("]}");
+  return digest.update(pending).digest("hex");
+}
 const tokens = (file: string) =>
   new Set(
     (file.toLowerCase().match(/[a-z0-9]+/gu) ?? []).filter(
@@ -145,7 +187,7 @@ export function captureAdaptiveModelRanking(options: {
     featureSchema: schema,
     extractorSha256: null as string | null,
     modelSha256: null as string | null,
-    inputSha256: hash({ context: current.context, prior, changedFiles, inputs }),
+    inputSha256: inputHash(current.context, prior, changedFiles, inputs),
     rows,
     elapsedMs: 0,
   };

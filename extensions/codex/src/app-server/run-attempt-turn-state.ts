@@ -36,7 +36,7 @@ class CodexAttemptState {
   localCompletionRequested = false;
   terminalTurnNotificationQueued = false;
   sawCodexInterruptMarker = false;
-  timeout?: AgentHarnessAttemptTimeout;
+  timeout?: AgentHarnessAttemptTimeout & { pendingStage: string };
   settlementWarning?: AttemptSettlementWarning;
   pendingSettlementStage?: string;
   readRetainedNativeCommands?: () => ReadonlyMap<string, string>;
@@ -205,7 +205,7 @@ export function createCodexAttemptTurnState(resources: StartedCodexAttemptResour
         settlementExpired.resolve();
         return;
       }
-      state.timeout = timeout;
+      state.timeout = { ...timeout, pendingStage };
       projectorRef.current?.markTimedOut();
       const error = new Error(
         timeout.kind === "execution"

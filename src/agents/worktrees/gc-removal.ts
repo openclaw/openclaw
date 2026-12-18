@@ -323,19 +323,6 @@ export function createWorktreeGcRemoval(context: {
 }) {
   const { env, now, progress, policy, assertCurrent, signal } = context;
   const registryContext = captureWorktreeRunEndContext(env);
-  const repositoryFailures = new Map<string, string>();
-  for (const record of context.records) {
-    if (
-      record.removedAt === undefined &&
-      record.gcRetry?.stage === "repository-corrupt" &&
-      record.gcRetry.retryAt !== null
-    ) {
-      const reason = worktreeCleanupProtection(record, now, policy.retryDeferred);
-      if (reason) {
-        repositoryFailures.set(record.repoRoot, reason);
-      }
-    }
-  }
   const withOwnerCleanup = <T>(
     record: ManagedWorktreeRecord,
     run: (withOwnerMutation: WorktreeCleanupMutation) => Promise<T>,
@@ -462,7 +449,6 @@ export function createWorktreeGcRemoval(context: {
         }),
       );
       if (retry) {
-        repositoryFailures.set(record.repoRoot, reason);
         log.warn(
           `${reason}; ${retry.retryAt === null ? "automatic retries stopped" : `next automatic retry at ${new Date(retry.retryAt).toISOString()}`}: ${formatErrorMessage(initialError)}`,
         );
@@ -585,7 +571,12 @@ export function createWorktreeGcRemoval(context: {
           }
           const expiresWhenIdle =
             record.ownerKind === "workboard" || record.ownerKind === "session";
-          if (record.removedAt !== undefined || !expiresWhenIdle) {
+          if (record.removedAt !== undefined) {
+            continue;
+          }
+          const idleSkips = (progress.result.idleSkips ??= { notIdle: 0, ownerKind: 0 });
+          if (!expiresWhenIdle) {
+            idleSkips.ownerKind += 1;
             continue;
           }
           const ownerState =
@@ -608,13 +599,10 @@ export function createWorktreeGcRemoval(context: {
             Number.isFinite(ownerActivityAt) ? (ownerActivityAt ?? 0) : 0,
           );
           const idle = lastActiveAt + idleJitterMs < context.expiresBefore;
-          if (retiredOwner || idle) {
+          if (!retiredOwner && !idle) {
+            idleSkips.notIdle += 1;
+          } else {
             if (!progress.start(record.id)) {
-              continue;
-            }
-            const repositoryReason = repositoryFailures.get(record.repoRoot);
-            if (repositoryReason) {
-              progress.protect("idle", record.id, repositoryReason);
               continue;
             }
             const protection = await protect(record);

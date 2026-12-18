@@ -29,7 +29,6 @@ const methods = [
   "cron.list",
   "cron.status",
   "doctor.memory.status",
-  "doctor.memory.dreamDiary",
   "tools.catalog",
   "tools.effective",
   "models.list",
