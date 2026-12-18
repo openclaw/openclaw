@@ -78,7 +78,7 @@ it("reads requested worktrees once and preserves sparse session row order and du
   insert.run("removed", "/repo/removed", 3);
   insert.run("unrelated", "/repo/other", null);
 
-  const reads = trackSqliteStatementExecutions(
+  const tracker = trackSqliteStatementExecutions(
     requireNativeSqliteDatabase(db),
     ["worktrees"],
     (sql) => (/\bfrom "worktrees"/iu.test(sql) ? "worktrees" : null),
@@ -94,8 +94,8 @@ it("reads requested worktrees once and preserves sparse session row order and du
         { worktreeId: "removed" },
       ],
     });
-    expect(reads.counts.worktrees).toBe(1);
-    expect(reads.rowCounts.worktrees).toBe(2);
+    expect(tracker.counts.worktrees).toBe(1);
+    expect(tracker.rowCounts.worktrees).toBe(2);
     const removed = expect.objectContaining({ id: "removed", removedAt: 3, ownerId: "owner" });
     expect(rows).toEqual([
       { worktree: removed },
@@ -106,7 +106,7 @@ it("reads requested worktrees once and preserves sparse session row order and du
     ]);
     expect(rows[0]?.worktree).not.toBe(rows[4]?.worktree);
   } finally {
-    reads.restore();
+    tracker.restore();
   }
 });
 
