@@ -517,14 +517,26 @@ describe("visible session placement and authority", () => {
     args = { task: "Run the tests next to the parent" },
     create = false,
     toolOptions,
+    parentRepositoryWorkspaceId,
   }: {
     policy?: { sandbox: { mode: "all" } };
     args?: Record<string, unknown>;
     create?: boolean;
     toolOptions?: { inheritedToolPolicySource: "sender" };
+    parentRepositoryWorkspaceId?: string;
   } = {}) {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const parentKey = "agent:main:main";
+    if (parentRepositoryWorkspaceId) {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: parentKey, storePath },
+        {
+          sessionId: "placed-parent",
+          updatedAt: 1,
+          repositoryWorkspaceId: parentRepositoryWorkspaceId,
+        },
+      );
+    }
     const key = "agent:main:dashboard:inherited-child";
     const placement = { state: "active", runner: { kind: "profile", profileId: "office" } };
     const callGateway = vi.fn(async (method: string, _request: unknown) => {
@@ -672,8 +684,24 @@ describe("visible session placement and authority", () => {
       await expect(pending).rejects.toThrow(
         "A placed session's child runs in a managed worktree on the parent's profile",
       );
+      await expect(pending).rejects.toThrow("start the helper from a Gateway session");
     },
   );
+
+  it("refuses an inherited child of a repository-workspace parent before creating it", async () => {
+    const { callGateway, place, result } = await spawnFromPlacedParent({
+      parentRepositoryWorkspaceId: "repository-workspace-1",
+    });
+
+    expect(result.details).toMatchObject({
+      status: "forbidden",
+      error: expect.stringContaining(
+        "This session's repository checkout cannot be handed to a child on its cloud profile.",
+      ),
+    });
+    expect(callGateway).not.toHaveBeenCalled();
+    expect(place).not.toHaveBeenCalled();
+  });
 
   it("keeps sessions_create out of child placement inheritance", async () => {
     const { callGateway, place, result } = await spawnFromPlacedParent({ create: true, args: {} });

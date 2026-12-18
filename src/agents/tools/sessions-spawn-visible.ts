@@ -82,6 +82,11 @@ import {
   validateVisibleSpawnOptions,
 } from "./sessions-spawn-visible.schema.js";
 
+// A placed parent's own spawns are sandboxed by its placement transport, so an
+// explicit placement from it is refused too; name the paths that do work.
+const PLACED_REPOSITORY_CHILD_NEXT_STEP =
+  "Do this work in the current session, or start the helper from a Gateway session with an explicit placement.";
+
 export async function maybeSpawnVisibleSession(
   params: VisibleSessionSpawnParams,
 ): Promise<Record<string, unknown> | undefined> {
@@ -133,7 +138,7 @@ export async function maybeSpawnVisibleSession(
       : undefined;
   if (inheritedPlacement && (projectGitUrl || projectId)) {
     throw new ToolInputError(
-      "A placed session's child runs in a managed worktree on the parent's profile, so projectGitUrl and projectId are unavailable. Omit them, or pass an explicit placement to check out a project.",
+      `A placed session's child runs in a managed worktree on the parent's profile, so projectGitUrl and projectId are unavailable. ${PLACED_REPOSITORY_CHILD_NEXT_STEP}`,
     );
   }
   if (remoteRepository && worktreeName !== undefined) {
@@ -219,6 +224,13 @@ export async function maybeSpawnVisibleSession(
         });
   assertActive();
   const requesterEntry = controllerTarget.store[controllerTarget.canonicalKey];
+  // The inherited dispatch has no caller-bound GitHub admission for a repository checkout.
+  if (inheritedPlacement && requesterEntry?.repositoryWorkspaceId) {
+    return {
+      status: "forbidden",
+      error: `This session's repository checkout cannot be handed to a child on its cloud profile. ${PLACED_REPOSITORY_CHILD_NEXT_STEP}`,
+    };
+  }
   const callerDepth = await getSubagentDepthFromSessionStoreInWorker(requesterKey, {
     cfg,
     agentId: params.options?.requesterAgentIdOverride,
