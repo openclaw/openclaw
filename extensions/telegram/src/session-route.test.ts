@@ -778,6 +778,43 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect.soft(await inspect("-1001:direct-topic:77")).toEqual(mainOwner);
   });
 
+  it("keeps healthy saved routes when a sibling receipt is unreadable", async () => {
+    const cfg = config({ ...tokenConfig, threadBindings: unbound });
+    const route = (id: number, inbox = false) => ({
+      cfg,
+      accountId: "default",
+      conversation: {
+        kind: "group" as const,
+        peerId: "-100123",
+        target: "-100123:" + (inbox ? "direct-topic:" : "topic:") + id,
+        threadId: String(id),
+      },
+    });
+    const store = openTelegramTopicProgress();
+    const bad = telegramTopicDeletionKey("default", "-100123", 42);
+    await store.register(bad, { displayUntil: 1 });
+    await store.register(telegramTopicDeletionKey("default", "-100123", 43), true);
+    const batch = [route(42), route(44), route(43), route(42, true), route(42), route(44)];
+    expect(await inspectTelegramConversationRouteOwners(batch)).toEqual([
+      null,
+      mainOwner,
+      null,
+      mainOwner,
+      null,
+      mainOwner,
+    ]);
+    expect(await store.lookup(bad)).toEqual({ displayUntil: 1 });
+    await store.delete(bad);
+    expect(await inspectTelegramConversationRouteOwners(batch)).toEqual([
+      mainOwner,
+      mainOwner,
+      null,
+      mainOwner,
+      mainOwner,
+      mainOwner,
+    ]);
+  });
+
   it("shares forum deletion across saved routes while preserving inboxes and private bots", async () => {
     const store = openTelegramTopicProgress();
     const inspect = (target: string, accountId = "default", botToken = tokenConfig.botToken) =>

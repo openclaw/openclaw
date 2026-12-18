@@ -29,7 +29,7 @@ import { isNumericTelegramChatId } from "./targets.js";
 import {
   loadBindingsFromStore,
   persistBindingMutation,
-  removeDeletedTopicBinding,
+  removeStoredBindingIfUnchanged,
   selectStoredTelegramBindings,
   updateStoredBindingSync,
 } from "./thread-bindings-persistence.js";
@@ -128,6 +128,8 @@ async function initializeThreadBindingManager(
 
   const apiRoot = mergeTelegramAccountConfig(params.cfg, accountId).apiRoot;
   const endpoint = telegramApiEndpointId(apiRoot);
+  const activeBinding = (binding: TelegramThreadBindingRecord | undefined) =>
+    selectActiveTelegramBinding(params.cfg, binding, explicitOwner, endpoint);
   function bindingTopic(conversationId: string) {
     const address = telegramTargetForAccount(conversationId, accountId);
     const topic = address ? parseTelegramTopicConversation({ conversationId: address }) : null;
@@ -182,7 +184,19 @@ async function initializeThreadBindingManager(
         if (entry.forum && (entry.forum.deleted || unverified.has(entry.forum.key))) {
           continue;
         }
-        getThreadBindingsState().bindingsByAccountConversation.set(resolveBindingKey(entry), entry);
+        // A manager exposes one route per address. The store can also hold
+        // inactive bots, so the active owner must win regardless of row order.
+        const routes = getThreadBindingsState().bindingsByAccountConversation;
+        const key = resolveBindingKey(entry);
+        const current = routes.get(key);
+        if (
+          current &&
+          (!activeBinding(entry) ||
+            (current.topicEndpoint && !entry.topicEndpoint && activeBinding(current)))
+        ) {
+          continue;
+        }
+        routes.set(key, entry);
       }
     },
     unverified,
@@ -226,8 +240,6 @@ async function initializeThreadBindingManager(
     return conversationId ? captureBindingMutation(manager, runtime, conversationId) : undefined;
   };
 
-  const activeBinding = (binding: TelegramThreadBindingRecord | undefined) =>
-    selectActiveTelegramBinding(params.cfg, binding, explicitOwner, endpoint);
   const activeBindings = () => listBindingsForAccount(accountId, params.cfg, explicitOwner);
   const manager: TelegramThreadBindingManager = {
     accountId,
@@ -294,12 +306,13 @@ async function initializeThreadBindingManager(
         });
         return removed;
       }),
-    unbindBySessionKey: ({ targetSessionKey: targetSessionKeyRaw, throwOnPersistError }) =>
+    unbindBySessionKey: ({ targetSessionKey: targetSessionKeyRaw, throwOnPersistError, reason }) =>
       mutate(() =>
         updateTelegramBindingsBySessionKey({
           manager,
           runtime,
           targetSessionKey: targetSessionKeyRaw,
+          retireHidden: reason === "session-reset" || reason === "session-delete",
           mutationOptions: {
             remove: true,
             reason: "unbind-session",
@@ -562,6 +575,18 @@ async function initializeThreadBindingManager(
               assertCurrent: assertBindingCurrent,
             }));
           mutation.publish(record, committed);
+          // An explicit bind replaces the old unscoped route. Leaving it in
+          // storage would bring it back after the new binding was detached.
+          const legacy = activeBinding(mutation.previous);
+          if (
+            committed &&
+            record.topicEndpoint &&
+            legacy &&
+            !legacy.topicEndpoint &&
+            !nativeTopicCreated
+          ) {
+            await removeStoredBindingIfUnchanged(runtime, legacy, assertCurrent);
+          }
         });
         assertVisible();
         logVerbose(
@@ -715,7 +740,7 @@ export async function unbindDeletedTelegramTopic(
     );
     for (const row of stored) {
       if (matches(row) && !owned.has(telegramBindingRevision(row))) {
-        await removeDeletedTopicBinding(runtime, row);
+        await removeStoredBindingIfUnchanged(runtime, row);
       }
     }
     // Pre-upgrade rows cannot prove which endpoint owns this address.
@@ -749,6 +774,7 @@ async function updateTelegramBindingsBySessionKey(params: {
   runtime: TelegramRuntime;
   targetSessionKey: string;
   update?: (entry: TelegramThreadBindingRecord, now: number) => TelegramThreadBindingRecord;
+  retireHidden?: boolean;
   mutationOptions: { reason: string; remove?: boolean; throwOnError?: boolean };
 }): Promise<TelegramThreadBindingRecord[]> {
   const targetSessionKey = params.targetSessionKey.trim();
@@ -774,6 +800,20 @@ async function updateTelegramBindingsBySessionKey(params: {
     const next = params.update ? params.update(current, now) : current;
     await mutation.commit(next, params.mutationOptions);
     updated.push(next);
+  }
+  if (params.retireHidden && params.manager.shouldPersistMutations()) {
+    // Reset and deletion end the target session even on a hidden endpoint.
+    // A manual detach or timeout update stays on the current route.
+    const hidden = await selectStoredTelegramBindings(
+      params.runtime,
+      params.manager.accountId,
+      (entry) => Boolean(entry.topicEndpoint) && entry.targetSessionKey === targetSessionKey,
+    );
+    for (const binding of hidden) {
+      if (await removeStoredBindingIfUnchanged(params.runtime, binding)) {
+        updated.push(binding);
+      }
+    }
   }
   return updated;
 }

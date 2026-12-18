@@ -45,7 +45,7 @@ export async function selectStoredTelegramBindings(
   return selected;
 }
 
-export async function removeDeletedTopicBinding(
+export async function removeStoredBindingIfUnchanged(
   runtime: TelegramRuntime,
   binding: TelegramThreadBindingRecord,
   assertCurrent?: () => void,
@@ -54,7 +54,7 @@ export async function removeDeletedTopicBinding(
   const key = resolveStoredBindingKey(binding);
   const { value, comparison } = await store.observe(key);
   if (!value || telegramBindingRevision(value) !== telegramBindingRevision(binding)) {
-    return;
+    return false;
   }
   const removed = await store.compareAndApply(key, comparison, {
     operation: "delete",
@@ -67,6 +67,7 @@ export async function removeDeletedTopicBinding(
   ) {
     throw new Error("Telegram topic binding changed during cleanup");
   }
+  return removed.status === "applied";
 }
 
 export async function loadBindingsFromStore(
@@ -91,7 +92,10 @@ export async function loadBindingsFromStore(
     }
     const sanitized = sanitizeStoredBinding(accountId, entry.value);
     if (sanitized) {
-      bindings.push(sanitized);
+      // Never select a route whose stored key disagrees with the owner used for mutations.
+      if (entry.key === resolveStoredBindingKey(sanitized)) {
+        bindings.push(sanitized);
+      }
       continue;
     }
     try {
@@ -121,7 +125,7 @@ export async function persistBindingMutation(params: {
   }
   try {
     if (params.remove && params.onlyIfUnchanged) {
-      await removeDeletedTopicBinding(params.runtime, params.binding, params.assertCurrent);
+      await removeStoredBindingIfUnchanged(params.runtime, params.binding, params.assertCurrent);
       return true;
     }
     const store = openThreadBindingStore(params.runtime);

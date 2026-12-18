@@ -75,8 +75,21 @@ export function telegramBindingRevision(record: TelegramThreadBindingRecord) {
 export function resolveStoredBindingKey(params: {
   accountId: string;
   conversationId: string;
+  topicEndpoint?: string;
+  botUserId?: number;
 }): string {
-  return sha256Hex(`${params.accountId}\0${params.conversationId}`).slice(0, 32);
+  // Separate overlapping topic IDs on disk, including private topics on different bots.
+  // Shipped bindings have no endpoint and keep their original account/address keys.
+  const address = `${params.accountId}\0${params.conversationId}`;
+  const key = params.topicEndpoint
+    ? JSON.stringify([
+        params.accountId,
+        params.conversationId,
+        params.topicEndpoint,
+        params.botUserId,
+      ])
+    : address;
+  return sha256Hex(key).slice(0, 32);
 }
 
 export function normalizeMetadataForStore(
