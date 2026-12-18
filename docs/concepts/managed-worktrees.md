@@ -1522,6 +1522,8 @@ whether the job finished. `outcome` describes cleanup results (`completed`,
 When cleanup fails, `failedCount` counts all failures. If present,
 `failuresByStage` breaks that total down by cleanup stage, including failures
 beyond the 64 details in `issues`. A stage can fail more than once.
+During template cleanup, the job reports each failed removal before it
+starts the next template.
 
 During repository housekeeping, `gitMaintenance` names the current or last
 `repoRoot` and `stage` (`packs`, `objects`, `maintenance`, `completed`,
