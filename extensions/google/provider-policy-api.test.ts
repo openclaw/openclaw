@@ -216,6 +216,7 @@ describe("Google AI Ultra plan routes", () => {
   };
 
   it.each([
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-4-neon",
     "gemini-4-carbon",
