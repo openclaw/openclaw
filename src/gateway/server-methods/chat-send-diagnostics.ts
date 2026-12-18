@@ -73,6 +73,7 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
         const endedAt = Date.now();
         const epochOffset = endedAt - now;
         const intervalCounts = new Map<ChatSendPhase, number>();
+        const intervalDetails = Object.freeze({ stage, ...identity, interval: true });
         for (const interval of intervals) {
           intervalCounts.set(interval.phase, (intervalCounts.get(interval.phase) ?? 0) + 1);
           emit({
@@ -80,7 +81,7 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
             startedAt: epochOffset + interval.startedAt,
             endedAt: epochOffset + interval.endedAt,
             durationMs: interval.endedAt - interval.startedAt,
-            details: { stage, ...identity, interval: true },
+            details: intervalDetails,
           });
         }
         for (const phase of orderedPhases()) {
@@ -94,12 +95,12 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
             startedAt: endedAt - elapsedMs,
             endedAt,
             durationMs,
-            details: {
+            details: Object.freeze({
               stage,
               ...identity,
               ...(recorded ? { intervals: recorded } : {}),
               ...(truncated.has(phase) ? { intervalsTruncated: true } : {}),
-            },
+            }),
           });
         }
       }
