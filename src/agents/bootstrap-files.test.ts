@@ -29,7 +29,11 @@ import {
   resolveBootstrapFilesForRun,
   resolveContextInjectionMode,
 } from "./bootstrap-files.js";
-import { buildBootstrapContextFiles } from "./embedded-agent-helpers/bootstrap.js";
+import {
+  buildBootstrapContextFiles,
+  prepareBootstrapProfileBudget,
+} from "./embedded-agent-helpers/bootstrap.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { createRemoteShellSandboxFsBridge } from "./sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
@@ -366,6 +370,43 @@ describe("resolveBootstrapFilesForRun", () => {
 describe("resolveBootstrapContextForRun", () => {
   beforeEach(() => clearInternalHooks());
   afterEach(() => clearInternalHooks());
+
+  it.each(["full", "lightweight"] as const)(
+    "counts a managed file once through a bootstrap hook in %s mode",
+    async (contextMode) => {
+      const workspaceDir = await workspace({
+        "SOUL.md": "s".repeat(5000),
+        "nested/SOUL.md": "n".repeat(3000),
+      });
+      await createDirectoryAlias(workspaceDir, workspaceDir, "alias");
+      registerLoadedBootstrapFilesHook(["alias/SOUL.md", "./SOUL.md", "nested/SOUL.md"]);
+      const { modelProfile } = prepareCandidateModelProfile({
+        provider: "local",
+        modelId: "fixture",
+        runtime: "openclaw",
+        selectedModel: { parameterCount: 3_000_000_000 },
+      });
+      const load = (explicit: boolean) =>
+        resolveBootstrapContextForRun({
+          workspaceDir,
+          contextMode,
+          runKind: "cron",
+          sessionKey: "agent:main:cron:daily:run:run-1",
+          profileBudget: prepareBootstrapProfileBudget(modelProfile.workspaceContext?.defaults),
+          config: explicit ? { agents: { defaults: { bootstrapMaxChars: 20_000 } } } : undefined,
+        });
+      const { contextFiles } = await load(false);
+      const managed = contextFiles.filter((file) => file.content.startsWith("ss"));
+      expect(managed).toHaveLength(1);
+      expect(managed[0]?.path).toBe(path.join(workspaceDir, "SOUL.md"));
+      expect(managed[0]?.content.length).toBeLessThanOrEqual(2000);
+      expect(contextFiles).toContainEqual(expect.objectContaining({ content: "n".repeat(3000) }));
+      const configured = await load(true);
+      expect(
+        configured.contextFiles.filter((file) => file.content === "s".repeat(5000)),
+      ).toHaveLength(2);
+    },
+  );
 
   it("keeps bootstrap context empty in lightweight scheduled mode", async () => {
     const workspaceDir = await workspace({ "SOUL.md": "persona" });

@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { SQLInputValue } from "node:sqlite";
 import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -14,6 +15,9 @@ import {
   planSessionMessageCut,
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
+import { requireNodeSqlite } from "./node-sqlite.js";
+import { liveForkHeadersQuery } from "./session-cost-usage-fork-recount.worker.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
 import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
@@ -327,6 +331,25 @@ it("ignores unknown usage across incremental refreshes", async () => {
     7,
   );
   expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
+});
+
+it("seeks the sequence-zero header during both full and resumed fork recounts", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+    const headers = liveForkHeadersQuery(db);
+    for (const query of [headers, headers.where("window.session_id", "in", ["a", "b"])]) {
+      const { sql, parameters } = query.compile();
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...(parameters as readonly SQLInputValue[]));
+      expect(plan.map((row) => row.detail)).toContainEqual(
+        expect.stringMatching(/SEARCH header .*\(session_id=\? AND seq=\?\)/),
+      );
+    }
+  } finally {
+    db.close();
+  }
 });
 
 it("selects a branch after reading all short pages and preserves sparse sequence numbers", async () => {

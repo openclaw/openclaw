@@ -54,6 +54,8 @@ export type { SqliteWalHealth } from "./sqlite-wal-checkpoint.js";
 export type { SqliteWalReclamationResult } from "./sqlite-wal-reclamation.js";
 
 const DEFAULT_SQLITE_WAL_CHECKPOINT_TICK_MS = 10 * 1000;
+const MAX_SQLITE_WAL_CHECKPOINT_TICK_MS = 60 * 1000;
+const SLOW_SQLITE_WAL_CHECKPOINT_MS = 250;
 const DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS = 30 * 60 * 1000;
 const DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 const JOURNAL_MODE_RETRY_INTERVAL_MS = 10;
@@ -410,6 +412,7 @@ export function configureSqliteWalMaintenance(
       if (
         checkpointed &&
         request.checkpointMode === "PASSIVE" &&
+        checkpointOwner.health?.state === "complete" &&
         (checkpointOwner.health?.walBytes ?? 0) > DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES
       ) {
         admit?.("transaction");
@@ -511,12 +514,14 @@ export function configureSqliteWalMaintenance(
       tick?.cancel();
       tick = undefined;
     };
+    let nextTickDelayMs = checkpointTickMs;
     const armTick = () => {
       if (!stopped && !tick && !scope.signal.aborted && !invalidated) {
+        const delayMs = nextTickDelayMs;
         tick = runInDetachedAsyncContext(() =>
           scope.schedule({
             id: `${maintenanceId}:tick`,
-            delayMs: checkpointTickMs,
+            delayMs,
             run: runTick,
           }),
         );
@@ -524,10 +529,19 @@ export function configureSqliteWalMaintenance(
     };
     const runTick = async () => {
       tick = undefined;
+      const startedAt = performance.now();
       await maintain();
       if (stopped) {
         return;
       }
+      const elapsedMs = performance.now() - startedAt;
+      nextTickDelayMs =
+        elapsedMs >= SLOW_SQLITE_WAL_CHECKPOINT_MS
+          ? Math.min(
+              MAX_SQLITE_WAL_CHECKPOINT_TICK_MS,
+              Math.max(checkpointTickMs, Math.round(elapsedMs * 20)),
+            )
+          : checkpointTickMs;
       const revision = readSqliteDatabaseWriteRevision(db);
       const completed =
         revision === undefined ? undefined : sharedCompletedCheckpoint(db, revision);
