@@ -253,7 +253,7 @@ docs/tools/image-generation.md	43
 docs/tools/progress-card.md	36
 docs/tools/show-widget.md	58
 docs/tools/skill-workshop.md	35
-docs/tools/skills.md	74
+docs/tools/skills.md	50
 docs/tools/slash-commands.md	67
 docs/tools/subagents/operations.md	39
 docs/tools/subagents/tool-reference.md	47
