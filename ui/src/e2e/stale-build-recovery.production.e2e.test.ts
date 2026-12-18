@@ -43,7 +43,6 @@ const suite = createControlUiE2eSuite({
       }
       await buildProductionControlUiE2e(obsoleteRoot, "obsolete-protocol-build", {
         protocolVersion: PROTOCOL_VERSION + 1,
-        // The obsolete client proves protocol recovery; current production assets retain compression.
         precompressAssets: false,
       });
       const obsoleteSidecars = (
