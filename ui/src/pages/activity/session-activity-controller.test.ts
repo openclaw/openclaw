@@ -326,6 +326,21 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("reuses qualified recap keys only for the matching agent", async () => {
+    const first = row();
+    const second = row(first.key, { agentId: "work", sessionId: "other" });
+    await startBackfill([first, second]);
+    held.resolve(updating(row(first.key, { agentId: undefined })));
+    await waitForSummary(0, "updating");
+    expect(controller.result!.sessions[1]!.activitySummary?.state).toBe("stale");
+
+    const stringify = vi.spyOn(JSON, "stringify");
+    await controller.load(client, filters, "query", true);
+    expect(stringify).not.toHaveBeenCalledWith([first.agentId, first.key]);
+    stringify.mockRestore();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("forgets only the missing recap attempt when stale rows return unchanged", async () => {
     const kept = row();
     const returning = row("agent:main:returning");
