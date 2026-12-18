@@ -1,11 +1,10 @@
 import { deserialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as brokerReply from "../../infra/sqlite-worker-broker-reply.js";
 import * as operationAdmission from "../../infra/sqlite-worker-operation-admission.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
@@ -242,18 +241,14 @@ it.each(
 );
 
 it("joins accepted ledger work before close and refuses the retired store", async () => {
-  const arrived = createDeferredCore<() => void>();
+  const arrived = createTestCheckpoint<() => void>();
   const replySpy = interceptLedgerReply(
     (value) => isRecord(value) && value.kind === "claimed",
     (deliver) => arrived.resolve(deliver),
   );
   const retired = store;
   const pending = retired.begin(input);
-  const deliver = await awaitGateBeforeSettlement(
-    arrived.promise,
-    pending,
-    "ledger settled before its reply",
-  );
+  const deliver = await arrived.waitBefore(pending, "ledger settled before its reply");
   const closing = closeStateDatabaseForTest();
   try {
     deliver();

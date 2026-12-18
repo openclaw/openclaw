@@ -119,11 +119,6 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    reason = "service-pins-release";
-    const pin = await checkGatewayReleasePin(params.prefix, env);
-    if (pin) {
-      return { ok: false, ...pin };
-    }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
     const node = params.node ?? process.execPath;

@@ -34,6 +34,8 @@ export type ProfileSource = readonly [
         provider: string;
         task: "speech-synthesis";
         voice?: false;
+        wireModelId?: string;
+        prompt?: true;
         classId?: string;
         speed?: readonly [number, number];
         language?: true;
