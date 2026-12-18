@@ -43,6 +43,7 @@ import {
   registerAgentTurnSourceAdmission,
 } from "./agent-turn-source-admission.js";
 import type { AgentTurnStartRequest } from "./agent-turn-start-request.types.js";
+import { isPeerSessionInput } from "./peer-input.js";
 
 export function createAgentTurnService(
   { context, isWebchatConnect }: Pick<GatewayRequestHandlerOptions, "context" | "isWebchatConnect">,
@@ -398,7 +399,10 @@ export function createAgentTurnService(
                   ? normalizeOptionalString(principal?.internal?.pluginRuntimeOwnerId)
                   : undefined,
               expectedExistingSessionId,
-              peerInput: preflight.inputProvenance?.sourceTool === "sessions_send",
+              peerInput: isPeerSessionInput({
+                sourceTool: preflight.inputProvenance?.sourceTool,
+                subagentResume: readInProcessSubagentResume(principal?.internal),
+              }),
               requestedSessionId,
               fallbackSessionId,
             });
