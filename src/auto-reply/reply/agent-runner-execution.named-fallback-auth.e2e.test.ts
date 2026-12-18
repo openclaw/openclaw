@@ -131,20 +131,25 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "materializes linked reply auth at the selected model endpoint (compatible=%s)",
-  async (compatible) => {
+it.each([
+  { topology: "different-provider", compatible: false },
+  { topology: "different-provider", compatible: true },
+  { topology: "same-provider", compatible: false },
+])(
+  "materializes linked reply auth at the $topology model endpoint (compatible=$compatible)",
+  async ({ topology, compatible }) => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "reply-model-account-" },
       async (fixture) => {
         await useProductionEmbeddedRunExecutionParamsForTest();
-        const primary = "reply-primary";
+        const primaryCredentialProvider = "reply-primary";
         const routed = "reply-routed";
-        const selected = primary + ":linked";
+        const primary = topology === "same-provider" ? routed : primaryCredentialProvider;
+        const selected = primaryCredentialProvider + ":linked";
         const named = routed + ":named";
         const sharedEndpoint = "https://shared.example.test/v1";
         const backupEndpoint = compatible ? sharedEndpoint : "https://backup.example.test/v1";
-        const credentialProvider = compatible ? primary : routed;
+        const credentialProvider = compatible ? primaryCredentialProvider : routed;
         const automatic = credentialProvider + ":automatic";
         const expected = compatible ? selected : named;
         const definition = (id: string) => ({
@@ -168,7 +173,7 @@ it.each([false, true])(
           },
           models: {
             providers: {
-              [primary]: {
+              [primaryCredentialProvider]: {
                 api: "openai-completions",
                 auth: "api-key",
                 baseUrl: sharedEndpoint,
@@ -178,13 +183,20 @@ it.each([false, true])(
                 api: "openai-completions",
                 auth: "api-key",
                 baseUrl: sharedEndpoint,
-                models: [{ ...definition("backup"), baseUrl: backupEndpoint }],
+                models: [
+                  { ...definition("primary"), baseUrl: sharedEndpoint },
+                  { ...definition("backup"), baseUrl: backupEndpoint },
+                ],
               },
             },
           },
           auth: {
             order: {
-              [primary]: [primary + ":automatic", selected, ...(compatible ? [named] : [])],
+              [primaryCredentialProvider]: [
+                primaryCredentialProvider + ":automatic",
+                selected,
+                ...(compatible ? [named] : []),
+              ],
               [routed]: [routed + ":automatic", ...(!compatible ? [named] : [])],
             },
           },
@@ -194,10 +206,14 @@ it.each([false, true])(
         await fixture.writeAuthProfiles({
           version: 1,
           profiles: {
-            [selected]: { type: "api_key", provider: primary, key: "synthetic-linked" },
-            [primary + ":automatic"]: {
+            [selected]: {
               type: "api_key",
-              provider: primary,
+              provider: primaryCredentialProvider,
+              key: "synthetic-linked",
+            },
+            [primaryCredentialProvider + ":automatic"]: {
+              type: "api_key",
+              provider: primaryCredentialProvider,
               key: "synthetic-primary-automatic",
             },
             [routed + ":automatic"]: {
@@ -234,9 +250,9 @@ it.each([false, true])(
           plugins: [
             {
               id: "reply-endpoint-fixture",
-              providers: [primary, routed],
+              providers: [primaryCredentialProvider, routed],
               providerAuthAliases: {
-                [routed]: { provider: primary, baseUrls: [sharedEndpoint] },
+                [routed]: { provider: primaryCredentialProvider, baseUrls: [sharedEndpoint] },
               },
             },
           ],

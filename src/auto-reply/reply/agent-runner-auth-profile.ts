@@ -1,6 +1,6 @@
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import {
-  providersShareAuthScope,
+  resolveProviderIdForAuth,
   type ProviderAuthAliasLookupParams,
 } from "../../agents/provider-auth-aliases.js";
 import type { FollowupRun } from "./queue.js";
@@ -15,16 +15,23 @@ export function resolveRunAuthProfile(
     authProfileId: requestedAuthProfileId,
     authProfileIdSource,
   } = run;
-  const aliasParams = {
-    config: resolveModelProviderAuthConfig({
-      config: params?.config ?? run.config,
-      provider,
-      modelId: params?.model ?? run.model,
+  const resolveAuthScope = (
+    candidateProvider: string,
+    model: string,
+    config: ProviderAuthAliasLookupParams["config"],
+  ) =>
+    resolveProviderIdForAuth(candidateProvider, {
+      config: resolveModelProviderAuthConfig({
+        config,
+        provider: candidateProvider,
+        modelId: model,
+        workspaceDir: run.workspaceDir,
+      }),
       workspaceDir: run.workspaceDir,
-    }),
-    workspaceDir: run.workspaceDir,
-  };
-  const sharesAuthScope = providersShareAuthScope(provider, primaryProvider, aliasParams);
+    });
+  const sharesAuthScope =
+    resolveAuthScope(provider, params?.model ?? run.model, params?.config ?? run.config) ===
+    resolveAuthScope(primaryProvider, run.model, run.config);
   const authProfileId = sharesAuthScope ? requestedAuthProfileId : undefined;
   return {
     authProfileId,

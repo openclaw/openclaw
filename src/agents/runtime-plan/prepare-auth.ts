@@ -225,8 +225,8 @@ export function resolveAgentRuntimeAuthPreparation(
   const sessionProfileId = input.sessionAuthProfileId?.trim();
   const profileProvider =
     sessionProfileId &&
-    (input.authProfileStore?.profiles[sessionProfileId]?.provider ??
-      input.config?.auth?.profiles?.[sessionProfileId]?.provider);
+    (input.config?.auth?.profiles?.[sessionProfileId]?.provider ??
+      input.authProfileStore?.profiles[sessionProfileId]?.provider);
   const sessionAuthProfileId =
     profileProvider &&
     normalizeProviderId(profileProvider) !== normalizeProviderId(input.provider) &&
