@@ -50,6 +50,7 @@ import {
   normalizeOpenAIRealtimeVoice,
   normalizeProviderConfig,
   requireOpenAIRealtimePlatformAuth,
+  resolveOpenAIRealtimeAutoResponse,
   resolveOpenAIRealtimeInputInterruption,
   resolveOpenAIRealtimePlatformAuth,
   resolveOpenAIQuicksilverBridgeAuth,
@@ -387,7 +388,7 @@ export function buildOpenAIRealtimeVoiceProvider(
             noise_reduction: { type: "near_field" },
             turn_detection: {
               type: "server_vad",
-              create_response: true,
+              create_response: resolveOpenAIRealtimeAutoResponse(),
               interrupt_response: resolveOpenAIRealtimeInputInterruption(),
               threshold: req.vadThreshold ?? config.vadThreshold,
               prefix_padding_ms: req.prefixPaddingMs ?? config.prefixPaddingMs,

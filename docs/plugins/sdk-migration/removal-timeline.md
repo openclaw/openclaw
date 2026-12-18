@@ -11,11 +11,12 @@ The dates and gates that govern when deprecated surfaces become removable. Part 
 
 `pnpm plugin-sdk:surface:check` enforces the latest stable release's committed
 typed public surface, independent of export-count budgets. Removing a shipped
-subpath or named export needs a covering `deprecated`, `removal-pending`, or
-`removed` compatibility record with a `removeAfter` date strictly before the
-current UTC date. A `removalGate` alone does not authorize removal. Packaged
-private runtime facades without a `types` export condition are not typed-public
-contracts and are excluded.
+subpath or named export needs a covering `deprecated` or `removed` record with a
+`removeAfter` date strictly before the current UTC date. A `removal-pending`
+date schedules owner review and keeps the subpath and its members protected. A
+`removalGate` alone does not authorize removal. Packaged private runtime facades
+without a `types` export condition are not typed-public contracts and are
+excluded.
 
 ## Removal timeline
 

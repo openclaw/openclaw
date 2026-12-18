@@ -32,6 +32,21 @@ listing itself is unavailable, the job writes a notice and fails.
 The replay uses the latest retained attempt, not a reconstruction of overwritten
 attempts. A quiet report does not prove main is green.
 
+## Lint phase timings
+
+Admitted native/Bun comparisons in CI include a stderr timing line keyed by the existing leaf ID:
+
+```text
+[oxlint:timing] id=core:0 native_ms=123 parity_ms=45
+```
+
+Both values are elapsed wall time in milliseconds, including subprocess startup
+and output draining. Parity time also includes diagnostic comparison. The line
+appears only when the native and Bun results match and the diagnostic evidence
+is complete. A missing line is not a zero-duration measurement. Diagnostic
+payloads, exit status and selected checks are unchanged; timings do not establish
+CPU use or billing savings.
+
 ## Watching pull request CI
 
 From a source checkout with an authenticated `gh` CLI, wait for one exact
@@ -225,7 +240,7 @@ failures follow the
 [failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures):
 matching signatures provide attribution; a job-name-only match still requires
 comparing the failed tests with the main run. The table does not waive a gate.
-See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
+See [failed CI test selection](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-tooling.md#rerun-failed-ci-tests)
 for run targets, non-Vitest jobs, and options.
 
 ### Recover an existing PR run first

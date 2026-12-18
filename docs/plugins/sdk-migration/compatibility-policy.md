@@ -127,9 +127,11 @@ descendant work.
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------- |
 | Unbound `AgentHarnessSessionDeletionMutation` callbacks | `createNativeSessionCommitFinalizer` from `openclaw/plugin-sdk/agent-harness-session-runtime` for best-effort external cleanup | Jan 2027 |
 
-OpenClaw commits session deletion before it calls the opaque `commit` callback.
-It does not call `rollback` when that transaction fails. Legacy use warns once
-per plugin and callback family. A failed legacy callback logs a cleanup warning
+For durable deletion and context resets, the Gateway runs the opaque `commit`
+callback only after the worker confirms the change. It skips `rollback` because a
+failed transaction leaves the companion untouched. Offline maintenance,
+incognito deletion and incognito resets can still roll back. Each hook warns
+once per plugin per process; worker adaptation warns separately. A failed legacy callback logs a cleanup warning
 and does not undo the deletion. A process exit after the commit can leave
 cleanup unfinished, so cleanup must tolerate an absent session and be safe to
 retry. For reversible plugin-state changes that must settle with session
@@ -143,6 +145,13 @@ deletion, use the native session binding lifecycle.
 | `openclaw/plugin-sdk/sandbox.resolveSandboxRuntimeStatus`                                        | Deprecated (Later). Await `resolveSandboxRuntimeStatusAsync`, or call `resolvePreparedSandboxRuntimeStatus` with a selected full session entry (or `null` for known absence). Warns once per plugin as `sandbox-runtime-status`.                                                      |
 | Old transcript lock functions, `prepareMessageAfterIdempotencyCheck`, `beforeFreshMessageCommit` | Jan 2027. Records `transcript-lock-sync-message-preparation` and `transcript-strict-sync-message-preparation`. Use [`preparation.prepareMessage`, `preparation.source`, and `withSessionTranscriptWrite`](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation). |
 | `text-chunking` `isInsideCode`                                                                   | Accepts positional `CodeRegion` inputs with `start` and `end`. `findCodeRegions` results also carry `block` metadata; your own ranges do not need it.                                                                                                                                 |
+
+Mark runtime context on text messages with `runtimeContext: {}`; the object
+marks context even without `retained`. Map `runtimeContextCarrierRetained` to
+`runtimeContext.retained`; the old retention flag alone does not mark context.
+Workers through 2026.9.35 need `runtimeContextCarrier: true` and 2026.10.1 reads
+either, so write both while the [plugin API floor](/plugins/manifest/package-json)
+includes 2026.9.7.
 
 For new question integrations, declare native question input through
 [`agentPrompt.questionInputMode`](/plugins/sdk-channel-plugins#what-your-plugin-owns)
@@ -257,18 +266,21 @@ caller authority are still required at the effect. Custom released service
 objects keep their own compatibility contracts; the built-in Gateway never falls
 back to native SQL. See [placement preparation](/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
 
-These share the `github-publication` warning budget and keep their synchronous
-results until the same removal gate:
+`read(requestId)` and `personalStatus(...)` also throw; await `readAsync` and
+`personalStatusAsync` with the same arguments. Each method in the
+`github-publication` warning family warns once per plugin per Gateway process.
+These deprecated methods keep their synchronous results until the same removal
+gate:
 
-| Deprecated                                                            | Replacement                                       |
-| --------------------------------------------------------------------- | ------------------------------------------------- |
-| GitHub publication opaque requester and synchronous lifecycle methods | V2 request and lifecycle methods                  |
-| `personalStatus`                                                      | `await personalStatusAsync(...)` (same arguments) |
-| Managed OAuth `cancelAuthorization`, `retireProfile`                  | `cancelAuthorizationAsync`, `retireProfileAsync`  |
-| Personal OAuth `cancelAuthorization`, `disconnect`                    | `cancelAuthorizationAsync`, `disconnectAsync`     |
+| Deprecated                                                            | Replacement                                      |
+| --------------------------------------------------------------------- | ------------------------------------------------ |
+| GitHub publication opaque requester and synchronous lifecycle methods | V2 request and lifecycle methods                 |
+| Managed OAuth `cancelAuthorization`, `retireProfile`                  | `cancelAuthorizationAsync`, `retireProfileAsync` |
+| Personal OAuth `cancelAuthorization`, `disconnect`                    | `cancelAuthorizationAsync`, `disconnectAsync`    |
 
 Follow the [V2 request and lifecycle migration](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations)
-for required host capabilities and callback ordering.
+for required host capabilities and callback ordering. The placement reader
+warning policy stays separate.
 
 ### Approval callback timing
 
@@ -404,20 +416,22 @@ Legacy observers and visibility callbacks emit migration warnings.
 
 ### Mention Inbox persistence
 
-The `mention-inbox-sync-persistence` record keeps these TypeScript signatures
-until their announced stable removal release. Their native synchronous
-persistence adapters were retired on October 11, 2026.
+The `mention-inbox-sync-persistence` record keeps these five TypeScript
+signatures until their announced stable removal release. Their native
+synchronous persistence adapters were retired in October 2026.
 
-| Deprecated                                 | Behavior now                                                                                                                        | Replacement                                                     |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `mentionInbox.list(client)`                | Returns `UNAVAILABLE` with migration guidance                                                                                       | `listAsync` with its synchronous result-publication callback    |
-| `mentionInbox.dismiss(client, ids)`        | Returns `UNAVAILABLE` with migration guidance                                                                                       | `dismissAsync` with its synchronous result-publication callback |
-| `mentionInbox.invalidate(sessionKey)`      | Throws with the same guidance                                                                                                       | `await invalidateAsync`                                         |
-| `mentionInbox.recordCommittedInput(input)` | Queues the write after any enclosing transaction commits; rollback discards it. Abrupt termination can lose an accepted submission. | `await recordCommittedInputAsync`                               |
+| Deprecated                                 | Behavior now                                                                                                                                                                                         | Replacement                                                        |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `mentionInbox.validateRecipients(...)`     | Still validates recipients synchronously                                                                                                                                                             | `await validateRecipientsAsync`; check `result.ok`                 |
+| `mentionInbox.list(client)`                | Returns `UNAVAILABLE` with migration guidance                                                                                                                                                        | `listAsync` with its synchronous result-publication callback       |
+| `mentionInbox.dismiss(client, ids)`        | Returns `UNAVAILABLE` with migration guidance                                                                                                                                                        | `dismissAsync` with its synchronous result-publication callback    |
+| `mentionInbox.invalidate(sessionKey)`      | Throws with the same guidance                                                                                                                                                                        | `await invalidateAsync`                                            |
+| `mentionInbox.recordCommittedInput(input)` | Defers only during a managed transaction on the Inbox database connection (rollback there discards it); otherwise queues immediately. Orderly shutdown drains the queue; an abrupt exit can lose it. | `await recordCommittedInputAsync` after the source message commits |
 
-Rejected calls do not read, change, or schedule database work. Legacy calls
-emit one `DEP_SESSION_PERSISTENCE` warning per plugin and capability family per
-process. Awaited operations keep exact-ID matching and finish persistence before
+`list`, `dismiss`, and `invalidate` do not read, change, or schedule database
+work. Legacy calls emit one `DEP_SESSION_PERSISTENCE` warning per plugin and
+capability family per process, with one SDK-level family warning for unscoped
+calls. Awaited operations keep exact-ID matching and finish persistence before
 they resolve. See [awaited Mention Inbox operations](/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations).
 
 ### Personal model-account control plane
@@ -835,10 +849,16 @@ Discord packages also import `createLegacyCompatChannelDmPolicy` and
 `openclaw/plugin-sdk/setup-runtime`.
 
 These exports stay as deprecated runtime compatibility adapters. New and
-republished plugins should own their config schemas and setup policy locally,
-using generic primitives from `channel-config-schema` and `setup-runtime`. The
-exports can be removed only after the minimum supported published package
-versions no longer import them.
+republished plugins should own their config schemas and setup policy locally:
+
+| Deprecated                               | Replacement                                                                 |
+| ---------------------------------------- | --------------------------------------------------------------------------- |
+| Channel-specific config schemas          | `buildChannelConfigSchema` from `openclaw/plugin-sdk/channel-config-schema` |
+| `createLegacyCompatChannelDmPolicy`      | `createChannelDmPolicy` from `openclaw/plugin-sdk/channel-dm-policy`        |
+| `promptLegacyChannelAllowFromForAccount` | `promptResolvedAllowFrom` from `openclaw/plugin-sdk/setup-runtime`          |
+
+Keep all six exports until the minimum supported published versions of these
+plugins no longer import them.
 
 ### Channel setup input field compatibility
 

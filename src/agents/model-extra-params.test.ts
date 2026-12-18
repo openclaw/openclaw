@@ -37,6 +37,23 @@ function classify(config: OpenClawConfig) {
     modelId: "fixture-model",
   });
 }
+it("keeps canonical request params ahead of an undeclared doubled spelling", () => {
+  const config = {
+    agents: {
+      defaults: {
+        models: {
+          "openrouter/auto": { params: { streaming: false } },
+          "openrouter/openrouter/auto": { params: { streaming: true, temperature: 0.8 } },
+        },
+      },
+    },
+  };
+  expect(
+    resolveModelExtraParamSources({ config, provider: "openrouter", modelId: "openrouter/auto" })
+      .modelParams,
+  ).toEqual({ streaming: false });
+});
+
 it("keeps repetition recovery local to the selected model and agent, outside provider parameters", () => {
   const read = (config: OpenClawConfig, id = "fixture-model", agentId = "fixture") =>
     resolveModelExtraParamSources({ config, provider: "openai", modelId: id, agentId });

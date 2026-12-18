@@ -271,9 +271,13 @@ jobs:
           retention-days: 7
 
   shell-installer:
-    name: npm shell installer / native systemd
+    name: npm shell installer / native systemd (${{ matrix.scenario }})
     if: inputs.shell_installer_ref != ''
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [snapshots, resident]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -282,6 +286,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/e2e/install-cli-stopped-systemd.sh
+            scripts/e2e/install-npm-resident-systemd.sh
             scripts/e2e/lib/prepublish-plugin-registry.sh
             scripts/e2e/lib/plugins/npm-registry-server.mjs
             scripts/prepublish-plugin-registry-artifact.mjs
@@ -300,7 +305,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -319,8 +324,9 @@ jobs:
           run-id: ${{ fromJSON(inputs.prepublish_plugin_registry_json).prepublishPluginRegistryArtifactRunId }}
           digest-mismatch: error
           merge-multiple: true
-      - name: Upgrade running and stopped systemd snapshots
+      - name: Exercise native shell installer
         env:
+          INSTALLER_SCENARIO: ${{ matrix.scenario }}
           CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
           CANDIDATE_FILE_NAME: ${{ inputs.candidate_file_name || 'openclaw-candidate.tgz' }}
           REGISTRY_IDENTITY_JSON: ${{ inputs.prepublish_plugin_registry_json }}
@@ -347,4 +353,4 @@ jobs:
             )
           fi
           sudo env -i PATH="$PATH" "${registry_env[@]}" bash scripts/e2e/install-cli-stopped-systemd.sh \
-            --vm "$package" "$installer"
+            --vm "$package" "$installer" "$INSTALLER_SCENARIO"
