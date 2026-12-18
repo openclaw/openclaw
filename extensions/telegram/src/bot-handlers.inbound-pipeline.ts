@@ -43,7 +43,6 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  getTelegramTextParts,
   resolveTelegramBotHasTopicsEnabled,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
@@ -51,7 +50,10 @@ import {
   TelegramPairingStoreReadError,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
-import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
+import {
+  resolveTelegramCommandIngressAuthorization,
+  resolveTelegramCommandText,
+} from "./ingress.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
 
@@ -223,15 +225,22 @@ export function createTelegramInboundPipeline({
           ? threadSpec.id
           : undefined;
 
+      const botUsername = syntheticContext.me?.username;
       // Forwarded text is someone else's: it never stops, steers or jumps the sender's queue.
       const messageText = normalizedMsg.forward_origin
         ? ""
-        : getTelegramTextParts(normalizedMsg).text;
-      const botUsername = syntheticContext.me?.username;
+        : resolveTelegramCommandText({
+            msg: normalizedMsg,
+            botUsername,
+            nativeCommandNames: handlerParams.nativeCommandNames,
+          });
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
+      const rawText = normalizedMsg.forward_origin
+        ? undefined
+        : (normalizedMsg.text ?? normalizedMsg.caption);
       const bypassTextBuffer =
-        isTelegramControlLaneText({ rawText: messageText, botUsername }) ||
-        isBtwRequestText(messageText, { botUsername });
+        isTelegramControlLaneText({ rawText, botUsername }) ||
+        isBtwRequestText(rawText, { botUsername });
       const abortControlAuthorized =
         isAbortControlMessage && senderId
           ? resolveTelegramCommandIngressAuthorization({

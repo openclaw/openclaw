@@ -12,6 +12,7 @@ import {
 } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetPermissionCeiling } from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -927,4 +928,192 @@ it("recovers a current owner certificate independently of the linked profile's r
     } finally {
       setOpenClawIdTunnelPrincipalLookup(undefined);
     }
+  }));
+
+it.for([true, false])(
+  "resumes a run from a restricted sender under its saved ceiling (ceiling=%s)",
+  (restricted) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = restartConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const target = { agentId: "main", sessionKey: "agent:main:ceiling-resume" };
+      replaceSessionEntrySync(target, {
+        sessionId: "ceiling-resume",
+        updatedAt: 110,
+        lifecycleRunId: "predecessor",
+        startedAt: 110,
+      });
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: {
+          sourceRunId: "predecessor",
+          operatorSource: restricted
+            ? { ...recordedRestartSource, permissionCeiling: "workspace" }
+            : recordedRestartSource,
+        },
+      });
+      const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+        id: "ceiling-resume-input",
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+        cancel: () => false,
+      });
+      try {
+        await resumeMarkedSessions({
+          context: {
+            ...createContext([], () => cfg),
+            restartResumeWindows: { main: [{ startedAt: 100, endedAt: 200 }] },
+          },
+          signal: new AbortController().signal,
+          log: { warn() {} },
+        });
+        expect(enqueue).toHaveBeenCalledOnce();
+        const resumed = enqueue.mock.calls[0]![1].expectedTarget!;
+        expect(readSessionEventTargetPermissionCeiling(resumed)).toBe(
+          restricted ? "workspace" : undefined,
+        );
+        expect(resumed.toolsAllow).toBeUndefined();
+      } finally {
+        enqueue.mockRestore();
+      }
+    }),
+);
+
+it.each([
+  { label: "delivered", states: ["delivered"] as const, suppresses: true },
+  { label: "suppressed", states: ["suppressed"] as const, suppresses: false },
+  { label: "unknown", states: ["unknown"] as const, suppresses: true },
+  { label: "prepared (not yet queued)", states: ["prepared"] as const, suppresses: false },
+  {
+    label: "mixed delivered and prepared",
+    states: ["delivered", "prepared"] as const,
+    suppresses: false,
+  },
+  {
+    label: "mismatched sourceRunId",
+    states: ["delivered"] as const,
+    sourceRunId: "other-run",
+    suppresses: false,
+  },
+])(
+  "suppresses restart resume only when every pending final delivery for the interrupted run left prepared ($label)",
+  ({ states, sourceRunId, suppresses }) => {
+    const runId = "run-final-dedupe";
+    const marker = { sourceRunId: runId };
+    const resolved = resolveStartupRestartMarker(
+      {
+        sessionId: "session-final-dedupe",
+        updatedAt: 100,
+        status: "killed",
+        lastRunId: runId,
+        resumeAfterRestart: marker,
+        pendingFinalDelivery: {
+          kind: "transport-only",
+          intentId: "intent-final-dedupe",
+          sourceRunId: sourceRunId ?? runId,
+          createdAt: 100,
+          deliveries: states.map((state, index) => ({ id: `delivery-${index}`, state })),
+        },
+      },
+      true,
+      { parked: undefined, skip: undefined, windows: undefined },
+    );
+    if (suppresses) {
+      expect(resolved.marker).toBeUndefined();
+      expect(resolved.reason).toBe("reply-completed");
+    } else {
+      expect(resolved.marker).toEqual(marker);
+      expect(resolved.reason).toBeUndefined();
+    }
+  },
+);
+
+it("suppresses orphaned-run resume even when a superseded admitted marker from an earlier run is present", () => {
+  const resolved = resolveStartupRestartMarker(
+    {
+      sessionId: "session-orphaned-dedupe",
+      updatedAt: 100,
+      lifecycleRunId: "run-orphan-b",
+      resumeAfterRestart: {
+        sourceRunId: "run-admitted-a",
+        admittedSource: { kind: "unavailable", reason: "no-source" },
+      },
+      pendingFinalDelivery: {
+        kind: "transport-only",
+        intentId: "intent-orphan-b",
+        sourceRunId: "run-orphan-b",
+        createdAt: 100,
+        deliveries: [{ id: "delivery-0", state: "queued" }],
+      },
+    },
+    true,
+    { parked: undefined, skip: undefined, windows: undefined },
+  );
+  expect(resolved.marker).toBeUndefined();
+  expect(resolved.orphanedRun).toBe("run-orphan-b");
+  expect(resolved.reason).toBe("reply-completed");
+});
+
+it("settles reply-completed runs as done with abortedLastRun=false in the session store", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const activeTarget = {
+      agentId: "main",
+      sessionKey: "agent:main:reply-completed-active",
+      sessionId: "reply-completed-active",
+    };
+    const killedTarget = {
+      agentId: "main",
+      sessionKey: "agent:main:reply-completed-killed",
+      sessionId: "reply-completed-killed",
+    };
+    replaceSessionEntrySync(activeTarget, {
+      sessionId: activeTarget.sessionId,
+      updatedAt: 100,
+      startedAt: 100,
+      lifecycleRunId: "run-active-done",
+      lastRunId: "run-active-done",
+      resumeAfterRestart: { sourceRunId: "run-active-done" },
+      pendingFinalDelivery: {
+        kind: "transport-only",
+        intentId: "intent-active-done",
+        sourceRunId: "run-active-done",
+        createdAt: 100,
+        deliveries: [{ id: "delivery-0", state: "delivered" }],
+      },
+    });
+    replaceSessionEntrySync(killedTarget, {
+      sessionId: killedTarget.sessionId,
+      updatedAt: 100,
+      status: "killed",
+      abortedLastRun: true,
+      lastRunId: "run-killed-done",
+      pendingFinalDelivery: {
+        kind: "transport-only",
+        intentId: "intent-killed-done",
+        sourceRunId: "run-killed-done",
+        createdAt: 100,
+        deliveries: [{ id: "delivery-0", state: "queued" }],
+      },
+    });
+    replaceSessionEntrySync(killedTarget, {
+      ...loadExactSessionEntry(killedTarget)!.entry,
+      resumeAfterRestart: { sourceRunId: "run-killed-done" },
+    });
+    using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+    const savedActive = loadExactSessionEntry(activeTarget)?.entry;
+    expect(savedActive?.resumeAfterRestart).toBeUndefined();
+    expect(savedActive?.status).toBe("done");
+    expect(savedActive?.abortedLastRun).toBe(false);
+    expect(savedActive?.lifecycleRunId).toBeUndefined();
+    const savedKilled = loadExactSessionEntry(killedTarget)?.entry;
+    expect(savedKilled?.resumeAfterRestart).toBeUndefined();
+    expect(savedKilled).toMatchObject({ status: "done", abortedLastRun: false });
   }));

@@ -37,12 +37,14 @@ export function assertProfilesAreNotDelegated(db: EngineConnection, profileIds: 
 }
 
 export function ensureDelegatedUserProfile(
-  input: DelegatedUserIdentity,
+  input: DelegatedUserIdentity & { defaultDisplayName?: string },
   options: UserProfileMutationOptions,
 ) {
   if (input.authority !== delegatedProfileAuthority || !isDelegatedUserSubject(input.subject)) {
     throw new Error("Invalid delegated user identity");
   }
+  const generatedName = `OCE user ${input.subject.slice(-8)}`;
+  const displayName = input.defaultDisplayName ?? generatedName;
   ensureUserProfilesSchema(options);
   return runUserProfileWriteTransaction(
     ({ db }) => {
@@ -60,15 +62,21 @@ export function ensureDelegatedUserProfile(
         if (profile.id !== binding.profile_id) {
           throw new Error("Delegated profile binding was merged");
         }
+        if (profile.display_name === generatedName && displayName !== generatedName) {
+          const update = { display_name: displayName, updated_at: Date.now() };
+          options.mutation?.before(db, profile.id);
+          executeSqliteQuerySync(
+            db,
+            kysely.updateTable("user_profiles").set(update).where("id", "=", profile.id),
+          );
+          options.mutation?.publish(profile.id);
+          publishUserProfilesChange(db, profile.id);
+          return toUserProfile({ ...profile, ...update });
+        }
         return toUserProfile(profile);
       }
       const now = Date.now();
-      const profile = insertUserProfile(
-        db,
-        `OCE user ${input.subject.slice(-8)}`,
-        now,
-        options.mutation,
-      );
+      const profile = insertUserProfile(db, displayName, now, options.mutation);
       executeSqliteQuerySync(
         db,
         kysely.insertInto("user_profile_identities").values({

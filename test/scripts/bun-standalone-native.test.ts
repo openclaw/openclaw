@@ -1343,7 +1343,7 @@ try { exports.getLoadablePath(); } catch (error) { console.error(error.code); pr
 
   it("preserves the separate Copilot runtime contract and package search paths", () => {
     const { root, pkg, writeManifest } = fixture();
-    const platformName = "@github/copilot-sdk-darwin-arm64";
+    const platformName = "@microsoft/copilot-sdk-darwin-arm64";
     const runtime = pkg(
       platformName,
       {},
@@ -1361,11 +1361,11 @@ try { exports.getLoadablePath(); } catch (error) { console.error(error.code); pr
       },
     );
     const sdk = pkg(
-      "@github/copilot-sdk",
+      "@microsoft/copilot-sdk",
       { optionalDependencies: { [platformName]: "1.0.0" } },
       { "dist/runtimeArtifacts.js": "export const url = import.meta.url;" },
     );
-    writeManifest({ dependencies: { "@github/copilot-sdk": "1.0.0" } });
+    writeManifest({ dependencies: { "@microsoft/copilot-sdk": "1.0.0" } });
     const adapter = nativeAdapter(root, "darwin");
     adapter.transform({
       filename: path.join(sdk, "dist/runtimeArtifacts.js"),
@@ -1376,7 +1376,7 @@ try { exports.getLoadablePath(); } catch (error) { console.error(error.code); pr
       path.join(destination, path.relative(root, sdk), "dist/runtimeArtifacts.js"),
       platformName,
     );
-    expect(search).toEqual([`${destination}/native/@github+copilot-sdk-darwin-arm64@1.0.0`]);
+    expect(search).toEqual([`${destination}/native/@microsoft+copilot-sdk-darwin-arm64@1.0.0`]);
     expect(
       context["__openclawStandaloneNativeResolvePaths"]("/external/plugin/index.js", platformName),
     ).toBeUndefined();

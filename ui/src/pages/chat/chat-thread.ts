@@ -157,6 +157,8 @@ const CHAT_ITEM_FIELDS = {
     "handoffDetail",
     "handoffMetric",
     "description",
+    "failure",
+    "files",
     "handoffBoundary",
     "activityBoundary",
     "startsTurn",

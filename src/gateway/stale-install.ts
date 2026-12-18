@@ -84,6 +84,7 @@ type InstallationObserver = {
   legacyTrialChecked?: boolean;
   legacyTrialCheck?: Promise<void>;
   recoverTrialHistory?: () => Promise<boolean>;
+  pluginMaintenanceRunning?: boolean;
 };
 
 const installationState = resolveGlobalSingleton<{
@@ -252,7 +253,9 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
       }
       const { announceReady, observeLegacyTrialReadiness, schedulePluginMaintenance } =
         await import("../update/gateway-trial.js");
-      await announceReady(observer.running.buildId).finally(schedulePluginMaintenance);
+      await announceReady(observer.running.buildId).finally(() =>
+        schedulePluginMaintenance(observer),
+      );
       observer.recoverTrialHistory = await observeLegacyTrialReadiness(
         observer.running.buildId,
         observer.root,

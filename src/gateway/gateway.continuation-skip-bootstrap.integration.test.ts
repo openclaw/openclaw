@@ -20,7 +20,7 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-it("continuation-skip keeps unchanged workspace bytes and sends an edited file on the next turn", async ({
+it("continuation-skip keeps the cached prefix and sends an edited file as an in-history update", async ({
   signal,
 }) => {
   const state = await createOpenClawTestState({
@@ -148,9 +148,14 @@ it("continuation-skip keeps unchanged workspace bytes and sends an edited file o
       );
       const edited = await turn("Which sentinel applies now?");
       const [editedSystemPrompt, ...editedHistory] = edited.input;
-      expect(JSON.stringify(editedSystemPrompt)).toContain(editedSentinel);
-      expect(JSON.stringify(editedSystemPrompt)).not.toContain(sentinel);
-      expect(JSON.stringify(editedHistory)).not.toContain(editedSentinel);
+      expect(editedSystemPrompt).toEqual(first.input[0]);
+      expect(editedHistory.slice(0, continuation.input.length - 1)).toEqual(appendedContext);
+      const updates = editedHistory
+        .map((item) => JSON.stringify(item))
+        .filter((item) => item.includes(editedSentinel));
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).toContain("System prompt update.");
+      expect(updates[0]).not.toContain("Which sentinel applies now?");
     } finally {
       try {
         await disconnectGatewayClient(client);

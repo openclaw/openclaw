@@ -36,7 +36,11 @@ import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
 import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
 import { steerTargetRunId } from "./stream-causal-boundary.ts";
-import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
+import type {
+  ChatContextHandoff,
+  CompactionStatus,
+  ProviderPolicyNotice,
+} from "./tool-stream-contract.ts";
 
 const chatSessionProjections = new WeakMap<
   object,
@@ -65,6 +69,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
     compactionStatus?: CompactionStatus | null;
     compactionClearTimer?: number | null;
     providerPolicyNotice?: ProviderPolicyNotice | null;
+    chatContextHandoff?: ChatContextHandoff | null;
   };
 
 function resetCompactionProjection(owner: ChatSessionProjectionOwner): void {
@@ -544,6 +549,7 @@ export function publishChatSessionProjection(
     if (sessionChanged) {
       owner.chatReasoning = null;
       owner.providerPolicyNotice = null;
+      owner.chatContextHandoff = null;
     }
     if (
       sessionChanged ||
@@ -965,6 +971,7 @@ export function reduceChatSessionProjection(
     delete owner.chatHistoryCursor;
     resetCompactionProjection(owner);
     owner.providerPolicyNotice = null;
+    owner.chatContextHandoff = null;
   }
   const initialIndex = initialRunId
     ? projection.entries.findIndex((entry) => entry.pending && entry.pendingRunId === initialRunId)

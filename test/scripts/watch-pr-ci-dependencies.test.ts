@@ -138,6 +138,7 @@ console.log("fallback and local resolution OK");
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    FORCE_COLOR: undefined,
     NODE_OPTIONS: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,
     OPENCLAW_PR_LOCK_NOTIFY_FD: "",

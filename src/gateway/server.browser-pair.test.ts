@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig, writeConfigFile } from "../config/io.js";
 import { signDevicePayload } from "../infra/device-identity.js";
 import {
@@ -441,13 +442,9 @@ describe("browser device-code pairing", () => {
       { deviceId: adminDeviceId, role: "operator" },
       () => true,
     );
-    const held = Promise.withResolvers<void>();
-    const locked = Promise.withResolvers<void>();
-    const holder = withDevicePairingLock(async () => {
-      locked.resolve();
-      await held.promise;
-    }, "browser-pair-authority-test");
-    await locked.promise;
+    const lockedGate = createEnteredGate();
+    const holder = withDevicePairingLock(lockedGate.wait, "browser-pair-authority-test");
+    await lockedGate.entered;
     const approval = decideBrowserPairRequest({
       code,
       requestId,
@@ -460,7 +457,7 @@ describe("browser device-code pairing", () => {
       },
     });
     invalidateGatewayDeviceRevocation(gateway, adminDeviceId, "operator");
-    held.resolve();
+    lockedGate.release();
     await holder;
     await expect(approval).rejects.toThrow("Gateway requester authority changed");
     caller.release();

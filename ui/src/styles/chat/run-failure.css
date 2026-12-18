@@ -21,6 +21,10 @@
 .chat-run-failure--card {
   width: 480px;
 
+  & .lazy-view-error__detail {
+    font: inherit;
+  }
+
   & .chat-run-failure__body {
     padding: 15px var(--space-4);
     border: 1px solid var(--border);

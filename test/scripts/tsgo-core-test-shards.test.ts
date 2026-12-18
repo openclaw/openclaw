@@ -133,6 +133,12 @@ function compilerFixture(prefix: string, scripts: string[]) {
   for (const name of scripts) {
     f.write(`scripts/${name}`, fs.readFileSync(`scripts/${name}`, "utf8"));
   }
+  if (scripts.includes("check-tsgo-core-boundary.mts")) {
+    const source = "src/utils/run-with-concurrency.ts";
+    f.write(source, fs.readFileSync(source, "utf8"));
+    fs.mkdirSync(f.file("node_modules"), { recursive: true });
+    fs.symlinkSync(path.resolve("node_modules/p-map"), f.file("node_modules/p-map"), "dir");
+  }
   fs.symlinkSync(path.resolve("scripts/lib"), f.file("scripts/lib"), "dir");
   return {
     ...f,
@@ -640,13 +646,18 @@ export { sendReceipt };
       write(
         "node_modules/.bin/tsgo",
         `#!/usr/bin/env node
-const fs=require('node:fs'),{spawn}=require('node:child_process');
+const fs=require('node:fs'),{spawn,spawnSync}=require('node:child_process');
+if(process.argv.includes('--showConfig')) {
+  const result=spawnSync(${JSON.stringify(native)},process.argv.slice(2),{stdio:'inherit'});
+  process.exit(result.status ?? 1);
+}
+const index=${JSON.stringify(TSGO_CORE_GRAPHS.map(({ config }) => config))}.indexOf(process.argv[process.argv.indexOf('-p')+1]);
 const child=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>process.exit(0)); process.send('ready'); setInterval(()=>{},1000);"],{stdio:['ignore','ignore','ignore','ipc']});
 let terminating=false;
-const finish=()=>{if(terminating && (child.exitCode!==null || child.signalCode!==null)){fs.writeFileSync('compiler.joined','joined');process.exit(0);}};
+const finish=()=>{if(terminating && (child.exitCode!==null || child.signalCode!==null)){fs.writeFileSync('compiler-'+index+'.joined','joined');process.exit(0);}};
 child.once('exit',finish);
-process.on('SIGTERM',()=>{terminating=true;fs.writeFileSync('compiler.signal','SIGTERM');finish();});
-child.once('message',async()=>{child.disconnect();const {sendReceipt}=await import(${JSON.stringify(pathToFileURL(receiptClient).href)});fs.writeFileSync('compiler.pid',String(process.pid));fs.writeFileSync('descendant.pid',String(child.pid));sendReceipt(${JSON.stringify(root)},'ready');});
+process.on('SIGTERM',()=>{terminating=true;fs.writeFileSync('compiler-'+index+'.signal','SIGTERM');finish();});
+child.once('message',async()=>{child.disconnect();const {sendReceipt}=await import(${JSON.stringify(pathToFileURL(receiptClient).href)});fs.writeFileSync('compiler-'+index+'.pid',String(process.pid));fs.writeFileSync('descendant-'+index+'.pid',String(child.pid));sendReceipt(${JSON.stringify(root)},'ready-'+index);});
 setInterval(()=>{},1000);
 `,
       );
@@ -664,7 +675,7 @@ setInterval(()=>{},1000);
         },
       );
       try {
-        const readPids = () => {
+        const readPids = (index: number) => {
           const readPid = (name: string) => {
             const target = file(name);
             const pid = fs.existsSync(target) ? Number(read(name)) : Number.NaN;
@@ -673,12 +684,23 @@ setInterval(()=>{},1000);
             }
             return pid;
           };
-          return { compilerPid: readPid("compiler.pid"), descendantPid: readPid("descendant.pid") };
+          return {
+            index,
+            compilerPid: readPid(`compiler-${index}.pid`),
+            descendantPid: readPid(`descendant-${index}.pid`),
+          };
         };
-        const { compilerPid, descendantPid } = await withinTest(
+        const compilers = await withinTest(
           Promise.race([
-            fixtureReceipts.waitFor(root, "ready").then(readPids),
-            running.then(readPids),
+            Promise.all(
+              [0, 1].map(async (index) => {
+                await fixtureReceipts.waitFor(root, `ready-${index}`);
+                return readPids(index);
+              }),
+            ),
+            running.then(() => {
+              throw new Error("Boundary exited before both membership queries started");
+            }),
           ]),
           signal,
         );
@@ -690,9 +712,14 @@ setInterval(()=>{},1000);
           status: 143,
           stderr: expect.stringContaining("interrupted by SIGTERM"),
         });
-        expect([read("compiler.signal"), read("compiler.joined")]).toEqual(["SIGTERM", "joined"]);
-        expect([compilerPid, descendantPid].map(isProcessAlive)).toEqual([false, false]);
-        expect(() => process.kill(-compilerPid, 0)).toThrow();
+        for (const { index, compilerPid, descendantPid } of compilers) {
+          expect([read(`compiler-${index}.signal`), read(`compiler-${index}.joined`)]).toEqual([
+            "SIGTERM",
+            "joined",
+          ]);
+          expect([compilerPid, descendantPid].map(isProcessAlive)).toEqual([false, false]);
+          expect(() => process.kill(-compilerPid, 0)).toThrow();
+        }
       } finally {
         cancel.abort();
         await running;

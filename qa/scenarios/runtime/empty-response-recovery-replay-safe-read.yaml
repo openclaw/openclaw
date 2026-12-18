@@ -19,7 +19,7 @@ scenario:
     - The final visible reply contains the exact recovery marker.
     - The host-private recovery prompt never appears in the durable transcript.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts

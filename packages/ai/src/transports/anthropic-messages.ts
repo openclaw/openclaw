@@ -53,6 +53,9 @@ import {
   describeToolResultMediaPlaceholder,
   extractToolResultBlockText,
   extractToolResultText,
+  formatReplayToolCall,
+  formatReplayToolResult,
+  formatReplayToolResults,
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
 import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
@@ -199,7 +202,8 @@ export async function buildAnthropicRequest(
   );
   let toolProjection: AnthropicToolProjection | undefined;
   let eagerToolInputStreaming = false;
-  if (context.tools) {
+  const supportsTools = model.compat?.supportsTools !== false;
+  if (supportsTools && context.tools) {
     const tools = context.tools;
     eagerToolInputStreaming =
       !managed && (model.compat?.supportsEagerToolInputStreaming ?? model.provider !== "fireworks");
@@ -237,9 +241,10 @@ export async function buildAnthropicRequest(
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
-  const activeToolTurnAssistantIndex = replayThinkingEnabled
-    ? -1
-    : findActiveAnthropicToolTurnAssistantIndex(transformed);
+  const activeToolTurnAssistantIndex =
+    !supportsTools || replayThinkingEnabled
+      ? -1
+      : findActiveAnthropicToolTurnAssistantIndex(transformed);
   const convertMessage = async (
     msg: Context["messages"][number],
     i: number,
@@ -363,6 +368,10 @@ export async function buildAnthropicRequest(
           continue;
         }
         if (block.type === "toolCall") {
+          if (!supportsTools) {
+            blocks.push({ type: "text", text: formatReplayToolCall(block) });
+            continue;
+          }
           blocks.push({
             type: "tool_use",
             id: block.id,
@@ -393,7 +402,8 @@ export async function buildAnthropicRequest(
     }
     if (msg.role === "toolResult") {
       const toolResults: ToolResultBlockParam[] = [];
-      const errorImages: Array<TextBlockParam | ImageBlockParam> = [];
+      const textResults: string[] = [];
+      const trailingImages: Array<TextBlockParam | ImageBlockParam> = [];
       for (let j = i; j < end; j++) {
         const nextMsg = transformed.at(j);
         if (nextMsg?.role !== "toolResult") {
@@ -413,14 +423,43 @@ export async function buildAnthropicRequest(
           profile,
           nextMsg.isError,
         );
-        if (deferredImages?.length) {
-          errorImages.push(
+        if (supportsTools && deferredImages?.length) {
+          trailingImages.push(
             {
               type: "text",
               text: `Images from failed tool call ${nextMsg.toolName} (${toolUseId}):`,
             },
             ...deferredImages,
           );
+        }
+        if (!supportsTools) {
+          const text =
+            typeof content === "string"
+              ? content
+              : content
+                  .filter((block) => block.type === "text")
+                  .map((block) => block.text)
+                  .join("\n");
+          textResults.push(
+            formatReplayToolResult(
+              toolUseId,
+              nextMsg.toolName,
+              nextMsg.isError ? `[tool error] ${text}` : text,
+            ),
+          );
+          const images = nextMsg.isError
+            ? deferredImages
+            : Array.isArray(content)
+              ? content.filter((block) => block.type === "image")
+              : undefined;
+          if (images?.length) {
+            // Text replay flattens parallel results. Keep each image group tied to its record.
+            trailingImages.push(
+              { type: "text", text: `Images from tool result #${textResults.length}:` },
+              ...images,
+            );
+          }
+          continue;
         }
         toolResults.push({
           type: "tool_result",
@@ -429,9 +468,18 @@ export async function buildAnthropicRequest(
           is_error: nextMsg.isError,
         });
       }
+      if (textResults.length) {
+        return {
+          role: "user",
+          content: [
+            { type: "text", text: formatReplayToolResults(textResults) },
+            ...trailingImages,
+          ],
+        };
+      }
       return {
         role: "user",
-        content: errorImages.length ? [...toolResults, ...errorImages] : toolResults,
+        content: trailingImages.length ? [...toolResults, ...trailingImages] : toolResults,
       };
     }
     return undefined;
@@ -449,6 +497,8 @@ export async function buildAnthropicRequest(
     allowEmptySignature,
     replayThinkingEnabled,
     inHistorySystemUpdates,
+    // The same immutable history can be replayed after model capabilities change.
+    supportsTools,
   ]);
   const activeProjectionKey = `${projectionKey}:active`;
   const canReuse = (message: Context["messages"][number]) =>
@@ -588,7 +638,7 @@ export async function buildAnthropicRequest(
     }
   }
 
-  if (options?.toolChoice) {
+  if (supportsTools && options?.toolChoice) {
     const normalizedToolChoice = normalizeAnthropicToolChoice(
       resolveClaudeHaiku55ModelIdentity(model) === undefined &&
         (mandatoryAdaptiveThinking ||
@@ -624,6 +674,9 @@ export async function prepareAnthropicRequest(
   applyAnthropicContextManagementToRequest(params, model, options, directApiKeyBetaHeader);
   const hooked = await applyAnthropicPayloadHook(params, model, options);
   params = hooked.params;
+  if (model.compat?.supportsTemperature === false) {
+    delete params.temperature;
+  }
   applyClaudeRequestContract(params, model);
   const betaHeader = resolveAnthropicRequestBetaHeader(params, directApiKeyBetaHeader);
   const headers =

@@ -24,6 +24,7 @@ export default defineSingleProviderPluginEntry({
     label: "Groq",
     docsPath: "/providers/groq",
     catalog: { liveModelDiscovery: true, discoveryMode: "strict" },
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: (ctx) => wrapGroqParsedReasoning(ctx.streamFn),
     wrapSimpleCompletionStreamFn: (ctx) => wrapGroqParsedReasoning(ctx.streamFn),
   },

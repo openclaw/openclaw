@@ -28,6 +28,11 @@ export type CompactionAccountingTarget = Readonly<
     Pick<InternalSessionEntry, "lifecycleRevision" | "activeWriterRunId">
 >;
 
+export type ReadOverflowSystemPrompt = (
+  model: Pick<Model, "provider" | "id" | "api" | "baseUrl">,
+  authProfileId?: string,
+) => string | undefined;
+
 export type EmbeddedContextAccountingEvent = Readonly<
   | { kind: "compaction"; tokensAfter: number | undefined }
   | { kind: "request"; contextTokens: number }
@@ -64,14 +69,16 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
   preparedTtsPreferences?: PreparedTtsPreferences;
-  assertModelInput?: (model: Pick<Model, "input">) => void;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
   onAttemptTerminalReplaced?: () => void;
   disableToolSearch?: true;
   sessionReadScopeKey?: string;
   requestedRouteResolution?: ModelFallbackRouteResolution;
-  onCompactionRequestBudget?: (budget: CompactionRequestBudget | undefined) => void;
+  onCompactionRequestBudget?: (
+    budget: CompactionRequestBudget | undefined,
+    readOverflowSystemPrompt?: ReadOverflowSystemPrompt,
+  ) => void;
   onCompactionAccounting?: (fact: CompactionAccountingFact | undefined) => void;
   onContextAccountingEvent?: (event: EmbeddedContextAccountingEvent) => void;
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;

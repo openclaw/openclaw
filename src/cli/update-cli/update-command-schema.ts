@@ -1,13 +1,17 @@
 import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
-import { resolveStateDir } from "../../config/paths.js";
+import { isNamedProfile, resolveStateDir } from "../../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import { NODE_SERVICE_KIND } from "../../daemon/constants.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
-import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
+import {
+  getScopedDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
@@ -38,6 +42,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
+import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   gitPinDowngradeRisk,
@@ -206,7 +211,11 @@ export async function previewUpdateCommand(params: {
         `Prepare package release ${target.packageInstallSpec ?? target.tag} ${firstRelease ? "under the state directory" : "beside the serving release"}`,
       );
       if (firstRelease) {
-        actions.push("Make the global openclaw command forward to the managed release launcher");
+        actions.push(
+          process.platform === "linux" && isNamedProfile(env)
+            ? "Leave the global openclaw command unchanged if this profile’s service uses its own launcher"
+            : "Make the global openclaw command forward to the managed release launcher",
+        );
       }
     } else if (target.packageAlreadyCurrent) {
       actions.push(
@@ -421,16 +430,19 @@ export async function preflightUpdateCommandSchemas(params: {
   } = params;
   let releaseTag: string | undefined;
   let sha: string | undefined;
+  let gitPin: string | undefined;
   if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
     const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
     releaseTag = resolveGitReleaseTag(opts);
-    sha = localGitCommit({
-      restart: shouldRestart,
-      channel: params.requestedChannel,
-      sha: opts.sha,
-    });
+    sha = opts.sha;
+    gitPin =
+      releaseTag ??
+      localGitCommit({
+        restart: shouldRestart,
+        channel: params.requestedChannel,
+        sha,
+      });
   }
-  const gitPin = releaseTag ?? sha;
   let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
@@ -488,6 +500,26 @@ export async function preflightUpdateCommandSchemas(params: {
           );
         }
       }
+      const installedContexts = candidateAdmissionChecks?.includes("database-schema")
+        ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
+        : admission.contexts;
+      if (opts.dryRun) {
+        const [{ discoverDatabases }, { resolveDatabaseEngineSelection }] = await Promise.all([
+          import("../../state/state-upgrade-databases.js"),
+          import("../../infra/database-engine/config.js"),
+        ]);
+        for (const context of installedContexts) {
+          await resolveDatabaseEngineSelection(context.config, context.env)
+            .then((selection) =>
+              withDatabaseEngineSelection(selection, () =>
+                discoverDatabases(resolveStateDir(context.env), context.config, context.env),
+              ),
+            )
+            .catch((error: unknown) =>
+              preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
+            );
+        }
+      }
       const target =
         updateInstallKind === "git"
           ? await inspectGitDryRunTargetSchemaVersions({
@@ -514,9 +546,6 @@ export async function preflightUpdateCommandSchemas(params: {
           "failureCode" in target && target.failureCode ? target.failureCode : undefined,
         );
       }
-      const installedContexts = candidateAdmissionChecks?.includes("database-schema")
-        ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
-        : admission.contexts;
       packageSchemaPreflight = await checkTargetDatabaseSchemasForContexts(
         target.schemaVersions,
         installedContexts,
@@ -615,25 +644,25 @@ export async function preflightUpdateCommandSchemas(params: {
         error.reason === "config-read-failed"
       ) {
         preflightNotes.push(error.message.replace(/^Update refused:/u, "Would refuse update:"));
-      } else {
-        await refuseUpdate(error.reason, error.message, error.failureFacts, error.recoverySteps);
-      }
-      packageSchemaPreflight = { incompatible: [], indeterminate: [] };
-      if (error instanceof UpdatePreMutationError && error.reason === "target-metadata-preflight") {
         preflightFailures.push({
           reason: error.reason,
           message: error.message,
           failureFacts: error.failureFacts,
+          ...(error.recoverySteps ? { recoverySteps: error.recoverySteps } : {}),
         });
+      } else {
+        await refuseUpdate(error.reason, error.message, error.failureFacts, error.recoverySteps);
       }
+      packageSchemaPreflight = { incompatible: [], indeterminate: [] };
     }
   }
-  if (!opts.dryRun && hasSchemaRefusal(packageSchemaPreflight)) {
-    await refuseUpdate(
-      "database-schema-preflight",
-      formatSchemaRefusalLines(packageSchemaPreflight).join("\n"),
-    );
-    return undefined;
+  if (hasSchemaRefusal(packageSchemaPreflight)) {
+    const message = formatSchemaRefusalLines(packageSchemaPreflight, opts.dryRun).join("\n");
+    if (!opts.dryRun) {
+      await refuseUpdate("database-schema-preflight", message);
+      return undefined;
+    }
+    preflightFailures.push({ reason: "database-schema-preflight", message });
   }
   return {
     packageSchemaPreflight,
@@ -667,6 +696,7 @@ export async function captureUpdateActivationSchemas(params: {
           env: params.env,
           timeoutMs: params.timeoutMs,
           includeRetainedAgentPaths: true,
+          preserveSourceArtifacts: isArtifactPreservingStateRead(),
           onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
         })
       : undefined;

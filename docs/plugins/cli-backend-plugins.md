@@ -259,7 +259,7 @@ only for behavior that really belongs to the backend.
 | `nativeToolMode`                   | Declare whether native tools are absent, always on, or host-selectable            |
 | `toolAvailabilityEnforcement`      | Declare whether exact tool caps are enforced in argv or execution staging         |
 | `projectNativeToolAuthority`       | Map the observed native tool list to standard OpenClaw capabilities for cron caps |
-| `sideQuestionToolMode`             | Declare disabled native tools for Side chat calls                                 |
+| `sideQuestionToolMode`             | Declare disabled native tools for side-question calls                             |
 | `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`             | Backend owns its own automatic compaction - OpenClaw defers                       |
 | `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
@@ -316,11 +316,15 @@ forward raw Git output or repository-controlled diagnostics.
 The host selects only workspaces admitted by this run and releases their bindings
 when the child hands back the checkout or its filesystem identity changes. The host binds the grant to the task, repository,
 owner-selected destination, and execution environment. Repository settings and
-plugin-local checks cannot authorize this host action. The legacy `execute`
-transport and `CliBackendExecuteContext` remain source-compatible but are
-deprecated. Migrate to `executeV2` and `CliBackendExecuteContextV2` to use the
-required host capability. No removal release has been assigned. Paired-node execution and
-manual compaction continue through the existing host-managed process path.
+plugin-local checks cannot authorize this host action.
+
+For a plugin transport, OpenClaw uses `executeV2` when both methods are present.
+Return `executeV2` from `prepareExecution` and implement `CliBackendExecuteV2`
+with `CliBackendExecuteContextV2` to use the host worktree capability.
+An existing plugin that returns only `execute` still runs. That method,
+`CliBackendExecute` and `CliBackendExecuteContext` are deprecated. No removal
+release has been assigned. Paired-node execution and manual compaction continue
+through the existing host-managed process path.
 
 Reusable transports receive a run-bound `liveSession` capability. Before creating
 an initial or replacement process, await `liveSession.restart()` unless the
@@ -409,12 +413,14 @@ standard basenames in `nativeExecutableNames`. Other native commands remain
 unverified.
 
 `ctx.executionMode` is `"agent"` for normal turns and `"side-question"` for
-ephemeral Side chat calls. Use it when the CLI needs different one-shot flags,
-such as disabling native tools, session persistence, or resume behavior for
-Side chat. If a backend normally has `nativeToolMode: "always-on"` but its
-side-question argv reliably disables those tools, also set
-`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when Side
-chat requires a no-tools CLI run.
+ephemeral one-shot calls such as isolated completions. Use it when the CLI
+needs different one-shot flags, such as disabling native tools, session
+persistence, or resume behavior. If a backend normally has
+`nativeToolMode: "always-on"` but its side-question argv reliably disables
+those tools, also set `sideQuestionToolMode: "disabled"`; otherwise OpenClaw
+refuses to run when a call requires a no-tools CLI run. `/btw` and Side chat
+fork the chat instead; they run on a CLI backend only when it declares
+`subscriptionAuthDispatch`.
 
 Set `nativeToolMode: "selectable"` only when the backend can disable every
 backend-native tool for an individual run. Restricted runs receive a shared

@@ -10,8 +10,7 @@ import {
 } from "../../scripts/lib/tsgo-core-test-shards.mts";
 
 const paths = [
-  "docs/.generated/config-baseline.counts.json",
-  "config/assertion-safety-baseline.txt",
+  "docs/.generated/config-baseline.sha256",
   "src/config/runtime-snapshot.ts",
   "test/system-agent-delegation-authority.e2e.test.ts",
   "ui/src/styles/layout.css",

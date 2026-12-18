@@ -280,7 +280,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   const renderOpenClawToolWorkflowHints =
     isOpenClawMainPromptSurface(promptSurface) && params.codeModeActive !== true;
 
-  const hasExec = availableTools.has("exec");
+  // Code Mode's visible exec runs JavaScript. Shell guidance requires a
+  // callable catalog binding as well as its visible JavaScript control.
+  const hasExec = params.codeModeActive
+    ? visibleTools.has("exec") && params.capabilityToolNames?.includes("exec") === true
+    : availableTools.has("exec");
   const hasProcess = availableTools.has("process");
   const hasGateway = availableTools.has("gateway");
   const hasOpenClaw = availableTools.has("openclaw");

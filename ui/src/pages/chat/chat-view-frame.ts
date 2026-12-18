@@ -115,7 +115,6 @@ export type ChatProps = Omit<
     ) => boolean;
     historyState?: ChatState;
     canDismissPendingInputs?: boolean;
-    canSteerNow?: boolean;
     environmentStartStatus?: import("../../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
     providerPolicyNotice?: ProviderPolicyNotice | null;
     readProviderReview?: () => ChatProviderReviewOwner | undefined;
@@ -136,6 +135,7 @@ export type ChatProps = Omit<
     onApprovalDecision?: (
       approvalId: string,
       decision: ExecApprovalDecision,
+      note?: string,
     ) => void | Promise<void>;
     workspaceConflict?: WorkspaceResultConflict;
     onDismissWorkspaceConflict?: () => void;

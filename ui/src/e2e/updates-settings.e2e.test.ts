@@ -106,7 +106,7 @@ suite.define(() => {
         const troubleshoot = page.getByRole("link", { name: "Troubleshoot updates", exact: true });
         expect(await troubleshoot.isVisible()).toBe(true);
         expect(await troubleshoot.getAttribute("href")).toBe(
-          "https://docs.openclaw.ai/install/update-troubleshooting",
+          "https://docs.openclaw.ai/cli/update/repair-and-recovery",
         );
       },
     );

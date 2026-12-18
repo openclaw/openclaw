@@ -938,10 +938,9 @@ internal class WearViewModel(
           try {
             repository.send(attempt)
           } catch (err: WearProxyException) {
-            // Stop can return aborted:false before the replay confirms the queued input was cancelled.
             val pendingReply = state.value.pendingReply
             val stopped = ownsVisibleReply() && pendingReply?.runId == attempt.idempotencyKey && pendingReply.stopRequested
-            if (!err.cancelledInput || !stopped) throw err
+            if ((!err.cancelledInput && !err.failedInput) || !stopped) throw err
             WearReplyOutcome.Canceled
           }
         settleDraft(target, attempt.idempotencyKey, accepted = true)
@@ -972,9 +971,9 @@ internal class WearViewModel(
         val visible = ownsVisibleReply()
         val ownsAttempt = if (routed) drafts.value[target]?.attempt === attempt else visible
         if (!ownsAttempt) return@launch
-        val cancelled = err is WearProxyException && err.cancelledInput
-        if (cancelled || (!retryingUncertainDelivery && err is WearProxyException && err.definitelyRejectedSend)) {
-          val retryCancelled = cancelled && retryingUncertainDelivery && (session == null || visible)
+        val terminalInput = err is WearProxyException && (err.cancelledInput || err.failedInput)
+        if (terminalInput || (!retryingUncertainDelivery && err is WearProxyException && err.definitelyRejectedSend)) {
+          val retryTerminalInput = terminalInput && retryingUncertainDelivery && (session == null || visible)
           val prior = originalsOfPendingCopies[attempt]
           val unconfirmed = original?.takeIf { prior?.retryable == true }
           if (unconfirmed == null) {
@@ -1000,8 +999,7 @@ internal class WearViewModel(
             val terminal = prior?.terminalAwaitingHistory
             if (terminal != null && session != null) reloadHistoryIfSelected(session, generation, terminal.message)
           }
-          // Only a cancelled original can turn an explicit retry into a new send.
-          if (retryCancelled && sendReply(target, text, drafts.value[target], onOriginalRestored, onAccepted)) return@launch
+          if (retryTerminalInput && sendReply(target, text, drafts.value[target], onOriginalRestored, onAccepted)) return@launch
           noticeForDraft(WearDraftNotice.Saved)
         } else {
           tracker.markAmbiguous(attempt)
@@ -1285,12 +1283,13 @@ internal class WearViewModel(
             remembered?.let { watchChat ->
               sessionList.sessions.firstOrNull { wearTranscriptRequestIsCurrent(watchChat, it, sessionList.phoneNodeId) }?.key
             }
-          val phoneActiveKey =
+          val statusActiveKey =
             coherentWearActiveSessionKey(
               statusAgentId = status.activeAgentId,
               statusSessionKey = status.activeSessionKey,
               sessionListAgentId = sessionList.activeAgentId,
             )
+          val phoneActiveKey = if (sessionList.hasActiveSessionKey) sessionList.activeSessionKey else statusActiveKey
           val rosterAgentId = sessionList.activeAgentId ?: status.activeAgentId
           val retainedSession =
             preferredSession
@@ -1326,7 +1325,7 @@ internal class WearViewModel(
               } ?: listedSessions
           val selectedSession =
             if (requestedSession != null) {
-              projectedSessions.firstOrNull { session -> wearTranscriptRequestIsCurrent(requestedSession, session, sessionList.phoneNodeId) }
+              listedSessions.firstOrNull { session -> wearTranscriptRequestIsCurrent(requestedSession, session, sessionList.phoneNodeId) }
                 ?: if (status.connected) rejectNotificationSession("The notification's chat is unavailable") else null
             } else {
               projectedSessions.firstOrNull { session ->
@@ -1339,7 +1338,7 @@ internal class WearViewModel(
             }
           val selectedModelRef =
             selectedSession?.modelRef
-              ?: wearSelectedModelRef(selectedSession?.key, phoneActiveKey, status.selectedModelRef)
+              ?: wearSelectedModelRef(selectedSession?.key, statusActiveKey, status.selectedModelRef)
           val modelList =
             if (
               status.connected &&

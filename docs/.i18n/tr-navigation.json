@@ -510,12 +510,6 @@
           "group": "macOS eşlikçi uygulaması",
           "pages": [
             {
-              "group": "Kurulum",
-              "pages": [
-                "tr/platforms/mac/dev-setup"
-              ]
-            },
-            {
               "group": "Çalışma zamanı",
               "pages": [
                 "tr/platforms/mac/bundled-gateway"
@@ -920,7 +914,6 @@
         {
           "group": "Teknik başvuru",
           "pages": [
-            "tr/agent-runtime-architecture",
             {
               "group": "Oturum yönetiminin ayrıntıları",
               "pages": [
@@ -944,13 +937,7 @@
         {
           "group": "Proje ve katkıda bulunma",
           "pages": [
-            "tr/reference/credits",
-            {
-              "group": "Proje bakım betikleri",
-              "pages": [
-                "tr/reference/scripts/pr-preparation"
-              ]
-            }
+            "tr/reference/credits"
           ]
         }
       ]
@@ -962,18 +949,6 @@
           "group": "Sürüm notları",
           "pages": [
             "tr/releases/index"
-          ]
-        },
-        {
-          "group": "Sürüm süreci",
-          "pages": [
-            "tr/reference/RELEASING",
-            {
-              "group": "Tam sürüm doğrulaması",
-              "pages": [
-                "tr/reference/full-release-validation/dispatch"
-              ]
-            }
           ]
         }
       ]
@@ -1012,18 +987,6 @@
               "group": "Kalite güvence araçları",
               "pages": [
                 "tr/concepts/qa-e2e-automation/command-surface"
-              ]
-            },
-            {
-              "group": "Test kılavuzu",
-              "pages": [
-                "tr/help/testing/suites"
-              ]
-            },
-            {
-              "group": "Canlı test kılavuzu",
-              "pages": [
-                "tr/help/testing-live/quick-smokes"
               ]
             }
           ]

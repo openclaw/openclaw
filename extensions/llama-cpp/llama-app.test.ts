@@ -340,3 +340,65 @@ it.each(["llama-app-local", "endpoint-key"])(
     );
   },
 );
+
+it.each(["llama-app", "llama-cpp"])(
+  "uses per-slot and compatible limits in dynamic %s preparation",
+  async (provider) => {
+    const hook = expectDefined(
+      providers().find((entry) => entry.id === provider)?.prepareDynamicModel,
+      "dynamic model hook",
+    );
+    const rows = [8192, 16384];
+    let slot: number | undefined;
+    let cap: unknown;
+    await withApp(
+      ({ url }, res) => {
+        if (url === "/models") {
+          res.statusCode = 404;
+          return {};
+        }
+        if (url === "/v1/models") {
+          return {
+            data: rows.map((n_ctx) => ({
+              id: modelId,
+              meta: { n_ctx_train: 40960, n_ctx },
+              max_model_len: cap,
+              status: { value: "sleeping" },
+            })),
+          };
+        }
+        if (url?.startsWith("/props")) {
+          return { n_ctx: slot };
+        }
+        return {};
+      },
+      async (baseUrl) => {
+        const providerConfig = { baseUrl, models: [], apiKey: provider + "-local" };
+        const config: OpenClawConfig = { models: { providers: { [provider]: providerConfig } } };
+        for (const [runtime, ceiling, expected] of [
+          [undefined, undefined, 8192],
+          [undefined, undefined, 8192],
+          [24576, 4096, 4096],
+          [24576, "4096", 24576],
+        ] as const) {
+          rows.reverse();
+          slot = runtime;
+          cap = ceiling;
+          const model = await hook({
+            provider,
+            modelId,
+            providerConfig,
+            config,
+            modelRegistry: {} as never,
+          });
+          expect(model).toMatchObject({
+            provider,
+            id: modelId,
+            contextWindow: 40960,
+            contextTokens: expected,
+          });
+        }
+      },
+    );
+  },
+);

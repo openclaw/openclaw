@@ -33,22 +33,8 @@ private actor LegacyForkTransportState {
     }
 }
 
-private final class LegacyForkTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class LegacyForkTransport: @unchecked Sendable, CancellingChatTransportStub {
     let state = LegacyForkTransportState()
-
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
-    }
 
     func forkSession(parentKey: String) async throws -> String {
         await self.state.record(parentKey)
@@ -57,10 +43,6 @@ private final class LegacyForkTransport: @unchecked Sendable, OpenClawChatTransp
 
     func requestHealth(timeoutMs _: Int) async throws -> Bool {
         false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 }
 
@@ -181,7 +163,7 @@ private struct SessionActionCompletionGate: Sendable {
     }
 }
 
-private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class SessionActionTransport: @unchecked Sendable, ChatTransportStub {
     private let state = SessionActionTransportState()
     private let createGate: SessionActionCompletionGate?
     private let resetGate: SessionActionCompletionGate?
@@ -441,14 +423,6 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
 
     func deleteSession(key: String) async throws {
         await self.state.recordDelete(key)
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 
     func forkedParentKeys() async -> [String] {

@@ -28,6 +28,7 @@ import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
 } from "./chat-history-events.ts";
 import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
 import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-session-presentation.ts";
@@ -150,8 +151,6 @@ export function createPageState(
     chatSending: false,
     chatDisplayedLeafEntryId: undefined as string | null | undefined,
     chatBranches: [],
-    chatBranchesSessionKey: null,
-    chatBranchesConnectionEpoch: null,
     chatReplyTarget: null,
     senderAgentAvatars: undefined,
     chatAvatarUrl: null,
@@ -228,6 +227,7 @@ export function createPageState(
     chatRunStatus: null,
     compactionStatus: null,
     fallbackStatus: null,
+    chatContextHandoff: null,
     observerDigest: null,
     knownAgentRunIds: new Set(),
     waitingApprovalStatuses: new Map(),
@@ -275,7 +275,10 @@ export function createPageState(
 
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
-  state.refreshCurrentChat = () => refreshPageChat(state);
+  state.refreshCurrentChat = () =>
+    refreshPageChat(state, {
+      historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
+    });
   state.resetToolStream = () => resetToolStream(state);
   state.resetChatInputHistoryNavigation = () => resetChatInputHistoryNavigation(state);
   state.scrollToBottom = (options) => {
@@ -579,7 +582,14 @@ export function createPageState(
   state.handleCloseImage = () => {
     invalidateImageLightbox(state);
   };
-  projectChatFields(chatHistoryRequests(state), ["historyLoad", "acceptedHistory", "branchQuery"]);
+  // Accepting a new client must republish its rows even when their bytes match
+  // the previous client's retained branch list.
+  projectChatFields(chatHistoryRequests(state), [
+    "historyLoad",
+    "acceptedHistory",
+    "branchQuery",
+    "branchDataScope",
+  ]);
   {
     let value = state.chatQueue;
     const queue = projectSource(state, {

@@ -7,6 +7,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.j
 import { useInProcessWorktreeCapacityTransport } from "./capacity.test-support.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
+import { nativeWorktreeFilesystem } from "./filesystem-native.js";
 import { git } from "./git-fixture.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
@@ -42,19 +43,23 @@ beforeEach(async () => {
   });
 });
 
-it.each(["ready", "consumer-rejection", "index-failure"])(
-  "publishes cloned prompt files before index finalization (%s)",
+it.each(["ready", "consumer-rejection"])(
+  "protects the prompt checkout from pruning without refreshing the snapshot index (%s)",
   async (outcome) => {
     await service.create({ repoRoot: repo, name: "prompt-template", baseRef: "HEAD" });
+    const backend = createCopyWorktreeBackend();
+    const clone = backend.cloneTemplate;
+    backend.cloneTemplate = async (...args) => {
+      await git(repo, "worktree", "prune", "--expire", "now");
+      await clone(...args);
+    };
+    vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
     let promptPath: string | undefined;
-    let refreshedAfterPrompt = false;
+    let refreshed = false;
     const run = commandRunner.runCommandWithTimeout;
     vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       if (argv.includes("update-index") && argv.includes("--refresh")) {
-        refreshedAfterPrompt = promptPath !== undefined;
-        if (outcome === "index-failure") {
-          throw new Error("index finalization failed");
-        }
+        refreshed = true;
       }
       return await run(argv, options);
     });
@@ -62,6 +67,9 @@ it.each(["ready", "consumer-rejection", "index-failure"])(
       promptPath = facts.path;
       expect(await fs.readFile(path.join(facts.path, "README.md"), "utf8")).toBe("base\n");
       expect(await git(facts.path, "rev-parse", "HEAD")).toBe(facts.commit);
+      expect(await git(facts.path, "symbolic-ref", "HEAD")).toBe(
+        "refs/heads/openclaw/prompt-clone",
+      );
       if (outcome === "consumer-rejection") {
         throw new Error("prompt consumer canceled");
       }
@@ -73,19 +81,44 @@ it.each(["ready", "consumer-rejection", "index-failure"])(
       onPromptReady,
     });
     if (outcome !== "ready") {
-      await expect(creation).rejects.toThrow(
-        outcome === "consumer-rejection" ? "prompt consumer canceled" : "index finalization failed",
-      );
+      await expect(creation).rejects.toThrow("prompt consumer canceled");
       expect(promptPath).toBeDefined();
       await expect(fs.access(promptPath!)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await git(repo, "branch", "--list", "openclaw/prompt-clone")).toBe("");
-      expect(refreshedAfterPrompt).toBe(outcome === "index-failure");
     } else {
       const created = await creation;
       expect(created.path).toBe(promptPath);
-      expect(refreshedAfterPrompt).toBe(true);
       expect(await git(created.path, "status", "--porcelain")).toBe("");
     }
+    expect(clone).toHaveBeenCalled();
+    expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("\nlocked");
+    expect(refreshed).toBe(false);
     expect(onPromptReady).toHaveBeenCalledOnce();
   },
 );
+
+it("protects the registration while Git fallback rebuilds the marker", async () => {
+  await service.create({ repoRoot: repo, name: "warm", baseRef: "HEAD" });
+  const backend = createCopyWorktreeBackend();
+  let failedPath: string | undefined;
+  backend.cloneTemplate = async (_source, destination) => {
+    failedPath = destination;
+    throw new Error("template clone failed");
+  };
+  vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
+  let pruned = false;
+  const remove = nativeWorktreeFilesystem.remove;
+  vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(async (target, options) => {
+    await remove(target, options);
+    if (target === failedPath) {
+      await git(repo, "worktree", "prune", "--expire", "now");
+      pruned = true;
+    }
+  });
+
+  const created = await service.create({ repoRoot: repo, name: "fallback", baseRef: "HEAD" });
+  expect(pruned).toBe(true);
+  expect(await git(created.path, "symbolic-ref", "HEAD")).toBe("refs/heads/openclaw/fallback");
+  expect(await git(created.path, "status", "--porcelain")).toBe("");
+  expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("\nlocked");
+});

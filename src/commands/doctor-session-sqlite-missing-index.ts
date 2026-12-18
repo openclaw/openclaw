@@ -52,7 +52,7 @@ export function createMissingSessionIndexVerifier(params: {
         return false;
       }
       const snapshot = readOnlySqliteValidationSnapshot(target);
-      const stats = readOnlySqliteDbStats(target);
+      const stats = readOnlySqliteDbStats(target, params.integrityCheck);
       if (!snapshot.ok || !stats.ok || stats.stats.integrityCheck !== "ok") {
         return false;
       }
