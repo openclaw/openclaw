@@ -218,6 +218,7 @@ export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy)
     const arrival = policy.timezone && readSenderArrival(recorded);
     const projected = projectUserContent(
       message,
+      recorded,
       arrival ? arrival.timestamp : timestamp,
       arrival ? { ...policy, timezone: arrival.timezone } : policy,
     );
@@ -671,15 +672,19 @@ function messageRuntimeTimestampMatchesCurrentUserOverride(
 
 function projectUserContent(
   message: UserMessage,
+  recorded: UserMessage,
   messageTimestamp: unknown,
   policy: UserProjectionPolicy,
 ): AgentMessage {
   const { content } = message;
-  const injectMediaText =
-    !hasNonBlankUserText(content) &&
-    hasPersistedMedia(message) &&
-    !readPersistedMediaFacts(message)?.some((fact) => fact.nativeAudio);
+  const audioOnly =
+    !hasNonBlankUserText(recorded.content) &&
+    readPersistedMediaFacts(recorded)?.some((fact) => fact.nativeAudio);
+  const injectMediaText = !audioOnly && !hasNonBlankUserText(content) && hasPersistedMedia(message);
   const transformText = (raw: string): string => {
+    if (audioOnly && raw === MEDIA_ONLY_USER_TEXT) {
+      return "";
+    }
     const sourceText =
       injectMediaText && !raw.trim()
         ? (buildLateMediaAttachedProjection(message).text ?? MEDIA_ONLY_USER_TEXT)
