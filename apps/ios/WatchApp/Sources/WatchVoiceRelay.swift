@@ -26,7 +26,7 @@ struct WatchVoiceRelay {
     }
 
     enum Event: Equatable {
-        case ready, audio(Data), audioDone, clear, mark(String), transcript, error, close
+        case ready, audio(Data), audioDone, clear, mark(String), talkEvent, error, close
         case toolCall, toolCallCancelled(String)
     }
 
@@ -81,8 +81,8 @@ struct WatchVoiceRelay {
         case "toolCallCancelled":
             guard let id = data["callId"]?.stringValue else { return nil }
             return .toolCallCancelled(id)
-        case "transcript":
-            return data["talkEvent"] == nil ? nil : .transcript
+        case "transcript", "toolResult":
+            return data["talkEvent"] == nil ? nil : .talkEvent
         default: return nil
         }
     }

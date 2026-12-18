@@ -69,9 +69,13 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: Sources
+      - path: WatchTalkWidget/Sources/LobsterPortrait.swift
       # Live Activity type, shared with the widget so the Settings preview matches the island.
       - path: ActivityWidget/OpenClawActivityTypography.swift
       - path: Resources/Licenses
+        type: folder
+        buildPhase: resources
+      - path: Resources/WatchFaces
         type: folder
         buildPhase: resources
       - path: Sources/Fonts

@@ -5,6 +5,24 @@ import Testing
 @testable import OpenClawWatchApp
 
 struct WatchVoiceRelayTests {
+    @Test func `relay delivers task results only for the active call`() throws {
+        var relay = try WatchVoiceRelay(response: Self.session())
+        let frame = try JSONDecoder().decode(
+            EventFrame.self,
+            from: Data(#"""
+            {"type":"event","event":"talk.event","payload":{
+              "relaySessionId":"relay-1","type":"toolResult","callId":"consult",
+              "talkEvent":{"type":"tool.result","callId":"consult","final":true}
+            }}
+            """#.utf8))
+        #expect(try relay.accept(frame) == nil)
+        _ = try relay.accept(Self.frame("ready"))
+        #expect(try relay.accept(frame) == .talkEvent)
+        #expect(try relay.accept(Self.frame("toolResult")) == nil)
+        let other = try Self.frame("toolResult", id: "another", fields: ["talkEvent": "stale"])
+        #expect(try relay.accept(other) == nil)
+    }
+
     private static func session(_ changes: [String: Any] = [:]) throws -> Data {
         var session: [String: Any] = [
             "sessionId": "relay-1", "voiceSessionId": "relay-1", "transport": "gateway-relay",
@@ -109,7 +127,8 @@ struct WatchVoiceRelayTests {
         #expect(event == .toolCall)
         let call = try #require(RealtimeTalkRelayToolCall(
             payload: frame.payload?.dictionaryValue ?? [:],
-            sessionKey: sessionKey, relaySessionID: relay.sessionID))
+            sessionKey: sessionKey,
+            relaySessionID: relay.sessionID))
         let (events, source) = AsyncStream<EventFrame>.makeStream()
         defer { source.finish() }
         var subscribed = false
@@ -145,7 +164,8 @@ struct WatchVoiceRelayTests {
     @Test func `cancelled agent control never submits a result after hangup`() async throws {
         let call = try #require(RealtimeTalkRelayToolCall(
             payload: ["name": AnyCodable("openclaw_agent_control"), "callId": AnyCodable("control")],
-            sessionKey: "agent:studio:watch:two", relaySessionID: "relay-1"))
+            sessionKey: "agent:studio:watch:two",
+            relaySessionID: "relay-1"))
         var methods: [String] = []
         do {
             try await call.respond(subscribe: {

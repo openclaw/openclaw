@@ -124,6 +124,10 @@ final class WatchRealtimeMediaSession: Sendable {
         return transport
     }
 
+    var outputLevel: Float {
+        self.audio.outputLevel
+    }
+
     func acceptRelayAudio(_ packet: Data) {
         self.audio.playRelay(packet)
     }

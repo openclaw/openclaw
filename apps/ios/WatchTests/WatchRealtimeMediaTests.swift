@@ -75,8 +75,49 @@ struct WatchRealtimeMediaTests {
         } catch is DecodingError {}
     }
 
+    @Test func `only matching final task results celebrate`() throws {
+        var events = WatchRealtimeCallController.TalkEvents()
+        let success = ["result": ["text": "Done"]]
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 1, callID: "one"))
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 2, callID: "two"))
+        _ = try events.accept(Self.talkFrame("tool.result", seq: 3, payload: success, final: true, callID: "one"))
+        #expect(events.isWorking)
+        #expect(!events.didJustCompleteTask)
+        _ = try events.accept(Self.talkFrame("tool.result", seq: 4, payload: success, callID: "two"))
+        #expect(events.isWorking)
+        _ = try events.accept(Self.talkFrame("tool.result", seq: 5, payload: success, final: true, callID: "two"))
+        #expect(!events.isWorking)
+        #expect(events.didJustCompleteTask)
+        _ = try events.accept(Self.talkFrame("turn.started", seq: 6))
+        #expect(!events.didJustCompleteTask)
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 7, callID: "three"))
+        events.cancelTool("three")
+        _ = try events.accept(Self.talkFrame("tool.result", seq: 8, payload: success, final: true, callID: "three"))
+        #expect(!events.isWorking)
+        #expect(!events.didJustCompleteTask)
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 9, callID: "four"))
+        _ = try events.accept(Self.talkFrame(
+            "tool.result", seq: 10, payload: ["result": ["error": "failed"]], final: true, callID: "four"))
+        #expect(!events.isWorking)
+        #expect(!events.didJustCompleteTask)
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 11, callID: "five"))
+        _ = try events.accept(Self.talkFrame("turn.cancelled", seq: 12))
+        _ = try events.accept(Self.talkFrame("tool.progress", seq: 13, callID: "five"))
+        _ = try events.accept(Self.talkFrame("tool.result", seq: 14, payload: success, final: true, callID: "five"))
+        #expect(!events.isWorking)
+        #expect(!events.didJustCompleteTask)
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 15, callID: "six"))
+        _ = try events.accept(Self.talkFrame("tool.error", seq: 16, callID: "six"))
+        #expect(!events.isWorking)
+        #expect(!events.didJustCompleteTask)
+    }
+
     private static func talkFrame(
-        _ type: String, seq: Int, payload: [String: Any] = [:], final: Bool = false) throws -> EventFrame
+        _ type: String,
+        seq: Int,
+        payload: [String: Any] = [:],
+        final: Bool = false,
+        callID: String? = nil) throws -> EventFrame
     {
         let frame: [String: Any] = [
             "type": "event",
@@ -87,6 +128,7 @@ struct WatchRealtimeMediaTests {
                     "id": "event-\(seq)", "type": type, "sessionId": "watch-voice-test", "turnId": "turn-1",
                     "seq": seq, "timestamp": "2026-09-04T00:00:00Z", "mode": "realtime", "transport": "webrtc",
                     "brain": "agent-consult", "payload": payload, "final": final,
+                    "callId": callID as Any,
                 ],
             ],
         ]
@@ -321,6 +363,36 @@ extension WatchRealtimeMediaTests {
         await #expect(throws: WatchRealtimeMediaError.self) {
             try await relay.applyAnswer("")
         }
+    }
+
+    @Test func `playback meter measures rendered PCM and drops silent stale and cleared levels`() throws {
+        let meter = WatchRealtimePlaybackMeter()
+        let format = try WatchRelayPCMCodec().pcmFormat
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32))
+        buffer.frameLength = 32
+        let samples = try #require(buffer.floatChannelData)[0]
+        let start = ContinuousClock.now
+        #expect(meter.level(at: start) == 0)
+
+        samples.update(repeating: -0.125, count: 32)
+        meter.record(buffer, at: start)
+        #expect(meter.level(at: start) == 0.5)
+        #expect(meter.level(at: start + .milliseconds(200)) == 0)
+
+        let silence = start + .milliseconds(20)
+        samples.update(repeating: 0, count: 32)
+        meter.record(buffer, at: silence)
+        #expect(meter.level(at: silence) == 0)
+
+        let voiced = start + .milliseconds(40)
+        samples.update(repeating: 0.5, count: 32)
+        meter.record(buffer, at: voiced)
+        #expect(meter.level(at: voiced) == 1)
+
+        let clear = start + .milliseconds(60)
+        meter.reset(at: clear)
+        meter.record(buffer, at: voiced)
+        #expect(meter.level(at: clear) == 0)
     }
 
     @Test func `relay PCM capture is 100 milliseconds of signed little-endian mono`() throws {

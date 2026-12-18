@@ -39,12 +39,18 @@ On macOS, **Phase sounds** keeps the Tink cue.
 
 ## Apple Watch UI
 
-Tap **Connect Apple Watch** in iPhone **Settings → Apple Watch**, then open
+Tap **Connect Apple Watch** in iPhone **Settings → Accessories → Apple Watch**, then open
 **Talk on Watch** and tap **Start**. Voice is included without a separate enable
 setting; setup alone does not activate the microphone. The Watch asks you to choose an agent when
 more than one is available, creates a separate chat for the call, and shows
 the latest speech transcripts with **Mute** and **End** controls. It does not run
 the agent or stock Codex runtime locally.
+
+On the **X-Large** face, put **OpenClaw → Lobster** in the middle slot
+to start a call with one tap. During a call, the lobster reacts to the
+microphone while listening and to the reply as it plays. The status text
+stays visible with Reduce Motion on. Tap the microphone to mute or unmute
+and the red phone to hang up.
 
 Audio goes directly to the voice provider by default. To send microphone
 and reply audio through your paired Gateway, turn on **Gateway audio** in

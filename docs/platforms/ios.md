@@ -241,10 +241,14 @@ Standalone voice requires realtime [Talk mode](/nodes/talk), `operator.admin` on
 2. On iPhone, open **Settings → Accessories → Apple Watch → Connect Apple Watch**.
 3. Before the code expires, open **Talk on Watch** in OpenClaw and wait for **Ready to talk**.
 4. If you want your paired Gateway to handle microphone and reply audio, turn on **Gateway audio** before starting the call. Leave it off to exchange audio directly with the voice provider.
-5. Tap **Start**. Allow microphone access, choose an agent if prompted, and keep OpenClaw onscreen until **Connected**.
-6. Use **Mute**, **Unmute**, or **End**.
+5. Tap **Start**. Allow microphone access, choose an agent if prompted, and keep OpenClaw onscreen until the call connects.
+6. Tap the microphone to mute or unmute. Tap the red phone to end the call.
 
-After setup, choose **OpenClaw → Lobster** for a circular complication slot. Tap the complication to start **Talk on Watch** without tapping **Start** again.
+For a large Talk button under the time, open **Settings → Accessories → Apple Watch** on iPhone. The preview shows the finished **X-Large** face. Tap **Open red X-Large in Watch** and confirm in Apple's Watch app. You can also add **X-Large** directly from the Face Gallery.
+
+On Apple Watch, touch and hold the face, tap **Edit**, swipe to **Complications**, and choose **OpenClaw → Lobster** in the middle slot. Press the Digital Crown to save, then tap the face. You can also use a circular slot on another face.
+
+Tap the lobster to start **Talk on Watch** without tapping **Start** again. Adding the face never starts the microphone. The lobster stays still on the face and reacts to speech inside the app.
 
 The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. By default, WebRTC sends Opus directly between Watch and provider over UDP, without TURN or TCP fallback. If UDP is unavailable, you can choose **Gateway audio** to send audio through the secure WebSocket connection to your Gateway instead. Only enable it for a Gateway you trust with call audio.
 

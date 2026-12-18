@@ -18,6 +18,9 @@ final class WatchRealtimeCallController {
     private(set) var latestUserTranscript = ""
     private(set) var latestAssistantTranscript = ""
     private(set) var inputLevel: Float = 0
+    private(set) var outputLevel: Float = 0
+    private(set) var isWorking = false
+    private(set) var taskCompleted = false
     private(set) var isMuted = false
     private(set) var errorText: String?
 
@@ -115,6 +118,7 @@ final class WatchRealtimeCallController {
         self.latestUserTranscript = ""
         self.latestAssistantTranscript = ""
         self.inputLevel = 0
+        self.outputLevel = 0
         self.isMuted = false
     }
 
@@ -456,13 +460,20 @@ final class WatchRealtimeCallController {
                 case .ready: return self.becomeActiveIfReady(attempt)
                 case let .audio(bytes): return attempt.media.acceptRelayAudio(bytes)
                 case .audioDone: return attempt.media.finishRelayOutput()
-                case .clear: return attempt.media.clearRelayAudio()
+                case .clear:
+                    attempt.media.clearRelayAudio()
+                    self.outputLevel = 0
+                    return
                 case let .mark(name): return self.acknowledge(name, sessionID: sessionID, attempt: attempt)
-                case .toolCall: return self.handleRelayTool(frame, sessionID: sessionID, attempt: attempt)
+                case .toolCall:
+                    self.handleRelayTool(frame, sessionID: sessionID, attempt: attempt)
+                    guard frame.payload?.dictionaryValue?["talkEvent"] != nil else { return }
                 case let .toolCallCancelled(id):
                     attempt.toolTasks[id]?.cancel()
+                    attempt.talkEvents.cancelTool(id)
+                    self.isWorking = attempt.talkEvents.isWorking
                     return
-                case .transcript: break
+                case .talkEvent: break
                 case .error:
                     guard self.state == .active else {
                         throw Self.unavailable(String(localized: "Could not start Gateway audio."))
@@ -479,6 +490,8 @@ final class WatchRealtimeCallController {
             self.errorText = attempt.talkEvents.errorText
             self.latestUserTranscript = attempt.talkEvents.latestUserTranscript
             self.latestAssistantTranscript = attempt.talkEvents.latestAssistantTranscript
+            self.isWorking = attempt.talkEvents.isWorking
+            self.taskCompleted = attempt.talkEvents.didJustCompleteTask
             self.becomeActiveIfReady(attempt)
         } catch {
             self.fail(error, attempt: attempt)
@@ -507,6 +520,8 @@ final class WatchRealtimeCallController {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                 guard let self, let attempt, self.attempt === attempt else { return }
                 self.inputLevel = self.isMuted ? 0 : attempt.level.value.withLock { $0 }
+                self.outputLevel = attempt.media.outputLevel
+                if self.taskCompleted, !attempt.talkEvents.didJustCompleteTask { self.taskCompleted = false }
             }
         }
     }
@@ -540,6 +555,9 @@ final class WatchRealtimeCallController {
         guard let old = self.attempt else { return }
         self.attempt = nil
         self.inputLevel = 0
+        self.outputLevel = 0
+        self.isWorking = false
+        self.taskCompleted = false
         old.media.cancel()
         old.startupTask?.cancel()
         old.eventTask?.cancel()
@@ -702,6 +720,21 @@ extension WatchRealtimeCallController {
         private var lastSequence = -1
         private var userTranscript = Transcript()
         private var assistantTranscript = Transcript()
+        private var pendingTools = Set<String>()
+        private var completedAt: ContinuousClock.Instant?
+
+        var isWorking: Bool {
+            !self.pendingTools.isEmpty
+        }
+
+        var didJustCompleteTask: Bool {
+            guard let completedAt else { return false }
+            return completedAt.duration(to: .now) < .milliseconds(1300)
+        }
+
+        mutating func cancelTool(_ id: String) {
+            self.pendingTools.remove(id)
+        }
 
         var latestUserTranscript: String {
             self.userTranscript.text
@@ -722,6 +755,8 @@ extension WatchRealtimeCallController {
                 self.controlReady = true
                 self.errorText = nil
             case "session.error":
+                self.completedAt = nil
+                self.pendingTools.removeAll()
                 // Response and transcription errors do not close the Gateway's session.
                 // Only its explicit closure or an actual transport failure retires the call.
                 self.errorText = String((event.payload.dictionaryValue?["message"]?
@@ -729,6 +764,24 @@ extension WatchRealtimeCallController {
                     .prefix(500))
             case "turn.started":
                 self.errorText = nil
+                self.completedAt = nil
+            case "turn.cancelled":
+                self.pendingTools.removeAll()
+                self.completedAt = nil
+            case "tool.call":
+                guard let id = event.callid else { return false }
+                self.pendingTools.insert(id)
+                self.completedAt = nil
+            case "tool.error":
+                guard let id = event.callid, self.pendingTools.remove(id) != nil else { return false }
+            case "tool.result":
+                guard let id = event.callid, event.final == true, self.pendingTools.remove(id) != nil else {
+                    return false
+                }
+                let result = event.payload.dictionaryValue?["result"]?.dictionaryValue
+                if self.pendingTools.isEmpty, result?["error"] == nil, result?["text"]?.stringValue != nil {
+                    self.completedAt = .now
+                }
             case "session.closed":
                 throw WatchRealtimeMediaFailure(
                     kind: .sessionEnded,

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WatchRealtimeCallView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     @State private var audioSettingFailed = false
 
@@ -24,10 +25,16 @@ struct WatchRealtimeCallView: View {
         case .choosingAgent: String(localized: "Choose an agent")
         case .connectingVoice: String(localized: "Connecting voice…")
         case .active:
-            if self.controller.isMuted {
+            if self.controller.outputLevel > 0.01 {
+                String(localized: "Speaking")
+            } else if self.controller.taskCompleted {
+                String(localized: "Task complete")
+            } else if self.controller.isWorking {
+                String(localized: "Working…")
+            } else if self.controller.isMuted {
                 String(localized: "Microphone muted")
             } else {
-                String(localized: "Connected")
+                String(localized: "Listening")
             }
         case .reconnecting: String(localized: "Reconnecting…")
         case .stopping: String(localized: "Ending call…")
@@ -35,16 +42,34 @@ struct WatchRealtimeCallView: View {
         }
     }
 
-    private var waveformPhase: TalkWaveformPhase {
+    private var mood: OpenClawMascotMood {
+        if self.controller.errorText != nil { return .sad }
         switch self.controller.state {
+        case .idle, .stopping: return .idle
+        case .choosingAgent, .preparingAudio, .connectingGateway, .connectingVoice: return .curious
+        case .reconnecting: return .thinking
+        case .failed: return .sad
         case .active:
-            self.controller.isMuted
-                ? .idle
-                : .listening(level: Double(self.controller.inputLevel), speechActive: false)
-        case .preparingAudio, .connectingGateway, .connectingVoice, .reconnecting:
-            .thinking
-        case .idle, .choosingAgent, .stopping, .failed:
-            .idle
+            if self.controller.taskCompleted { return .celebrating }
+            if self.controller.outputLevel > 0.01 { return .attentive }
+            if self.controller.isWorking { return .thinking }
+            return self.controller.isMuted ? .idle : .attentive
+        }
+    }
+
+    private var voice: WatchMascot.Voice {
+        guard self.controller.state == .active else { return .idle }
+        if self.controller.outputLevel > 0.01 { return .speaking(self.controller.outputLevel) }
+        if self.controller.isMuted || self.controller.isWorking { return .idle }
+        return .listening(self.controller.inputLevel)
+    }
+
+    private var waveformPhase: TalkWaveformPhase {
+        switch self.voice {
+        case let .speaking(level): .speaking(level: Double(level))
+        case let .listening(level):
+            .listening(level: Double(level), speechActive: level > 0.05)
+        case .idle: self.controller.isWorking ? .thinking : .idle
         }
     }
 
@@ -55,86 +80,93 @@ struct WatchRealtimeCallView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    // Setup must remain visible above disabled Start on compact Watch displays.
-                    if let connection = self.directNode.voiceConnection {
-                        self.header
-                        if self.controller.hasCall {
-                            TalkWaveformView(phase: self.waveformPhase)
-                                .frame(height: 40)
-                                .accessibilityHidden(true)
-                        } else {
-                            self.audioSetting(for: connection)
-                        }
-                    }
-
-                    Text(self.statusText)
-                        .font(WatchClawType.body(size: 13, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("watch-voice-status")
-
-                    if self.directNode.voiceConnection == nil {
-                        self.setupGuidance
-                    } else if self.controller.state == .idle {
-                        Text("Send call audio through your paired Gateway instead of directly to the voice provider.")
-                            .font(WatchClawType.body(size: 12))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("Keep OpenClaw on screen until connected. Tap End to finish.")
-                            .font(WatchClawType.body(size: 12))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    if self.controller.state == .choosingAgent {
-                        self.agentChoices
-                    } else if let agentName = self.selectedAgentName {
-                        Text(verbatim: agentName)
-                            .font(WatchClawType.captionSemiBold)
-                            .foregroundStyle(WatchClawStyle.accent)
-                            .lineLimit(2)
-                    }
-
-                    if let errorText = self.controller.errorText {
-                        Text(verbatim: errorText)
-                            .font(WatchClawType.body(size: 12))
-                            .foregroundStyle(WatchClawStyle.accent)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !self.controller.latestUserTranscript.isEmpty {
-                        self.transcript(title: "You", text: self.controller.latestUserTranscript)
-                    }
-                    if !self.controller.latestAssistantTranscript.isEmpty {
-                        self.transcript(title: "Claw", text: self.controller.latestAssistantTranscript)
-                    }
-
-                    if self.scenePhase == .active, self.controller.state == .idle,
-                       self.directNode.voiceConnection != nil, let endpoint = self.directNode.endpointText
-                    {
-                        WatchGatewayAddress(endpoint: endpoint)
-                            .id(endpoint)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(spacing: 2) {
+            GeometryReader { space in
+                self.details(availableHeight: space.size.height)
             }
-            .scrollIndicators(.hidden)
 
             self.controls
-                .padding(.horizontal, 8)
-                .padding(.bottom, 5)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 18)
         }
+        .ignoresSafeArea(.container, edges: .bottom)
         .background(WatchClawStyle.background.ignoresSafeArea())
-        .navigationTitle("Voice")
+        .navigationTitle(Text(verbatim: self.selectedAgentName ?? String(localized: "Talk on Watch")))
         .toolbar(.visible, for: .navigationBar)
         .alert("Could not save audio setting", isPresented: self.$audioSettingFailed) {
             Button("OK") {}
         } message: {
             Text("Check your Watch connection and try again. The previous setting is still in use.")
         }
+    }
+
+    private func details(availableHeight: CGFloat) -> some View {
+        let room = availableHeight - (self.controller.errorText == nil ? 33 : 68)
+        let size = max(34, min(self.controller.hasCall ? 87 : 54, room))
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 5) {
+                if self.directNode.voiceConnection != nil, self.controller.state != .choosingAgent {
+                    WatchMascot(
+                        mood: self.mood, size: size, voice: self.voice)
+                        .frame(maxWidth: .infinity)
+                }
+
+                Text(self.statusText)
+                    .font(WatchClawType.body(size: 13, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("watch-voice-status")
+
+                if let errorText = self.controller.errorText {
+                    Text(verbatim: errorText)
+                        .font(WatchClawType.body(size: 12))
+                        .foregroundStyle(WatchClawStyle.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if self.directNode.voiceConnection == nil {
+                    self.setupGuidance
+                } else if !self.controller.hasCall, let connection = self.directNode.voiceConnection {
+                    self.audioSetting(for: connection)
+                    Text("Send call audio through your paired Gateway instead of directly to the voice provider.")
+                        .font(WatchClawType.body(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Keep OpenClaw on screen until connected. Tap the red phone to end the call.")
+                        .font(WatchClawType.body(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if self.controller.state == .choosingAgent {
+                    self.agentChoices
+                } else if self.controller.hasCall, self.directNode.voiceConnection?.useGatewayAudio == true {
+                    Text("Audio via Gateway")
+                        .font(WatchClawType.captionSemiBold)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+
+                if !self.controller.latestUserTranscript.isEmpty {
+                    self.transcript(title: "You", text: self.controller.latestUserTranscript)
+                }
+                if !self.controller.latestAssistantTranscript.isEmpty {
+                    self.transcript(title: "Claw", text: self.controller.latestAssistantTranscript)
+                }
+
+                if self.scenePhase == .active, self.controller.state == .idle,
+                   self.directNode.voiceConnection != nil, let endpoint = self.directNode.endpointText
+                {
+                    WatchGatewayAddress(endpoint: endpoint)
+                        .id(endpoint)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollIndicators(.hidden)
     }
 
     private func audioSetting(for connection: WatchVoiceConnection) -> some View {
@@ -151,28 +183,17 @@ struct WatchRealtimeCallView: View {
                     "Send call audio through your paired Gateway instead of directly to the voice provider.")
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Talk on Watch")
-                .font(WatchClawType.title(size: 19))
-                .fixedSize(horizontal: false, vertical: true)
-            if self.controller.hasCall, self.directNode.voiceConnection?.useGatewayAudio == true {
-                Text("Audio via Gateway")
-                    .font(WatchClawType.captionSemiBold)
-                    .foregroundStyle(WatchClawStyle.accent)
-            }
-        }
-    }
-
     private var setupGuidance: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("On iPhone, open OpenClaw → Settings → Apple Watch → Connect Apple Watch.")
+            Text("On iPhone, open OpenClaw → Settings → Accessories → Apple Watch → Connect Apple Watch.")
                 .font(WatchClawType.body(size: 12))
                 .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: self.directNode.statusText)
-                .font(WatchClawType.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if self.directNode.isConfigured {
+                Text(verbatim: self.directNode.statusText)
+                    .font(WatchClawType.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -205,25 +226,33 @@ struct WatchRealtimeCallView: View {
                 Button {
                     self.controller.setMuted(!self.controller.isMuted)
                 } label: {
-                    Text(self.controller.isMuted ? "Unmute" : "Mute")
-                        .font(WatchClawType.captionBold)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(WatchClawStyle.raised, in: Capsule())
+                    Image(systemName: self.controller.isMuted ? "mic.fill" : "mic.slash.fill")
+                        .font(WatchClawType.symbol(size: 18, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .background(
+                            self.controller.isMuted ? WatchClawStyle.accent : WatchClawStyle.raised,
+                            in: Circle())
                 }
                 .buttonStyle(.plain)
                 .disabled(self.controller.state != .active)
+                .accessibilityLabel(self.controller.isMuted ? "Unmute" : "Mute")
                 .accessibilityIdentifier("watch-voice-mute")
+
+                TalkWaveformView(phase: self.isLuminanceReduced ? .idle : self.waveformPhase)
+                    .frame(maxWidth: .infinity, maxHeight: 28)
+                    .accessibilityHidden(true)
 
                 Button {
                     self.controller.end()
                 } label: {
-                    Text("End")
-                        .font(WatchClawType.captionBold)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(WatchClawStyle.hotGradient, in: Capsule())
+                    Image(systemName: "phone.down.fill")
+                        .font(WatchClawType.symbol(size: 20, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .background(WatchClawStyle.hotGradient, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .disabled(self.controller.state == .stopping)
+                .accessibilityLabel("End")
                 .accessibilityIdentifier("watch-voice-end")
             }
         } else {

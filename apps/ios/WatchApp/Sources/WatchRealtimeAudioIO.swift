@@ -2,6 +2,41 @@ import AVFAudio
 import Foundation
 import Synchronization
 
+final class WatchRealtimePlaybackMeter: Sendable {
+    private struct Sample {
+        var time: ContinuousClock.Instant?
+        var level: Float = 0
+    }
+
+    private let sample = Mutex(Sample())
+
+    func record(_ buffer: AVAudioPCMBuffer, at time: ContinuousClock.Instant = .now) {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0, let samples = buffer.floatChannelData?[0] else { return }
+        var energy: Float = 0
+        for index in 0..<frames {
+            let value = samples[index]
+            energy += value * value
+        }
+        let level = min(1, sqrt(energy / Float(frames)) * 4)
+        self.sample.withLock { sample in
+            if let previous = sample.time, time <= previous { return }
+            sample = Sample(time: time, level: level)
+        }
+    }
+
+    func level(at time: ContinuousClock.Instant = .now) -> Float {
+        self.sample.withLock { sample in
+            guard let sampledAt = sample.time, sampledAt.duration(to: time) < .milliseconds(200) else { return 0 }
+            return sample.level
+        }
+    }
+
+    func reset(at time: ContinuousClock.Instant = .now) {
+        self.sample.withLock { $0 = Sample(time: time) }
+    }
+}
+
 /// Graph mutations, conversion, codecs and playback have one queue owner. The tap only
 /// copies its borrowed buffer; its bounded handoff and cancellation are mutex protected.
 final class WatchRealtimeAudioIO: @unchecked Sendable {
@@ -33,6 +68,7 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
     private var onFailure: (@Sendable (String) -> Void)?
     private let engine = AVAudioEngine()
     private let player: AVAudioPlayerNode
+    private let playbackMeter = WatchRealtimePlaybackMeter()
     private var codec: WatchOpusCodec?
     private var relayCodec: WatchRelayPCMCodec?
     private var outputOverflowPending = false
@@ -49,6 +85,11 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
     private var ownsLease = false
     private var running = false
     private var hasTap = false
+    private var hasPlaybackTap = false
+
+    var outputLevel: Float {
+        self.playbackMeter.level()
+    }
 
     init(useGatewayAudio: Bool = false, onLevel: @escaping @Sendable (Float) -> Void) {
         let queue = DispatchQueue(label: "ai.openclaw.watch.realtime.audio", qos: .userInitiated)
@@ -63,6 +104,7 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
     deinit {
         self.observations.forEach { NotificationCenter.default.removeObserver($0) }
         if self.hasTap { self.engine.inputNode.removeTap(onBus: 0) }
+        if self.hasPlaybackTap { self.player.removeTap(onBus: 0) }
         self.player.stop()
         self.engine.stop()
         if self.ownsLease {
@@ -187,6 +229,7 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
     private func resetRelayOutput() {
         self.relayCodec?.clear()
         self.relayPlayback?.clear()
+        self.playbackMeter.reset()
         self.gate.withLock { $0.outputOverloaded = false }
         self.outputOverflowPending = false
     }
@@ -319,6 +362,12 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
         self.frameOffset = 0
         self.engine.disconnectNodeOutput(self.player)
         self.engine.connect(self.player, to: self.engine.mainMixerNode, format: pcmFormat)
+        self.player
+            .installTap(onBus: 0, bufferSize: AVAudioFrameCount(pcmFormat.sampleRate / 10), format: nil)
+            { @Sendable [meter = self.playbackMeter] buffer, _ in
+                meter.record(buffer)
+            }
+        self.hasPlaybackTap = true
         input.isVoiceProcessingInputMuted = self.gate.withLock { $0.muted }
         // AVAudioNode supports 100–400 ms tap buffers, independent of the 20 ms wire frames.
         input
@@ -340,12 +389,17 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
         if self.hasTap { self.engine.inputNode.removeTap(onBus: 0)
             self.hasTap = false
         }
+        if self.hasPlaybackTap {
+            self.player.removeTap(onBus: 0)
+            self.hasPlaybackTap = false
+        }
         if let playback = self.relayPlayback {
             if clearingOutput {
                 self.resetRelayOutput()
             } else {
                 self.relayCodec?.clear()
                 playback.stop()
+                self.playbackMeter.reset()
             }
         } else {
             self.clearPlayback()
@@ -446,6 +500,7 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
     private func clearPlayback() {
         self.playbackGeneration &+= 1
         self.player.stop()
+        self.playbackMeter.reset()
         self.scheduledFrames = 0
     }
 
