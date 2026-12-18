@@ -73,7 +73,9 @@ store, they can see memories copied into it.
 
 If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and any facts already imported stay in place.
-Retry the switch to pick up unfinished work. If the browser closes or loses
+Retry the switch to pick up unfinished work. If automatic restoration cannot be
+confirmed after an interrupted switch, open **Settings → Memory → Settings** and
+choose **OpenClaw Memory** under **Memory engine**. If the browser closes or loses
 its connection, return to **Settings → Memory** with the same account. The
 switch resumes automatically without repeating accepted imports or restarting
 stopped imports. Run **Learn from Memory** under **Knowledge → Scribes** to

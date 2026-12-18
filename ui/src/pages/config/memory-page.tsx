@@ -774,8 +774,8 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       if (!current()) {
         return;
       }
-      await finish();
       if (!reason) {
+        await finish();
         if (activeTab(props.admittedRoute.read()) === "overview") {
           retireSettingsReads();
           if (!resume && sameAgent()) {
@@ -805,6 +805,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             : "memoryPage.upgrade.restorePending",
           { reason },
         );
+        await finish();
+      } else {
+        failure = t("memoryPage.upgrade.restoreUnconfirmed");
       }
     } catch (error) {
       if (!current()) {

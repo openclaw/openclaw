@@ -2533,6 +2533,8 @@ const enSettings = {
       restored: "Memory Core is back on. {reason} Your originals are safe.",
       restorePending:
         "Memory Core is saved. Check your memory settings after OpenClaw restarts. {reason}",
+      restoreUnconfirmed:
+        "The import couldn’t finish. To restore your previous memory engine, open the Settings tab and choose OpenClaw Memory.",
       switch: "Switch to Knowledge",
       switching: "Switching to Knowledge…",
       failed:
