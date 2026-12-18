@@ -189,15 +189,6 @@ export async function executeGatewayAction(
   const conversationReadOrigin = normalizeConversationReadInvocationOrigin(
     ctx.input.conversationReadOrigin,
   );
-  if (
-    params.action === "thread-list" &&
-    conversationReadOrigin === "direct-operator" &&
-    normalizeOptionalString(ctx.params.to) &&
-    channelPlugin.directory?.prepareThreadListing
-  ) {
-    const { listKnownThreads } = await import("./message-thread-directory.js");
-    return listKnownThreads({ ...ctx, gateway: ctx.gateway });
-  }
   const idempotencyKey = await resolveGatewayIdempotencyKey(
     normalizeOptionalString(ctx.params.idempotencyKey),
   );
@@ -445,6 +436,17 @@ export async function executeMessagePlugin(
       handledBy: "dry-run",
       payload: { ok: true, dryRun: true, channel, action },
     };
+  }
+
+  if (
+    action === "thread-list" &&
+    ctx.gateway &&
+    input.conversationReadOrigin === "direct-operator" &&
+    normalizeOptionalString(params.to) &&
+    channelPlugin.directory?.prepareThreadListing
+  ) {
+    const { listKnownThreads } = await import("./message-thread-directory.js");
+    return listKnownThreads({ ...ctx, gateway: ctx.gateway });
   }
 
   if (!channelPlugin.actions?.handleAction) {
