@@ -33,7 +33,7 @@ import {
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { prepareModelRequestBody, registerAudioInputStream } from "./model-request-body.js";
+import { prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
@@ -233,20 +233,16 @@ function resolveCompletionsPolicy(endpoint: { provider?: string; baseUrl?: strin
   return isNativeOpenAIEndpoint(endpoint) ? nativeCompletionsPolicy : undefined;
 }
 
-function resolveCompletionsApi(model: Model, hasTools = true) {
-  return model.reasoning &&
-    hasTools &&
-    supportsModelTools(model) &&
-    resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
-    ? "openai-responses"
-    : "openai-completions";
-}
-
 export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
-  const stream: StreamFn = (model, context, options) => {
+  return (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
-    if (resolveCompletionsApi(model, Boolean(context.tools?.length)) === "openai-responses") {
+    if (
+      model.reasoning &&
+      context.tools?.length &&
+      supportsModelTools(model) &&
+      resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
+    ) {
       const toolChoice = completionsOptions?.toolChoice;
       const responsesOptions: SimpleStreamOptions &
         Pick<OpenAIResponsesOptions, "reasoningEffort" | "toolChoice"> = {
@@ -272,7 +268,6 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       "managed",
     );
   };
-  return registerAudioInputStream(stream, resolveCompletionsApi);
 }
 
 function withoutToolFields(payload: unknown) {
