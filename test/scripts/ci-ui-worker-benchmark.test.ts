@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertUiCpuQuotas,
   hasUiWorkerRegression,
-  observedUiWorkerOverlap,
+  readUiWorkerExecution,
   readUiWorkerTiming,
   readUiWorkerCases,
   uiWorkerArguments,
@@ -88,21 +88,33 @@ describe("UI worker-count measurement", () => {
     ).toThrow();
   });
 
-  it("counts overlapping completed modules without doubling duplicate receipts", () => {
-    const receipt = (file: string, end: number, duration: number) =>
-      `[vitest:module] ${JSON.stringify({ file, state: "passed", endEventAtMs: end, diagnostic: { duration } })}`;
-    const first = receipt("first.test.ts", 10, 10);
+  it("counts execution intervals from the selected JSON reporter", () => {
+    const interval = (name: string, startTime: number, endTime: number) => ({
+      name,
+      startTime,
+      endTime,
+      status: "passed",
+    });
+    const report = (testResults: unknown[]) => JSON.stringify({ testResults });
+    const first = interval("first.test.ts", 0, 10);
+    expect(readUiWorkerExecution(report([first, first]))).toEqual({
+      overlap: 1,
+      intervals: [{ file: "first.test.ts", startTime: 0, endTime: 10 }],
+    });
     expect(
-      observedUiWorkerOverlap(
-        [first, first, receipt("second.test.ts", 15, 10), receipt("third.test.ts", 20, 5)].join(
-          "\n",
-        ),
-      ),
+      readUiWorkerExecution(
+        report([
+          first,
+          first,
+          interval("second.test.ts", 5, 15),
+          interval("third.test.ts", 15, 20),
+        ]),
+      ).overlap,
     ).toBe(2);
-    expect(() =>
-      observedUiWorkerOverlap([first, receipt("first.test.ts", 12, 10)].join("\n")),
-    ).toThrow("Conflicting");
-    expect(() => observedUiWorkerOverlap('[vitest:module] {"file":"incomplete.test.ts"}')).toThrow(
+    expect(() => readUiWorkerExecution(report([first, interval("first.test.ts", 2, 12)]))).toThrow(
+      "Conflicting",
+    );
+    expect(() => readUiWorkerExecution(report([interval("incomplete.test.ts", 10, 10)]))).toThrow(
       "Incomplete",
     );
   });
@@ -156,6 +168,17 @@ describe("UI worker-count measurement", () => {
         (step: { name?: string }) => step.name === "Compare Control UI worker counts",
       ).run,
     ).toBe("node scripts/bench-ci-ui-workers.mts");
+    const upload = pilot.steps.find(
+      (step: { name?: string }) => step.name === "Upload worker pilot evidence",
+    );
+    expect(upload.with.path.trim().split("\n")).toEqual([
+      ".artifacts/ui-worker-pilot/definition.json",
+      ".artifacts/ui-worker-pilot/*.result.json",
+      ".artifacts/ui-worker-pilot/*.time.json",
+      ".artifacts/ui-worker-pilot/complete.json",
+      ".artifacts/ui-worker-pilot/failed.json",
+      ".artifacts/ui-worker-pilot/*-diagnostics/**/failure.public.json",
+    ]);
     const context = {
       eventName: "workflow_dispatch",
       inputs: {
@@ -169,5 +192,31 @@ describe("UI worker-count measurement", () => {
         name === "ui_worker_pilot",
       );
     }
+  });
+
+  it("records hosted setup failures and preserves an existing terminal result", () => {
+    const pilot = readWorkflow(".github/workflows/openclaw-performance.yml").jobs.ui_worker_pilot;
+    const finalizer = pilot.steps.find(
+      (step: { name?: string }) => step.name === "Finalize pilot evidence",
+    );
+    expect(finalizer.if).toBe("always()");
+    const cwd = createTempDir("ui-worker-setup-failure-");
+    const run = (status: string) =>
+      execFileSync("/bin/bash", ["-c", finalizer.run], {
+        cwd,
+        env: { ...process.env, JOB_STATUS: status },
+      });
+    run("failure");
+    const result = () =>
+      JSON.parse(readFileSync(path.join(cwd, ".artifacts/ui-worker-pilot/failed.json"), "utf8"));
+    expect(result()).toEqual({
+      diagnosticOnly: true,
+      qualified: false,
+      phase: "workflow",
+      jobStatus: "failure",
+      rows: [],
+    });
+    run("success");
+    expect(result().jobStatus).toBe("failure");
   });
 });

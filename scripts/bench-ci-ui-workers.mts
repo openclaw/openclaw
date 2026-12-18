@@ -5,7 +5,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { readProcessCgroupV2Snapshot, readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import {
@@ -97,37 +96,29 @@ export function hasUiWorkerRegression(
   );
 }
 
-export function observedUiWorkerOverlap(log: string): number {
+export function readUiWorkerExecution(reportText: string) {
+  const report = z
+    .object({
+      testResults: z.array(
+        z
+          .object({
+            name: z.string().min(1),
+            status: z.literal("passed"),
+            startTime: z.number().finite().nonnegative(),
+            endTime: z.number().finite().nonnegative(),
+          })
+          .refine((file) => file.endTime > file.startTime, "Incomplete UI worker interval"),
+      ),
+    })
+    .parse(JSON.parse(reportText));
   const modules = new Map<string, [number, number]>();
-  for (const line of log.split("\n")) {
-    const marker = "[vitest:module] ";
-    const offset = line.indexOf(marker);
-    if (offset < 0) {
-      continue;
-    }
-    const event: unknown = JSON.parse(line.slice(offset + marker.length));
-    if (
-      !isRecord(event) ||
-      event.state !== "passed" ||
-      typeof event.file !== "string" ||
-      typeof event.endEventAtMs !== "number" ||
-      !Number.isFinite(event.endEventAtMs) ||
-      !isRecord(event.diagnostic) ||
-      typeof event.diagnostic.duration !== "number" ||
-      !Number.isFinite(event.diagnostic.duration) ||
-      event.diagnostic.duration <= 0
-    ) {
-      throw new Error("Incomplete UI worker interval");
-    }
-    const interval: [number, number] = [
-      event.endEventAtMs - event.diagnostic.duration,
-      event.endEventAtMs,
-    ];
-    const previous = modules.get(event.file);
+  for (const file of report.testResults) {
+    const interval: [number, number] = [file.startTime, file.endTime];
+    const previous = modules.get(file.name);
     if (previous && (previous[0] !== interval[0] || previous[1] !== interval[1])) {
       throw new Error("Conflicting UI worker intervals");
     }
-    modules.set(event.file, interval);
+    modules.set(file.name, interval);
   }
   const events = [...modules.values()].flatMap(([start, end]) => [
     [start, 1],
@@ -139,7 +130,10 @@ export function observedUiWorkerOverlap(log: string): number {
     active += change!;
     peak = Math.max(peak, active);
   }
-  return peak;
+  return {
+    overlap: peak,
+    intervals: [...modules].map(([file, [startTime, endTime]]) => ({ file, startTime, endTime })),
+  };
 }
 
 export function uiWorkerArguments(workers: 2 | 4, report: string) {
@@ -309,7 +303,8 @@ export async function main() {
         if (result.exitCode !== 0) {
           throw new Error(`UI worker pilot ${id} failed: ${result.exitCode}`);
         }
-        expected ??= readUiWorkerCases(fs.readFileSync(report, "utf8"), root);
+        const reportText = fs.readFileSync(report, "utf8");
+        expected ??= readUiWorkerCases(reportText, root);
         const execution = parseVitestExecutionReport(
           report,
           root,
@@ -333,7 +328,7 @@ export async function main() {
         if (digest !== execution.digest) {
           throw new Error("UI worker pilot case identities changed");
         }
-        const overlap = observedUiWorkerOverlap(fs.readFileSync(log, "utf8"));
+        const { overlap, intervals } = readUiWorkerExecution(reportText);
         if (overlap !== workers) {
           throw new Error(`Observed ${overlap} overlapping modules, expected ${workers}`);
         }
@@ -349,6 +344,11 @@ export async function main() {
           id,
           workers,
           overlap,
+          intervals: intervals.map((interval) => ({
+            ...interval,
+            file: path.relative(root, interval.file).split(path.sep).join("/"),
+          })),
+          cases: expected,
           execution,
           timing: readUiWorkerTiming(fs.readFileSync(time, "utf8")),
           before,

@@ -1735,11 +1735,30 @@ jobs:
       - name: Compare Control UI worker counts
         run: node scripts/bench-ci-ui-workers.mts
 
+      - name: Finalize pilot evidence
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/ui-worker-pilot
+          if [[ ! -f .artifacts/ui-worker-pilot/complete.json && ! -f .artifacts/ui-worker-pilot/failed.json ]]; then
+            printf '{"diagnosticOnly":true,"qualified":false,"phase":"workflow","jobStatus":"%s","rows":[]}\n' \
+              "$JOB_STATUS" > .artifacts/ui-worker-pilot/failed.json
+          fi
+
       - name: Upload worker pilot evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-worker-pilot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/ui-worker-pilot
+          path: |
+            .artifacts/ui-worker-pilot/definition.json
+            .artifacts/ui-worker-pilot/*.result.json
+            .artifacts/ui-worker-pilot/*.time.json
+            .artifacts/ui-worker-pilot/complete.json
+            .artifacts/ui-worker-pilot/failed.json
+            .artifacts/ui-worker-pilot/*-diagnostics/**/failure.public.json
           if-no-files-found: error
           retention-days: 14

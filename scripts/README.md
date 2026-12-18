@@ -68,10 +68,13 @@ of OpenClaw Performance runs this command on ordinary hosted CI. Its
 `target_ref` must match the workflow commit.
 
 The pilot runs four complete browser test files with 4, 2, then 4 workers,
-holding native thread pools constant. It retains named case identities, actual
-overlapping module intervals, source identity, resource limits, CPU time, and
+holding native thread pools constant. It retains named case identities,
+overlapping test-execution intervals, source identity, resource limits, CPU time, and
 peak process RSS under `.artifacts/ui-worker-pilot`. An existing output directory
 refuses another run. Failures retain an unqualified result.
+
+Hosted artifacts include measurement results and public failure summaries.
+Raw logs, test reports, and private browser captures stay on the runner.
 
 This is a diagnostic: fixed ordering, cache warmth, and the limited workload do
 not qualify a concurrency change or savings for the full CI job. Follow the
