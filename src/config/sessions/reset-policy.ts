@@ -3,6 +3,7 @@ import {
   asFiniteNumberInRange,
 } from "@openclaw/normalization-core/number-coercion";
 import type { SessionConfig, SessionResetConfig } from "../types.base.js";
+import { DEFAULT_RESET_TAIL_MESSAGES } from "./transcript-replay.js";
 
 export type SessionResetMode = "none" | "daily" | "idle";
 type SessionStaleReason = Exclude<SessionResetMode, "none">;
@@ -12,6 +13,8 @@ export type SessionResetPolicy = {
   mode: SessionResetMode;
   atHour: number;
   idleMinutes?: number;
+  /** Recent user/assistant messages an automatic reset carries into the new session. */
+  tailMessages: number;
   configured?: boolean;
 };
 
@@ -63,7 +66,13 @@ export function resolveSessionResetPolicy(params: {
     idleMinutes = DEFAULT_IDLE_MINUTES;
   }
 
-  return { mode, atHour, idleMinutes, configured };
+  const tailMessagesRaw = typeReset?.tailMessages ?? baseReset?.tailMessages;
+  const tailMessages =
+    tailMessagesRaw != null && Number.isFinite(tailMessagesRaw)
+      ? Math.max(Math.floor(tailMessagesRaw), 0)
+      : DEFAULT_RESET_TAIL_MESSAGES;
+
+  return { mode, atHour, idleMinutes, tailMessages, configured };
 }
 
 export function evaluateSessionFreshness(params: {
@@ -71,7 +80,7 @@ export function evaluateSessionFreshness(params: {
   sessionStartedAt?: number;
   lastInteractionAt?: number;
   now: number;
-  policy: SessionResetPolicy;
+  policy: Omit<SessionResetPolicy, "tailMessages">;
 }): SessionFreshness {
   if (params.updatedAt === 0) {
     return { fresh: false };
