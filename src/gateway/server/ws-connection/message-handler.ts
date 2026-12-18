@@ -354,8 +354,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           }
           recordHandshakeResponse(response.ok, bytes, performance.now() - sendStartedAt);
         };
-        const { knownModelCatalogRevision, ...connectParams } = frame.params as ConnectParams;
-        frame.params = connectParams;
+        const connectParams = frame.params as ConnectParams;
         const clientLabel = connectParams.client.displayName ?? connectParams.client.id;
         const clientMeta = {
           client: connectParams.client.id,
@@ -368,6 +367,8 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           modelIdentifier: connectParams.client.modelIdentifier,
           instanceId: connectParams.client.instanceId,
         };
+        const { knownModelCatalogRevision } = connectParams;
+        delete connectParams.knownModelCatalogRevision;
         const markHandshakeFailure = (cause: string, meta?: Record<string, unknown>) => {
           connectFailureCause = cause;
           setHandshakeState("failed");
