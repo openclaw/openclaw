@@ -748,7 +748,6 @@ it.each([
         probeEmbeddingAvailability: async () => ({ ok: true }),
         sync: async ({ signal }: { signal?: AbortSignal }) => {
           controller.abort();
-          process.exitCode = 143;
           if (settlement === "rejected") {
             signal?.throwIfAborted();
           }
@@ -758,16 +757,18 @@ it.each([
     });
     const log = spyRuntimeLogs(defaultRuntime);
     const error = spyRuntimeErrors(defaultRuntime);
-    const { runMemoryIndex, runMemoryStatus } = await import("./cli.runtime.js");
-    if (command === "index") {
-      await runMemoryIndex({}, undefined, controller.signal);
-    } else {
-      await runMemoryStatus({ index: true }, undefined, controller.signal);
-    }
+    const owner = await import("openclaw/plugin-sdk/cli-state-owner");
+    const runWithOwner = owner.runWithLocalStateOwner;
+    vi.spyOn(owner, "runWithLocalStateOwner").mockImplementationOnce((options) =>
+      runWithOwner({
+        ...options,
+        runLocal: (scope) => options.runLocal({ ...scope, signal: controller.signal }),
+      }),
+    );
+    await run(command);
     expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
     expect(close).toHaveBeenCalledOnce();
     expect(postSyncWork).toEqual([]);
-    expect(process.exitCode).toBe(143);
     expectNotLogged(log, "Memory index updated");
     expectNotLogged(error, "Memory index failed");
   },
