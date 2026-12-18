@@ -115,7 +115,7 @@ export function buildTranscriptReportNavigation(
             customSelection.candidates.add(row.seq);
           }
         }
-        yield { seq: row.seq, facts };
+        yield { seq: row.seq, facts, event };
       }
     })(),
   );
