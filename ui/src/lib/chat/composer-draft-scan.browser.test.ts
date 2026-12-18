@@ -1,0 +1,244 @@
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { server } from "vitest/browser";
+import type { StoredDurableComposerDraft } from "./composer-draft-store-codec.ts";
+import {
+  listDurableChatDraftPresence,
+  readDurableComposerDraft,
+  subscribeDurableComposerDraftChanges,
+  writeDurableComposerDraft,
+} from "./composer-draft-store.runtime.ts";
+import { requestResult, transactionComplete } from "./control-ui-database.runtime.ts";
+
+const state = vi.hoisted(() => ({ database: undefined as IDBDatabase | undefined }));
+vi.mock("./control-ui-database.runtime.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./control-ui-database.runtime.ts")>()),
+  openControlUiDatabase: async () => {
+    if (!state.database) {
+      throw new Error("Draft fixture database is unavailable");
+    }
+    return state.database;
+  },
+}));
+
+const owner = { gatewayOwner: "gateway", recoveryScope: "account" };
+const expiry = 8 * 24 * 60 * 60 * 1_000;
+const key = (scopeKey: string) =>
+  JSON.stringify([owner.gatewayOwner, owner.recoveryScope, scopeKey]);
+const record = (
+  scopeKey: string,
+  overrides: Partial<StoredDurableComposerDraft> = {},
+): StoredDurableComposerDraft => ({
+  ...owner,
+  key: key(scopeKey),
+  ownerKey: JSON.stringify([owner.gatewayOwner, owner.recoveryScope]),
+  scopeKey,
+  revision: 1,
+  writeId: "initial",
+  updatedAt: Date.now(),
+  text: "draft",
+  attachments: [],
+  ...overrides,
+});
+
+async function seed(records: StoredDurableComposerDraft[]) {
+  const transaction = state.database!.transaction("composerDrafts", "readwrite");
+  const completed = transactionComplete(transaction);
+  for (const value of records) {
+    transaction.objectStore("composerDrafts").put(value);
+  }
+  await completed;
+}
+
+async function stored(scopeKey: string): Promise<StoredDurableComposerDraft | undefined> {
+  return await requestResult(
+    state.database!.transaction("composerDrafts").objectStore("composerDrafts").get(key(scopeKey)),
+  );
+}
+
+beforeEach(async () => {
+  const name = `draft-scan:${crypto.randomUUID()}`;
+  const opening = indexedDB.open(name, 1);
+  opening.addEventListener("upgradeneeded", () => {
+    opening.result
+      .createObjectStore("composerDrafts", { keyPath: "key" })
+      .createIndex("ownerKey", "ownerKey");
+  });
+  const database = await requestResult(opening);
+  state.database = database;
+  onTestFinished(async () => {
+    state.database = undefined;
+    database.close();
+    await requestResult(indexedDB.deleteDatabase(name));
+  });
+  // Observe the real background sweep before installing failure hooks for a foreground scan.
+  await seed([record("sweep-sentinel", { text: "", updatedAt: Date.now() - expiry })]);
+  await readDurableComposerDraft({ ...owner, scopeKey: "warmup" });
+  await expect.poll(() => stored("sweep-sentinel")).toBeUndefined();
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+const attachment = (buffer: boolean) => ({
+  blob: buffer ? new Uint8Array([1, 2, 3]).buffer : new Blob([new Uint8Array([1, 2, 3])]),
+  mimeType: "application/octet-stream",
+});
+const prohibitBulkReads = () =>
+  vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
+    throw new Error("Draft scans must not materialize all attachment records");
+  });
+
+it.each(server.browser === "webkit" ? [true] : [false, true])(
+  "projects presence without bulk payload reads (buffer: %s)",
+  async (buffer) => {
+    await seed([
+      record("chat:v3:attachment", { text: "", attachments: [attachment(buffer)] }),
+      record("chat:v3:bad", { revision: -1 }),
+      record("chat:v3:empty", { revision: 2, text: "" }),
+      record("chat:v3:expired", { updatedAt: Date.now() - expiry }),
+      record("questions:v1:hidden"),
+      record("chat:v3:foreign", { ownerKey: "another owner", gatewayOwner: "another gateway" }),
+      record("chat:v3:wrong-gateway", { gatewayOwner: "another gateway" }),
+      record("chat:v3:wrong-account", { recoveryScope: "another account" }),
+    ]);
+    prohibitBulkReads();
+    const result = await listDurableChatDraftPresence(owner);
+    expect(result).toEqual({
+      status: "ready",
+      presence: new Map([
+        ["attachment", { revision: 1, active: true }],
+        ["empty", { revision: 2, active: false }],
+        ["expired", { revision: Number.MAX_SAFE_INTEGER, active: false }],
+      ]),
+    });
+    expect(await stored("chat:v3:bad")).toMatchObject({ revision: -1, text: "draft" });
+    const restored = await readDurableComposerDraft({ ...owner, scopeKey: "chat:v3:attachment" });
+    expect(restored.status).toBe("found");
+    if (restored.status === "found") {
+      expect(new Uint8Array(await restored.draft.attachments[0]!.blob.arrayBuffer())).toEqual(
+        new Uint8Array([1, 2, 3]),
+      );
+    }
+  },
+);
+
+it.each(server.browser === "webkit" ? [true] : [false, true])(
+  "prunes in index order with compact candidates (buffer: %s)",
+  async (buffer) => {
+    const now = Date.now();
+    const scopes = Array.from(
+      { length: 22 },
+      (_, index) => `chat:v3:${String(index).padStart(2, "0")}`,
+    );
+    await seed([
+      ...scopes.map((scope) =>
+        record(scope, {
+          updatedAt: now - 1_000,
+          attachments: [attachment(buffer)],
+          pendingDictationIds: ["recording"],
+        }),
+      ),
+      record("chat:v3:01a", { revision: -1 }),
+      record("legacy\u0000agent:main", {
+        attachments: [attachment(buffer)],
+        updatedAt: now - expiry,
+      }),
+      record("expired-active", { updatedAt: now - expiry, pendingDictationIds: ["expired"] }),
+      record("expired-empty", { text: "", updatedAt: now - expiry }),
+      record("foreign", { ownerKey: "another owner", gatewayOwner: "another gateway" }),
+    ]);
+    prohibitBulkReads();
+    expect(
+      await writeDurableComposerDraft(
+        { ...owner, scopeKey: "chat:v3:99" },
+        { revision: 1, text: "new", attachments: [] },
+        { expectedRevision: 0, writeId: "new" },
+      ),
+    ).toMatchObject({ status: "persisted" });
+    const rows = await Promise.all(scopes.map(stored));
+    expect(rows.filter((row) => row?.text === "draft").map((row) => row?.scopeKey)).toEqual(
+      scopes.slice(0, 19),
+    );
+    for (const row of rows.slice(19)) {
+      expect(row).toMatchObject({ text: "", attachments: [], pendingDictationIds: ["recording"] });
+      expect(row!.revision).toBeGreaterThan(1);
+    }
+    expect(await stored("chat:v3:99")).toMatchObject({ text: "new" });
+    expect(await stored("chat:v3:01a")).toMatchObject({ revision: -1, text: "draft" });
+    expect(await stored("legacy\u0000agent:main")).toMatchObject({ text: "draft" });
+    expect(await stored("foreign")).toMatchObject({ text: "draft" });
+    expect(await stored("expired-active")).toMatchObject({ text: "", attachments: [] });
+    expect((await stored("expired-active"))?.pendingDictationIds).toBeUndefined();
+    expect(await stored("expired-empty")).toBeUndefined();
+    expect(
+      await writeDurableComposerDraft(
+        { ...owner, scopeKey: scopes[19]! },
+        { revision: 2, text: "stale", attachments: [] },
+        { expectedRevision: 1, writeId: "stale" },
+      ),
+    ).toEqual({ status: "conflict" });
+  },
+);
+
+it.each(["abort", "continue throw"])(
+  "rolls back a partially pruned write on %s",
+  async (failure) => {
+    const expired = record("chat:v3:00", { updatedAt: Date.now() - expiry });
+    await seed([expired, record("chat:v3:01")]);
+    const notify = vi.fn();
+    onTestFinished(subscribeDurableComposerDraftChanges(notify));
+    if (failure === "abort") {
+      const openCursor = Object.getOwnPropertyDescriptor(IDBIndex.prototype, "openCursor")
+        ?.value as IDBIndex["openCursor"];
+      vi.spyOn(IDBIndex.prototype, "openCursor").mockImplementation(function (
+        this: IDBIndex,
+        ...args
+      ) {
+        const request = openCursor.apply(this, args);
+        request.addEventListener("success", () => {
+          if (request.result?.primaryKey === key("chat:v3:01")) {
+            this.objectStore.transaction.abort();
+          }
+        });
+        return request;
+      });
+    } else {
+      const advance = Object.getOwnPropertyDescriptor(IDBCursor.prototype, "continue")
+        ?.value as IDBCursor["continue"];
+      vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function (
+        this: IDBCursor,
+        ...args
+      ) {
+        if (this.primaryKey === key("chat:v3:00")) {
+          throw new DOMException("Injected cursor failure", "InvalidStateError");
+        }
+        return advance.apply(this, args);
+      });
+    }
+    expect(
+      await writeDurableComposerDraft(
+        { ...owner, scopeKey: "chat:v3:99" },
+        { revision: 1, text: "new", attachments: [] },
+        { expectedRevision: 0, writeId: "new" },
+      ),
+    ).toEqual({ status: "storage-failed" });
+    expect(await stored("chat:v3:00")).toEqual(expired);
+    expect(await stored("chat:v3:99")).toBeUndefined();
+    expect(notify).not.toHaveBeenCalled();
+  },
+);
+
+it("does not return partial presence after a cursor transaction abort", async () => {
+  await seed([record("chat:v3:00"), record("chat:v3:01")]);
+  const openCursor = Object.getOwnPropertyDescriptor(IDBIndex.prototype, "openCursor")
+    ?.value as IDBIndex["openCursor"];
+  vi.spyOn(IDBIndex.prototype, "openCursor").mockImplementation(function (this: IDBIndex, ...args) {
+    const request = openCursor.apply(this, args);
+    request.addEventListener("success", () => {
+      if (request.result?.primaryKey === key("chat:v3:01")) {
+        this.objectStore.transaction.abort();
+      }
+    });
+    return request;
+  });
+  expect(await listDurableChatDraftPresence(owner)).toEqual({ status: "storage-failed" });
+});

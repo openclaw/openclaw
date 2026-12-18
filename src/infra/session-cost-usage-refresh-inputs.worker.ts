@@ -60,7 +60,7 @@ type CachedTranscriptStats = {
   cold: boolean;
 };
 
-const STATS_PAGE_SEQ_SPAN = 128;
+const STATS_PAGE_ROWS = 128;
 
 const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
   maxBytes: 8 * 1024 * 1024,
@@ -117,15 +117,12 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
   pageSummary: prepareSqliteQueryTakeFirstSync<
     { sessionId: string; afterSeq: number; maxSeq: number },
     { count: number; bytes: number; lastSeq: number | null }
-  >(database, (parameter) =>
-    getSessionKysely(database)
+  >(database, (parameter) => {
+    const db = getSessionKysely(database);
+    // Sequence numbers can have large gaps. Bound the aggregate by stored rows.
+    const page = db
       .selectFrom("transcript_events")
-      .select((eb) => [
-        eb.fn.countAll<number>().as("count"),
-        // kysely-allow-raw: cast SUM to BIGINT so PostgreSQL returns an integer rather than numeric string.
-        sql<number>`CAST(COALESCE(SUM(${transcriptEventReadBytesSql()}), 0) AS BIGINT)`.as("bytes"),
-        eb.fn.max<number>("seq").as("lastSeq"),
-      ])
+      .select(["seq", transcriptEventReadBytesSql().as("event_bytes")])
       .where(
         "session_id",
         "=",
@@ -140,8 +137,17 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
         "seq",
         "<=",
         parameter((input) => input.maxSeq),
-      ),
-  ),
+      )
+      .orderBy("seq", "asc")
+      .limit(STATS_PAGE_ROWS)
+      .as("page");
+    return db.selectFrom(page).select((eb) => [
+      eb.fn.countAll<number>().as("count"),
+      // kysely-allow-raw: PostgreSQL returns numeric for SUM(bigint), so retain the integer result.
+      sql<number>`CAST(COALESCE(${eb.fn.sum("event_bytes")}, 0) AS BIGINT)`.as("bytes"),
+      eb.fn.max<number>("seq").as("lastSeq"),
+    ]);
+  }),
 }));
 
 export function usageRefreshInputs(databasePath: string) {
@@ -353,30 +359,15 @@ export function createUsageCostCollectionAccess(params: {
           if (!cold && header.maxSeq !== null) {
             while (afterSeq < maxSeq) {
               const startedAt = performance.now();
-              const windowEnd = Math.min(maxSeq, afterSeq + STATS_PAGE_SEQ_SPAN);
               const page = await read((queries) =>
-                queries.pageSummary({
-                  sessionId: marker.sessionId,
-                  afterSeq,
-                  maxSeq: windowEnd,
-                }),
+                queries.pageSummary({ sessionId: marker.sessionId, afterSeq, maxSeq }),
               );
-              if (!page) {
-                throw new Error("Chat history changed while reading usage statistics");
-              }
-              if (page.count === 0) {
-                if (windowEnd >= maxSeq) {
-                  throw new Error("Chat history changed while reading usage statistics");
-                }
-                afterSeq = windowEnd;
-                continue;
-              }
-              if (page.lastSeq === null || page.lastSeq <= afterSeq) {
+              if (!page || page.count === 0 || page.lastSeq === null || page.lastSeq <= afterSeq) {
                 throw new Error("Chat history changed while reading usage statistics");
               }
               sizeBytes += page.bytes + page.count - (eventCount === 0 ? 1 : 0);
               eventCount += page.count;
-              afterSeq = windowEnd;
+              afterSeq = page.lastSeq;
               await params.yieldRead(page.count * 4096, startedAt, "stats");
             }
           }

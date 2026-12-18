@@ -331,6 +331,30 @@ test("keeps parentless Gateway RPC spans out of unrelated ambient OpenTelemetry 
   }
 });
 
+test("counts relayed Control UI export frames without starting Gateway spans", async () => {
+  const { reader } = installTestMeter();
+  const { service, ctx } = await startOtelService({ traces: true, metrics: true });
+  const exportRpc = {
+    type: "gateway.rpc" as const,
+    method: "diagnostics.otel.controlUi.export",
+    trace: createDiagnosticTraceContext(),
+  };
+  emit({ ...exportRpc, phase: "received" });
+  emit({ ...exportRpc, phase: "response", outcome: "ok", durationMs: 5 });
+  emit({ ...exportRpc, phase: "dispatch", outcome: "returned", durationMs: 5, response: "sent" });
+  await waitForDiagnosticEventsDrained();
+  expectRpcPoints(await collectTestMetrics(reader, "openclaw.gateway.rpc."), "requests", [
+    [{ "openclaw.gateway.rpc.method": exportRpc.method }, 1],
+  ]);
+  // Stopping flushes any dispatch span left open, so a leaked one shows up here.
+  await service.stop?.(ctx);
+  expect(
+    sdk.exporter
+      .getFinishedSpans()
+      .filter((span) => span.attributes["openclaw.gateway.rpc.method"] === exportRpc.method),
+  ).toEqual([]);
+});
+
 test("exports Gateway RPC phase metrics with real SDK aggregation and upstream trace parents", async () => {
   const { reader } = installTestMeter();
   const { service, ctx } = await startOtelService({ traces: true, metrics: true });

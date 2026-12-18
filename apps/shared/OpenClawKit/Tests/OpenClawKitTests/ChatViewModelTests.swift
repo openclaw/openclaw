@@ -180,45 +180,6 @@ private func usageEvent(runId: String, outputTokens: Int, seq: Int) -> OpenClawA
         data: ["outputTokens": AnyCodable(outputTokens)])
 }
 
-private func lifecycleSessionEntry(
-    key: String,
-    updatedAt: Double,
-    status: String,
-    hasActiveRun: Bool,
-    activeRunIds: [String]?,
-    startedAt: Double? = nil,
-    endedAt: Double? = nil,
-    runtimeMs: Double? = nil,
-    outputTokens: Int? = nil) -> OpenClawChatSessionEntry
-{
-    OpenClawChatSessionEntry(
-        key: key,
-        kind: nil,
-        displayName: nil,
-        surface: nil,
-        subject: nil,
-        room: nil,
-        space: nil,
-        updatedAt: updatedAt,
-        sessionId: nil,
-        systemSent: nil,
-        abortedLastRun: nil,
-        thinkingLevel: nil,
-        verboseLevel: nil,
-        inputTokens: nil,
-        outputTokens: outputTokens,
-        totalTokens: nil,
-        modelProvider: nil,
-        model: nil,
-        contextTokens: nil,
-        status: status,
-        hasActiveRun: hasActiveRun,
-        activeRunIds: activeRunIds,
-        startedAt: startedAt,
-        endedAt: endedAt,
-        runtimeMs: runtimeMs)
-}
-
 private func sessionEntry(
     key: String = "main",
     updatedAt: Double = 1,
@@ -247,20 +208,11 @@ private func sessionEntry(
 {
     OpenClawChatSessionEntry(
         key: key,
-        kind: nil,
         displayName: displayName,
-        surface: nil,
-        subject: nil,
-        room: nil,
-        space: nil,
         updatedAt: updatedAt,
         sessionId: sessionId,
-        systemSent: nil,
-        abortedLastRun: nil,
         thinkingLevel: thinkingLevel,
         verboseLevel: verboseLevel,
-        inputTokens: nil,
-        outputTokens: nil,
         totalTokens: totalTokens,
         totalTokensFresh: totalTokensFresh,
         modelProvider: modelProvider,
@@ -293,6 +245,24 @@ private func sessionsResponse(
         count: sessions.count,
         defaults: defaults,
         sessions: sessions)
+}
+
+private func composerSessions(
+    sessionId: String?,
+    permissionMode: OpenClawChatPermissionMode? = nil,
+    toolOverrides: OpenClawChatSessionToolOverrides? = nil) -> [OpenClawChatSessionsListResponse]
+{
+    [sessionsResponse([sessionEntry(
+        sessionId: sessionId,
+        permissionMode: permissionMode,
+        toolOverrides: toolOverrides)])]
+}
+
+private func permissionPatchCatalog() -> OpenClawChatComposerCapabilityCatalog {
+    OpenClawChatComposerCapabilityCatalog(
+        sessionSettingsAvailable: true,
+        permissionMutationAvailable: true,
+        sessionSettingsCASAvailable: true)
 }
 
 private func thinkingOption(_ id: String, label: String? = nil) -> OpenClawChatThinkingLevelOption {
@@ -3724,7 +3694,7 @@ struct ChatViewModelTests {
             reason: "run-progress",
             phase: "start",
             runId: "run-hidden",
-            session: lifecycleSessionEntry(
+            session: OpenClawChatSessionEntry(
                 key: "main",
                 updatedAt: 2,
                 status: "running",
@@ -3738,7 +3708,7 @@ struct ChatViewModelTests {
             reason: "run-progress",
             phase: "start",
             runId: "run-hidden",
-            session: lifecycleSessionEntry(
+            session: OpenClawChatSessionEntry(
                 key: "main",
                 updatedAt: 3,
                 status: "running",
@@ -3806,15 +3776,15 @@ struct ChatViewModelTests {
             sessionKey: "main",
             phase: "end",
             runId: "remote-run",
-            session: lifecycleSessionEntry(
+            session: OpenClawChatSessionEntry(
                 key: "main",
                 updatedAt: 2,
+                outputTokens: 42,
                 status: "done",
                 hasActiveRun: false,
                 activeRunIds: [],
                 endedAt: 2000,
-                runtimeMs: 1000,
-                outputTokens: 42))))
+                runtimeMs: 1000))))
 
         let merged = viewModel.currentSessionEntry()
         #expect(merged?.status == "done")
@@ -3856,15 +3826,15 @@ struct ChatViewModelTests {
             sessionKey: "main",
             phase: "end",
             runId: "run-a",
-            session: lifecycleSessionEntry(
+            session: OpenClawChatSessionEntry(
                 key: "main",
                 updatedAt: 10,
+                outputTokens: 5,
                 status: "done",
                 hasActiveRun: false,
                 activeRunIds: [],
                 endedAt: 10,
-                runtimeMs: 5,
-                outputTokens: 5))))
+                runtimeMs: 5))))
 
         #expect(viewModel.pendingRuns == ["run-b"])
         #expect(viewModel.liveRunStateByRunID["run-a"]?.terminal == true)
@@ -8328,16 +8298,9 @@ struct ChatViewModelTests {
     @Test func `restrictive composer patch serializes ahead of immediate send`() async throws {
         let patchCalls = AsyncCounter()
         let releasePatch = AsyncGate()
-        let catalog = OpenClawChatComposerCapabilityCatalog(
-            sessionSettingsAvailable: true,
-            permissionMutationAvailable: true,
-            sessionSettingsCASAvailable: true)
+        let catalog = permissionPatchCatalog()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    permissionMode: .full),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .full),
             sessionSettingsPatchHook: { patch in
                 guard patch.permissionMode == .some(.guarded) else { return nil }
                 _ = await patchCalls.increment()
@@ -8380,16 +8343,9 @@ struct ChatViewModelTests {
 
     @Test func `failed restrictive composer patch blocks only its dependent send`() async throws {
         let patchStarted = AsyncGate()
-        let catalog = OpenClawChatComposerCapabilityCatalog(
-            sessionSettingsAvailable: true,
-            permissionMutationAvailable: true,
-            sessionSettingsCASAvailable: true)
+        let catalog = permissionPatchCatalog()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    permissionMode: .full),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .full),
             sessionSettingsPatchHook: { patch in
                 guard patch.permissionMode == .some(.guarded) else { return nil }
                 await patchStarted.open()
@@ -8431,16 +8387,9 @@ struct ChatViewModelTests {
     }
 
     @Test func `session settings conflict preserves the draft before run admission`() async throws {
-        let catalog = OpenClawChatComposerCapabilityCatalog(
-            sessionSettingsAvailable: true,
-            permissionMutationAvailable: true,
-            sessionSettingsCASAvailable: true)
+        let catalog = permissionPatchCatalog()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    permissionMode: .guarded),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .guarded),
             composerCapabilityCatalog: catalog,
             sendMessageHook: { _ in
                 throw GatewayResponseError(
@@ -8481,9 +8430,7 @@ struct ChatViewModelTests {
             skillsAvailable: true,
             toolOverrideMutationAvailable: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8520,7 +8467,7 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: true)
         let failNext = TestFlag()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([sessionEntry()])],
+            sessionsResponses: composerSessions(sessionId: nil),
             sessionSettingsPatchHook: { _ in
                 if await failNext.take() {
                     throw NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t save."])
@@ -8556,7 +8503,7 @@ struct ChatViewModelTests {
             agentFiltered: true)
         let gate = AsyncGate()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([sessionEntry()])],
+            sessionsResponses: composerSessions(sessionId: nil),
             sessionSettingsPatchHook: { _ in
                 await gate.wait()
                 return nil
@@ -8607,9 +8554,7 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: true,
             canSelectFullPermission: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main", permissionMode: .guarded),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .guarded),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8631,9 +8576,7 @@ struct ChatViewModelTests {
             modelMutationAvailable: true,
             effortMutationAvailable: false)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalog: writeCatalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8655,9 +8598,7 @@ struct ChatViewModelTests {
             modelMutationAvailable: true,
             effortMutationAvailable: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalog: writeCatalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8686,11 +8627,9 @@ struct ChatViewModelTests {
             sessionSettingsCASAvailable: true,
             toolOverrideMutationAvailable: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    toolOverrides: OpenClawChatSessionToolOverrides(
-                        mcpToolsDeny: ["github": ["create_issue"]])),
-            ])],
+            sessionsResponses: composerSessions(
+                sessionId: nil,
+                toolOverrides: OpenClawChatSessionToolOverrides(mcpToolsDeny: ["github": ["create_issue"]])),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
@@ -8741,9 +8680,7 @@ struct ChatViewModelTests {
         let denied = OpenClawChatSessionToolOverrides(
             mcpToolsDeny: ["github": ["create_issue"]])
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(toolOverrides: denied),
-            ])],
+            sessionsResponses: composerSessions(sessionId: nil, toolOverrides: denied),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
@@ -8789,11 +8726,9 @@ struct ChatViewModelTests {
             toolAccessAvailable: true,
             toolOverrideMutationAvailable: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    toolOverrides: OpenClawChatSessionToolOverrides(webSearch: false)),
-            ])],
+            sessionsResponses: composerSessions(
+                sessionId: "sess-main",
+                toolOverrides: OpenClawChatSessionToolOverrides(webSearch: false)),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8830,9 +8765,7 @@ struct ChatViewModelTests {
         }
         let catalogLoads = AsyncCounter()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(),
-            ])],
+            sessionsResponses: composerSessions(sessionId: nil),
             composerCapabilityCatalogHook: { _, _ in
                 switch await catalogLoads.increment() {
                 case 1, 3:
@@ -8945,9 +8878,7 @@ struct ChatViewModelTests {
             canSelectFullPermission: true,
             loadFailureMessage: "Could not load Web Search")
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(),
-            ])],
+            sessionsResponses: composerSessions(sessionId: nil),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
@@ -8965,11 +8896,7 @@ struct ChatViewModelTests {
             sessionSettingsAvailable: true,
             toolOverrideMutationAvailable: false)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    toolOverrides: overrides),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", toolOverrides: overrides),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8991,9 +8918,7 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: true,
             canSelectFullPermission: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(toolOverrides: .init(webSearch: webSearch)),
-            ])],
+            sessionsResponses: composerSessions(sessionId: nil, toolOverrides: .init(webSearch: webSearch)),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
@@ -9019,11 +8944,7 @@ struct ChatViewModelTests {
             canSelectFullPermission: true)
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload(sessionId: "sess-original")],
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-original",
-                    permissionMode: .guarded),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-original", permissionMode: .guarded),
             composerCapabilityCatalog: catalog,
             acquireSessionSettingsRouteLeaseHook: {
                 _ = await leaseStarted.increment()
@@ -9100,9 +9021,7 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: false,
             canSelectFullPermission: false)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalogHook: { _, _ in
                 let call = await calls.increment()
                 return call == 1 ? adminCatalog : downgradedCatalog
@@ -9140,9 +9059,7 @@ struct ChatViewModelTests {
             effortMutationAvailable: true,
             permissionMutationAvailable: true)
         let (_, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalogHook: { _, _ in
                 // The composer's first load runs before the operator route exists.
                 await calls.increment() == 1 ? OpenClawChatComposerCapabilityCatalog() : writerCatalog
