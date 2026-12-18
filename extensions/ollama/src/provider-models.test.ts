@@ -39,6 +39,20 @@ function stubDiscovery(models: OllamaTagModel[], show: unknown = {}) {
 }
 
 describe("ollama provider models", () => {
+  it("keeps remote non-chat tasks out of chat when show omits capabilities", async () => {
+    const tasks = ["embedding", "decision", "image", "speech", "reranking"];
+    stubDiscovery([
+      ...tasks.map((task) => ({
+        name: task,
+        remote_model: "upstream",
+        capabilities: [task, "tools"],
+      })),
+      { name: "mixed", remote_model: "upstream", capabilities: [...tasks, "completion"] },
+    ]);
+    const provider = await buildOllamaProvider(localUrl);
+    expect(provider.models.map((model) => model.id)).toEqual(["mixed"]);
+  });
+
   it.each([
     { tagSize: "1.5B", expected: 1_500_000_000 },
     { tagSize: "494M", expected: 494_000_000 },

@@ -6,7 +6,7 @@ import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOllamaModelDefinition } from "./provider-models.js";
 import { ensureOllamaModelPulled, promptAndConfigureOllama } from "./setup.js";
-import { checkOllamaCloudAuth } from "./setup.runtime.js";
+import { checkOllamaCloudAuth, validateOllamaNonInteractive } from "./setup.runtime.js";
 import {
   configureInteractive,
   createLocalPrompter,
@@ -668,6 +668,26 @@ describe("checkOllamaCloudAuth", () => {
 describe("Ollama non-interactive onboarding", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("rejects a decision model in both non-interactive validation and setup", async () => {
+    const { configure, runtime, nextConfig } = startNonInteractive({
+      tags: ["classifier"],
+      capabilities: { classifier: ["decision", "tools"] },
+    });
+    const opts = { customModelId: "classifier" };
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts,
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).rejects.toThrow("Choose a chat model");
+    await expect(configure(opts)).rejects.toThrow("Choose a chat model");
+    expect(nextConfig).toEqual({});
   });
 
   it("rejects an explicitly selected embedding-only model despite advertised tools", async () => {

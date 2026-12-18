@@ -23,10 +23,11 @@ import {
   enrichOllamaModelsWithContext,
   fetchOllamaModels,
   isOllamaCloudModel,
-  isOllamaEmbeddingOnlyModel,
+  isOllamaNonChatModel,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
   type OllamaModelWithContext,
+  type OllamaTagModel,
 } from "./provider-models.js";
 import {
   applyOllamaSetupLimits,
@@ -336,6 +337,15 @@ export async function promptAndConfigureOllama(params: {
   };
 }
 
+function requireOllamaChatModel(model: OllamaTagModel): void {
+  if (isOllamaNonChatModel(model)) {
+    const reason = model.capabilities?.includes("embedding")
+      ? "only supports embeddings"
+      : "does not support chat";
+    throw new Error(`Ollama model ${model.name} ${reason}. Choose a chat model instead.`);
+  }
+}
+
 /** Checks existing host models without pulling or mutating state before reset. */
 export async function validateOllamaNonInteractive(
   ctx: Parameters<NonNullable<ProviderAuthMethod["validateNonInteractive"]>>[0],
@@ -375,6 +385,12 @@ export async function validateOllamaNonInteractive(
         }`,
       );
     }
+    requireOllamaChatModel({
+      name: requestedModel,
+      capabilities:
+        showInfo.capabilities ??
+        discovery.models.find((model) => model.name === requestedModel)?.capabilities,
+    });
     return true;
   }
   if (availableModelNames.length === 0) {
@@ -391,17 +407,11 @@ export async function validateOllamaNonInteractive(
     }
     const listedModel = discovery.models.find((model) => model.name === availableName);
     const inspectedModel = await queryOllamaModelShowInfo(baseUrl, availableName);
-    if (
-      isOllamaEmbeddingOnlyModel({
-        name: availableName,
-        capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
-      })
-    ) {
-      throw new Error(
-        `Ollama model ${availableName} only supports embeddings. Choose a chat model instead.`,
-      );
-    }
-  } else if (discovery.models.every(isOllamaEmbeddingOnlyModel)) {
+    requireOllamaChatModel({
+      name: availableName,
+      capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
+    });
+  } else if (discovery.models.every(isOllamaNonChatModel)) {
     throw new Error(
       `No Ollama chat models are available at ${baseUrl}.\nPull a chat model first, then re-run setup.`,
     );
@@ -500,10 +510,7 @@ export async function configureOllamaNonInteractive(params: {
     for (const name of allModelNames) {
       const availableName = findAvailableOllamaModelName(name, availableModelNames);
       // Fallbacks beyond the initial scan must be inspected before becoming the chat default.
-      if (
-        availableName &&
-        !isOllamaEmbeddingOnlyModel(await inspectAvailableModel(availableName))
-      ) {
+      if (availableName && !isOllamaNonChatModel(await inspectAvailableModel(availableName))) {
         fallbackModelId = availableName;
         break;
       }
@@ -523,11 +530,7 @@ export async function configureOllamaNonInteractive(params: {
     );
   }
 
-  if (isOllamaEmbeddingOnlyModel(await inspectAvailableModel(defaultModelId))) {
-    throw new Error(
-      `Ollama model ${defaultModelId} only supports embeddings. Choose a chat model instead.`,
-    );
-  }
+  requireOllamaChatModel(await inspectAvailableModel(defaultModelId));
 
   const config = applyOllamaProviderConfig(
     params.nextConfig,
