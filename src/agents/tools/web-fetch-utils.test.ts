@@ -219,6 +219,10 @@ describe("web-fetch-utils", () => {
     ["Install steps:\r\n\r\n- Download\r\n- Run", "Install steps:\n\nDownload\nRun"],
     ["\\*terms\\* and \\[report\\](draft)", "*terms* and [report](draft)"],
     ["\\# Ticket 42\n5 \\* 3", "# Ticket 42\n5 * 3"],
+    ["SELECT \\`order\\` FROM \\`sales\\`;", "SELECT `order` FROM `sales`;"],
+    ["\\`left and right`", "`left and right`"],
+    ["\\`\\`double\\`\\`", "``double``"],
+    ["\\\\`code` and [\\`label\\`](https://example.com)", "\\code and `label`"],
   ])("renders literal Markdown text (case %#)", (markdown, expected) => {
     expect(markdownToText(markdown)).toBe(expected);
   });
