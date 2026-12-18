@@ -981,7 +981,6 @@ it.for([true, false])(
 
 it.each([
   { label: "delivered", states: ["delivered"] as const, suppresses: true },
-  { label: "queued", states: ["queued"] as const, suppresses: true },
   { label: "suppressed", states: ["suppressed"] as const, suppresses: false },
   { label: "unknown", states: ["unknown"] as const, suppresses: true },
   { label: "prepared (not yet queued)", states: ["prepared"] as const, suppresses: false },

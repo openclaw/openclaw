@@ -239,23 +239,23 @@ heartbeat observer works independently of the optional V8 flight recorder.
 
 ## What survives a restart
 
-| State                                                             | Behavior                                                                                                                                                                                                                               |
-| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Conversations and transcripts                                     | Remain in the per-agent SQLite database                                                                                                                                                                                                |
-| Running root session at graceful shutdown                         | Receives one resume input at the next startup, unless a command-delivered final reply already left `prepared` (and was not `suppressed`), in which case startup skips regeneration (`reply-completed`) and settles the session as done |
-| Root session left unfinished in a pending crash-recovery interval | Receives the same single resume input at the next startup                                                                                                                                                                              |
-| Accepted user input still queued when the process stops           | Runs after root resume admission, in FIFO order, with its original source limits and current authority                                                                                                                                 |
-| Running sub-agent at graceful shutdown or after a crash           | Resumes itself; its parent is woken once when the resumed run ends                                                                                                                                                                     |
-| Running sub-agent whose resume is refused or over budget          | Stops; its parent is woken once with an interrupted outcome                                                                                                                                                                            |
-| Session parked in `sessions_yield` with a surviving wake source   | Keeps its recorded wait, including dashboard roots; no startup model request                                                                                                                                                           |
-| Yielded requester whose descendants were stopped                  | Receives the root resume input to reconcile their work                                                                                                                                                                                 |
-| Yielded sub-agent whose external continuation source is gone      | Closes with a recorded, visible failure; its requester receives the child settlement                                                                                                                                                   |
-| Background process                                                | Interrupted root resumes; finished root gets a lost-process exit notice if notifications are enabled                                                                                                                                   |
-| Already-produced outbound messages and media                      | Keep the existing delivery queue and delivery reconciliation                                                                                                                                                                           |
-| Scheduled jobs                                                    | Keep cron's own scheduling, catch-up, and interruption policy                                                                                                                                                                          |
-| ACP or external-harness session                                   | Keeps its harness owner's restart policy                                                                                                                                                                                               |
-| Update outcome                                                    | Remains a passive report in the originating conversation                                                                                                                                                                               |
-| Gateway terminal PTY                                              | Ends with the old process                                                                                                                                                                                                              |
+| State                                                             | Behavior                                                                                               |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Conversations and transcripts                                     | Remain in the per-agent SQLite database                                                                |
+| Running root session at graceful shutdown                         | Receives one resume input at the next startup                                                          |
+| Root session left unfinished in a pending crash-recovery interval | Receives the same single resume input at the next startup                                              |
+| Accepted user input still queued when the process stops           | Runs after root resume admission, in FIFO order, with its original source limits and current authority |
+| Running sub-agent at graceful shutdown or after a crash           | Resumes itself; its parent is woken once when the resumed run ends                                     |
+| Running sub-agent whose resume is refused or over budget          | Stops; its parent is woken once with an interrupted outcome                                            |
+| Session parked in `sessions_yield` with a surviving wake source   | Keeps its recorded wait, including dashboard roots; no startup model request                           |
+| Yielded requester whose descendants were stopped                  | Receives the root resume input to reconcile their work                                                 |
+| Yielded sub-agent whose external continuation source is gone      | Closes with a recorded, visible failure; its requester receives the child settlement                   |
+| Background process                                                | Interrupted root resumes; finished root gets a lost-process exit notice if notifications are enabled   |
+| Already-produced outbound messages and media                      | Keep the existing delivery queue and delivery reconciliation                                           |
+| Scheduled jobs                                                    | Keep cron's own scheduling, catch-up, and interruption policy                                          |
+| ACP or external-harness session                                   | Keeps its harness owner's restart policy                                                               |
+| Update outcome                                                    | Remains a passive report in the originating conversation                                               |
+| Gateway terminal PTY                                              | Ends with the old process                                                                              |
 
 A session counts as running when its own agent loop or a descendant sub-agent is
 running. The Gateway reads these facts from their live in-memory owners during
@@ -263,6 +263,11 @@ shutdown. A running child receives its own resume input; if that resume is refus
 the child ends and its parent is woken once with an interrupted outcome.
 Idle and finished sessions are not marked. Cron occurrence sessions and
 ACP/external-harness sessions are excluded.
+
+A command turn (`openclaw agent --deliver`) whose final reply was already handed
+to delivery before shutdown is not resumed. Startup records it as
+`reply-completed` and settles the session as finished, with no interruption note
+on the next turn; the delivery queue still owns any reply that was not yet sent.
 
 The marker is a small private field on the existing session entry. It retains
 the interrupted root turn's captured requester source when available; each queued

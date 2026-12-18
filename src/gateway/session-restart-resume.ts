@@ -732,9 +732,7 @@ async function resumeRestartStore(
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
-                entry.resumeAfterRestart !== selected.resumeAfterRestart ||
-                entry.abortedLastRun !== selected.abortedLastRun ||
-                entry.status !== selected.status
+                entry.resumeAfterRestart !== selected.resumeAfterRestart
                   ? [{ sessionKey, entry }]
                   : undefined,
             };
