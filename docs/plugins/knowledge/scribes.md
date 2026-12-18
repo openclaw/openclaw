@@ -92,7 +92,10 @@ title. If setup stopped before scheduling, choose **Turn on** next to
   continues eligible runs in the same session. Starting again with the same
   files skips unchanged files it already finished; the reply reports what this
   run processed. A daily note's filename dates the note, not its facts, unless
-  the text says so; a month without a day stays a month, and a file with an
+  the text says so; relative expressions resolve against the note's date, not
+  the import date. Explicit event dates take precedence, and undated facts stay
+  undated. Occurrence dates can stay at year or month precision, a deadline
+  without a known day stays in the claim's words, and a file with an
   unresolved proposed date stays pending for the next import. **This agent’s
   saved memories and MEMORY.md** also works when the file is missing; if
   prompted, install or update the
