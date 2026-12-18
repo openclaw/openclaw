@@ -1127,7 +1127,27 @@ describe("Telegram conversation bindings", () => {
       );
       useBot("654321:replacement");
       await bind("replacement");
-      expect(await fixture.storedBindings()).toMatchObject([{ botUserId: 654321 }]);
+      const original = { botUserId: 123456, targetSessionKey: "agent:main:fork:original" };
+      const replacement = { botUserId: 654321, targetSessionKey: "agent:main:fork:replacement" };
+      const stored = await fixture.storedBindings();
+      expect(stored.toSorted((a, b) => (a.botUserId ?? 0) - (b.botUserId ?? 0))).toMatchObject([
+        original,
+        replacement,
+      ]);
+      expect(manager.listBindings()).toMatchObject([replacement]);
+      useBot("123456:rotated");
+      expect(manager.getByConversationId(conversationId)).toMatchObject(original);
+      expect(manager.listBindings()).toMatchObject([original]);
+      expect(await manager.touchConversation(conversationId, 101)).toMatchObject({
+        ...original,
+        lastActivityAt: 101,
+      });
+      useBot("654321:replacement");
+      expect(await manager.unbindConversation({ conversationId })).toMatchObject(replacement);
+      expect(manager.getByConversationId(conversationId)).toBeUndefined();
+      useBot("123456:original");
+      expect(await fixture.storedBindings()).toMatchObject([{ ...original, lastActivityAt: 101 }]);
+      expect(manager.getByConversationId(conversationId)).toMatchObject(original);
     } finally {
       read.mockReset();
     }

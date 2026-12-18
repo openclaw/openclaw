@@ -7,10 +7,6 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { projectThreadBindingRecord } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import type { TelegramThreadBindingRecord } from "./thread-bindings-store.js";
 
-export function resolveBindingKey(params: { accountId: string; conversationId: string }): string {
-  return `${params.accountId}:${params.conversationId}`;
-}
-
 export function toSessionBindingRecord(
   record: TelegramThreadBindingRecord,
   defaults: { idleTimeoutMs: number; maxAgeMs: number },
