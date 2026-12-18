@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Transferable } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { WorktreeRepositoryError } from "../agents/worktrees/errors.js";
-import { GitCommandTimeoutError } from "./git-exec.js";
+import { GitCommandTimeoutError, type WorkspaceGitCommand } from "./git-exec.js";
 import {
   WORKSPACE_GIT_INPUT_REFUSED,
   GIT_WORKER_HOST_BATCH_LIMIT,
@@ -14,7 +14,6 @@ import {
   type GitWorkerHostBatch,
   type GitWorkerHostRequest,
   type GitWorkerReply,
-  type WorkspaceGitCommand,
 } from "./git-worker-contract.js";
 import type { WorkerTaskChannel } from "./worker-task-server.js";
 import { ownedWorkerBytes } from "./worker-transfer-bytes.js";

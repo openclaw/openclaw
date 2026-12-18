@@ -12,6 +12,7 @@ import {
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { createCommandError } from "../process/command-error.js";
+import type { CommandStdinFile } from "../process/command-stdin-file.js";
 import {
   CommandProcessCleanupError,
   readCommandProcessCleanup,
@@ -36,10 +37,10 @@ import {
 } from "./git-network-retry.js";
 import { startGitOperationTiming } from "./git-operation-timing.js";
 import { isLocalOnlyGit, localOnlyGitEnvironment } from "./git-transport-policy.js";
-import { WORKSPACE_GIT_TIMEOUT_MS, type WorkspaceGitCommand } from "./git-worker-contract.js";
 import { decodeWindowsOutputBuffer } from "./windows-encoding.js";
 
 export const GIT_TIMEOUT_MS = 120_000;
+export const WORKSPACE_GIT_TIMEOUT_MS = 10 * 60_000;
 const WORKSPACE_GIT_CAPTURE_BYTES = 1024 * 1024;
 
 export function gitReadOnlyEnvironment(
@@ -458,6 +459,12 @@ export function gitNullConfigPath(): string {
 export function quoteGitConfig(value: string): string {
   return `"${value.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"').replace(/\n/gu, "\\n").replace(/\t/gu, "\\t").replaceAll("\b", "\\b")}"`;
 }
+
+export type WorkspaceGitCommand = { cwd: string; args: string[] } & (
+  | { kind: "command"; input?: Uint8Array; gitDir?: string; stdinSocket?: string }
+  | { kind: "import"; file: CommandStdinFile }
+  | { kind: "output"; path: string; maxBytes: number; input?: Uint8Array }
+);
 
 export async function runWorkspaceGitCommand(
   command: WorkspaceGitCommand,

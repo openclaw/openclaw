@@ -6,6 +6,7 @@ import { createServer, type Socket } from "node:net";
 import path from "node:path";
 import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
 import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
+import { WORKSPACE_GIT_TIMEOUT_MS } from "../../infra/git-exec.js";
 import {
   captureWorkspaceGitInputRefusal,
   hasGitWorkerContext,
@@ -13,7 +14,6 @@ import {
   requestWorkspaceGit,
   usesWorkspaceGitBroker,
 } from "../../infra/git-worker-context.js";
-import { WORKSPACE_GIT_TIMEOUT_MS } from "../../infra/git-worker-contract.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { ownedWorkerBytes } from "../../infra/worker-transfer-bytes.js";
 import {

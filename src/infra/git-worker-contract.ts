@@ -14,10 +14,9 @@ import type {
   WorkspaceManifestHostEffects,
 } from "../gateway/worker-environments/workspace-manifest-computation.js";
 import type { WorkspaceArtifactReadOperations } from "../gateway/worker-environments/workspace-result-inventory.js";
-import type { CommandStdinFile } from "../process/command-stdin-file.js";
 import type { BufferedCommandOptions, BufferedCommandResult } from "../process/exec.js";
 import type { DiffReadTiming } from "./diff-read-timing.js";
-import type { GitCommandBytesResult, GitCommandOptions } from "./git-exec.js";
+import type { GitCommandBytesResult, GitCommandOptions, WorkspaceGitCommand } from "./git-exec.js";
 import type { GitReadOperations } from "./git-read-operations.js";
 
 export type GitWorkerOperations = Omit<
@@ -111,11 +110,6 @@ export type GitWorkerEffect = {
 }[keyof GitWorkerEffects];
 type GitWorkerTextOptions = Omit<GitCommandOptions, "signal" | "beforeRun">;
 type GitWorkerBufferOptions = Omit<BufferedCommandOptions, "signal">;
-export type WorkspaceGitCommand = { cwd: string; args: string[] } & (
-  | { kind: "command"; input?: Uint8Array; gitDir?: string; stdinSocket?: string }
-  | { kind: "import"; file: CommandStdinFile }
-  | { kind: "output"; path: string; maxBytes: number; input?: Uint8Array }
-);
 export type GitWorkerGitCommands = {
   "git.workspace": {
     input: WorkspaceGitCommand;
@@ -136,7 +130,6 @@ export type GitWorkerGitCommand = {
 export type GitWorkerHostRequest = GitWorkerGitCommand | GitWorkerEffect;
 export type GitWorkerHostBatch = { type: "git.batch"; input: { requests: GitWorkerHostRequest[] } };
 export const GIT_WORKER_HOST_BATCH_LIMIT = 16;
-export const WORKSPACE_GIT_TIMEOUT_MS = 10 * 60_000;
 export const WORKSPACE_GIT_INPUT_REFUSED = "workspace-git-input-refused";
 
 export type GitWorkerFailure = {
