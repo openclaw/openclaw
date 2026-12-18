@@ -232,6 +232,12 @@ describe("live listing reasoning without row metadata", () => {
     );
     expect(restricted).toMatchObject({ input: ["text"], reasoning: false });
     expect(restricted?.compat?.thinkingLevels).toBeUndefined();
+    const [toolsOnly] = buildOpenAICompatibleLiveModels(
+      [{ id, supported_parameters: ["tools"] }],
+      route,
+    );
+    expect(toolsOnly?.reasoning).toBe(false);
+    expect(toolsOnly?.compat?.supportsReasoningEffort).toBeUndefined();
   });
 
   it("takes reasoning from the bundled model row, never from the id's wording", () => {

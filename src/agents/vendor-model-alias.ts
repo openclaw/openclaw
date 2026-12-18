@@ -1,3 +1,5 @@
+import type { ModelDefinitionConfig } from "../config/types.models.js";
+
 export function resolveVendorAlias(modelId: string) {
   switch (
     modelId
@@ -14,4 +16,28 @@ export function resolveVendorAlias(modelId: string) {
     default:
       return undefined;
   }
+}
+
+type ModelCapabilities = Pick<
+  ModelDefinitionConfig,
+  "input" | "reasoning" | "compat" | "thinkingLevelMap"
+>;
+export function projectOpenAICompatibleDefaults(
+  row: Partial<ModelCapabilities> | undefined,
+): ModelCapabilities | undefined {
+  if (!row?.input || row.reasoning !== true) {
+    return undefined;
+  }
+  return {
+    input: [...row.input],
+    reasoning: true,
+    thinkingLevelMap: row.thinkingLevelMap && { ...row.thinkingLevelMap },
+    compat: {
+      defaultThinkingLevel: row.compat?.defaultThinkingLevel,
+      thinkingLevels: row.compat?.thinkingLevels?.slice(),
+      supportsReasoningEffort: true,
+      supportsDeveloperRole: false,
+      requiresToolResultName: true,
+    },
+  };
 }

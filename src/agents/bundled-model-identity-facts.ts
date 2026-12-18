@@ -7,7 +7,7 @@ import {
   createBundledStaticCatalogModelResolver,
   resolveBundledCatalogRowsByCanonicalKey,
 } from "./embedded-agent-runner/model.static-catalog.js";
-import { resolveVendorAlias } from "./vendor-model-alias.js";
+import { projectOpenAICompatibleDefaults, resolveVendorAlias } from "./vendor-model-alias.js";
 
 export type BundledModelIdentityFacts = {
   reasoning?: boolean;
@@ -154,20 +154,5 @@ export function resolveOpenAICompatibleModelDefaults(
   if (!resolveVendorAlias(modelId)) {
     return undefined;
   }
-  const row = resolveVendorModelRow({ modelId });
-  if (!row) {
-    return undefined;
-  }
-  return {
-    input: [...row.input],
-    reasoning: row.reasoning,
-    thinkingLevelMap: row.thinkingLevelMap,
-    compat: {
-      defaultThinkingLevel: row.compat?.defaultThinkingLevel,
-      thinkingLevels: row.compat?.thinkingLevels,
-      supportsReasoningEffort: true,
-      supportsDeveloperRole: false,
-      requiresToolResultName: true,
-    },
-  };
+  return projectOpenAICompatibleDefaults(resolveVendorModelRow({ modelId }));
 }

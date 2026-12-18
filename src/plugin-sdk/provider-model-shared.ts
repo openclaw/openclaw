@@ -97,7 +97,6 @@ export function defineSelfHostedOpenAICompatibleProvider(
               const setup = await loadProviderSetup();
               return await setup.promptAndConfigureOpenAICompatibleSelfHostedProviderAuth({
                 cfg: ctx.config,
-                signal: ctx.signal,
                 prompter: ctx.prompter,
                 providerId: options.id,
                 providerLabel: options.label,

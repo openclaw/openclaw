@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
@@ -16,8 +16,6 @@ vi.mock("../infra/net/fetch-guard.js", () => ({
 vi.mock("../agents/auth-profiles/upsert-with-lock.js", () => ({
   upsertAuthProfileWithLockOrThrow,
 }));
-
-beforeEach(() => vi.clearAllMocks());
 
 const fixtureProvider = {
   providerId: "fixture",
@@ -106,61 +104,6 @@ it("returns normalized interactive setup results", async () => {
   }
   expect(upsertAuthProfileWithLockOrThrow).not.toHaveBeenCalled();
   expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
-});
-
-it("uses model defaults for a new deployment but preserves a saved opt-out", async () => {
-  const modelId = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
-  const defaults = {
-    reasoning: true,
-    input: ["text", "image"],
-    compat: { defaultThinkingLevel: "high" },
-    thinkingLevelMap: { low: "low", max: "max" },
-  } as const;
-  const setup = (cfg: OpenClawConfig) =>
-    configure({
-      ...fixtureProvider,
-      cfg,
-      prompter: prompts("", "key", modelId),
-    });
-  fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error("Server offline"));
-  const first = await setup({});
-  expect(fetchWithSsrFGuardMock).toHaveBeenCalledOnce();
-  expect(first.configPatch?.models?.providers?.fixture?.models?.[0]).toMatchObject(defaults);
-  const saved = buildCatalogModel(modelId, { reasoning: false, input: ["text"] });
-  const again = await setup({
-    models: {
-      providers: {
-        fixture: {
-          baseUrl: fixtureProvider.defaultBaseUrl,
-          models: [saved],
-        },
-      },
-    },
-  });
-  expect(again.configPatch?.models?.providers?.fixture?.models).toEqual([saved]);
-  const enabled = buildCatalogModel(modelId, {
-    reasoning: true,
-    maxTokens: 4096,
-    compat: { defaultThinkingLevel: "low" },
-    thinkingLevelMap: { max: null },
-  });
-  const updated = await setup({
-    models: {
-      providers: {
-        fixture: {
-          baseUrl: fixtureProvider.defaultBaseUrl,
-          models: [enabled],
-        },
-      },
-    },
-  });
-  expect(updated.configPatch?.models?.providers?.fixture?.models).toMatchObject([
-    {
-      ...enabled,
-      compat: { defaultThinkingLevel: "low" },
-      thinkingLevelMap: { low: "low", max: null },
-    },
-  ]);
 });
 
 it.each(["vllm", "sglang"])(

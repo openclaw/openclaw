@@ -80,7 +80,8 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
     });
   });
   it("keeps saved reasoning opt-outs after wildcard discovery and runtime normalization", async () => {
-    const { mergeProviderModels } = await import("../agents/models-config.merge.js");
+    const { mergeProviderModels, buildSourceModelFields } =
+      await import("../agents/models-config.merge.js");
     const { normalizeResolvedModel } =
       await import("../agents/embedded-agent-runner/model.provider-hooks.js");
     const nano = buildCatalogModel("mistralai/NemoChonk-Nano-95B-A7B-Preview");
@@ -90,7 +91,7 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
     const { prompter } = createQueuedWizardPrompter({
       textValues: [baseUrl, "fixture-key", nano.id],
     });
-    listModels([{ id: nano.id, max_model_len: 32768 }]);
+
     const setup = await (
       await register(id)
     ).auth[0]?.run({
@@ -105,9 +106,26 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
     if (!saved) {
       throw new Error("Missing provider setup row");
     }
-    expect(saved).toMatchObject({
+    expect(fetchWithSsrFGuard).not.toHaveBeenCalled();
+    expect(saved).not.toHaveProperty("reasoning");
+    expect(saved).not.toHaveProperty("input");
+    const { validateConfigObjectRaw } = await import("../config/validation-core.js");
+    const { applyModelDefaults } = await import("../config/defaults.js");
+    const { loadBundledPluginManifestRegistry } =
+      await import("../plugins/manifest-registry-build.js");
+    const raw = validateConfigObjectRaw(setup?.configPatch);
+    if (!raw.ok) {
+      throw new Error("Invalid setup configuration");
+    }
+    const sourceModelFields = buildSourceModelFields(raw.config.models?.providers);
+    const onboarded = applyModelDefaults(raw.config, {
+      manifestRegistry: loadBundledPluginManifestRegistry({ env: process.env }),
+    }).models?.providers?.[id];
+    if (!onboarded) {
+      throw new Error("Missing resolved configuration");
+    }
+    expect(onboarded.models[0]).toMatchObject({
       id: nano.id,
-      contextWindow: 32768,
       reasoning: true,
       input: ["text", "image"],
       compat: {
@@ -148,15 +166,20 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
       [nano.id, false],
       [flash.id, true],
     ]);
-    const onboarded = { ...configured, models: [{ ...nano, ...saved }] };
+
     const refreshedConfig = { ...config, models: { providers: { [id]: onboarded } } };
-    listModels([{ id: nano.id, input_modalities: ["text"], reasoning: false }]);
+    listModels([
+      { id: nano.id, input_modalities: ["text"], reasoning: false, max_completion_tokens: 2048 },
+    ]);
     const refreshed = await discover(id, refreshedConfig);
     if (!refreshed || !("provider" in refreshed)) {
       throw new Error("Missing refreshed provider listing");
     }
-    const [limited] = mergeProviderModels(refreshed.provider, onboarded, { providerId: id }).models;
-    expect(limited).toMatchObject({ input: ["text"], reasoning: false });
+    const [limited] = mergeProviderModels(refreshed.provider, onboarded, {
+      providerId: id,
+      sourceModelFields,
+    }).models;
+    expect(limited).toMatchObject({ input: ["text"], reasoning: false, maxTokens: 2048 });
     expect(limited?.compat?.thinkingLevels).toBeUndefined();
     expect(limited?.thinkingLevelMap).toBeUndefined();
     const other = mergeProviderModels(

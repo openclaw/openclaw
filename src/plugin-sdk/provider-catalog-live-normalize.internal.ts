@@ -277,7 +277,7 @@ export function readEligibleOpenAICompatibleLiveModelId(
   return id;
 }
 
-function readLiveModelMaxTokens(record: Record<string, unknown>) {
+export function readLiveModelMaxTokens(record: Record<string, unknown>) {
   return readLiveModelPositiveIntegerFromRecords(
     [
       record,
@@ -431,6 +431,11 @@ export function resolveListedModelDefaults(id: string, record: Record<string, un
       ? ["text"]
       : defaults.input;
   const disabled =
+    (Array.isArray(record.supported_parameters) &&
+      !record.supported_parameters.some(
+        (value) =>
+          value === "reasoning" || value === "include_reasoning" || value === "reasoning_effort",
+      )) ||
     readLiveModelCatalogBooleanField(capabilities?.thinking, "supported") === false ||
     readLiveModelCatalogBooleanField(record, [
       "reasoning",

@@ -39,6 +39,7 @@ import {
   type OpenAICompatibleModelDiscoveryRow,
   projectLiveCatalogRow,
   resolveListedModelDefaults,
+  readLiveModelMaxTokens,
   selectLiveCatalogRows,
   type SelectedLiveCatalogRow,
   readOpenAICompatibleLiveModelId,
@@ -84,7 +85,7 @@ const OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS = [
   "max_model_len",
 ] as const;
 
-export function readOpenAICompatibleContextWindow(
+function readOpenAICompatibleContextWindow(
   model: Record<string, unknown>,
   parse = readPositiveInteger,
 ): number | undefined {
@@ -579,7 +580,9 @@ export async function discoverOpenAICompatibleLocalModels(
       saved?.reasoning === false &&
       normalizeBaseUrl(saved.baseUrl, params.baseUrl) === normalizeBaseUrl(params.baseUrl);
     const reasoning =
-      !optedOut && (defaults?.reasoning ?? resolveSelfHostedModelReasoning(modelId));
+      chat !== false &&
+      !optedOut &&
+      (defaults?.reasoning ?? resolveSelfHostedModelReasoning(modelId));
     models.push({
       id: modelId,
       name:
@@ -601,11 +604,14 @@ export async function discoverOpenAICompatibleLocalModels(
       contextWindow,
       maxTokens:
         params.maxTokens ??
-        resolveDefaultModelMaxTokens(
-          Math.min(
-            contextWindow,
-            runtimeContextTokens ?? contextWindow,
-            servingTokens ?? contextWindow,
+        Math.min(
+          defaults ? (readLiveModelMaxTokens(model) ?? Infinity) : Infinity,
+          resolveDefaultModelMaxTokens(
+            Math.min(
+              contextWindow,
+              runtimeContextTokens ?? contextWindow,
+              servingTokens ?? contextWindow,
+            ),
           ),
         ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),
