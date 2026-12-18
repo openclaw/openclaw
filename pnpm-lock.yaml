@@ -211,7 +211,7 @@ overrides:
   protobufjs: 8.8.1
   uuid: 14.0.3
 
-packageExtensionsChecksum: sha256-0IIHieOIUT+o/+0r+0aLcYtVWCtpCxToLdTNWrJI0ZM=
+packageExtensionsChecksum: sha256-iYYMlCfyBShBGYMP5rcemuVAEcRJdwxeYXfD0kiZEKw=
 
 patchedDependencies:
   '@clawdbot/lobster@2026.10.1': 36da4e799df27fa8f53d56b362bd818ffb6faccfd8d83832390bd87588cae2c0
@@ -224,7 +224,7 @@ patchedDependencies:
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
   ghostty-web@0.4.0: 69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
-  playwright-core@1.64.1: eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16
+  playwright-core@1.66.0: fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
   tinyglobby@0.2.17: 80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7
   vitest@5.0.5: 1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609
@@ -417,8 +417,8 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
       playwright-core:
-        specifier: 1.64.1
-        version: 1.64.1(patch_hash=eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16)
+        specifier: 1.66.0
+        version: 1.66.0(patch_hash=fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631)
       proxy-from-env:
         specifier: 2.1.0
         version: 2.1.0
@@ -524,7 +524,7 @@ importers:
         version: 8.18.2
       '@vitest/browser-playwright':
         specifier: 5.0.5
-        version: 5.0.5(playwright@1.64.1)(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
+        version: 5.0.5(playwright@1.66.0)(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
       '@vitest/coverage-v8':
         specifier: 5.0.5
         version: 5.0.5(@vitest/browser@5.0.5)(vitest@5.0.5)
@@ -586,8 +586,8 @@ importers:
         specifier: 3.0.3
         version: 3.0.3
       playwright:
-        specifier: 1.64.1
-        version: 1.64.1
+        specifier: 1.66.0
+        version: 1.66.0
       postcss:
         specifier: 8.5.33
         version: 8.5.33
@@ -884,8 +884,8 @@ importers:
         specifier: 5.3.0
         version: 5.3.0(supports-color@10.2.2)
       playwright-core:
-        specifier: 1.64.1
-        version: 1.64.1(patch_hash=eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16)
+        specifier: 1.66.0
+        version: 1.66.0(patch_hash=fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631)
       typebox:
         specifier: 1.4.5
         version: 1.4.5
@@ -1208,8 +1208,8 @@ importers:
         specifier: 4.6.0
         version: 4.6.0
       playwright-core:
-        specifier: 1.64.1
-        version: 1.64.1(patch_hash=eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16)
+        specifier: 1.66.0
+        version: 1.66.0(patch_hash=fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631)
       typebox:
         specifier: 1.4.5
         version: 1.4.5
@@ -2239,8 +2239,8 @@ importers:
         specifier: 2.2.3
         version: 2.2.3
       playwright-core:
-        specifier: 1.64.1
-        version: 1.64.1(patch_hash=eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16)
+        specifier: 1.66.0
+        version: 1.66.0(patch_hash=fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631)
       semver:
         specifier: 7.8.6
         version: 7.8.6
@@ -3342,7 +3342,7 @@ importers:
         version: 5.0.5(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
       '@vitest/browser-playwright':
         specifier: 5.0.5
-        version: 5.0.5(playwright@1.64.1)(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
+        version: 5.0.5(playwright@1.66.0)(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
       fake-indexeddb:
         specifier: 6.2.8
         version: 6.2.8
@@ -3359,8 +3359,8 @@ importers:
         specifier: 3.0.3
         version: 3.0.3
       playwright:
-        specifier: 1.64.1
-        version: 1.64.1
+        specifier: 1.66.0
+        version: 1.66.0
       postcss:
         specifier: 8.5.33
         version: 8.5.33
@@ -9819,13 +9819,13 @@ packages:
     resolution: {integrity: sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ==}
     engines: {node: '>=16.20.0'}
 
-  playwright-core@1.64.1:
-    resolution: {integrity: sha512-BC4s8y6SEVA6Q1rSxZTto8hI1KUI3xXlHGZgvGqP4IqPdI/a6FX9H29IDNz7vKo9l21b6LfYosScPL6M3xxyDQ==}
+  playwright-core@1.66.0:
+    resolution: {integrity: sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA==}
     engines: {node: '>=20'}
     hasBin: true
 
-  playwright@1.64.1:
-    resolution: {integrity: sha512-HCrVhHr5QQuwYoswEUGTb7gGp522yflbv/ST8nF4sFWGuLjQCt17Q/EubpGGSNKYn1tsTCPZxqHhHCfVURu7UA==}
+  playwright@1.66.0:
+    resolution: {integrity: sha512-GG19jftmeefQi14e+ovv4xQP+ZSZubqV7ZMcszvP27vE9Ke2SX/RlwmToHvq+IWCTZnidHuEWgdG3j8tqgwTfg==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -14924,11 +14924,11 @@ snapshots:
 
   '@urbit/aura@3.0.0': {}
 
-  '@vitest/browser-playwright@5.0.5(playwright@1.64.1)(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)':
+  '@vitest/browser-playwright@5.0.5(playwright@1.66.0)(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)':
     dependencies:
       '@vitest/browser': 5.0.5(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
       '@vitest/mocker': 5.0.5(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
-      playwright: 1.64.1
+      playwright: 1.66.0
       tinyrainbow: 3.2.0
       vitest: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     transitivePeerDependencies:
@@ -18062,13 +18062,13 @@ snapshots:
 
   pkce-challenge@5.0.1: {}
 
-  playwright-core@1.64.1(patch_hash=eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16):
+  playwright-core@1.66.0(patch_hash=fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631):
     dependencies:
       acorn: 8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a)
 
-  playwright@1.64.1:
+  playwright@1.66.0:
     dependencies:
-      playwright-core: 1.64.1(patch_hash=eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16)
+      playwright-core: 1.66.0(patch_hash=fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631)
 
   pngjs@5.0.0: {}
 
@@ -19072,7 +19072,7 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       '@types/node': 26.6.11
-      '@vitest/browser-playwright': 5.0.5(playwright@1.64.1)(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
+      '@vitest/browser-playwright': 5.0.5(playwright@1.66.0)(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
       '@vitest/coverage-v8': 5.0.5(@vitest/browser@5.0.5)(vitest@5.0.5)
       '@vitest/ui': 5.0.5(vitest@5.0.5)
       jsdom: 30.1.3(@noble/hashes@2.4.0)
