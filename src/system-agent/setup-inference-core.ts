@@ -445,6 +445,7 @@ export type StagedCandidate = {
   agentRuntimeId?: string;
   authProfileId?: string;
   pluginId?: string;
+  listedModel?: true;
   config: OpenClawConfig;
   pendingPluginInstalls?: Record<string, PluginInstallRecord>;
 };

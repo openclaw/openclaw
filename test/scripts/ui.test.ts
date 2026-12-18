@@ -354,6 +354,27 @@ describe("scripts/ui", () => {
     }
   });
 
+  it("reuses the runtime identity when neither build has a source commit", () => {
+    const firstBuild = normalizeControlUiBuildInfo({
+      version: "2026.8.1",
+      commit: null,
+      builtAt: "2026-08-14T23:00:00.000Z",
+      release: false,
+    });
+    const env = resolveUiBuildEnvironment({
+      env: {},
+      now: () => new Date("2026-08-14T23:05:00.000Z"),
+      readBuildInfo: () => firstBuild,
+      readGitCommit: () => null,
+      readPackageVersion: () => "2026.8.1",
+    });
+    expect(env.GIT_COMMIT).toBeUndefined();
+    expect(env).toMatchObject({
+      OPENCLAW_BUILD_TIMESTAMP: firstBuild.builtAt,
+      OPENCLAW_CONTROL_UI_BUILD_ID: firstBuild.buildId,
+    });
+  });
+
   it("rejects unsafe Windows pnpm shim arguments before launch", () => {
     for (const argument of ["evil&calc", "%PATH%"]) {
       expect(() =>
