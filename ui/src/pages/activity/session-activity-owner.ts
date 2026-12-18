@@ -187,7 +187,11 @@ export function createSessionActivity(notify: () => void) {
       return true;
     }
     const key = summaryRowKey(row);
-    return (stale || summaryRetries.has(key)) && summaryAttempts.get(key) !== summaryRevision(row);
+    if (!stale && !summaryRetries.has(key)) {
+      return false;
+    }
+    const attempted = summaryAttempts.get(key);
+    return attempted === undefined || attempted !== summaryRevision(row);
   }
 
   async function ensureSummaries(): Promise<void> {
@@ -499,27 +503,12 @@ export function createSessionActivity(notify: () => void) {
     if (currentClient !== client || currentFilters?.personId !== filters.personId) {
       resolvedPersonId = undefined;
     }
-    const request = {
-      source: "activity",
-      excludeDock: true,
-      rowMode: "compact",
-      archived: "all",
-      includeGlobal: true,
-      includeUnknown: true,
-      includeDerivedTitles: true,
-      includeLastMessage: true,
-      limit: 100,
-      includePeople: true,
-      excludeSubagents: true,
-      excludeCron: true,
-      excludeSystem: true,
-      includeActivitySummary: true,
-      sortBy: "activity",
+    const query = {
       ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
       ...(filters.query ? { search: filters.query } : {}),
       activeMinutes: timeFilterDays(filters.time) * 1440,
-    } as const;
-    const queryKey = JSON.stringify(request);
+    };
+    const queryKey = JSON.stringify(query);
     const sameQuery = currentClient === client && currentQueryKey === queryKey;
     const needsFilterComparison = !available || !pageActive || forbidden || !sameQuery;
     const sameFilters =
@@ -596,6 +585,24 @@ export function createSessionActivity(notify: () => void) {
     const readRevision = ++historyRevision;
     notify();
     const current = () => pendingRequest === pending && !forbidden;
+    const request = {
+      source: "activity",
+      excludeDock: true,
+      rowMode: "compact",
+      archived: "all",
+      includeGlobal: true,
+      includeUnknown: true,
+      includeDerivedTitles: true,
+      includeLastMessage: true,
+      limit: 100,
+      includePeople: true,
+      excludeSubagents: true,
+      excludeCron: true,
+      excludeSystem: true,
+      includeActivitySummary: true,
+      sortBy: "activity",
+      ...query,
+    } as const;
     const { includePeople: _people, activeMinutes: _window, ...activeRequest } = request;
     activeParams = { ...activeRequest, activeOnly: true };
     const activeQuery = activeParams;

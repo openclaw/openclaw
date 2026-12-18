@@ -567,7 +567,9 @@ export async function scanActualWorkspaceManifest(
 }
 
 export async function readActualWorkspaceManifestImpl(
-  params: ActualWorkspaceManifestOptions,
+  params: ActualWorkspaceManifestOptions & {
+    checkFileDigest?: (path: string, sha256: string) => void;
+  },
   reuseFile?: Parameters<typeof scanActualWorkspaceManifest>[0]["reuseFile"],
   observeFile?: (path: string, identity: string, reusable?: boolean) => void,
 ): Promise<{ manifest: WorkerWorkspaceManifest; manifestRef: string; rawManifest: string }> {
@@ -580,6 +582,9 @@ export async function readActualWorkspaceManifestImpl(
       if (entry.type === "directory") {
         directories.push(entry.path);
       } else {
+        if (entry.type === "file") {
+          params.checkFileDigest?.(entry.path, entry.sha256);
+        }
         entries.push(entry);
       }
       if (identity !== undefined) {

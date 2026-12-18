@@ -1,6 +1,5 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
-import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
@@ -73,7 +72,6 @@ import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-ag
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 import { sweepUnreachableSessionYields } from "./session-yield-sweep.js";
 import { checkGatewayInstallationReplacement } from "./stale-install.js";
-import { startWorktreeMaintenance } from "./worktree-maintenance.js";
 
 const DELIVERY_QUEUE_MEDIA_GC_INTERVAL_MS = 60 * 60_000;
 const MEDIA_CLEANUP_STARTUP_DELAY_MS = 130_000;
@@ -459,21 +457,6 @@ export function startGatewayMaintenanceTimers(params: {
     true,
   );
 
-  const worktreeMaintenance = startWorktreeMaintenance({
-    scheduler: params.scheduler,
-    getRuntimeConfig: params.getRuntimeConfig,
-    onComplete: (result) => {
-      const message = formatWorktreeGcResult(result);
-      if (result.outcome === "partial") {
-        params.logHealth.error(message);
-      } else {
-        params.logHealth.info(message);
-      }
-    },
-    onPressureWait: (message) => params.logHealth.error(message),
-    onError: (message) => params.logHealth.error(`managed worktree cleanup failed: ${message}`),
-  });
-
   const mediaScheduler = params.scheduler.scope();
   const mediaCleanupAtMs = mediaScheduler.now() + MEDIA_CLEANUP_STARTUP_DELAY_MS;
   const runDeliveryQueueMediaGc =
@@ -720,7 +703,6 @@ export function startGatewayMaintenanceTimers(params: {
       restartDrainSignal.removeEventListener("abort", onRestartDrain);
       periodicTasksStopPromise = Promise.allSettled([
         measureGatewayPeriodicMaintenanceChild("scheduler", () => scheduler.stop()),
-        measureGatewayPeriodicMaintenanceChild("worktree", () => worktreeMaintenance.stop()),
         measureGatewayPeriodicMaintenanceChild("session-cold-storage", () =>
           sessionColdStorageMaintenance.stop(),
         ),
