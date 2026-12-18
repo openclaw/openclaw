@@ -138,17 +138,21 @@ type TelegramTokenFile = {
   path: string;
 };
 
-const fileBotIds = new WeakMap<OpenClawConfig, Map<string, { path: string; botId?: number }>>();
+const fileBotIds = new WeakMap<OpenClawConfig, Map<string, { path: string; botId: number }>>();
 
 function resolveFileToken(file: TelegramTokenFile, logMissingFile?: (message: string) => void) {
   const { cfg, accountId, tokenFile, path } = file;
   const result = readTelegramTokenFile(tokenFile, path, logMissingFile);
+  const botId = resolveTelegramBotUserIdFromToken(result.token);
   let ids = fileBotIds.get(cfg);
+  if (botId === undefined) {
+    ids?.delete(accountId);
+    return { result, botId };
+  }
   if (!ids) {
     ids = new Map();
     fileBotIds.set(cfg, ids);
   }
-  const botId = resolveTelegramBotUserIdFromToken(result.token);
   ids.set(accountId, { path: tokenFile, botId });
   return { result, botId };
 }
@@ -157,13 +161,24 @@ export function resolveTelegramAccountBotId(
   cfg: OpenClawConfig,
   accountId: string,
   mode: TelegramTokenMode,
+  unavailableFiles?: Set<string>,
 ) {
   const source = selectTelegramToken(cfg, { accountId }, mode);
   if (!("tokenFile" in source)) {
     return resolveTelegramBotUserIdFromToken(source.token);
   }
   const known = fileBotIds.get(cfg)?.get(source.accountId);
-  return known?.path === source.tokenFile ? known.botId : resolveFileToken(source).botId;
+  if (known?.path === source.tokenFile) {
+    return known.botId;
+  }
+  if (unavailableFiles?.has(source.tokenFile)) {
+    return undefined;
+  }
+  const { botId } = resolveFileToken(source);
+  if (botId === undefined) {
+    unavailableFiles?.add(source.tokenFile);
+  }
+  return botId;
 }
 
 export function resolveTelegramToken(

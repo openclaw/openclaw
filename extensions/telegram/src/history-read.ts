@@ -13,9 +13,8 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
-import { resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
-import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import {
+  assertTelegramDmListingAllowed,
   isTelegramHistoryNodeAllowed,
   isTelegramHistorySenderAllowed,
   readTelegramHistory,
@@ -26,7 +25,7 @@ import { parseTelegramTarget } from "./targets.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 import { readTelegramTopicDeletions, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 import {
-  readTelegramTopicSnapshot,
+  readTelegramSessionTopic,
   resolveTelegramTopicNameCacheScope,
 } from "./topic-name-cache.js";
 
@@ -182,33 +181,14 @@ export async function readTelegramHistoryAction(
     botUserId: parseStrictPositiveInteger(account.token.split(":", 1)[0]),
     assertCurrent,
   };
-  if (scope.direct) {
-    const { groupConfig, topicConfig } = resolveTelegramScopedGroupConfig(
-      account.config,
-      scope.chatId,
-      scope.threadId,
-    );
-    if (groupConfig?.enabled === false) {
-      throw new Error("This Telegram chat is disabled. Try an enabled conversation.");
-    }
-    if (
-      resolveTelegramEffectiveDmPolicy({
-        isGroup: false,
-        groupConfig,
-        dmPolicy: account.config.dmPolicy,
-      }) === "disabled"
-    ) {
-      throw new Error("The Telegram DM policy blocks this chat. Try an enabled conversation.");
-    }
-    if (topicConfig?.enabled === false) {
-      throw new Error("This private Telegram topic is disabled. Switch to an enabled topic.");
-    }
-  }
   const assertAllowed = async () => {
-    if (
-      !scope.direct &&
-      !(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))
-    ) {
+    if (scope.direct) {
+      await assertTelegramDmListingAllowed({
+        ...policy,
+        telegramCfg: account.config,
+        senderId: scope.senderId,
+      });
+    } else if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
       throw new Error("Telegram history read is not permitted by the current group policy.");
     }
     assertCurrent();
@@ -232,12 +212,11 @@ export async function readTelegramHistoryAction(
       defaultAgentId: parseAgentSessionKey(scope.sessionKey)?.agentId,
       botUserId: policy.botUserId,
     });
+    const kind = scope.inbox ? "direct-messages" : scope.direct ? "dm" : "forum";
     const topic =
-      scope.threadId === undefined || scope.inbox
+      scope.threadId === undefined
         ? undefined
-        : (
-            await readTelegramTopicSnapshot(scope.chatId, cacheScope, scope.direct ? "dm" : "forum")
-          ).get(scope.threadId);
+        : await readTelegramSessionTopic(scope.chatId, scope.threadId, cacheScope, kind);
     assertCurrent();
     // A retained session still has its delivery ID after deletion. Check the
     // current bot's record last, including while local cleanup is pending.
@@ -270,7 +249,7 @@ export async function readTelegramHistoryAction(
                   chatId: scope.chatId,
                   thread: {
                     id: scope.threadId,
-                    scope: scope.inbox ? "direct-messages" : scope.direct ? "dm" : "forum",
+                    scope: kind,
                   },
                 }),
                 label: topic?.name,

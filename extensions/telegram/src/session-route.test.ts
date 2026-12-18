@@ -10,6 +10,7 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { tryReadSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveTelegramAccount } from "./accounts.js";
@@ -30,7 +31,7 @@ import { useTelegramThreadBindingsFixture } from "./thread-bindings.test-support
 import { openTelegramTopicProgress, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 
 const tryReadSecretFileSyncMock = vi.hoisted(() =>
-  vi.fn((): { status: "available"; value: string } => {
+  vi.fn((): ReturnType<typeof tryReadSecretFileSync> => {
     throw new Error("reply mode must not read Telegram credentials");
   }),
 );
@@ -685,6 +686,41 @@ describe("inspectTelegramConversationRouteOwner", () => {
       mainOwner,
       null,
     ]);
+  });
+
+  it("recovers a missing file identity on the next inspection of the same account", async () => {
+    const cfg = config({ tokenFile: "fixture.bot", threadBindings: unbound });
+    const read = tryReadSecretFileSyncMock.mockClear();
+    const batch = () =>
+      inspectTelegramConversationRouteOwners([privateRoute(cfg), privateRoute(cfg)]);
+    const unavailable = () =>
+      read.mockReturnValueOnce({
+        status: "configured_unavailable",
+        diagnostic: {
+          code: "CREDENTIAL_FILE_UNAVAILABLE",
+          path: "channels.telegram.tokenFile",
+          reason: "symlink",
+        },
+      });
+    try {
+      await openTelegramTopicProgress().register(
+        telegramTopicDeletionKey("default", "456", 42, 123456),
+        true,
+      );
+      unavailable();
+      expect(await batch()).toEqual([mainOwner, mainOwner]);
+      expect(read).toHaveBeenCalledTimes(1);
+      read.mockReturnValueOnce({ status: "available", value: "123456:restored" });
+      expect(await batch()).toEqual([null, null]);
+      expect(read).toHaveBeenCalledTimes(2);
+      unavailable();
+      resolveTelegramAccount({ cfg, accountId: "default" });
+      read.mockReturnValueOnce({ status: "available", value: "654321:replacement" });
+      expect(await batch()).toEqual([mainOwner, mainOwner]);
+      expect(read).toHaveBeenCalledTimes(4);
+    } finally {
+      read.mockReset();
+    }
   });
 
   it("reuses the resolved private bot identity until account or config refresh", async () => {

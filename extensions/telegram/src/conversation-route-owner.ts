@@ -43,6 +43,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   scope: "effective" | "explicit" = "effective",
 ) {
   const topicKeys = new Set<string>();
+  const unavailableFiles = new Set<string>();
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
     const accountId = normalizeAccountId(params.accountId);
@@ -71,7 +72,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       (threadSpec.scope === "forum" || isDmTopic)
     ) {
       const botId = isDmTopic
-        ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect")
+        ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect", unavailableFiles)
         : undefined;
       // A replacement bot can reuse the chat and topic IDs. Ordinary conversation
       // searches must enforce the same ownership as thread listings.

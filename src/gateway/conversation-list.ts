@@ -230,13 +230,13 @@ export async function runGatewayConversationList(params: {
   let discoveryChannel: string | undefined;
   let registeredConversations: ConversationRecord[] | undefined;
   const discovery = { refs: new Set<string>(), routesComplete: true };
+  const plugin = params.channel
+    ? resolveOutboundChannelPlugin({ channel: params.channel, cfg: params.config })
+    : undefined;
+  const directory = plugin?.directory;
   if (params.channel) {
-    const plugin = resolveOutboundChannelPlugin({
-      channel: params.channel,
-      cfg: params.config,
-    });
-    discoveryChannel = plugin?.directory ? plugin.id : params.channel.trim().toLowerCase();
-    if (plugin?.directory) {
+    discoveryChannel = directory && plugin ? plugin.id : params.channel.trim().toLowerCase();
+    if (plugin && directory) {
       const identities = new Map<string, ConversationIdentity>();
       const wanted: ThreadImportTargets | undefined = batch ? new Map() : undefined;
       for (const accountId of new Set(
@@ -262,7 +262,6 @@ export async function runGatewayConversationList(params: {
           limit: params.limit,
           runtime: defaultRuntime,
         };
-        const directory = plugin.directory;
         if (threads) {
           const request = {
             cfg: params.config,
@@ -587,7 +586,13 @@ export async function runGatewayConversationList(params: {
         reportFailure("Failed to save thread directory progress", error);
       }
     }
-    if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
+    if (
+      threads.notice === "show" &&
+      params.operatorId &&
+      directory?.acknowledgeThreadNotice &&
+      listing.notice &&
+      result.threads
+    ) {
       try {
         const notice = await listing.notice({ operatorId: params.operatorId });
         if (notice) {

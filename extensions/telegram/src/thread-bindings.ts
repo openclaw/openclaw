@@ -510,7 +510,7 @@ async function initializeThreadBindingManager(
       sweeping = true;
       void mutate(async () => {
         const now = Date.now();
-        for (const candidate of manager.listBindings()) {
+        for (const candidate of listBindingsForAccount(accountId)) {
           const mutation = captureBindingMutation(manager, runtime, candidate.conversationId);
           const record = mutation.previous;
           if (!record) {
@@ -628,7 +628,15 @@ async function updateTelegramBindingsBySessionKey(params: {
   }
   const now = params.update ? Date.now() : 0;
   const updated: TelegramThreadBindingRecord[] = [];
-  for (const entry of params.manager.listBySessionKey(targetSessionKey)) {
+  // A session can end while its bot is inactive. Remove its bindings too, or
+  // switching back revives a dead route. Timeout changes only affect the active bot.
+  const candidates = params.mutationOptions.remove
+    ? listBindingsForAccount(params.manager.accountId)
+    : params.manager.listBySessionKey(targetSessionKey);
+  for (const entry of candidates) {
+    if (entry.targetSessionKey !== targetSessionKey) {
+      continue;
+    }
     const mutation = captureBindingMutation(params.manager, params.runtime, entry.conversationId);
     const current = mutation.previous;
     if (!current || current.targetSessionKey !== targetSessionKey) {

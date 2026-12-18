@@ -140,6 +140,55 @@ describe("runMessageAction plugin dispatch", () => {
     expect(handleAction).not.toHaveBeenCalled();
   });
 
+  it.each(["local", "directory only", "send only"])(
+    "requests a scoped Gateway page with %s actions",
+    async (mode) => {
+      const channel = "localchat";
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const plugin = createActionPlugin(channel, {
+        actions: mode === "send only" ? ["send"] : ["thread-list"],
+        handleAction,
+        messaging: { targetResolver: { looksLikeId: (value) => value === "chat" } },
+      });
+      delete plugin.actions.resolveExecutionMode;
+      if (mode === "directory only") {
+        delete plugin.actions.handleAction;
+      }
+      const prepareThreadListing = vi.fn(async () => {
+        throw new Error("Only the Gateway prepares the directory");
+      });
+      setTestPlugin({ ...plugin, directory: { prepareThreadListing } }, channel);
+      mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({
+        conversations: [],
+        threads: { parent: "chat", partial: true, hasMore: false },
+      });
+      const input: ActionInput = {
+        cfg: createEnabledMessageActionConfig(channel),
+        action: "thread-list",
+        agentId: "main",
+        defaultAccountId: "default",
+        conversationReadOrigin: "direct-operator",
+        gateway: { clientName: "cli", mode: "cli" },
+        params: { channel, target: "chat" },
+      };
+      const result = await runMessageAction(input);
+      expect(result).toMatchObject({ payload: { parent: "chat", threads: [], partial: true } });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledWith(
+        expect.objectContaining({ method: "conversations.list" }),
+      );
+      if (mode === "send only") {
+        await expect(
+          runMessageAction({ ...input, conversationReadOrigin: "delegated" }),
+        ).rejects.toThrow(/thread-list not supported/);
+        await expect(
+          runMessageAction({ ...input, params: { channel, guildId: "guild" } }),
+        ).rejects.toThrow(/thread-list not supported/);
+        expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      }
+      expectUncalled(prepareThreadListing, handleAction);
+    },
+  );
+
   it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
     const channel = "gatewaychat";
     const plugin = createActionPlugin(channel, {

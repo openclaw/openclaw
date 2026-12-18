@@ -250,6 +250,51 @@ describe("telegram thread bindings", () => {
     expect(original.getByConversationId(conversationId)).toMatchObject({ botUserId: 123456 });
   });
 
+  it.each(["session-reset", "session-delete"] as const)(
+    "retires active and inactive bot bindings for the same target on %s",
+    async (reason) => {
+      const accountId = "default";
+      const targetSessionKey = "agent:main:shared";
+      const other = "agent:main:other";
+      const open = (botToken: string) =>
+        createManager({ accountId, cfg: { channels: { telegram: { botToken } } } });
+      const bindTopic = (topic: number, key: string) =>
+        bind(accountId, key, {
+          conversation: conversationFor(accountId, `456:topic:${topic}`),
+          placement: "current",
+          targetKind: "session",
+        });
+      const service = getSessionBindingService();
+      const original = await open("123456:fixture");
+      const hidden = await bindTopic(77, targetSessionKey);
+      await bindTopic(78, other);
+      await original.stop();
+
+      const replacement = await open("654321:replacement");
+      expect(replacement.listBySessionKey(targetSessionKey)).toEqual([]);
+      expect(await service.unbind({ bindingId: hidden.bindingId, reason: "manual" })).toEqual([]);
+      expect(await setIdleTimeout({ accountId, targetSessionKey, idleTimeoutMs: 42 })).toEqual([]);
+      const active = await bindTopic(79, targetSessionKey);
+      await bindTopic(80, other);
+      expect(await storedBindings()).toHaveLength(4);
+
+      const removed = await service.unbind({ targetSessionKey, reason });
+      expect(removed.map((record) => record.bindingId).toSorted()).toEqual(
+        [hidden.bindingId, active.bindingId].toSorted(),
+      );
+      expect(await service.unbind({ targetSessionKey, reason })).toEqual([]);
+      expect((await storedBindings()).map((row) => row.conversationId).toSorted()).toEqual([
+        "456:topic:78",
+        "456:topic:80",
+      ]);
+      await replacement.stop();
+
+      const restored = await open("123456:renewed");
+      expect(restored.getByConversationId("456:topic:77")).toBeUndefined();
+      expect(restored.getByConversationId("456:topic:78")?.targetSessionKey).toBe(other);
+    },
+  );
+
   it("drains accepted mutations in order before restart and rejects retired writes", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-03-06T10:00:00.000Z"));
@@ -421,6 +466,38 @@ describe("telegram thread bindings", () => {
     expect(setLegacyMaxAge({ ...target, maxAgeMs: 456 })).toMatchObject([lifecycle]);
     expect(manager.getByConversationId("thread")).toMatchObject(lifecycle);
     expect(await storedBindings()).toMatchObject([lifecycle]);
+  });
+
+  it("expires an inactive bot's stale binding while preserving its live topic", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const accountId = "default";
+    const open = (botToken: string, enableSweeper = false) =>
+      createManager({
+        accountId,
+        cfg: { channels: { telegram: { botToken } } },
+        idleTimeoutMs: 90_000,
+        enableSweeper,
+      });
+    const first = await open("123456:fixture");
+    const target = (topic: number) => `agent:main:private-${topic}`;
+    for (const topic of [77, 78]) {
+      await bind(accountId, target(topic), {
+        conversation: conversationFor(accountId, `456:topic:${topic}`),
+        placement: "current",
+        targetKind: "session",
+      });
+    }
+    await setIdleTimeout({ accountId, targetSessionKey: target(77), idleTimeoutMs: 1 });
+    await first.stop();
+    const replacement = await open("654321:replacement", true);
+    expect(replacement.listBindings()).toEqual([]);
+    expect(await storedBindings()).toHaveLength(2);
+    vi.advanceTimersByTime(60_000);
+    await replacement.stop();
+    expect((await storedBindings()).map((row) => row.conversationId)).toEqual(["456:topic:78"]);
+    const restored = await open("123456:renewed");
+    expect(restored.getByConversationId("456:topic:77")).toBeUndefined();
+    expect(restored.getByConversationId("456:topic:78")?.targetSessionKey).toBe(target(78));
   });
 
   it("rechecks later expiry candidates after a synchronous SDK touch", async () => {
