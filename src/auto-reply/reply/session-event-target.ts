@@ -1,3 +1,4 @@
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -13,13 +14,7 @@ import {
   requesterCreatorProfileId,
   type RequesterOrigin,
 } from "../../agents/requester-origin.js";
-import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
-import {
-  attachToolAllowlistIntersection,
-  expandToolGroups,
-  normalizeToolPolicyName,
-  readToolAllowlistIntersection,
-} from "../../agents/tool-policy-shared.js";
+import { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolCallerSteerEligible,
@@ -60,6 +55,7 @@ import {
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
@@ -80,6 +76,7 @@ const targetScopes = resolveGlobalSingleton(
         env?: NodeJS.ProcessEnv;
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
+        permissionCeiling?: SessionPermissionMode;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
         producingRunModel?: ModelRef;
@@ -135,6 +132,8 @@ export async function captureSessionEventTargetForHost(
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
+    /** Mode of the narrower session whose request this event resumes. */
+    permissionCeiling?: SessionPermissionMode;
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -204,7 +203,7 @@ export async function captureSessionEventTargetForHost(
         return read.value;
       },
     );
-    let toolsAllow: string[] | undefined;
+    let toolsAllow: ToolGrant | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
       const sessionScopedSurface =
@@ -213,8 +212,8 @@ export async function captureSessionEventTargetForHost(
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
         if (
           !caller.sessionEventToolsAllowHostPrepared &&
-          (caller.sessionEventToolsAllow.length > 512 ||
-            caller.sessionEventToolsAllow.some((name) => name.length > 256))
+          (toolGrantNames(caller.sessionEventToolsAllow).length > 512 ||
+            toolGrantNames(caller.sessionEventToolsAllow).some((name) => name.length > 256))
         ) {
           throw new Error("Session event producer tool surface exceeds the supported bound");
         }
@@ -313,6 +312,7 @@ export async function captureSessionEventTargetForHost(
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
+      permissionCeiling: options.permissionCeiling,
       scheduledOrigin,
       producingRunModel,
       requesterOrigin,
@@ -554,6 +554,12 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
+export function readSessionEventTargetPermissionCeiling(
+  target: SessionEventTarget,
+): SessionPermissionMode | undefined {
+  return targetScopes.get(target)?.permissionCeiling;
+}
+
 export function readSessionEventTargetScheduledRequesterRef(
   target: SessionEventTarget,
 ): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
@@ -654,6 +660,7 @@ export function combineSessionEventTargetsForHost(
       target.lifecycleRevision !== first.lifecycleRevision ||
       target.chatType !== first.chatType ||
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
+      targetScopes.get(target)?.permissionCeiling !== targetScopes.get(first)?.permissionCeiling ||
       readSessionEventTargetOperatorAuthority(target) !==
         readSessionEventTargetOperatorAuthority(first) ||
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
@@ -720,29 +727,7 @@ export function combineSessionEventTargetsForHost(
   return combined;
 }
 
-export function intersectSessionEventToolsAllow(
-  ...allowlists: Array<readonly string[] | undefined>
-): string[] | undefined {
-  const restrictions = allowlists.flatMap((allow) =>
-    allow === undefined
-      ? []
-      : (readToolAllowlistIntersection(allow) ?? [allow]).map((restriction) => restriction.slice()),
-  );
-  if (restrictions.length === 0) {
-    return undefined;
-  }
-  const matchers = restrictions.map((restriction) => createRuntimeToolMatcher(restriction));
-  const candidates = [
-    ...new Set(
-      restrictions
-        .flat()
-        .flatMap((entry) =>
-          normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
-        ),
-    ),
-  ].filter((name) => matchers.every((matches) => matches(name)));
-  return attachToolAllowlistIntersection(candidates, restrictions);
-}
+export { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 
 export function assertSessionEventSettingsCurrent(
   admitted: SessionEventTarget["settings"],

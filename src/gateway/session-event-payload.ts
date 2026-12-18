@@ -86,6 +86,7 @@ export function buildGatewaySessionSnapshot(params: {
     archiveReason: sessionRow.archiveReason ?? null,
     pinned: params.includeLegacyPins ? (sessionRow.pinned ?? false) : undefined,
     sidebarRoot: sessionRow.sidebarRoot ?? false,
+    sidebarParentKey: sessionRow.sidebarParentKey ?? null,
     pinnedAt: params.includeLegacyPins ? (sessionRow.pinnedAt ?? null) : undefined,
     snoozedUntil: sessionRow.snoozedUntil ?? null,
     snoozedAt: sessionRow.snoozedAt ?? null,

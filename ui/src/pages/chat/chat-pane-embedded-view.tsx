@@ -5,6 +5,7 @@ import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { EMPTY_LINK_READERS } from "../../components/link-reader-target.ts";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
+import { createTerminalOpeningInput } from "../../components/terminal/terminal-restore-input.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import { Browser } from "./chat-browser-panel-load.ts";
@@ -56,8 +57,10 @@ const LinkReader = lazy(() => import("../../components/link-reader-panel.tsx"), 
 });
 
 function TerminalPanel(props: Props) {
+  const openingInput = createTerminalOpeningInput();
   return (
     <Terminal
+      openingInput={openingInput}
       mobile={props.presentation === "mobile"}
       data-sidebar-panel-host
       ref={[elementRef(props.registerPanelHost)]}

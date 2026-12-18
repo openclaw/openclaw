@@ -4,8 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { saveCronJobsStore } from "../cron/store.js";
+import { loadCronJobsStore, saveCronJobsStore } from "../cron/store.js";
+import * as stateEngine from "../state/openclaw-state-db-engine-input.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as retirement from "./doctor-retired-memory.js";
 import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -60,3 +62,111 @@ it.each(["legacy-source", "archived-session"] as const)(
     );
   },
 );
+
+it.each(["healthy", "planning", "backup", "apply"] as const)(
+  "retires only the managed sweep with %s workspace retirement",
+  async (failure) => {
+    await withOpenClawTestState({ label: "retired-sweep" }, async (state) => {
+      const store = state.statePath("cron", "jobs.json");
+      const name = "Memory Dreaming Promotion";
+      const authored = makeCronJob({ id: "authored", name, enabled: false });
+      await saveCronJobsStore(store, {
+        version: 1,
+        jobs: [
+          makeCronJob({
+            id: "managed",
+            name,
+            declarationKey: "memory-core:memory-dreaming-promotion",
+            payload: {
+              kind: "agentTurn",
+              message: "__openclaw_memory_core_short_term_promotion_dream__",
+            },
+          }),
+          authored,
+        ],
+      });
+      const plan = () =>
+        planDoctorStartupMigrations({ cfg: { plugins: { enabled: false } }, env: state.env });
+      const error = new Error("workspace unavailable");
+      const planner = vi.spyOn(retirement, "planRetiredMemoryStartup");
+      if (failure === "planning") {
+        planner.mockRejectedValueOnce(error);
+      }
+      const apply = vi.fn(async () => ({ changes: [], warnings: [] }));
+      if (failure === "backup") {
+        planner.mockResolvedValueOnce({
+          id: "retired-memory-state",
+          pending: "work",
+          databasePaths: [state.statePath("agents", "main", "agent", "openclaw-agent.sqlite")],
+          prepareBackup: async () => {
+            throw error;
+          },
+          apply,
+        });
+      }
+      if (failure === "apply") {
+        planner.mockResolvedValueOnce({
+          id: "retired-memory-state",
+          pending: "work",
+          databasePaths: [],
+          apply: async () => {
+            throw error;
+          },
+        });
+      }
+      const run = async () => {
+        for (const migration of await plan()) {
+          if (migration.pending === "work") {
+            await migration.apply();
+          }
+        }
+      };
+      if (failure === "healthy") {
+        await run();
+      } else {
+        await expect(run()).rejects.toBe(error);
+      }
+      expect(apply).not.toHaveBeenCalled();
+      expect((await loadCronJobsStore(store)).jobs).toEqual([
+        expect.objectContaining({
+          id: authored.id,
+          name,
+          payload: authored.payload,
+          enabled: false,
+        }),
+      ]);
+      expect((await plan()).every((owner) => owner.pending === "none")).toBe(true);
+    });
+  },
+);
+
+it("refuses retirement when the selected PostgreSQL store lacks its recovery anchor", async () => {
+  await withOpenClawTestState({ label: "retirement-anchor" }, async (state) => {
+    const workspace = state.workspaceDir;
+    const source = path.join(workspace, "memory/.dreams/events.jsonl");
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    const raw =
+      JSON.stringify({
+        type: "memory.dream.completed",
+        timestamp: "2026-01-01T00:00:00Z",
+        phase: "light",
+        outcome: "completed",
+        lineCount: 0,
+        storageMode: "separate",
+      }) + "\n";
+    fs.writeFileSync(source, raw);
+    const plan = await retirement.planRetiredMemoryStartup(
+      { agents: { defaults: { workspace } } },
+      state.env,
+    );
+    expect(plan?.pending).toBe("work");
+    const db = state.statePath("state", "openclaw.sqlite");
+    expect(fs.existsSync(db)).toBe(false);
+    vi.spyOn(stateEngine, "stateEngineInput").mockReturnValue({
+      connection: "postgresql://localhost/test",
+      schemaPrefix: "test",
+    });
+    await expect(plan!.prepareBackup!()).rejects.toThrow(/anchor/iu);
+    expect(fs.readFileSync(source, "utf8")).toBe(raw);
+  });
+});

@@ -90,7 +90,7 @@ phase visible. Reload does not rebuild compiled bundled code; see
 action only refreshes browser UI modules.
 
 Before replacing an enabled plugin, the Gateway validates its metadata and config,
-pauses new plugin calls, and waits up to 60 seconds for in-flight work while the
+pauses new plugin calls, and waits up to 20 seconds for in-flight work while the
 previous generation stays active. If the work does not finish, the reload fails
 once, resumes calls, and leaves services and channels running. Otherwise, it stops
 services and channels, drains remaining work, and completes shutdown and disposal
@@ -354,6 +354,12 @@ only to ClawHub installs; official installs use the catalog selection. To activa
 already-installed local TypeScript plugin, use `reload` with its plugin ID.
 Installing new local, npm, Git, or archive sources still uses the CLI workflow
 above.
+
+Workspace plugins (`<workspace>/.openclaw/extensions`) load into the Gateway.
+The tool does not enable one when [delegated changes](/gateway/permission-modes#delegated-setup-and-repair)
+are refused for a `guarded`, `workspace`, or `read-only` mode or a restricted exec
+policy; `autoApproveChanges` and sandboxed runs are unaffected. The operator can
+run `openclaw plugins enable <plugin-id>`.
 
 When the current turn uses the plugin being reloaded, use `reloadAndResume`.
 It checks administrator authority before accepting the handoff. Acceptance ends

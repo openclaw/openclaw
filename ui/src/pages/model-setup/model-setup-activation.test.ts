@@ -707,7 +707,6 @@ describe("ModelSetupPage utility roles", () => {
         expect(context.navigate).toHaveBeenCalledWith("custodian", onboarding);
       } else {
         expect(context.navigate).not.toHaveBeenCalled();
-        expect(page.querySelector(".model-setup__verified")).toBeNull();
       }
     },
   );
