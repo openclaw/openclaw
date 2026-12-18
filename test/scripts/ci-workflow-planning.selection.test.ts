@@ -610,6 +610,13 @@ describe("release fast lane", () => {
     changedPaths: ["scripts/openclaw-release-ready.mjs"],
     scopeEnv,
   };
+  function runAdmittedFastLane(options: Partial<Parameters<typeof runCiManifestFixture>[0]>) {
+    const result = runCiManifestFixture({ ...fixture, ...options });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.release_fast_lane).toBe("true");
+    return result;
+  }
+
   function expectNonNodeLanesSkipped(outputs: Record<string, string>) {
     for (const key of [
       "run_checks_fast_core",
@@ -658,9 +665,7 @@ describe("release fast lane", () => {
   it.each([false, true])(
     "admits tooling PRs with changed Node rows and required checks (legacy fast-only=%s)",
     (nodeFastOnly) => {
-      const result = runCiManifestFixture({ ...fixture, nodeFastOnly });
-      expect(result.status, result.output).toBe(0);
-      expect(result.outputs.release_fast_lane).toBe("true");
+      const result = runAdmittedFastLane({ nodeFastOnly });
       for (const key of [
         "run_check",
         "run_check_docs",
@@ -691,8 +696,7 @@ describe("release fast lane", () => {
   );
 
   it("retains build artifacts when a changed Node row requires dist", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPlannerSource: `
         export const createChangedNodeTestShards = () => [{
           checkName: "changed-built-cli", configs: [], requiresDist: true,
@@ -706,8 +710,6 @@ describe("release fast lane", () => {
       `,
       scopeEnv: { ...scopeEnv, OPENCLAW_CI_DOCS_CHANGED: "false" },
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(result.outputs.run_build_artifacts).toBe("true");
     expect(result.outputs.run_checks_node_core_dist).toBe("true");
     expect(result.outputs.run_checks_node_core_nondist).toBe("false");
@@ -719,15 +721,12 @@ describe("release fast lane", () => {
   });
 
   it("skips fast-core routing when a tooling owner promotes the PR to full Node", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: ["scripts/ci-changed-scope.mjs"],
       toolingOwnerSelection: true,
       nodeFastOnly: true,
       nodeFastCiRouting: true,
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expectNonNodeLanesSkipped(result.outputs);
   });
 
@@ -816,12 +815,9 @@ describe("release fast lane", () => {
   });
 
   it("reports bounded owner selection without admitting the broad Node plan", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: ["scripts/lib/ci-node-test-plan.mts"],
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include).toEqual([
       expect.objectContaining({ check_name: "changed-owner-plan" }),
     ]);
@@ -833,12 +829,9 @@ describe("release fast lane", () => {
   });
 
   it("retains Docker and QA owners for labeled release tooling changes", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: [".github/workflows/ci.yml"],
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(result.outputs.run_docker_seed_e2e).toBe("true");
     expect(result.outputs.docker_seed_lanes).toBe(
       "mcp-channels cron-mcp-cleanup mcp-code-mode-gateway",
