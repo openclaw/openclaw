@@ -72,6 +72,7 @@ import {
 import { readSessionsSpawnCyberAccessProgram } from "./sessions-spawn-access-program.js";
 import { resolveSessionsSpawnAcpUnavailableMessage } from "./sessions-spawn-acp-availability.js";
 import { describeSessionsSpawnAgentId } from "./sessions-spawn-agent-id.js";
+import { readInheritedChildPlacement } from "./sessions-spawn-cloud.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { resolveSessionsSpawnThreadAvailability } from "./sessions-spawn-thread-availability.js";
 import { createSessionsSpawnToolSchema } from "./sessions-spawn-tool.schema.js";
@@ -330,11 +331,20 @@ export function createSessionsSpawnTool(
         if (opts?.expectedParentSessionId && !expectedParentSessionKey) {
           throw new Error("Exact parent session access requires a session key");
         }
+        // A placed parent's children run on its exact profile in a managed worktree.
+        const inheritedPlacement =
+          runtime === "subagent" && params.placement === undefined
+            ? readInheritedChildPlacement(expectedParentSessionKey)
+            : undefined;
+        const visibleParams = inheritedPlacement
+          ? { ...params, visible: true, worktree: true }
+          : params;
         const spawnVisible = async () => {
           const { maybeSpawnVisibleSession } = await loadVisibleSpawnModule();
           assertActive();
           return maybeSpawnVisibleSession({
-            raw: params,
+            raw: visibleParams,
+            inheritedPlacement,
             task,
             taskName,
             label,
@@ -357,7 +367,7 @@ export function createSessionsSpawnTool(
           });
         };
         const visibleResult =
-          params.visible === true && opts?.expectedParentSessionId
+          visibleParams.visible === true && opts?.expectedParentSessionId
             ? await runWithScopedSessionAccess({
                 cfg: effectiveConfig,
                 expectedSessionId: opts.expectedParentSessionId,

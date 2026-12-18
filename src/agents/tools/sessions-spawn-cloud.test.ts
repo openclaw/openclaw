@@ -20,17 +20,23 @@ import {
   validateSessionWorktreeSelection,
 } from "../../gateway/server-methods/session-create-project.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { createDispatchEnvironmentFixtures } from "../../gateway/worker-environments/placement-dispatch-test-fixtures.js";
+import { createPlacementSandbox } from "../../gateway/worker-environments/placement-sandbox.js";
+import { activePlacement } from "../../gateway/worker-environments/placement-suite.test-support.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
 } from "../../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
   withSpawnTestModel,
 } from "../subagents/spawn/subagent-spawn.test-helpers.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-visible-cloud-spawn-");
@@ -500,6 +506,116 @@ describe("visible session placement and authority", () => {
     ]);
     expect(callGateway.mock.calls[1]?.[1]).toEqual({ key, deviceId: "office-mac" });
     expect(result.details).toMatchObject({ status: "accepted", runId: "device-run", placement });
+  });
+
+  // Builds sessions_spawn through the native tool assembly for a device-placed
+  // turn, so its sandbox classification comes from the real placement sandbox.
+  async function spawnFromPlacedParent(policy?: { sandbox: { mode: "all" } }) {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const parentKey = "agent:main:main";
+    const key = "agent:main:dashboard:inherited-child";
+    const placement = { state: "active", runner: { kind: "profile", profileId: "office" } };
+    const callGateway = vi.fn(async (method: string, _request: unknown) => {
+      if (method === "sessions.create") {
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: key, storePath },
+          { sessionId: "inherited-child", updatedAt: 1 },
+        );
+        return { key, sessionId: "inherited-child", runStarted: false };
+      }
+      return { runId: "inherited-run", status: "accepted" };
+    });
+    const place = vi.fn(async (child: { sessionId: string; sessionKey: string }) => ({
+      ok: true as const,
+      key: child.sessionKey,
+      sessionId: child.sessionId,
+      placement: placement as never,
+    }));
+    const config = withSpawnTestModel({
+      session: { store: storePath },
+      agents: { ...(policy ? { defaults: policy } : {}), entries: { main: {} } },
+    });
+    setRuntimeConfigSnapshot(config);
+    const environmentId = "worker:environment-1";
+    const environment = {
+      ...createDispatchEnvironmentFixtures().attached,
+      environmentId,
+      ownerEpoch: 7,
+      providerId: "device",
+      nodeDeviceId: "paired-node-1",
+      sharedHost: true,
+      sshEndpoint: null,
+    };
+    const sandbox = await createPlacementSandbox({
+      environments: { get: () => environment, openNodeSandboxProcess: vi.fn() },
+      placement: activePlacement("session-1", {
+        executionMode: "remote-exec",
+        generation: 11,
+        environmentId,
+        activeOwnerEpoch: 7,
+        remoteWorkspaceDir: "/srv/openclaw/workspaces/parent",
+      }),
+      workspaceDir: "/local/managed-worktree",
+      nativeTools: true,
+    });
+    const spawnModule = await import("./sessions-spawn-tool.js");
+    using assembled = vi.spyOn(spawnModule, "createSessionsSpawnTool");
+    createOpenClawCodingToolsInternal({
+      config,
+      sessionKey: parentKey,
+      sandbox: sandbox as never,
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+    });
+    // sessions_create reuses the factory with independent: true; take sessions_spawn's.
+    const options = assembled.mock.calls.find(
+      ([opts]) => opts?.agentSessionKey === parentKey && !opts.independent,
+    )?.[0];
+    expect(options?.sandboxed).toBe(true);
+    const tool = createSessionsSpawnTool({
+      ...options,
+      callGateway: callGateway as never,
+      registerRun: vi.fn(async () => {}),
+      countActiveRuns: () => 0,
+    });
+    const result = await withCloudGateway(() =>
+      withPluginRuntimeGatewayRequestScope(
+        {
+          isWebchatConnect: () => false,
+          inheritedChildPlacement: { parentSessionKey: parentKey, place },
+        },
+        () => tool.execute("inherited-spawn", { task: "Run the tests next to the parent" }),
+      ),
+    );
+    return { callGateway, place, placement, key, result };
+  }
+
+  it("places a device-placed parent's child on the parent's profile in a managed worktree", async () => {
+    const { callGateway, place, placement, key, result } = await spawnFromPlacedParent();
+
+    expect(callGateway.mock.calls.map(([method]) => method)).toEqual(["sessions.create", "agent"]);
+    expect(callGateway.mock.calls[0]?.[1]).toMatchObject({ worktree: true });
+    expect(place).toHaveBeenCalledOnce();
+    expect(place.mock.calls[0]?.[0]).toEqual({
+      sessionId: "inherited-child",
+      sessionKey: key,
+      agentId: "main",
+    });
+    expect(result.details).toMatchObject({ status: "accepted", runId: "inherited-run", placement });
+    expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps refusing an inherited child when the placed parent has a sandbox policy", async () => {
+    const { callGateway, place, result } = await spawnFromPlacedParent({
+      sandbox: { mode: "all" },
+    });
+
+    expect(result.details).toMatchObject({
+      status: "forbidden",
+      error: "Sandboxed sessions cannot spawn unsandboxed sessions.",
+    });
+    expect(callGateway).not.toHaveBeenCalled();
+    expect(place).not.toHaveBeenCalled();
+    expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
   });
 
   it.each([
