@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getAcpSessionManager } from "../../acp/control-plane/manager.js";
@@ -17,11 +15,9 @@ import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generati
 import { setUserProfileAuthLink } from "../../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
 import { ensureAuthProfileStoreAsync } from "../auth-profiles.runtime.js";
 import { resolveSessionAuthSelection } from "../auth-profiles/session-override.js";
-import { closeAuthProfileReadPool } from "../auth-profiles/sqlite.js";
 import * as authStoreRuntime from "../auth-profiles/store-runtime.js";
 import {
   createEmptyAgentDiscoveryStores,
@@ -54,19 +50,14 @@ vi.mock(import("../embedded-agent.js"), async (importOriginal) => ({
   runEmbeddedAgent,
 }));
 
-let root: string;
 const definition = (id: string) =>
   modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 });
-beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "command-fallback-account-"));
+beforeEach(() => {
   runEmbeddedAgent
     .mockReset()
     .mockResolvedValue({ meta: { durationMs: 1 } } satisfies EmbeddedAgentRunResult);
 });
-afterEach(async () => {
-  closeAuthProfileReadPool({ kind: "root", rootPath: root });
-  await cleanupSessionStateForTest({ stateDir: root });
-  await fs.rm(root, { recursive: true, force: true });
+afterEach(() => {
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -79,59 +70,67 @@ it.each([
 ] as const)(
   "dispatches a named fallback with a $source account from $origin without changing the session",
   async ({ origin, source, expected }) => {
-    const provider = "command-backup";
-    const selected = `${origin}:selected`;
-    const named = `${provider}:named`;
-    saveTestAuthProfiles(root, {
-      [selected]: { type: "token", provider: origin, token: "synthetic-selected" },
-      [named]: { type: "token", provider, token: "synthetic-named" },
-    });
-    const sessionEntry = makeSessionEntry("command-fallback", {
-      providerOverride: origin,
-      modelOverride: "primary",
-      authProfileOverride: selected,
-      authProfileOverrideSource: source,
-    });
-    const original = structuredClone(sessionEntry);
-    const params = makeRunAgentAttemptParams({
-      agentDir: root,
-      workspaceDir: root,
-      sessionKey: "agent:main:command-fallback",
-      sessionEntry,
-      providerOverride: provider,
-      originalProvider: origin,
-      authProfileProvider: origin,
-      modelOverride: "backup",
-      configuredAuthProfileId: named,
-      isFallbackRetry: true,
-      sessionHasHistory: true,
-      cfg: {
-        plugins: { enabled: false },
-        agents: {
-          defaults: { models: { [`${provider}/backup`]: { agentRuntime: { id: "openclaw" } } } },
-        },
-        models: {
-          providers: {
-            [provider]: {
-              api: "openai-completions",
-              baseUrl: "https://command-backup.invalid/v1",
-              models: [],
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "command-fallback-account-" },
+      async (state) => {
+        const root = state.agentDir();
+        const provider = "command-backup";
+        const selected = `${origin}:selected`;
+        const named = `${provider}:named`;
+        saveTestAuthProfiles(root, {
+          [selected]: { type: "token", provider: origin, token: "synthetic-selected" },
+          [named]: { type: "token", provider, token: "synthetic-named" },
+        });
+        const sessionEntry = makeSessionEntry("command-fallback", {
+          providerOverride: origin,
+          modelOverride: "primary",
+          authProfileOverride: selected,
+          authProfileOverrideSource: source,
+        });
+        const original = structuredClone(sessionEntry);
+        const params = makeRunAgentAttemptParams({
+          agentDir: root,
+          workspaceDir: root,
+          sessionKey: "agent:main:command-fallback",
+          sessionEntry,
+          providerOverride: provider,
+          originalProvider: origin,
+          authProfileProvider: origin,
+          modelOverride: "backup",
+          configuredAuthProfileId: named,
+          isFallbackRetry: true,
+          sessionHasHistory: true,
+          cfg: {
+            plugins: { enabled: false },
+            agents: {
+              defaults: {
+                models: { [`${provider}/backup`]: { agentRuntime: { id: "openclaw" } } },
+              },
+            },
+            models: {
+              providers: {
+                [provider]: {
+                  api: "openai-completions",
+                  baseUrl: "https://command-backup.invalid/v1",
+                  models: [],
+                },
+              },
             },
           },
-        },
+        });
+        setRuntimeConfigSnapshot(params.cfg);
+        await runAgentAttempt(params);
+        expect(runEmbeddedAgent).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            provider,
+            model: "backup",
+            authProfileId: expected,
+            authProfileIdSource: "user",
+          }),
+        );
+        expect(sessionEntry).toEqual(original);
       },
-    });
-    setRuntimeConfigSnapshot(params.cfg);
-    await runAgentAttempt(params);
-    expect(runEmbeddedAgent).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        provider,
-        model: "backup",
-        authProfileId: expected,
-        authProfileIdSource: "user",
-      }),
     );
-    expect(sessionEntry).toEqual(original);
   },
 );
 

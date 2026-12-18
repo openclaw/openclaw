@@ -161,16 +161,19 @@ export function resolveFallbackCandidatesUncached(
             manifestPlugins: params.manifestPlugins,
           });
     let requestedCandidate = normalizedPrimary;
-    const exactRequestedRouteConfigured =
-      hasExactConfiguredProviderModel({
-        cfg: params.cfg,
-        provider: normalizedPrimary.provider,
-        model: normalizedPrimary.model,
-      }) ||
-      aliasIndex.byKey.has(
-        buildModelCatalogRef(normalizedPrimary.provider, normalizedPrimary.model),
-      );
-    if (requestedRouteResolution === "raw" && !exactRequestedRouteConfigured) {
+    if (
+      requestedRouteResolution === "raw" &&
+      !(
+        hasExactConfiguredProviderModel({
+          cfg: params.cfg,
+          provider: normalizedPrimary.provider,
+          model: normalizedPrimary.model,
+        }) ||
+        aliasIndex.byKey.has(
+          buildModelCatalogRef(normalizedPrimary.provider, normalizedPrimary.model),
+        )
+      )
+    ) {
       requestedCandidate =
         resolveModelAliasFromPair({
           cfg: params.cfg,

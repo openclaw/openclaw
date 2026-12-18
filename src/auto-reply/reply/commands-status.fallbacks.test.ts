@@ -4,6 +4,7 @@ import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
 } from "../../agents/cli-backends.test-support.js";
+import * as configuredModels from "../../agents/configured-provider-model.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { createSessionStatusTool } from "../../agents/tools/session-status-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -163,8 +164,10 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
         pluginControlPlane,
         "resolvePluginControlPlaneFingerprint",
       );
+      using configuredRouteProbes = vi.spyOn(configuredModels, "hasExactConfiguredProviderModel");
       const reply = await render(false);
       expect(cacheFingerprints.mock.calls.length).toBe(0);
+      expect(configuredRouteProbes).not.toHaveBeenCalled();
       return reply;
     },
     { config: cfg, trustConfigIdentity: true },

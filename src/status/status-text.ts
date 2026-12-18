@@ -771,10 +771,6 @@ export async function buildStatusReplyParts(
       }),
       pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
     }).useCliExecution;
-  const explicitChatCli =
-    isChatCli &&
-    (sessionEntry?.modelOverrideSource === "user" ||
-      sessionEntry?.agentRuntimeOverrideSource === "user");
   const preparedFallbackSelection = params.preparedFallbackSelection ?? {
     model: modelRefs.selected,
     availability: resolveSessionModelFallbackAvailability(
@@ -784,7 +780,7 @@ export async function buildStatusReplyParts(
       sessionEntry,
       modelRefs.selected,
       params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
-      explicitChatCli,
+      isChatCli,
     ),
   };
   const statusArgs = {
