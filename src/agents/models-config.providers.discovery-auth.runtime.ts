@@ -94,7 +94,8 @@ export async function prepareProviderDiscoveryAuth(
     return resolve ? { ...auth, discoveryApiKey: resolve() } : auth;
   };
   return {
-    resolveProviderApiKey: (provider: string) => enrich(resolveProviderApiKey(provider)),
+    resolveProviderApiKey: (provider: string, options?: Parameters<ProviderApiKeyResolver>[1]) =>
+      enrich(resolveProviderApiKey(provider, options)),
     resolveProviderAuth: (provider: string, options?: Parameters<ProviderAuthResolver>[1]) =>
       enrich(resolveProviderAuth(provider, options)),
   };
@@ -189,12 +190,12 @@ export async function prepareProviderCatalogOAuthAuth(
   }
   const resolvePreparedProviderAuth = (
     requestedProvider?: string,
-    options?: { oauthMarker?: string },
+    options?: Parameters<ProviderAuthResolver>[1],
   ) => {
     const target = requestedProvider?.trim() || provider;
     const auth = resolveProviderAuth(target, {
       ...options,
-      excludeProfileIds: failedProfileIds,
+      excludeProfileIds: [...(options?.excludeProfileIds ?? []), ...failedProfileIds],
     });
     if (
       auth.mode === "none" &&

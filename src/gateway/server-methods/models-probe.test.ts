@@ -237,10 +237,7 @@ it.each(["auth", "skipped"] as const)(
           label: "Profile Other",
           status,
           ...(status === "auth" ? { latencyMs: 20 } : {}),
-          error:
-            status === "skipped"
-              ? "Used only for media on another server."
-              : "Authentication failed.",
+          error: status === "skipped" ? "Used on another server." : "Authentication failed.",
         },
         { profileId: "work", label: "Profile Work", status: "ok", latencyMs: 125 },
       ],
@@ -271,7 +268,7 @@ it.each([false, true])("rolls up skipped targets without hiding failures (%s)", 
         profileId: "media",
         label: "Profile Media",
         status: "skipped",
-        error: "Used only for media on another server.",
+        error: "Used on another server.",
       },
       ...(failed
         ? [{ label: "Profile env", status: "auth", error: "Authentication failed." }]

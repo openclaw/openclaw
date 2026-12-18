@@ -2,7 +2,9 @@ import type {
   UnifiedModelCatalogEntry,
   UnifiedModelCatalogKind,
 } from "@openclaw/model-catalog-core/model-catalog-types";
+import type { ResolvedProviderAuth } from "../agents/model-auth-runtime-shared.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import type { ProviderApiKeyResolver } from "../agents/models-config.providers.secret-helpers.js";
 import type { ProviderAuthResolver } from "../agents/provider-auth-resolver.types.js";
 import type { ModelProviderConfig } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -25,18 +27,18 @@ export type ProviderCatalogContext = {
   workspaceDir?: string;
   env: NodeJS.ProcessEnv;
   providerIds?: readonly string[];
-  resolveProviderApiKey: (providerId?: string) => {
-    apiKey: string | undefined;
-    discoveryApiKey?: string;
-    profileId?: string;
-    mode?: "api_key" | "oauth" | "token";
-  };
+  resolveProviderApiKey: (
+    providerId?: string,
+    options?: Parameters<ProviderApiKeyResolver>[1],
+  ) => ReturnType<ProviderApiKeyResolver>;
   resolveProviderAuth: (
     providerId?: string,
-    options?: {
-      oauthMarker?: string;
-    },
+    options?: Parameters<ProviderAuthResolver>[1],
   ) => ReturnType<ProviderAuthResolver>;
+  resolveRuntimeProviderAuth?: (
+    providerId?: string,
+    options?: { profileId?: string; excludeProfileIds?: readonly string[] },
+  ) => Promise<ResolvedProviderAuth | undefined>;
 };
 
 export type ProviderCatalogResult =

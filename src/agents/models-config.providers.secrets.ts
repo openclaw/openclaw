@@ -156,16 +156,16 @@ export function createProviderApiKeyResolverFromPreparedCredentials(
     workspaceDir,
   );
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
-  return (provider: string) => {
+  return (provider, options) => {
     const authProvider = resolveProviderIdForAuthFromCaches(provider, getLookupCaches());
     const credential = credentials[authProvider];
     const profileId = selectedProfileIds?.get(authProvider);
-    if (!credential) {
-      return resolveConfiguredOrEnvironment(provider);
+    if (!credential || (profileId && options?.excludeProfileIds?.includes(profileId))) {
+      return resolveConfiguredOrEnvironment(provider, options);
     }
     if (credential.type === "oauth") {
       if (isOAuthRefreshFence(credential)) {
-        return resolveConfiguredOrEnvironment(provider);
+        return resolveConfiguredOrEnvironment(provider, options);
       }
       return {
         apiKey: resolveOAuthApiKeyMarker(authProvider),
@@ -181,7 +181,7 @@ export function createProviderApiKeyResolverFromPreparedCredentials(
         credential.expires !== undefined &&
         Date.now() >= credential.expires)
     ) {
-      return resolveConfiguredOrEnvironment(provider);
+      return resolveConfiguredOrEnvironment(provider, options);
     }
     return {
       apiKey,
@@ -220,7 +220,7 @@ export function createProviderApiKeyResolver(
   syntheticAuthEnv = env,
 ): ProviderApiKeyResolver {
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
-  return (provider: string) => {
+  return (provider, options) => {
     const lookupCaches = getLookupCaches();
     const authProvider = resolveProviderIdForAuthFromCaches(provider, lookupCaches);
     const direct = resolveDirectCatalogAuth({
@@ -234,6 +234,9 @@ export function createProviderApiKeyResolver(
       authStore,
     });
     if (direct?.apiKey) {
+      if (direct.profileId && options?.excludeProfileIds?.includes(direct.profileId)) {
+        return { apiKey: undefined, discoveryApiKey: undefined };
+      }
       return {
         apiKey: direct.apiKey,
         discoveryApiKey: direct.discoveryApiKey,
@@ -250,7 +253,7 @@ export function createProviderApiKeyResolver(
         env,
         provider,
         store: authStore,
-      }),
+      }).filter((profileId) => !options?.excludeProfileIds?.includes(profileId)),
     });
     return fromProfiles?.apiKey
       ? {

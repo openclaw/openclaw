@@ -86,6 +86,39 @@ describe("provider catalog auth order", () => {
     }
   });
 
+  it("excludes API-key profiles without changing direct credential precedence", () => {
+    const store = createAuthProfileStoreFixture({
+      [first]: createApiKeyCredential("openai", "key-a"),
+      [second]: createApiKeyCredential("openai", "key-b"),
+    });
+    const options = { excludeProfileIds: [first] };
+    for (const createResolver of resolvers) {
+      expect(
+        createResolver({}, store, authOrder("openai", [first, second]))("openai", options),
+      ).toMatchObject({ profileId: second, discoveryApiKey: "key-b" });
+      const config: OpenClawConfig = {
+        models: {
+          providers: {
+            openai: { apiKey: first, baseUrl: "https://api.openai.com/v1", models: [] },
+          },
+        },
+      };
+      expect(createResolver({}, store, config)("openai")).toMatchObject({
+        profileId: first,
+        discoveryApiKey: "key-a",
+      });
+      expect(createResolver({}, store, config)("openai", options).apiKey).toBeUndefined();
+      config.models!.providers!.openai!.apiKey = {
+        source: "env",
+        provider: "default",
+        id: "CATALOG_KEY",
+      };
+      expect(
+        createResolver({ CATALOG_KEY: "direct-key" }, store, config)("openai", options),
+      ).toMatchObject({ discoveryApiKey: "direct-key" });
+    }
+  });
+
   it("keeps the static credential kind separate from the preferred OAuth profile", () => {
     const store = createAuthProfileStoreFixture({
       "minimax-portal:token": {

@@ -32,14 +32,14 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
       {
         label: "Media account",
         status: "skipped" as const,
-        error: "Used only for media on another server.",
+        error: "Used on another server.",
       },
     ],
   };
   mount({ ...viewProps, probeResults: { openai: skipped } }, container);
   expect(status()).toBe("Not checked");
   expect(text(container.querySelector(".model-providers__probe"))).toContain(
-    "Used only for media on another server.",
+    "Used on another server.",
   );
   mount(
     {

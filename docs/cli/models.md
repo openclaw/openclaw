@@ -125,7 +125,7 @@ This checks the configured model once, even during a temporary rate limit. Succe
 
 Check rows can come from auth profiles, env credentials, or `models.json`. Check status buckets: `ok`, `skipped`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`.
 
-Profiles used only for media on another server are **Not checked** (`skipped`), not failed or verified. This applies to both CLI checks and **Test access** in Models. Explicit provider bindings, the selected agent’s chat profile pins, and shared chat/media endpoints keep their normal checks. See [Check target resolution](/auth-credential-semantics#probe-target-resolution).
+Profiles explicitly bound to another media server are **Not checked** (`skipped`), not failed or verified. This applies to both CLI checks and **Test access** in Models. Provider bindings, the selected agent’s chat profile pins to the checked endpoint, and shared chat/media endpoints keep their normal checks. See [Check target resolution](/auth-credential-semantics#probe-target-resolution).
 
 Each check sends one prompt-only request without creating an agent session. Reported latency is the request round-trip; checks that fail before sending have no latency.
 

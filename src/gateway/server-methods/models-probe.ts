@@ -59,7 +59,7 @@ function safeProbeError(status: AuthProbeStatus): string | undefined {
 }
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
-  media_endpoint: "Used only for media on another server.",
+  media_endpoint: "Used on another server.",
   excluded_by_auth_order:
     "This profile is excluded by the provider auth order. Update the order or choose another profile, then retry.",
   missing_credential:

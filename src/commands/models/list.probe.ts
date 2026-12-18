@@ -29,6 +29,7 @@ import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
 import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
+import { createMediaEndpointProfileResolver } from "../../agents/media-endpoint-profiles.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -60,7 +61,6 @@ import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { redactStatusSecrets as redactAuthProbeError } from "../status-all/format.js";
 import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
-import { createMediaEndpointProbeResolver } from "./list.probe.media.js";
 import {
   buildProbeCandidateMap,
   loadProbeModelCatalog,
@@ -250,22 +250,15 @@ export async function buildProbeTargets(params: {
   const requestedProviders = providerFilterKey
     ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
     : providers;
-  const mediaEndpointExclusions = await createMediaEndpointProbeResolver({
+  const mediaEndpointExclusions = await createMediaEndpointProfileResolver({
     cfg,
     store,
     agentId: params.agentId ?? resolveDefaultAgentId(cfg),
     workspaceDir,
   });
-  const mediaExclusions = new Map(
-    requestedProviders.map((provider) => [
-      normalizeProviderId(provider),
-      mediaEndpointExclusions?.({ provider }) ?? [],
-    ]),
-  );
   const catalog = await loadProbeModelCatalog(
     { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
     requestedProviders.filter((provider) => !candidates.has(normalizeProviderId(provider))),
-    mediaExclusions,
   );
   const targets: AuthProbeTarget[] = [];
   const results: AuthProbeResult[] = [];
@@ -409,11 +402,8 @@ export async function buildProbeTargets(params: {
         mediaEndpointExclusions?.({
           provider: providerKey,
           model: profileModel?.model,
-          baseUrl: catalog.find(
-            (entry) =>
-              normalizeProviderId(entry.provider) === providerKey &&
-              entry.id === profileModel?.model,
-          )?.baseUrl,
+          api: profileModel?.api,
+          baseUrl: profileModel?.baseUrl,
         }).includes(profileId)
       ) {
         results.push({
@@ -424,7 +414,7 @@ export async function buildProbeTargets(params: {
           mode: profile?.type,
           status: "skipped",
           reasonCode: "media_endpoint",
-          error: "Used only for media on another server.",
+          error: "Used on another server.",
         });
         continue;
       }

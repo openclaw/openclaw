@@ -211,6 +211,19 @@ it describes that lookup's selected credential. Use it when choosing a vendor
 authentication scheme; a separate `resolveProviderAuth()` call may select a
 different profile. Omitted mode metadata does not change existing callback behavior.
 
+Both `ctx.resolveProviderAuth()` and `ctx.resolveProviderApiKey()` accept an
+optional `excludeProfileIds` list. The host also excludes profiles bound to media
+requests on a different endpoint from automatic catalog discovery. Explicit
+selected-account catalogs retain the selected profile.
+
+For runtime credential resolution, use the optional
+`ctx.resolveRuntimeProviderAuth(providerId?, { profileId?, excludeProfileIds? })` callback when present. It resolves
+through the host's captured catalog auth store, preserving profile exclusions and
+the selected account without exposing the store or refresh credentials to plugins.
+Older hosts may omit the callback; plugins can retain their existing SDK runtime
+auth fallback for those hosts. An empty synchronous auth result does not by itself
+disable runtime OAuth resolution.
+
 `ctx.resolveProviderAuth()` may set `preparationFailed: true` when OAuth
 preparation exhausted its candidates. Do not treat that flag as absent
 configuration or restart resolution of the same profiles. A hook may still

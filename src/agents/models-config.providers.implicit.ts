@@ -216,9 +216,12 @@ async function resolvePluginImplicitProviders(
         const catalogConfig = custom
           ? { ...ctx.config, models: { providers: { [provider.id]: custom.provider } } }
           : buildPluginCatalogConfig(ctx, provider);
-        const resolveCatalogProviderApiKey = (providerId?: string) => {
+        const resolveCatalogProviderApiKey = (
+          providerId?: string,
+          options?: Parameters<ProviderApiKeyResolver>[1],
+        ) => {
           const resolvedProviderId = providerId?.trim() || provider.id;
-          const resolved = ctx.resolveProviderApiKey(resolvedProviderId);
+          const resolved = ctx.resolveProviderApiKey(resolvedProviderId, options);
           if (resolved.apiKey) {
             return resolved;
           }
@@ -379,6 +382,7 @@ export async function runProviderCatalogWithTimeout(
   params: Parameters<typeof runProviderCatalog>[0] & {
     agentDir: string;
     authStore: AuthProfileStore;
+    selectedProfileId?: string;
     timeoutMs: number | null;
   },
 ): Promise<Awaited<ReturnType<typeof runProviderCatalog>> | undefined> {

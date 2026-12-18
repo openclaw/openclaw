@@ -367,10 +367,10 @@ it("does not classify an unused video preference as a media-only profile", async
     capability: "video",
     agentDir: state.agentDir(),
   });
-  expect(auth).toMatchObject({ kind: "api-key", apiKeys: ["configured-video-key"] });
+  expect(auth.kind === "api-key" ? auth.apiKeys[0] : undefined).toBe("configured-video-key");
   const input = probeInput(cfg, { provider: "google", profileIds: ["google:profile"] });
   input.providers = ["google"];
-  input.modelCandidates = ["google/gemini-4-argon"];
+  input.modelCandidates = ["google/chat-model"];
   expect((await probe.runAuthProbes(input)).results).toMatchObject([
     { profileId: "google:profile", status: "ok" },
   ]);

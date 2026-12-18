@@ -1,7 +1,6 @@
 import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
-import { cloneAuthProfileStore } from "./auth-profiles/clone.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
@@ -32,7 +31,6 @@ export async function prepareScopedReadOnlyModelCatalog(
   input: PreparedModelRuntimeInput,
   providerDiscoveryProviderIds: readonly string[],
   catalogMode: PreparedModelRuntimeCatalogMode = "static",
-  excludedProfileIds: readonly string[] = [],
 ): Promise<ModelCatalogSnapshot> {
   const { prepareWorkspaceBuildGroup } = await import("./prepared-model-runtime.facts.js");
   const scopedInput = input.readOnly ? input : { ...input, readOnly: true };
@@ -48,21 +46,12 @@ export async function prepareScopedReadOnlyModelCatalog(
   if (!agentFactsForInput) {
     throw new Error("scoped prepared model catalog facts are missing");
   }
-  const authStore = excludedProfileIds.length
-    ? cloneAuthProfileStore(agentFactsForInput.authStore)
-    : undefined;
-  for (const profileId of excludedProfileIds) {
-    delete authStore?.profiles[profileId];
-  }
   const catalogSource = await prepareAgentCatalogSource(
     agentFactsForInput,
     pluginGeneration,
     catalogMode,
     false,
-    {
-      ...(catalogMode === "live" ? { providerDiscoveryProviderIds } : {}),
-      ...(authStore ? { authStore } : {}),
-    },
+    catalogMode === "live" ? { providerDiscoveryProviderIds } : {},
   );
   const { modelCatalog, configuredRuntimeModels } = await prepareFullCatalogFacts(
     agentFactsForInput,

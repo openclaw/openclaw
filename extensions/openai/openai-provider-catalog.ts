@@ -336,21 +336,27 @@ export function buildOpenAIProviderCatalog(): Pick<
         }
         let runtimeAuth: Awaited<ReturnType<typeof resolveApiKeyForProvider>> | undefined;
         if (auth.profileId || auth.mode === "none") {
-          const { resolveApiKeyForProvider } =
-            await import("openclaw/plugin-sdk/provider-auth-runtime");
           try {
-            runtimeAuth = await resolveApiKeyForProvider({
-              provider: PROVIDER_ID,
-              cfg: ctx.config,
-              ...(ctx.agentDir ? { agentDir: ctx.agentDir } : {}),
-              ...(ctx.workspaceDir ? { workspaceDir: ctx.workspaceDir } : {}),
-              ...(auth.profileId
-                ? {
-                    profileId: auth.profileId,
-                    lockedProfile: true,
-                  }
-                : {}),
-            });
+            if (ctx.resolveRuntimeProviderAuth) {
+              runtimeAuth = auth.profileId
+                ? await ctx.resolveRuntimeProviderAuth(PROVIDER_ID, { profileId: auth.profileId })
+                : await ctx.resolveRuntimeProviderAuth(PROVIDER_ID);
+            } else {
+              const { resolveApiKeyForProvider } =
+                await import("openclaw/plugin-sdk/provider-auth-runtime");
+              runtimeAuth = await resolveApiKeyForProvider({
+                provider: PROVIDER_ID,
+                cfg: ctx.config,
+                ...(ctx.agentDir ? { agentDir: ctx.agentDir } : {}),
+                ...(ctx.workspaceDir ? { workspaceDir: ctx.workspaceDir } : {}),
+                ...(auth.profileId
+                  ? {
+                      profileId: auth.profileId,
+                      lockedProfile: true,
+                    }
+                  : {}),
+              });
+            }
           } catch {
             runtimeAuth = undefined;
           }

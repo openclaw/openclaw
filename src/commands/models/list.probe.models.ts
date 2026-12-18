@@ -24,29 +24,15 @@ export function buildProbeCandidateMap(modelCandidates: string[]): Map<string, s
 export async function loadProbeModelCatalog(
   scope: Pick<LoadPreparedModelCatalogParams, "config" | "agentId" | "agentDir" | "workspaceDir">,
   providerDiscoveryProviderIds: string[],
-  excludedProfiles: ReadonlyMap<string, readonly string[]> = new Map(),
 ): Promise<ModelCatalogEntry[]> {
-  const groups = new Map<string, { providers: string[]; excluded: readonly string[] }>();
-  for (const provider of providerDiscoveryProviderIds) {
-    const excluded = excludedProfiles.get(normalizeProviderId(provider)) ?? [];
-    const key = JSON.stringify(excluded.toSorted());
-    const group = groups.get(key) ?? { providers: [], excluded };
-    group.providers.push(provider);
-    groups.set(key, group);
-  }
-  const catalog: ModelCatalogEntry[] = [];
-  for (const { providers, excluded } of groups.values()) {
-    catalog.push(
-      ...(await readPreparedModelCatalog({
+  return providerDiscoveryProviderIds.length
+    ? readPreparedModelCatalog({
         ...scope,
         readOnly: true,
         scopedLiveProviderDiscovery: true,
-        providerDiscoveryProviderIds: providers,
-        ...(excluded.length ? { providerDiscoveryExcludedProfileIds: excluded } : {}),
-      })),
-    );
-  }
-  return catalog;
+        providerDiscoveryProviderIds,
+      })
+    : [];
 }
 
 function probePriority(provider: string, modelId: string): number {
@@ -78,10 +64,10 @@ function probePriority(provider: string, modelId: string): number {
 export function selectProbeModel(params: {
   provider: string;
   candidates: ReadonlyMap<string, string>;
-  catalog: Array<Pick<ModelCatalogEntry, "provider" | "id" | "status">>;
+  catalog: Array<Pick<ModelCatalogEntry, "provider" | "id" | "status" | "api" | "baseUrl">>;
   config?: OpenClawConfig;
   profile?: AuthProfileCredential;
-}): { provider: string; model: string } | null {
+}): ({ provider: string; model: string } & Pick<ModelCatalogEntry, "api" | "baseUrl">) | null {
   const { provider, candidates, catalog, profile } = params;
   const direct = candidates.get(provider);
   if (direct) {
@@ -115,5 +101,12 @@ export function selectProbeModel(params: {
       );
     })
     .toSorted((a, b) => probePriority(provider, a.id) - probePriority(provider, b.id))[0];
-  return fromCatalog ? { provider, model: fromCatalog.id } : null;
+  return fromCatalog
+    ? {
+        provider,
+        model: fromCatalog.id,
+        ...(fromCatalog.api ? { api: fromCatalog.api } : {}),
+        ...(fromCatalog.baseUrl ? { baseUrl: fromCatalog.baseUrl } : {}),
+      }
+    : null;
 }

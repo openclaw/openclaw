@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import {
@@ -28,8 +29,15 @@ import {
   prepareProviderCatalogRun,
 } from "./models-config.providers.catalog-context.js";
 import type { ProviderAuthResolver } from "./models-config.providers.secret-helpers.js";
+import {
+  createProviderApiKeyResolver,
+  createProviderAuthResolver,
+} from "./models-config.providers.secrets.js";
 
-vi.mock("./auth-profiles/oauth.js", () => ({ resolveApiKeyForProfile: vi.fn() }));
+vi.mock("./auth-profiles/oauth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profiles/oauth.js")>()),
+  resolveApiKeyForProfile: vi.fn(),
+}));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const oauth = [
@@ -50,6 +58,176 @@ afterEach(async () => {
   setLoggerOverride(null);
   resetLogger();
   vi.clearAllMocks();
+});
+
+it.each([true, false])(
+  "does not request a private media key in automatic catalogs (chat key present: %s)",
+  async (withChatKey) => {
+    const profileId = "openai:private-transcription";
+    const store = createAuthProfileStoreFixture({
+      [profileId]: createApiKeyCredential("openai", "synthetic-private-key"),
+      ...(withChatKey
+        ? { "openai:chat": createApiKeyCredential("openai", "synthetic-chat-key") }
+        : {}),
+    });
+    const config: OpenClawConfig = {
+      auth: { order: { openai: [profileId, "openai:chat"] } },
+      models: {
+        providers: { openai: { baseUrl: "https://api.openai.com/v1", models: [] } },
+      },
+      tools: {
+        media: {
+          models: [
+            { provider: "openai", model: "whisper-1", profile: profileId, capabilities: ["audio"] },
+          ],
+          audio: { baseUrl: "https://speech.example.test/v1" },
+        },
+      },
+    };
+    const requestedKeys: string[] = [];
+    const outcomes: ProviderCatalogOutcome[] = [];
+    const provider = catalogProvider(
+      "openai",
+      "OpenAI",
+      async (ctx) => {
+        const auth = ctx.resolveProviderAuth();
+        const apiKey = ctx.resolveProviderApiKey();
+        expect(apiKey.profileId).toBe(auth.profileId);
+        expect(apiKey.discoveryApiKey).toBe(auth.discoveryApiKey);
+        if (!auth.discoveryApiKey) {
+          return null;
+        }
+        requestedKeys.push(auth.discoveryApiKey);
+        return {
+          providers: {},
+          outcomes: [{ provider: "openai", profileId: auth.profileId, status: "ready" }],
+        };
+      },
+      [],
+    );
+    const resolveAuth = createProviderAuthResolver({}, store, config);
+    const resolveApiKey = createProviderApiKeyResolver({}, store, config);
+    const prepared = await prepareProviderCatalogRun({
+      provider,
+      providerIds: ["openai"],
+      config,
+      env: {},
+      agentDir: tempDirs.make("media-catalog-auth-"),
+      authStore: store,
+      resolveProviderAuth: (providerId, options) => resolveAuth(providerId ?? "openai", options),
+      resolveProviderApiKey: (providerId, options) =>
+        resolveApiKey(providerId ?? "openai", options),
+      isActive: () => true,
+      reportCatalogOutcome: (outcome) => outcomes.push(outcome),
+    });
+    await runProviderCatalog(prepared);
+    expect(requestedKeys).toEqual(withChatKey ? ["synthetic-chat-key"] : []);
+    expect(outcomes).toEqual(
+      withChatKey ? [{ provider: "openai", profileId: "openai:chat", status: "ready" }] : [],
+    );
+    expect(store.profiles[profileId]).toEqual(
+      createApiKeyCredential("openai", "synthetic-private-key"),
+    );
+  },
+);
+
+it("does not reinterpret an excluded runtime binding as a literal key", async () => {
+  const profileId = "openai:bound";
+  const store = createAuthProfileStoreFixture({
+    [profileId]: createApiKeyCredential("openai", "synthetic-bound-key"),
+  });
+  const config: OpenClawConfig = {
+    models: {
+      providers: {
+        openai: { baseUrl: "https://api.openai.com/v1", apiKey: profileId, models: [] },
+      },
+    },
+  };
+  const resolveAuth = createProviderAuthResolver({}, store, config);
+  const resolveApiKey = createProviderApiKeyResolver({}, store, config);
+  const provider = catalogProvider(
+    "openai",
+    "OpenAI",
+    async (ctx) => {
+      expect(
+        await ctx.resolveRuntimeProviderAuth!("openai", { excludeProfileIds: [profileId] }),
+      ).toBeUndefined();
+      return null;
+    },
+    [],
+  );
+  const prepared = await prepareProviderCatalogRun({
+    provider,
+    config,
+    env: {},
+    authStore: store,
+    agentDir: tempDirs.make("excluded-catalog-binding-"),
+    resolveProviderAuth: (id, options) => resolveAuth(id ?? "openai", options),
+    resolveProviderApiKey: (id, options) => resolveApiKey(id ?? "openai", options),
+    isActive: () => true,
+  });
+  await runProviderCatalog(prepared);
+});
+
+it("keeps empty-auth runtime fallback inside the catalog's filtered store", async () => {
+  const profileId = "openai:private-transcription";
+  const credential = createOAuthRefreshCredential({ access: "synthetic-runtime-key" });
+  const store = createAuthProfileStoreFixture({
+    [profileId]: createApiKeyCredential("openai", "synthetic-private-key"),
+    "openai:runtime": credential,
+  });
+  const config: OpenClawConfig = {
+    auth: { order: { openai: [profileId, "openai:runtime"] } },
+    tools: {
+      media: {
+        models: [
+          { provider: "openai", model: "whisper-1", profile: profileId, capabilities: ["audio"] },
+        ],
+        audio: { baseUrl: "https://speech.example.test/v1" },
+      },
+    },
+  };
+  vi.mocked(resolveApiKeyForProfile).mockResolvedValue({
+    apiKey: "synthetic-runtime-key",
+    provider: "openai",
+    profileId: "openai:runtime",
+    profileType: "oauth",
+    credential,
+    readCurrentCredential: null,
+  });
+  const provider = catalogProvider(
+    "openai",
+    "OpenAI",
+    async (ctx) => {
+      const auth = await ctx.resolveRuntimeProviderAuth?.();
+      expect(auth).toMatchObject({
+        mode: "oauth",
+        profileId: "openai:runtime",
+        apiKey: "synthetic-runtime-key",
+      });
+      return null;
+    },
+    [],
+  );
+  const prepared = await prepareProviderCatalogRun({
+    provider,
+    config,
+    env: {},
+    agentDir: tempDirs.make("media-runtime-catalog-auth-"),
+    authStore: store,
+    resolveProviderAuth: () => ({ mode: "none", apiKey: undefined, source: "none" }),
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+    isActive: () => true,
+  });
+  await runProviderCatalog(prepared);
+  expect(resolveApiKeyForProfile).toHaveBeenCalledTimes(1);
+  expect(resolveApiKeyForProfile).toHaveBeenCalledWith(
+    expect.objectContaining({
+      profileId: "openai:runtime",
+      store: expect.objectContaining({ profiles: { "openai:runtime": credential } }),
+    }),
+  );
+  expect(Object.keys(store.profiles)).toEqual([profileId, "openai:runtime"]);
 });
 
 it("revalidates selected-account authority before consuming an awaited discovery result", async () => {
@@ -130,7 +308,15 @@ it.each(["api_key", "oauth"] as const)(
             access: "synthetic-selected-token",
             expires: Date.now() + 60_000,
           });
-    const config = {
+    const config: OpenClawConfig = {
+      tools: {
+        media: {
+          models: [
+            { provider: "openai", model: "whisper-1", profile: profileId, capabilities: ["audio"] },
+          ],
+          audio: { baseUrl: "https://speech.example.test/v1" },
+        },
+      },
       models: {
         providers: {
           openai: {
@@ -248,6 +434,38 @@ it("does not start OAuth refresh after catalog preparation closes during runtime
     isActive: () => active,
   });
   expect(resolveApiKeyForProfile).not.toHaveBeenCalled();
+});
+
+it("preserves caller exclusions after an OAuth preparation failure", async () => {
+  const failedProfile = "openai:expired";
+  const excludedProfile = "openai:excluded";
+  const store = createAuthProfileStoreFixture({
+    [failedProfile]: createOAuthRefreshCredential({ expires: 1 }),
+    [excludedProfile]: createApiKeyCredential("openai", "synthetic-excluded-key"),
+    "openai:allowed": createApiKeyCredential("openai", "synthetic-allowed-key"),
+  });
+  const config: OpenClawConfig = {
+    auth: { order: { openai: [failedProfile, excludedProfile, "openai:allowed"] } },
+  };
+  vi.mocked(resolveApiKeyForProfile).mockRejectedValue(new Error("synthetic refresh failure"));
+  const resolveAuth = createProviderAuthResolver({}, store, config);
+  const prepared = await prepareProviderCatalogRun({
+    provider: catalogProvider("openai", "OpenAI", async (ctx) => {
+      expect(
+        ctx.resolveProviderAuth(undefined, { excludeProfileIds: [excludedProfile] }),
+      ).toMatchObject({ profileId: "openai:allowed", discoveryApiKey: "synthetic-allowed-key" });
+      return null;
+    }),
+    config,
+    env: {},
+    agentDir: tempDirs.make("catalog-oauth-exclusions-"),
+    authStore: store,
+    resolveProviderAuth: (providerId, options) => resolveAuth(providerId ?? "openai", options),
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+    isActive: () => true,
+  });
+  await runProviderCatalog(prepared);
+  expect(resolveApiKeyForProfile).toHaveBeenCalledTimes(1);
 });
 
 it("passes refreshed OAuth grant metadata to the catalog", async () => {

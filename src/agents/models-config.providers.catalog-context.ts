@@ -117,6 +117,7 @@ export async function prepareProviderCatalogRun(
   params: Parameters<typeof runProviderCatalog>[0] & {
     agentDir: string;
     authStore: AuthProfileStore;
+    selectedProfileId?: string;
     isActive: () => boolean;
     timeoutMs?: number | null;
     preparationAuthority?: CurrentReadAuthority;
@@ -127,14 +128,106 @@ export async function prepareProviderCatalogRun(
     finalizeCatalogResult?: (result: ProviderCatalogResult) => ProviderCatalogResult;
   }
 > {
-  const { authStore, isActive, preparationAuthority, ...catalogParams } = params;
-  if (!catalogPreparesOAuth(params.provider, params.providerIds)) {
-    return catalogParams;
-  }
+  const { authStore, selectedProfileId, isActive, preparationAuthority, ...catalogParams } = params;
   const agentId = resolveRegisteredAgentIdForDir(params.agentDir, params.env);
+  const resolveMediaProfileExclusions =
+    !selectedProfileId && params.config.tools?.media?.models?.some((entry) => entry.profile)
+      ? await withCurrentReadAuthority(preparationAuthority, async () => {
+          const { createMediaEndpointProfileResolver } =
+            await import("./media-endpoint-profiles.js");
+          return createMediaEndpointProfileResolver({
+            cfg: params.config,
+            store: authStore,
+            agentId,
+            workspaceDir: params.workspaceDir,
+            env: params.env,
+          });
+        })
+      : undefined;
+  const excludedProfiles = (provider: string) => {
+    const route = findNormalizedProviderValue(params.config.models?.providers, provider);
+    return (
+      resolveMediaProfileExclusions?.({
+        provider,
+        api: route?.api,
+        baseUrl: route?.baseUrl,
+      }) ?? []
+    );
+  };
+  const failedProfileIds = new Set<string>();
+  let resolveCatalogAuth: typeof params.resolveProviderAuth = (providerId, options) => {
+    const provider = providerId?.trim() || params.provider.id;
+    return params.resolveProviderAuth(provider, {
+      ...options,
+      excludeProfileIds: [...(options?.excludeProfileIds ?? []), ...excludedProfiles(provider)],
+    });
+  };
+  catalogParams.resolveProviderApiKey = (providerId, options) => {
+    const provider = providerId?.trim() || params.provider.id;
+    return params.resolveProviderApiKey(provider, {
+      ...options,
+      excludeProfileIds: [
+        ...(options?.excludeProfileIds ?? []),
+        ...excludedProfiles(provider),
+        ...failedProfileIds,
+      ],
+    });
+  };
+  catalogParams.resolveRuntimeProviderAuth = async (providerId, options) => {
+    const provider = providerId?.trim() || params.provider.id;
+    if (selectedProfileId && options?.profileId && options.profileId !== selectedProfileId) {
+      return undefined;
+    }
+    const auth = resolveCatalogAuth(provider, options);
+    if (auth.preparationFailed) {
+      return undefined;
+    }
+    const excluded = new Set([
+      ...(options?.excludeProfileIds ?? []),
+      ...excludedProfiles(provider),
+      ...failedProfileIds,
+    ]);
+    const profileId = selectedProfileId ?? options?.profileId ?? auth.profileId;
+    if (profileId && excluded.has(profileId)) {
+      return undefined;
+    }
+    let store = authStore;
+    if (excluded.size) {
+      const [{ cloneAuthProfileStore }, { resolveProviderEntryApiKeyProfileReference }] =
+        await Promise.all([
+          import("./auth-profiles/clone.js"),
+          import("./model-auth-provider-config.js"),
+        ]);
+      const binding = resolveProviderEntryApiKeyProfileReference({
+        cfg: params.config,
+        provider,
+        store: authStore,
+      });
+      if ("profileId" in binding && excluded.has(binding.profileId)) {
+        return undefined;
+      }
+      store = cloneAuthProfileStore(authStore);
+      for (const id of excluded) {
+        delete store.profiles[id];
+      }
+    }
+    const { resolveApiKeyForProviderCore } = await import("./model-auth-provider.js");
+    return withCurrentReadAuthority(preparationAuthority, () =>
+      resolveApiKeyForProviderCore({
+        provider,
+        cfg: params.config,
+        store,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+        ...(profileId ? { profileId, lockedProfile: true } : {}),
+      }),
+    );
+  };
+  if (!catalogPreparesOAuth(params.provider, params.providerIds)) {
+    return { ...catalogParams, resolveProviderAuth: resolveCatalogAuth };
+  }
   const { prepareProviderCatalogOAuthAuth } =
     await import("./models-config.providers.discovery-auth.runtime.js");
-  const failedProfileIds = new Set<string>();
   const reportedOutcomes: ProviderCatalogOutcome[] = [];
   const { resolveProviderAuth, failures } = await withCurrentReadAuthority(
     preparationAuthority,
@@ -145,7 +238,7 @@ export async function prepareProviderCatalogRun(
           authStore,
           env: params.env,
           provider: params.provider.id,
-          resolveProviderAuth: params.resolveProviderAuth,
+          resolveProviderAuth: resolveCatalogAuth,
           isActive,
           onPreparationFailure: (profileIds) => {
             for (const profileId of profileIds) {
@@ -157,6 +250,7 @@ export async function prepareProviderCatalogRun(
       ),
   );
   await withCurrentReadAuthority(preparationAuthority, () => {});
+  resolveCatalogAuth = resolveProviderAuth;
   return {
     ...catalogParams,
     reportCatalogOutcome: (outcome) => {
@@ -331,13 +425,14 @@ export async function loadSelectedProviderAccountCatalog(params: {
     workspaceDir: params.workspaceDir,
     env: process.env,
     authStore: selectedStore,
+    selectedProfileId: profileId,
     timeoutMs: 5_000,
     resolveProviderAuth: (
       requested: string | undefined,
       options: Parameters<typeof lockedAuth>[1],
     ) => lockedAuth(requested ?? providerId, options),
-    resolveProviderApiKey: (requested?: string) => {
-      const { mode, ...auth } = lockedAuth(requested ?? providerId);
+    resolveProviderApiKey: (requested?: string, options?: Parameters<typeof lockedAuth>[1]) => {
+      const { mode, ...auth } = lockedAuth(requested ?? providerId, options);
       return {
         ...auth,
         ...(mode === "api_key" || mode === "oauth" || mode === "token" ? { mode } : {}),

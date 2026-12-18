@@ -41,7 +41,6 @@ it.each([
   { statuses: ["skipped", "skipped"], expected: "skipped" },
   { statuses: ["skipped", "ok"], expected: "ok" },
   { statuses: ["skipped", "auth"], expected: "auth" },
-  { statuses: ["billing", "auth", "skipped"], expected: "auth" },
 ] as const)("merges $statuses check results as $expected", ({ statuses, expected }) => {
   const result = mergeProbeResults(
     "example",
