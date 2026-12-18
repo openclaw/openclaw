@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { projectOperatorModelRead } from "../../src/gateway/operator-model-presentation.js";
 import { SerializedJsonArray, serializeGatewayFrame } from "../../src/gateway/serialized-json.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: { allocations: { type: "boolean", default: false } },
@@ -140,11 +140,7 @@ try {
   for (let pass = 0; pass < 5; pass++) {
     globalThis.gc?.();
     if (values.allocations) {
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 4096);
     }
     const hostLoadBefore = loadavg();
     const memoryBefore = process.memoryUsage();

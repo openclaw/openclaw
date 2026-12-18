@@ -186,8 +186,6 @@ const repositoryScriptEntries = [
   "scripts/dev/cron-context-replay.mts!",
   // Standalone cron flake workload; invoke it by path for fresh-process samples.
   "scripts/perf/repeat-cron-test.mjs!",
-  // Its header documents the paired operator-role currency-check benchmark.
-  "scripts/perf/operator-role-source-policy-measure.mjs!",
   // CI preflight executes the manifest from its trusted harness checkout.
   "scripts/ci-build-manifest.mjs!",
   // Full release validation invokes child-evidence reuse through a shell variable.
@@ -481,11 +479,6 @@ const repositoryScriptEntries = [
   // git-release.sh runs this helper and preloads the launcher-kill hook by path.
   "scripts/e2e/lib/upgrade-survivor/git-release.mjs!",
   "scripts/e2e/lib/upgrade-survivor/git-release-launcher-kill.mjs!",
-  // Installed recovery launches its driver/access probe and preloads its fault observer by path.
-  "scripts/e2e/lib/upgrade-survivor/installed-recovery-access.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/installed-recovery-fault.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/installed-recovery-gateway.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/installed-recovery.mjs!",
   "scripts/e2e/lib/upgrade-survivor/installed-terminal-dependencies.mjs!",
   "scripts/e2e/lib/upgrade-survivor/installed-terminal-reference.mts!",
   "scripts/e2e/lib/upgrade-survivor/older-runtime-recovery-observer.mjs!",
@@ -883,7 +876,6 @@ const rootEntries = [
   // Shipped compatibility facade for statusCommand and getStatusSummary.
   "src/commands/status.ts!",
   "src/cli/daemon-cli.ts!",
-  "src/agents/code-mode.worker.ts!",
   "src/logging/logger-file.worker.ts!",
   // Offline port foundations precede orchestration; remove with their first production callers.
   "src/infra/database-engine/port.worker.ts!",
