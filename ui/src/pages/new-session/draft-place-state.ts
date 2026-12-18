@@ -334,7 +334,7 @@ export class DraftPlaceState {
   get placementPreferenceReady(): boolean {
     return (
       Boolean(this.deviceFolder) ||
-      Boolean(this.hostedEnvironment) ||
+      Boolean(this.hostedEnvironment || this.execNode) ||
       draftPlacePreferenceReady(
         this.selection,
         this.freshWorkspace || this.repositoryState.preferenceReady,

@@ -222,18 +222,23 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
   const sentinel = () => (isDefault() ? "" : "__default__");
   const selected = () =>
     isDefault() ? (props.defaultBinding ?? "") : (props.agent?.binding ?? "__default__");
-  const targets = createMemo(() => {
+  const inventory = createMemo(() => {
     const allowed = props.agent?.allowedSsh;
     return allowed
-      ? props.nodes.filter((node) => !node.id.startsWith("ssh:") || allowed.has(node.id))
-      : props.nodes;
+      ? props.inventory.filter(
+          (node) => !node.nodeId.startsWith("ssh:") || allowed.has(node.nodeId),
+        )
+      : props.inventory;
   });
+  const targets = createMemo(() =>
+    props.agent?.allowedSsh ? resolveNodeTargets(inventory(), ["system.run"]) : props.nodes,
+  );
   const options = createMemo(() => {
     const value = selected();
     let resolvedId: string | undefined;
     if (value !== sentinel()) {
       try {
-        resolvedId = resolveNodeIdFromCandidates(props.inventory, value);
+        resolvedId = resolveNodeIdFromCandidates(inventory(), value);
       } catch {}
     }
     const result = targets().map((node) => ({

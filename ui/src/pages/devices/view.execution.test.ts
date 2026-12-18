@@ -323,6 +323,19 @@ describe("devices execution settings", () => {
     ]);
   });
 
+  it("resolves a paired binding by name when its SSH namesake is excluded", () => {
+    const configForm = agentsConfig({
+      main: { tools: { exec: { allowMachines: [], node: "Lab" } } },
+    });
+    const nodes = ["paired", "ssh:Lab"].map((nodeId) => ({
+      nodeId,
+      displayName: "Lab",
+      commands: ["system.run"],
+    }));
+    const section = getSection(renderDevicesContainer({ nodes, configForm }), "Device binding");
+    expect(rowSelect(section, "main").selectedOptions[0]?.textContent).toContain("paired");
+  });
+
   it("reports node bindings and translates each unbound sentinel", () => {
     const onBindDefault = vi.fn();
     const onBindAgent = vi.fn();

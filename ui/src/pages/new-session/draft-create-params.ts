@@ -6,9 +6,9 @@ import type { DraftSessionCreateSelection } from "./create-params.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 
 export function selectedDraftProjectId(
-  place: Pick<DraftPlaceState, "hostedEnvironment" | "browser">,
+  place: Pick<DraftPlaceState, "hostedEnvironment" | "execNode" | "browser">,
 ): string | undefined {
-  return place.hostedEnvironment
+  return place.hostedEnvironment || place.execNode
     ? undefined
     : (place.browser.remoteProject?.projectId ?? place.browser.projectId) || undefined;
 }
