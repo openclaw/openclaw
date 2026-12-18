@@ -1008,37 +1008,12 @@ type QueuedRecoveryContext =
 async function waitForQueuedReplay(
   opts: EntryRecoveryOptions,
   context: QueuedRecoveryContext,
-  stateContext: DeliveryQueueStateContext,
   label: string,
+  bypassBackoff?: boolean,
 ): Promise<"ready" | "continue" | "stop"> {
   const { entry, log } = opts;
-  const decision =
-    context.kind === "drain" ? context.selectEntry(entry, Date.now()) : { match: true };
-  if (!decision.match) {
-    log.info(`${label} no longer matches, skipping`);
-    return "continue";
-  }
-  const maxRetries = resolveMaxRetries(entry);
-  const attemptCount = resolveDeliveryQueueAttemptCount(entry);
-  if (attemptCount >= maxRetries && !needsUnknownSendReconciliation(entry)) {
-    if (context.kind === "startup") {
-      log.warn(`${label} exceeded max retries (${attemptCount}/${maxRetries}) — moving to failed/`);
-      context.summary.skippedMaxRetries += 1;
-    }
-    const settled = await settleQueuedFailure(
-      {
-        ...opts,
-        error: "delivery retry budget exhausted",
-      },
-      stateContext,
-    );
-    if (context.kind === "drain" && settled === "moved-to-failed") {
-      log.warn(`${label} exceeded max retries and was moved to failed/`);
-    }
-    return "continue";
-  }
   const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
-  if (!decision.bypassBackoff && !eligibility.eligible) {
+  if (!bypassBackoff && !eligibility.eligible) {
     if (context.kind === "startup") {
       context.summary.deferredBackoff += 1;
     }
@@ -1124,12 +1099,17 @@ async function processQueuedRecovery(
     return "stop";
   }
   const admission = resolveAdmission();
-  if (admission.status === "allowed") {
-    const schedule = await waitForQueuedReplay(opts, context, stateContext, label);
-    if (schedule !== "ready") {
-      return schedule;
-    }
+  const decision =
+    admission.status === "allowed" && context.kind === "drain"
+      ? context.selectEntry(entry, Date.now())
+      : { match: true };
+  if (!decision.match) {
+    log.info(`${label} no longer matches, skipping`);
+    return "continue";
   }
+  const maxRetries = resolveMaxRetries(entry);
+  const attemptCount = resolveDeliveryQueueAttemptCount(entry);
+  const exhausted = attemptCount >= maxRetries && !needsUnknownSendReconciliation(entry);
   // Admission controls another platform attempt. A completed owner still
   // needs its original outcome acknowledged, even when replay is forbidden.
   const owner = createQueuedDeliveryOwner(
@@ -1167,7 +1147,7 @@ async function processQueuedRecovery(
     },
   };
   const ownerState = await resolveCompletedOwnerBeforeRecovery(
-    { ...recovery, replayDenied: admission.status !== "allowed" },
+    { ...recovery, replayDenied: admission.status !== "allowed" || exhausted },
     stateContext,
   );
   if (opts.shouldContinue?.() === false) {
@@ -1192,6 +1172,27 @@ async function processQueuedRecovery(
       );
     }
     return "continue";
+  }
+  if (exhausted) {
+    if (context.kind === "startup") {
+      log.warn(`${label} exceeded max retries (${attemptCount}/${maxRetries}) — moving to failed/`);
+      context.summary.skippedMaxRetries += 1;
+    }
+    const settled = await settleQueuedFailure(
+      {
+        ...opts,
+        error: "delivery retry budget exhausted",
+      },
+      stateContext,
+    );
+    if (context.kind === "drain" && settled === "moved-to-failed") {
+      log.warn(`${label} exceeded max retries and was moved to failed/`);
+    }
+    return "continue";
+  }
+  const schedule = await waitForQueuedReplay(opts, context, label, decision.bypassBackoff);
+  if (schedule !== "ready") {
+    return schedule;
   }
   const result = await drainQueuedEntry(recovery, stateContext, internalDeliver);
   return result === "stopped" ? "stop" : "continue";

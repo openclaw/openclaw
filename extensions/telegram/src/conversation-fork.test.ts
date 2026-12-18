@@ -245,7 +245,10 @@ describe("Telegram conversation fork", () => {
           expect(mocks.create).toHaveBeenCalledTimes(1);
           expect(mocks.bind).toHaveBeenCalledTimes(1);
         } else {
-          await expect(result).rejects.toThrow(/account or policy changed/);
+          await expect(result).rejects.toMatchObject({
+            message: expect.stringMatching(/bot administrator.*actions\.createForumTopic/),
+            retryable: false,
+          });
           expect(mocks.create).not.toHaveBeenCalled();
           expect(mocks.bind).not.toHaveBeenCalled();
         }

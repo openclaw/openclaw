@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -110,11 +113,15 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       !listTelegramAccountIds(current).includes(params.accountId) ||
       !isDeepStrictEqual(accountForFork(current), accountConfig) ||
       accountConfig.enabled === false ||
-      (!topicCreated &&
-        telegramTopicCreationBlock({ cfg: current, accountId: params.accountId }) !== undefined) ||
       !matchesBot(current)
     ) {
       throw new Error("Telegram account or policy changed; send a new /fork request.");
+    }
+    if (!topicCreated) {
+      const reason = telegramTopicCreationBlock({ cfg: current, accountId: params.accountId });
+      if (reason) {
+        throw new PlatformMessageNotDispatchedError(reason, { cause: undefined, retryable: false });
+      }
     }
   };
   assertCurrent();

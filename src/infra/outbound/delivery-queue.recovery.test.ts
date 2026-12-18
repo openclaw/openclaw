@@ -510,13 +510,15 @@ describe("delivery-queue recovery", () => {
       expect(result).toEqual(RECOVERY_SUMMARY.failed);
     },
   );
-  it.each(
-    (["suppressed", "rejected", "sent"] as const).flatMap((state) =>
-      [false, true].map((blocked) => ({ state, blocked })),
+  it.each([
+    ...(["suppressed", "rejected", "sent"] as const).flatMap((state) =>
+      [false, true].map((blocked) => ({ state, blocked, retryCount: 0 })),
     ),
-  )(
-    "acks a persisted $state conversation operation without replaying it (blocked $blocked)",
-    async ({ state, blocked }) => {
+    { state: "sent", blocked: false, retryCount: 3 },
+    { state: "suppressed", blocked: false, retryCount: MAX_RETRIES },
+  ])(
+    "acks a persisted $state conversation operation without replaying it (blocked $blocked, retries $retryCount)",
+    async ({ state, blocked, retryCount }) => {
       const rejected = state === "rejected";
       const operationId = `operation-${state}`;
       const scope = await conversation(operationId);
@@ -539,10 +541,15 @@ describe("delivery-queue recovery", () => {
       }
       deliver = vi.fn();
       await closeConversationAgentDatabases();
+      using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      if (retryCount) {
+        setQueuedEntryState(tmpDir(), operationId, { retryCount, lastAttemptAt: Date.now() });
+      }
       await closeStateDatabaseForTest();
       const { auditEvents } = captureAuditEvents();
       const { result } = await recover({ deliver });
       expect(result).toMatchObject(rejected ? { failed: 1 } : { recovered: 1 });
+      expect(result).toMatchObject({ skippedMaxRetries: 0, deferredBackoff: 0 });
       expect(deliver).not.toHaveBeenCalled();
       expect(await getConversationDeliveryOperation(scope, operationId)).toMatchObject(
         rejected
