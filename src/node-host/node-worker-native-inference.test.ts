@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { parseWorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
 import { assertNativeInferenceAssignment } from "../worker/native-inference-startup.js";
@@ -61,6 +62,22 @@ it.each<[string, Partial<ModelProviderConfig>]>([
 ])("supports %s", async (_name, overrides) => {
   const startup = project((await snapshot(overrides))!, descriptor());
   expect(startup.config.models[0]?.api).toBe("openai-completions");
+});
+
+it("can launch models without a declared context window alongside sized models", async () => {
+  const captured = await snapshot({
+    models: [
+      { ...model("unknown"), contextWindow: undefined },
+      { ...model("large"), contextWindow: undefined, contextTokens: 300_000 },
+      model("small"),
+    ],
+  });
+  const startup = project(captured!, descriptor("unknown"));
+  expect(startup.config.models.map(({ id, contextWindow }) => [id, contextWindow])).toEqual([
+    ["unknown", DEFAULT_CONTEXT_TOKENS],
+    ["large", 300_000],
+    ["small", 8192],
+  ]);
 });
 
 it("rejects a selected model that is absent from the node config", async () => {

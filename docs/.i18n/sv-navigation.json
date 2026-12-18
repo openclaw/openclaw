@@ -972,24 +972,6 @@
           "group": "Testning och CI",
           "pages": [
             {
-              "group": "CI",
-              "pages": [
-                "sv/ci/pipeline",
-                {
-                  "group": "Omfattning och routning",
-                  "pages": [
-                    "sv/ci/scope-and-routing/selection"
-                  ]
-                },
-                {
-                  "group": "Utgåvevalidering",
-                  "pages": [
-                    "sv/ci/release-validation/full-release-validation"
-                  ]
-                }
-              ]
-            },
-            {
               "group": "QA-verktyg",
               "pages": [
                 "sv/concepts/qa-e2e-automation/command-surface"
