@@ -600,10 +600,11 @@ describe("before_prompt_build dispatch", () => {
       vi.advanceTimersByTime(1_000);
     });
     const error = vi.fn();
+    const debug = vi.fn();
     const handler = vi.fn();
     const runner = promptRunner(
       [{ pluginId: "knowledge", requiresToolAuthority: "after-prefilter", handler }],
-      { logger: { error, warn: vi.fn() } },
+      { logger: { error, warn: vi.fn(), debug } },
     );
     const read = vi.fn(() => "history");
     const message = {
@@ -617,7 +618,10 @@ describe("before_prompt_build dispatch", () => {
     ).resolves.toBeUndefined();
     expect(handler).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
-    expect(error).toHaveBeenCalledWith(expect.stringContaining("project memory budget exhausted"));
+    expect(error).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
+      "[hooks] before_prompt_build handler from knowledge skipped: project memory budget exhausted (1000ms)",
+    );
     await runner.runAuthorizedPromptBuild(event, {}, authority);
     expect(read).toHaveBeenCalled();
     expect(handler).toHaveBeenCalledOnce();
@@ -701,7 +705,7 @@ describe("before_prompt_build dispatch", () => {
       );
       await vi.advanceTimersByTimeAsync(300);
       await expect(authorized).resolves.toEqual({ appendContext: "Other context" });
-      expect(error).toHaveBeenCalledWith(
+      expect(error).toHaveBeenCalledExactlyOnceWith(
         "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms",
       );
       expect(skipped).not.toHaveBeenCalled();
