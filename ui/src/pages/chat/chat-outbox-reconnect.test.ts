@@ -26,6 +26,7 @@ import {
   createQueuedLocalCommand,
   idleChatHistory,
 } from "./chat-outbox-recovery.test-support.ts";
+import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import {
   keepVolatileQueuedMessage,
@@ -70,6 +71,9 @@ import { handleAbortChat } from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
 
+const first = "agent:main:main:thread:$Ab";
+const second = "agent:main:main:thread:$ab";
+
 const ack = (status: string) => (params: unknown) => ({
   runId: requireRecord(params, "send").idempotencyKey,
   status,
@@ -89,8 +93,7 @@ it("flushes a stored folded Matrix DM outbox for its selected live conversation"
       "chat.send": ack("ok"),
     },
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   expect(listStoredChatOutboxes(host)[0]?.sessionKey).toBe(sessionKey.toLowerCase());
 
   await flushChatQueueForEvent(host);
@@ -116,8 +119,7 @@ it("holds unbound attempted sends until review has a conversation identity", asy
     requestHandlers: { "chat.send": ack("ok") },
   });
   const sessionKey = host.sessionKey;
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
 
   await resumeStoredChatOutboxes(host);
 
@@ -170,8 +172,7 @@ it.each(["idle", "active"] as const)(
         "chat.send": ack("ok"),
       },
     });
-    admitHostQueueItems(host);
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    admitAndSubscribe(host);
     onTestFinished(() => setChatQueuePaused(host, false));
 
     await handleAbortChat(host, { scope: "session" });
@@ -213,8 +214,7 @@ it("replays attempted durable and memory-only sends FIFO with their original key
     chatQueue: [attempted("a", 1), attempted("c", 3)],
     requestHandlers: { "chat.send": ack("in_flight") },
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   keepVolatileQueuedMessage(
     host,
     host.sessionKey,
@@ -243,8 +243,6 @@ it("replays attempted durable and memory-only sends FIFO with their original key
 it.each([false, true])(
   "delivers stored fallback but rejects another raw opaque route (explicit: %s)",
   async (explicit) => {
-    const first = "agent:main:main:thread:$Ab";
-    const second = "agent:main:main:thread:$ab";
     const host = makeChatHost({
       sessionKey: first,
       chatQueue: [
@@ -254,8 +252,7 @@ it.each([false, true])(
       ],
       requestHandlers: { "chat.history": idleChatHistory(first), "chat.send": ack("ok") },
     });
-    admitHostQueueItems(host);
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    admitAndSubscribe(host);
     const item = host.chatQueue[0]!;
     const result = await deliverChatQueueItem(
       host,
@@ -278,8 +275,6 @@ it.each([false, true])(
 it.each([false, true])(
   "keeps stored fallback distinct from a captured raw route (explicit: %s)",
   async (explicit) => {
-    const first = "agent:main:main:thread:$Ab";
-    const second = "agent:main:main:thread:$ab";
     const host = makeChatHost({
       sessionKey: first,
       chatRunId: "busy",
@@ -290,8 +285,7 @@ it.each([false, true])(
         }),
       ],
     });
-    admitHostQueueItems(host);
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    admitAndSubscribe(host);
     const item = host.chatQueue[0]!;
     const storedKey = item.sessionKey!;
     const options = explicit ? { routingSessionKey: first } : undefined;
@@ -327,15 +321,12 @@ it.each([false, true])(
 );
 
 it("waits for a raw Matrix picker before delivering its stored outbox", async () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const host = makeChatHost({
     sessionKey: first,
     requestHandlers: {},
     chatQueue: [queued("held-picker", "Retained input", 1, "waiting-idle")],
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   const patch = createDeferred<Awaited<ReturnType<typeof host.sessions.patch>>>();
   const patchSpy = vi.spyOn(host.sessions, "patch").mockReturnValue(patch.promise);
   onTestFinished(() => patchSpy.mockRestore());
@@ -374,8 +365,6 @@ it("waits for a raw Matrix picker before delivering its stored outbox", async ()
 it.each([false, true])(
   "joins every colliding stored picker without changing raw identity (reject: %s)",
   async (reject) => {
-    const first = "agent:main:main:thread:$Ab";
-    const second = "agent:main:main:thread:$ab";
     const host = makeChatHost({ sessionKey: first, requestHandlers: {} });
     const a = createDeferred<Awaited<ReturnType<typeof host.sessions.patch>>>();
     const b = createDeferred<Awaited<ReturnType<typeof host.sessions.patch>>>();
@@ -435,8 +424,6 @@ it("keeps the latest stored picker when its raw predecessor settles", async () =
 });
 
 it("delivers a fresh known route past a held sibling in the folded bucket", async () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const held = {
     ...queued("held-sibling", "Keep sibling held", 1, "held"),
     routingSessionKey: second,
@@ -447,8 +434,7 @@ it("delivers a fresh known route past a held sibling in the folded bucket", asyn
     chatQueue: [held],
     requestHandlers: { "chat.send": ack("ok") },
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   await handleSendChat(host);
   expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
     { sessionKey: first, message: "Send first now" },
@@ -459,8 +445,6 @@ it("delivers a fresh known route past a held sibling in the folded bucket", asyn
 });
 
 it("keeps FIFO within one recorded route while another route is held", async () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const host = makeChatHost({
     sessionKey: first,
     chatQueue: [
@@ -470,8 +454,7 @@ it("keeps FIFO within one recorded route while another route is held", async () 
     ],
     requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(first) },
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   await flushChatQueueForEvent(host);
   expect(
     requestCalls(host.request, "chat.send").map(
@@ -484,8 +467,6 @@ it("keeps FIFO within one recorded route while another route is held", async () 
 });
 
 it("does not use a sibling history or leaf for a recorded background destination", () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const host = makeChatHost({
     sessionKey: second,
     chatLoading: true,
@@ -500,9 +481,7 @@ it("does not use a sibling history or leaf for a recorded background destination
     ],
     requestHandlers: { "chat.history": idleChatHistory(second) },
   });
-  admitHostQueueItems(host);
-  const owner = chatOutboxOwner(host);
-  onTestFinished(owner.subscribe(host));
+  const owner = admitAndSubscribe(host);
   expect(host.chatQueue).toEqual([]);
   const located = owner.locate(host, "background-first");
   expect(located).toBeDefined();
@@ -517,8 +496,6 @@ it("does not use a sibling history or leaf for a recorded background destination
 });
 
 it("preserves a recorded target across rejected sibling retry and renewed own retry", async () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const host = makeChatHost({
     sessionKey: first,
     currentSessionId: "first-physical",
@@ -535,8 +512,7 @@ it("preserves a recorded target across rejected sibling retry and renewed own re
     ],
     requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(first) },
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   const before = structuredClone(listStoredChatOutboxes(host)[0]?.queue[0]);
   expect(before).toMatchObject({ routingSessionKey: first });
   host.sessionKey = second;
@@ -553,8 +529,6 @@ it("preserves a recorded target across rejected sibling retry and renewed own re
 });
 
 it("does not dispatch a changed recorded destination after a settings wait", async () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const pending = createDeferred<boolean>();
   const host = makeChatHost({
     sessionKey: first,
@@ -566,8 +540,7 @@ it("does not dispatch a changed recorded destination after a settings wait", asy
     ],
     requestHandlers: {},
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   const item = host.chatQueue[0]!;
   expect(item).toMatchObject({ routingSessionKey: first });
   const deliver = vi.fn(() => "sent" as const);
@@ -596,8 +569,6 @@ it("does not dispatch a changed recorded destination after a settings wait", asy
 });
 
 it("blocks a later input only in the held input's recorded route", async () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const host = makeChatHost({
     sessionKey: second,
     chatQueue: [
@@ -607,8 +578,7 @@ it("blocks a later input only in the held input's recorded route", async () => {
     ],
     requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(second) },
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   await flushChatQueueForEvent(host);
   expect(
     requestCalls(host.request, "chat.send").map(
@@ -622,8 +592,6 @@ it("blocks a later input only in the held input's recorded route", async () => {
 });
 
 it("retires an owned history wait when its recorded route leaves the pane", async () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const history = createDeferred<ReturnType<typeof idleChatHistory>>();
   const host = makeChatHost({
     sessionKey: first,
@@ -639,8 +607,7 @@ it("retires an owned history wait when its recorded route leaves the pane", asyn
       "chat.startup": () => history.promise,
     },
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   const item = host.chatQueue[0]!;
   const waiting = waitForQueuedChatHistory(host, item, item.sessionKey!);
   onTestFinished(async () => {
@@ -693,8 +660,7 @@ it.each(["recorded", "legacy"] as const)(
         "chat.send": ack("started"),
       },
     });
-    admitHostQueueItems(host);
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    admitAndSubscribe(host);
     expect(listStoredChatOutboxes(host)[0]?.queue[0]?.sessionId).toBeUndefined();
 
     await resumeStoredChatOutboxes(host);
@@ -712,9 +678,6 @@ it.each(["recorded", "legacy"] as const)(
 );
 
 describe("stored readiness owner and commit boundaries", () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
-
   it.each(
     ["client", "epoch", "gateway", "account"].flatMap((owner) =>
       [false, true].map((rejected) => ({ owner, rejected })),
@@ -765,8 +728,7 @@ describe("stored readiness owner and commit boundaries", () => {
         admitHostQueueItems(replacement);
         account.mockReturnValue("test-recovery-scope");
       }
-      admitHostQueueItems(host);
-      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      admitAndSubscribe(host);
       const key = storageTargetForComposer(host).key;
       const before = sessionStorage.getItem(key);
       const send = vi.fn(async () => "pending" as const);
@@ -850,9 +812,7 @@ describe("stored readiness owner and commit boundaries", () => {
           },
         },
       });
-      admitHostQueueItems(host);
-      const owner = chatOutboxOwner(host);
-      onTestFinished(owner.subscribe(host));
+      const owner = admitAndSubscribe(host);
       const peer = makeChatHost({
         client: host.client,
         sessionKey: second,
@@ -919,9 +879,6 @@ describe("stored readiness owner and commit boundaries", () => {
 });
 
 describe("stored delivery commit boundaries", () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
-
   it.each(
     ["attempt", "retirement", "reconnect", "settings"].flatMap((phase) =>
       [false, true].flatMap((command) =>
@@ -983,9 +940,7 @@ describe("stored delivery commit boundaries", () => {
           },
         },
       });
-      admitHostQueueItems(host);
-      const owner = chatOutboxOwner(host);
-      onTestFinished(owner.subscribe(host));
+      const owner = admitAndSubscribe(host);
       const peer = makeChatHost({
         client: host.client,
         sessionKey: second,
@@ -1062,9 +1017,7 @@ describe("stored delivery commit boundaries", () => {
             idleChatHistory(String(requireRecord(params, "history").sessionKey)),
         },
       });
-      admitHostQueueItems(host);
-      const owner = chatOutboxOwner(host);
-      onTestFinished(owner.subscribe(host));
+      const owner = admitAndSubscribe(host);
       const peer = makeChatHost({
         client: host.client,
         sessionKey: second,
@@ -1122,8 +1075,6 @@ describe("stored delivery commit boundaries", () => {
 });
 
 it("keeps a replacement attempt distinct from failed acknowledgment retirement", async () => {
-  const first = "agent:main:main:thread:$Ab";
-  const second = "agent:main:main:thread:$ab";
   const host = makeChatHost({
     sessionKey: first,
     currentSessionId: "first-physical",
@@ -1155,9 +1106,7 @@ it("keeps a replacement attempt distinct from failed acknowledgment retirement",
       },
     },
   });
-  admitHostQueueItems(host);
-  const owner = chatOutboxOwner(host);
-  onTestFinished(owner.subscribe(host));
+  const owner = admitAndSubscribe(host);
   await scheduleStoredChatOutboxDrain(
     host,
     listStoredChatOutboxes(host)[0]!,
@@ -1207,8 +1156,7 @@ describe("mixed recorded and legacy destination ownership", () => {
           "chat.send": ack("ok"),
         },
       });
-      admitHostQueueItems(host);
-      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      admitAndSubscribe(host);
 
       await flushChatQueueForEvent(host);
 
@@ -1252,8 +1200,7 @@ describe("mixed recorded and legacy destination ownership", () => {
         "chat.send": ack("ok"),
       },
     });
-    admitHostQueueItems(host);
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    admitAndSubscribe(host);
     const beforeLegacy = structuredClone(
       listStoredChatOutboxes(host)[0]?.queue.filter((item) => item.routingSessionKey === undefined),
     );
@@ -1289,9 +1236,7 @@ describe("mixed recorded and legacy destination ownership", () => {
         "sessions.compact": { ok: true, compacted: true },
       },
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     host.chatError = "Selected pane error";
 
     await resumeStoredChatOutboxes(host);
@@ -1333,9 +1278,7 @@ describe("mixed recorded and legacy destination ownership", () => {
           "sessions.compact": { ok: true, compacted: true },
         },
       });
-      admitHostQueueItems(host);
-      const owner = chatOutboxOwner(host);
-      onTestFinished(owner.subscribe(host));
+      const owner = admitAndSubscribe(host);
       const draining = resumeStoredChatOutboxes(host);
       onTestFinished(async () => {
         history.resolve(idleChatHistory(selected));
@@ -1615,8 +1558,7 @@ it.each(["legacy", "recorded"] as const)(
         "chat.send": ack("ok"),
       },
     });
-    admitHostQueueItems(host);
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    admitAndSubscribe(host);
     const retained = structuredClone(listStoredChatOutboxes(host)[0]?.queue.slice(0, 2));
 
     await flushChatQueueForEvent(host);
@@ -1689,8 +1631,6 @@ it("rejects stale removal of a conflicting-agent row", () => {
 it.each(["ok", "started"])(
   "stops after an unverified %s acknowledgment removal even when the row is gone",
   async (status) => {
-    const first = "agent:main:main:thread:$Ab";
-    const second = "agent:main:main:thread:$ab";
     const host = makeChatHost({
       sessionKey: first,
       currentSessionId: "first-physical",
@@ -1713,9 +1653,7 @@ it.each(["ok", "started"])(
         }),
       },
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     const key = storageTargetForComposer(host).key;
     const originalSet = sessionStorage.setItem.bind(sessionStorage);
     const originalGet = sessionStorage.getItem.bind(sessionStorage);
