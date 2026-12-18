@@ -422,28 +422,34 @@ function describeSelfHostedDiscoveryContract(
               ],
             });
           }
-          let checkpoint: Record<string, unknown> | undefined;
-          const cold = createColdCheckpointRequest({
-            model,
-            pathEntries: [],
-            promptTokens: 32768,
-            options: {},
-            systemPrompt: "Summarize.",
-            convertToLlm: (messages) => messages.filter((message) => message.role === "user"),
-            streamFn: (_, context, options) => {
-              checkpoint = buildOpenAICompletionsParams(model, context, options);
-              const stream = createAssistantMessageEventStream();
-              stream.end(
-                makeAgentAssistantMessage({ content: [{ type: "text", text: "Summary" }] }),
-              );
-              return stream;
-            },
-          });
-          await cold("Write a checkpoint.", new AbortController().signal);
-          expect(checkpoint).toMatchObject({
-            reasoning_effort: "high",
-            messages: [{ role: "system" }, { role: "user" }],
-          });
+          for (const [reasoning, effort] of [
+            [undefined, "high"],
+            ["off", "low"],
+          ] as const) {
+            let checkpoint: Record<string, unknown> | undefined;
+            const cold = createColdCheckpointRequest({
+              model,
+              pathEntries: [],
+              promptTokens: 32768,
+              options: { reasoning },
+              systemPrompt: "Summarize.",
+              convertToLlm: (messages) => messages.filter((message) => message.role === "user"),
+              streamFn: (requestModel, context, options) => {
+                checkpoint = buildOpenAICompletionsParams(requestModel, context, options);
+                const stream = createAssistantMessageEventStream();
+                stream.end(
+                  makeAgentAssistantMessage({ content: [{ type: "text", text: "Summary" }] }),
+                );
+                return stream;
+              },
+            });
+            await cold("Write a checkpoint.", new AbortController().signal);
+            expect(checkpoint).toMatchObject({
+              model: row.id,
+              reasoning_effort: effort,
+              messages: [{ role: "system" }, { role: "user" }],
+            });
+          }
         }
       });
 
