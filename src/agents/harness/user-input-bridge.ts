@@ -59,8 +59,6 @@ export function formatAgentHarnessUserInputPrompt(
   const formatText = options.formatText ?? ((text: string) => text);
   const lines = [options.intro ?? "Agent needs input:"];
   questions.forEach((question, index) => {
-    // A numbered header would let markdown renderers merge it and the option
-    // lines below into one renumbered list; options number from 1 per question.
     const prefix = questions.length > 1 ? `Question ${index + 1}: ` : "";
     lines.push(
       "",
@@ -275,7 +273,6 @@ export function buildAgentHarnessUserInputAnswers(
       keyed.get(question.question.toLowerCase()) ??
       keyed.get(String(index + 1)),
   );
-  // A line bound to one question by key cannot also answer another by position.
   const keyedLines = new Set(keyedAnswers.map((keyedAnswer) => keyedAnswer?.line));
   const fallbackLines = inputText.split(/\r?\n/).map((line) => line.trim());
   questions.forEach((question, index) => {
@@ -344,8 +341,6 @@ function normalizeAgentHarnessUserInputOption(
 function parseKeyedAnswers(inputText: string): Map<string, { value: string; line: number }> {
   const answers = new Map<string, { value: string; line: number }>();
   for (const [lineIndex, line] of inputText.split(/\r?\n/).entries()) {
-    // Replies may number lines the way the prompt numbers questions ("1. Deny").
-    // Whitespace after the dot keeps decimals such as "1.5" positional.
     const match =
       line.match(/^\s*(\d+)\.\s+(.+?)\s*$/) ?? line.match(/^\s*([^:=-]+?)\s*[:=-]\s*(.+?)\s*$/);
     if (!match) {

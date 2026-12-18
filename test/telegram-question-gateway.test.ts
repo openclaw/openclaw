@@ -89,8 +89,6 @@ it("keeps each question's option numbers in a multi-question Telegram prompt", (
       },
     ],
   });
-  // Telegram renders markdown lists with its own numbering, so a numbered
-  // question header would join the option lines into one list.
   const lines = markdownToTelegramHtml(payload.text).split("\n");
 
   expect(lines.filter((line) => /^\d+\. /.test(line))).toEqual([
