@@ -10,7 +10,6 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
@@ -142,7 +141,6 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(workspaceDir, "state"));
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(workspaceDir, "openclaw.json"));
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   await captureRuntimeConfigAsyncReader()();
   return workspaceDir;
 }
@@ -150,7 +148,6 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
 afterEach(() => {
   vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
 });
 
 describe("runSessionBackfill", () => {

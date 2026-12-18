@@ -26,6 +26,7 @@ import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
+import * as execHost from "../infra/exec-host.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
@@ -50,6 +51,14 @@ import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.t
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
+
+const nodeHost = vi.hoisted(() => ({ app: false }));
+vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../node-host/runtime-manifest.js")>()),
+  get preferMacAppExecHost() {
+    return nodeHost.app;
+  },
+}));
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("./tools/gateway.js", () => ({
@@ -114,7 +123,7 @@ beforeEach(async ({ onTestFinished }) => {
             nodeId: "node-1",
             connected: true,
             platform: "darwin",
-            caps: ["system.run.execution-context.v1"],
+            caps: nodeHost.app ? ["system"] : ["system.run.execution-context.v1"],
             commands: ["system.run", "system.run.prepare"],
           },
         ],
@@ -743,6 +752,26 @@ it.each([
     }
   },
 );
+
+it("lets a companion finish approval without extending the five-second command", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+    ok: true,
+    payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+  });
+  const result = await execute({ timeoutSec: 5 });
+  expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+  expect(companion).toHaveBeenCalledTimes(1);
+  expect(companion.mock.calls[0]?.[0].request.timeoutMs).toBe(5_000);
+  const run = rpc.mock.calls.find(
+    ([method, , invoke]) => method === "node.invoke" && invoke.command === "system.run",
+  );
+  expect(run?.[2].timeoutMs).toBe(30_000);
+  expect(run?.[1].timeoutMs).toBe(35_000);
+});
 
 it("keeps ordinary node timeouts when background is requested", async () => {
   const tool = createExecTool({

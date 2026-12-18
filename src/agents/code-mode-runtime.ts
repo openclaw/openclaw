@@ -3,7 +3,6 @@ import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CodeModeConfig as AuthoredCodeModeConfig } from "../config/types.tools.js";
-import { modelKey } from "../shared/model-key.js";
 import { clampNumber } from "../utils.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import type { CodeModeConfig, CodeModeExecBudget } from "./code-mode-config.types.js";
@@ -11,6 +10,7 @@ import type { CodeModeFailureCode } from "./code-mode-executor-types.js";
 import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { CODE_MODE_RESULTS_API_FILE } from "./code-mode-results-api.js";
 import { MAX_CODE_MODE_PENDING_TOOL_CALLS } from "./code-mode-worker-types.js";
+import { configuredModelKey } from "./configured-provider-model.js";
 import { BASE_CODE_MODE_DEFAULTS } from "./model-profiles/base.generated.js";
 import type { ToolSearchConfig } from "./tool-search.js";
 import { asToolParamsRecord, ToolInputError } from "./tools/common.js";
@@ -82,7 +82,7 @@ export function resolveCodeModeConfig(
   const agentRaw = normalizeCodeModeRawConfig(agent?.tools?.codeMode);
   const raw = { ...globalRaw, ...agentRaw };
   const key = model
-    ? normalizeAgentModelRefForConfig(modelKey(model.provider, model.modelId))
+    ? normalizeAgentModelRefForConfig(configuredModelKey(config, model.provider, model.modelId))
     : undefined;
   // Record the winning branch even when an override repeats the inherited value.
   function select<T>(field: keyof CodeModeConfig, source: CodeModeSource, value: T): T {

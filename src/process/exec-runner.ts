@@ -43,6 +43,7 @@ import {
 import {
   createInterruptedCommandOutcome,
   createSanitizedCommandError,
+  hasCommandProcessCleanupError,
   isPlainCommandExitFailure,
   isPlainCommandSignalFailure,
   recordCommandProcessCleanup,
@@ -75,6 +76,8 @@ export type CommandOptions = CommandInputOptions & {
   cwd?: string;
   beforeInput?: (pid: number, argv?: readonly string[]) => void;
   prepareInput?: (pid: number, argv?: readonly string[]) => Promise<void>;
+  stdinSocket?: string;
+  joinBrokerCleanup?: true;
   baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
   preparedEnv?: NodeJS.ProcessEnv;
@@ -85,6 +88,7 @@ export type CommandOptions = CommandInputOptions & {
   maxCombinedOutputBytes?: number;
   outputCapture?: CommandOutputCaptureOption;
   onOutputChunk?: (chunk: Buffer, stream: CommandOutputStream) => boolean | void;
+  writeStdoutChunk?: (chunk: Buffer) => Promise<void>;
   tolerateOutputError?: { stdout?: boolean; stderr?: boolean };
   terminateOnOutputError?: CommandOutputErrorOption;
   terminateOnOutputLimit?: CommandOutputLimitOption;
@@ -252,14 +256,16 @@ async function runCommandWithOutputEncoding(
     env,
     preparedEnv: options.preparedEnv,
     forceKillAfterDelay: resolvedKillGraceMs,
+    joinBrokerCleanup: options.joinBrokerCleanup,
     killSignal,
     ...(hasInput && !guardedInput ? { input } : {}),
     reject: false,
     stdinFile,
+    stdinSocket: options.stdinSocket,
     stdin:
       // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
       (stdinFileDescriptor as 0 | undefined) ??
-      (stdinFile ? undefined : hasInput ? "pipe" : "inherit"),
+      (stdinFile || options.stdinSocket ? undefined : hasInput ? "pipe" : "inherit"),
     stripFinalNewline: false,
     windowsVerbatimArguments: options.windowsVerbatimArguments,
   } satisfies SpawnCommandOptions;
@@ -389,7 +395,7 @@ async function runCommandWithOutputEncoding(
     eofGraceTimer?.clear();
     termination = reason;
     const joinRunningChild = reason === "signal" && sawDirectChildOutput && !guardedInput;
-    if (waitingForSpawn && !stdinFile && !joinRunningChild) {
+    if (waitingForSpawn && !stdinFile && !joinRunningChild && !options.joinBrokerCleanup) {
       startupCanceled.resolve(reason);
     }
     if (childExitState) {
@@ -534,11 +540,16 @@ async function runCommandWithOutputEncoding(
           stderr: decodeOutput(stderr),
         };
   };
+  let stdoutWrite: Promise<void> | undefined;
   const subscribeOutput = (streams: { stdout: Readable | null; stderr: Readable | null }) => {
     streams.stdout?.once("error", (error) => onOutputError(error, "stdout"));
     streams.stderr?.once("error", (error) => onOutputError(error, "stderr"));
     for (const { stream, capture, maxBytes, mode } of outputStreams) {
-      streams[stream]?.on("data", (chunk: Buffer | string) => {
+      const source = streams[stream];
+      if (!source) {
+        continue;
+      }
+      source.on("data", (chunk: Buffer | string) => {
         if (!acceptingOutput) {
           return;
         }
@@ -549,8 +560,25 @@ async function runCommandWithOutputEncoding(
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (!outputObserverFailure) {
           try {
-            if (!termination && options.onOutputChunk?.(buffer, stream) === false) {
-              cancel("output-limit");
+            if (!termination) {
+              if (options.onOutputChunk?.(buffer, stream) === false) {
+                cancel("output-limit");
+              } else if (stream === "stdout" && options.writeStdoutChunk) {
+                const write = options.writeStdoutChunk;
+                source.pause();
+                const pending = (stdoutWrite ?? Promise.resolve())
+                  .then(() => (outputObserverFailure ? undefined : write(buffer)))
+                  .catch((cause: unknown) => {
+                    outputObserverFailure = { cause };
+                    cancel("output-limit");
+                  })
+                  .finally(() => {
+                    if (stdoutWrite === pending) {
+                      source.resume();
+                    }
+                  });
+                stdoutWrite = pending;
+              }
             }
             appendPreservedOutputLines({ capture, chunk: buffer, stream, ...lineOptions });
           } catch (cause) {
@@ -603,7 +631,7 @@ async function runCommandWithOutputEncoding(
         supervised && isErrno(error) && /^(?:spawn|posix_spawn)(?: |$)/u.test(error.syscall ?? "")
           ? createSanitizedCommandError(error)
           : error,
-        supervised
+        supervised || options.joinBrokerCleanup
           ? await processCleanup
           : nodeChild instanceof BrokerChild && nodeChild.notStarted
             ? "normal"
@@ -665,13 +693,25 @@ async function runCommandWithOutputEncoding(
     }
   }
 
-  const completed = await completion
-    .finally(() => {
+  const complete = async () => {
+    try {
+      return await completion;
+    } finally {
+      if (stdoutWrite) {
+        await stdoutWrite;
+      }
       commandSettled = true;
       clearTimers();
       release?.dispose();
-    })
-    .catch(failProcess);
+    }
+  };
+  const completed = await complete().catch(async (error: unknown) => {
+    const cleanup =
+      options.joinBrokerCleanup && !hasCommandProcessCleanupError(error)
+        ? await processCleanup
+        : "uncertain";
+    return failProcess(error, cleanup);
+  });
   const result = "failed" in completed ? completed : undefined;
   const exitCode = "failed" in completed ? completed.exitCode : completed.code;
   if (result?.timedOut) {
@@ -683,6 +723,7 @@ async function runCommandWithOutputEncoding(
   if (
     cleanup === "normal" &&
     resolvedSignal &&
+    !options.joinBrokerCleanup &&
     !(ownsExitedProcessTree && options.requireProcessTreeExtinction)
   ) {
     cleanup = "uncertain";

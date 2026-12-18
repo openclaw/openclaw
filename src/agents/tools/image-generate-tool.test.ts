@@ -2053,6 +2053,8 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list", { action: "list" });
     const text = resultText(result);
 
+    expect(tool.description).toMatch(/website.*explicit request/i);
+    expect(tool.description).toMatch(/never infer the newest model/i);
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
     expect(text).toContain(
       "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",
