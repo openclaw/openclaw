@@ -499,6 +499,7 @@ export const FIELD_LABELS: Record<string, string> = {
   tui: "Terminal UI",
   "tui.footer": "Terminal UI Footer",
   "tools.exec.timeoutSeconds": "Exec Timeout (Seconds)",
+  "agents.entries.*.tools.exec.allowMachines": "Allowed SSH machines",
   "agents.entries.*.tools.exec.timeoutSeconds": "Agent Exec Timeout (Seconds)",
   ...SESSION_FIELD_LABELS,
   cron: "Automations",

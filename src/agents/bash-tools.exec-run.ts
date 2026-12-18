@@ -24,6 +24,7 @@ import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { readAgentConfigEntry, tryResolveSoleAgentId } from "./agent-scope-config.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
@@ -98,6 +99,22 @@ function waitForExecOutcome(outcome: ExecProcessHandle["promise"]) {
     ]);
     return { backgrounded, result };
   });
+}
+
+function resolveExecMachines(config: RunnerExecToolDefaults["config"], agentId?: string) {
+  const machines = config?.tools?.exec?.machines;
+  if (!machines || !config?.agents?.entries) {
+    return machines;
+  }
+  const id = agentId ?? tryResolveSoleAgentId(config);
+  const agent = id && readAgentConfigEntry(config, id);
+  if (!agent) {
+    return undefined;
+  }
+  const allowed = agent.tools?.exec?.allowMachines;
+  return allowed
+    ? Object.fromEntries(Object.entries(machines).filter(([name]) => allowed.includes(name)))
+    : machines;
 }
 
 export function createExecTool(defaults?: RunnerExecToolDefaults) {
@@ -189,7 +206,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         throw new ToolInputError("Use exec with a command or action=list_machines.");
       }
       const eligible = canOfferExecMachines(defaults) && !defaults?.participationRoot;
-      const machines = eligible ? defaults?.config?.tools?.exec?.machines : undefined;
+      const machines = eligible ? resolveExecMachines(defaults?.config, agentId) : undefined;
       if ((lookup || params.machine !== undefined) && !eligible) {
         throw execDeniedError("SSH machine unavailable in this session.");
       }

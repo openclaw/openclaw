@@ -214,6 +214,38 @@ describe("SSH machine selection", () => {
     expect(tool.parameters).toHaveProperty("properties.machine");
   });
 
+  it("uses the agent's allowed names for both discovery and refused commands", async () => {
+    const host = { host: "lab.example", user: "operator", port: 22 };
+    const config = {
+      agents: {
+        entries: {
+          research: { tools: { exec: { allowMachines: ["Lab", "Retired"] } } },
+          offline: { tools: { exec: { allowMachines: [] } } },
+          owner: {},
+        },
+      },
+      tools: { exec: { machines: { Lab: host, Office: host } } },
+    };
+    const tool = createLazyExecTool({ config, sessionKey: "agent:research:main" });
+    const lookup = { action: "list_machines" };
+    const visible = 'Saved SSH machines: ["Lab"]';
+    expect((await tool.execute("list", lookup)).content).toEqual([{ type: "text", text: visible }]);
+    for (const machine of ["Office", "lab", "Retired"]) {
+      await expect(tool.execute("denied", { command: "hostname", machine })).rejects.toMatchObject({
+        name: "ToolInputError",
+        message: `Unknown SSH machine. No command ran. ${visible}`,
+      });
+    }
+    const offline = createExecTool({ config, agentId: "offline" });
+    expect((await offline.execute("none", lookup)).content).toEqual([
+      { type: "text", text: "Saved SSH machines: []" },
+    ]);
+    const owner = createExecTool({ config, agentId: "owner" });
+    expect((await owner.execute("all", lookup)).content).toEqual([
+      { type: "text", text: 'Saved SSH machines: ["Lab","Office"]' },
+    ]);
+  });
+
   it.each(["node", "gateway"] as const)("rejects an SSH machine on a pinned %s tool", (host) => {
     const tool = pinExecToolTarget(createLazyExecTool(), { host });
     expect(tool.parameters).not.toHaveProperty("properties.action");

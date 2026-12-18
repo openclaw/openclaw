@@ -268,10 +268,16 @@ function addExecPolicyModeConflictIssue(
   });
 }
 
+const ExecMachineNameSchema = z
+  .string()
+  .min(1)
+  .max(48)
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u)
+  .refine((name) => name === name.trim() && !isBlockedObjectKey(name));
+
 const ToolExecSchema = z
   .strictObject(ToolExecBaseShape)
-  .superRefine(addExecPolicyModeConflictIssue)
-  .optional();
+  .superRefine(addExecPolicyModeConflictIssue);
 
 const ToolFsSchema = z
   .strictObject({
@@ -445,7 +451,9 @@ const AgentToolsSchema = z
     codeMode: CodeModeSchema,
     swarm: SwarmSchema,
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema,
+    exec: ToolExecSchema.safeExtend({
+      allowMachines: z.array(ExecMachineNameSchema).optional(),
+    }).optional(),
     openclaw: OpenClawToolConfigSchema,
     github: AgentGitHubToolIdentitySchema,
     fs: ToolFsSchema,
@@ -565,25 +573,18 @@ const ToolsObjectSchema = z
       })
       .optional(),
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema.unwrap()
-      .safeExtend({
-        machines: z
-          .record(
-            z
-              .string()
-              .min(1)
-              .max(48)
-              .regex(/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u)
-              .refine((name) => name === name.trim() && !isBlockedObjectKey(name)),
-            z.strictObject({
-              host: z.union([z.hostname(), z.ipv4(), z.ipv6()]),
-              user: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/),
-              port: z.number().int().min(1).max(65535),
-            }),
-          )
-          .optional(),
-      })
-      .optional(),
+    exec: ToolExecSchema.safeExtend({
+      machines: z
+        .record(
+          ExecMachineNameSchema,
+          z.strictObject({
+            host: z.union([z.hostname(), z.ipv4(), z.ipv6()]),
+            user: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/),
+            port: z.number().int().min(1).max(65535),
+          }),
+        )
+        .optional(),
+    }).optional(),
     openclaw: OpenClawToolConfigSchema,
     fs: ToolFsSchema,
     subagents: NestedToolPolicySchema,

@@ -70,7 +70,21 @@ It does not copy your workspace or keep a shell open between calls.
 
 The corresponding `exec` call is `{ "machine": "Lab", "command": "df -h" }`. Use automatic routing without a sandbox or a device binding. An unknown name never falls back to local execution. When saved machines are available, a command without a machine or node runs locally. Check the command row for **Local** or **SSH** and the selected name. Omit environment overrides, elevation, terminal, and background options.
 
-Saving a machine makes it available to eligible agents. Command rules still apply. Full access can run commands directly. When approval is required, it applies to one call. A paired device's saved approvals do not authorize SSH commands. If SSH times out, check the remote machine before retrying because the command may still be running.
+By default, eligible agents can use every saved machine. To limit an agent, set `tools.exec.allowMachines` in its existing agent entry. For example, if you saved `Lab` and `Office` in Devices, this agent can list and use only `Lab`.
+
+```json5
+{
+  agents: {
+    entries: {
+      research: { tools: { exec: { allowMachines: ["Lab"] } } },
+    },
+  },
+}
+```
+
+Names are case-sensitive. Use `[]` to allow no saved machines. Update the list if you rename a machine. A missing or disallowed name stops the command before a connection opens.
+
+This list controls the saved destinations in `exec`. An agent with unrestricted local shell access can still use other programs available to that account. Command rules still apply. Full access can run commands directly. When approval is required, it applies to one call. A paired device's saved approvals do not authorize SSH commands. If SSH times out, check the remote machine before retrying because the command may still be running.
 
 ## Channel and subagent context
 
