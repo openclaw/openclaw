@@ -3,6 +3,7 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
@@ -235,19 +236,28 @@ export async function trySessionsSendActiveRunDelivery(
         return {};
       }
       let accepted = false;
+      let assertSenderWrite =
+        inputProvenance.sourceSessionKey &&
+        inputProvenance.sourceSessionKey !== params.sessionStoreTarget.canonicalKey
+          ? captureOwnedTranscriptSenderAssertion(inputProvenance.sourceSessionKey)
+          : undefined;
       let assertSessionWrite: (() => void) | undefined;
       const assertInputCurrent = () => {
         if (!accepted) {
           selection.assertCurrent();
           params.assertSendCurrent?.();
+          assertSenderWrite?.();
           assertSessionWrite?.();
         }
       };
       const guarded = Boolean(
-        selection.operatorAuthority || admittedCaller || params.assertSendCurrent,
+        selection.operatorAuthority ||
+        admittedCaller ||
+        params.assertSendCurrent ||
+        assertSenderWrite,
       );
       assertInputCurrent();
-      const queue = () =>
+      const steerTarget = () =>
         steerSessionControllerOperation({
           operation: activeOperation,
           text: messageText,
@@ -256,7 +266,10 @@ export async function trySessionsSendActiveRunDelivery(
             steeringMode: "all",
             debounceMs: 0,
             onQueueAccepted: (value) => {
-              accepted ||= value;
+              if (value) {
+                accepted = true;
+                assertSenderWrite = undefined;
+              }
             },
             ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
             waitForTranscriptCommit: false,
@@ -281,6 +294,8 @@ export async function trySessionsSendActiveRunDelivery(
             }),
           },
         });
+      const queue = () =>
+        assertSenderWrite ? runWithoutOwnedSessionTranscriptWrites(steerTarget) : steerTarget();
       const steer = selection.operatorAuthority
         ? await runWithInProcessGatewaySessionMutation(
             { sessionKey: params.sessionKey, agentId: params.sendParams.agentId },
