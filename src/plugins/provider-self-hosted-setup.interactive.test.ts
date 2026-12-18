@@ -106,6 +106,35 @@ it("returns normalized interactive setup results", async () => {
   expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
 });
 
+it("uses model defaults for a new deployment but preserves a saved opt-out", async () => {
+  const defaults = {
+    reasoning: true,
+    input: ["text", "image"],
+    compat: { thinkingRequired: true },
+  } as const;
+  const setup = (cfg: OpenClawConfig) =>
+    configure({
+      ...fixtureProvider,
+      cfg,
+      prompter: prompts("", "key", "served-model"),
+      modelDefaults: () => ({ ...defaults, input: [...defaults.input] }),
+    });
+  const first = await setup({});
+  expect(first.configPatch?.models?.providers?.fixture?.models?.[0]).toMatchObject(defaults);
+  const saved = buildCatalogModel("served-model", { reasoning: false, input: ["text"] });
+  const again = await setup({
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: fixtureProvider.defaultBaseUrl,
+          models: [saved],
+        },
+      },
+    },
+  });
+  expect(again.configPatch?.models?.providers?.fixture?.models).toEqual([saved]);
+});
+
 it.each(["vllm", "sglang"])(
   "keeps saved %s limits through interactive setup",
   async (providerId) => {

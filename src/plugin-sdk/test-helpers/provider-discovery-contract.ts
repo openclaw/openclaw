@@ -326,6 +326,39 @@ function describeSelfHostedDiscoveryContract(
     });
 
     if (id === "vllm") {
+      it("recognizes the two NemoChonk previews without changing aliases or serving limits", async () => {
+        const nano = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
+        const flash = "mistralai/NemoChonk-Flash-422B-A24B-Preview";
+        const alias = "local/NemoChonk-Nano-95B-A7B-Preview";
+        discoverLocalModelsMock.mockResolvedValueOnce(
+          [nano, flash, alias].map((modelId) => ({
+            id: modelId,
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32768,
+          })),
+        );
+        const capabilities = {
+          input: ["text", "image"],
+          reasoning: true,
+          contextWindow: 32768,
+          compat: {
+            defaultThinkingLevel: "high",
+            thinkingRequired: true,
+            thinkingLevels: ["low", "high", "max"],
+          },
+        };
+        await expect(runSelfHostedCatalog(getProvider(id))).resolves.toMatchObject({
+          provider: {
+            models: [
+              { id: nano, ...capabilities },
+              { id: flash, ...capabilities },
+              { id: alias, input: ["text"], reasoning: false },
+            ],
+          },
+        });
+      });
+
       it("uses the provider default transport when wildcard config omits baseUrl", async () => {
         await expectSelfHostedCatalog(getProvider("vllm"), models, defaultUrl, {
           agents: { defaults: { models: { "vllm/*": {} } } },

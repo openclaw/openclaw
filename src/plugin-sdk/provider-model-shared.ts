@@ -19,6 +19,7 @@ import {
 } from "../plugins/provider-replay-helpers.js";
 import type { ProviderRuntimeModel as ConstructedProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { SelfHostedModelListingStatus } from "../plugins/provider-self-hosted-discovery.js";
+import type { SelfHostedModelDefaults } from "../plugins/provider-self-hosted-setup.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { definePluginEntry } from "./plugin-entry.js";
 import type { ProviderReplayPolicyContext, ProviderRuntimeModel } from "./plugin-entry.js";
@@ -68,6 +69,7 @@ export type SelfHostedOpenAICompatibleProviderOptions = {
   defaultBaseUrl: string;
   apiKeyEnvVar: string;
   modelPlaceholder: string;
+  modelDefaults?: SelfHostedModelDefaults;
   overrides?: SelfHostedOpenAICompatibleProviderOverrides;
 };
 
@@ -97,6 +99,7 @@ export function defineSelfHostedOpenAICompatibleProvider(
               const setup = await loadProviderSetup();
               return await setup.promptAndConfigureOpenAICompatibleSelfHostedProviderAuth({
                 cfg: ctx.config,
+                modelDefaults: options.modelDefaults,
                 prompter: ctx.prompter,
                 providerId: options.id,
                 providerLabel: options.label,
@@ -109,6 +112,7 @@ export function defineSelfHostedOpenAICompatibleProvider(
               const setup = await loadProviderSetup();
               return await setup.configureOpenAICompatibleSelfHostedProviderNonInteractive({
                 ctx,
+                modelDefaults: options.modelDefaults,
                 providerId: options.id,
                 providerLabel: options.label,
                 defaultBaseUrl: options.defaultBaseUrl,
@@ -150,7 +154,14 @@ export function defineSelfHostedOpenAICompatibleProvider(
                     listing = result.kind === "success" ? "ready" : "failed";
                   },
                 });
-                return { baseUrl, api: "openai-completions", models };
+                const defaults = options.modelDefaults;
+                return {
+                  baseUrl,
+                  api: "openai-completions",
+                  models: defaults
+                    ? models.map((model) => ({ ...model, ...defaults(model.id) }))
+                    : models,
+                };
               },
             });
           },

@@ -80,11 +80,18 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 When `VLLM_API_KEY` is set (or an auth profile exists) and `models.providers.vllm` is **not** defined, OpenClaw queries `GET http://127.0.0.1:8000/v1/models` and converts the returned IDs into model entries.
 
-Setup and discovery mark a model as reasoning when an OpenClaw bundled catalog lists the same model as reasoning, for example `deepseek-ai/DeepSeek-V4-Flash`, `nvidia/nemotron-3-super` or `Qwen/Qwen3-32B`. Other IDs, including renamed aliases like `yk_deepseek_v4`, start with `reasoning: false`. A saved `reasoning: false` disables thinking; set it to `true` in `models.providers.vllm.models` to enable it.
+Setup and discovery recognize the NemoChonk previews below and models listed as reasoning in an OpenClaw bundled catalog, such as `deepseek-ai/DeepSeek-V4-Flash`, `nvidia/nemotron-3-super` or `Qwen/Qwen3-32B`. Unknown IDs, including renamed aliases like `yk_deepseek_v4`, start with `reasoning: false`. Saved settings take precedence when you repeat setup.
 
 <Note>
 If you set `models.providers.vllm` explicitly, OpenClaw uses only your declared models. Add `"vllm/*": {}` to `agents.defaults.models` to make OpenClaw also query that configured provider's `/models` endpoint and include all advertised vLLM models.
 </Note>
+
+### Mistral 5 NemoChonk previews
+
+Use [Mistral's vLLM fork](https://github.com/mistral/Mistral5-NemoChonk-Preview) and the serving command on the [Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) or [Flash](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview) model card. Enable the Mistral reasoning and tool-call parsers and automatic tool choice. Keep the original model ID so setup and discovery recognize image input and the **low**, **high** (default), and **max** reasoning levels:
+
+- `vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview`
+- `vllm/mistralai/NemoChonk-Flash-422B-A24B-Preview`
 
 ### Serving context limits
 
