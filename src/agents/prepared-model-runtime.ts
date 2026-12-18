@@ -617,6 +617,10 @@ export function refreshPreparedModelRuntimeSnapshots(
         rejectReplacement(refreshError);
       }
       throw refreshError;
+    })
+    .finally(() => {
+      // The queue retains isPublicationCurrent. Don't pin retired siblings in its closure.
+      configuredOwners = [];
     });
   return publicationQueue.complete(publication, isPublicationCurrent, options, startup);
 }
