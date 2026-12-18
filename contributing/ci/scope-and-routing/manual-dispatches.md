@@ -8,7 +8,7 @@ sidebarTitle: "Manual dispatches"
 doc-schema-version: 1
 ---
 
-Manual CI and Windows proof reference. Part of [CI scope and routing](/ci/scope-and-routing).
+Manual CI and Windows proof reference. Part of [CI scope and routing](../scope-and-routing.md).
 
 ## Manual dispatches
 
@@ -20,7 +20,7 @@ Ordinary manual CI uses the normal graph, forcing all non-Android scoped lanes: 
 | Exact-head `release_gate`          | Keeps PR macOS, iOS smoke, and generated-native-locale scope; excludes iOS screenshots/native tests, Docker seed, and QA Smoke.                                                                                                                                                                                                                          |
 | Automatic source PRs/release gates | Check native extraction inventory and Android/Apple localization safety without requiring translated/platform-generated output in the same PR.                                                                                                                                                                                                           |
 | Native App Locale Refresh          | Serialized workflow rebuilds artifacts in one isolated PR; exact-head auto-merge after required checks.                                                                                                                                                                                                                                                  |
-| Native parity                      | Blocking for generated-artifact PRs, generated-scope release gates, ordinary manual CI, full-scope validation, and release prep. Proven obsolete translation IDs, Android generated rows, and Apple catalog rows warn while refresh catches up; active-key coverage, correctness, and other parity remain blocking. See [local checks](/ci/local-proof). |
+| Native parity                      | Blocking for generated-artifact PRs, generated-scope release gates, ordinary manual CI, full-scope validation, and release prep. Proven obsolete translation IDs, Android generated rows, and Apple catalog rows warn while refresh catches up; active-key coverage, correctness, and other parity remain blocking. See [local checks](../local-proof.md). |
 | Control UI locale parity           | Advisory on automatic PR/`main`; blocking on manual/release CI.                                                                                                                                                                                                                                                                                          |
 | Excluded from CI                   | Plugin prerelease static checks, full `agentic-plugins` and extension batch sweeps, plugin prerelease Docker lanes. Docker prerelease runs only through `Full Release Validation`’s separate `Plugin Prerelease` dispatch with release-validation gate enabled.                                                                                          |
 

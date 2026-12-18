@@ -297,10 +297,10 @@ When the check fails, update the PR body instead of pushing another code commit.
 
 ## Adaptive test observations
 
-See [adaptive CI experiments](/ci/adaptive-testing) to export test observations
+See [adaptive CI experiments](adaptive-testing.md) to export test observations
 from resource-reporter logs without changing which tests CI runs.
 
 ## Related
 
-- [Install overview](/install)
-- [Release channels](/install/development-channels)
+- [Install overview](https://docs.openclaw.ai/install)
+- [Release channels](https://docs.openclaw.ai/install/development-channels)
