@@ -1289,7 +1289,7 @@ suite.define(() => {
     });
   });
 
-  it.each(["continue", "expire", "same provider", "no reset"] as const)(
+  it.each(["automatic", "continue", "expire", "same provider", "no reset"] as const)(
     "offers immediate recovery only on a confirmed replacement route during a limit: %s",
     async (finish) => {
       await suite.withPage({ locale: "en-US" }, async ({ page }) => {
@@ -1391,13 +1391,25 @@ suite.define(() => {
             )
             .toBe(ref);
         };
-        await onLimitedProvider();
         const cancel = failure.getByRole("button", { name: "Cancel", exact: true });
         if (knownReset) {
-          await offer.click();
           await cancel.waitFor();
-          await openChatModelPicker(page);
+          expect(await actions.allTextContents()).toEqual(["Choose another model", "Cancel"]);
+          if (finish === "automatic") {
+            await page.clock.fastForward(29 * 60_000);
+            expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+            await page.clock.fastForward(61_000);
+            expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
+              params: { idempotencyKey: "retry:" + runId },
+            });
+            await failure.waitFor({ state: "detached" });
+            await page.clock.fastForward(30 * 60_000);
+            expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+            return;
+          }
+          await picker.click();
         } else {
+          await onLimitedProvider();
           await picker.click();
           await select(sibling);
           await onLimitedProvider();
@@ -1546,8 +1558,17 @@ suite.define(() => {
         ]);
         expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       };
-      await expectOffer();
-      await offer.click();
+      await description.waitFor();
+      await expect
+        .poll(() => card.locator(".chat-run-failure__action").allTextContents())
+        .toEqual(["Choose another model", "Cancel"]);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await card.screenshot({
+          path: path.join(suite.artifactDir, "reset.png"),
+          animations: "disabled",
+        });
+      }
       await card.getByText(/^Trying again at /).waitFor();
       await description.waitFor();
       await cancel.click();
