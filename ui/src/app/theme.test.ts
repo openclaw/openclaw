@@ -72,10 +72,21 @@ it.each([
     ["dark", dark],
     ["light", light],
   ]) {
+    let segmenterInitializations = 0;
     const page = new JSDOM(html, {
       url: "https://gateway.example/",
       runScripts: "dangerously",
       beforeParse(window) {
+        Reflect.set(
+          window.Intl,
+          "Segmenter",
+          new Proxy(Intl.Segmenter, {
+            construct(target, args) {
+              segmenterInitializations += 1;
+              return Reflect.construct(target, args);
+            },
+          }),
+        );
         if (theme === "native-ios") {
           Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", {
             platform: "ios",
@@ -97,6 +108,7 @@ it.each([
       expect(root.dataset.theme).toBe(resolved);
       expect(root.dataset.themeMode).toBe(mode);
       expect(root.dataset.themeResolved).toBe(mode);
+      expect(segmenterInitializations).toBe(0);
       const palettes = [
         ...root.querySelectorAll<HTMLLinkElement>('link[id^="openclaw-theme-palette-"]'),
       ];
