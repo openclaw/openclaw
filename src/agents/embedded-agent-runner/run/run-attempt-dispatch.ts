@@ -492,6 +492,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     groupSpace: params.groupSpace,
     memberRoleIds: params.memberRoleIds,
     spawnedBy: params.spawnedBy,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     isCanonicalWorkspace,
     ...projectEmbeddedMessageContext(params),
     hasRepliedRef: params.hasRepliedRef,

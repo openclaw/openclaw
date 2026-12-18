@@ -10,8 +10,8 @@ beforeAll(async () => {
     beforeEach: (hook: Hook) => setup.push(hook),
     afterEach: (hook: Hook) => teardown.push(hook),
   }));
+  // mock-isolation: Exercise environment restoration without resetting process-wide config state.
   vi.doMock("../config/config.js", () => ({
-    clearConfigCache: () => {},
     clearRuntimeConfigSnapshot: () => {},
   }));
   vi.doMock("../plugins/loader.test-fixtures.js", () => ({

@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getProviderRateLimitState } from "../llm/provider-rate-limit.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
@@ -19,7 +20,6 @@ import {
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
-import { modelKey } from "./model-ref-shared.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
@@ -150,7 +150,7 @@ function prepareFallbackCandidateAuth(
 ) {
   const { candidate, cfg, authStore } = params;
   const lookup = { provider: candidate.provider, modelId: candidate.model, cfg };
-  const routeKey = modelKey(candidate.provider, candidate.model);
+  const routeKey = buildModelCatalogRef(candidate.provider, candidate.model);
   const model = params.preparedModels?.has(routeKey)
     ? params.preparedModels.get(routeKey)
     : resolveFallbackRateLimitModel(lookup);

@@ -131,6 +131,7 @@ local.chatMessageMaxWidth
 local.chatSendShortcut
 local.chatShowTaskProgress
 local.customTheme
+local.dictationAudio
 local.fontChat
 local.fontUi
 local.gatewayUrl

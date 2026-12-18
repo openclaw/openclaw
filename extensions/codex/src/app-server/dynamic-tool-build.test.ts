@@ -1012,6 +1012,21 @@ it("preserves turn taint across exposed Codex writes and edits after a network t
   );
 });
 
+it.each([
+  { provider: "codex", allowProviderRuntimePluginLoad: false },
+  { provider: "openrouter", allowProviderRuntimePluginLoad: undefined },
+])("builds the runtime tool catalog for $provider without a prepared plan", async (row) => {
+  params.provider = row.provider;
+  params.model = createCodexTestModel(row.provider);
+  delete params.runtimePlan;
+  mockTools(["ask_user"]);
+
+  await expect(buildTools({ sandbox: null })).resolves.toMatchObject([{ name: "ask_user" }]);
+  expect(hoisted.normalizeAgentRuntimeTools).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(row),
+  );
+});
+
 it("builds the durable registered-tool superset without loading a provider runtime", async () => {
   const runtimePlan = createCodexRuntimePlanFixture();
   const planNormalize = vi.fn((tools: AnyAgentTool[]) =>

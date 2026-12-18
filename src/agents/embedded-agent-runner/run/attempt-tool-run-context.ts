@@ -37,6 +37,7 @@ type AttemptToolRunFacts = Pick<
   | "senderIsOwner"
   | "gitContributorProfileId"
   | "requesterOrigin"
+  | "toolPolicyCeilingOrigin"
   | "operatorProfileId"
   | "conversationId"
   | "scheduledToolPolicy"
@@ -111,6 +112,7 @@ export function buildEmbeddedAttemptToolRunContext(
     senderIsOwner: params.senderIsOwner,
     gitContributorProfileId: params.gitContributorProfileId,
     requesterOrigin: params.requesterOrigin,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     operatorProfileId: params.operatorProfileId,
     conversationId: params.conversationId,
     scheduledToolPolicy: params.scheduledToolPolicy,

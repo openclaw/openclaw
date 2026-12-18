@@ -342,32 +342,85 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
-  it("surfaces a rejected local speed tier as a format failure without empty-error retries", async () => {
-    const errorMessage = "gpt-test does not support Ultrafast. Choose a supported speed.";
-    const input = makeAssistantFailureInput({
-      provider: "openai",
-      model: "gpt-test",
-      content: [],
-      errorMessage,
-      errorType: "invalid_request_error",
-    });
-    const error = await handleEmbeddedAssistantFailure(input).catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(FailoverError);
-    expect(error).toMatchObject({ reason: "format" });
-    const message = formatErrorMessage(error);
-    const failoverFacts = resolveReplyFailoverFacts(error, message);
-    expect(
-      buildExternalRunFailureReply(
-        { message, error },
+  it.each([
+    ["tagged tier", "unsupported_service_tier", true, true],
+    ["tier without fallback", "unsupported_service_tier", false, false],
+    ["untagged tier", undefined, true, false],
+    ["schema", "invalid_schema", true, false],
+  ] as const)(
+    "handles a rejected %s without same-model retries or credential cooldown",
+    async (kind, errorCode, fallbackConfigured, shouldFallback) => {
+      const errorMessage =
+        kind === "schema"
+          ? "Tool schema is invalid."
+          : "gpt-test does not support Ultrafast. Choose a supported speed.";
+      const input = makeAssistantFailureInput(
         {
-          failoverFacts,
-          failureSummary: resolveReplyFailureSummary({ error, message, facts: failoverFacts }),
+          provider: "openai",
+          model: "gpt-test",
+          content: [],
+          errorMessage,
+          errorCode,
+          errorType: "invalid_request_error",
         },
-      ).text,
-    ).toBe(
-      String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
-    );
-  });
+        { fallbackConfigured, profileId: "openai:primary" },
+      );
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const run = vi.fn(async (_provider: string, model: string) => {
+        if (model === "gpt-backup") {
+          return "Fallback answered";
+        }
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("Expected the rejected request to leave the current model immediately");
+      });
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "openai",
+        model: "gpt-test",
+        fallbacksOverride: fallbackConfigured ? ["openai/gpt-backup"] : [],
+        skipAuthProfileRuntime: true,
+        run,
+      }).catch((error: unknown) => error);
+      expect(run.mock.calls.map(([provider, model]) => provider + "/" + model)).toEqual(
+        shouldFallback ? ["openai/gpt-test", "openai/gpt-backup"] : ["openai/gpt-test"],
+      );
+      expect(input.emptyErrorRetries).toBe(0);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      if (shouldFallback) {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "openai",
+          model: "gpt-backup",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      expect(result).toMatchObject({ reason: "format" });
+      const message = formatErrorMessage(result);
+      const failoverFacts = resolveReplyFailoverFacts(result, message);
+      expect(
+        buildExternalRunFailureReply(
+          { message, error: result },
+          {
+            failoverFacts,
+            failureSummary: resolveReplyFailureSummary({
+              error: result,
+              message,
+              facts: failoverFacts,
+            }),
+          },
+        ).text,
+      ).toBe(
+        kind === "schema"
+          ? String.raw`LLM request rejected: Tool schema is invalid\.`
+          : String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+      );
+    },
+  );
 
   it.each(["none", "succeeds", "fails"] as const)(
     "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",

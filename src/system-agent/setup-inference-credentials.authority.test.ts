@@ -6,7 +6,6 @@ import * as oauthLocks from "../agents/auth-profiles/oauth-profile-lock.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import type { AgentHarness } from "../agents/harness/types.js";
 import * as runtimePluginInstall from "../commands/runtime-plugin-install.js";
-import { clearConfigCache } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
@@ -103,7 +102,6 @@ describe("native setup authority", () => {
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     tempDirs.cleanup();
-    clearConfigCache();
     vi.unstubAllEnvs();
   });
 
@@ -121,7 +119,6 @@ describe("native setup authority", () => {
     };
     const before = `${JSON.stringify(setup.config, null, 2)}\n`;
     await fs.writeFile(setup.configPath, before);
-    clearConfigCache();
     vi.spyOn(runtimePluginInstall, "ensureModelSelectionRuntimePlugins").mockImplementation(
       async ({ cfg }) => ({ ok: true, cfg, codexInstalled: false }),
     );
