@@ -402,7 +402,10 @@ export function createChatState<TState extends ChatPageHost>(
 
   function privateDraftSource(state: TState, draft = chatDraftForPersistence(state)) {
     if (
-      isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, state.sessionKey)) &&
+      isIncognitoComposerScope(
+        state,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+      ) &&
       (draft.chatMessage ||
         state.chatAttachments.length ||
         state.chatGoalDraftMode ||
