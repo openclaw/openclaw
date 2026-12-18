@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import {
   downloadActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
+  isActiveActionsWorkflowRun,
 } from "./lib/actions-artifact-archive.mjs";
 import { isObservationPath } from "./lib/ci-test-observations.mjs";
 
@@ -275,7 +276,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
         run.event !== "schedule" ||
         run.head_branch !== "main" ||
         !(
-          (run.status === "in_progress" && run.conclusion === null) ||
+          isActiveActionsWorkflowRun(run) ||
           (run.status === "completed" && ["success", "failure"].includes(run.conclusion))
         ) ||
         !SHA.test(run.head_sha) ||

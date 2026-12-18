@@ -52,6 +52,32 @@ function expectUntouched(fixture: Fixture, operation: Operation, cancel: ReturnT
   expect(loadTranscriptEventsSync(fixture.scope)).toEqual(fixture.activeTranscript);
 }
 
+it("keeps an ordinary browser send behind an earlier input during preparation", async () => {
+  await using fixture = await createFixture();
+  const { sessionKey, storePath, sessionId, agentId } = fixture.scope;
+  const earlier = reserveSessionControllerSource(sessionKey, {
+    policy: { mode: "followup" },
+    target: captureSessionTarget({
+      storeScope: storePath,
+      sessionKey,
+      incarnation: sessionId,
+      agentId,
+    }),
+  });
+  try {
+    const ack = await fixture.send();
+    expect(ack.mock.calls[0]?.[0]).toBe(true);
+    await fixture.dispatchedRecorder;
+    expect(dispatchInboundMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replyOptions: expect.objectContaining({ queueModeOverride: "followup" }),
+      }),
+    );
+  } finally {
+    retireSessionControllerInput(earlier);
+  }
+});
+
 it.for([
   { change: "same profile", boundary: "native" },
   { change: "target closed", boundary: "native" },
@@ -148,70 +174,35 @@ it.for([
       release.resolve();
       if (older) {
         retireSessionControllerInput(older);
-      } else {
-        await withinTest(finished.promise, signal);
       }
-      await withinTest(terminal.promise, signal);
+      await withinTest(finished.promise, signal);
+      expect(nativeEntered).toHaveBeenCalledOnce();
       if (change === "same profile") {
-        expect(nativeEntered).toHaveBeenCalledOnce();
+        await withinTest(terminal.promise, signal);
         expect(enqueued).toHaveBeenCalledExactlyOnceWith(fixture.approvedContent);
+        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+        expect(operation.result).toBeNull();
       } else {
-        expect(nativeEntered).toHaveBeenCalledOnce();
-        expect.soft(enqueued).not.toHaveBeenCalled();
-        const errorMessage = expect.stringContaining("The message input is no longer available");
-        const failure = fixture.context.dedupe.get(`chat:${fixture.params.idempotencyKey}`);
-        expect.soft(failure).toMatchObject({
-          ok: false,
-          payload: { runId: fixture.params.idempotencyKey, status: "error" },
-        });
-        expect.soft(fixture.context.broadcast).toHaveBeenCalledWith(
-          "chat",
+        await withinTest(fixture.dispatchedRecorder, signal);
+        expect(enqueued).not.toHaveBeenCalled();
+        expect(dispatchInboundMessageMock).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
-            runId: fixture.params.idempotencyKey,
-            state: "error",
-            errorMessage,
+            replyOptions: expect.objectContaining({
+              operatorAuthority: expect.objectContaining({ profileId: profile.id }),
+              messageInjectionDisposition: "rejected",
+            }),
           }),
-          expect.anything(),
         );
-        expect.soft(failure?.error).toMatchObject({
-          code: "UNAVAILABLE",
-          message: errorMessage,
-        });
       }
-      expect.soft(dispatchInboundMessageMock).not.toHaveBeenCalled();
-      expect.soft(cancel).not.toHaveBeenCalled();
-      expect.soft(fixture.client).not.toHaveProperty("invalidated", true);
-      if (change !== "target closed") {
-        expect.soft(operation.result).toBeNull();
-      }
+      expect(cancel).not.toHaveBeenCalled();
+      expect(fixture.client).not.toHaveProperty("invalidated", true);
       await fixture.finishDispatch();
-      expect.soft(respond).toHaveBeenCalledOnce();
-      if (change !== "same profile") {
-        const transcript = loadTranscriptEventsSync(fixture.scope);
-        expect
-          .soft(transcript.slice(0, fixture.activeTranscript.length))
-          .toEqual(fixture.activeTranscript);
-        const appended = transcript.slice(fixture.activeTranscript.length);
-        expect.soft(appended).toMatchObject([
-          {
-            type: "message",
-            message: {
-              role: "user",
-              content: fixture.approvedContent,
-              idempotencyKey: `${fixture.params.idempotencyKey}:user`,
-              __openclaw: { requesterOrigin: { operatorProfileId: profile.id } },
-            },
-          },
-          {
-            type: "custom_message",
-            customType: "run-failed-before-reply",
-            display: true,
-            excludeFromContext: true,
-            details: { runId: fixture.params.idempotencyKey, error: expect.any(String) },
-          },
-        ]);
-        expect.soft(appended[0]).not.toHaveProperty("message.__openclaw.steerTargetRunId");
-      }
+      expect(respond).toHaveBeenCalledOnce();
+      expect(fixture.context.broadcast).not.toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({ runId: fixture.params.idempotencyKey, state: "error" }),
+        expect.anything(),
+      );
     } finally {
       phaseObserver.mockRestore();
       if (older) {
