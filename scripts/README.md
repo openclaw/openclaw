@@ -149,6 +149,28 @@ file contents. For path comparisons, use `git diff --name-only --no-renames`.
 Rename detection can fetch old contents and hide the original path when a
 generator input moves.
 
+## Roll back native app locale files
+
+1. Confirm `pnpm native:i18n:check` passes on a synced `main`. In a source PR,
+   change the default `outputVersion` in `syncNativeLocale` from 3 to 2 and update
+   the default-version expectation in `test/scripts/native-app-i18n.test.ts`. Keep both readers.
+2. Let **Native App Locale Refresh** run incrementally on its pinned source revision.
+   Before writing v2, each locale verifies that it can carry every stored ID unchanged.
+   A retired ID, a missing translation or a requested retranslation stops that locale
+   and blocks publication. Resolve the difference under v3 before retrying the rollback.
+3. Compare the checksum below on the workflow's source revision and its generated
+   revision. Verify `pnpm native:i18n:check` passes and
+   `jq --slurp --exit-status 'all(.[]; .version == 2)' apps/.i18n/native/*.json`
+   prints `true`. Restore v2-only tooling after the generated revision has landed.
+
+The checksum covers every locale, ID and translated string in either format.
+
+```sh
+jq -cs '[.[] | .locale as $locale | .translations | to_entries[] |
+  .value as $text | (.key | split(" ")[]) | [$locale, ., $text]] | sort' \
+  apps/.i18n/native/*.json | shasum -a 256
+```
+
 ## Exact memory search benchmark
 
 Use `scripts/bench-memory-search.mjs` against a disposable PostgreSQL database
