@@ -162,6 +162,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     ...params.request,
     modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
     parseModelRef: parseGenerationModelRef,
+    requireUniqueProvider: params.capability === "video",
     listProviders: params.listProviders,
   });
   if (candidates.length === 0) {
@@ -301,6 +302,7 @@ type CapabilityModelCandidatesParams = {
   agentDir?: string;
   listProviders?: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   autoProviderFallback?: boolean | "when-unconfigured";
+  requireUniqueProvider?: boolean;
 };
 
 function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParams): {
@@ -325,7 +327,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     }
     return resolveCapabilityModelRefForProviders({
       raw: trimmed,
-      requireUniqueProvider: params.autoProviderFallback === "when-unconfigured",
+      requireUniqueProvider: params.requireUniqueProvider,
       providers: getProviders(),
       parseModelRef: params.parseModelRef,
     });

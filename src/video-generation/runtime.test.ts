@@ -96,7 +96,12 @@ function useCapturingProvider(
 it("requires a unique saved or requested name even without a configured primary", async () => {
   const requests = useCapturingProvider({ models: ["shared"] });
   providers.push(rejectingProvider("other", { models: ["shared"] }));
-  for (const params of [{ cfg: videoConfig("shared") }, { cfg: {}, modelOverride: "shared" }]) {
+  for (const params of [
+    { cfg: videoConfig("shared") },
+    { cfg: {}, modelOverride: "shared" },
+    { cfg: {}, modelOverride: "shared", autoProviderFallback: false },
+    { cfg: {}, modelOverride: "shared", autoProviderFallback: true },
+  ]) {
     await expect(runGenerateVideo(params)).rejects.toThrow("video-plugin/shared or other/shared");
   }
   expect(requests).toEqual([]);
