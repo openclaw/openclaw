@@ -550,6 +550,47 @@ describe("session message-cut methods", () => {
     }
   });
 
+  it("restores a 6 MiB recording in browser editors without widening ordinary audio or native app limits", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const bytes = Buffer.alloc(6 * 1024 * 1024);
+    bytes.write("RIFF");
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write("WAVEfmt ", 8);
+    const store = async (name: string) => {
+      const saved = await saveMediaBuffer(bytes, "audio/wav", "inbound", bytes.length, name);
+      return { url: `media://inbound/${saved.id}`, contentType: "audio/wav", fileName: name };
+    };
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "long-recording",
+      parentId: "assistant-entry",
+      message: buildPersistedUserTurnMessage({
+        text: "",
+        media: [{ ...(await store("long.wav")), nativeAudio: true }, await store("ordinary.wav")],
+      }),
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const native = await invoke("sessions.fork", "long-recording", {
+      client: editorWarningClient({ id: "openclaw-ios", mode: "ui", platform: "iOS" }),
+    });
+    expectReplyFields(native, { editorAttachmentsIncomplete: true });
+    expect(native.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachments");
+    for (const method of ["sessions.fork", "sessions.rewind"] as const) {
+      const reply = await invoke(method, "long-recording", {
+        client: { ...editorWarningClient(), browserOrigin: { origin: "http://localhost" } },
+      });
+      const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+      expect(payload.editorAttachmentsIncomplete).toBe(true);
+      expect(payload.editorAttachments?.map((file) => [file.type, file.fileName])).toEqual([
+        ["native-audio", "long.wav"],
+      ]);
+      expect(Buffer.from(payload.editorAttachments?.[0]?.data ?? "", "base64").equals(bytes)).toBe(
+        true,
+      );
+    }
+  });
+
   it("preserves recording intent but not display captions through fork and rewind", async () => {
     const { readMediaBuffer, saveMediaBuffer } =
       await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");

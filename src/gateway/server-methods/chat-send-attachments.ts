@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -126,7 +127,7 @@ export async function prepareChatSendAttachments(params: {
             }
             for (const index of recordings) {
               const ref = offloadedRefs.find((entry) => entry.sourceIndex === index);
-              if (!ref || (ref.mimeType !== "audio/wav" && ref.mimeType !== "audio/mpeg")) {
+              if (!ref || !isNativeAudioMime(ref.mimeType)) {
                 throw new Error("Recordings must be WAV or MP3 audio.");
               }
               ref.nativeAudio = true;

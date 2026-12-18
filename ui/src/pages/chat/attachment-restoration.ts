@@ -1,3 +1,4 @@
+import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { HEADERLESS_CSV_MIME_TYPE } from "@openclaw/media-core/mime";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
@@ -9,7 +10,7 @@ export function restoreRecordingIntent(
   type: unknown,
   mimeType: string,
 ): Pick<ChatAttachment, "recordedAudio"> {
-  return type === "native-audio" && mimeType === "audio/wav" ? { recordedAudio: true } : {};
+  return type === "native-audio" && isNativeAudioMime(mimeType) ? { recordedAudio: true } : {};
 }
 
 export function restoreChatApiAttachments(attachments?: readonly unknown[]): ChatAttachment[] {

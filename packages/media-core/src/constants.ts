@@ -5,6 +5,10 @@ export const MAX_DOCUMENT_BYTES = 100 * 1024 * 1024;
 
 export type MediaKind = "image" | "audio" | "video" | "document" | "sticker" | "unknown";
 
+export function isNativeAudioMime(mime: string | undefined): mime is "audio/wav" | "audio/mpeg" {
+  return mime === "audio/wav" || mime === "audio/mpeg";
+}
+
 export function mediaKindFromMime(mime?: string | null): MediaKind | undefined {
   if (!mime) {
     return undefined;

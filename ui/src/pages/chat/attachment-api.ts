@@ -1,3 +1,4 @@
+import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { HEADERLESS_CSV_MIME_TYPE, isHeaderlessCsvMime } from "@openclaw/media-core/mime";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -32,7 +33,7 @@ export function buildChatApiAttachments(attachments?: readonly ChatAttachment[])
         }
         return {
           type:
-            attachment.recordedAudio && parsed.mimeType === "audio/wav"
+            attachment.recordedAudio && isNativeAudioMime(parsed.mimeType)
               ? "native-audio"
               : parsed.mimeType.startsWith("image/")
                 ? "image"
