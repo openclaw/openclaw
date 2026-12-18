@@ -24,17 +24,12 @@ Read [ui/AGENTS.md](../../../ui/AGENTS.md) first; its state-ownership rules appl
 - Ref callbacks run unowned. Async memos receive no `AbortSignal`; reads after the first `await` are untracked.
 - Use [Solid 2 replacements](references/refactor-checklist.md#smells-and-replacements), not Solid 1 APIs, class strings, or feature-level `createRenderEffect`.
 
-## Enforced wave-zero guard
+## Controller guard
 
 `pnpm check:control-ui-controllers` runs in lint and changed-file checks for
-production Control UI and bundled plugin views. It enforces the rendering and
-ownership rules above, including cleanup and component-import constraints.
-Per-file shrink-only baselines in `config/control-ui-*-baseline.txt` and
-`config/plugin-ui-*-baseline.txt` cannot borrow another file's allowance.
-Never raise a baseline to admit debt; prune deleted calls with
-`pnpm check:control-ui-controllers --prune` and move allowances only through
-verified Git renames. For scanned roots, AST coverage, permitted survivors,
-and mutation-state review, read the [refactor checklist](references/refactor-checklist.md).
+the Control UI and bundled plugin views. Use `--staged` to check the Git index.
+See the [refactor checklist](references/refactor-checklist.md) for enforced
+patterns and how to review ownership, lifecycle, and mutation state.
 
 ## Testing
 

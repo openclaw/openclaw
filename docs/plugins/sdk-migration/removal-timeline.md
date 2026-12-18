@@ -10,7 +10,7 @@ sidebarTitle: "Removal timeline"
 The dates and gates that govern when deprecated surfaces become removable. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide.
 
 `pnpm plugin-sdk:surface:check` enforces the latest stable release's committed
-typed public surface independently of export-count budgets. Removing a shipped
+typed public surface. Removing a shipped
 subpath or named export requires a covering `deprecated` or `removed` record
 with a `removeAfter` date strictly before the current UTC date. A
 `removal-pending` date schedules owner review. It keeps the subpath and its
