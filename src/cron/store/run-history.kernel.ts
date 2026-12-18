@@ -209,9 +209,9 @@ export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHist
   const terminal = {
     child_session_key: input.sessionKey ?? null,
     status: existing?.status === "cancelled" ? "cancelled" : input.status,
-    ended_at: input.endedAt,
-    last_event_at: input.endedAt,
-    cleanup_after: input.endedAt + RETENTION_MS,
+    ended_at: input.endedAt ?? null,
+    last_event_at: input.endedAt ?? input.lastEventAt ?? input.startedAt,
+    cleanup_after: input.endedAt === undefined ? null : input.endedAt + RETENTION_MS,
     error: existing?.status === "cancelled" ? (existing.error ?? null) : (input.error ?? null),
     terminal_summary: input.summary ?? existing?.summary ?? null,
     detail_json: JSON.stringify(input.detail),

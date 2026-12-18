@@ -2,7 +2,6 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "../../../../src/config/config.js";
 import { formatSqliteSessionFileMarker } from "../../../../src/config/sessions/legacy-sqlite-marker.js";
@@ -23,12 +22,11 @@ import {
 } from "../../../../src/gateway/test-helpers.listener.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../../src/infra/kysely-sync.js";
 import { refreshCostUsageCacheForAgent } from "../../../../src/infra/session-cost-usage-aggregation.js";
-import { USAGE_COST_QUARTER_SCOPE } from "../../../../src/infra/session-cost-usage-quarters.js";
-import type { DB } from "../../../../src/state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   runOpenClawAgentWriteTransaction,
 } from "../../../../src/state/openclaw-agent-db.js";
+import type { UsageTablesDatabase } from "../../../../src/state/openclaw-agent-session-usage-schema.js";
 import { createOpenClawTestState } from "../../../../src/test-utils/openclaw-test-state.js";
 import { isolatedGatewayEnv } from "./gateway-recovery.test-support.js";
 
@@ -159,7 +157,6 @@ it(
     try {
       await state.writeConfig(config);
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       await captureRuntimeConfigAsyncReader()();
       for (const { id, turns } of SESSIONS) {
         const scope = {
@@ -212,9 +209,7 @@ it(
         ({ db }) => {
           executeSqliteQuerySync(
             db,
-            getNodeSqliteKysely<Pick<DB, "cache_entries">>(db)
-              .deleteFrom("cache_entries")
-              .where("scope", "=", USAGE_COST_QUARTER_SCOPE),
+            getNodeSqliteKysely<UsageTablesDatabase>(db).deleteFrom("session_usage_sources"),
           );
         },
         { agentId: "main", env: state.env },

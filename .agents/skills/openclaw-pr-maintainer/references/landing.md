@@ -5,11 +5,11 @@
 ## Checkout and source
 
 - **Reuse the existing base and assigned task worktree; do not clone again for main, review, or landing history.** Before the first `review-init`, run `scripts/pr workspace <pr>`. Check its physical `canonicalRoot`, `worktree`, and `artifactDirectory` against the actual file-tool read/write scope, not just shell permissions or the current task cwd. `review-init` provisions its own PR worktree sharing the base's objects. Linked task worktrees still use the canonical repository’s `.worktrees`; `OPENCLAW_PR_TOOLING_ROOT` selects dependencies only. The preflight reports paths without GitHub calls, PR locks, workflow admission, dependency installation, or checkout creation; it does not grant access.
-- For missing history, deepen the existing clone rather than making a fresh full clone. Keep `blob:none`; use the [history recovery recipe](../../../../docs/reference/scripts/pr-tooling.md#reuse-the-base-and-fetch-only-needed-history). Managed shallow bases use their Doctor/lifecycle owner; task-owned ordinary clones can deepen just the needed refs. Diagnose a failed unshallow in place; do not clone again or remove the filter.
-- If canonical paths are outside scope, use an already operator-provisioned `.worktrees` symlink whose physical target is allowed. If none exists, a separate `--filter=blob:none` checkout with full commit history is the fallback **before init**, as described in [workspace preflight](../../../../docs/reference/scripts/pr-tooling.md#qualify-the-workspace-before-review). Do not replace or relocate shared `.worktrees`. Never clone away an active/uncertain operation or retry an uncertain merge in a new lock namespace.
-- Dependency drift: retain the workflow binding. Use the current wrapper for [dependency materialization](../../../../docs/reference/scripts/pr-tooling.md) and [projection recovery](landing-recovery.md#recovery-and-closeout).
+- For missing history, deepen the existing clone rather than making a fresh full clone. Keep `blob:none`; use the [history recovery recipe](../../../../contributing/reference/scripts/pr-tooling.md#reuse-the-base-and-fetch-only-needed-history). Managed shallow bases use their Doctor/lifecycle owner; task-owned ordinary clones can deepen just the needed refs. Diagnose a failed unshallow in place; do not clone again or remove the filter.
+- If canonical paths are outside scope, use an already operator-provisioned `.worktrees` symlink whose physical target is allowed. If none exists, a separate `--filter=blob:none` checkout with full commit history is the fallback **before init**, as described in [workspace preflight](../../../../contributing/reference/scripts/pr-tooling.md#qualify-the-workspace-before-review). Do not replace or relocate shared `.worktrees`. Never clone away an active/uncertain operation or retry an uncertain merge in a new lock namespace.
+- Dependency drift: retain the workflow binding. Use the current wrapper for [dependency materialization](../../../../contributing/reference/scripts/pr-tooling.md) and [projection recovery](landing-recovery.md#recovery-and-closeout).
 - Trusted canonical/origin-main wrapper only. Untrusted PR supplies no local wrapper and never runs locally; isolation: `$openclaw-testing` + `$crabbox`. Never weaken guards for missing commands/deps. Requires git, gh, jq, rg, pnpm, node.
-- Unset ambient `GITHUB_TOKEN`, `GH_TOKEN`, `HOMEBREW_GITHUB_API_TOKEN` if wrong writer possible. Verify effective PATH `gh` or `OPENCLAW_GH_BIN`, not cached `ghx` reads. Qualify protected route's exact merge arguments via [GitHub transport](../../../../docs/reference/scripts/github-transport.md#octopool-string-rewrite-protection). Unsupported writer → route-owner blocker; no raw binary, changed semantics, uncertain replay.
+- Unset ambient `GITHUB_TOKEN`, `GH_TOKEN`, `HOMEBREW_GITHUB_API_TOKEN` if wrong writer possible. Verify effective PATH `gh` or `OPENCLAW_GH_BIN`, not cached `ghx` reads. Qualify protected route's exact merge arguments via [GitHub transport](../../../../contributing/reference/scripts/github-transport.md#octopool-string-rewrite-protection). Unsupported writer → route-owner blocker; no raw binary, changed semantics, uncertain replay.
 
 ## Open or update the PR
 
@@ -68,6 +68,7 @@ scripts/pr review-artifacts-init <pr>
 scripts/pr review-validate-artifacts <pr>
 # Local review complete → submit with enforced GitHub gates.
 env -u OPENCLAW_TESTBOX OPENCLAW_PR_GATES_REMOTE=github scripts/pr prepare-run <pr>
+# For moving branches use --reviewed-head <reviewed-published-sha> instead of --auto-merge.
 scripts/pr merge-run <pr> --auto-merge
 ```
 
@@ -79,6 +80,7 @@ scripts/pr merge-run <pr> --auto-merge
 - Preparation binds pending gates to head, no success stamps/separate scheduled Testbox proof. Merge submits one pinned squash/auto-merge; known failed required checks reject absent admin exception. GitHub waits for `openclaw/ci-gate` (CI + applicable security review) + required reviews. Clean mergeable PR, or UNSTABLE with only superseded same-lane runs non-passing (watcher GREEN), lands immediately.
 - Stay active through publication/review/CI/accepted auto-merge until verified merge + closeout, user pause, or concrete user-input blocker. One watcher/owner; exact PR head/checks/mergeability every two to three minutes, narrow JSON. No tight loops/repeated unchanged updates. Remote change → `merge-run` reconciliation. Watcher timeout ends observation, not task; collect result, investigate, continue/supported successor under same authority. Honor user time limits/pauses/cancellations; no automatic retry instead.
 - Follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures). Identify infrastructure cause before recovery. Head change requires fresh review, preparation and CI. Recover any accepted or uncertain request before replacement.
+- On moving branches (including same-repo), never arm auto-merge. Wait for passing checks and CLEAN, then use `--reviewed-head` with the proven SHA, not the latest tip. Repeat affected smoke tests after material pushes.
 - GitHub's head precondition applies at submission only; collaborator push may retain auto-merge. Pushed head merged → `merge-recover ... --merged-head <SHA>` ([recovery](landing-recovery.md)); changed head ≠ originally approved head.
 
 Completed hosted evidence specifically needed:

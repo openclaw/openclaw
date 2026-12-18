@@ -104,7 +104,11 @@ a multi-agent fleet. Per-number routes may choose different agents for inbound
 calls, but do not replace the plugin's startup owner.
 
 Classic voice responses use the routed agent's configured tool policy for the
-conversation. A finite allowlist can keep a compatible restricted Codex thread
+conversation. When an agent turn in a group chat places a call with the
+`voice_call` tool, the callee's turns (classic and realtime) also stay within
+that group's tool policy, including its `toolsBySender["*"]` entry; a call
+placed from a callee turn keeps the same group's limits. Calls placed from
+a direct message, and inbound calls, are unchanged. A finite allowlist can keep a compatible restricted Codex thread
 across turns; it does not become a temporary per-turn restriction. Real temporary
 tool restrictions and grants still use isolated threads.
 

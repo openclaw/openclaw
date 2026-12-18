@@ -14,6 +14,7 @@ final class TalkOverlayController {
         var phase: TalkModePhase = .idle
         var isPaused: Bool = false
         var level: Double = 0
+        var failureMessage: String?
     }
 
     var model = Model()
@@ -106,6 +107,11 @@ final class TalkOverlayController {
     func updatePaused(_ paused: Bool) {
         guard self.model.isPaused != paused else { return }
         self.model.isPaused = paused
+    }
+
+    func updateFailure(_ message: String?) {
+        guard self.model.failureMessage != message else { return }
+        self.model.failureMessage = message
     }
 
     func updateLevel(_ level: Double) {

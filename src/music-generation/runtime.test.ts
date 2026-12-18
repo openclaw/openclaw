@@ -41,6 +41,30 @@ beforeEach(() => {
   listProviders.mockClear();
 });
 
+it.each([undefined, "wav"] as const)(
+  "reapplies %s format for the fallback model",
+  async (format) => {
+    const provider = createProvider("music", {
+      generate: {
+        supportsFormat: true,
+        supportedFormatsByModel: { first: ["mp3"], second: ["wav"] },
+      },
+    });
+    providers = [provider];
+    provider.generateMusic.mockRejectedValueOnce(new Error("primary unavailable"));
+    const result = await runGenerateMusic(
+      { autoProviderFallback: false, format },
+      { primary: "music/first", fallbacks: ["music/second"] },
+    );
+    expect(result.model).toBe("second");
+    expect(provider.generateMusic.mock.calls.map(([req]) => [req.model, req.format])).toEqual([
+      ["first", undefined],
+      ["second", format],
+    ]);
+    expect(result.ignoredOverrides).toEqual([]);
+  },
+);
+
 it("inherits the configured timeout", async () => {
   await runGenerateMusic({}, { primary: "music/track-v1", timeoutMs: 300_000 });
   expectRequest({ timeoutMs: 300_000 });
@@ -140,6 +164,19 @@ it.each([
     expect((await result).normalization).toBeUndefined();
     expectRequest({ durationSeconds: testCase.durationSeconds });
   }
+});
+
+it("skips a text-only music model when its sibling accepts the supplied cover", async () => {
+  const provider = createProvider("music", {
+    edit: { enabled: true, maxInputImages: 2, maxInputImagesByModel: { song: 0 } },
+  });
+  providers = [provider];
+  const result = await runGenerateMusic(
+    { inputImages: [{ url: "https://example.test/cover.png" }] },
+    { primary: "music/song", fallbacks: ["music/clip"] },
+  );
+  expect(provider.generateMusic).toHaveBeenCalledTimes(1);
+  expect(result.model).toBe("clip");
 });
 
 it("skips candidates with insufficient reference-image capacity", async () => {

@@ -127,6 +127,27 @@ it("keeps automatic metadata independent of an ambient operator restriction", as
         }),
     ),
   ).resolves.toMatchObject({ text: "Session title" });
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ allowProcessReuse: true }));
+});
+
+it("runs operator-admitted completions on a dedicated process", async () => {
+  mocks.resolveModelAsync.mockResolvedValue({
+    logicalRef: { provider: "test-provider", model: "allowed" },
+    model: { provider: "test-provider", id: "allowed", api: "openai-completions" },
+  });
+  const dispatch = vi.fn(async () => answer("Operator completion", "allowed"));
+  registerIsolatedHarness({ id: "test-harness", runIsolatedCompletionV2: dispatch });
+  await expect(
+    runIsolatedCompletion({
+      ...isolatedRequest(),
+      config,
+      provider: "test-provider",
+      model: "allowed",
+      agentHarnessRuntimeOverride: "test-harness",
+      operatorAuthority: operator({ deny: [] }).authority,
+    }),
+  ).resolves.toMatchObject({ text: "Operator completion" });
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ allowProcessReuse: false }));
 });
 
 it("passes the operator and canonical model to the CLI execution owner", async () => {

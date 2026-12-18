@@ -29,7 +29,7 @@ describe("Control UI dead-CSS dynamic stem detection", () => {
 describe("Control UI JSX class references", () => {
   it("collects string, nested array, object, shorthand, and conditional class names", () => {
     const source = `const View = () => <div class={[
-      "base secondary", { active: state, "is-busy is-ready": busy }, [{ compact }],
+      "base secondary", { "is-busy is-ready": busy }, [{ compact }],
       condition && { shown: true }, condition ? { yes: true } : { no: true },
       ...{ active: true, ...{ nested: true } }
     ]} />;`;

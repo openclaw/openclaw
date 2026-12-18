@@ -117,6 +117,11 @@ import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
+import {
+  hasSessionWindowOrphans,
+  repairSessionWindowOrphans,
+  sessionWindowOrphansBlockMigration,
+} from "./openclaw-agent-session-window-repair.js";
 import { migrateAgentStorageInTransaction } from "./openclaw-agent-storage-migration.js";
 import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
 import {
@@ -156,6 +161,33 @@ function ensureAgentSchema(
 ): void {
   const warnings: string[] = [];
   const schemaSql = getOpenClawAgentMigrationSchema(targetVersion);
+  const recordedVersion = readExistingAgentSchemaMeta(db)?.schemaVersion;
+  if (
+    typeof recordedVersion === "number" &&
+    sessionWindowOrphansBlockMigration({
+      foundVersion: recordedVersion,
+      supportedVersion: targetVersion,
+      versionMigrationOnly,
+    }) &&
+    hasSessionWindowOrphans(db)
+  ) {
+    // The migration validates session_windows; orphans move to a backup instead of blocking it.
+    // Report the committed repair now: a later migration failure must not hide its backup.
+    const changes = repairSessionWindowOrphans(
+      db,
+      pathname,
+      () => {
+        maintenanceLease.assertAgentDatabaseMaintenanceAuthority();
+        assertExistingAgentSchemaOwner(readExistingAgentSchemaMeta(db), agentId, pathname);
+      },
+      integrityCheck !== undefined,
+    );
+    for (const change of changes) {
+      const message = `Agent ${agentId}: ${change}`;
+      agentDbLog.warn(message);
+      onMigrationWarning?.(message);
+    }
+  }
   db.exec("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = OFF;");
   let created = false;
   try {

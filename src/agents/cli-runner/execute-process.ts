@@ -12,6 +12,7 @@ import {
   resolveEventSessionKeyForPolicy,
   resolveEventSessionRoutingPolicy,
 } from "../../infra/event-session-routing.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
 import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
@@ -101,6 +102,7 @@ export async function executeCliProcess(params: {
   logOutputText: boolean;
   cliTurnStartedAt: number;
   observeForkSuccessor: (sessionId: string) => void;
+  onNativeReplySession?: (sessionId: string) => void;
   options?: ExecuteCliProcessOptions;
 }): Promise<CliOutput> {
   const context = params.context;
@@ -288,6 +290,8 @@ export async function executeCliProcess(params: {
         onNativeReply: (reply) => {
           sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {
+            // The native model already replied even if delivery is buffered or suppressed.
+            params.onNativeReplySession?.(reply.cliSessionId);
             rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
           }
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
@@ -529,10 +533,22 @@ export async function executeCliProcess(params: {
           params.initialGatewayCaptureKey,
           assertProcessCurrent,
         );
+        const { prepareCredentialUse } = context.preparedBackend;
+        const beforePrompt = scheduledNoticePrompt(runParams.runId);
+        const prepareInput = beforePrompt
+          ? async () => {
+              if (params.stdin) {
+                await prepareCredentialUse?.();
+              }
+              await beforePrompt("transport");
+            }
+          : params.stdin
+            ? prepareCredentialUse
+            : undefined;
         const managedRun = await withChildProcessOperation("agent.cli", () =>
           supervisor.spawn({
-            prepareTargetSpawn: context.preparedBackend.prepareCredentialUse,
-            prepareInput: params.stdin ? context.preparedBackend.prepareCredentialUse : undefined,
+            prepareTargetSpawn: prepareCredentialUse,
+            prepareInput,
             onInputSubmitted: () => {
               onLaunch?.();
               params.events.signalModelCallStarted();

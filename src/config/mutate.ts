@@ -539,6 +539,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               params.snapshot.path,
               runtimeConfigToWrite,
               params.writeOptions?.runtimeRefresh,
+              params.snapshot,
             );
             assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
           } else {

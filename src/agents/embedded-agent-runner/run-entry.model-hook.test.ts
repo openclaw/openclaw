@@ -12,6 +12,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
 import { resetFallbackSkipCacheForTest } from "../fallback-skip-cache.test-support.js";
+import { resetStickySessionFallbacksForTest } from "../model-fallback-sticky.test-support.js";
 import {
   prepareCandidateModelProfile,
   prepareProvisionalModelProfile,
@@ -293,3 +294,66 @@ it.each([false, true])(
     });
   },
 );
+
+it("keeps the session's refusal fallback when a hook-rerouted turn fails", async () => {
+  await withOpenClawTestState({ label: "hook-sticky-refusal" }, async (state) => {
+    const cfg = createModelFallbackConfig("fixture/primary", ["fixture/backup"]);
+    setRuntimeConfigSnapshot(cfg);
+    let reroute = false;
+    const registry = createEmptyPluginRegistry();
+    registry.typedHooks.push({
+      pluginId: "local-routing",
+      hookName: "before_model_resolve",
+      source: "test",
+      handler: () =>
+        reroute
+          ? { providerOverride: "fixture", modelOverride: "local", fallbacksOverride: [] }
+          : undefined,
+    });
+    setActivePluginRegistry(registry);
+    initializeGlobalHookRunner(registry);
+    const models: string[][] = [];
+    const turn = async (runId: string) => {
+      const attempted: string[] = [];
+      models.push(attempted);
+      return runEmbeddedAgentEntry({
+        selection: { cfg, provider: "fixture", model: "primary", agentDir: state.agentDir() },
+        modelResolve: { prompt: "Synthetic request" },
+        identity: { runId, agentId: "main", sessionId: "hook-sticky-session" },
+        harness: createDirectHarness(state.workspaceDir, "openclaw"),
+        behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+        sessionOverride: { kind: "preserve" },
+        runCandidate: async (provider, model) => {
+          attempted.push(model);
+          const result = makeResult({ provider, model });
+          if (model === "primary" || model === "local") {
+            result.payloads = [{ text: "policy refusal", isError: true }];
+            result.meta.error = {
+              kind: "incomplete_turn",
+              message: "provider refusal",
+              fallbackSafe: false,
+            };
+            result.meta.agentMeta = {
+              sessionId: "hook-sticky-session",
+              provider,
+              model,
+              agentHarnessId: "openclaw",
+              providerRefusal: { provider, category: "bio" },
+            };
+          }
+          return result;
+        },
+      });
+    };
+    try {
+      await turn("sticky-1");
+      reroute = true;
+      await turn("sticky-hook").catch(() => undefined);
+      reroute = false;
+      await turn("sticky-3");
+      expect(models).toEqual([["primary", "backup"], ["local"], ["backup"]]);
+    } finally {
+      resetStickySessionFallbacksForTest();
+    }
+  });
+});

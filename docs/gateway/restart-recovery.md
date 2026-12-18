@@ -82,8 +82,9 @@ have changed, so the agent checks them before repeating work.
 When you start Import from Memory in the dashboard, the Gateway records your
 sign-in and selected Memory sources. After a crash, it checks your current access
 before continuing the import in the same chat. A running sub-agent uses the
-requester saved at spawn. Other unmarked root runs have no saved requester and
-show a refusal. A marker that names a completed run is cleared without starting a
+requester saved at spawn. Task and dashboard chats save the original sign-in when
+the turn starts. If the original sign-in is missing or access has ended, the chat
+shows a refusal. A marker that names a completed run is cleared without starting a
 turn.
 
 The restart-loop breaker (three unclean boots within five minutes) is the crash
@@ -106,7 +107,12 @@ The Gateway logs an outcome for each recovery candidate under `restart-resume`.
 The summary counts resumed, skipped, and parked sessions. A resumed outcome means
 the continuation input was accepted. A parked outcome identifies a surviving yield
 wake. Skipped outcomes distinguish a completed run, a superseded marker, and an
-interrupted run outside the legacy recovery rules. If the session store cannot be
+interrupted run outside the legacy recovery rules. Markers resolvable from saved
+session metadata are settled first in each session store. The Gateway checks up
+to four admissions at a time; conversations with a waiting requester, including
+one that gets a new message during recovery, go first. Each group follows arrival
+order, and every fourth admission takes the oldest ready candidate across both.
+Resumed turns then wait for normal execution capacity. If the session store cannot be
 read after a short retry, the Gateway logs the failure and keeps the markers for
 the next restart.
 

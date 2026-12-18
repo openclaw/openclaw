@@ -101,6 +101,7 @@ export async function restoreSessionOperatorSource(
     context: GatewayRequestContext;
     profileId: string;
     memberOnly?: boolean;
+    sessionPrincipal?: true;
     assertCurrent: () => void;
   },
 ): Promise<Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined> {
@@ -119,7 +120,12 @@ export async function restoreSessionOperatorSource(
   }
   return restoreGatewayQueuedOperatorRecovery({
     agentId: params.agentId,
-    source: { kind: "gateway", snapshot },
+    // A previous sender's credentials can authorize session work without making
+    // that sender the requester of a new system turn or its continuations.
+    source: {
+      kind: "gateway",
+      snapshot: params.sessionPrincipal ? { ...snapshot, requesterBound: undefined } : snapshot,
+    },
     context: params.context,
     assertCurrent: params.assertCurrent,
   });

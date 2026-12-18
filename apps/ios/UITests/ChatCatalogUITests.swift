@@ -121,7 +121,6 @@ final class ChatCatalogUITests: XCTestCase {
         let draft = "Unsent Guest policy draft."
         let input = app.descendants(matching: .any)["chat-message-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 8))
-        input.tap()
         input.typeText(draft)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
@@ -129,64 +128,59 @@ final class ChatCatalogUITests: XCTestCase {
         self.assertGuestInlineModel(
             inlineModel, app: app, value: "primary", failureID: "guest-model-policy:permitted:current-selection")
         self.capture(app, named: "guest-model-permitted-inline")
-        let permitted = self.openPolicyActions(app)
-        self.expandPolicyProvider(permitted)
-        XCTAssertTrue(permitted.buttons["fixture/primary"].exists)
-        XCTAssertFalse(permitted.buttons["fixture/excluded"].exists)
-        let defaultRow = permitted.buttons["Default: fixture/primary"]
+        let permitted = self.openPolicyModels(app)
+        XCTAssertTrue(permitted.buttons["chat-model-picker-model-fixture/primary"].exists)
+        XCTAssertFalse(permitted.buttons["chat-model-picker-model-fixture/excluded"].exists)
+        let defaultRow = permitted.buttons["chat-model-picker-model-fixture/primary"]
         XCTAssertTrue(defaultRow.exists, "guest-model-policy:permitted:approved-default")
         if defaultRow.exists {
-            XCTAssertEqual(defaultRow.value as? String, "Selected")
+            XCTAssertTrue(defaultRow.isSelected)
         }
         self.capture(app, named: "guest-model-permitted-actions")
-        self.dismissPolicyActions(app)
+        self.dismissPolicyModels(app)
 
         _ = try await self.policyRequest(fixtureURL, path: "null", method: "POST")
         _ = try await self.policyRequest(fixtureURL, path: "await-catalog")
         self.assertGuestInlineModel(
-            inlineModel, app: app, value: "Default", failureID: "guest-model-policy:null:current-selection")
+            inlineModel, app: app, value: "excluded", failureID: "guest-model-policy:null:current-selection")
         self.capture(app, named: "guest-model-null-inline")
-        let opened = self.openPolicyActions(app)
-        self.expandPolicyProvider(opened)
-        XCTAssertTrue(opened.buttons["fixture/custom"].waitForExistence(timeout: 3))
-        XCTAssertTrue(opened.buttons["fixture/primary"].waitForNonExistence(timeout: 3))
-        self.assertNoPolicyDefault(in: opened, failureID: "guest-model-policy:null:default-absent")
+        let opened = self.openPolicyModels(app)
+        self.assertGuestCustomChoice(in: opened, failureID: "guest-model-policy:null:custom-only")
         self.capture(app, named: "guest-model-null-actions")
 
         _ = try await self.policyRequest(fixtureURL, path: "hold", method: "POST")
         let held = try await self.policyRequest(fixtureURL, path: "await-catalog")
         XCTAssertGreaterThan(held.heldReads, 0, "The real app must request the invalidated catalog")
-        XCTAssertTrue(
-            opened.buttons["chat-model-provider-drawer-fixture"].waitForNonExistence(timeout: 3),
-            "guest-model-policy:held:open-provider-retired")
-        XCTAssertFalse(opened.buttons["fixture/custom"].exists, "guest-model-policy:held:open-choice-retired")
-        self.assertNoPolicyDefault(in: opened, failureID: "guest-model-policy:held:default-absent")
+        self.assertGuestCustomChoice(in: opened, failureID: "guest-model-policy:held:cached-custom")
         self.capture(app, named: "guest-model-held-actions")
 
         let failed = try await self.policyRequest(fixtureURL, path: "fail", method: "POST")
         XCTAssertTrue(failed.reads.contains { $0.phase == "held" && $0.outcome == "failed" })
-        self.dismissPolicyActions(app)
-        // The failure lives in the model sheet; nothing is drawn under the composer card.
-        let inlineLoadError = app.staticTexts["Couldn’t load models."]
-        XCTAssertFalse(inlineLoadError.waitForExistence(timeout: 3))
+        // Observe the failure in the same open sheet before reopening can reload the cache.
+        let catalogLoadError = app.staticTexts["Couldn’t load models."]
+        XCTAssertFalse(catalogLoadError.waitForExistence(timeout: 3))
+        self.assertGuestCustomChoice(in: opened, failureID: "guest-model-policy:failed:open-cached-custom")
+        self.capture(app, named: "guest-model-failed-open-actions")
+        self.dismissPolicyModels(app)
+        XCTAssertFalse(catalogLoadError.exists)
         self.assertGuestInlineModel(
-            inlineModel, app: app, value: "Default", failureID: "guest-model-policy:failed:current-selection")
+            inlineModel,
+            app: app,
+            value: "excluded",
+            failureID: "guest-model-policy:failed:current-selection")
         XCTAssertEqual(input.value as? String, draft)
         XCTAssertTrue(history.exists)
         self.capture(app, named: "guest-model-failed-inline")
-        let failedMenu = self.openPolicyActions(app)
-        XCTAssertFalse(
-            failedMenu.buttons["chat-model-provider-drawer-fixture"].exists,
-            "guest-model-policy:failed:provider-retired")
-        self.assertNoPolicyDefault(in: failedMenu, failureID: "guest-model-policy:failed:default-absent")
+        let failedMenu = self.openPolicyModels(app)
+        self.assertGuestCustomChoice(in: failedMenu, failureID: "guest-model-policy:failed:cached-custom")
         self.capture(app, named: "guest-model-failed-actions")
-        self.dismissPolicyActions(app)
+        self.dismissPolicyModels(app)
 
         _ = try await self.policyRequest(fixtureURL, path: "recover", method: "POST")
         let recovered = try await self.policyRequest(fixtureURL, path: "await-catalog")
         self.assertGuestInlineModel(
             inlineModel, app: app, value: "primary", failureID: "guest-model-policy:recovered:current-selection")
-        XCTAssertTrue(inlineLoadError.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(catalogLoadError.waitForNonExistence(timeout: 3))
         XCTAssertEqual(input.value as? String, draft)
         XCTAssertTrue(history.exists)
         XCTAssertEqual(recovered.savedModel, initial.savedModel)
@@ -195,40 +189,27 @@ final class ChatCatalogUITests: XCTestCase {
         XCTAssertEqual(recovered.patchCount, 0, "Projection and invalidation must not rewrite the saved session")
         XCTAssertTrue(recovered.events.allSatisfy { $0.delivered > 0 })
         self.capture(app, named: "guest-model-recovered-inline")
-        let finalMenu = self.openPolicyActions(app)
-        self.expandPolicyProvider(finalMenu)
+        let finalMenu = self.openPolicyModels(app)
         XCTAssertTrue(
-            finalMenu.buttons["Default: fixture/primary"].exists,
+            finalMenu.buttons["chat-model-picker-model-fixture/primary"].isSelected,
             "guest-model-policy:recovered:approved-default")
-        XCTAssertTrue(finalMenu.buttons["fixture/fallback"].exists)
-        XCTAssertFalse(finalMenu.buttons["fixture/custom"].exists)
-        XCTAssertFalse(finalMenu.buttons["fixture/excluded"].exists)
+        XCTAssertTrue(finalMenu.buttons["chat-model-picker-model-fixture/fallback"].exists)
+        XCTAssertFalse(finalMenu.buttons["chat-model-picker-model-fixture/custom"].exists)
+        XCTAssertFalse(finalMenu.buttons["chat-model-picker-model-fixture/excluded"].exists)
         self.capture(app, named: "guest-model-recovered-actions")
     }
 
     private func launchCatalogApp(_ app: XCUIApplication, setupCode: String) {
-        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
-            return true
-        }
         app.launchArguments = [
             "--openclaw-reset-onboarding", "--openclaw-initial-tab", "chat",
             "--openclaw-initial-destination", "chat", "-AppleLanguages", "(en)",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        app.tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setupField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
-        setupField.tap()
-        setupField.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].wait(for: \.isHittable, toEqual: true, timeout: 60))
+        let input = app.descendants(matching: .any)["chat-message-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
     }
 
     private func assertGuestInlineModel(
@@ -237,51 +218,55 @@ final class ChatCatalogUITests: XCTestCase {
         value: String,
         failureID: String)
     {
+        if !element.isHittable { app.descendants(matching: .any)["chat-message-input"].tap() }
         let expectation = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", value),
             object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 3), .completed, failureID)
-        // Browsing sign-in does not grant model mutation; every visible choice stays disabled.
         XCTAssertTrue(element.isEnabled)
         element.tap()
-        XCTAssertTrue(app.buttons["chat-model-sign-in"].waitForExistence(timeout: 3))
-        let choices = app.buttons.matching(NSPredicate(
-            format: "label BEGINSWITH %@ OR label == %@ OR label BEGINSWITH %@",
-            "fixture/",
-            "Default",
-            "Default: "))
+        let picker = app.descendants(matching: .any)["chat-model-picker"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.buttons["chat-model-sign-in"].exists)
+        let choices = picker.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "chat-model-picker-model-"))
+        XCTAssertGreaterThan(choices.count, 0, failureID)
         for choice in choices.allElementsBoundByIndex {
             XCTAssertFalse(choice.isEnabled, failureID)
         }
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        self.dismissPolicyModels(app)
     }
 
-    private func openPolicyActions(_ app: XCUIApplication) -> XCUIElement {
-        let actions = app.buttons["Chat actions"]
-        XCTAssertTrue(actions.waitForExistence(timeout: 3))
-        actions.tap()
-        let popover = app.descendants(matching: .any)["chat-actions-popover"]
-        XCTAssertTrue(popover.waitForExistence(timeout: 5))
-        return popover
+    private func openPolicyModels(_ app: XCUIApplication) -> XCUIElement {
+        let model = app.buttons["chat-composer-inline-model"]
+        if !model.isHittable { app.descendants(matching: .any)["chat-message-input"].tap() }
+        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        model.tap()
+        let picker = app.descendants(matching: .any)["chat-model-picker"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        return picker
     }
 
-    private func expandPolicyProvider(_ popover: XCUIElement) {
-        let provider = popover.buttons["chat-model-provider-drawer-fixture"]
-        XCTAssertTrue(provider.waitForExistence(timeout: 3))
-        if provider.exists, provider.value as? String != "Expanded" {
-            provider.tap()
-        }
+    private func assertGuestCustomChoice(in picker: XCUIElement, failureID: String) {
+        let choices = picker.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "chat-model-picker-model-"))
+        let custom = picker.buttons["chat-model-picker-model-fixture/custom"]
+        XCTAssertTrue(custom.waitForExistence(timeout: 5), failureID)
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 1"), object: choices)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed, failureID)
+        XCTAssertEqual(
+            choices.allElementsBoundByIndex.map(\.identifier),
+            ["chat-model-picker-model-fixture/custom"],
+            failureID)
+        XCTAssertFalse(choices.firstMatch.isEnabled, failureID)
+        XCTAssertFalse(choices.firstMatch.isSelected, failureID)
     }
 
-    private func assertNoPolicyDefault(in popover: XCUIElement, failureID: String) {
-        let defaultRow = popover.buttons.matching(NSPredicate(
-            format: "label == %@ OR label BEGINSWITH %@", "Default", "Default: ")).firstMatch
-        XCTAssertTrue(defaultRow.waitForNonExistence(timeout: 3), failureID)
-    }
-
-    private func dismissPolicyActions(_ app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
-        XCTAssertTrue(app.descendants(matching: .any)["chat-actions-popover"].waitForNonExistence(timeout: 3))
+    private func dismissPolicyModels(_ app: XCUIApplication) {
+        let close = app.buttons["chat-model-picker-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 3))
+        close.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-model-picker"].waitForNonExistence(timeout: 3))
     }
 
     private func policyRequest(
