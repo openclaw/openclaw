@@ -407,7 +407,7 @@ Collector results are collected explicitly, so collectors should not yield; a
 collector that yields is settled at its own terminal so `agents_wait` still returns it. A yielded orchestrator,
 including one spawned by cron, continues when its announced children settle and
 delivers to its original requester. See
-[Subagent yield handoff](/concepts/subagent-yield-handoff).
+[Subagent yield handoff](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/subagent-yield-handoff.md).
 
 ### Prompt context
 

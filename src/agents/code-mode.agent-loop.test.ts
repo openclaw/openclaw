@@ -51,6 +51,7 @@ import { createResourceLoader } from "./sessions/agent-session-loop-resource-loa
 import { AgentSession } from "./sessions/agent-session.js";
 import { AuthStorage, ModelRegistry, SessionManager, SettingsManager } from "./sessions/index.js";
 import { createReadTool } from "./sessions/tools/read.js";
+import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { memoryRecallResult } from "./tools/tool-results.js";
@@ -950,13 +951,7 @@ describe("Code Mode agent-loop error recovery", () => {
             workspaceDir: state.workspaceDir,
             senderIsOwner: true,
             isTurnTainted: taint.isTainted,
-            toolConstructionPlan: {
-              includeBaseCodingTools: true,
-              includeShellTools: false,
-              includeChannelTools: false,
-              includeOpenClawTools: false,
-              includePluginTools: false,
-            },
+            toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
           });
           const write = codingTools.find((candidate) => candidate.name === "write");
           if (!write) {

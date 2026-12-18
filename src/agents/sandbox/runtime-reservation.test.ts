@@ -1,9 +1,14 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import * as stateWorker from "../../state/openclaw-state-worker-store.js";
@@ -173,7 +178,145 @@ async function seedLegacyRuntime(sessionKey?: string) {
   });
 }
 
+async function holdReservationInChild() {
+  const cfg = resolveSandboxConfigForAgent(config, "test");
+  const { scopeKey } = resolveSandboxWorkspaceLayoutPaths({
+    cfg,
+    rawSessionKey: "agent:test:reservation",
+    agentId: "test",
+    workspaceDir,
+  });
+  const child = spawn(
+    process.versions.bun ? "node" : process.execPath,
+    [
+      "--import",
+      "./scripts/tsx.mjs",
+      fileURLToPath(new URL("./runtime-reservation-holder.test-support.ts", import.meta.url)),
+      scopeKey,
+      workspaceDir,
+    ],
+    {
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "",
+        OPENCLAW_CONFIG_PATH: path.join(state.root, "config.json"),
+      },
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    },
+  );
+  const exited = once(child, "close");
+  const nextMessage = () =>
+    Promise.race([
+      once(child, "message", { signal: AbortSignal.timeout(20_000) }).then(([message]) => message),
+      exited.then(([code, signal]) => {
+        throw new Error(`Reservation process exited before reporting (${code ?? signal})`);
+      }),
+    ]);
+  try {
+    expect(await nextMessage()).toBe("holding");
+  } catch (error) {
+    child.kill("SIGKILL");
+    await exited;
+    throw error;
+  }
+  return {
+    child,
+    exited,
+    nextMessage,
+    async [Symbol.asyncDispose]() {
+      child.kill("SIGKILL");
+      await exited;
+    },
+  };
+}
+
 describe("durable sandbox runtime generations", () => {
+  it("keeps prune and explicit removal behind another process's reservation without synchronous sidecar I/O", async () => {
+    const remove = install();
+    await using holder = await holdReservationInChild();
+    const blocked = createDeferred();
+    const otherRemoval = createDeferred();
+    let removals = 0;
+    probe.command(stateWorker, async (command, executeOptions, scope) => {
+      const result = await scope.execute(command, executeOptions);
+      if (command.type === "sandboxRegistry.acquireLock" && result === false) {
+        blocked.resolve();
+      }
+      if (command.type === "sandboxRegistry.beginRemoval" && ++removals === 2) {
+        otherRemoval.resolve();
+      }
+      return result;
+    });
+    const fsync = fsSync.fsyncSync;
+    const syncLockCalls: string[] = [];
+    vi.spyOn(fsSync, "fsyncSync").mockImplementation((fd) => {
+      const stack = new Error().stack ?? "";
+      if (/fs-safe[/\\]dist[/\\]sidecar-lock[-.]/u.test(stack)) {
+        syncLockCalls.push(stack);
+      }
+      return fsync(fd);
+    });
+    const pruning = pruneImmediately();
+    let removing: Promise<void> | undefined;
+    try {
+      await awaitGateBeforeSettlement(blocked.promise, pruning, "Prune bypassed the live holder");
+      removing = removeSandboxContainer("held-runtime");
+      await awaitGateBeforeSettlement(
+        otherRemoval.promise,
+        removing,
+        "Explicit removal bypassed the live holder",
+      );
+      expect(remove).not.toHaveBeenCalled();
+      expect(syncLockCalls).toEqual([]);
+      const outcome = holder.nextMessage();
+      holder.child.send(true);
+      expect(await outcome).toBe("removal recorded");
+      await Promise.all([pruning, removing]);
+      expect(await holder.exited).toEqual([0, null]);
+      expect(remove).toHaveBeenCalledOnce();
+      await expectAbsent("held-runtime");
+    } finally {
+      holder.child.kill("SIGKILL");
+      await Promise.allSettled([pruning, removing]);
+    }
+  }, 40_000);
+
+  it("reuses the pending generation after its reserving process dies", async () => {
+    install();
+    await using holder = await holdReservationInChild();
+    holder.child.kill("SIGKILL");
+    await holder.exited;
+    using recovered = disposeContext(await resolve());
+    expect(recovered.context?.runtimeId).toBe("held-runtime");
+    await expectRuntime("held-runtime", { runtimeState: "ready" });
+  }, 30_000);
+
+  it("releases a committed lock when the reservation loses its acquisition reply", async () => {
+    const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+    install(factory);
+    let replyLost = false;
+    const intercept = probe.command(stateWorker, async (command, executeOptions, scope) => {
+      const result = await scope.execute(command, executeOptions);
+      if (command.type === "sandboxRegistry.acquireLock" && result === true && !replyLost) {
+        replyLost = true;
+        throw new SqliteWorkerError("Reservation lock reply lost", "outcome-unknown");
+      }
+      if (command.type === "sandboxRegistry.acquireLock" && result === false) {
+        throw new Error("The previous reservation still holds its lock");
+      }
+      return result;
+    });
+    try {
+      await expect(resolve()).rejects.toThrow("Reservation lock reply lost");
+      expect(factory).not.toHaveBeenCalled();
+      using recovered = disposeContext(await resolve());
+      expect(recovered.context?.runtimeId).toBe("reserved-1");
+      expect(factory).toHaveBeenCalledOnce();
+    } finally {
+      intercept.mockRestore();
+    }
+  });
+
   it("keeps an expired runtime while a turn holds it, then prunes after release", async () => {
     const remove = install();
     {
