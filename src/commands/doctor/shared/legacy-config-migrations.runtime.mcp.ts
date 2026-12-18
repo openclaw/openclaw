@@ -37,7 +37,7 @@ function hasMcpServerLegacyAliases(server: Record<string, unknown>): boolean {
   );
 }
 
-function migrateMcpServers(servers: unknown, pathPrefix: string, changes: string[]): void {
+function migrateMcpServers(servers: unknown, changes: string[]): void {
   const records = getRecord(servers);
   if (!records) {
     return;
@@ -46,10 +46,13 @@ function migrateMcpServers(servers: unknown, pathPrefix: string, changes: string
     if (!isRecord(entry)) {
       continue;
     }
-    const normalized = migrateLegacyConfiguredMcpServer(entry);
+    const normalized = migrateLegacyConfiguredMcpServer(entry, (legacy, replacement, kept) => {
+      changes.push(
+        `MCP server settings now use ${replacement} instead of ${legacy}.${kept ? " The existing replacement setting was kept." : ""}`,
+      );
+    });
     if (!isDeepStrictEqual(normalized, entry)) {
       records[serverName] = normalized;
-      changes.push(`Canonicalized legacy aliases in ${pathPrefix}.${serverName}.`);
     }
   }
 }
@@ -78,11 +81,8 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_MCP: LegacyConfigMigrationSpec[] =
     apply: (raw, changes) => {
       const mcp = getRecord(raw.mcp);
       const nodeHostMcp = getRecord(getRecord(raw.nodeHost)?.mcp);
-      for (const [owner, path] of [
-        [mcp, "mcp.servers"],
-        [nodeHostMcp, "nodeHost.mcp.servers"],
-      ] as const) {
-        migrateMcpServers(owner?.servers, path, changes);
+      for (const owner of [mcp, nodeHostMcp]) {
+        migrateMcpServers(owner?.servers, changes);
       }
     },
   },

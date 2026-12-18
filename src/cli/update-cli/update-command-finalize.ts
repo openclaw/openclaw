@@ -494,6 +494,7 @@ async function updateFinalizeCommandInternal(
       { restore: (result) => restoreMaintenance(result.configSnapshot.config) },
     );
     const pluginUpdate = completedPluginUpdate.pluginUpdate;
+    lifecycle.recordPluginConfigChanges(pluginUpdate.configChanges ?? []);
     lifecycle.recordWarnings(collectPostCorePluginAdvisories(pluginUpdate), "plugins");
     const { configSnapshot } = completedPluginUpdate;
     const completionBudget = lifecycle.budget("completionCache");

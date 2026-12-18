@@ -36,6 +36,7 @@ import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
 import { createUpdateRun, finishUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import * as updateRunWrites from "../infra/update-run-write.async.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
@@ -132,6 +133,7 @@ it("retries config repair after trial rollback and records trial convergence at 
       const authored = JSON.stringify(cfg);
       fs.writeFileSync(state.configPath, authored);
       const planning = vi.spyOn(automaticConfigRepair, "planAutomaticConfigRepair");
+      const historyWrites = vi.spyOn(updateRunWrites, "recordUpdateRunStepAsync");
       const snapshot = await createConfigIO({
         env: state.env,
         configPath: state.configPath,
@@ -168,19 +170,16 @@ it("retries config repair after trial rollback and records trial convergence at 
       expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
       const migration =
         "Set agents.defaults.model.primary to openai/gpt-6-astra: the model earlier releases ran when no model was configured.";
-      const recorded = getUpdateRun(run.runId)!;
-      expect(recorded.steps).toContainEqual(
-        expect.objectContaining({
-          status: "completed",
-          configChange: { kind: "migration", message: migration },
-        }),
-      );
+      const recorded = getUpdateRun(run.runId, {}, true)!;
+      expect(historyWrites).toHaveBeenCalledTimes(1);
+      expect(recorded.configMigrations).toContainEqual({ kind: "migration", message: migration });
       const migrated = fs.readFileSync(state.configPath, "utf8");
       const readsAfterMigration = readSnapshot.mock.calls.length;
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
       expect(readSnapshot).toHaveBeenCalledTimes(readsAfterMigration + 1);
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(migrated);
-      expect(getUpdateRun(run.runId)?.steps).toEqual(recorded.steps);
+      expect(getUpdateRun(run.runId, {}, true)?.steps).toEqual(recorded.steps);
+      expect(historyWrites).toHaveBeenCalledTimes(1);
       expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
       const manifest = JSON.parse(
         fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"),
@@ -200,7 +199,7 @@ it("retries config repair after trial rollback and records trial convergence at 
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       await writeTrial({ ...pending, phase: "rolled-back" }, prefix);
       finishUpdateRun(run.runId, { status: "rolled-back", reason: "candidate failed" });
-      expect(renderUpdateRunSummary(getUpdateRun(run.runId)!)).not.toContain(migration);
+      expect(renderUpdateRunSummary(getUpdateRun(run.runId, {}, true)!)).not.toContain(migration);
       const retryRun = createUpdateRun({ trigger: "cli" });
       await closeOpenClawStateDatabaseAsync();
       const retryTarget = path.join(prefix, "releases", "candidate-retry", "openclaw");
@@ -226,7 +225,7 @@ it("retries config repair after trial rollback and records trial convergence at 
       await writeTrial({ ...retry, phase: "committed" }, prefix);
       await recordCommittedTrialConvergence();
       finishUpdateRun(retryRun.runId, { status: "succeeded" });
-      expect(renderUpdateRunSummary(getUpdateRun(retryRun.runId)!)).toContain(migration);
+      expect(renderUpdateRunSummary(getUpdateRun(retryRun.runId, {}, true)!)).toContain(migration);
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
       expect(planning).toHaveBeenCalledTimes(3);

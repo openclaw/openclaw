@@ -50,6 +50,14 @@ function ensureTable(
   ensure(database);
 }
 
+export function ensureUpdateRunConfigMigrationsSchema(database: EngineConnection): void {
+  if (isPostgresSqlConnection(database)) {
+    ensureStatePostgresFragment(database, "update_runs");
+    return;
+  }
+  ensureColumn(database, "update_runs", "config_migrations_json TEXT");
+}
+
 export function ensureRepositoryWorkspacePendingResultSchema(database: EngineConnection): void {
   const table = "worker_workspace_pending_results";
   if (tableHasColumn(database, table, "repository_workspace_id")) {

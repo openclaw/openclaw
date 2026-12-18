@@ -1,3 +1,4 @@
+import { ensureUpdateRunConfigMigrationsSchema } from "../state/openclaw-state-db-schema-additive.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { UPDATE_RUN_DRIVER_LIMIT } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
@@ -44,6 +45,7 @@ import {
 } from "./update-run-owed-step.js";
 import {
   decodeRun,
+  UPDATE_RUN_METADATA_COLUMNS,
   hasStoredUpdateRecovery,
   readUpdateRunRecord as readRun,
 } from "./update-run-read.kernel.js";
@@ -156,7 +158,7 @@ export function createUpdateRun(
           db,
           getNodeSqliteKysely<LedgerDatabase>(db)
             .selectFrom("update_runs")
-            .selectAll()
+            .select(UPDATE_RUN_METADATA_COLUMNS)
             .where("status", "=", "running")
             .limit(2),
         ).rows;
@@ -175,6 +177,9 @@ export function createUpdateRun(
           finishUpdateRunRecord(previous, { status: "failed", reason: "superseded" });
           persistRun(db, previous, options);
         }
+      }
+      if (initial.configMigrations !== undefined) {
+        ensureUpdateRunConfigMigrationsSchema(db);
       }
       const admittedRow = encodeRun(recordRecovery(decodeRun(row)), options);
       executeSqliteQuerySync(
@@ -461,7 +466,7 @@ export function reconcilePackageOwnerRefusal(
       const query = getNodeSqliteKysely<LedgerDatabase>(db).selectFrom("update_runs");
       const latest = executeSqliteQueryTakeFirstSync(
         db,
-        query.selectAll().orderBy("created_at_ms", "desc").orderBy("run_id", "desc").limit(1),
+        query.select(UPDATE_RUN_METADATA_COLUMNS).orderBy("created_at_ms", "desc").orderBy("run_id", "desc").limit(1),
       );
       if (
         !latest ||

@@ -659,6 +659,7 @@ it.each(["unrelated", "same-value", "conflict", "include"])(
         await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
       ).toEqual(change === "conflict" ? {} : { fixture: { source: "archive" } });
       if (change === "conflict") {
+        expect(result.configChanges ?? []).toEqual([]);
         expect(result.warnings).toContainEqual(
           expect.objectContaining({
             reason: "plugin-config-conflict",
@@ -789,6 +790,9 @@ it.each(["records only", "records and config", "unchanged"] as const)(
         shape === "unchanged"
           ? undefined
           : [{ pluginId: "next", installHash: hashStableJson(persisted?.next) }],
+      );
+      expect(result.configChanges?.filter((change) => change.kind === "migration") ?? []).toEqual(
+        shape === "records and config" ? [{ kind: "migration", message: "Enabled fixture next." }] : [],
       );
       if (shape === "records and config") {
         const saved = (await readConfigFileSnapshot()).sourceConfig;

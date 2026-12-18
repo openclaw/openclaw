@@ -5,7 +5,7 @@ import {
   readUpdateRunRecord as readRun,
 } from "./update-run-read.kernel.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
-import { updateRunLedgerSchema as schema } from "./update-run-write.js";
+import { updateRunLedgerSchema as schema, updateRunSchemaCompatibility } from "./update-run-write.js";
 
 export function captureCompletedUpdateRun(
   runId: string,
@@ -19,11 +19,11 @@ export function captureCompletedUpdateRun(
       if (hasStoredUpdateRecovery(db, runId)) {
         return undefined;
       }
-      const record = readRun(db, runId);
+      const record = readRun(db, runId, true);
       assertCurrent();
       return record?.status === "succeeded" && record.phase === "finished" ? record : undefined;
     },
     options,
-    { schemaSql: schema, operationLabel: "update.run" },
+    { schemaSql: schema, schemaCompatibility: updateRunSchemaCompatibility, operationLabel: "update.run" },
   );
 }

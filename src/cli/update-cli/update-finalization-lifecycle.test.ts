@@ -58,7 +58,7 @@ function finalization(timeoutMs: number | undefined, json = false, attach = true
   if (attach) {
     runId = lifecycle.attachLedger();
   }
-  const read = () => getUpdateRun((runId ??= listUpdateRuns()[0]!.runId))!;
+  const read = () => getUpdateRun((runId ??= listUpdateRuns()[0]!.runId), {}, true)!;
   function hold(phase: Parameters<typeof lifecycle.run>[0]) {
     const work = createDeferredCore();
     const entered = createDeferredCore();
@@ -293,12 +293,7 @@ it("preserves Doctor duration and section diagnostics in run history", () => {
       ),
     ),
   );
-  expect(run.steps).toContainEqual(
-    expect.objectContaining({
-      status: "completed",
-      configChange: { kind: "migration", message },
-    }),
-  );
+  expect(run.configMigrations).toContainEqual({ kind: "migration", message });
   expect(renderUpdateRunSummary(run)).not.toContain(message);
   ledger.finishUpdateRun(run.runId, { status: "succeeded" });
   expect(renderUpdateRunSummary(read())).toContain(message);

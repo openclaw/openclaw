@@ -216,12 +216,12 @@ export type OpenClawStateReadCommand =
       input: RepositoryGitHubPublicationReceiptTarget;
     }
   | { type: "audit.run.inspect"; input: ExecutionIdentityInspectionQuery }
-  | { type: "updateRuns.get"; runId: string }
+  | { type: "updateRuns.get"; runId: string; includeConfigMigrations?: boolean }
   | { type: "updateRuns.list"; input: UpdateRunListInput }
   | { type: "updateRuns.interruptedCandidate" }
   | UpdateRunAdmissionReadCommand
-  | { type: "updateRuns.status" }
-  | { type: "updateRuns.historyStatus" }
+  | { type: "updateRuns.status"; includeConfigMigrations?: boolean }
+  | { type: "updateRuns.historyStatus"; includeConfigMigrations?: boolean }
   | { type: "worktrees.cleanupState" }
   | { type: "workerPlacements.changeSnapshot"; profileIds?: string[] }
   | { type: "nodeHost.config" }

@@ -224,6 +224,7 @@ async function runPostCorePluginConvergenceWithLease(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
   let config = recovered.config;
+  const configChanges = [...recovered.changes];
   const updatedPluginIds = recordsBeforeRepair
     ? Object.keys(records).filter(
         (id) => artifactKey(records[id]) !== artifactKey(recordsBeforeRepair[id]),
@@ -244,6 +245,7 @@ async function runPostCorePluginConvergenceWithLease(
         keepMigratedOnWarning: true,
       });
       config = migration.config;
+      configChanges.push(...migration.changes);
       // A plugin whose migration fails keeps its settings; the others still migrate.
       for (const message of migration.warnings) {
         const pluginId = updatedPluginIds.find((id) => message.startsWith(`Plugin "${id}" `));
@@ -263,10 +265,6 @@ async function runPostCorePluginConvergenceWithLease(
   }
   // A new install whose required settings are absent stays off, as with
   // `openclaw plugins install`; otherwise the next start refuses the saved config.
-  const configChanges = [...recovered.changes];
-  if (config !== recovered.config) {
-    configChanges.push("Updated plugin settings for the new plugin versions.");
-  }
   const newPluginIds = (repair.repairedPluginIds ?? []).filter(
     (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
   );

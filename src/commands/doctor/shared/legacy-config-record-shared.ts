@@ -24,15 +24,15 @@ export function visitAgentEntries(
   if (isRecord(agents?.entries)) {
     for (const [agentId, entry] of Object.entries(agents.entries)) {
       if (!isBlockedObjectKey(agentId) && isRecord(entry)) {
-        visitor(entry, `agents.entries.${agentId}`);
+        visitor(entry, "agents.entries.*");
       }
     }
     return;
   }
   if (Array.isArray(agents?.list)) {
-    agents.list.forEach((entry, index) => {
+    agents.list.forEach((entry) => {
       if (isRecord(entry) && !(typeof entry.id === "string" && isBlockedObjectKey(entry.id))) {
-        visitor(entry, `agents.list[${index}]`);
+        visitor(entry, "agents.list[]");
       }
     });
   }
@@ -61,8 +61,8 @@ export function deleteRetiredPath(
   }
   if (key === "*") {
     let changed = false;
-    for (const [entry, value] of Object.entries(owner)) {
-      changed = deleteRetiredPath(value, rest, removed, `${prefix}${entry}.`) || changed;
+    for (const value of Object.values(owner)) {
+      changed = deleteRetiredPath(value, rest, removed, `${prefix}*.`) || changed;
     }
     return changed;
   }
@@ -101,9 +101,9 @@ export function visitChannelEntries(
   if (!isRecord(channel.accounts)) {
     return;
   }
-  for (const [accountId, account] of Object.entries(channel.accounts)) {
+  for (const account of Object.values(channel.accounts)) {
     if (isRecord(account)) {
-      visitor(account, `channels.${channelId}.accounts.${accountId}`);
+      visitor(account, `channels.${channelId}.accounts.*`);
     }
   }
 }

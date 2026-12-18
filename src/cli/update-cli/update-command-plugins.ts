@@ -27,6 +27,8 @@ import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { readPackageVersion } from "../../infra/package-json.js";
 import { comparePackageUpdateVersions } from "../../infra/package-update-utils.js";
 import { resolveRegistryUpdateChannel, type UpdateChannel } from "../../infra/update-channels.js";
+import { getUpdateDoctorConfigCapture } from "../../infra/update-doctor-config-capture.js";
+import { captureUpdateDoctorConfigWrites, recordUpdateDoctorConfigMigration, type DoctorConfigCapture } from "../../infra/update-doctor-result.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery-types.js";
 import { getLogger } from "../../logging/logger.js";
 import type { PluginCapabilityConsentHandler } from "../../plugins/capability-consent.js";
@@ -152,7 +154,16 @@ export async function updatePluginsAfterCoreUpdate(params: {
     let result: PostCorePluginUpdateResult;
     const stage = { publishing: false };
     try {
-      result = await updatePluginsAfterCoreUpdateWithLease(owned, lease, publication, stage);
+      const update = async (capture: DoctorConfigCapture) => {
+        const previous = new Set(capture.configChanges.map((change) => JSON.stringify(change)));
+        const updated = await updatePluginsAfterCoreUpdateWithLease(owned, lease, publication, stage);
+        const configChanges = capture.configChanges.filter((change) => !previous.has(JSON.stringify(change)));
+        return { ...updated, ...(configChanges.length ? { configChanges } : {}) };
+      };
+      const capture = getUpdateDoctorConfigCapture();
+      result = capture
+        ? await update(capture)
+        : await captureUpdateDoctorConfigWrites(params.configSnapshot.path, update);
     } catch (error) {
       await settlePluginInstallTransactions(transactions, "rollback", { error }, assertCurrent);
       const configConflict =
@@ -610,9 +621,12 @@ async function updatePluginsAfterCoreUpdateWithLease(
         },
       });
     }
-    if (!params.json) {
+    if (!recordsOnly) {
       for (const change of convergence.configChanges) {
-        runtime.log(theme.muted(change));
+        recordUpdateDoctorConfigMigration(change);
+        if (!params.json) {
+          runtime.log(theme.muted(change));
+        }
       }
     }
     params.assertCurrent?.();

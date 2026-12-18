@@ -11,7 +11,7 @@ import type { EngineConnection } from "./sql-connection.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
 import type { UpdateRunLedgerOptions } from "./update-run-codec.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
-import { updateRunLedgerSchema } from "./update-run-write.js";
+import { updateRunLedgerSchema, updateRunSchemaCompatibility } from "./update-run-write.js";
 
 export class UpdateRunAdmissionBusyError extends Error {
   readonly reason = "update-ledger-busy";
@@ -48,6 +48,7 @@ export function runUpdateRunAdmission<T>(
         options,
         {
           schemaSql: updateRunLedgerSchema,
+          schemaCompatibility: updateRunSchemaCompatibility,
           operationLabel: "update.run",
           busyTimeoutMs: options.busyTimeoutMs,
           initializeAdditiveSchema: true,

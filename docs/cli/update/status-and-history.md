@@ -232,6 +232,12 @@ the outcome. An external supervisor's native update keeps the run ID from its
 `update migrate` receipt. It is recorded as a succeeded CLI run, starting at
 migration, when the supervisor accepts the release and runs `update finish`.
 Retrying `update finish` keeps that one record.
+
+Successful summaries explain recorded settings migrations. Core success does not
+wait for plugin maintenance. Plugin settings changes appear in status after they
+finish, without a second completion notice. An already-running older CLI keeps
+its original output. Use the updated CLI's `openclaw update status` to read the
+retained explanations.
 Post-core finalization children report back to their parent without
 creating a separate update run, including when an older updater cannot forward
 a run ID.

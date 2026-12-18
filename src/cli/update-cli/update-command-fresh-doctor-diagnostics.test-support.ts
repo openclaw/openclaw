@@ -15,7 +15,7 @@ import { readReleasedTriageUpdateFailure } from "../../commands/triage-update.re
 import type { UpdateDoctorConfigChange } from "../../infra/update-doctor-config.js";
 import { UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV } from "../../infra/update-doctor-result.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
-import { updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
+import { projectUpdateRunResultSteps } from "../../infra/update-run-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { CommandOptions } from "../../process/exec.js";
@@ -99,12 +99,12 @@ export function registerFreshDoctorDiagnosticTests({
         expect(onDoctorStep).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ name: `${phase} doctor`, exitCode: 0, configChanges }),
         );
-        const steps = updateRunStepsFromResultStep(onDoctorStep.mock.calls[0]![0]);
-        expect(renderUpdateRunSummary({ status: "succeeded", reason: null, steps })).toContain(
+        const receipt = projectUpdateRunResultSteps({ steps: [] }, [onDoctorStep.mock.calls[0]![0]]);
+        expect(renderUpdateRunSummary({ status: "succeeded", reason: null, ...receipt })).toContain(
           "Moved legacy heartbeat settings to Automations.",
         );
         expect(
-          renderUpdateRunSummary({ status: "rolled-back", reason: null, steps }),
+          renderUpdateRunSummary({ status: "rolled-back", reason: null, ...receipt }),
         ).not.toContain("Moved legacy heartbeat settings to Automations.");
         expect(vi.mocked(defaultRuntime.error).mock.calls).toEqual([
           [captured.stdout.trimEnd()],

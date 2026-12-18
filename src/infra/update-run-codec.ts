@@ -5,7 +5,8 @@ import { resolveStateDir } from "../config/paths.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
-import type { UpdateRuns } from "../state/openclaw-state-db.generated.js";
+import type { UpdateRunRow } from "./update-run-read.kernel.js";
+import { UpdateRunConfigMigrationsSchema } from "./update-doctor-config-schema.js";
 import { parseDoctorRetirementWideningLine } from "./doctor-progress.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
 import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
@@ -387,7 +388,7 @@ function boundedOriginJsonWithNamespaces(origin: UpdateRunRecord["origin"]): str
   return `{${[identities.slice(1, -1), boundedDiagnostics.slice(1, -1)].filter(Boolean).join(",")}}`;
 }
 
-export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOptions): UpdateRuns {
+export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOptions): UpdateRunRow {
   const env = options.env ?? process.env;
   const roots: [string | undefined, string][] = [
     [resolveRequiredHomeDir(env), "~"],
@@ -431,10 +432,18 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
     windowsUserSid,
     ...originDiagnostics
   } = input.origin;
+  const redact = (value: string) => {
+    let text = redactSensitiveText(value, { mode: "tools" });
+    for (const [pattern, replacement] of redactPaths) {
+      text = text.replace(pattern, () => replacement);
+    }
+    return text;
+  };
+  const { configMigrations, ...boundedInput } = input;
   const record = UpdateRunRecordSchema.parse(
     mapJsonText(
       {
-        ...input,
+        ...boundedInput,
         origin: originDiagnostics,
         steps: input.steps.map((step) => ({
           ...step,
@@ -444,11 +453,7 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
         })),
       },
       (value, key) => {
-        let text = redactSensitiveText(value, { mode: "tools" });
-        for (const [pattern, replacement] of redactPaths) {
-          text = text.replace(pattern, () => replacement);
-        }
-        return truncateUtf16Safe(text, key === "stderrTail" ? 8192 : UPDATE_RUN_TEXT_LIMIT);
+        return truncateUtf16Safe(redact(value), key === "stderrTail" ? 8192 : UPDATE_RUN_TEXT_LIMIT);
       },
     ),
   );
@@ -479,6 +484,12 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
     before_json: boundedJson(record.before),
     after_json: boundedJson(record.after),
     steps_json: boundedStepsJson(record.steps),
+    ...(!configMigrations?.length ? {} : {
+      config_migrations_json: JSON.stringify([...new Map(
+        UpdateRunConfigMigrationsSchema.parse(mapJsonText(configMigrations, redact))
+          .map((change) => [change.message, change]),
+      ).values()]),
+    }),
     verification_json: boundedJson(record.verification),
     repair_json: boundedJson(record.repair),
     confirmed_at_ms: record.confirmedAtMs,

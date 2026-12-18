@@ -100,7 +100,7 @@ async function inspectUpdateStatus(
   const readRunStatus = async (): Promise<RunStatus> => {
     retainedRunStatus = await readUpdateRunStatusWithOwedSteps((status) => {
       retainedRunStatus = status;
-    });
+    }, !opts.json);
     return retainedRunStatus;
   };
   const deadline = performance.now() + timeoutMs;

@@ -73,6 +73,7 @@ export function isKnownCliMcpTypeAlias(value: unknown): boolean {
 
 export function canonicalizeConfiguredMcpServer(
   server: Record<string, unknown>,
+  reportMigration?: (legacy: string, replacement: string, kept: boolean) => void,
 ): Record<string, unknown> {
   const next = { ...server };
   const transportAlias = resolveOpenClawMcpTransportAlias(next.type);
@@ -80,6 +81,7 @@ export function canonicalizeConfiguredMcpServer(
     next.transport = transportAlias;
   }
   if (isKnownCliMcpTypeAlias(next.type)) {
+    reportMigration?.("type", transportAlias ? "transport" : "command (stdio transport)", typeof server.transport === "string");
     delete next.type;
   }
   for (const [legacy, canonical, type] of [
@@ -92,15 +94,22 @@ export function canonicalizeConfiguredMcpServer(
     if (typeof next[legacy] === type && typeof next[canonical] !== type) {
       next[canonical] = next[legacy];
     }
+    if (Object.hasOwn(next, legacy)) {
+      reportMigration?.(legacy, canonical, typeof server[canonical] === type);
+    }
     delete next[legacy];
   }
-  const codex = isRecord(next.codex) ? { ...next.codex } : undefined;
+  const originalCodex = isRecord(server.codex) ? server.codex : undefined;
+  const codex = originalCodex ? { ...originalCodex } : undefined;
   if (codex) {
     if (
       typeof codex.defaultToolsApprovalMode !== "string" &&
       typeof codex.default_tools_approval_mode === "string"
     ) {
       codex.defaultToolsApprovalMode = codex.default_tools_approval_mode;
+    }
+    if (Object.hasOwn(codex, "default_tools_approval_mode")) {
+      reportMigration?.("codex.default_tools_approval_mode", "codex.defaultToolsApprovalMode", typeof originalCodex?.defaultToolsApprovalMode === "string");
     }
     delete codex.default_tools_approval_mode;
     next.codex = codex;
@@ -110,12 +119,14 @@ export function canonicalizeConfiguredMcpServer(
 
 export function migrateLegacyConfiguredMcpServer(
   server: Record<string, unknown>,
+  reportMigration?: (legacy: string, replacement: string, kept: boolean) => void,
 ): Record<string, unknown> {
-  const next = canonicalizeConfiguredMcpServer(server);
+  const next = canonicalizeConfiguredMcpServer(server, reportMigration);
   if (typeof next.disabled === "boolean") {
     if (typeof next.enabled !== "boolean") {
       next.enabled = !next.disabled;
     }
+    reportMigration?.("disabled", typeof server.enabled === "boolean" ? "enabled" : "enabled (the inverse boolean)", typeof server.enabled === "boolean");
     delete next.disabled;
   }
   for (const [alias, canonical] of MCP_SERVER_TIMEOUT_ALIASES) {
@@ -131,6 +142,7 @@ export function migrateLegacyConfiguredMcpServer(
     ) {
       next[canonical] = value * 1_000;
     }
+    reportMigration?.(alias, `${canonical} (milliseconds)`, server[canonical] !== undefined);
     delete next[alias];
   }
   return next;

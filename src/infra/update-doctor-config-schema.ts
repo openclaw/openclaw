@@ -11,6 +11,8 @@ export const UpdateDoctorConfigChangeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("migration"), message: z.string() }),
 ]);
 
+export const UpdateRunConfigMigrationsSchema = z.array(UpdateDoctorConfigChangeSchema.options[1]);
+
 export const UpdateDoctorConfigWriteRefusalSchema = z.object({
   reason: z.string(),
   message: z.string(),

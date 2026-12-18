@@ -7,6 +7,7 @@ type LazyColumn = readonly [
 ];
 
 const lazyColumns = [
+  ["update_runs", "config_migrations_json", "TEXT", true],
   ["workspace_setup_state", "bootstrap_deferred", "INTEGER", true],
   ["agent_deletion_journal", "phase", "TEXT", true],
   ["agent_database_leases", "provenance", "TEXT", true],

@@ -208,6 +208,7 @@ export async function finishAlreadyCurrentUpdate(
     );
     const beforeRepair = configSnapshot;
     if (plan) {
+      const repairStartedAt = Date.now();
       await params.opts.run?.captureOriginal?.();
       assertCurrent();
       configSnapshot = await withOwnedManagedUpdateEnv(env, () =>
@@ -225,6 +226,16 @@ export async function finishAlreadyCurrentUpdate(
           ),
         ),
       );
+      if (configSnapshot.valid && beforeRepair.raw !== configSnapshot.raw && plan.changes.length) {
+        result.steps.push({
+          name: "config migration",
+          command: "openclaw doctor",
+          cwd: params.root,
+          durationMs: Date.now() - repairStartedAt,
+          exitCode: 0,
+          configChanges: plan.changes.map((message) => ({ kind: "migration", message })),
+        });
+      }
     }
     if (!configSnapshot.valid) {
       throw new Error("Update refused: the selected configuration is still invalid.");

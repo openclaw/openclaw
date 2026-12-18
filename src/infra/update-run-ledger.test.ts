@@ -381,13 +381,10 @@ describe("update run ledger", () => {
   it("bounds Doctor evidence before ledger validation without changing full messages", () => {
     const options = isolatedOptions();
     const run = createUpdateRun({ trigger: "cli" }, options);
-    const changes: NonNullable<UpdateStepResult["configChanges"]> = [
-      { kind: "key", key: "k".repeat(2048) },
-      ...Array.from({ length: 40 }, (_, index) => ({
-        kind: "migration" as const,
-        message: `${index}: ${"🤖".repeat(2000)}`,
-      })),
-    ];
+    const changes: NonNullable<UpdateStepResult["configChanges"]> = Array.from({ length: 40 }, (_, index) => ({
+      kind: "key" as const,
+      key: `${index}:${"k".repeat(2048)}`,
+    }));
     const original = structuredClone(changes);
     const steps = updateRunStepsFromResultStep({
       name: "openclaw doctor",
@@ -462,7 +459,7 @@ describe("update run ledger", () => {
         },
         options,
       );
-      const retained = getUpdateRun(run.runId, options);
+      const retained = getUpdateRun(run.runId, options, true);
       expect(retained).toBeDefined();
       if (!retained) {
         throw new Error("Missing retained update run");
@@ -470,7 +467,8 @@ describe("update run ledger", () => {
       if (outcome === "committed") {
         expect(
           retained.steps.flatMap((entry) => (entry.configChange ? [entry.configChange] : [])),
-        ).toEqual(step.configChanges);
+        ).toEqual(step.configChanges?.filter((change) => change.kind === "key"));
+        expect(retained.configMigrations).toEqual(step.configChanges?.filter((change) => change.kind === "migration"));
       } else {
         expect(
           retained.steps.find((entry) => entry.step === step.name)?.configWriteRefusal,

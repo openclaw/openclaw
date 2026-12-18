@@ -33,7 +33,7 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
-import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
+import { finishUpdateRunRecord, toPublicUpdateRun, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -451,7 +451,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     throw error;
   }
   if (opts.json) {
-    defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });
+    defaultRuntime.writeJson(record ? toPublicUpdateRun(record) : { status: "unknown", runId: request?.runId });
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||
@@ -712,7 +712,12 @@ async function followRun(
       if (record) {
         logProgress(record);
         if (record.status !== "running") {
-          return record;
+          try {
+            return (await getUpdateRunAsync(runId, {}, true)) ?? record;
+          } catch {
+            defaultRuntime.error("The update finished, but its settings history could not be read.");
+            return record;
+          }
         }
       }
       await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
@@ -792,7 +797,7 @@ async function updateWithoutGateway(
       throw error;
     });
   }
-  return await getUpdateRunAsync(runId);
+  return await getUpdateRunAsync(runId, {}, true);
 }
 
 function isPendingActivation(record: UpdateRunRecord | undefined) {

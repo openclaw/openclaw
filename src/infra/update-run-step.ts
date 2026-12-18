@@ -1,5 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatUpdateDoctorConfigChange } from "./update-doctor-config.js";
+import type { UpdateRunStepInput } from "./update-run-mutation.types.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
 import {
   summarizeUpdateStepFailure,
@@ -65,7 +66,7 @@ export function isUpdatePostInstallVerificationDeferred(step: ResultStep): boole
   );
 }
 
-export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] {
+export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStepInput[] {
   const text = (value: string) => truncateUtf16Safe(value, UPDATE_RUN_TEXT_LIMIT);
   const failed = isFailedUpdateStep(step);
   const refusal = step.configWriteRefusal;
@@ -97,9 +98,11 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
       }
     : undefined;
   const warnings = step.warnings ?? (step.advisory ? [step.advisory.message] : []);
+  const migrations = step.configChanges?.filter((change) => change.kind === "migration");
   return [
     {
       step: text(step.name),
+      ...(migrations?.length ? { configChanges: migrations } : {}),
       status: failed ? "failed" : "completed",
       exitCode: step.exitCode,
       termination: step.termination,
@@ -138,22 +141,34 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
         detail: text(detail),
       })),
     ),
-    ...(step.configChanges ?? []).slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT).map((change, index) => {
-      const configChange =
-        change.kind === "key"
-          ? { kind: change.kind, key: text(change.key) }
-          : { kind: change.kind, message: text(change.message) };
-      return {
-        step: text(`doctor-config:${step.name}:${index}`),
-        status: "completed" as const,
-        detail: text(formatUpdateDoctorConfigChange(configChange)),
-        configChange,
-      };
-    }),
+    ...(step.configChanges ?? [])
+      .filter((change) => change.kind === "key")
+      .slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT)
+      .map((change, index) => {
+        const configChange = { kind: change.kind, key: text(change.key) };
+        return {
+          step: text(`doctor-config:${step.name}:${index}`),
+          status: "completed" as const,
+          detail: text(formatUpdateDoctorConfigChange(configChange)),
+          configChange,
+        };
+      }),
   ];
 }
 
-export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "steps">>(
+export function appendUpdateRunConfigMigrations(
+  record: Pick<UpdateRunRecord, "configMigrations">,
+  changes: UpdateRunStepInput["configChanges"],
+): void {
+  const migrations = changes?.filter((change) => change.kind === "migration");
+  if (migrations?.length) {
+    record.configMigrations = [...new Map(
+      [...(record.configMigrations ?? []), ...migrations].map((change) => [change.message, change]),
+    ).values()];
+  }
+}
+
+export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "steps" | "configMigrations">>(
   record: T,
   additionalSteps: readonly UpdateStepResult[],
 ): T {
@@ -168,13 +183,13 @@ export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "ste
       }
     }
     for (const projected of updateRunStepsFromResultStep(step)) {
-      steps.set(projected.step, projected);
+      const { configChanges: _configChanges, ...diagnostic } = projected;
+      steps.set(projected.step, diagnostic);
     }
   }
-  return {
-    ...record,
-    steps: [...steps.values()],
-  };
+  const projected = { ...record, steps: [...steps.values()] };
+  appendUpdateRunConfigMigrations(projected, additionalSteps.flatMap((step) => step.configChanges ?? []));
+  return projected;
 }
 
 export function updateRunWarningMessages(steps: readonly UpdateRunStep[]): string[] {

@@ -7,6 +7,7 @@ import {
   readDeferredPluginMigrationsAsync,
   withDeferredPluginConfigCompletion,
 } from "../../../infra/deferred-plugin-migrations.js";
+import { recordUpdateDoctorConfigMigration } from "../../../infra/update-doctor-config-capture.js";
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-contract-artifact.js";
 import {
@@ -108,20 +109,21 @@ export async function preparePluginUpdateConfigMigration(params: {
         ),
       ];
       if (migrated.changes.length === 0 && selectedPending.length === 0) {
-        return { config: params.config, selectedIds, selectedPending, inspected, warnings };
+        return { config: params.config, changes: [], selectedIds, selectedPending, inspected, warnings };
       }
       const config = restoreDoctorConfigReferences(
         contracts,
         migrated.config,
         prepareDoctorConfigReferenceSource(params.snapshot),
       );
-      return { config, selectedIds, selectedPending, inspected, warnings };
+      return { config, changes: migrated.changes, selectedIds, selectedPending, inspected, warnings };
     });
     params.assertCurrent();
-    const { config, selectedIds, selectedPending, inspected, warnings } = prepared;
+    const { config, changes, selectedIds, selectedPending, inspected, warnings } = prepared;
     let activationWarning: string | undefined;
     return {
       config,
+      changes,
       warnings,
       deferredPluginMigrations: pending,
       changed: selectedPending.length > 0 || !isDeepStrictEqual(config, params.config),
@@ -210,18 +212,21 @@ export async function preparePluginUpdateConfigMigration(params: {
             .map((entry) => entry.pluginId);
         });
         params.assertCurrent();
-        if (resolvedPluginIds.length === 0) {
-          return await commit();
+        const result = resolvedPluginIds.length === 0
+          ? await commit()
+          : await withDeferredPluginConfigCompletion(
+              {
+                configPath: params.snapshot.path,
+                expectedPending: pending,
+                resolvedPluginIds,
+                assertCurrent: params.assertCurrent,
+              },
+              commit,
+            );
+        for (const message of changes) {
+          recordUpdateDoctorConfigMigration(message);
         }
-        return await withDeferredPluginConfigCompletion(
-          {
-            configPath: params.snapshot.path,
-            expectedPending: pending,
-            resolvedPluginIds,
-            assertCurrent: params.assertCurrent,
-          },
-          commit,
-        );
+        return result;
       },
     };
   } catch (error) {

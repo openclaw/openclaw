@@ -1,3 +1,7 @@
+import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
+import { recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { beginDoctorMaintenance } from "../commands/doctor-maintenance.js";
 import { retainCurrentDeferredUpdateWarnings } from "../infra/deferred-update-warnings.js";
 import { resolveDoctorUpdateRun } from "../infra/update-deferred-model-retirement.js";
@@ -34,6 +38,21 @@ export async function publishDoctorUpdateResult(params: {
   updateResult.capture.warnings = warnings;
   if (!updateResult.resultPath) {
     return;
+  }
+  const env = healthContext?.env ?? process.env;
+  const runId = env[UPDATE_RUN_ID_ENV]?.trim();
+  if (runId && updateResult.capture.configChanges.some((change) => change.kind === "migration")) {
+    try {
+      await recordUpdateRunStepAsync(runId, {
+        step: "doctor-config:openclaw doctor", status: "completed",
+        configChanges: updateResult.capture.configChanges,
+      }, { env, context: captureOpenClawStateWorkerContext({ env }) });
+    } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      createSubsystemLogger("update").warn("Settings changes could not be saved to update history.");
+    }
   }
   const outcome = { ...doctorResult };
   delete outcome.warnings;

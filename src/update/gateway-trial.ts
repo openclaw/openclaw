@@ -7,7 +7,6 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
-import { updateRunStepsFromResultStep } from "../infra/update-run-step.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
@@ -41,13 +40,10 @@ export async function recordTrialConfigMigrations(
   }
   try {
     const context = captureOpenClawStateWorkerContext({ env });
-    for (const step of updateRunStepsFromResultStep({
-      name: "startup-config",
-      exitCode: 0,
+    await recordUpdateRunStepAsync(runId, {
+      step: "startup-config", status: "completed",
       configChanges: changes.map((message) => ({ kind: "migration", message })),
-    })) {
-      await recordUpdateRunStepAsync(runId, step, { env, context });
-    }
+    }, { env, context });
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
       throw error;

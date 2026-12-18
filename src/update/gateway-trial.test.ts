@@ -1073,7 +1073,11 @@ it.each([undefined, true, false])(
       outcome: { status: "succeeded", at: Date.now() },
     };
     const failed = acceptCapabilities === true;
+    const migration = "Moved the plugin listener from oldPort to listener.port. Existing listener settings were kept.";
+    const removal = "Removed the plugin’s legacy enable flag. The current enabled setting is unchanged.";
+    const historyWrites = vi.spyOn(writes, "recordUpdateRunStepAsync");
     const result = {
+      ...(acceptCapabilities === undefined ? {} : { configChanges: [{ kind: "migration", message: migration }, { kind: "migration", message: removal }] }),
       status: failed ? "warning" : "ok",
       changed: true,
       sync: {
@@ -1122,6 +1126,7 @@ it.each([undefined, true, false])(
       expect((await readTrial())?.reported).toBe(true);
       expect(notices).toEqual([{ runId: run.runId, kind: "finished", status: "succeeded" }]);
       expect(reload).not.toHaveBeenCalled();
+      expect(renderUpdateRunSummary(committed!)).not.toContain(migration);
       const [argv, commandOptions] = vi.mocked(runCommandWithTimeout).mock.calls[0]!;
       expect(argv).toEqual(expect.arrayContaining(["update", bootPlugins, "--json"]));
       expect(argv).not.toContain("--accept-capabilities");
@@ -1144,7 +1149,7 @@ it.each([undefined, true, false])(
       await Promise.all(backgroundWork);
       await work.drain();
     }
-    const maintained = await getUpdateRunAsync(run.runId, options);
+    const maintained = await getUpdateRunAsync(run.runId, options, true);
     expect(maintained).toMatchObject({
       status: "succeeded",
       phase: "finished",
@@ -1161,6 +1166,14 @@ it.each([undefined, true, false])(
     expect(await readTrial()).toMatchObject({ runId: "next-run", phase: "pending" });
     const summary = renderUpdateRunSummary(maintained!);
     const pluginStep = maintained?.steps.find(({ step }) => step === "plugins");
+    if (acceptCapabilities === undefined) {
+      expect(summary).not.toContain("Settings changed:");
+    } else {
+      expect(summary).toContain(migration);
+      expect(summary).toContain(removal);
+      expect(maintained?.configMigrations).toHaveLength(2);
+      expect(historyWrites.mock.calls.filter(([, input]) => input.configChanges?.some((change) => change.kind === "migration"))).toHaveLength(1);
+    }
     if (failed) {
       expect(pluginStep?.detail).toContain('Plugin "broken" requires capability consent.');
       expect(pluginStep?.detail).toContain("command with --accept-capabilities");

@@ -61,6 +61,11 @@ describe("legacy MCP server config migrate", () => {
       }),
       both: command({ ...current, codex: { defaultToolsApprovalMode: "auto", agents: ["main"] } }),
     });
+    const explanation = result.changes.join("\n");
+    expect(explanation).toMatch(/cwd.*workingDirectory/);
+    expect(explanation).toContain("existing replacement setting was kept");
+    expect(explanation).not.toContain("/legacy");
+    expect(explanation).not.toContain("legacy.key");
     expect(migrateLegacyConfigForTest(result.config)).toEqual({ config: null, changes: [] });
   });
 

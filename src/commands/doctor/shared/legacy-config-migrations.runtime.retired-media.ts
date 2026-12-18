@@ -210,7 +210,7 @@ export function stripRetiredTuningKnobs(raw: Record<string, unknown>, changes?: 
   });
   if (removed.length > 0) {
     changes?.push(
-      `Removed retired runtime tuning knobs: ${JSON.stringify(removed.join(", ")).slice(1, -1)}; built-in defaults now apply.`,
+      `OpenClaw now uses its built-in limits and defaults instead of these runtime overrides: ${JSON.stringify([...new Set(removed)].join(", ")).slice(1, -1)}.`,
     );
   }
   return removed.length > 0;

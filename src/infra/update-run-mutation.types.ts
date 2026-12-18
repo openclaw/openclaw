@@ -1,3 +1,4 @@
+import type { UpdateDoctorConfigChange } from "./update-doctor-config.js";
 import type { SqliteWorkerCommand } from "./sqlite-worker-contract.js";
 import type { PluginCohortRecoveryWriteBinding } from "./update-plugin-cohort-schema.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
@@ -35,6 +36,7 @@ export type UpdateRunPhasePatch = UpdateRunPatch & { step?: UpdateRunStep };
  * confirmed loading every target (gateway-trial.ts).
  */
 export type UpdateRunStepInput = UpdateRunStep & {
+  configChanges?: UpdateDoctorConfigChange[];
   reason?: string;
   settlePluginConvergence?: boolean;
 };

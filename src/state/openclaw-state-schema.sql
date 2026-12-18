@@ -1057,6 +1057,7 @@ CREATE TABLE IF NOT EXISTS update_runs (
   confirmed_at_ms INTEGER,
   finished_at_ms INTEGER,
   downtime_ms INTEGER,
+  config_migrations_json TEXT,
   CHECK ((status = 'running' AND phase != 'finished' AND finished_at_ms IS NULL) OR
     (status != 'running' AND phase = 'finished' AND finished_at_ms IS NOT NULL))
 ) STRICT;

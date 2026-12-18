@@ -16,6 +16,15 @@ import type {
 } from "./update-run-reconciliation.types.js";
 import { UPDATE_RECOVERY_KEY_PREFIX } from "./update-run-recovery-keys.js";
 import { UpdateRunRecordSchema } from "./update-run-schema.js";
+import { UpdateRunConfigMigrationsSchema } from "./update-doctor-config-schema.js";
+import type { UpdateRunRecord } from "./update-run-record.js";
+
+export type UpdateRunRow = Omit<UpdateRuns, "config_migrations_json"> & { config_migrations_json?: string | null };
+export const UPDATE_RUN_METADATA_COLUMNS = [
+  "run_id", "created_at_ms", "updated_at_ms", "trigger", "phase", "status", "reason",
+  "origin_json", "target_json", "before_json", "after_json", "steps_json",
+  "verification_json", "repair_json", "confirmed_at_ms", "finished_at_ms", "downtime_ms",
+] as const;
 
 const JSON_FIELDS = [
   "origin",
@@ -26,7 +35,7 @@ const JSON_FIELDS = [
   "verification",
   "repair",
 ] as const;
-export function decodeRun(row: UpdateRuns) {
+export function decodeRun(row: UpdateRunRow): UpdateRunRecord {
   const metadata = Object.fromEntries(
     JSON_FIELDS.map((field) => [field, JSON.parse(row[`${field}_json`])]),
   );
@@ -53,20 +62,26 @@ export function decodeRun(row: UpdateRuns) {
       record.verification.recovery.dataAtRisk = dataAtRisk;
     }
   }
-  return record;
+  return {
+    ...record,
+    ...(typeof row.config_migrations_json === "string"
+      ? { configMigrations: UpdateRunConfigMigrationsSchema.parse(JSON.parse(row.config_migrations_json)) }
+      : {}),
+  };
 }
 
-export function readUpdateRunRecord(db: EngineConnection, runId: string) {
+export function readUpdateRunRecord(db: EngineConnection, runId: string, includeConfigMigrations = false) {
   const query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
     .selectFrom("update_runs")
-    .selectAll()
     .where("run_id", "=", runId);
-  const row = executeSqliteQueryTakeFirstSync(db, query);
+  const row = includeConfigMigrations
+    ? executeSqliteQueryTakeFirstSync(db, query.selectAll())
+    : executeSqliteQueryTakeFirstSync(db, query.select(UPDATE_RUN_METADATA_COLUMNS));
   return row ? decodeRun(row) : undefined;
 }
 
-export function readActiveUpdateRun(db: EngineConnection) {
-  return readUpdateRuns(db, { limit: 1, active: true })[0];
+export function readActiveUpdateRun(db: EngineConnection, includeConfigMigrations = false) {
+  return readUpdateRuns(db, { limit: 1, active: true, includeConfigMigrations })[0];
 }
 
 export function readLatestUpdateRun(db: EngineConnection) {
@@ -94,6 +109,7 @@ export function readInterruptedUpdateCandidate(db: EngineConnection) {
 }
 
 export type UpdateRunListInput = {
+  includeConfigMigrations?: boolean;
   limit?: number;
   active?: boolean;
   succeeded?: boolean;
@@ -113,7 +129,7 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
   }
   let query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
     .selectFrom("update_runs")
-    .selectAll();
+    .select(UPDATE_RUN_METADATA_COLUMNS);
   if (input.active) {
     query = query.where("status", "=", "running");
   }
@@ -160,15 +176,14 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
       ]),
     );
   }
-  const runs = executeSqliteQuerySync(
-    db,
-    query
-      .orderBy("created_at_ms", "desc")
-      .orderBy("run_id", "desc")
-      .limit(Math.max(1, Math.min(100, Math.trunc(input.limit ?? 20)))),
-  ).rows.map(decodeRun);
+  const ordered = query.orderBy("created_at_ms", "desc").orderBy("run_id", "desc")
+    .limit(Math.max(1, Math.min(100, Math.trunc(input.limit ?? 20))));
+  const rows = input.includeConfigMigrations
+    ? executeSqliteQuerySync(db, ordered.clearSelect().selectAll()).rows
+    : executeSqliteQuerySync(db, ordered).rows;
+  const runs = rows.map(decodeRun);
   if (input.includeRunId && !runs.some((run) => run.runId === input.includeRunId)) {
-    const captured = readUpdateRunRecord(db, input.includeRunId);
+    const captured = readUpdateRunRecord(db, input.includeRunId, input.includeConfigMigrations);
     if (captured) {
       runs.push(captured);
     }
@@ -193,10 +208,10 @@ export function canReconcileUpdateRunCandidates(
   );
 }
 
-export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection) {
+export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection, includeConfigMigrations = false) {
   return {
-    activeRun: readActiveUpdateRun(db),
-    lastRun: readUpdateRuns(db, { limit: 1, excludeReason: "dry-run", started: true })[0],
+    activeRun: readActiveUpdateRun(db, includeConfigMigrations),
+    lastRun: readUpdateRuns(db, { limit: 1, excludeReason: "dry-run", started: true, includeConfigMigrations })[0],
     expiredRun: readUpdateRuns(db, { limit: 1, reason: LEGACY_UPDATE_RUN_EXPIRED_REASON })[0],
   };
 }

@@ -66,7 +66,7 @@ it("repairs an included legacy config without flattening and restores both autho
       assert.equal(fs.readFileSync(configPath, "utf8"), rootBytes);
       assert.deepEqual(JSON.parse(fs.readFileSync(includePath, "utf8")), { otel: {} });
       finishUpdateRun(run.runId, { status: "succeeded" }, { env });
-      assert.match(renderUpdateRunSummary(getUpdateRun(run.runId, { env })), /Removed unsupported diagnostics\.otel\.protocol "grpc"; use "http\/protobuf" with an OTLP\/HTTP collector\./);
+      assert.match(renderUpdateRunSummary(getUpdateRun(run.runId, { env }, true)), /Removed unsupported diagnostics\.otel\.protocol "grpc"; use "http\/protobuf" with an OTLP\/HTTP collector\./);
       await closeOpenClawStateDatabaseAsync();
       const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"));
       assert.deepEqual(manifest.files.filter(file => file.preimage !== null).map(file => file.live).sort(),

@@ -88,18 +88,23 @@ it("removes hook registrations while retaining canonical discovery", () => {
   expect(raw).toHaveProperty("hooks.internal", canonical);
 });
 
-it("removes a memory flush model override without changing the active fallback chain", () => {
+it("explains removed model and ignored switches while preserving their surviving settings", () => {
   const selection = { primary: "ollama/active", fallbacks: ["ollama/backup"] };
   const flush = { enabled: false, softThresholdTokens: 1234 };
   const raw = config({
     "agents.defaults.model": selection,
     "agents.defaults.compaction.memoryFlush": { ...flush, model: "ollama/retired-override" },
+    "commands.modelsWrite": true,
+    "commands.native": false,
   });
   expectIssue(raw, "agents.defaults.compaction.memoryFlush.model", "active session model");
   const result = applyAll(raw);
   expect(result.raw).toEqual({
     agents: { defaults: { model: selection, compaction: { memoryFlush: flush } } },
+    commands: { native: false },
   });
+  expect(result.changes.join("\n")).toMatch(/memoryFlush.model.*active session model.*fallback chain/);
+  expect(result.changes.join("\n")).toMatch(/commands.modelsWrite.*ignored.*no replacement/);
   expect(findLegacyConfigIssues(result.raw)).toEqual([]);
   expect(applyAll(result.raw).changes).toEqual([]);
 });

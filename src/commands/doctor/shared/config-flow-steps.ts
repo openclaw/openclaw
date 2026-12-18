@@ -198,7 +198,7 @@ export async function applyRetiredConfigStep(params: {
     fixHint: `Run "${params.doctorFixCommand}" to remove these keys.`,
   });
   const lines = [
-    ...unknown.removed.map((pathLocal) => `- ${pathLocal}`),
+    ...unknown.removed.map((pathLocal) => `Removed unrecognized setting ${pathLocal}. No replacement is defined.`),
     ...protectedAuth.repairs.map((change) => `- ${change}`),
   ];
   if (params.shouldRepair) {

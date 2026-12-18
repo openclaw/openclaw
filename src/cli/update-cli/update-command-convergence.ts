@@ -403,6 +403,16 @@ export async function convergeUpdatePlugins(params: {
               }
             : {}),
         };
+        if (postCorePluginUpdate?.configChanges?.length) {
+          resultWithPostUpdate.steps.push({
+            name: "plugins",
+            command: "openclaw plugins update",
+            cwd: postUpdateRoot,
+            durationMs: 0,
+            exitCode: 0,
+            configChanges: postCorePluginUpdate.configChanges,
+          });
+        }
         const failureFacts = postCorePluginUpdate
           ? collectPostCorePluginFailureFacts(postCorePluginUpdate)
           : [];

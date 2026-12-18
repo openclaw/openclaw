@@ -419,7 +419,7 @@ it.for([
         settings.token = settings.oldToken;
         if (!settings.path.startsWith("/")) settings.path = "/" + settings.path;
         delete settings.oldToken;
-        return { config, changes: ["Moved the token."] };`;
+        return { config, changes: ["Moved ${pluginId}.oldToken to ${pluginId}.token."] };`;
       const records = {
         broken: installPlugin(
           "broken",
@@ -486,7 +486,9 @@ it.for([
         updated: { enabled: true, config: migrated },
       });
       expect(result.configChanges).toEqual([
-        "Updated plugin settings for the new plugin versions.",
+        ...(!failure ? ["Moved broken.oldToken to broken.token."] : []),
+        "Moved renamed.oldToken to renamed.token.",
+        "Moved updated.oldToken to updated.token.",
       ]);
       expect(result.warnings).toEqual(
         failure

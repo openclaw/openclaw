@@ -1,3 +1,10 @@
+import fs from "node:fs/promises";
+import * as configFiles from "../../config/config.js";
+import { planLegacyConfigForUpdateChannel } from "../../commands/doctor/legacy-config-repair.js";
+import { createUpdateRun, finishUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
+import type { UpdateRunResult } from "../../infra/update-run-result.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import type { Trial } from "../../update/store.js";
@@ -183,3 +190,60 @@ it.each([
     expect(boundary.retire).not.toHaveBeenCalled();
   }
 });
+
+
+it.each(["committed", "unchanged", "refused"] as const)(
+  "retains only committed already-current setting repairs (%s)",
+  async (outcome) => {
+    await withOpenClawTestState({ label: "current-update-migration", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } }, async (state) => {
+      await state.writeConfig({
+        plugins: { enabled: false },
+        ...(outcome === "unchanged" ? {} : { gateway: { controlUi: { experimental: { claws: true } } } }),
+      });
+      const before = await fs.readFile(state.configPath, "utf8");
+      const prepared = await configFiles.readConfigFileSnapshotForWrite();
+      const plan = outcome === "unchanged" ? undefined : planLegacyConfigForUpdateChannel(prepared.snapshot, prepared.writeOptions);
+      if (outcome !== "unchanged") {
+        expect(plan?.changes.length).toBeGreaterThan(0);
+      }
+      const options = { env: state.env };
+      const run = createUpdateRun({ trigger: "cli" }, options);
+      boundary.contexts.mockResolvedValue({ foreground: true, services: new Map(), contexts: [{ env: state.env, configSnapshot: prepared.snapshot, legacyConfigPlan: plan }] });
+      boundary.finish.mockImplementation(async ({ result }: { result: UpdateRunResult }) => {
+        finishUpdateRun(run.runId, { status: result.status === "ok" ? "succeeded" : "skipped", reason: result.reason, diagnostics: { steps: result.steps } }, options);
+        return result;
+      });
+      if (outcome === "refused") {
+        vi.spyOn(configFiles, "replaceConfigFile").mockRejectedValueOnce(new Error("fixture write refused"));
+      }
+      const update = finishAlreadyCurrentUpdate({
+        managedServiceRootRedirect: null,
+        ...finishParams({
+          root: state.root,
+          configSnapshot: prepared.snapshot,
+          result: updateResult({ status: "skipped", mode: "git", reason: "already-current", before: { version: "2026.12.1" }, after: { version: "2026.12.1" } }),
+          opts: { yes: true, json: true },
+        }),
+        invocationCwd: state.root,
+        stop: vi.fn(),
+        refuseUpdate: vi.fn(),
+      });
+      if (outcome === "refused") {
+        await expect(update).rejects.toThrow("fixture write refused");
+        expect(boundary.finish).not.toHaveBeenCalled();
+      } else {
+        await update;
+      }
+      const retained = getUpdateRun(run.runId, options, true)!;
+      const summary = renderUpdateRunSummary(retained);
+      if (outcome === "committed") {
+        expect(summary).toContain("Settings changed:");
+        expect(summary).toMatch(/claws/i);
+        expect((await configFiles.readConfigFileSnapshot()).sourceConfig).not.toHaveProperty("gateway.controlUi.experimental.claws");
+      } else {
+        expect(summary).not.toContain("Settings changed:");
+        expect(await fs.readFile(state.configPath, "utf8")).toBe(before);
+      }
+    });
+  },
+);

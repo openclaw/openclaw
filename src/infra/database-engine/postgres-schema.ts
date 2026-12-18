@@ -142,6 +142,8 @@ export function postgresSchemaSql(
         ? fragment.tables.some((table) => tables.has(table))
         : fragment.activation === "version-additive",
     ) ?? [];
+  const optional = schema.postgresWithoutOptionalColumn;
+  const optionalFragment = schema.postgresFragments?.find((fragment) => optional && fragment.tables.includes(optional.table));
   const ordered = new Map<string, string>();
   const add = (fragment: (typeof active)[number]) => {
     if (ordered.has(fragment.id)) {
@@ -154,7 +156,7 @@ export function postgresSchemaSql(
       }
       add(dependency);
     }
-    ordered.set(fragment.id, fragment.sql);
+    ordered.set(fragment.id, optionalFragment?.id === fragment.id ? optional!.sql : fragment.sql);
   };
   active.forEach(add);
   const search = [schema.search, ...Object.values(schema.searchExtensions ?? {})].filter(
@@ -176,9 +178,8 @@ export function postgresSchemaSql(
       definition.mode !== "keyword-only" && Object.keys(definition.vector ?? {}).length > 0;
     return `;\n${ddl}`;
   });
-  const optional = schema.postgresWithoutOptionalColumn;
   const eager =
-    optional && catalog && !hasPostgresCatalogColumn(catalog, optional.table, optional.column)
+    optional && !optionalFragment && catalog && !hasPostgresCatalogColumn(catalog, optional.table, optional.column)
       ? optional.sql
       : schema.postgres;
   return [eager ?? "", ...ordered.values(), ...searchSql].join("\n");
