@@ -2,16 +2,19 @@ import { randomUUID } from "node:crypto";
 import { readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
+import * as memoryHistory from "openclaw/plugin-sdk/memory-host-search";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
+import { importMemoryHistorySource } from "./memory-history-import.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
 import { canonical } from "./storage-types.js";
 import { KnowledgeStorage } from "./storage.js";
+import { StoreRuntime } from "./store-runtime.js";
 import {
   accessFor,
   defaultOrder,
@@ -97,6 +100,50 @@ async function fixture() {
     retainedChunks,
   };
 }
+
+it("covers a verified empty history source without publishing, but rejects an incomplete read", async () => {
+  const f = await fixture();
+  f.owner.tool.sessionKey = "agent:main:history-import";
+  const runtime = new StoreRuntime(f.config);
+  const source = {
+    reference: { providerId: "memory-core", id: "sessions/main/empty.jsonl", revision: "empty" },
+    updatedAt: 1,
+    assertCurrent() {},
+    async assertUnchanged() {},
+    read: vi.fn<memoryHistory.MemoryHistorySource["read"]>(),
+  };
+  source.read.mockResolvedValue({ complete: true, lineCount: 0 });
+  using reader = vi.spyOn(memoryHistory, "openMemoryHistoryReader");
+  reader.mockResolvedValue({
+    listSources: async () => [source.reference],
+    open: async () => source,
+  });
+  const run = () =>
+    importMemoryHistorySource({
+      api: f.api,
+      tool: f.owner.tool,
+      runtime,
+      access: accessFor(f.owner, true),
+    });
+  try {
+    await expect(run()).resolves.toMatchObject({ complete: true, covered: true });
+    expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(0);
+    expect(
+      (
+        await f.service.lookup(
+          { query: "Knowledge scribe checkpoint · Learn from conversations" },
+          f.owner,
+        )
+      ).outcome,
+    ).toBe("missing");
+    source.read.mockResolvedValue({ complete: false });
+    await expect(run()).rejects.toThrow("not completely read");
+    source.read.mockRejectedValue(new Error("The selected history source changed"));
+    await expect(run()).rejects.toThrow("source changed");
+  } finally {
+    await runtime.retire();
+  }
+});
 
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
@@ -208,6 +255,89 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
   expect(checkpoint).toContain("agent:main:quiet");
+});
+
+it("publishes bounded source windows with tied timestamps using only existing checkpoint receipts", async () => {
+  const f = await fixture();
+  const storage = new KnowledgeStorage(f.config);
+  const access = accessFor(f.owner, true);
+  const input = {
+    sessionKey: "sessions/main/harbor.jsonl",
+    through: 1_800_000_000_000,
+    lessons: [{ kind: "fact" as const, text: "The boat is blue.", excerpt: "The boat is blue." }],
+  };
+  const window = { revision: "sqlite:first", start: 0, end: 40, complete: false };
+  const first = await storage.finishConversation(input, access, input.through, false, window);
+  expect(first.state).toBe("published");
+  expect(
+    (
+      await storage.planConversations(
+        { sources: [{ sessionKey: input.sessionKey, updatedAt: input.through }] },
+        access,
+      )
+    ).pending,
+  ).toEqual([input.sessionKey]);
+  expect(
+    await storage.finishConversation(input, access, input.through, false, window),
+  ).toMatchObject({
+    state: "published",
+    alreadyPublished: true,
+    requestId: first.requestId,
+  });
+  const next = {
+    ...input,
+    lessons: [{ kind: "fact" as const, text: "The sail is white.", excerpt: "The sail is white." }],
+  };
+  const secondWindow = { ...window, start: 40, end: 80, previousRequestId: first.requestId };
+  await expect(
+    f.stopAt("after-accept").finishConversation(next, access, input.through, false, secondWindow),
+  ).rejects.toThrow("interrupted");
+  const recovered = await storage.finishConversation(
+    next,
+    access,
+    input.through,
+    false,
+    secondWindow,
+  );
+  expect(recovered.state).toBe("published");
+  expect(recovered.requestId).not.toBe(first.requestId);
+  expect(
+    (
+      await storage.planConversations(
+        { sources: [{ sessionKey: input.sessionKey, updatedAt: input.through }] },
+        access,
+      )
+    ).pending,
+  ).toEqual([input.sessionKey]);
+  const final = await storage.finishConversation(
+    { ...input, lessons: [] },
+    access,
+    input.through,
+    false,
+    { ...window, start: 80, end: 80, complete: true, previousRequestId: recovered.requestId },
+  );
+  expect(final.state).toBe("published");
+  const plan = await storage.planConversations(
+    { sources: [{ sessionKey: input.sessionKey, updatedAt: input.through }] },
+    access,
+  );
+  expect(plan.covered[0]?.requestId).toBe(final.requestId);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
+  const checkpoint = await f.service.lookup(
+    { query: "Knowledge scribe checkpoint · Learn from conversations" },
+    f.owner,
+  );
+  const record = await f.record(checkpoint.hits[0]!.record.id);
+  expect(record.record!.body.trim().split("\t")).toHaveLength(4);
+  expect(
+    (
+      await storage.finishConversation(input, access, input.through, false, {
+        ...window,
+        revision: "sqlite:second",
+      })
+    ).state,
+  ).toBe("published");
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
 });
 
 it.each([

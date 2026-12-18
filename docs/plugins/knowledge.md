@@ -58,7 +58,7 @@ leaves your other memory settings alone. Knowledge doesn't support automatic
 recall from past private chats through **Remember across conversations**.
 
 The guided switch keeps Memory Core on if changes require a restart, or if
-any agent uses extra search paths, file exclusions, conversation search, or
+any agent uses extra search paths, file exclusions, or
 notes outside the supported file names. This keeps those sources searchable
 and prevents excluded notes from being imported. Profile
 instructions in `USER.md` still load separately at the start of a session.
@@ -66,7 +66,8 @@ instructions in `USER.md` still load separately at the start of a session.
 Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
 runs in a new conversation for each agent, using its default model. Existing
 import conversations keep their model settings. Each agent reads its own
-`MEMORY.md`, daily notes and reset notes. Changing the selected agent while
+`MEMORY.md`, daily notes and reset notes. The switch also learns from past
+conversations enabled in Memory search. Changing the selected agent while
 the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
 Each import goes to the agent's configured Knowledge store. If agents share a
 store, they can see memories copied into it.

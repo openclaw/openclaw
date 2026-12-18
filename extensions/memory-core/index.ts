@@ -358,10 +358,6 @@ export default definePluginEntry({
             respond(true, { blocked: "paths" });
             return;
           }
-          if (search.searchSources.includes("sessions")) {
-            respond(true, { blocked: "sessions" });
-            return;
-          }
           const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
           const files = await listWorkspaceMemoryFiles(workspace);
           if (

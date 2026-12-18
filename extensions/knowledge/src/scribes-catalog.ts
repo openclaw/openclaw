@@ -11,7 +11,7 @@ export type ScribeId =
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
 export type ConversationSince = "30d" | "90d" | "all" | "today";
-export type MemorySource = "memory-md" | "lancedb" | "daily-notes" | "dreams";
+export type MemorySource = "memory-md" | "lancedb" | "daily-notes" | "dreams" | "sessions";
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 export type NotionCoverage = "edited" | "created";
@@ -265,6 +265,7 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
   lancedb: "this agent’s saved memories",
   "daily-notes": "daily notes (memory/YYYY-MM-DD.md) and reset notes (memory/YYYY-MM-DD-slug.md)",
   dreams: "the Dreaming diary (DREAMS.md)",
+  sessions: "past conversations selected for memory search",
 };
 
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {

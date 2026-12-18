@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
-import type { RememberInput } from "./remember-contract.js";
+import type { FinishConversationInput, RememberInput } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
 import { canonical } from "./storage-types.js";
 
@@ -74,4 +74,36 @@ export function toolRequestId(
       typeof logicalCall === "string" ? logicalCall : toolCallId || randomUUID(),
     ]),
   );
+}
+
+export type ConversationSourceWindow = {
+  revision: string;
+  start: number;
+  end: number;
+  complete: boolean;
+  previousRequestId?: string;
+};
+
+export function conversationRequestId(
+  vaultId: string,
+  agentId: string,
+  input: FinishConversationInput,
+  window?: ConversationSourceWindow,
+) {
+  const source = canonical([
+    "finishConversation",
+    vaultId,
+    agentId,
+    input.sessionKey,
+    input.through,
+    ...(window ? [window.revision, window.start, window.end, window.complete] : []),
+  ]);
+  const hex = digest(source);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    "a" + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
 }

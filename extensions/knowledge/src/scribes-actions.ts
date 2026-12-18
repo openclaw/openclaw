@@ -186,7 +186,9 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
     throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
   }
   const scribe = scribeById("memory")!;
-  const setup = scribeSetup("memory", "once", defaultOptions("memory"));
+  const setup = scribeSetup("memory", "once", {
+    sources: [...defaultOptions("memory").sources, "sessions"],
+  });
   const text = setupPrompt(setup);
   for (const { id } of agents) {
     const incomplete = () => failure(id, "importIncomplete");

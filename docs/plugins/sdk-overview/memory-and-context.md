@@ -512,3 +512,25 @@ read-only database access, the shared SQLite idle lifetime, and vector primitive
 embedding input limits. These facades avoid loading provider registries or
 writable-store initialization into worker threads. They are bundled runtime
 contracts, not third-party typed SDK entrypoints.
+
+### Selected history reader
+
+The bundled `memory-host-search` facade provides `openMemoryHistoryReader` for
+application-owned learning from a selected Memory Core transcript. Pass the
+current config, admitted agent and the existing
+`MemoryCallerContext` copied from trusted host context, never model input.
+The facade binds that caller for its lifetime, including abort, access loss,
+host-minted audience, sandbox and conversation-recall restrictions. It does not
+grant access to another agent or a Knowledge destination.
+
+The reader lists only configured, visible sources and opens a canonical source path.
+Disabled history selection returns an empty list. Each opened source exposes its
+real reference/revision and streamed rendered
+pages with source lines, message timestamps and origin provenance. Return `false`
+to stop receiving pages; the reader still finishes source verification before
+returning. The requesting conversation is excluded. Selection,
+Forget and visibility remain enforced by Memory Core. Retained readers reject
+expired authority, removed selection or changed source revisions. Consumers
+must preserve role/provenance when splitting a rendered line and settle their
+own publication receipts before advancing a learning checkpoint. This reader
+does not enable person-space workspace imports or change Settings grants.

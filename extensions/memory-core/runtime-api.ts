@@ -10,3 +10,8 @@ export {
 } from "openclaw/plugin-sdk/memory-core-host-status";
 export { hasConfiguredMemorySecretInput } from "openclaw/plugin-sdk/memory-core-host-secret";
 export { configureMemoryCoreState } from "./src/dreaming-state.js";
+
+export {
+  listMemorySessionCorpusEntries,
+  readMemorySessionSource,
+} from "./src/memory/manager-session-corpus.js";

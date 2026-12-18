@@ -6,3 +6,152 @@ export {
   isActiveMemoryProviderNative,
   resolveActiveMemoryBackendConfig,
 } from "../plugins/memory-runtime.js";
+
+import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
+import { assertMemoryCallerCurrent } from "../plugins/memory-audience.js";
+import { waitForMemoryCallerRead } from "../plugins/memory-provider-open.js";
+import {
+  filterMemorySearchHitsBySessionVisibility,
+  listMemorySessionCorpusEntries,
+  readMemorySessionSource,
+} from "./memory-core-bundled-runtime.js";
+import {
+  sessionPathForFile,
+  sessionPathForSessionIdentity,
+} from "./memory-core-host-engine-sessions.js";
+import type { MemoryHistoryOpenParams, MemoryHistoryReader } from "./memory-host-search.js";
+
+export async function openMemoryHistoryReader(
+  params: MemoryHistoryOpenParams,
+): Promise<MemoryHistoryReader> {
+  const { cfg, agentId } = params;
+  const caller = params.context;
+  const authority = caller.authority;
+  if (
+    authority.kind !== "session" ||
+    !authority.audience ||
+    authority.audience.agentId !== agentId
+  ) {
+    throw new Error("History reading requires an admitted session memory audience for this agent.");
+  }
+  const assertCaller = caller.assertCurrent.bind(caller);
+  const context = Object.freeze({
+    authority: Object.freeze({
+      ...authority,
+      ...(authority.conversationRecall
+        ? { conversationRecall: Object.freeze({ ...authority.conversationRecall }) }
+        : {}),
+    }),
+    signal: caller.signal,
+    assertCurrent: assertCaller,
+  });
+  const assertCurrent = () => assertMemoryCallerCurrent(context);
+  const readCurrent = async () => {
+    assertCurrent();
+    await waitForMemoryCallerRead(context);
+    assertCurrent();
+  };
+  const pathOf = (entry: Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number]) =>
+    entry.transcriptSource === "sqlite"
+      ? sessionPathForSessionIdentity(entry.agentId, entry.sessionId)
+      : sessionPathForFile(entry.sessionFile);
+  const selected = async (sourcePath?: string) => {
+    await readCurrent();
+    if (!resolveMemorySearchIndexConfig(cfg, agentId)?.searchSources.includes("sessions")) {
+      return [];
+    }
+    const sources = (
+      await listMemorySessionCorpusEntries({
+        config: cfg,
+        agentId,
+        readOnly: true,
+        ...(sourcePath
+          ? {
+              selectTargets: (
+                entries: Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>,
+              ) => entries.filter((entry) => pathOf(entry) === sourcePath),
+            }
+          : {}),
+      })
+    ).filter((entry) => entry.sessionKey !== context.authority.sessionKey);
+    const visible = await filterMemorySearchHitsBySessionVisibility({
+      cfg,
+      agentId,
+      requesterSessionKey: context.authority.sessionKey,
+      sandboxed: context.authority.sandboxed,
+      conversationRecall: context.authority.conversationRecall,
+      hits: sources.map((entry) => ({
+        path: pathOf(entry),
+        source: "sessions" as const,
+        startLine: 1,
+        endLine: 1,
+        score: 1,
+        snippet: "",
+      })),
+    });
+    await readCurrent();
+    const paths = new Set(visible.map((entry) => entry.path));
+    return sources.filter((entry) => paths.has(pathOf(entry)));
+  };
+  await readCurrent();
+  return {
+    async listSources() {
+      return (await selected()).map((entry) => ({
+        providerId: "memory-core",
+        id: pathOf(entry),
+        revision: entry.contentRevision,
+      }));
+    },
+    async open(sourcePath) {
+      await readCurrent();
+      if (!resolveMemorySearchIndexConfig(cfg, agentId)?.searchSources.includes("sessions")) {
+        return null;
+      }
+      const select = async () => {
+        const [source] = await selected(sourcePath);
+        if (!source?.contentRevision || source.updatedAtMs === undefined) {
+          throw new Error(
+            "The selected Memory Core history source is unavailable or not visible to this requester.",
+          );
+        }
+        return source;
+      };
+      const source = await select();
+      const assertUnchanged = async () => {
+        if ((await select()).contentRevision !== source.contentRevision) {
+          throw new Error(
+            "The selected history source changed; its next checkpoint was not advanced.",
+          );
+        }
+      };
+      return {
+        reference: Object.freeze({
+          providerId: "memory-core",
+          id: sourcePath,
+          revision: source.contentRevision,
+        }),
+        updatedAt: source.updatedAtMs!,
+        assertCurrent,
+        assertUnchanged,
+        async read(onPage) {
+          await assertUnchanged();
+          let stopped = false;
+          const summary = await readMemorySessionSource(source, async (page) => {
+            assertCurrent();
+            if (!stopped) {
+              stopped = (await onPage(page)) === false;
+            }
+            assertCurrent();
+          });
+          await assertUnchanged();
+          if (!summary) {
+            throw new Error("The selected history source could not be completely read.");
+          }
+          return stopped
+            ? { complete: false as const }
+            : { complete: true as const, lineCount: summary.lineCount };
+        },
+      };
+    },
+  };
+}

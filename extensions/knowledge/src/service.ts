@@ -21,6 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import { importMemoryHistorySource } from "./memory-history-import.js";
 import {
   assertMemoryImportPathsSelected,
   dailyNoteClaims,
@@ -412,6 +413,10 @@ export function createKnowledgeService(
         const reviewReason =
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
+        const history =
+          Boolean(check) &&
+          hasMemorySourceSelection(selection) &&
+          selection.sources.includes("sessions");
         let requestedFiles = check?.files;
         let dailyInventory: Promise<string[] | undefined> | undefined;
         const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
@@ -421,8 +426,18 @@ export function createKnowledgeService(
         );
         const result = await withStore(
           context,
-          learning ? "write" : "progress",
+          learning || history ? "write" : "progress",
           async (runtime, access) => {
+            if (
+              history &&
+              !(await importMemoryHistorySource({ api, tool, runtime, access })).complete
+            ) {
+              return {
+                completed: [],
+                nextAction:
+                  "Continue importing past conversations by checking import progress again.",
+              };
+            }
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
               const selected = await selectedMemoryFilePage(selection, check.cursor, listDaily);
@@ -617,6 +632,9 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
+        if (history && "nextAction" in result) {
+          return result;
+        }
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             { ...result, sourceRoot, expectsLanceDb: savedMemories },

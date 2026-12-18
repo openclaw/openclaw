@@ -1,5 +1,6 @@
 import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { MemoryReference } from "../plugins/memory-provider-runtime-types.js";
 
 type ActiveMemorySearchPurpose = "default" | "status";
 
@@ -57,4 +58,37 @@ export async function isActiveMemoryProviderNative(params: {
 }): Promise<boolean> {
   const runtime = await import("./memory-host-search.runtime.js");
   return runtime.isActiveMemoryProviderNative(params);
+}
+
+export type MemoryHistoryPage = Pick<
+  import("./memory-core-host-engine-sessions.js").SessionEntryPage,
+  "startLine" | "lines" | "lineMap" | "messageTimestampsMs" | "lineProvenance"
+>;
+
+export type MemoryHistorySource = {
+  reference: MemoryReference;
+  updatedAt: number;
+  assertCurrent(): void;
+  assertUnchanged(): Promise<void>;
+  read(
+    onPage: (page: MemoryHistoryPage) => Promise<void | false>,
+  ): Promise<{ complete: false } | { complete: true; lineCount: number }>;
+};
+
+export type MemoryHistoryOpenParams = {
+  cfg: OpenClawConfig;
+  agentId: string;
+  context: import("../plugins/memory-provider-types.js").MemoryCallerContext;
+};
+
+export type MemoryHistoryReader = {
+  listSources(): Promise<MemoryReference[]>;
+  open(sourcePath: string): Promise<MemoryHistorySource | null>;
+};
+
+export async function openMemoryHistoryReader(
+  params: MemoryHistoryOpenParams,
+): Promise<MemoryHistoryReader> {
+  const runtime = await import("./memory-host-search.runtime.js");
+  return runtime.openMemoryHistoryReader(params);
 }

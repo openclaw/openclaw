@@ -87,8 +87,22 @@ export const operations = {
   finishConversation: (
     s: Storage,
     a: Access,
-    window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
-  ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
+    window: {
+      input: In<Storage["finishConversation"]>;
+      listedAt?: number;
+      recoverOnly: boolean;
+      sourceWindow?: Parameters<Storage["finishConversation"]>[4];
+    },
+  ) =>
+    budgeted(
+      s.finishConversation(
+        window.input,
+        a,
+        window.listedAt,
+        window.recoverOnly,
+        window.sourceWindow,
+      ),
+    ),
   remember: (
     s: Storage,
     a: Access,

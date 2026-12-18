@@ -4,7 +4,11 @@ import type { VaultAccess } from "./access.js";
 import { resolveExcerptUpload } from "./attachments.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
-import { publicationRequestId } from "./publication-request-id.js";
+import {
+  conversationRequestId,
+  publicationRequestId,
+  type ConversationSourceWindow,
+} from "./publication-request-id.js";
 import {
   type ConversationPlan,
   ConversationPlanInput,
@@ -127,7 +131,7 @@ function publishedWindow(
   row: Row | undefined,
   agentId: string,
   sessionKey: string,
-  through: number,
+  through: number | undefined,
 ) {
   if (row?.state !== "published") {
     return false;
@@ -136,7 +140,7 @@ function publishedWindow(
   return (
     plan.agentId === agentId &&
     plan.conversationWindow?.sessionKey === sessionKey &&
-    plan.conversationWindow.through === through
+    (through === undefined || plan.conversationWindow.through === through)
   );
 }
 
@@ -205,12 +209,27 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
+    sourceWindow?: ConversationSourceWindow,
   ): Promise<Receipt & { alreadyPublished?: true }> {
     if (
       !Check(FinishConversationInput, input) ||
       access.scope.visibility !== "private" ||
       (input.sessionKey.startsWith("agent:") &&
         !input.sessionKey.startsWith(`agent:${access.agentId}:`)) ||
+      (sourceWindow &&
+        (!sourceWindow.revision ||
+          sourceWindow.revision.length > 512 ||
+          !Number.isSafeInteger(sourceWindow.start) ||
+          !Number.isSafeInteger(sourceWindow.end) ||
+          sourceWindow.start < 0 ||
+          sourceWindow.end < sourceWindow.start ||
+          typeof sourceWindow.complete !== "boolean" ||
+          (!sourceWindow.complete && sourceWindow.end === sourceWindow.start) ||
+          (sourceWindow.complete &&
+            (sourceWindow.start !== sourceWindow.end || input.lessons.length !== 0)) ||
+          (sourceWindow.start > 0 && !sourceWindow.previousRequestId) ||
+          (sourceWindow.previousRequestId !== undefined &&
+            !Check(requestIdSchema, sourceWindow.previousRequestId)))) ||
       input.lessons.some(
         (lesson) =>
           !lesson.text.trim() ||
@@ -223,22 +242,19 @@ export class StorageConversations extends StorageIngestion {
       );
     }
     const scope = scopeKey(access.scope);
-    const source = canonical([
-      "finishConversation",
+    const requestId = conversationRequestId(
       this.config.vaultId,
       access.agentId,
-      input.sessionKey,
-      input.through,
-    ]);
-    const hex = digest(source);
-    const requestId = [
-      hex.slice(0, 8),
-      hex.slice(8, 12),
-      "8" + hex.slice(13, 16),
-      "a" + hex.slice(17, 20),
-      hex.slice(20, 32),
-    ].join("-");
-    const intent = digest(canonical({ operation: "finishConversation", input }));
+      input,
+      sourceWindow,
+    );
+    const intent = digest(
+      canonical({
+        operation: "finishConversation",
+        input,
+        ...(sourceWindow ? { sourceWindow } : {}),
+      }),
+    );
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
     let published: (Receipt & { alreadyPublished: true }) | undefined;
@@ -248,7 +264,7 @@ export class StorageConversations extends StorageIngestion {
         published = { ...original, alreadyPublished: true };
       }
     }
-    if (published && (recoverOnly || listedAt === undefined)) {
+    if (published && (sourceWindow || recoverOnly || listedAt === undefined)) {
       return published;
     }
     if (recoverOnly) {
@@ -259,7 +275,19 @@ export class StorageConversations extends StorageIngestion {
       return this.resume(access, requestId);
     }
     const when = new Date(input.through).toISOString();
-    const attribution = input.sessionKey + " through " + when;
+    const attribution =
+      input.sessionKey +
+      " through " +
+      when +
+      (sourceWindow
+        ? " (revision " +
+          sourceWindow.revision +
+          ", rendered offsets " +
+          sourceWindow.start +
+          "–" +
+          sourceWindow.end +
+          ")"
+        : "");
     const { checkpoint, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
@@ -308,10 +336,23 @@ export class StorageConversations extends StorageIngestion {
     ) {
       return published;
     }
-    if (!published && cursor?.through === input.through) {
+    if (
+      sourceWindow?.previousRequestId &&
+      !this.store.withDatabase((db) =>
+        publishedWindow(
+          this.row(db, scope, sourceWindow.previousRequestId!),
+          access.agentId,
+          input.sessionKey,
+          undefined,
+        ),
+      )
+    ) {
+      throw new Error("The preceding history window has no published receipt.");
+    }
+    if (!sourceWindow && !published && cursor?.through === input.through) {
       throw new Error("No published receipt is available for this covered window.");
     }
-    if (cursor && cursor.through > input.through) {
+    if (!sourceWindow && cursor && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
     const row = [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
@@ -321,9 +362,12 @@ export class StorageConversations extends StorageIngestion {
       }
       lines[cursor.rows[0]!] = row;
     }
-    const body = cursor
-      ? lines.join("\n")
-      : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
+    const body =
+      sourceWindow && !sourceWindow.complete
+        ? previous
+        : cursor
+          ? lines.join("\n")
+          : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
     const items: BatchInput["items"] = [
       {
         key: "checkpoint",
