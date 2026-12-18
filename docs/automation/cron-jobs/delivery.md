@@ -240,6 +240,8 @@ The conversation handles the request as a system turn in its own session, transc
 
 Each failure streak gets one repair request. If the next run fails too, or the repair turn cannot start or fails without replying, you get the normal alert. A recurring job that runs again before its repair turn finishes can alert while the repair is in progress. A successful run clears the incident, and the next streak gets a new repair request.
 
+**Broken checks.** If a reader breaks during a successful run, keep its checkpoint and deliver healthy results. Include `checks: [{ id: "replies", requestRepair: "Reader failed" }]` in the same result. The same owner, routing and failure threshold apply. If the chat rejects the request, the next report can try again. After acceptance, repeated reports stay quiet. Only a scheduled `{ id: "replies", verified: true }` clears that check. Use stable IDs. A job can track up to 32 unresolved checks.
+
 While provider network failures, request timeouts, overloads, rate limits, or server errors get their quick re-runs (30 seconds, 1 minute, then 5 minutes, or the next scheduled run if sooner), the alert and repair wait. The hold covers at most three re-runs and never applies to a job with no next run. If those re-runs also fail, the normal alert or repair follows with the full failure count; if one succeeds, nothing is sent. The job's own execution timeout, script failures, and command timeouts are not held.
 
 #### Retired models and disabled jobs
