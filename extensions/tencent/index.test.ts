@@ -222,6 +222,29 @@ describe("tencent provider plugin", () => {
     }
   });
 
+  it.each([
+    ["tencent-tokenhub", "https://tokenhub-intl.tencentmaas.com/v1"],
+    ["tencent-tokenplan", "https://tokenhub.tencentmaas.com/plan/v3"],
+  ] as const)("%s discovers models from a configured baseUrl", async (id, baseUrl) => {
+    const provider = await getProvider(id);
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Response.json({ data: [{ id: "hy4", object: "model" }] }));
+    try {
+      const live = await provider.catalog?.run({
+        config: { models: { providers: { [id]: { baseUrl, models: [] } } } },
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey: "test-key" }),
+      } as never);
+      assert(live && "provider" in live);
+      expect(live.provider.baseUrl).toBe(baseUrl);
+      expect(fetch.mock.calls[0]?.[0]).toBe(`${baseUrl}/models`);
+    } finally {
+      fetch.mockRestore();
+      clearLiveCatalogCacheForTests();
+    }
+  });
+
   it("keeps listed ids the catalog does not describe out of default pickers", async () => {
     const provider = await getProvider();
     const rows = ["hy3", "VendorSpeech-2", "hy-next"].map((id) => ({ id, object: "model" }));
