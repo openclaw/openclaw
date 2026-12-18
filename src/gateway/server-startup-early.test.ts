@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as resources from "../infra/gateway-resource-profile.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   setSkillsRemoteRegistry: vi.fn(),
   primeRemoteSkillsCache: vi.fn(),
   refreshRemoteBinsForConnectedNodes: vi.fn(),
+  prewarmSkillsDiscoveryWorker: vi.fn(async () => {}),
   refreshSkillsDiscovery: vi.fn(),
   registerSkillsChangeListener: vi.fn(),
   closeSkillsWatchers: vi.fn(),
@@ -46,6 +48,7 @@ vi.mock("../skills/runtime/remote.js", () => ({
 
 // mock-isolation: Startup owns discovery ordering; real worker publication is covered by discovery.integration.test.ts.
 vi.mock("../skills/runtime/refresh.js", () => ({
+  prewarmSkillsDiscoveryWorker: mocks.prewarmSkillsDiscoveryWorker,
   refreshSkillsDiscovery: mocks.refreshSkillsDiscovery,
   registerSkillsChangeListener: mocks.registerSkillsChangeListener,
   closeSkillsWatchers: mocks.closeSkillsWatchers,
@@ -142,6 +145,7 @@ describe("startGatewayEarlyRuntime", () => {
     expect(mocks.setSkillsRemoteRegistry).not.toHaveBeenCalled();
     expect(mocks.primeRemoteSkillsCache).not.toHaveBeenCalled();
     expect(mocks.startCronMaintenance).not.toHaveBeenCalled();
+    expect(mocks.prewarmSkillsDiscoveryWorker).not.toHaveBeenCalled();
     expect(mocks.registerSkillsChangeListener).not.toHaveBeenCalled();
     expect(mocks.refreshSkillsDiscovery).not.toHaveBeenCalled();
     expect(await earlyRuntime.startMaintenance({})).toBeNull();
@@ -167,9 +171,22 @@ describe("startGatewayEarlyRuntime", () => {
     },
   );
 
+  it("leaves discovery on demand in lean mode", async () => {
+    using _ = vi.spyOn(resources, "getResourceProfile").mockReturnValue("lean");
+    const runtime = await startRuntime();
+    expect(mocks.prewarmSkillsDiscoveryWorker).not.toHaveBeenCalled();
+    await runtime.startSkillsDiscovery?.();
+    expect(mocks.refreshSkillsDiscovery).not.toHaveBeenCalled();
+    await runtime.startMaintenance({});
+    expect(mocks.refreshSkillsDiscovery).toHaveBeenCalledOnce();
+  });
+
   it("registers skills changes before readiness and joins discovery during maintenance", async () => {
     const config = { skills: { load: { watch: false } } };
     let metadata = createEmptyPluginMetadataSnapshot("/initial");
+    using _ = vi.spyOn(resources, "getResourceProfile").mockReturnValue("standard");
+    const workerReady = createDeferredCore();
+    mocks.prewarmSkillsDiscoveryWorker.mockReturnValueOnce(workerReady.promise);
     const scanStarted = createDeferredCore();
     const scanFinished = createDeferredCore();
     mocks.refreshSkillsDiscovery.mockImplementationOnce(async () => {
@@ -183,12 +200,15 @@ describe("startGatewayEarlyRuntime", () => {
     });
     expect(mocks.refreshSkillsDiscovery).not.toHaveBeenCalled();
     expect(mocks.registerSkillsChangeListener).toHaveBeenCalledOnce();
+    expect(mocks.prewarmSkillsDiscoveryWorker).toHaveBeenCalledOnce();
+    workerReady.resolve();
     metadata = createEmptyPluginMetadataSnapshot("/replacement");
+    const discovery = earlyRuntime.startSkillsDiscovery?.();
     const starting = earlyRuntime.startMaintenance({});
     await scanStarted.promise;
     expect(mocks.startGatewayMaintenanceTimers).not.toHaveBeenCalled();
     scanFinished.resolve();
-    await starting;
+    await Promise.all([discovery, starting]);
 
     expect(mocks.refreshSkillsDiscovery).toHaveBeenCalledExactlyOnceWith({
       config,

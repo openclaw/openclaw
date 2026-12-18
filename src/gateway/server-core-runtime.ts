@@ -167,6 +167,7 @@ export async function startGatewayCoreRuntime(input: {
             getPluginMetadataSnapshot: () => runtime.pluginMetadataSnapshot,
             broadcast,
             maintenance: {
+              hasStartupSessionDatabases: runtime.startupSessionDatabases.length > 0,
               nodeSendToAllSubscribed,
               getPresenceVersion,
               getHealthVersion,

@@ -31,7 +31,9 @@ it.each(["configured SQLite path", "default session store"] as const)(
           return result;
         },
       );
+      const history = vi.spyOn(workerResources, "withSessionHistoryWorkerReadCandidates");
       expect((await prepareSessionColdStorageTargets(config)).stores).toEqual([]);
+      expect(history).not.toHaveBeenCalled();
       expect(created).toBe(true);
       const { stores } = await prepareSessionColdStorageTargets(config);
       expect(stores.map(({ databaseOptions }) => databaseOptions.agentId)).toEqual(["main"]);

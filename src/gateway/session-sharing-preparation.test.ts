@@ -661,7 +661,9 @@ it("retains missing-session facts through empty database creation, but not a new
   setRuntimeConfigSnapshot(cfg);
   const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
   const harness = sharingHarness(cfg, "agent:main:first-chat", storePath);
+  const reads = vi.spyOn(entryReads, "readSessionEntriesFromStoreInWorker");
   using prepared = releasing(await harness.prepareMissing());
+  expect(reads).toHaveBeenCalledTimes(1);
   expect(prepared.readCurrent(cfg).target).toBeNull();
   await prepareOpenClawAgentDatabaseExecution(
     { agentId: "main", path: storePath, env: state.env },

@@ -15,7 +15,6 @@ import type {
   TranscriptActiveFactsBackfillOperations,
   TranscriptActiveFactsBackfillSession,
 } from "./session-transcript-active-facts-backfill.worker.js";
-import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
 const backfillWriters = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
@@ -125,7 +124,6 @@ export function createSessionTranscriptFactsBackfill(params: {
               { env: params.database.env ?? process.env },
               params.signal,
             ),
-          sessionStoreLane,
         );
         if (!discovery.supported) {
           params.log.info(
@@ -163,7 +161,6 @@ export function createSessionTranscriptFactsBackfill(params: {
               },
               params.signal,
             ),
-          sessionStoreLane,
         );
         afterPosition = probe.afterPosition;
         if (!probe.uncovered) {
