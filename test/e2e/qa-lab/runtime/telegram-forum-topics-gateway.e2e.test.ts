@@ -27,10 +27,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
     chat,
     topicId: 77,
     getChat(chatId) {
-      if (chatId === "@forum") {
-        return chat;
-      }
-      if (chatId === archiveParent) {
+      if (chatId === "@archive" || chatId === archiveParent) {
         return archive;
       }
       if (chatId === "-1004") {
@@ -259,17 +256,30 @@ test("a Telegram topic keeps its address through operator actions and a General 
             }),
           ]),
         });
-        await act("send", { to: "@forum:topic:86", message: "Alias" });
+        // The first forum is still rate-limited. Resolve the alias in the
+        // other forum and verify the numeric destination at every boundary.
+        await act("send", { to: "@archive:topic:86", message: "Alias" });
+        expect(api.calls).toContainEqual({
+          method: "getChat",
+          body: expect.objectContaining({ chat_id: "@archive" }),
+        });
         expect(await catalog()).toMatchObject({
           conversations: expect.arrayContaining([
             expect.objectContaining({
-              channel: "telegram", accountId: "proof", target: "telegram:-1001", threadId: "86",
+              channel: "telegram",
+              accountId: "proof",
+              kind: "group",
+              target: "telegram:-1002:topic:86",
+              threadId: "86",
             }),
           ]),
         });
-        expect(await list()).toMatchObject({
-          conversations: expect.arrayContaining([expect.objectContaining({ target: "-1001:topic:86" })]),
+        expect(await list("qa", archiveParent)).toMatchObject({
+          conversations: expect.arrayContaining([
+            expect.objectContaining({ target: "-1002:topic:86" }),
+          ]),
         });
+        expect(callsToFirst()).toEqual(beforeBusy);
         expect(
           api.calls
             .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")
@@ -283,7 +293,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["hideGeneralForumTopic", to, undefined],
           ["unhideGeneralForumTopic", to, undefined],
           ["deleteForumTopic", to, 77],
-          ["sendMessage", to, 86],
+          ["sendMessage", archiveParent, 86],
         ]);
       } finally {
         await settleTelegramCleanup(
