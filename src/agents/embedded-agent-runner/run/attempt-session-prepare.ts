@@ -11,6 +11,7 @@ import {
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
@@ -413,7 +414,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
 export async function prepareEmbeddedAttemptSessionManager(
   input: EmbeddedAttemptSessionPreparationInput,
 ) {
-  const { attempt, transcriptPolicy } = input;
+  const { attempt, recordPrepWait, transcriptPolicy } = input;
   const transcriptStateParams = {
     sessionManager: attempt.sessionManager,
     agentId: input.sessionAgentId,
@@ -423,15 +424,25 @@ export async function prepareEmbeddedAttemptSessionManager(
     sessionKey: attempt.sessionKey,
     sessionTarget: attempt.sessionTarget,
   };
-  let transcriptState = attempt.sessionManager
-    ? await resolveExistingAttemptTranscriptState(transcriptStateParams)
-    : undefined;
+  const readTranscriptState = async () => {
+    const startedAt = Date.now();
+    const state = await resolveExistingAttemptTranscriptState(transcriptStateParams);
+    recordPrepWait?.("history.message-presence", startedAt);
+    return state;
+  };
+  let transcriptState = attempt.sessionManager ? await readTranscriptState() : undefined;
   const responsesApi = isOpenAIResponsesApi(attempt.model.api);
 
-  const preparedUserTurnMessage =
-    attempt.skipPreparedUserTurnMessage || attempt.replayCurrentTranscript
-      ? undefined
-      : await attempt.userTurnTranscriptRecorder?.resolveMessage();
+  let preparedUserTurnMessage: PersistedUserTurnMessage | undefined;
+  if (
+    !attempt.skipPreparedUserTurnMessage &&
+    !attempt.replayCurrentTranscript &&
+    attempt.userTurnTranscriptRecorder
+  ) {
+    const startedAt = Date.now();
+    preparedUserTurnMessage = await attempt.userTurnTranscriptRecorder.resolveMessage();
+    recordPrepWait?.("history.user-turn-input", startedAt);
+  }
   let latestPersistedUserMessage: AgentMessage | undefined;
   let latestRuntimeUserMessage: AgentMessage | undefined;
   let latestUserTurnTranscriptRecorder = attempt.userTurnTranscriptRecorder;
@@ -477,16 +488,18 @@ export async function prepareEmbeddedAttemptSessionManager(
       }
       return SessionManager.openAsync(target, input.effectiveCwd, limits, openSignal);
     });
-  const openedSessionManager =
-    !attempt.sessionManager && attempt.sessionTarget
-      ? await openSessionAfterProjectionRecovery({
-          open: openSessionManager,
-          target: input.sessionTarget,
-          attempt,
-          signal: openSignal,
-          assertCurrent: input.assertCurrent,
-        })
-      : undefined;
+  let openedSessionManager: SessionManager | undefined;
+  if (!attempt.sessionManager && attempt.sessionTarget) {
+    const startedAt = Date.now();
+    openedSessionManager = await openSessionAfterProjectionRecovery({
+      open: openSessionManager,
+      target: input.sessionTarget,
+      attempt,
+      signal: openSignal,
+      assertCurrent: input.assertCurrent,
+    });
+    recordPrepWait?.("history.session-manager-hydration", startedAt);
+  }
   const unguardedSessionManager =
     attempt.sessionManager ?? openedSessionManager ?? SessionManager.inMemory(input.effectiveCwd);
   if (!attempt.sessionManager) {
@@ -497,8 +510,9 @@ export async function prepareEmbeddedAttemptSessionManager(
   }
   transcriptState ??=
     messagePresence === undefined
-      ? await resolveExistingAttemptTranscriptState(transcriptStateParams)
+      ? await readTranscriptState()
       : { hasBootstrapTranscriptState: messagePresence };
+  const replayStartedAt = Date.now();
   const preparedReplay = await input.withOwnedTranscriptWrite(() =>
     preparePersistedCurrentUserTurn({
       sessionManager: unguardedSessionManager,
@@ -510,6 +524,7 @@ export async function prepareEmbeddedAttemptSessionManager(
       initial: initialReplay,
     }),
   );
+  recordPrepWait?.("history.persisted-user-turn-replay-setup", replayStartedAt);
   const prepareInitialUserTurnReplay: InitialUserTurnReplayPreparation | undefined =
     typeof preparedReplay === "function"
       ? async (signal) => {
@@ -582,6 +597,7 @@ export async function prepareEmbeddedAttemptSessionManager(
     promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
   });
 
+  const bootstrapStartedAt = Date.now();
   await input.withOwnedTranscriptWrite(async () => {
     await bootstrapHarnessContextEngine({
       admittedRunContext: attempt.admittedRunContext,
@@ -620,6 +636,7 @@ export async function prepareEmbeddedAttemptSessionManager(
       warn: (message) => log.warn(message),
     });
   });
+  recordPrepWait?.("history.context-bootstrap", bootstrapStartedAt);
   latestPersistedUserMessage = undefined;
   latestRuntimeUserMessage = undefined;
   userTranscriptContextRegistry.clear();

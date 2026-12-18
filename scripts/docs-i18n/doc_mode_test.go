@@ -11,23 +11,46 @@ import (
 	"testing"
 )
 
-type docChunkTranslator struct{}
+type rawChunkTranslation func(string) string
 
-func (docChunkTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
+func (rawChunkTranslation) Translate(_ context.Context, text, _, _ string) (string, error) {
 	return text, nil
 }
 
-func (docChunkTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
+func (translate rawChunkTranslation) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
+	return translate(text), nil
+}
+
+type recordingChunkTranslator struct {
+	rawChunkTranslation
+	rawInputs []string
+}
+
+func (tr *recordingChunkTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
+	tr.rawInputs = append(tr.rawInputs, text)
+	return tr.rawChunkTranslation(text), nil
+}
+
+func translateTestChunks(t *testing.T, translator docsTranslator, path, body, target string) string {
+	t.Helper()
+	translated, err := translateDocBodyChunked(context.Background(), translator, path, body, "en", target)
+	if err != nil {
+		t.Fatalf("translateDocBodyChunked returned error: %v", err)
+	}
+	return translated
+}
+
+func translateAccordionBlocks(text string) string {
 	switch {
 	case strings.Contains(text, "Alpha block") && strings.Contains(text, "Beta block"):
-		return strings.ReplaceAll(text, "</Accordion>", ""), nil
+		return strings.ReplaceAll(text, "</Accordion>", "")
 	default:
 		replacer := strings.NewReplacer(
 			"Alpha block", "阿尔法段",
 			"Beta block", "贝塔段",
 			"Code sample", "代码示例",
 		)
-		return replacer.Replace(text), nil
+		return replacer.Replace(text)
 	}
 }
 
@@ -93,13 +116,7 @@ func (docFrontmatterFallbackTranslator) TranslateRaw(_ context.Context, text, _,
 	return text, nil
 }
 
-type docWrappedLeafTranslator struct{}
-
-func (docWrappedLeafTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
-}
-
-func (docWrappedLeafTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
+func wrapTranslatedLeaf(text string) string {
 	return strings.Join([]string{
 		"<frontmatter>",
 		"title: leaked",
@@ -108,7 +125,7 @@ func (docWrappedLeafTranslator) TranslateRaw(_ context.Context, text, _, _ strin
 		"<body>",
 		"# Fly.io 部署",
 		"</body>",
-	}, "\n"), nil
+	}, "\n")
 }
 
 type docComponentLeafFallbackTranslator struct{}
@@ -124,75 +141,33 @@ func (docComponentLeafFallbackTranslator) TranslateRaw(_ context.Context, text, 
 	return text, nil
 }
 
-type docPromptBudgetTranslator struct {
-	rawInputs []string
-}
-
-func (t *docPromptBudgetTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
-}
-
-func (t *docPromptBudgetTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	t.rawInputs = append(t.rawInputs, text)
+func translateBudgetChunks(text string) string {
 	replacer := strings.NewReplacer(
 		"First chunk with", "第一块，含",
 		"Second chunk with | table | pipes |", "第二块，含 | table | pipes |",
 	)
-	return replacer.Replace(text), nil
+	return replacer.Replace(text)
 }
 
-type boundaryWrapperTranslator struct{}
-
-func (boundaryWrapperTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
-}
-
-func (boundaryWrapperTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
+func wrapChunkBoundary(text string) string {
 	if strings.Contains(text, "Intro paragraph") {
-		return "<body>\nEinleitung\n</body>", nil
+		return "<body>\nEinleitung\n</body>"
 	}
-	return strings.NewReplacer("First item", "Erster Eintrag", "Second item", "Zweiter Eintrag").Replace(text), nil
+	return strings.NewReplacer("First item", "Erster Eintrag", "Second item", "Zweiter Eintrag").Replace(text)
 }
 
-type oversizedBlockTranslator struct {
-	rawInputs []string
+func translateNumberedLines(text string) string {
+	return strings.ReplaceAll(text, "Line ", "Translated line ")
 }
 
-func (t *oversizedBlockTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
-}
-
-func (t *oversizedBlockTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	t.rawInputs = append(t.rawInputs, text)
-	return strings.ReplaceAll(text, "Line ", "Translated line "), nil
-}
-
-type singletonFenceRetryTranslator struct {
-	rawInputs []string
-}
-
-func (t *singletonFenceRetryTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
-}
-
-func (t *singletonFenceRetryTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	t.rawInputs = append(t.rawInputs, text)
+func breakUnsplitFence(text string) string {
 	if strings.Contains(text, "Line 01") && strings.Contains(text, "Line 04") {
-		return strings.Replace(text, "\n```\n", "\n", 1), nil
+		return strings.Replace(text, "\n```\n", "\n", 1)
 	}
-	return strings.ReplaceAll(text, "Line ", "Translated line "), nil
+	return translateNumberedLines(text)
 }
 
-type fencedLiteralMaskingTranslator struct {
-	rawInputs []string
-}
-
-func (t *fencedLiteralMaskingTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
-}
-
-func (t *fencedLiteralMaskingTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	t.rawInputs = append(t.rawInputs, text)
+func translateFencedLiterals(text string) string {
 	return strings.NewReplacer(
 		"Outside [Warning].", "Fuera [Advertencia].",
 		"Human prose.", "Prosa humana.",
@@ -201,42 +176,21 @@ func (t *fencedLiteralMaskingTranslator) TranslateRaw(_ context.Context, text, _
 		"[/Replying]", "[/Respondiendo]",
 		"[[tts:text]]", "[[tts:texto]]",
 		"[Notice kind=system]", "[Aviso kind=system]",
-	).Replace(text), nil
+	).Replace(text)
 }
 
-type docSyntaxMaskingTranslator struct {
-	rawInputs []string
-}
-
-func (t *docSyntaxMaskingTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
-}
-
-func (t *docSyntaxMaskingTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	t.rawInputs = append(t.rawInputs, text)
+func translateVisibleProse(text string) string {
 	translated := strings.ReplaceAll(text, "Visible prose", "Видимый текст")
 	translated = regexp.MustCompile(`(?m)^(__OC_I18N_\d+__)`).ReplaceAllString(translated, "  1. $1")
-	return translated, nil
+	return translated
 }
 
-type accidentalListMarkerTranslator struct{}
-
-func (accidentalListMarkerTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
+func introduceListMarker(text string) string {
+	return strings.ReplaceAll(text, "September begins the standard rate.", "1. September beginnt der Standardtarif.")
 }
 
-func (accidentalListMarkerTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	return strings.ReplaceAll(text, "September begins the standard rate.", "1. September beginnt der Standardtarif."), nil
-}
-
-type translatedOrdinalTranslator struct{}
-
-func (translatedOrdinalTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	return text, nil
-}
-
-func (translatedOrdinalTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	return strings.NewReplacer("1st failure", "1. Fehler", "2nd failure", "2. Fehler").Replace(text), nil
+func translateOrdinals(text string) string {
+	return strings.NewReplacer("1st failure", "1. Fehler", "2nd failure", "2. Fehler").Replace(text)
 }
 
 type duplicateFirstFencedPlaceholderTranslator struct {
@@ -410,10 +364,7 @@ func TestTranslateDocBodyChunkedFallsBackToSmallerChunks(t *testing.T) {
 	}, "\n")
 
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "4096")
-	translated, err := translateDocBodyChunked(context.Background(), docChunkTranslator{}, "help/faq.md", body, "en", "zh-CN")
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translated := translateTestChunks(t, rawChunkTranslation(translateAccordionBlocks), "help/faq.md", body, "zh-CN")
 	if !strings.Contains(translated, "阿尔法段") || !strings.Contains(translated, "贝塔段") {
 		t.Fatalf("expected translated text after chunk split, got:\n%s", translated)
 	}
@@ -462,17 +413,7 @@ func TestTranslateDocBodyChunkedFallsBackToMaskedTranslateForLeafValidationFailu
 	}, "\n")
 
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "4096")
-	translated, err := translateDocBodyChunked(
-		context.Background(),
-		docLeafFallbackTranslator{},
-		"gateway/configuration-reference.md",
-		body,
-		"en",
-		"zh-CN",
-	)
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translated := translateTestChunks(t, docLeafFallbackTranslator{}, "gateway/configuration-reference.md", body, "zh-CN")
 	if strings.Contains(translated, "<Tip>") {
 		t.Fatalf("expected masked fallback to remove hallucinated component tags:\n%s", translated)
 	}
@@ -738,12 +679,7 @@ func TestTranslateDocBodyChunkedEscapesTranslatedOrdinalAtListItemStart(t *testi
 	t.Parallel()
 
 	body := "- 1st failure: 30 seconds\n- 2nd failure: 1 minute\n- 3rd+ failure: 5 minutes\n"
-	translated, err := translateDocBodyChunked(
-		context.Background(), translatedOrdinalTranslator{}, "concepts/model-failover.md", body, "en", "de",
-	)
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translated := translateTestChunks(t, rawChunkTranslation(translateOrdinals), "concepts/model-failover.md", body, "de")
 	if !strings.Contains(translated, `- 1\. Fehler: 30 seconds`) || !strings.Contains(translated, `- 2\. Fehler: 1 minute`) {
 		t.Fatalf("expected translated ordinals to be escaped:\n%s", translated)
 	}
@@ -1541,7 +1477,7 @@ func TestTranslateDocBodyChunkedPreservesMarkersAfterSplit(t *testing.T) {
 		"",
 	}, "\n")
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "32")
-	translator := &fencedLiteralMaskingTranslator{}
+	translator := &recordingChunkTranslator{rawChunkTranslation: translateFencedLiterals}
 
 	translated, err := translateDocBodyChunked(context.Background(), translator, "channels/example.md", body, "en", "es")
 	if err != nil {
@@ -1580,7 +1516,7 @@ func TestTranslateDocBodyChunkedMasksFencedLiteralsBeforeTranslation(t *testing.
 		"> ```",
 		"",
 	}, "\n")
-	translator := &fencedLiteralMaskingTranslator{}
+	translator := &recordingChunkTranslator{rawChunkTranslation: translateFencedLiterals}
 
 	translated, err := translateDocBodyChunked(context.Background(), translator, "channels/example.md", body, "en", "es")
 	if err != nil {
@@ -1745,7 +1681,7 @@ func TestTranslateDocBodyChunkedPreservesListStructureAcrossSanitizedChunkBounda
 	body := "Intro paragraph.\n\n1. First item\n2. Second item\n\n"
 
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "20")
-	translated, err := translateDocBodyChunked(context.Background(), boundaryWrapperTranslator{}, "example.md", body, "en", "de")
+	translated, err := translateDocBodyChunked(context.Background(), rawChunkTranslation(wrapChunkBoundary), "example.md", body, "en", "de")
 	if err != nil {
 		t.Fatalf("expected chunk-boundary whitespace to be restored, got %v", err)
 	}
@@ -1760,7 +1696,7 @@ func TestTranslateDocBodyChunkedPreservesListStructureAcrossSanitizedChunkBounda
 func TestTranslateDocBodyChunkedPreservesHeadingBetweenListsWithIndentedTail(t *testing.T) {
 	body := "- First item\n- Second item\n\n## Code sample\n\n- Third item\n  continuation\n"
 
-	translated, err := translateDocBodyChunked(context.Background(), docChunkTranslator{}, "example.md", body, "en", "zh-CN")
+	translated, err := translateDocBodyChunked(context.Background(), rawChunkTranslation(translateAccordionBlocks), "example.md", body, "en", "zh-CN")
 	if err != nil {
 		t.Fatalf("expected separate lists to survive translation, got %v", err)
 	}
@@ -1869,18 +1805,8 @@ func TestTranslateDocBodyChunkedPreSplitsOversizedPromptBudget(t *testing.T) {
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "4096")
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_PROMPT_BUDGET", "60")
 
-	translator := &docPromptBudgetTranslator{}
-	translated, err := translateDocBodyChunked(
-		context.Background(),
-		translator,
-		"gateway/configuration-reference.md",
-		body,
-		"en",
-		"zh-CN",
-	)
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translator := &recordingChunkTranslator{rawChunkTranslation: translateBudgetChunks}
+	translated := translateTestChunks(t, translator, "gateway/configuration-reference.md", body, "zh-CN")
 	for _, input := range translator.rawInputs {
 		if strings.Contains(input, "First chunk with") && strings.Contains(input, "Second chunk with | table | pipes |") {
 			t.Fatalf("expected prompt budget guard to split before raw translation, saw combined input:\n%s", input)
@@ -1903,11 +1829,8 @@ func TestTranslateDocBodyChunkedSplitsOversizedSingletonBlock(t *testing.T) {
 	}, "\n")
 
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "24")
-	translator := &oversizedBlockTranslator{}
-	translated, err := translateDocBodyChunked(context.Background(), translator, "gateway/configuration-reference.md", body, "en", "zh-CN")
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translator := &recordingChunkTranslator{rawChunkTranslation: translateNumberedLines}
+	translated := translateTestChunks(t, translator, "gateway/configuration-reference.md", body, "zh-CN")
 	if len(translator.rawInputs) < 2 {
 		t.Fatalf("expected oversized singleton block to be split before translation, saw %d input(s)", len(translator.rawInputs))
 	}
@@ -1932,11 +1855,8 @@ func TestTranslateDocBodyChunkedSplitsSingletonBlockWhenPromptBudgetExceeded(t *
 
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "4096")
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_PROMPT_BUDGET", strconv.Itoa(budget))
-	translator := &oversizedBlockTranslator{}
-	translated, err := translateDocBodyChunked(context.Background(), translator, "gateway/configuration-reference.md", body, "en", "zh-CN")
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translator := &recordingChunkTranslator{rawChunkTranslation: translateNumberedLines}
+	translated := translateTestChunks(t, translator, "gateway/configuration-reference.md", body, "zh-CN")
 	if len(translator.rawInputs) < 2 {
 		t.Fatalf("expected prompt-budget singleton split before translation, saw %d input(s)", len(translator.rawInputs))
 	}
@@ -1964,11 +1884,8 @@ func TestTranslateDocBodyChunkedSplitsOversizedFenceBeforeTrailingProse(t *testi
 	}, "\n")
 
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "24")
-	translator := &oversizedBlockTranslator{}
-	translated, err := translateDocBodyChunked(context.Background(), translator, "gateway/configuration-reference.md", body, "en", "zh-CN")
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translator := &recordingChunkTranslator{rawChunkTranslation: translateNumberedLines}
+	translated := translateTestChunks(t, translator, "gateway/configuration-reference.md", body, "zh-CN")
 	if len(translator.rawInputs) < 3 {
 		t.Fatalf("expected oversized fenced block with trailing prose to split, saw %d input(s)", len(translator.rawInputs))
 	}
@@ -2005,11 +1922,8 @@ func TestTranslateDocBodyChunkedMasksInlineCodeAndListMarkers(t *testing.T) {
 		"",
 	}, "\n")
 
-	translator := &docSyntaxMaskingTranslator{}
-	translated, err := translateDocBodyChunked(context.Background(), translator, "gateway/configuration.md", body, "en", "ru")
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translator := &recordingChunkTranslator{rawChunkTranslation: translateVisibleProse}
+	translated := translateTestChunks(t, translator, "gateway/configuration.md", body, "ru")
 	if len(translator.rawInputs) == 0 {
 		t.Fatal("expected raw translator inputs")
 	}
@@ -2046,12 +1960,7 @@ func TestTranslateDocBodyChunkedEscapesModelInventedListMarker(t *testing.T) {
 	t.Parallel()
 
 	body := "1. First step.\n2. Second step.\n\nSeptember begins the standard rate.\n"
-	translated, err := translateDocBodyChunked(
-		context.Background(), accidentalListMarkerTranslator{}, "concepts/model-failover.md", body, "en", "de",
-	)
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translated := translateTestChunks(t, rawChunkTranslation(introduceListMarker), "concepts/model-failover.md", body, "de")
 	if !strings.Contains(translated, "1. First step.\n2. Second step.") {
 		t.Fatalf("expected source list markers to be restored:\n%s", translated)
 	}
@@ -2086,11 +1995,8 @@ func TestTranslateDocBodyChunkedRetriesSingletonFenceAfterValidationFailure(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := fencedBody + tc.trailing
-			translator := &singletonFenceRetryTranslator{}
-			translated, err := translateDocBodyChunked(context.Background(), translator, "gateway/configuration-reference.md", body, "en", "zh-CN")
-			if err != nil {
-				t.Fatalf("translateDocBodyChunked returned error: %v", err)
-			}
+			translator := &recordingChunkTranslator{rawChunkTranslation: breakUnsplitFence}
+			translated := translateTestChunks(t, translator, "gateway/configuration-reference.md", body, "zh-CN")
 			if len(translator.rawInputs) < 3 {
 				t.Fatalf("expected singleton fence retry to split after validation failure, saw %d input(s)", len(translator.rawInputs))
 			}
@@ -2116,17 +2022,7 @@ func TestTranslateDocBodyChunkedUnwrapsTaggedLeafProtocolLeakage(t *testing.T) {
 	body := "# Fly.io Deployment\n\n"
 
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "4096")
-	translated, err := translateDocBodyChunked(
-		context.Background(),
-		docWrappedLeafTranslator{},
-		"install/fly.md",
-		body,
-		"en",
-		"zh-CN",
-	)
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translated := translateTestChunks(t, rawChunkTranslation(wrapTranslatedLeaf), "install/fly.md", body, "zh-CN")
 	if strings.Contains(translated, "<frontmatter>") || strings.Contains(translated, "<body>") {
 		t.Fatalf("expected wrapped leaf translation to unwrap protocol tags:\n%s", translated)
 	}
@@ -2139,17 +2035,7 @@ func TestTranslateDocBodyChunkedFallsBackForComponentLeafValidationFailure(t *te
 	body := "  <Accordion title=\"Can I use Claude Max subscription without an API key?\">\n    Yes.\n\n"
 
 	t.Setenv("OPENCLAW_DOCS_I18N_DOC_CHUNK_MAX_BYTES", "4096")
-	translated, err := translateDocBodyChunked(
-		context.Background(),
-		docComponentLeafFallbackTranslator{},
-		"help/faq.md",
-		body,
-		"en",
-		"zh-CN",
-	)
-	if err != nil {
-		t.Fatalf("translateDocBodyChunked returned error: %v", err)
-	}
+	translated := translateTestChunks(t, docComponentLeafFallbackTranslator{}, "help/faq.md", body, "zh-CN")
 	if strings.Contains(translated, "</Accordion>") {
 		t.Fatalf("expected component leaf fallback to avoid hallucinated closing tag:\n%s", translated)
 	}

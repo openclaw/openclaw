@@ -211,14 +211,29 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           ]);
           return shared.status === 0 && realpathSync(shared.stdout.trim()) === commonDir;
         };
-        const published = () => {
-          if (!matches(keyed) || !owned(keyed)) {
+        const published = (directory) => {
+          try {
+            if (!matches(directory) || !owned(directory)) {
+              return false;
+            }
+          } catch {
+            // An unreadable or malformed cached install is a miss, not a launch failure.
             return false;
           }
-          qualify(keyed);
+          qualify(directory);
           return true;
         };
-        if (!published()) {
+        // A stale install (lost node_modules or its lockfile) keeps its path, since a running command
+        // may still use it; the verified replacement goes to the next free numbered slot, which lookup
+        // finds again by walking the existing slots.
+        const slot = (n) => (n === 0 ? keyed : `${keyed}-${n}`);
+        let chosen;
+        for (let n = 0; !chosen && statSync(slot(n), { throwIfNoEntry: false }); n++) {
+          if (published(slot(n))) {
+            chosen = slot(n);
+          }
+        }
+        if (!chosen) {
           // Install beside the published path so a concurrent launch never sees a partial tree.
           const staging = mkdtempSync(join(parent, `${sharedPrefix}staging-`));
           const remove = (directory) =>
@@ -243,24 +258,35 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
             throw new Error("Shared tooling installation failed.");
           }
           writeFileSync(join(staging, sharedMarker), "");
-          // rename() refuses an occupied destination, unlike `git worktree move`, which nests.
-          try {
-            renameSync(staging, keyed);
-          } catch {
-            remove(staging);
-            // A concurrent launch may have published this dependency set first; use theirs.
-            if (!published()) {
-              throw new Error(
-                `Shared tooling at ${keyed} is unusable. Remove it with git worktree remove --force ${keyed}.`,
-              );
+          for (let n = 0; !chosen; n++) {
+            const target = slot(n);
+            // rename() refuses an occupied destination, unlike `git worktree move`, which nests.
+            try {
+              renameSync(staging, target);
+            } catch (error) {
+              if (!statSync(target, { throwIfNoEntry: false })) {
+                remove(staging);
+                throw error;
+              }
+              if (published(target)) {
+                // A concurrent launch published this dependency set first; use theirs.
+                remove(staging);
+                chosen = target;
+              } else {
+                console.error(
+                  `[${consumer}] shared tooling at ${target} is stale; leaving it in place`,
+                );
+              }
+              continue;
             }
-          }
-          const repaired = git(canonical, ["worktree", "repair", keyed], 60_000);
-          if (repaired.status !== 0) {
-            throw new Error(`Cannot register shared tooling at ${keyed}: ${repaired.stderr}`);
+            const repaired = git(canonical, ["worktree", "repair", target], 60_000);
+            if (repaired.status !== 0) {
+              throw new Error(`Cannot register shared tooling at ${target}: ${repaired.stderr}`);
+            }
+            chosen = target;
           }
         }
-        root = keyed;
+        root = chosen;
         if (!process.env.OPENCLAW_PR_TOOLING_ROOT) {
           const selected = git(canonical, ["config", "openclaw.pr.toolingRoot", root]);
           if (selected.status !== 0) {

@@ -104,7 +104,6 @@ const repositoryScriptEntries = [
   "scripts/bench-android-release-history.mts!",
   "scripts/bench-ios-release-note-overlap.mjs!",
   "scripts/bench-mobile-release-dependencies.mjs!",
-  "scripts/bench-duplicate-paragraphs.mts!",
   "scripts/bench-plugin-catalog.ts!",
   "scripts/bench-template-detail.mts!",
   "scripts/bench-session-source-notifications.mjs!",
@@ -135,7 +134,6 @@ const repositoryScriptEntries = [
   "scripts/perf/cron-own-receipts-measure.mjs!",
   "scripts/perf/spawn-broker-shutdown-measure.ts!",
   "scripts/perf/state-private-store-modes-measure.mjs!",
-  "scripts/perf/workspace-inventory-spawn-measure.ts!",
   "scripts/perf/sandbox-projection-fetch-measure.ts!",
   // ws-compression-measure.ts forks the receiving peers by exact path.
   "scripts/perf/ws-compression-peers.ts!",
@@ -277,7 +275,6 @@ const repositoryScriptEntries = [
   "scripts/perf/session-entry-projection-measure.ts!",
   "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
   // The source header documents this opt-in transcript assertion benchmark.
-  "scripts/perf/session-source-assertion-measure.ts!",
   // contributing/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
   // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
@@ -334,11 +331,9 @@ const repositoryScriptEntries = [
   "scripts/perf/workspace-snapshot-read-measure.ts!",
   "scripts/perf/workspace-git-main-thread-measure.mjs!",
   "scripts/perf/session-create-root-measure.mjs!",
-  "scripts/perf/reply-directives-stream-measure.ts!",
   // Maintained source headers invoke these standalone commands and external preload by exact path.
   "scripts/bench-control-ui-talk.ts!",
   // Maintained source headers invoke these standalone analysis commands by exact path.
-  "scripts/bench-inbound-metadata-stream.mts!",
   // Maintained guides and source headers invoke these focused workloads by exact path.
   "scripts/bench-memory-publication.mjs!",
   // Merged benchmark PRs and source headers invoke these retained workloads by exact path.

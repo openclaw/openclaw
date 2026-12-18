@@ -4,6 +4,7 @@ import { isConversationConfigChange } from "../../../../src/config/read-dependen
 import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
+import { isCronSessionDisplayKey } from "../../../../src/shared/session-list-visibility.ts";
 import type { SessionAgentActivity } from "../../../../src/shared/session-types.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
@@ -233,7 +234,11 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    if (subagentExcluded && !countsOnly) {
+    if (
+      !countsOnly &&
+      (subagentExcluded ||
+        (complete && options.excludeCronKeys && isCronSessionDisplayKey(info.key)))
+    ) {
       covered = true;
       continue;
     }
@@ -657,6 +662,7 @@ export type ManagedSessionList = ObservedSessionList & {
   readRevision: number;
   coordinator: ReturnType<typeof createSessionEventRefreshCoordinator>;
   pending: Promise<void> | null;
+  failedReplacement?: boolean;
   reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;
 };
@@ -849,13 +855,16 @@ export function retainSessionPaginationWindow(
   result: SessionsListResult | null,
   nextResult: SessionsListResult,
   snapshot: SessionGateway["snapshot"],
-): SessionListOptions {
+): SessionListOptions & { limit: number } {
   const ownerFirstPage =
     Boolean(snapshot.selfUser?.id.trim()) && isPrimarySessionListQuery(options);
   const retainedListLimit =
-    ownerFirstPage && result && offset !== undefined
-      ? offset + result.sessions.length
-      : nextResult.sessions.length;
+    result?.nextOffset ??
+    (result?.limitApplied !== undefined
+      ? (offset ?? result.offset ?? 0) + Math.min(result.count, result.limitApplied)
+      : ownerFirstPage && result && offset !== undefined
+        ? offset + result.sessions.length
+        : nextResult.sessions.length);
   return {
     ...options,
     limit: Math.max(options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit, retainedListLimit),

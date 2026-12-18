@@ -457,6 +457,42 @@ it.each(["process", "descendant"])(
   },
 );
 
+it.each(["process", "descendant", "deadline"] as const)(
+  "rechecks %s before reclaim after reading memory.current",
+  async (change) => {
+    vi.useFakeTimers();
+    await initializeGatewayExecCgroup("/state");
+    const directory = getAgentExecCgroup("recheck")!;
+    const events = `${directory}/cgroup.events`;
+    const procs = `${directory}/cgroup.procs`;
+    fixture.files[events] = "populated 0\n";
+    fixture.files[procs] = "";
+    let reads = 0;
+    Object.defineProperty(fixture.files, `${directory}/memory.current`, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        reads++;
+        if (change === "process") {
+          fixture.files[procs] = "123\n";
+        } else if (change === "descendant") {
+          fixture.files[events] = "populated 1\n";
+        } else {
+          vi.advanceTimersByTime(250);
+        }
+        return String(32 * MiB);
+      },
+    });
+    fixture.write.mockClear();
+    const cleanup = reclaimAgentExecCgroup(directory);
+    await vi.runAllTimersAsync();
+    await cleanup;
+    expect(reads).toBe(1);
+    expect(fixture.write).not.toHaveBeenCalled();
+    expect(fixture.remove).toHaveBeenCalledTimes(change === "deadline" ? 1 : 0);
+  },
+);
+
 it("serializes reclamation across completed sessions", async () => {
   vi.useFakeTimers();
   await initializeGatewayExecCgroup("/state");
