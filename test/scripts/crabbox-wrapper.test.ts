@@ -4979,15 +4979,19 @@ process.on("exit", () => {
       const fakeBin = makeFakeCrabbox(defaultProviderHelp);
       const home = path.join(root, "home");
       const nodeExecPath = resolveTestNodeExecPath();
+      const executableDirs = [fakeBin, path.dirname(nodeExecPath), process.env.PATH ?? ""];
       if (scenario === "native-git-lifetime") {
         const systemGit = execFileSync("/bin/sh", ["-c", "command -v git"], {
           encoding: "utf8",
         }).trim();
         mkdirSync(home, { recursive: true });
         writeFileSync(path.join(home, ".gitconfig"), '[filter "unrelated"]\n\tclean = cat\n');
+        const gitBin = path.join(root, "git-bin");
+        mkdirSync(gitBin);
+        executableDirs.unshift(gitBin);
         // The native preparation probe intentionally clears Git environment overrides.
         writeShellCommand(
-          path.join(fakeBin, "git"),
+          path.join(gitBin, "git"),
           `export GIT_CONFIG_NOSYSTEM=1\nexport GIT_CONFIG_GLOBAL=/dev/null\nexec ${shellQuote(systemGit)} "$@"`,
         );
       }
@@ -4996,7 +5000,7 @@ process.on("exit", () => {
         TMPDIR: root,
         TMP: root,
         TEMP: root,
-        PATH: [fakeBin, path.dirname(nodeExecPath), process.env.PATH ?? ""].join(path.delimiter),
+        PATH: executableDirs.join(path.delimiter),
         GIT_OPTIONAL_LOCKS: "0",
         OPENCLAW_FAKE_CRABBOX_COPY_CHANGED_GATE_BUNDLE_TO: capturedBundle,
         OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE:
