@@ -273,7 +273,7 @@ decisions:
 /approve <id> deny
 ```
 
-See [Advanced exec approvals](/tools/exec-approvals#plugin-approval-forwarding)
+See [Advanced exec approvals](/tools/exec-approvals-chat#plugin-approval-forwarding)
 for the full forwarding model, same-chat approval behavior, native channel
 delivery, and channel-specific approver rules.
 
@@ -314,6 +314,6 @@ plugin approval support instead of only checking `approvals.exec`.
 
 - [Plugin hooks](/plugins/hooks/tool-policy#tool-call-policy)
 - [Building plugins](/plugins/building-plugins#registering-tools)
-- [Advanced exec approvals](/tools/exec-approvals#plugin-approval-forwarding)
+- [Advanced exec approvals](/tools/exec-approvals-chat#plugin-approval-forwarding)
 - [Gateway protocol](/gateway/protocol)
 - [Codex harness runtime](/plugins/codex-harness-runtime#native-permissions-and-mcp-elicitations)
