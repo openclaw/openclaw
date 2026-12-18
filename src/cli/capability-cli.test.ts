@@ -1457,6 +1457,20 @@ describe("capability cli", () => {
     },
   );
 
+  it("passes a 4K video resolution through to the runtime", async () => {
+    mocks.generateVideo.mockResolvedValue({
+      provider: "google",
+      model: "gemini-omni-1.2-flash",
+      attempts: [],
+      ignoredOverrides: [],
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(...cliOptions({ model: "google/gemini-omni-1.2-flash", resolution: "4k" }));
+
+    expect(firstVideoGenerationCall()?.resolution).toBe("4K");
+  });
+
   it("fails video generate when a provider returns an undeliverable asset", async () => {
     mocks.generateVideo.mockResolvedValue({
       provider: "vydra",
@@ -1812,6 +1826,36 @@ describe("capability cli", () => {
     primeGatewayTts();
     await convertTts("--gateway", "--output", fixture.outputPath);
     expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
+  });
+
+  it("uses the selected agent's configured embedding width only with its memory provider", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    await runCapability("embedding", "create", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    mocks.createEmbeddingProvider.mockClear();
+    await runCapability(
+      "embedding",
+      "create",
+      "--model",
+      "openai/text-embedding-3-small",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
   });
 
   registerEmbeddingCapabilityCliTests({

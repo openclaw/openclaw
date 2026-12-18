@@ -206,7 +206,9 @@ function deleteOverflowDecisionFacts(db: EngineConnection, limit: number) {
     .limit(limit);
   return executeSqliteQuerySync(
     db,
-    kysely.deleteFrom("execution_decision_facts").where("receipt_id", "in", overflowIds),
+    kysely
+      .deleteFrom("execution_decision_facts")
+      .where("receipt_id", limit === 1 ? "=" : "in", overflowIds),
   );
 }
 

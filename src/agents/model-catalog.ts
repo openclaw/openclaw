@@ -30,6 +30,7 @@ const log = createSubsystemLogger("model-catalog");
 export type BuildPreparedModelCatalogParams = {
   agentDir: string;
   authCredentials: Readonly<AuthStorageData>;
+  selectedProfileIds?: ReadonlyMap<string, string>;
   config: OpenClawConfig;
   models: ReadonlyArray<Parameters<typeof modelCatalogRowToEntry>[0]>;
   readOnly?: boolean;
@@ -421,12 +422,14 @@ export async function buildPreparedModelCatalogSnapshot(
       params.authCredentials,
       cfg,
       workspaceDir,
+      params.selectedProfileIds,
     );
     const resolveProviderApiKey = (providerId?: string) =>
       providerId?.trim()
         ? resolveProviderApiKeyForProvider(providerId)
         : { apiKey: undefined, discoveryApiKey: undefined };
     const supplemental = await augmentModelCatalogWithProviderPlugins({
+      providerOutcomes: params.providerOutcomes,
       providerIds: params.providerIds,
       config: cfg,
       workspaceDir,

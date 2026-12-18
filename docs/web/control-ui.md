@@ -239,7 +239,7 @@ without reloading the page or adding a browser-history entry.
 ## Temporary disconnections
 
 When the connection drops, the Control UI keeps loaded catalogs, automation
-editors, Memory Import selections, Activity history, Dreaming results, approval
+editors, Memory Import selections, Activity history, approval
 queues, and open board and portal documents in memory. A transport interruption
 does not reset those page-local drafts. The connection indicator at the bottom
 left shows the connection state; retained data may be out of date until reconnect.
@@ -508,24 +508,16 @@ non-success outcomes remain visible even when collapsed, such as
 Still-streaming assistant text stays at the bottom of its run, below saved output, and
 takes its transcript position once saved.
 
-While steering waits for a running tool, the message appears as an ordinary user
-bubble. Waiting steers are delivered together, so one small **Send now** link
-appears under the newest steer that can interrupt. Session writers can click it
-to interrupt supported running tools and deliver the waiting steers sooner,
-keeping the same agent run alive. The model receives a tool result explaining
-the user interruption. The link sits in the slot the message's footer actions use
-once it is delivered, so spacing stays the same.
+During a reply, **Queue** saves your message for the next turn. Ordinary
+sends stay in order. Choose **Steer** to send a correction first, even
+if you already queued it.
 
-While the agent is writing, the label below your message says "The agent
-will see this before its next reply." The current reply can still finish
-first. This label also appears during an automation in the chat or when
-the runtime cannot report tool activity. When the runtime reports a tool
-that is still running, the label reads **Waiting for the current step to
-finish**. If **Send now** is refused, the message keeps its status without a
-separate error.
-
-Tools that cannot be interrupted safely include Code Mode aggregate tools and
-native or remote backends, which do not support tool-only interruption.
+If the agent is waiting for a subagent or background command, it stops
+waiting and the work continues. A foreground command or model response
+finishes normally. The agent sees the
+correction with the tool result before deciding what to do next. If the
+correction needs its own turn, it goes first when the current turn ends.
+You don't need to send it again. Use **Stop** to interrupt work.
 
 Accepted steering messages keep their saved transcript positions. Earlier saved
 output stays above the message; later answers and live output appear below it,
@@ -555,7 +547,7 @@ reported exit facts are unchanged.
 
 Failed replies show one action at the right of the heading: **Open Models** when
 the provider rejects the saved key or reports a billing problem, **Start a new
-session** when the harness needs an update, and **Try again** otherwise. A compact
+session** when the harness needs an update, or **Try again** for a retryable failure. A compact
 **Copy error** icon beside the title appears on hover or keyboard focus, and
 stays visible on touch devices. **Details** appears only when the diagnostic
 contains more than the visible summary. To change models, use the model picker
@@ -569,6 +561,12 @@ could not finish, its failure notice stays in the conversation. Other text-only 
 the Gateway posts into a conversation, such as a task result that could not
 reach the chat or a model that was reverted after a failure, appear as
 **System** rows.
+
+While Codex waits for the previous turn to close, chat shows the same busy
+status it uses for other temporary waits. If the wait times out, continue in the
+same chat. When OpenClaw can identify your complete submitted text, the failure
+notice offers **Copy message text**. This copies text only, not files. It does not send
+anything, replace your current draft, or change the queue.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected
@@ -951,20 +949,20 @@ Running the Gateway in Docker? See [Using the Control UI browser](/install/docke
 
 Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/web/control-ui#chat-behavior` still resolves. Each entry points at the page that now holds the content.
 
-- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#session-rail-and-side-chat)
+- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#side-chat)
 - <a id="session-links-in-messages" />[Session links in messages](/web/control-ui/chat#session-links-in-messages)
 - <a id="composer-capability-menu" />[Composer capability menu](/web/control-ui/chat#composer-capability-menu)
-- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#chat-behavior)
-- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#source-previews-and-copying-code)
+- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#transcript)
+- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#code-links-and-sources)
 - <a id="markdown-tables" />[Markdown tables](/web/control-ui/chat#markdown-tables)
 - <a id="mermaid-diagrams" />[Mermaid diagrams](/web/control-ui/chat#mermaid-diagrams)
 - <a id="hosted-embeds" />[Hosted embeds](/web/control-ui/chat#hosted-embeds)
 - <a id="chat-transcript-layout" />[Chat transcript layout](/web/control-ui/chat#chat-transcript-layout)
 - <a id="chat-message-width" />[Chat message width](/web/control-ui/chat#chat-message-width)
-- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#send-and-history-semantics)
-- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode-browser-realtime)
+- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#delivery-and-gateway-api)
+- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode)
 - <a id="stop-and-abort" />[stop and abort](/web/control-ui/chat#stop-and-abort)
-- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#abort-partial-retention)
+- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#failures-and-recovery)
 - <a id="strict" />[strict](/web/control-ui/chat#strict)
 - <a id="scripts-default" />[scripts default](/web/control-ui/chat#scripts-default)
 - <a id="trusted" />[trusted](/web/control-ui/chat#trusted)

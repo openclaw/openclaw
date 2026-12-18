@@ -54,7 +54,13 @@ export async function upgradeStateOnGatewayStart(
   try {
     const result = await lock?.run(() =>
       withPluginGenerationSourceCustody(() =>
-        upgradeStateDirectory({ env, log, deferRecoveryCleanup }),
+        upgradeStateDirectory({
+          env,
+          log,
+          deferRecoveryCleanup,
+          skipCorruptAgentStores: true,
+          retainedRecoveryIntegrityCheck: "quick",
+        }),
       ),
     );
     if (result?.status === "refused") {

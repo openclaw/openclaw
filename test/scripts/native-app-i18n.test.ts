@@ -37,9 +37,8 @@ function testEntry(
   surface: "android" | "apple",
   source: string,
   sitePath = `apps/${surface}/Fixture.${surface === "apple" ? "swift" : "kt"}`,
-  kind = "ui-call",
 ): NativeI18nEntry {
-  return { id, source, surface, sites: [{ kind, path: sitePath }] };
+  return { id, source, surface, sites: [{ kind: "ui-call", path: sitePath }] };
 }
 
 function testCandidate(
@@ -662,7 +661,7 @@ describe("native app i18n inventory", () => {
         "What would you like to work on?",
         "Check OpenClaw status",
         "Summarize the current OpenClaw status and tell me what needs attention.",
-        "DIARY",
+        "Provider limits and quota health.",
         "ask OpenClaw $prompt",
         "OpenClaw is paused",
         "No threads yet",

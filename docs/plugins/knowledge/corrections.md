@@ -22,12 +22,19 @@ Knowledge gives the correction tool priority alongside new saves in a fresh
 conversation. If the shared tool budget fills up, the agent can still find it
 through [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded).
 
-`knowledge_correct` takes:
+Find the active claim or relationship with `knowledge_grep`. If several
+results still fit, ask which one to change. Copy the selected hit's
+`correctionRef` unchanged into `knowledge_correct`. It identifies the record
+and the revision, hash, vault and ontology observed by that search. If the
+record changed, read it again before deciding whether the correction applies.
 
-- `requestId`, the exact target `id`, `expectedRevision`, `expectedHash`, and a
-  nonblank `reason`;
-- the current `expectedOntologyFingerprint` and an optional `expectedVaultId`;
-- a same-kind `replacement`. For a claim date change, send
+You can also identify the target with `id`, `expectedRevision`, `expectedHash`,
+`expectedOntologyFingerprint` and an optional `expectedVaultId`. Use only
+one form per request.
+
+Include a fresh `requestId`, a nonblank `reason` and a same-kind `replacement`.
+
+- For a claim date change, send
   `{kind: "claim", occurred_at: "2025-02-03"}`. Knowledge reads the authored
   body, writable assertion fields and citations from the fenced claim. To
   change the citations too, supply their complete `evidence` array. Supplied

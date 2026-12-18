@@ -104,16 +104,16 @@ and context. Changes to configuration or include files during execution cannot
 rewrite that frozen identity. A missing or invalid terminal receipt leaves the
 incomplete snapshot available if the artifact upload runs.
 
-If expanded dependency paths exceed the export limit, the capture first uses a
-version-2 observation payload with shared paths and integer references. Repeated
-lists use `dependencySets`: shared prefix and suffix lengths, then remaining
+Large graphs use version-2 payloads with shared paths and integer references.
+Repeated lists use `dependencySets`: shared prefix/suffix lengths and remaining
 indexes. Files use `dependencySet`, leaving `dependencies: null` for older readers.
-Projection and decoding cap potential edges at 8,388,608. Historical formats
-remain readable; small exports, frozen snapshots and the envelope keep version 1.
-If the compact payload exceeds the limit, the capture retries with native graphs
-before dropping all dependencies. Outcomes and the frozen snapshot remain.
-It warns when dependencies are reduced. Missing graphs require conservative
-selection. If the outcome-only export is also oversized, the incomplete snapshot remains.
+Projection and decoding cap expansion at 8,388,608 edges. Native graphs reserve
+budget first; whole projected graphs follow in inventory order while they fit.
+Remaining projections stay unknown. Historical formats remain readable; small
+exports, frozen snapshots and envelopes keep version 1. Oversized compact
+payloads retry native graphs before dropping dependencies. Outcomes and frozen
+snapshots remain. Byte-limit reductions warn. Missing graphs require conservative
+selection; oversized outcome-only exports leave the incomplete snapshot.
 
 Before launching each observed Vitest child, the shard wrapper also writes
 `launch.json`. It records the actual checkout commit/tree and whether tracked or
@@ -166,14 +166,20 @@ inputs never grants permission to omit tests.
 
 For sampled same-repository PRs and scheduled runs, preflight uses its existing
 read-only Actions permission to restore at most two observation archives from
-the five most recent completed scheduled main runs. Successful and failed
-workflows can contribute observations; cancelled runs cannot. An unrelated job
+the five most recent scheduled main runs created before the consumer. Running,
+successful, and failed workflows can contribute observations; cancelled runs cannot. An unrelated job
 failure does not erase complete file results, while missing, incomplete or
 failing file history still requires conservative selection. Restore verifies the exact
 run/attempt, source commit/tree, archive digest and paired launch/member hashes.
-The producer must have completed and published before the current run began.
-Restore has a shared ten-second deadline and does not retry requests. Missing
-history or unavailable APIs produce an empty bundle and preserve full execution.
+New archive names bind the producing GitHub job. Its upload step must have
+succeeded, and the job must have completed before the current run began. Other jobs may
+still be running. Older archive names retain the whole-workflow completion
+requirement. Incomplete file results remain unknown.
+Restore probes at most two candidate archives per run and downloads at most two
+archives overall. Rejected metadata does not consume a download attempt, and an
+incomplete artifact listing skips that run. Restore has a shared ten-second
+deadline and does not retry requests. Verified records survive later API failures;
+if no records qualify, restore returns an empty bundle. Full execution is preserved.
 
 Within an eligible run, restore prefers larger archives, breaking ties by
 publication time and artifact ID. Compressed size estimates coverage; it does not
@@ -388,6 +394,27 @@ they are not automatically causal regression labels or independent episodes.
 The evaluator rejects inconsistent source/inventory identities and recording
 times. The caller must independently verify source and prior artifact
 provenance. Summed file durations are not elapsed time, CPU time or savings.
+
+To compare dependency evidence between two captures, add `--baseline`:
+
+```bash
+node scripts/ci-adaptive-evaluate.mjs \
+  --input observations.json \
+  --baseline earlier-observations.json \
+  --output comparison.json
+```
+
+| Flag         | Type | Default | Meaning                                      |
+| ------------ | ---- | ------- | -------------------------------------------- |
+| `--baseline` | Path | Unset   | Reference capture to compare with the input. |
+
+The additional `graphComparison` reports context and graph-input hash matches,
+shared file identities, and changed or unavailable dependency graphs. Shared
+identities include repository, runtime, version, platform, architecture,
+dependency root, project, pool and path. Graphs must be complete on both sides;
+dependency order and duplicates do not affect equality. Agreement is `null`
+when no graphs can be compared, including disjoint inventories. Matching hashes
+or observed agreement does not establish complete coverage or safe test omission.
 
 ## Estimate cost and compute savings
 

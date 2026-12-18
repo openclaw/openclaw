@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { captureEnv } from "../test-utils/env.js";
 import type { SecretsRuntimeEnvSnapshot } from "./runtime-openai-file-fixture.test-helper.js";
 
@@ -44,5 +44,4 @@ export function endSecretsRuntimeIsolationForTest(envSnapshot: SecretsRuntimeEnv
   envSnapshot.restore();
   clearSecretsRuntimeSnapshot();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
 }

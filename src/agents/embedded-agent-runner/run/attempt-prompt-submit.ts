@@ -113,6 +113,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     extendsRequest?: MeasuredRequestContext,
   ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
   persistToolResultProjections: () => Promise<void>;
+  recordPrepWait?: (name: string, startedAt: number) => void;
   prependContext?: string;
   promptActiveSession: PromptActiveSession;
   runtimeContextMessage?: RuntimeContextCustomMessage;
@@ -184,9 +185,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
             options?.signal?.throwIfAborted();
             (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
+          const persistenceStartedAt =
+            !attemptDispatched && input.recordPrepWait ? Date.now() : undefined;
           await userTurnRecorder?.waitForRuntimePersistence();
           assertRequestCurrent();
           await input.persistToolResultProjections();
+          if (persistenceStartedAt !== undefined) {
+            input.recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
+          }
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
           const fixedTokenPressure = foregroundRequest

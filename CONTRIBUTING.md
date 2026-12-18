@@ -85,7 +85,7 @@ must declare their own development dependencies rather than rely on hoisting.
 
 ## Before You PR
 
-- Use **Node 24.22.1+ LTS** or **Node 26.12.1+** for source checkouts. Compatible Node 24.16.0+ on 24.x and 26.1.0+ also work with safe SQLite, but warn about missing security patches. Older Node releases can truncate SQLite TEXT reads; Node 22, 23, and 25 are unsupported. See [Node install guidance](docs/install/node.md).
+- Use **Node 24.24.0+ LTS** or **Node 26.15.1+** for source checkouts. Compatible Node 24.16.0+ on 24.x and 26.1.0+ also work with safe SQLite, but warn about missing security patches. Older Node releases can truncate SQLite TEXT reads; Node 22, 23, and 25 are unsupported. See [Node install guidance](docs/install/node.md).
 - Local tests and `pnpm dev` use the pinned OpenClaw Bun fork. See [local development tools](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork) for supported platforms, automatic staging, runtime/tool overrides, and fallbacks, and [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection) for CI policy.
 - Test locally with your OpenClaw instance
 - An explicit maintainer repair-and-land request covers internal database scheduling, admission, and lifecycle decisions. The implementer owns the design and its verification. Get separate design acceptance when changing public contracts, schemas, durability, retention, or permissions; see the [database schema review checkpoint](docs/reference/database-schemas.md#review-checkpoint-for-material-changes).
@@ -140,12 +140,14 @@ changes generally require a repository admin or an active member of
 - `/allow-security-sensitive-change` for sensitive product changes.
 - `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
 
-Maintain authors also qualify when all dependency-sensitive edits update versions
-or remove existing direct dependency declarations, update existing workspace override
+Maintain authors also qualify when all dependency-sensitive edits update, remove,
+or reuse existing direct dependencies, update existing workspace override
 versions, remove patches, update companion lockfiles, or align release-manifest
-versions. Override selectors and package sources must stay unchanged. Patch removals
-must preserve retained registrations and may delete their now-unreferenced patch files.
-New declarations, override additions/removals or selector changes, dependency source
+versions. Reuse can cross existing manifests and dependency sections when the same
+declared package and source exist at the PR merge base. Override selectors and
+package sources must stay unchanged. Patch removals must preserve retained
+registrations and may delete their now-unreferenced patch files.
+New packages, override additions/removals or selector changes, dependency source
 changes, patch additions or edits, and other workspace policy changes still require
 admin or SecOps approval.
 All versions of controlled `@openclaw/*` packages are exempt from the release-age

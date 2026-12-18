@@ -112,6 +112,7 @@ vi.mock("../../plugins/provider-thinking.js", () => ({
 }));
 
 import { resolveAgentDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
@@ -396,6 +397,14 @@ async function persistModelDirectiveForTest(params: {
     params.allowedModelKeys ?? ["anthropic/claude-opus-4-6", "openai/gpt-4o"],
   );
   modelState.allowedModelCatalog = params.allowedModelCatalog ?? [];
+  // The default test fixture carries only agent defaults. Include the provider
+  // catalog here so literal IDs are admitted by the same policy as in a real turn.
+  modelState.modelPolicy = createModelVisibilityPolicy({
+    cfg,
+    catalog: modelState.allowedModelCatalog,
+    defaultProvider: provider,
+    defaultModel: model,
+  });
   modelState.resolveThinkingCatalog = async () => params.allowedModelCatalog;
   const input: Parameters<typeof applyInlineDirectiveOverrides>[0] = createInlineDirectiveParams({
     body: commandBody,
@@ -602,6 +611,47 @@ describe("/model chat UX", () => {
       });
     },
   );
+
+  it.each([false, true])("keeps sibling aliases distinct, reversed=%s", async (reverse) => {
+    const rows = [
+      { id: "vision", alias: "plain" },
+      { id: "lab/vision", alias: "nested" },
+    ];
+    if (reverse) {
+      rows.reverse();
+    }
+    const models = Object.fromEntries(rows.map(({ id, alias }) => [`lab/${id}`, { alias }]));
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { models } },
+      ...providerConfig("lab", {
+        baseUrl: "https://lab.example/v1",
+        api: "openai-responses",
+        auth: "none",
+        models: rows.map(({ id }) => modelDefinition(id)),
+      }),
+    };
+    const aliasIndex = buildModelAliasIndex({ cfg, defaultProvider: "anthropic" });
+    const allowedModelCatalog = rows.map(({ id }) => ({ provider: "lab", id, name: id }));
+    const shared = { cfg, aliasIndex, allowedModelCatalog };
+    const reply = await resolveModelInfoReply({
+      ...shared,
+      directives: parseInlineSessionDirectives("/model status"),
+    });
+    for (const { id, alias } of rows) {
+      expect.soft(reply?.text).toContain(`• lab/${id} (${alias})`);
+      const { sessionEntry } = await persistModelDirectiveForTest({
+        ...shared,
+        command: `/model ${alias} -s`,
+        directiveOnly: true,
+        allowedModelKeys: Object.keys(models),
+      });
+      expect(sessionEntry).toMatchObject({
+        providerOverride: "lab",
+        modelOverride: id,
+        modelOverrideRouteResolution: "resolved",
+      });
+    }
+  });
 
   registerModelStatusDirectiveTests({
     resolveModelInfoReply,
@@ -1064,6 +1114,48 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
       expect(restored?.modelFallback).toBeUndefined();
       expect(restored?.thinkingLevel).toBe(thinking);
       expect(restored?.fastMode).toBe("ultrafast");
+    },
+  );
+
+  it.each(["/model openai/gpt-4o", "/model openai/gpt-4o /think off"])(
+    "keeps the user's selection after an older agent patch fails: %s",
+    async (body) => {
+      const { sessionEntry, storePath } = await persistedSession(
+        {
+          providerOverride: "anthropic",
+          modelOverride: "claude-opus-4-6",
+          modelFallback: {
+            source: "agent-patch",
+            ts: 1,
+            prevProvider: "openai",
+            prevModel: "gpt-5.4",
+          },
+        },
+        {},
+      );
+      const scope = { sessionKey, storePath };
+      const guard = await createAgentPatchedSessionModelRunGuard({
+        ...scope,
+        cfg: baseConfig(),
+        agentId: "main",
+      });
+      const result = await applyInlineDirectiveOverrides(
+        createInlineDirectiveParams({
+          ...scope,
+          body,
+          sessionEntry,
+          allowedModels: allowedModelCatalog,
+        }),
+      );
+      expect(result).toMatchObject({
+        kind: "reply",
+        reply: { text: expect.stringContaining("gpt-4o") },
+      });
+      await guard.fail(new Error("Model unavailable"), "model_not_found");
+      expect(loadSessionEntry(scope)).toMatchObject({
+        providerOverride: "openai",
+        modelOverride: "gpt-4o",
+      });
     },
   );
 

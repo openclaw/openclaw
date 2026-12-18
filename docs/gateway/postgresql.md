@@ -223,7 +223,7 @@ Separate handoff-path and candidate-admission fixes landed in
 [PR #183622](https://github.com/openclaw/openclaw/pull/183622) and
 [PR #183645](https://github.com/openclaw/openclaw/pull/183645). Manual package
 replacement followed the documented
-[recovery procedure](/install/updating/rollback-and-recovery), but does not qualify
+[recovery procedure](/cli/update/repair-and-recovery), but does not qualify
 managed activation or rollback. Commands, source pins, continuity digests and
 timings are recorded in
 [PR #183634](https://github.com/openclaw/openclaw/pull/183634).

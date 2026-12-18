@@ -302,7 +302,7 @@ it.each(["plugin-bindings", "public-ids"])(
     const speech = resource(name, {
       extends: "openclaw/base",
       appliesTo: { providers: ["gradium"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
-      spec: speechSpec(synthesis),
+      spec: speechSpec({ ...synthesis, outputFormat: "wav" }),
     });
     files.set(
       new URL("extensions/gradium/model-profiles/speech.yml", root).href,
@@ -813,6 +813,29 @@ it("refuses inherited conversation and endpointing settings even when modes agre
       "non-leaf origin",
     );
   }
+});
+
+it("projects the inline synthesis prompt only for its declared wire model", async () => {
+  const wireModelId = "voice-design";
+  const prompt = { text: "  Speak clearly.\nKeep the pause.  " };
+  const binding = { ...sources[0][2], wireModelId, voice: false, prompt: true } as const;
+  const appliesTo = {
+    providers: ["openai"],
+    runtimes: ["embedded"],
+    tasks: ["speech-synthesis"],
+    modelIds: [{ exact: wireModelId }],
+  };
+  const generate = (modelIds = appliesTo.modelIds, text = prompt.text) =>
+    generateAudio(
+      { speech: { appliesTo: { ...appliesTo, modelIds }, spec: speechSpec({ prompt: { text } }) } },
+      [["OPENAI_SPEECH", speechSource, binding]],
+    );
+  const outputs = await generate();
+  expect(outputs.get(speechSource.replace(".yml", ".generated.ts"))).toContain(
+    JSON.stringify(prompt.text),
+  );
+  await expect(generate([{ exact: "sibling" }])).rejects.toThrow("applicability");
+  await expect(generate(appliesTo.modelIds, " ")).rejects.toThrow();
 });
 
 it("rejects duplicate profile entries", async () => {
