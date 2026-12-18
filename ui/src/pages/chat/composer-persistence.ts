@@ -38,7 +38,11 @@ import {
   loadDurableComposerStore,
   writeDurableComposerSnapshot,
 } from "./durable-composer-persistence.ts";
-import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
+import {
+  chatDraftForPersistence,
+  resetChatInputHistoryNavigation,
+  setChatInputDraft,
+} from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
 
@@ -87,8 +91,7 @@ function restoreChatComposerState(
       (!state.chatMessage && !state.chatGoalDraftMode && !state.chatReplyTarget))
   ) {
     resetChatInputHistoryNavigation(state);
-    state.chatMessage = snapshot.draft;
-    state.chatMentions = snapshot.mentions;
+    setChatInputDraft(state, snapshot.draft, snapshot.mentions);
     state.chatGoalDraftMode = snapshot.goalMode ?? null;
     state.chatReplyTarget = snapshot.replyTarget ?? null;
   }
@@ -259,8 +262,7 @@ export class ChatComposerPersistence {
       return "handled";
     }
     resetChatInputHistoryNavigation(state);
-    state.chatMessage = snapshot.chatMessage;
-    state.chatMentions = snapshot.mentions;
+    setChatInputDraft(state, snapshot.chatMessage, snapshot.mentions, "dictation");
     this.#latestDraftRevision = this.#committedDraftRevision = snapshot.draftRevision;
     this.#lastPersisted = snapshot;
     writeTabSnapshot(state, snapshot, durable.attachmentVersion);
@@ -618,8 +620,7 @@ export class ChatComposerPersistence {
     ) {
       releaseChatAttachmentPayloads(state.chatAttachments);
       resetChatInputHistoryNavigation(state);
-      state.chatMessage = "";
-      state.chatMentions = [];
+      setChatInputDraft(state, "", []);
       state.chatGoalDraftMode = null;
       state.chatReplyTarget = null;
       state.chatAttachments = [];
@@ -690,8 +691,7 @@ export class ChatComposerPersistence {
             draftMetadata(current.chatMentions) !== draftMetadata(draft.mentions)
           ) {
             resetChatInputHistoryNavigation(state);
-            state.chatMessage = text;
-            state.chatMentions = draft.mentions;
+            setChatInputDraft(state, text, draft.mentions);
           }
           state.chatGoalDraftMode = draft.goalMode ?? null;
           state.chatReplyTarget = draft.replyTarget ?? null;

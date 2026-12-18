@@ -1,3 +1,4 @@
+export { registerAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 export { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 export { resolveModelServiceTierContextTokens } from "@openclaw/model-catalog-core/model-catalog-types";
 export {

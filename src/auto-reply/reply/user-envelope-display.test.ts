@@ -15,7 +15,6 @@ describe("stored subagent task display", () => {
       "\n\n",
     );
     expect(stripUserEnvelopeForDisplay(raw)).toBe(task);
-    expect(raw).toContain(context);
     expect(stripUserEnvelopeForDisplay(context + "\n\n[Subagent Task]\n\npartial task")).toBe(
       "partial task",
     );

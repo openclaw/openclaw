@@ -593,6 +593,7 @@ export async function handleInvoke(
         };
         await response.json({
           plan,
+          ...(preferMacAppExecHost ? { execHost: "app" } : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,
