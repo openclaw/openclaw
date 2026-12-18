@@ -172,12 +172,13 @@ describe("removed exec timeout field", () => {
 });
 
 describe("SSH machine selection", () => {
+  const lookup = { action: "list_machines" } as const;
+
   it("lists only names at call time and rejects stale destinations without running a command", async () => {
     const lab = { host: "lab.example", user: "operator", port: 22 };
     const machines: Record<string, typeof lab> = {};
     const config = { tools: { exec: { machines } } };
     const tool = createLazyExecTool({ config });
-    const lookup = { action: "list_machines" };
     await expect(tool.execute("missing", {})).rejects.toThrow("command");
     const list = async () => (await tool.execute("lookup", lookup)).content;
     expect(await list()).toEqual([{ type: "text", text: "Saved SSH machines: []" }]);
@@ -227,7 +228,6 @@ describe("SSH machine selection", () => {
       tools: { exec: { machines: { Lab: host, Office: host } } },
     };
     const tool = createLazyExecTool({ config, sessionKey: "agent:research:main" });
-    const lookup = { action: "list_machines" };
     const visible = 'Saved SSH machines: ["Lab"]';
     expect((await tool.execute("list", lookup)).content).toEqual([{ type: "text", text: visible }]);
     for (const machine of ["Office", "lab", "Retired"]) {
