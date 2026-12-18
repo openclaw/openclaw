@@ -128,7 +128,9 @@ it("takes the canonical requester from admitted run authority, not the session o
     const resolved = await resolveEmbeddedAttemptMemoryAudience({
       agentId: "main",
       assertCallerCurrent() {
-        if (!current) throw new Error("profile revoked");
+        if (!current) {
+          throw new Error("profile revoked");
+        }
       },
       sessionKey: ROOT_KEY,
       sessionId: row.sessionId,
