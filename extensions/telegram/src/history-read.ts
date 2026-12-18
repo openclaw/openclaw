@@ -230,10 +230,11 @@ export async function readTelegramHistoryAction(
       accountId: scope.accountId,
       defaultAgentId: parseAgentSessionKey(scope.sessionKey)?.agentId,
     });
+    const kind = scope.inbox ? "direct-messages" : scope.direct ? "dm" : "forum";
     const topic =
-      scope.threadId === undefined || scope.inbox
+      scope.threadId === undefined
         ? undefined
-        : (await readTelegramTopicSnapshot(scope.chatId, cacheScope)).get(scope.threadId);
+        : (await readTelegramTopicSnapshot(scope.chatId, cacheScope, kind)).get(scope.threadId);
     assertCurrent();
     return jsonResult({
       ok: true,
@@ -251,7 +252,7 @@ export async function readTelegramHistoryAction(
                   chatId: scope.chatId,
                   thread: {
                     id: scope.threadId,
-                    scope: scope.inbox ? "direct-messages" : scope.direct ? "dm" : "forum",
+                    scope: kind,
                   },
                 }),
                 label: topic?.name,

@@ -917,6 +917,7 @@ describe("Telegram registered action authority and input contracts", () => {
     ["a topic suffix", "-1001:topic:7", false],
     ["a malformed acknowledgement", "not-a-chat", true],
     ["a disabled chat", "-1002", false],
+    ["a disabled chat acknowledgement", "-1002", true],
     ["a group without topics", "-1003", false],
   ] as const)("uses the caller's input error for %s", async (_, parent, acknowledge) => {
     cfg.channels!.telegram!.groups = { "-1002": { enabled: false } };
@@ -1179,6 +1180,56 @@ describe("Telegram registered action authority and input contracts", () => {
     );
   });
 
+  it.each(["-1001", "456"])(
+    "keeps the notice pending while chat %s is disabled",
+    async (parent) => {
+      fixture.responseFor = (method) =>
+        method === "getChat" ? { id: -1001, type: "supergroup", is_forum: true } : undefined;
+      const input = {
+        cfg,
+        accountId: "default",
+        agentId: "main",
+        parent,
+        ...directoryContext,
+        inputError: RangeError,
+      };
+      const view = { operatorId: "operator" };
+      const notice = async () => (await prepareTelegramThreadListing(input)).notice?.(view);
+      expect(await notice()).toContain("known Telegram topics");
+
+      const telegram = cfg.channels!.telegram!;
+      telegram.groups = { "-1001": { enabled: false } };
+      telegram.direct = { "*": { enabled: false } };
+      const before = requests.length;
+      const open = vi.spyOn(topicProgress, "openTelegramTopicProgress");
+      try {
+        await expect(acknowledgeTelegramThreadNotice({ ...input, ...view })).rejects.toBeInstanceOf(
+          RangeError,
+        );
+        expect(open).not.toHaveBeenCalled();
+        expect(requests).toHaveLength(before);
+      } finally {
+        open.mockRestore();
+      }
+
+      telegram.groups = { "-1001": { enabled: true } };
+      telegram.direct = { "*": { enabled: false }, "456": { enabled: true } };
+      resetPluginStateStoreForTests();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+      try {
+        expect(await notice()).toContain("known Telegram topics");
+        const after = requests.length;
+        await acknowledgeTelegramThreadNotice({ ...input, ...view });
+        expect(requests).toHaveLength(after);
+        clock.mockReturnValue(Date.now() + 61_000);
+        resetPluginStateStoreForTests();
+        expect(await notice()).toBeUndefined();
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it("acknowledges the operator notice independently of backfill, by account, user and chat", async () => {
     const scope = resolveTelegramAccountTopicCacheScope(
       resolveStorePath(cfg.session?.store, { agentId: "main" }),
@@ -1247,6 +1298,22 @@ describe("Telegram registered action authority and input contracts", () => {
       threads: [{ target, threadId: "77" }],
     });
     expect(JSON.stringify(page.details)).not.toContain("Forum only");
+    await observeTelegramTopic({
+      cfg,
+      accountId: "default",
+      chatId: "-1001",
+      thread: { scope: "direct-messages", id: 77 },
+    });
+    const observedAt = (await readTelegramTopicSnapshot("-1001", scope, "direct-messages")).get(
+      77,
+    )?.observedAt;
+    expect(observedAt).toEqual(expect.any(Number));
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    const reopened = await invoke("thread-list", { target, threadId: "77" }, current);
+    expect(reopened.details).toHaveProperty("threads", [
+      { target, threadId: "77", thread: { source: "session", observedAt } },
+    ]);
     for (const args of [
       { target: "-1001:topic:77" },
       { target: "-1001:direct-topic:78" },
