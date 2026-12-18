@@ -7,13 +7,13 @@ import {
 } from "../../infra/database-engine/physical-facts.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import {
-  getAdmittedSqliteSchemaFacts,
-  type SqliteSchemaFacts,
-} from "../../infra/sqlite-schema-facts.js";
+import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { hasPendingInputConsumptionColumn } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import {
+  admittedSchemaHasPendingInputConsumptionColumn,
+  hasPendingInputConsumptionColumn,
+} from "../../state/openclaw-agent-pending-inputs-schema.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
   getSessionKysely,
@@ -31,7 +31,24 @@ import {
 } from "./session-pending-input-value.js";
 
 type PendingInputScope = SessionAccessScope & { agentId: string; sessionId: string };
-const receiptSchemas = new WeakMap<SqliteSchemaFacts | PostgresPhysicalFacts, boolean>();
+const postgresReceiptSchemas = new WeakMap<PostgresPhysicalFacts, boolean>();
+
+function hasReceiptSchema(db: EngineConnection): boolean {
+  const sqlite = getAdmittedSqliteSchemaFacts(db);
+  if (sqlite) {
+    return admittedSchemaHasPendingInputConsumptionColumn(sqlite);
+  }
+  const schema = getPostgresPhysicalFacts(db);
+  if (!schema) {
+    throw new Error("Pending input receipt reads require admitted schema facts");
+  }
+  let hasReceipts = postgresReceiptSchemas.get(schema);
+  if (hasReceipts === undefined) {
+    hasReceipts = hasPendingInputConsumptionColumn(db);
+    postgresReceiptSchemas.set(schema, hasReceipts);
+  }
+  return hasReceipts;
+}
 
 function updateCollectedInputReceipts(
   db: EngineConnection,
@@ -138,17 +155,7 @@ export function listSessionPendingInputReceipts(
   }
   const resolved = resolveSqliteTranscriptScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
-    const schema =
-      getAdmittedSqliteSchemaFacts(database.db) ?? getPostgresPhysicalFacts(database.db);
-    if (!schema) {
-      throw new Error("Pending input receipt reads require admitted schema facts");
-    }
-    let hasReceipts = receiptSchemas.get(schema);
-    if (hasReceipts === undefined) {
-      hasReceipts = hasPendingInputConsumptionColumn(database.db);
-      receiptSchemas.set(schema, hasReceipts);
-    }
-    if (!hasReceipts) {
+    if (!hasReceiptSchema(database.db)) {
       return [];
     }
     const rows = executeSqliteQuerySync(

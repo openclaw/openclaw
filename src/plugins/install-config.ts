@@ -16,7 +16,7 @@ import {
   type ConfigSnapshotForInstallPersist,
 } from "./install-config-mutation.js";
 import {
-  hasExplicitInstallSourcePrefix,
+  shouldCheckLocalPluginInstallPath,
   isBareNpmPackageName,
   parseNpmPrefixSpec,
   resolveBundledInstallPlanBeforeNpm,
@@ -370,7 +370,7 @@ export function resolvePluginInstallRequestContext(params: {
     ? params.source === "local" || params.source === "bundled"
       ? resolvedPath
       : undefined
-    : fileSpec || (!hasExplicitInstallSourcePrefix(params.rawSpec) && fs.existsSync(resolvedPath))
+    : fileSpec || (shouldCheckLocalPluginInstallPath(params.rawSpec) && fs.existsSync(resolvedPath))
       ? resolvedPath
       : resolveBundledInstallPlanBeforeNpm({
           rawSpec: params.rawSpec,

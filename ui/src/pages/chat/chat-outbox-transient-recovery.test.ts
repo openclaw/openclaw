@@ -51,19 +51,19 @@ function expectDrained(host: ReturnType<typeof makeChatHost>) {
 }
 
 describe("transient outbox delivery recovery", () => {
-  it.each([undefined, "steer"] as const)(
+  it.each(["idle", "inherited", "steer"] as const)(
     "parks %s delivery until Gateway work resumes",
     async (queueMode) => {
       const host = makeChatHost({
         chatMessage: "Keep this input while the Gateway is suspended",
-        ...(queueMode ? { chatRunId: "active-run", chatFollowUpMode: queueMode } : {}),
+        ...(queueMode !== "idle" ? { chatRunId: "active-run", chatFollowUpMode: "steer" } : {}),
         requestHandlers: {
           "chat.history": idleChatHistory(),
           "chat.send": started,
         },
       });
       host.gatewayWorkPaused = true;
-      await handleSendChat(host);
+      await handleSendChat(host, undefined, queueMode === "steer" ? { followUpMode: "steer" } : {});
       expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
       expect(host.chatQueue).toHaveLength(1);
       const queuedRunId = host.chatQueue[0]?.sendRunId;
@@ -72,8 +72,14 @@ describe("transient outbox delivery recovery", () => {
       expect(requestCalls(host.request, "chat.history")).toHaveLength(0);
       host.gatewayWorkPaused = false;
       await resumeStoredChatOutboxes(host);
+      if (queueMode === "inherited") {
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+        host.chatRunId = null;
+        await resumeStoredChatOutboxes(host);
+      }
       expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
         idempotencyKey: queuedRunId,
+        ...(queueMode === "steer" ? { queueMode } : {}),
       });
       await resumeStoredChatOutboxes(host);
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);

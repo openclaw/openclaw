@@ -5,6 +5,7 @@ import type {
   SessionGitHubPublishParams,
   SessionGitHubStatusResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { resolveGitHubHost } from "../agents/github-host-runtime.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GitHubPublicationRow as PublicationRow } from "../state/github-publication-read.types.js";
 import { deriveGitHubPublicationTaskId } from "../state/github-publication-requester.js";
@@ -14,6 +15,7 @@ import {
   prepareGitHubPublicationSession,
   readGitHubPublicationWorktreeOwner,
 } from "./github-publication-availability.js";
+import { parsePullRequestUrl } from "./github-publication-inspect.js";
 import {
   digestGitHubPublicationRequest as digestRequest,
   projectGitHubPublicationResult as publicationResult,
@@ -60,6 +62,7 @@ export type GitHubPublicationSessionRequest = SessionGitHubPublishParams & {
 };
 
 export type GitHubPublicationClaimRequestV2 = Omit<GitHubPublicationClaimRequest, "requester"> & {
+  pullRequestUrl?: string;
   requester: GitHubPublicationRequesterV2;
 };
 export type GitHubPublicationSessionRequestV2 = Omit<
@@ -134,6 +137,14 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       agentId: input.agentId,
     });
     const { worktree } = owner;
+    const host = resolveGitHubHost();
+    const requested =
+      input.pullRequestUrl === undefined
+        ? undefined
+        : parsePullRequestUrl(input.pullRequestUrl, host);
+    const pullRequestUrl = requested
+      ? `https://${host}/${requested.repository}/pull/${requested.number}`
+      : undefined;
     const placement = await params.placements.getAsync(sessionId);
     const claim = placement ? exactClaimForPlacement(placement) : undefined;
     const requestingClaim =
@@ -141,6 +152,7 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     if (requestingClaim) {
       const accepted = await params.requestForClaimV2({
         expectedPublisher: expected,
+        pullRequestUrl,
         claim: requestingClaim,
         sessionKey: loaded.canonicalKey,
         agentId: input.agentId,
@@ -175,6 +187,7 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       idempotencyKey: input.idempotencyKey,
       title: input.title,
       body: input.body,
+      pullRequestUrl,
       draft:
         existing && existing.draft == null && input.draft === undefined
           ? undefined

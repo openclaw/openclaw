@@ -374,35 +374,13 @@ struct ChatFileAdmissionTests {
     }
 }
 
-private struct FileAdmissionTransport: OpenClawChatTransport {
+private struct FileAdmissionTransport: CancellingChatTransportStub {
     let limits: GatewayAttachmentLimits?
     var policyReadGate: FileAdmissionPolicyReadGate?
 
     func attachmentLimits() async -> GatewayAttachmentLimits? {
         await self.policyReadGate?.read()
         return self.limits
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
     }
 }
 

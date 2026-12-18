@@ -1,4 +1,14 @@
-export const DEFAULT_GRADIUM_VOICE_ID = "YTpq7expH9539ERJ";
+import { GRADIUM_SPEECH_DEFAULTS } from "../agents/model-profiles/gradium-speech.generated.js";
+import type { SpeechSynthesisTarget } from "./tts-runtime-types.js";
+
+export const DEFAULT_GRADIUM_VOICE_ID = GRADIUM_SPEECH_DEFAULTS.voice;
+
+export function resolveGradiumSpeechPlaybackFormat(target: SpeechSynthesisTarget): "wav" | "opus" {
+  if (target === "audio-file") {
+    return GRADIUM_SPEECH_DEFAULTS.outputFormat;
+  }
+  return target === "voice-note" ? "opus" : "wav";
+}
 
 export function buildGradiumSpeechRequestBody(params: {
   text: string;

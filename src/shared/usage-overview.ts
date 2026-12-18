@@ -830,3 +830,29 @@ export function buildSummedUsageOverview(params: {
     },
   };
 }
+
+export function rankUsageOverviewPageRows(
+  rows: ReadonlyMap<string, { metric: number; updatedAt: number; sessionKey: string }>,
+  page: {
+    ascending: boolean;
+    days?: readonly string[];
+    selected: readonly string[];
+    offset: number;
+    limit: number;
+  },
+): string[] {
+  if (page.days && page.selected.length > 0) {
+    return [...rows.keys()];
+  }
+  const direction = page.ascending ? -1 : 1;
+  return [...rows]
+    .toSorted(
+      ([, left], [, right]) =>
+        direction *
+        (right.metric - left.metric ||
+          right.updatedAt - left.updatedAt ||
+          (left.sessionKey < right.sessionKey ? -1 : left.sessionKey > right.sessionKey ? 1 : 0)),
+    )
+    .slice(page.offset, page.offset + page.limit)
+    .map(([id]) => id);
+}

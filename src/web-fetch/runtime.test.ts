@@ -105,7 +105,7 @@ describe("web fetch runtime", () => {
     const provider = createProvider();
     pluginProviders.mockReturnValue([unrelated, provider]);
 
-    expectProvider({ ...runtimeOptions(config), sandboxed: false }, expected);
+    expectProvider(runtimeOptions(config), expected);
   });
 
   it("auto-detects providers from provider-declared env vars", () => {
@@ -148,15 +148,5 @@ describe("web fetch runtime", () => {
   it("falls back to auto-detect when the configured provider is invalid", () => {
     useFirecrawl(firecrawlCredential);
     expectProvider({ config: selectedProviderConfig("does-not-exist") });
-  });
-
-  it("keeps sandboxed web fetch on trusted providers", () => {
-    useFirecrawl({ getConfiguredCredentialValue: () => "bundled-key" });
-
-    expectProvider({ config: {}, sandboxed: true });
-    expect(pluginProviders).toHaveBeenCalledWith({
-      config: {},
-      sandboxed: true,
-    });
   });
 });

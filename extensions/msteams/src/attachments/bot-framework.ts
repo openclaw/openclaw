@@ -109,6 +109,7 @@ async function downloadMSTeamsBotFrameworkAttachment(
   const policy: MSTeamsAttachmentFetchPolicy = resolveAttachmentFetchPolicy({
     allowHosts: params.allowHosts,
     authAllowHosts: params.authAllowHosts,
+    tokenProvider,
   });
   const baseUrl = `${params.serviceUrl.replace(/\/+$/, "")}/v3/attachments/${encodeURIComponent(params.attachmentId)}`;
   if (!isUrlAllowed(baseUrl, policy.allowHosts)) {

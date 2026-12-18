@@ -290,6 +290,8 @@ export function createTalkClientAgentRuntime(params: {
               ? undefined
               : await execution.createAgentRunMediaCustody({
                   options: commandOptions,
+                  prepareAssistantTranscriptMessage:
+                    commandOptions.prepareAssistantTranscriptMessage,
                   incognito: false,
                   session: {
                     agentId,

@@ -17,7 +17,6 @@ import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
-import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
@@ -58,6 +57,7 @@ import type { ThinkLevel } from "../thinking.shared.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
   findSelectedCatalogEntry,
+  prepareReplyThinkingProfile,
   mergePreparedConfiguredCatalog,
   resolveRuntimeNormalization,
 } from "./model-runtime-normalization.js";
@@ -100,7 +100,7 @@ type ModelSelectionState = {
   resolveDefaultThinkingLevel: (selection?: ThinkingDefaultSelection) => Promise<ThinkLevel>;
   resolvePreparedThinkingDefault: (
     selection: ThinkingDefaultSelection,
-    preparedModelProfile: PreparedCandidateModelProfile,
+    preparedModelProfile?: PreparedCandidateModelProfile,
   ) => Promise<ResolvedReplyThinkingDefault>;
   hasConfiguredThinkingDefault?: boolean;
   resolveDefaultReasoningLevel: (selection?: ThinkingDefaultSelection) => Promise<"on" | "off">;
@@ -643,18 +643,13 @@ export async function createModelSelectionState(params: {
       return { level: configured, preparedModelProfile: selectedProfile };
     }
     const catalog = await resolveThinkingCatalog(thinkingSelection);
-    const row = selectedProfile ? findSelectedCatalogEntry({ ...selection, catalog }) : undefined;
-    const preparedModelProfile = selectedProfile
-      ? prepareCandidateModelProfile({
-          provider: selection.provider,
-          modelId: selection.model,
-          wireModelId: row?.id,
-          modelParams: row?.params,
-          runtime: thinkingSelection.agentRuntime,
-          policy: selectedProfile.policy,
-          previous: selectedProfile,
-        })
-      : undefined;
+    const row = findSelectedCatalogEntry({ ...selection, catalog });
+    const preparedModelProfile = prepareReplyThinkingProfile({
+      ...thinkingParams,
+      sessionEntry,
+      row,
+      previous: selectedProfile,
+    });
     const profile = preparedModelProfile?.modelProfile.resolved;
     const profileDefaultLevel = profile?.common?.behavior?.chat?.defaults?.reasoning?.level;
     const cacheKey = JSON.stringify([
@@ -664,6 +659,7 @@ export async function createModelSelectionState(params: {
       profile?.context.providerId,
       profile?.context.canonicalModelId,
       profile?.context.wireModelId,
+      profile?.context.modelSizeClass,
       profile?.context.runtime,
       preparedModelProfile?.catalogCanonicalModelId,
       profile?.profileId,

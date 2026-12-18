@@ -230,8 +230,10 @@ it("keeps cached agent rows while the live roster settles", async () => {
     [...host.querySelectorAll(".sidebar-agent-roster__row[data-agent-id]")].map((row) =>
       row.getAttribute("data-agent-id"),
     );
+  const sessionRows = () =>
+    host.querySelectorAll(`[data-agent-group="main"] [data-session-key="${key}"]`);
   await waitForSolid(() => expect(agentIds()).toEqual(["main"]));
-  expect(host.querySelector(`[data-session-key="${key}"]`)).toBeNull();
+  expect(sessionRows()).toHaveLength(1);
   const samples: Array<Array<string | null>> = [];
   const sample = () => samples.push(agentIds());
   const observer = new MutationObserver(sample);
@@ -255,7 +257,7 @@ it("keeps cached agent rows while the live roster settles", async () => {
   for (const agents of samples) {
     expect(agents).toEqual(["main"]);
   }
-  expect(host.querySelector(`[data-session-key="${key}"]`)).toBeNull();
+  expect(sessionRows()).toHaveLength(1);
 });
 
 it("keeps a session with only background processes idle", () => {

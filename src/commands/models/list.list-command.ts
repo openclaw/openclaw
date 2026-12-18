@@ -1,8 +1,8 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { requestExitAfterOneShotOutput } from "../../cli/one-shot-exit.js";
@@ -120,6 +120,7 @@ async function runModelsListCommand(
             agentDir,
             config: localConfig,
             readOnly: opts.refresh !== true,
+            ...(opts.refresh && provider ? { providerDiscoveryProviderIds: [provider] } : {}),
             ...(opts.refresh ? { refreshFullCatalog: true, persistOfflineRefresh: true } : {}),
           },
           async (snapshot) => {
@@ -182,7 +183,7 @@ async function runModelsListCommand(
   const rows = result.models
     .filter((model) => !opts.local || model.local === true)
     .map((model): ModelRow => ({
-      key: modelKey(model.provider, model.id),
+      key: buildModelCatalogRef(model.provider, model.id),
       name: model.name,
       input: model.input?.join("+") || "-",
       contextWindow: model.contextWindow ?? null,

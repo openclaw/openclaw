@@ -22,7 +22,7 @@ import {
   stageOutboxAttachment,
 } from "./chat-outbox-payloads.test-support.ts";
 import {
-  connectChatGateway,
+  createChatGatewayFixture,
   createChatGatewayInstance,
   runGatewayCli,
 } from "./chat-real-gateway.test-support.ts";
@@ -76,19 +76,12 @@ async function startProvider() {
 }
 
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startProvider>>;
 const suite = createControlUiE2eSuite({
   name: "Attachment reconnect through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     provider = await startProvider();
     const cleanup = () =>
@@ -119,7 +112,7 @@ const suite = createControlUiE2eSuite({
 
 suite.define(() => {
   it("delivers one intact attachment after reconnect replaces the browser client", async () => {
-    await client.request("sessions.create", {
+    await getClient().request("sessions.create", {
       key: sessionKey,
       agentId: "main",
       label: "Attachment reconnect proof",
@@ -219,7 +212,7 @@ suite.define(() => {
         let historyText = "";
         await expect
           .poll(async () => {
-            historyText = JSON.stringify(await client.request("chat.history", { sessionKey }));
+            historyText = JSON.stringify(await getClient().request("chat.history", { sessionKey }));
             return historyText.split(message).length - 1;
           })
           .toBe(1);

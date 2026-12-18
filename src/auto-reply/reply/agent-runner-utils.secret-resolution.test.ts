@@ -25,9 +25,6 @@ const { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } =
 
 const secretResult = (resolvedConfig: OpenClawConfig) => ({
   resolvedConfig,
-  diagnostics: [],
-  targetStatesByPath: {},
-  hadUnresolvedTargets: false,
 });
 const sourceConfig: OpenClawConfig = {};
 function expectScope(config: OpenClawConfig, accountId?: string) {

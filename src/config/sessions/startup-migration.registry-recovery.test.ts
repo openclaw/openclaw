@@ -204,7 +204,7 @@ it.each(["cold", "preexisting"] as const)(
   },
 );
 
-it("reads the cold certified startup contract and session inventory once each", async () => {
+it("reads the cold certified startup contract without scanning session entries on the Gateway thread", async () => {
   const { stateDir, env, options } = fixture("openclaw-startup-certified-counts-");
   const cfg = mainConfig();
   setRuntimeConfigSnapshot(cfg);
@@ -227,7 +227,7 @@ it("reads the cold certified startup contract and session inventory once each", 
     expect({
       contractReads: readsFrom("session_key_contract"),
       sessionInventoryReads: readsFrom("session_nodes"),
-    }).toEqual({ contractReads: 1, sessionInventoryReads: 1 });
+    }).toEqual({ contractReads: 1, sessionInventoryReads: 0 });
   } finally {
     statements.restore();
   }

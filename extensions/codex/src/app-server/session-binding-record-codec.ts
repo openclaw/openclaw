@@ -159,6 +159,7 @@ const threadBindingSchema = z
     ringZeroClientInstanceId: optionalStringSchema,
     nativeToolPolicyRestricted: z.literal(true).optional().catch(undefined),
     restrictedThreadConfigFingerprint: optionalNonBlankStringSchema,
+    threadPolicyFingerprint: optionalNonBlankStringSchema,
     nativeHookRelayGeneration: optionalNonBlankStringSchema,
     appServerRuntimeFingerprint: optionalStringSchema,
     pluginAppsFingerprint: optionalStringSchema,
@@ -258,6 +259,7 @@ const storedBindingSchema = z.discriminatedUnion("state", [
     lease: bindingLeaseSchema.optional().catch(undefined),
     nativeSubagentSubmissions: z.unknown().optional(),
     nativeSubagentAssignments: z.unknown().optional(),
+    nativeSubagentAcknowledgements: z.unknown().optional(),
     nativeSubagentTaskImport: z.unknown().optional(),
   }),
   z.object({

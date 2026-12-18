@@ -6,6 +6,7 @@ import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.
 import { resolveUserPath } from "../utils.js";
 import {
   readAdmittedRunOperatorAuthority,
+  readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
 } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
@@ -138,6 +139,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sessionKey = params.sessionKey?.trim() || params.sessionId;
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
+  let sessionWorktreePath: string | undefined;
   let fullAccessConsentSessionId: string | undefined;
   let grant: SandboxExecutionGrant | undefined;
   if (params.sessionKey?.trim()) {
@@ -178,6 +180,9 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         );
       }
       preparedWorktreePath = prepared?.worktree.path;
+      sessionWorktreePath =
+        preparedWorktreePath ??
+        (entry.sessionRoot === entry.spawnedCwd ? entry.sessionRoot : undefined);
     }
   }
   const prepareWorkspace = async (
@@ -233,6 +238,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         const sessionPermissionPolicy = await prepareRunSessionPermissionPolicy({
           root: sessionPermissionRoot,
           mode: params.permissionMode,
+          permissionCeiling: readPolicyPermissionCeiling(params.admittedRunContext),
           fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: params.config,
@@ -261,6 +267,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
           }),
           effectiveWorkspace,
           resolvedWorkspace,
+          ...(sessionWorktreePath ? { sessionWorktreePath } : {}),
           sessionPermissionRoot,
           sessionPermissionPolicy,
           sandbox,

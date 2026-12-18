@@ -71,7 +71,6 @@ function committedSourceFixture(files: Record<string, string | null>) {
     }
   }
   const git = (...args: string[]) =>
-    // Corruption controls own loose objects; automatic packing would move the target first.
     execFileSync(
       "git",
       [
@@ -356,7 +355,6 @@ it("reads only committed source and preserves read failures under inherited Git 
   try {
     const source = committedSourceFixture({
       [metadata]: "selected committed text\n",
-      // Git samples directory 17/ for its loose-object auto-GC threshold.
       "gc-sample-a": "gc sample 376\n",
       "gc-sample-b": "gc sample 568\n",
       "gc-sample-c": "gc sample 675\n",
@@ -400,7 +398,6 @@ it.each(["tree", "blob"] as const)(
       `${source.git("cat-file", "commit", source.sha).replace(/^tree [0-9a-f]{40}/u, `tree ${tree}`)}\n`,
     );
     source.git("update-ref", "HEAD", commit);
-    // Typed cat-file accepts these conversions; source identity must still reject them.
     expect(source.git("cat-file", type, wrongOid).length).toBeGreaterThan(0);
     expect(() => createFrozenTargetSource(source.root, commit).readText("contract.txt")).toThrow();
   },
@@ -475,6 +472,43 @@ it("preserves the rendered tree byte limit when decoding verified objects", () =
     "unable to read selected source",
   );
 });
+
+it.each([
+  [
+    'replaceUninstallMarker: !params.templateManaged && params.request.mode !== "update",',
+    true,
+    "explicit",
+  ],
+  ["replaceUninstallMarker: !params.templateManaged,", true, "direct"],
+  ["", true, "explicit"],
+  ["", false, "direct"],
+] as const)(
+  "selects forced reinstall from policy %s and historical expectation %s",
+  (policy, historical, mode) => {
+    const source = committedSourceFixture({
+      [pluginAssertionsPath]:
+        "function assertPluginTgzRemoved() {}\nfunction assertPluginUninstallConfigState() {}" +
+        (historical
+          ? "\nreinstalled npm plugin must remain disabled until explicitly enabled"
+          : ""),
+      "src/plugins/management-mutations.ts": policy,
+    });
+    const result = invoke(
+      source,
+      `
+    openclaw_resolve_frozen_plugin_harness_capabilities "$2"
+    DOCKER_ENV_ARGS=()
+    openclaw_append_frozen_plugin_harness_docker_env
+    echo "$OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE:$OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE"
+    echo "\${DOCKER_ENV_ARGS[*]}"
+  `,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(
+      `current:${mode}\n${mode === "explicit" ? "-e OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE=explicit" : ""}\n`,
+    );
+  },
+);
 
 it.each([
   ["plugin_harness_capabilities", pluginAssertionsPath],

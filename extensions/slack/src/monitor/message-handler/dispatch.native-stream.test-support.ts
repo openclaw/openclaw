@@ -154,11 +154,6 @@ vi.mock("openclaw/plugin-sdk/plugin-runtime", async (importOriginal) => ({
   getGlobalHookRunner: () => undefined,
 }));
 
-// mock-isolation: No pinned DM owner; routing stays out of these stream scenarios.
-vi.mock("openclaw/plugin-sdk/security-runtime", () => ({
-  resolvePinnedMainDmOwnerFromAllowlist: () => undefined,
-}));
-
 vi.mock("../../actions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../actions.js")>()),
   reactSlackMessage: vi.fn(async () => {}),

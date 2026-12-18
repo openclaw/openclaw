@@ -481,7 +481,6 @@ run_completed=1
       fault === "command" || fault === "command-one" || fault === "assertion" || initial,
     );
 
-    // Existing publisher/schema: only the phase value changes, never the wire shape.
     mkdirSync(join(root, "diagnostics"));
     const raw = { phase: expectedPhase, exitStatus: code, signal: signal || null };
     writeFileSync(join(root, "diagnostics/raw.json"), JSON.stringify(raw));

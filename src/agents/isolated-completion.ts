@@ -438,6 +438,7 @@ async function runIsolatedCompletionOwned(
         assertCurrent,
         thinkLevel: request.thinkLevel,
         outputTextPolicy: request.outputTextPolicy,
+        streamParamsMode: request.streamParamsMode,
         onRequestComplete: request.onRequestComplete,
       };
       const prepareHostAuthorization = async (
@@ -595,6 +596,8 @@ async function runIsolatedCompletionOwned(
                   harness.runIsolatedCompletionV2!({
                     ...commonParams,
                     ...execution,
+                    purpose: request.purpose,
+                    allowProcessReuse: request.operatorAuthority === undefined,
                     onResult,
                     assertCurrent: execution.assertCurrent,
                     timeoutMs: remainingTimeoutMs(),

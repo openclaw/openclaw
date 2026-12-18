@@ -48,8 +48,12 @@ enum IOSDeviceSettingsActions {
         case let (.appearance, .string(raw)):
             if let preference = AppAppearancePreference(rawValue: raw) { appearanceModel.select(preference) }
         case let (.notificationsEnabled, .boolean(enabled)):
-            let status = await self.setNotificationsEnabled(
-                enabled, confirmDisclosure: { await confirm(.notificationEnrollment) }, isCurrent: isCurrent)
+            guard enabled else {
+                await self.deactivateNotifications(appModel: appModel, isCurrent: isCurrent)
+                return Result()
+            }
+            let status = await self.enableNotifications(
+                confirmDisclosure: { await confirm(.notificationEnrollment) }, isCurrent: isCurrent)
             return Result(notificationStatus: status)
         case let (.cameraEnabled, .boolean(enabled)):
             UserDefaults.standard.set(enabled, forKey: "camera.enabled")
@@ -142,18 +146,22 @@ enum IOSDeviceSettingsActions {
         return true
     }
 
-    static func setNotificationsEnabled(
-        _ enabled: Bool,
+    static func deactivateNotifications(
+        appModel: NodeAppModel,
+        isCurrent: @MainActor () -> Bool) async
+    {
+        guard !Task.isCancelled, isCurrent() else { return }
+        UserDefaults.standard.set(false, forKey: NotificationServingPreference.storageKey)
+        UIApplication.shared.unregisterForRemoteNotifications()
+        await appModel.retryNotificationRegistration(shouldContinue: { true })
+    }
+
+    private static func enableNotifications(
         openSettingsWhenDenied: Bool = true,
         confirmDisclosure: @MainActor () async -> Bool,
         isCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) async -> UNAuthorizationStatus?
     {
         guard !Task.isCancelled, isCurrent() else { return nil }
-        if !enabled {
-            UserDefaults.standard.set(false, forKey: NotificationServingPreference.storageKey)
-            UIApplication.shared.unregisterForRemoteNotifications()
-            return nil
-        }
         guard await self.prepareNotificationEnrollment(
             confirmDisclosure: confirmDisclosure,
             isCurrent: isCurrent)
@@ -186,8 +194,8 @@ enum IOSDeviceSettingsActions {
             status = requestedStatus
         }
         guard SettingsNotificationStatus(status).allowsNotifications else { return status }
-        return await self.setNotificationsEnabled(
-            true, openSettingsWhenDenied: false, confirmDisclosure: confirmDisclosure, isCurrent: isCurrent)
+        return await self.enableNotifications(
+            openSettingsWhenDenied: false, confirmDisclosure: confirmDisclosure, isCurrent: isCurrent)
     }
 
     static func openNotificationSettings() async -> Bool {

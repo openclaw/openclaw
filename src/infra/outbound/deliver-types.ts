@@ -193,6 +193,8 @@ export class OutboundDeliveryError extends Error {
   }
 }
 
+export class OutboundDeliveryQueueStartError extends Error {}
+
 export class OutboundDeliveryAdmissionClosedError extends Error {}
 
 export const isOutboundDeliveryAdmissionClosedError = (error: unknown): boolean =>

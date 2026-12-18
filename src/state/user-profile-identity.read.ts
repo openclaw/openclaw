@@ -267,7 +267,7 @@ export function projectUserProfileDisplays(
 export function resolveUserProfileReferenceInCatalog(
   rows: Map<string, ProfileDisplayRow>,
   reference: string,
-  allowedProfileIds?: ReadonlySet<string>,
+  allowedProfileIds?: Pick<ReadonlySet<string>, "has">,
 ) {
   const allowed = (row: ProfileDisplayRow) =>
     !allowedProfileIds || allowedProfileIds.has(row.merged_into ?? row.id);

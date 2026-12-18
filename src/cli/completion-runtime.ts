@@ -357,8 +357,10 @@ async function resolveCompletionProfileWritePath(profilePath: string): Promise<s
   return path.join(await fs.realpath(targetDir), path.basename(targetPath));
 }
 
-export function resolveCompletionProfilePath(shell: CompletionShell): string {
-  const env = process.env;
+export function resolveCompletionProfilePath(
+  shell: CompletionShell,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   const platform = process.platform;
   const pathApi = platform === "win32" ? path.win32 : path.posix;
   const home = env.HOME || os.homedir();
@@ -400,12 +402,14 @@ export async function removeCompletionRegistrations(
   opts: {
     stateDirs: readonly string[];
     preservePaths: readonly string[];
+    env?: NodeJS.ProcessEnv;
   } & ({ dryRun: true } | { dryRun?: false; assertCurrent: () => void }),
 ): Promise<string[]> {
   const affected: string[] = [];
   const visited = new Set<string>();
   const pathApi = process.platform === "win32" ? path.win32 : path.posix;
-  const home = process.env.HOME || os.homedir();
+  const env = opts.env ?? process.env;
+  const home = env.HOME || os.homedir();
   const cachePaths = COMPLETION_SHELLS.flatMap((shell) =>
     opts.stateDirs.map((stateDir) => resolveCompletionCachePath(shell, "openclaw", stateDir)),
   ).filter((cachePath) => !opts.preservePaths.some((kept) => isPathInside(kept, cachePath)));
@@ -422,14 +426,14 @@ export async function removeCompletionRegistrations(
         : shell === "powershell" && process.platform === "win32"
           ? ["PowerShell", "WindowsPowerShell"].map((directory) =>
               appendCompletionProfilePath(
-                process.env.USERPROFILE || home,
+                env.USERPROFILE || home,
                 pathApi,
                 "Documents",
                 directory,
                 "Microsoft.PowerShell_profile.ps1",
               ),
             )
-          : [resolveCompletionProfilePath(shell)];
+          : [resolveCompletionProfilePath(shell, env)];
     for (const profilePath of profiles) {
       let profile: Awaited<ReturnType<typeof readCompletionProfile>>;
       try {

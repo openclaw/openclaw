@@ -18,6 +18,8 @@ import { createControlUiSandboxFixtureServer } from "../ui/src/test-helpers/cont
 import { createControlUiTeamScaleFixture } from "../ui/src/test-helpers/control-ui-team-scale-fixture.ts";
 import { TEAM_SCALE_COUNTS } from "../ui/src/test-helpers/control-ui-team-scale-inventory.ts";
 import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
+import { listenOnLoopback } from "./lib/loopback-listen.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {
@@ -85,10 +87,7 @@ const variants = [
 ];
 const server = await startControlUiBenchGatewayServer(base);
 const sandbox = createControlUiSandboxFixtureServer((pathname) => fixture.assets.get(pathname));
-await new Promise<void>((resolve, reject) => {
-  sandbox.once("error", reject);
-  sandbox.listen(0, "127.0.0.1", resolve);
-});
+await listenOnLoopback(sandbox);
 const address = sandbox.address();
 if (!address || typeof address === "string") {
   throw new Error("Sandbox did not bind");
@@ -117,16 +116,6 @@ async function metrics(cdp: CDPSession) {
   const response: { metrics: Array<{ name: string; value: number }> } =
     await cdp.send("Performance.getMetrics");
   return Object.fromEntries(response.metrics.map(({ name, value }) => [name, value]));
-}
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
 }
 type Sample = {
   pair: number;

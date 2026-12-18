@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { TelnyxConfig } from "../config.js";
 import type {
   AnswerCallInput,
@@ -18,12 +19,24 @@ import type {
   WebhookVerificationResult,
 } from "../types.js";
 import { verifyTelnyxWebhook } from "../webhook-security.js";
-import { assertVoiceCallProviderSetting, type VoiceCallProvider } from "./base.js";
+import {
+  assertVoiceCallProviderSetting,
+  CallNeedsHangupError,
+  type VoiceCallProvider,
+} from "./base.js";
 import { createCarrierApi } from "./shared/carrier-api.js";
 
 interface TelnyxProviderOptions {
   skipVerification?: boolean;
 }
+
+const NOISE_SUPPRESSION_START_TIMEOUT_MS = 5_000;
+
+const NOISE_SUPPRESSION_START_FIELDS = {
+  direction: "outbound",
+  noise_suppression_engine: "Krisp",
+  noise_suppression_engine_config: { model: "krisp-viva-tel-v2.kef" },
+} as const;
 
 const HANGUP_REASONS = new Map<string, EndReason>([
   ["normal_clearing", "completed"],
@@ -72,6 +85,7 @@ export class TelnyxProvider implements VoiceCallProvider {
 
   private readonly connectionId: string;
   private readonly publicKey: string | undefined;
+  private readonly noiseSuppression: boolean;
   private readonly options: TelnyxProviderOptions;
   private readonly api: ReturnType<typeof createCarrierApi>;
 
@@ -81,6 +95,7 @@ export class TelnyxProvider implements VoiceCallProvider {
 
     this.connectionId = config.connectionId;
     this.publicKey = config.publicKey;
+    this.noiseSuppression = config.noiseSuppression === true;
     this.options = options;
     this.api = createCarrierApi("Telnyx", "https://api.telnyx.com/v2", `Bearer ${config.apiKey}`, {
       statusContentType: "application/json",
@@ -179,6 +194,13 @@ export class TelnyxProvider implements VoiceCallProvider {
           digits: data.payload?.digit || "",
         };
 
+      case "streaming.failed":
+        return {
+          ...baseEvent,
+          type: "call.media-failed",
+          error: `Telnyx media stream failed: ${data.payload?.failure_reason || "no reason given"}`,
+        };
+
       default:
         return null;
     }
@@ -223,11 +245,62 @@ export class TelnyxProvider implements VoiceCallProvider {
   }
 
   async answerCall(input: AnswerCallInput): Promise<void> {
-    const body: Record<string, unknown> = {
-      command_id: `openclaw-answer-${input.callId}`,
-      ...buildTelnyxStreamingFields(input.streamUrl, input.streamAuthToken),
+    const issueStreamingFields = () => {
+      const stream = input.issueStream?.();
+      return buildTelnyxStreamingFields(stream?.streamUrl, stream?.streamAuthToken);
     };
-    await this.api.request(`/calls/${input.providerCallId}/actions/answer`, body);
+    const suppression = this.noiseSuppression && input.issueStream !== undefined;
+    try {
+      await this.api.request(`/calls/${input.providerCallId}/actions/answer`, {
+        command_id: `openclaw-answer-${input.callId}`,
+        ...(suppression ? {} : issueStreamingFields()),
+      });
+    } catch (err) {
+      if (suppression) {
+        throw new CallNeedsHangupError(
+          `Telnyx answer failed before media started: ${formatErrorMessage(err)}`,
+          { cause: err },
+        );
+      }
+      throw err;
+    }
+    if (!suppression) {
+      return;
+    }
+    const suppressionRequestedAt = Date.now();
+    try {
+      await this.api.request(
+        `/calls/${input.providerCallId}/actions/suppression_start`,
+        { command_id: `openclaw-suppression-${input.callId}`, ...NOISE_SUPPRESSION_START_FIELDS },
+        { timeoutMs: NOISE_SUPPRESSION_START_TIMEOUT_MS },
+      );
+      console.log(
+        `[telnyx] Noise suppression started for call ${input.callId} (providerCallId=${input.providerCallId})`,
+      );
+    } catch (err) {
+      const timedOut = Date.now() - suppressionRequestedAt >= NOISE_SUPPRESSION_START_TIMEOUT_MS;
+      const call = `call ${input.callId} (providerCallId=${input.providerCallId})`;
+      console.warn(
+        timedOut
+          ? `[telnyx] Noise suppression unconfirmed for ${call}: no reply from Telnyx within ${NOISE_SUPPRESSION_START_TIMEOUT_MS / 1000}s; streaming on: ${formatErrorMessage(err)}`
+          : `[telnyx] Noise suppression failed to start for ${call}; streaming without it: ${formatErrorMessage(err)}`,
+      );
+    }
+    try {
+      const streaming = issueStreamingFields();
+      if (!("stream_url" in streaming)) {
+        throw new Error("no realtime stream session was issued");
+      }
+      await this.api.request(`/calls/${input.providerCallId}/actions/streaming_start`, {
+        command_id: `openclaw-streaming-${input.callId}`,
+        ...streaming,
+      });
+    } catch (err) {
+      throw new CallNeedsHangupError(
+        `call answered but Telnyx streaming_start failed: ${formatErrorMessage(err)}`,
+        { cause: err },
+      );
+    }
   }
 
   async playTts(input: PlayTtsInput): Promise<void> {
@@ -300,6 +373,7 @@ interface TelnyxEvent {
     transcription?: string;
     is_final?: boolean;
     confidence?: number;
+    failure_reason?: string;
     transcription_data?: {
       transcript?: string;
       is_final?: boolean;

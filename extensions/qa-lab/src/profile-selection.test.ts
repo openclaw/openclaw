@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { resolveLiveTransportQaScenarioIds as transportScenarios } from "./live-transports/shared/scenario-selection.js";
 import {
   resolveQaProfileScenarios,
+  resolveQaRunProfileMembership,
   resolveQaRunProfileExecutionSelection as executionSelection,
 } from "./profile-planning.js";
 import { readQaScenarioById, readQaScenarioPack } from "./scenario-catalog.js";
@@ -40,6 +41,42 @@ it("does not pull unrelated scenarios from a selected coverage category", () => 
   expect(
     resolveQaProfileScenarios({ profile: "smoke-ci", providerMode: "mock-openai" }).scenarios,
   ).not.toContainEqual(expect.objectContaining({ sourcePath: unrelatedRefs[0] }));
+});
+
+it("does not select secondary references when narrowing a profile by category or surface", () => {
+  const { catalog, report } = readProfile();
+  const source = { scenarios: catalog, scorecardReport: report };
+  const profile = "smoke-ci";
+  const id = "a2a-message-tool-mirror-dedupe";
+  const scenarioIds = [id];
+  expect(
+    resolveQaRunProfileMembership({ profile, scenarioIds }, source).excludedScenarioIds,
+  ).toEqual([]);
+  for (const filter of [
+    { surface: "channels" },
+    { category: "channels.outbound-delivery-and-reply-pipeline" },
+  ]) {
+    const scoped = resolveQaRunProfileMembership({ profile, scenarioIds, ...filter }, source);
+    expect(scoped.excludedScenarioIds).toEqual([id]);
+    expect(scoped.selectedScenarios).toEqual([]);
+    expect(scoped.profileScenarios.length).toBeGreaterThan(0);
+  }
+});
+
+it("requires a primary claim selected by both the profile and the category", () => {
+  const { catalog, report, profile } = readProfile();
+  const category = "agent-runtime.tool-calls-and-response-handling";
+  const ids = new Set(report.categories.find((entry) => entry.id === category)?.coverageIds);
+  const selected = new Set(profile?.coverageIds.filter((id) => ids.has(id)));
+  const scoped = resolveQaRunProfileMembership(
+    { profile: "smoke-ci", category },
+    { scenarios: catalog, scorecardReport: report },
+  );
+  expect(new Set(scoped.profileScenarios.map((s) => s.id))).toEqual(
+    new Set(
+      catalog.filter((s) => s.coverage?.primary.some((id) => selected.has(id))).map((s) => s.id),
+    ),
+  );
 });
 
 it("selects the packaged first-run journey for release container setup", () => {

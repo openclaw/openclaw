@@ -16,11 +16,7 @@ export { normalizeOptionalString as normalizeText } from "@openclaw/normalizatio
 
 export type ConfiguredAcpBindingChannel = ChannelId;
 
-export type ConfiguredAcpBindingSpec = {
-  channel: ConfiguredAcpBindingChannel;
-  accountId: string;
-  conversationId: string;
-  parentConversationId?: string;
+export type ConfiguredAcpTarget = {
   agentId: string;
   acpAgentId?: string;
   mode: AcpRuntimeSessionMode;
@@ -28,6 +24,13 @@ export type ConfiguredAcpBindingSpec = {
   thinking?: string;
   cwd?: string;
   backend?: string;
+};
+
+export type ConfiguredAcpBindingSpec = ConfiguredAcpTarget & {
+  channel: ConfiguredAcpBindingChannel;
+  accountId: string;
+  conversationId: string;
+  parentConversationId?: string;
   label?: string;
 };
 

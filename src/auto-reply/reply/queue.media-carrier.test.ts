@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
+import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
 import * as policy from "../../agents/tool-policy.js";
 import * as identity from "../../audit/execution-identity-admission.js";
 import * as admission from "../../channels/message-access/admission-evidence.js";
@@ -292,6 +293,62 @@ it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", a
       ? { ingressState: "present", invoker: { state: "present", kind: "person" } }
       : { ingressState: "unknown", invoker: { state: "unknown" } },
   );
+});
+
+it("keeps the last sender's alias tool exception out of a mixed-participant Signal batch", async () => {
+  const audit = admission.createChannelAdmissionAudit({ enabled: true });
+  evidenceCleanups.add(() => audit.close());
+  const q = trackedQueue({ mode: "collect", debounceMs: 0 });
+  const config = {
+    channels: {
+      signal: {
+        groups: {
+          g1: {
+            toolsBySender: { "id:uuid:trusted": { allow: ["exec"] }, "*": { deny: ["exec"] } },
+          },
+        },
+      },
+    },
+  };
+  // Collect batches only one transport sender; distinct verified participants make it mixed.
+  const senderId = "+15550001111";
+  for (const [participantId, senderAliases] of [
+    ["guest", undefined],
+    ["trusted", ["uuid:trusted"]],
+  ] as const) {
+    const run = createQueueTestRun(
+      { prompt: `from ${participantId}`, originatingChannel: "signal", originatingTo: "group:g1" },
+      {
+        senderId,
+        senderE164: senderId,
+        requesterOrigin: {
+          sessionKey: "agent:main:signal:group:g1",
+          messageProvider: "signal",
+          chatType: "group",
+          groupId: "g1",
+          senderId,
+          senderE164: senderId,
+          senderAliases,
+        },
+      },
+    );
+    run.channelAdmissionEvidence = createChannelParticipantAdmissionEvidence({
+      audit,
+      channelId: "signal",
+      participantId,
+    });
+    q.add(run);
+  }
+  await q.drain();
+
+  expect(q.calls).toHaveLength(1);
+  expect(q.calls[0]!.prompt).toContain("from guest");
+  expect(q.calls[0]!.prompt).toContain("from trusted");
+  const requesterOrigin = q.calls[0]!.run.requesterOrigin;
+  expect(requesterOrigin?.senderAliases).toBeUndefined();
+  expect(resolveRequesterConversationToolPolicy({ config, requesterOrigin })?.deny).toEqual([
+    "exec",
+  ]);
 });
 
 it.each([

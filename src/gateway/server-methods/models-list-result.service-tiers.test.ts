@@ -91,6 +91,54 @@ function preparePublic(context: ReturnType<typeof createModelsListTestContext>) 
   });
 }
 
+it.each(["codex", "openclaw"])(
+  "respects native Standard-only limits on the %s picker row",
+  async (runtime) => {
+    const model = catalogModel("synthetic-native-speed");
+    const pluginRegistry = createEmptyPluginRegistry();
+    pluginRegistry.agentHarnesses.push({
+      pluginId: "codex",
+      source: "test",
+      harness: {
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: true }),
+        runAttempt: vi.fn(),
+      },
+    });
+    const cfg = modelConfig([model.id], runtime, ["codex", "openclaw"]);
+    cfg.models = {
+      providers: {
+        openai: { ...platformRoute, auth: "api-key", apiKey: apiCredential.key, models: [] },
+      },
+    };
+    const context = createModelsListTestContext({
+      cfg,
+      pluginRegistry,
+      catalog: [
+        model,
+        {
+          id: model.id,
+          provider: model.provider,
+          name: model.name,
+          nativeRuntime: "codex",
+          compat: { supportedServiceTiers: [] },
+        },
+      ],
+      preparedAuthStore: { version: 1, profiles: {} },
+    });
+    const row = readModel(await preparePublic(context), model.id);
+    expect(row?.agentRuntime?.id).toBe(runtime);
+    const choices = [row, ...(row?.runtimeChoices ?? [])];
+    const codex = choices.find((choice) => choice?.agentRuntime?.id === "codex");
+    expect(codex?.available).toBe(true);
+    expect(codex?.supportsFastMode).toBe(false);
+    expect(choices.find((choice) => choice?.agentRuntime?.id === "openclaw")?.serviceTiers).toEqual(
+      advertisedTiers,
+    );
+  },
+);
+
 it.each(["profile", "direct"] as const)(
   "keeps %s API-key tiers selectable and projects transient fulfillment without discovery",
   async (source) => {
@@ -296,7 +344,14 @@ it.for(["codex", "openclaw"] as const)(
           cfg,
           agentDir: state.agentDir("main"),
           workspaceDir: state.workspaceDir,
-          catalog: [model],
+          catalog: [
+            model,
+            {
+              ...model,
+              nativeRuntime: "codex",
+              compat: { supportedServiceTiers: advertisedTiers },
+            },
+          ],
           pluginRegistry: registry,
         });
         let current = true;
@@ -353,7 +408,9 @@ it.for(["codex", "openclaw"] as const)(
           expect(readRuntime(result, "codex")?.serviceTiers).toEqual(tiers);
         expectTiers(await prepare(accountA));
         expect(discover).toHaveBeenCalledOnce();
-        expectTiers(await prepare(accountB, false, true), []);
+        const b = await prepare(accountB, false, true);
+        expectTiers(b, []);
+        expect(readRuntime(b, "codex")?.supportsFastMode).not.toBe(false);
         expect(discover).toHaveBeenCalledTimes(2);
         expectTiers(await prepare(accountA, true));
         expect(discover).toHaveBeenCalledTimes(2);

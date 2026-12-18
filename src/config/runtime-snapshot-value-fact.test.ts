@@ -69,6 +69,24 @@ it.each<[string, Config]>([
   expect(modelKey()).not.toBe(before);
 });
 
+it("publishes reordered model providers without treating ordinary property order as a change", () => {
+  const first = { baseUrl: "https://first.example/v1", models: [] };
+  const second = { baseUrl: "https://second.example/v1", models: [] };
+  const initial = { models: { providers: { first, second } } };
+  const reversed = { models: { providers: { second, first } } };
+  setSnapshot(initial, initial);
+  const originalKey = modelKey();
+  setSnapshot(reversed, reversed);
+  expect(Object.keys(getSnapshot()?.models?.providers ?? {})).toEqual(["second", "first"]);
+  expect(modelKey()).not.toBe(originalKey);
+  const revision = getMetadata()?.revision;
+  const same = {
+    models: { providers: { second, first: { models: first.models, baseUrl: first.baseUrl } } },
+  };
+  setSnapshot(same, same);
+  expect(getMetadata()?.revision).toBe(revision);
+});
+
 it("scopes resolution provenance to the same reader dependencies as values", () => {
   const initial: Config = {};
   setConfigResolutionFacts(initial, createConfigResolutionFacts([]));

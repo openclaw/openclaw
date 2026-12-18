@@ -1,10 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
@@ -51,7 +47,7 @@ async function withInvitedRead(
   });
 }
 
-async function readFixture(invitation = false) {
+async function readFixture(invitation: boolean) {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
     gateway: {
@@ -249,12 +245,10 @@ it.for(["chat.history", "sessions.get", "sessions.preview"] as const)(
   "%s rechecks membership after its asynchronous read preparation",
   async (method, { signal }) =>
     withInvitedRead(async (fixture) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const pause = async <T>(value: Promise<T>): Promise<T> => {
         const result = await value;
-        entered.resolve();
-        await release.promise;
+        await enteredGate.hold();
         return result;
       };
       if (method === "chat.history") {
@@ -279,18 +273,15 @@ it.for(["chat.history", "sessions.get", "sessions.preview"] as const)(
       }
       const request = fixture.dispatch(method, fixture.client, signal);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            request.pending,
-            "read completed before reaching its preparation gate",
-          ),
+        await enteredGate.waitForEntry(
+          request.pending,
+          "read completed before reaching its preparation gate",
           signal,
         );
         expect(request.respond).not.toHaveBeenCalled();
         await fixture.revoke();
       } finally {
-        release.resolve();
+        enteredGate.release();
         await request.pending;
       }
       expectHidden(method, request.respond);
@@ -332,28 +323,23 @@ it("progressCard.get finishes an admitted invited read after revocation", async 
     await expect(outsider.pending).rejects.toMatchObject(hidden);
     expect(outsider.respond).not.toHaveBeenCalled();
 
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     const get = progressCardStore.get.bind(progressCardStore);
     vi.spyOn(progressCardStore, "get").mockImplementationOnce(async (...args) => {
       const card = await get(...args);
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return card;
     });
     const request = dispatch();
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          request.pending,
-          "card read did not reach publication gate",
-        ),
+      await enteredGate.waitForEntry(
+        request.pending,
+        "card read did not reach publication gate",
         signal,
       );
       await fixture.revoke();
     } finally {
-      release.resolve();
+      enteredGate.release();
       await request.pending;
     }
     expect(request.respond).toHaveBeenCalledWith(

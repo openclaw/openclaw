@@ -16,7 +16,7 @@ import type { OpenClawIdEffects } from "./service.js";
 
 export async function readOwnerLinkStatus(params: {
   enabled: boolean;
-  includeSandboxReadiness?: true;
+  includeRoleReadiness?: true;
   getAuthority: () => Promise<OpenClawIdAuthority>;
   getEffects: () => Promise<OpenClawIdEffects> | undefined;
   lastPublish: PublishOutcome | undefined;
@@ -72,8 +72,11 @@ export async function readOwnerLinkStatus(params: {
   const members = state ? await describeMembers(state.members, record?.member_approved_at) : [];
   const cfg = getRuntimeConfigSnapshot() ?? undefined;
   const definitions = cfg?.gateway?.roles?.definitions ?? {};
-  const sandboxReadiness = params.includeSandboxReadiness
+  const sandboxReadiness = params.includeRoleReadiness
     ? (await import("./sandbox-availability.js")).createRoleSandboxReadinessCheck(cfg)
+    : undefined;
+  const codeModeReadiness = params.includeRoleReadiness
+    ? (await import("./participant-code-mode.js")).readRoleCodeModeReadiness
     : undefined;
   const defined = (name: string) => Object.hasOwn(definitions, name);
   return {
@@ -90,6 +93,10 @@ export async function readOwnerLinkStatus(params: {
             requiresSandbox && sandboxReadiness
               ? await sandboxReadiness(definition.agents)
               : undefined;
+          const codeMode =
+            definition.sessions.maxInvitedAccess === "send" && codeModeReadiness
+              ? codeModeReadiness(cfg, definition.agents)
+              : undefined;
           const role: {
             name: string;
             defined: true;
@@ -98,6 +105,7 @@ export async function readOwnerLinkStatus(params: {
             invitedPermission?: typeof definition.sessions.invitedPermission;
             requiresSandbox: boolean;
             sandbox: typeof sandbox;
+            codeMode: typeof codeMode;
             admin: boolean;
           } = {
             name,
@@ -105,6 +113,7 @@ export async function readOwnerLinkStatus(params: {
             sessions: definition.sessions.others,
             requiresSandbox,
             sandbox,
+            codeMode,
             admin: definition.scopes.includes("operator.admin"),
           };
           if (definition.sessions.maxInvitedAccess !== undefined) {

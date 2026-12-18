@@ -182,6 +182,8 @@ describe("protected canonical session handoff", () => {
 
   it.each([
     ["dashboard=expanded", "dashboard=expanded"],
+    ["message=earlier&transcript=saved", "message=second"],
+    ["message=earlier&transcript=saved", "transcript=second"],
     ["draft=Follow+up&dashboard=expanded&openclaw_mount_recovery=1791731984160", "draft=second"],
   ])("preserves %s through the app handoff, rejecting duplicates", async (query, duplicate) => {
     const path = `${canonical}?${query}`;
@@ -325,6 +327,10 @@ describe("protected canonical session handoff", () => {
     "/control/chat/main/topic?openclaw_mount_recovery=1&token=secret",
     "/control/chat/main/topic?openclaw_mount_recovery=1&openclaw_mount_recovery=2",
     "/control/chat/main/topic?openclaw_mount_recovery=invalid",
+    "/control/chat/main/topic?message=",
+    "/control/chat/main/topic?transcript=+%20",
+    "/control/chat/main/topic?message=earlier%00",
+    "/control/chat/main/topic?transcript=saved%7F",
     "/control/chat/main?__openclawSessionFacePreference=1&__openclawSessionFacePreference=1",
     "/control/chat/main?__openclawSessionKey=first&__openclawSessionKey=second",
     "/control/chat/main?__openclawSessionKey=",

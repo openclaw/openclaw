@@ -45,8 +45,8 @@ export function readChatSendDiagnostics(request: object): ChatSendDiagnostics | 
 
 export function startChatSendDiagnostics(log: { info(message: string): void }) {
   const emit = createQueuedDiagnosticPhaseEmitter();
-  const timing = createPhaseTimings<ChatSendPhase>();
-  const { totals } = timing;
+  const timing = createPhaseTimings<ChatSendPhase>(emit !== undefined);
+  const { totals, intervals, truncated } = timing;
   let dispatchScope: ReturnType<typeof timing.scope> | undefined;
   let stage: "request" | PostAckStage = "request";
   let startedAt = performance.now();
@@ -59,48 +59,65 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
   let finished = false;
   let identity: { sessionId: string; runId: string } | undefined;
 
+  const orderedPhases = (): ChatSendPhase[] => [
+    ...PHASES,
+    ...[...totals.keys()].filter((name) => name.startsWith("detail.")).toSorted(),
+  ];
+
   const report = () => {
     const now = performance.now();
     timing.flush(now);
     const elapsedMs = now - startedAt;
-    const slow = elapsedMs >= 1_000;
-    if (!slow && !emit) {
-      totals.clear();
-      dependencyRetireVerifyAttempts = 0;
-      admissionState = undefined;
-      laneMs = writerMs = placementMs = 0;
-      startedAt = now;
-      return elapsedMs;
-    }
-    const endedAt = emit ? Date.now() : 0;
     try {
-      let message = slow ? `slow chat send ${Math.round(elapsedMs)}ms stage=${stage}` : "";
-      if (slow && identity) {
-        message += ` sessionId=${identity.sessionId} runId=${identity.runId}`;
-      }
-      if (slow && acknowledgedMs !== undefined) {
-        message += ` ack=${Math.round(acknowledgedMs)}ms`;
-      }
-      for (const phase of [
-        ...PHASES,
-        ...[...totals.keys()].filter((name) => name.startsWith("detail.")).toSorted(),
-      ]) {
-        const durationMs = totals.get(phase);
-        if (durationMs === undefined) {
-          continue;
+      if (emit) {
+        const endedAt = Date.now();
+        const epochOffset = endedAt - now;
+        const intervalCounts = new Map<ChatSendPhase, number>();
+        const intervalDetails = Object.freeze({ stage, ...identity, interval: true });
+        for (const interval of intervals) {
+          intervalCounts.set(interval.phase, (intervalCounts.get(interval.phase) ?? 0) + 1);
+          emit({
+            name: `chat.send.${interval.phase}`,
+            startedAt: epochOffset + interval.startedAt,
+            endedAt: epochOffset + interval.endedAt,
+            durationMs: interval.endedAt - interval.startedAt,
+            details: intervalDetails,
+          });
         }
-        emit?.({
-          name: `chat.send.${phase}`,
-          startedAt: endedAt - elapsedMs,
-          endedAt,
-          durationMs,
-          details: { stage, ...identity },
-        });
-        if (slow) {
-          message += ` ${phase}=${Math.round(durationMs)}ms`;
+        for (const phase of orderedPhases()) {
+          const durationMs = totals.get(phase);
+          if (durationMs === undefined) {
+            continue;
+          }
+          const recorded = intervalCounts.get(phase);
+          emit({
+            name: `chat.send.${phase}`,
+            startedAt: endedAt - elapsedMs,
+            endedAt,
+            durationMs,
+            details: Object.freeze({
+              stage,
+              ...identity,
+              ...(recorded ? { intervals: recorded } : {}),
+              ...(truncated.has(phase) ? { intervalsTruncated: true } : {}),
+            }),
+          });
         }
       }
-      if (slow) {
+      if (elapsedMs >= 1_000) {
+        let message = `slow chat send ${Math.round(elapsedMs)}ms stage=${stage}`;
+        if (identity) {
+          message += ` sessionId=${identity.sessionId} runId=${identity.runId}`;
+        }
+        if (acknowledgedMs !== undefined) {
+          message += ` ack=${Math.round(acknowledgedMs)}ms`;
+        }
+        for (const phase of orderedPhases()) {
+          const durationMs = totals.get(phase);
+          if (durationMs !== undefined) {
+            message += ` ${phase}=${Math.round(durationMs)}ms`;
+          }
+        }
         if (dependencyRetireVerifyAttempts) {
           message += ` detail.${DEPENDENCY_RETIRE_VERIFY}.attempts=${dependencyRetireVerifyAttempts}`;
         }
@@ -110,7 +127,7 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
         log.info(message);
       }
     } catch {}
-    totals.clear();
+    timing.clear();
     dependencyRetireVerifyAttempts = 0;
     admissionState = undefined;
     laneMs = writerMs = placementMs = 0;
@@ -181,7 +198,8 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
       }
       const phase = `detail.${spanName}` as const;
       if (durationMs !== undefined) {
-        totals.set(phase, (totals.get(phase) ?? 0) + durationMs);
+        const endedAt = performance.now();
+        timing.add(phase, endedAt - durationMs, endedAt);
         return undefined;
       }
       if (spanName === DEPENDENCY_RETIRE_VERIFY) {

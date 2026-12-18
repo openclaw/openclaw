@@ -115,6 +115,36 @@ function readResult(result: Awaited<ReturnType<typeof runIsolatedModuleScript>>)
 }
 
 describe("Gateway config selection before migration admission", () => {
+  it.each(["lean", "standard"] as const)(
+    "selects %s before startup admission creates core workers",
+    async (profile) => {
+      const { configPath, env, options } = createFixture("openclaw-startup-resources-");
+      writeJson(configPath, {
+        gateway: { mode: "local", resources: { profile } },
+        plugins: { enabled: false },
+      });
+      const result = await runIsolatedModuleScript(
+        env,
+        `
+      const { selectGatewayRunEnvironment, prepareGatewayRunBootstrap } = await import("./src/cli/gateway-cli/pre-bootstrap.ts");
+      const { getGatewayResourceProfile } = await import("./src/infra/gateway-resource-profile.ts");
+      const { claimsSharedHostSlot } = await import("./src/infra/shared-worker-host.ts");
+      const { resolveRuntimeProcessEntrypointUrl } = await import("./src/infra/runtime-process-url.ts");
+      const runtime = { log() {}, error() {}, exit(code) { throw new Error("unexpected exit " + code); } };
+      const params = { opts: {}, runtime };
+      if (!await selectGatewayRunEnvironment(params)) throw new Error("selection refused");
+      if (!await prepareGatewayRunBootstrap(params)) throw new Error("preparation refused");
+      console.log("__RESULT__" + JSON.stringify({
+        profile: getGatewayResourceProfile()?.profile,
+        hosted: claimsSharedHostSlot(resolveRuntimeProcessEntrypointUrl("sqliteStore"), "sqlite-store:agent"),
+      }));
+    `,
+        options,
+      );
+      expect(readResult(result)).toEqual({ profile, hosted: profile === "lean" });
+    },
+  );
+
   it("refuses ambiguous legacy text keys without changing database bytes or references", async () => {
     const { root, configPath, env, options } = createFixture("openclaw-startup-key-conflict-");
     writeJson(configPath, { gateway: { mode: "local" }, plugins: { enabled: false } });

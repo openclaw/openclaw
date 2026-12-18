@@ -20,6 +20,7 @@ import {
   normalizeTrimmedStringList,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { FISH_AUDIO_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const FISH_AUDIO_BASE_URL = "https://api.fish.audio";
 const FISH_AUDIO_VOICES_MAX_BYTES = 2 * 1024 * 1024;
@@ -269,7 +270,8 @@ function resolveFormat(target: SpeechSynthesisTarget): {
   if (target === "telephony") {
     return { format: "pcm", sampleRate: 8_000, fileExtension: ".pcm", voiceCompatible: false };
   }
-  return { format: "mp3", sampleRate: 44_100, fileExtension: ".mp3", voiceCompatible: false };
+  const { outputFormat: format } = FISH_AUDIO_SPEECH_DEFAULTS;
+  return { format, sampleRate: 44_100, fileExtension: `.${format}`, voiceCompatible: false };
 }
 
 async function resolveSynthesisRequest(

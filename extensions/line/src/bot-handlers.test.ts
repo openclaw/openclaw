@@ -96,29 +96,6 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
   danger: (text: string) => text,
   logVerbose: logVerboseMock,
 }));
-vi.mock("openclaw/plugin-sdk/reply-history", () => ({
-  DEFAULT_GROUP_HISTORY_LIMIT: 20,
-  createChannelHistoryWindow: ({ historyMap }: { historyMap: Map<string, HistoryEntry[]> }) => ({
-    record: ({
-      historyKey,
-      limit,
-      entry,
-    }: {
-      historyKey: string;
-      limit: number;
-      entry: HistoryEntry;
-    }) => {
-      const existing = historyMap.get(historyKey) ?? [];
-      historyMap.set(historyKey, [...existing, entry].slice(-limit));
-    },
-    buildInboundHistory: ({ historyKey, limit }: { historyKey: string; limit: number }) => {
-      if (limit <= 0) {
-        return undefined;
-      }
-      return (historyMap.get(historyKey) ?? []).slice(-limit);
-    },
-  }),
-}));
 const { readAllowFromStoreMock, upsertPairingRequestMock } = vi.hoisted(() => ({
   readAllowFromStoreMock: vi.fn(async () => [] as string[]),
   upsertPairingRequestMock: vi.fn(async (_args: unknown) => ({ code: "CODE", created: true })),
@@ -150,7 +127,11 @@ const {
   resolveLineQuestionPostbackMock,
 } = vi.hoisted(() => ({
   buildLineMessageContextMock: vi.fn(
-    async (_params: { allMedia?: { path: string }[]; event?: { replyToken?: string } }) => ({
+    async (_params: {
+      allMedia?: { path: string }[];
+      event?: { replyToken?: string };
+      inboundHistory?: HistoryEntry[];
+    }) => ({
       ctxPayload: { From: "line:group:group-1" },
       replyToken: "reply-token",
       route: { agentId: "default" },
@@ -381,7 +362,6 @@ describe("handleLineWebhookEvents", () => {
     vi.doUnmock("openclaw/plugin-sdk/command-auth-native");
     vi.doUnmock("openclaw/plugin-sdk/runtime-group-policy");
     vi.doUnmock("openclaw/plugin-sdk/runtime-env");
-    vi.doUnmock("openclaw/plugin-sdk/reply-history");
     vi.doUnmock("openclaw/plugin-sdk/conversation-runtime");
     vi.doUnmock("./download.js");
     vi.doUnmock("./send.js");
@@ -485,6 +465,29 @@ describe("handleLineWebhookEvents", () => {
       id: "cross-account-user",
       accountId: "work",
     });
+  });
+
+  it("uses only the original sender's latest edit when submitting queued group history", async () => {
+    const { context, send, processMessage } = createHistoryHarness("G");
+    const edit = (user: string, text: string, time: number) =>
+      handleLineWebhookEvents(
+        [{ ...createHistoryEvent("G", user, "m-day", text, time), type: "messageEdited" }],
+        context,
+      );
+    await send("one", "m-day", "Wednesday", 1);
+    await edit("one", "Thursday", 2);
+    await send("two", "m-ask", "@Bot which day?", 3, true);
+    expectHistory([expect.objectContaining({ body: "Thursday" })]);
+    const entry = buildLineMessageContextMock.mock.calls[0]![0].inboundHistory![0]!;
+    const pending = processMessage.mock.calls[0]![1].pendingGroupHistory;
+    const controller = new AbortController();
+    const read = pending?.retainQueuedRows?.(() => [entry], controller.signal);
+    await edit("one", "Friday", 5);
+    await edit("two", "Saturday", 6);
+    await edit("one", "Thursday", 4);
+    expect(read?.(entry)).toBe("Friday");
+    controller.abort();
+    expect(processMessage).toHaveBeenCalledTimes(1);
   });
 
   it("keeps matching display names distinct in pending group history", async () => {

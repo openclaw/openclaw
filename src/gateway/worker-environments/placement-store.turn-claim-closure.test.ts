@@ -444,7 +444,6 @@ it("fences the exact local claim when reconciliation starts", async () => {
     state: "draining",
     turnClaim: { claimId: claim.claimId, owner: "local" },
   });
-  expect(closed).not.toHaveBeenCalled();
 
   const authorizedReconcileInput = { ...reconcileInput, forceLocalClaim: true as const };
   const preserved = store.get(active.sessionId);

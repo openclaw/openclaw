@@ -235,7 +235,7 @@ struct TalkGatewaySpeechClientTests {
         #expect(audioPlayer.payloads == [expectedAudio])
     }
 
-    @Test func `persisted voice and model overrides reach later gateway requests`() async {
+    @Test func `persistent speech overrides stay within their provider`() async {
         let parsed = Self.parseSpeechProvider("xiaomi")
         let synthesizer = RecordingGatewaySpeechSynthesizer(audio: TalkGatewaySpeechAudio(
             data: Data([4, 5, 6]),
@@ -248,11 +248,25 @@ struct TalkGatewaySpeechClientTests {
         manager._test_applyLoadedTalkConfig(parsed)
 
         await manager._test_playAssistant(text: "{\"voice\":\"alloy\",\"model\":\"expressive\"}\nFirst")
-        await manager._test_playAssistant(text: "Second")
+        manager._test_applyLoadedTalkConfig(Self.parseSpeechProvider(" XIAOMI ", model: "new-default", voice: "new-voice"))
+        await manager._test_playAssistant(text: "Same provider refresh")
+        await manager._test_playAssistant(text: "{\"voice\":\"nova\",\"model\":\"temporary\",\"once\":true}\nOnce")
+        await manager._test_playAssistant(text: "Persistent overrides resume")
 
-        #expect(synthesizer.requests.count == 2)
-        #expect(synthesizer.requests[1].voiceId == "alloy")
-        #expect(synthesizer.requests[1].modelId == "expressive")
+        manager._test_applyLoadedTalkConfig(Self.parseSpeechProvider("openai", model: "gpt-4o-mini-tts", voice: "alloy"))
+        await manager._test_playAssistant(text: "New provider defaults")
+        await manager._test_playAssistant(text: "{\"voice\":\"nova\",\"model\":\"tts-1\"}\nNew provider overrides")
+        manager._test_applyLoadedTalkConfig(Self.parseSpeechProvider("fixture", model: nil))
+        await manager._test_playAssistant(text: "New provider without defaults")
+        manager._test_applyLoadedTalkConfig(parsed)
+        await manager._test_playAssistant(text: "Original provider defaults")
+
+        #expect(synthesizer.requests.map(\.voiceId) == [
+            "alloy", "alloy", "nova", "alloy", "alloy", "nova", nil, nil,
+        ])
+        #expect(synthesizer.requests.map(\.modelId) == [
+            "expressive", "expressive", "temporary", "expressive", "gpt-4o-mini-tts", "tts-1", nil, "speech-model",
+        ])
     }
 
     @Test func `omitted gateway model does not send eleven labs fallback`() async {
@@ -404,9 +418,11 @@ struct TalkGatewaySpeechClientTests {
     private static func parseSpeechProvider(
         _ provider: String,
         model: String? = "speech-model",
+        voice: String? = nil,
         interruptOnSpeech: Bool = false) -> TalkModeGatewayConfigState
     {
-        let providerConfig: [String: String] = model.map { ["model": $0] } ?? [:]
+        var providerConfig: [String: String] = model.map { ["model": $0] } ?? [:]
+        providerConfig["voiceId"] = voice
         let talkConfig: [String: Any] = [
             "provider": provider,
             "providers": [provider: providerConfig],

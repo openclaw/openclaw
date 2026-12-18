@@ -57,8 +57,19 @@ export function dispatchAgentRunWithMedia(
     if (!sessionKey) {
       return undefined;
     }
+    const worker = params.client?.internal?.agentToolCaller?.workerMessageOwner;
     return await createAgentRunMediaCustody({
+      prepareAssistantTranscriptMessage: ingressOpts.prepareAssistantTranscriptMessage,
       options: ingressOpts,
+      // Media is set up before admission. The run owns its ceiling by the time it produces output.
+      get workerPermissions() {
+        return worker
+          ? {
+              permissionMode:
+                admittedRunEntry?.adapter.permissionCeiling ?? params.sessionEntry?.permissionMode,
+            }
+          : undefined;
+      },
       incognito: dispatch.isIncognito === true,
       session: {
         agentId: params.activeSessionAgentId,
@@ -119,15 +130,11 @@ type AgentRunMediaCustodyParams = Parameters<
   incognito: boolean;
 };
 
-export async function createAgentRunMediaCustody(params: AgentRunMediaCustodyParams) {
+export async function createAgentRunMediaCustody(mediaParams: AgentRunMediaCustodyParams) {
   const { createAssistantCommentaryMediaCustody } =
     await import("../server-methods/chat-send-commentary-media.js");
   const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
-  const { options } = params;
-  const mediaParams = {
-    ...params,
-    prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
-  };
+  const { options } = mediaParams;
   const commentary = createAssistantCommentaryMediaCustody(mediaParams);
   let finalMediaDelivery: AgentRunFinalMediaDelivery | undefined;
   return {
@@ -142,7 +149,7 @@ export async function createAgentRunMediaCustody(params: AgentRunMediaCustodyPar
       }
       finalMediaDelivery = undefined;
       if (
-        params.incognito ||
+        mediaParams.incognito ||
         options.privateCompletion ||
         options.sessionEffects === "internal" ||
         options.deliver === true ||

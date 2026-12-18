@@ -73,6 +73,19 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => {
   return { ...actual, upsertChannelPairingRequest: upsertChannelPairingRequestMock };
 });
 
+const readStoreAllowFromMock = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/channel-ingress-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/channel-ingress-runtime")>();
+  readStoreAllowFromMock.mockImplementation(actual.readChannelIngressStoreAllowFromForDmPolicy);
+  return {
+    ...actual,
+    readChannelIngressStoreAllowFromForDmPolicy: (
+      ...args: Parameters<typeof actual.readChannelIngressStoreAllowFromForDmPolicy>
+    ) => readStoreAllowFromMock(...args),
+  };
+});
+
 vi.mock("openclaw/plugin-sdk/media-understanding-runtime", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/media-understanding-runtime")>();
@@ -377,6 +390,21 @@ describe("slack prepareSlackMessage inbound contract", () => {
     } finally {
       installationState.release();
     }
+  });
+
+  it("keeps the main DM route pinned to the configured owner when a paired user writes", async () => {
+    const ctx = createDefaultSlackCtx();
+    ctx.allowFrom = ["U1OWNER"];
+    ctx.dmPolicy = "pairing";
+    readStoreAllowFromMock.mockResolvedValueOnce(["U2PAIRED"]);
+
+    const prepared = await prepareInbound(ctx, { channel: "D2", user: "U2PAIRED", text: "hi" });
+
+    assert(prepared, "pairing-approved sender is admitted");
+    expect(prepared.turn.record.updateLastRoute).toMatchObject({
+      sessionKey: prepared.route.mainSessionKey,
+      mainDmOwnerPin: { ownerRecipient: "u1owner", senderRecipient: "u2paired" },
+    });
   });
 
   it("applies workspace-qualified channel users during message ingress", async () => {

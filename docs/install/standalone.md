@@ -16,7 +16,7 @@ Use this path to prepare application or deployment artifacts from a source
 checkout. For a normal CLI installation, start with [Install](/install).
 
 For a manually enabled, unsigned macOS 27-only CI artifact, see
-[Experimental AOT Actions builds](/install/standalone-aot-actions). This experiment
+[Experimental AOT Actions builds](https://github.com/openclaw/openclaw/blob/main/contributing/install/standalone-aot-actions.md). This experiment
 does not replace the Mac app release or qualify macOS 15 support.
 
 ## Build the default JIT executable
@@ -109,7 +109,7 @@ follows the current canary and keeps no support for older ones. Selecting `--com
 capability stops with a diagnostic; it does not silently fall back to JIT or
 bytecode. An AOT artifact needs its own runtime and signing qualification.
 
-AOT artifacts select the `embedded-aot` [runtime execution profile](/concepts/runtime-profiles).
+AOT artifacts select the `embedded-aot` [runtime execution profile](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md).
 Host Code Mode using the Node executor, QA expressions, and plugins fetched after
 the build run interpreted. Each feature emits one performance notice per process;
 use a JIT build for full speed. Fetched CJS/TypeScript plugins load from disk

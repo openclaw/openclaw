@@ -2,9 +2,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
+import { isMissingPathError } from "../infra/errno.js";
 import { readRegularFile } from "../infra/fs-safe.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
-import { hasNodeErrorCode } from "../infra/path-guards.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { createSystemPackageOwnershipInspection } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -38,40 +38,27 @@ export async function retireStandaloneGitWrapper(params: {
     pathApi.join(checkoutRoot, "dist", "entry.js"),
     pathApi.join(resolveGitReleasePrefix(), GIT_RELEASE_LAUNCHER),
   ];
-  const seen = new Set<string>();
+  const wrapperPaths = new Set(
+    searchDirs.filter(Boolean).map((directory) => path.resolve(directory, wrapperName)),
+  );
 
-  for (const directory of searchDirs) {
-    if (!directory) {
-      continue;
-    }
-    const wrapperPath = path.resolve(directory, wrapperName);
-    if (seen.has(wrapperPath)) {
-      continue;
-    }
-    seen.add(wrapperPath);
-
+  for (const wrapperPath of wrapperPaths) {
     let stat;
-    try {
-      stat = await fs.lstat(wrapperPath, { bigint: true });
-    } catch (error) {
-      if (hasNodeErrorCode(error, "ENOENT")) {
-        continue;
-      }
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    if (
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.size > 4096n ||
-      (platform !== "win32" && (stat.mode & 0o111n) === 0n)
-    ) {
-      continue;
-    }
-
     let contents: string;
     try {
+      stat = await fs.lstat(wrapperPath, { bigint: true });
+      if (
+        !stat.isFile() ||
+        stat.size > 4096n ||
+        (platform !== "win32" && (stat.mode & 0o111n) === 0n)
+      ) {
+        continue;
+      }
       contents = await fs.readFile(wrapperPath, "utf8");
     } catch (error) {
+      if (isMissingPathError(error)) {
+        continue;
+      }
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
     }
     const lines = contents.trimEnd().split(/\r?\n/u);

@@ -47,17 +47,23 @@ const visibleTexts = new WeakMap<
   }
 >();
 
+export function mathSearchLabel(source: string): string | undefined {
+  const label = source.replace(/\s*\\text\s*\{([^{}\\]*)\}\s*/gu, "$1");
+  return label === source ? undefined : label.normalize("NFC");
+}
+
 function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
   sessionLinks: SessionLinkReference[],
+  mathLabels: string[],
 ): void {
   let sessionLink: SessionLinkReference | undefined;
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees, sessionLinks);
+        collectVisibleText(token.children ?? [], parts, trees, sessionLinks, mathLabels);
         break;
       case "link_open": {
         const key = String(token.attrGet("data-session-key") ?? "");
@@ -84,12 +90,20 @@ function collectVisibleText(
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
       case "code_inline":
-      case "math_inline":
         parts.push(token.content);
         break;
-      case "math_block":
-        parts.push(token.content, "\n");
+      case "math_inline":
+      case "math_block": {
+        const label = mathSearchLabel(token.content);
+        if (label) {
+          mathLabels.push(label);
+        }
+        parts.push(token.content);
+        if (token.block) {
+          parts.push("\n");
+        }
         break;
+      }
       case "code_block":
       case "fence": {
         if (trees) {
@@ -147,6 +161,7 @@ export function markdownVisibleTexts(
     return cached.visible;
   }
   const sessionLinks: SessionLinkReference[] = [];
+  const texts: string[] = [];
   let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
   let tree: string | undefined;
@@ -178,7 +193,7 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks);
+      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks, texts);
       raw = parts.join("");
       const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {
@@ -205,10 +220,10 @@ export function markdownVisibleTexts(
       }
     } catch {}
   }
-  const texts = [raw.normalize("NFC")];
   if (tree !== undefined && tree !== raw) {
-    texts.push(tree.normalize("NFC"));
+    texts.unshift(tree.normalize("NFC"));
   }
+  texts.unshift(raw.normalize("NFC"));
   const visible: VisibleTexts = { texts };
   if (sessionTexts) {
     const templates = sessionTexts;

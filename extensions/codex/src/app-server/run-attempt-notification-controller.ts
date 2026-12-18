@@ -16,6 +16,7 @@ import type { CodexPreparedServerNotification } from "./protocol.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import { projectCodexSessionWarning } from "./session-warnings.js";
 import { waitForPromiseOrAbort } from "./timeout.js";
 import { CODEX_APP_SERVER_NATIVE_TURN_WAIT_TIMEOUT_MS } from "./turn-router.js";
@@ -29,7 +30,8 @@ export function createCodexAttemptNotificationController(
   const { prompt, state: resourceState, projectorRef } = resources;
   const { context, turnState } = prompt;
   const { attemptTools, runtime } = context;
-  const { appServer, runAbortController } = runtime.connection;
+  const { appServer, runAbortController, sandbox } = runtime.connection;
+  let instructionReads: Set<string | null> | undefined;
   const { allocateCodexToolOutcomeOrdinal } = attemptTools;
   const {
     state,
@@ -243,6 +245,29 @@ export function createCodexAttemptNotificationController(
         allocateCodexToolOutcomeOrdinal?.(modelToolCallId);
       }
       const nativeItem = readCodexNotificationItem(notification.params);
+      const resumeSources =
+        resourceState.sandboxExecEnvironment &&
+        resourceState.thread.lifecycle.resumeInstructionSources;
+      if (sandbox && resumeSources) {
+        const pending = sandboxExecServerRegistry.instructionReads;
+        if (notification.method === "turn/started") {
+          instructionReads = new Set();
+          pending.set(sandbox, instructionReads);
+        } else if (instructionReads && (notification.method === "item/started" || completedTurn)) {
+          if (pending.get(sandbox) === instructionReads) {
+            pending.delete(sandbox);
+            const [read] = instructionReads;
+            if (nativeItem?.type === "userMessage" && read !== undefined) {
+              resourceState.thread.preparedInstructionSources =
+                read && instructionReads.size === 1 && resumeSources.includes(read)
+                  ? { observedPaths: [read] }
+                  : [];
+              prompt.adoptThreadBaseInstructions(resourceState.thread);
+            }
+          }
+          instructionReads = undefined;
+        }
+      }
       if (notification.method === "item/started" && nativeItem?.type === "commandExecution") {
         pendingNativeCommandItems.add(nativeItem.id);
       }

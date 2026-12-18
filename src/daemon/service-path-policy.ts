@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { safeStatSync } from "@openclaw/fs-safe/path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isExecutableFile } from "../infra/executable-path.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { matchesVersionManagerPath } from "../shared/version-manager-path.js";
 
@@ -37,11 +39,74 @@ export function isNonMinimalServicePathEntry(entry: string, platform: NodeJS.Pla
   );
 }
 
+export function runtimeCliPaths(runtime: string, executable?: string): string[] {
+  const resolved = resolveIdentityPathViaExistingAncestorSync(runtime);
+  const paths = new Set([executable ?? resolved]);
+  if (!executable || resolved === executable) {
+    paths.add(runtime);
+  }
+  return [...paths].map((file) => path.join(path.dirname(file), "openclaw"));
+}
+
+function cliFileId(file: string): string | undefined {
+  const stat = safeStatSync(file);
+  return stat ? `${stat.dev}:${stat.ino}` : undefined;
+}
+
+const pendingPath = "pending:";
+
+export function pendingCliExclusions(bootstrap?: string): Set<string> {
+  const value = bootstrap?.startsWith(pendingPath) ? bootstrap.slice(pendingPath.length) : "";
+  return new Set(value ? value.split(",") : []);
+}
+
+export function appCliSearchDirs(dirs: string[], excluded: Set<string>) {
+  return excluded.size
+    ? dirs.filter((dir) => !excluded.has(cliFileId(`${dir}/openclaw`) ?? ""))
+    : dirs;
+}
+
+export function resolveAppPathBootstrap(
+  dirs: string[],
+  bin: string,
+  runtime: string,
+  previous: string | undefined,
+  bootstrap: string | undefined,
+): string | undefined {
+  if (!previous || previous === runtime || !path.isAbsolute(previous)) {
+    return bootstrap?.startsWith(pendingPath) ? bootstrap : undefined;
+  }
+  const ids = pendingCliExclusions(bootstrap);
+  for (const file of runtimeCliPaths(previous)) {
+    const id = cliFileId(file);
+    if (id && isExecutableFile(file)) {
+      ids.add(id);
+    }
+  }
+  const saved = new Set(dirs.map((dir) => cliFileId(`${dir}/openclaw`)));
+  for (const file of [path.join(bin, "openclaw"), ...runtimeCliPaths(runtime)]) {
+    saved.delete(cliFileId(file));
+  }
+  const retired = [...ids].filter((id) => saved.has(id));
+  return retired.length || bootstrap?.startsWith(pendingPath)
+    ? pendingPath + retired.join(",")
+    : undefined;
+}
+
+export function hasNonRuntimeCli(dirs: string[], runtime: string, bootstrap?: string): boolean {
+  const siblings = new Set(runtimeCliPaths(runtime).map(cliFileId));
+  return appCliSearchDirs(dirs, pendingCliExclusions(bootstrap)).some((dir) => {
+    const file = `${dir}/openclaw`;
+    return isExecutableFile(file) && !siblings.has(cliFileId(file));
+  });
+}
+
 export function mergeServicePath(
   nextPath: string | undefined,
   existingPath: string | undefined,
   tmpDir: string | undefined,
   platform: NodeJS.Platform,
+  appCli?: { bin: string; runtime: string; bootstrap?: string },
 ): string | undefined {
   const segments: string[] = [];
   const seen = new Set<string>();
@@ -94,8 +159,8 @@ export function mergeServicePath(
       return;
     }
     for (const segment of value.split(path.delimiter)) {
-      const trimmed = segment.trim();
-      const candidate = options?.preserve ? normalizePreservedPathSegment(trimmed) : trimmed;
+      const dir = appCli ? segment : segment.trim();
+      const candidate = options?.preserve ? normalizePreservedPathSegment(dir) : dir;
       if (!candidate || seen.has(candidate)) {
         continue;
       }
@@ -117,7 +182,7 @@ export function mergeServicePath(
   if (platform === "darwin") {
     const rank = new Map<string, number>();
     for (const segment of existingPath?.split(path.delimiter) ?? []) {
-      const key = normalizeOrderEntry(segment.trim());
+      const key = normalizeOrderEntry(appCli ? segment : segment.trim());
       if (!rank.has(key)) {
         rank.set(key, rank.size);
       }
@@ -130,6 +195,16 @@ export function mergeServicePath(
     const ordered = segments.map((segment) =>
       position(segment) === undefined ? segment : (shared[next++] ?? segment),
     );
+    if (appCli && !seen.has(appCli.bin)) {
+      const { bin, runtime } = appCli;
+      const saved = position(bin);
+      if (saved !== undefined) {
+        const before = ordered.findIndex((dir) => (position(dir) ?? -1) > saved);
+        ordered.splice(before < 0 ? ordered.length : before, 0, bin);
+      } else if (!hasNonRuntimeCli(shared, runtime, appCli.bootstrap)) {
+        ordered.push(bin);
+      }
+    }
     return ordered.length > 0 ? ordered.join(path.delimiter) : undefined;
   }
   addPath(existingPath, { preserve: true });

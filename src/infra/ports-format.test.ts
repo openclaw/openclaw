@@ -25,12 +25,12 @@ const listenersAt = (addresses: string[], overrides: Partial<PortListener> = {})
     ...overrides,
   }));
 
-function writeScript(entry: string, directory: string, packageName = "openclaw"): string {
+function writeScript(entry: string, directory: string): string {
   const root = path.join(tempDirs.make("port-identity-"), directory);
   const script = path.join(root, entry);
   fs.mkdirSync(path.dirname(script), { recursive: true });
   fs.writeFileSync(script, "");
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: packageName }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
   return script;
 }
 
