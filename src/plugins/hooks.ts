@@ -1097,11 +1097,17 @@ export function createHookRunner(
     runBeforeToolSearch: bindModifyingHook("before_tool_search", {
       eventForHandler: ({ toolNames }) => ({ toolNames: [...toolNames] }),
       mergeResults: (acc, next, _registration, { toolNames }) => {
-        const requested = new Set([
-          ...(acc?.defer ?? []),
-          ...(normalizeHookList(next.defer) ?? []),
-        ]);
-        return { defer: [...new Set(toolNames)].filter((name) => requested.has(name)) };
+        const eligible = [...new Set(toolNames)];
+        const matches = (previous: string[] | undefined, names: unknown) => {
+          const requested = new Set([...(previous ?? []), ...(normalizeHookList(names) ?? [])]);
+          return eligible.filter((name) => requested.has(name));
+        };
+        const protect = matches(acc?.protect, next.protect);
+        const protectedNames = new Set(protect);
+        return {
+          defer: matches(acc?.defer, next.defer).filter((name) => !protectedNames.has(name)),
+          ...(protect.length ? { protect } : {}),
+        };
       },
     }),
     runBeforeToolCall,

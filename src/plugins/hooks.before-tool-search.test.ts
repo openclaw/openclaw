@@ -53,4 +53,40 @@ describe("before_tool_search", () => {
     expect(await runner.runBeforeToolSearch(input, {})).toEqual({ defer: ["calendar", "mail"] });
     expect(last).toHaveBeenCalledWith(input, {});
   });
+
+  it.each([1, -1])(
+    "keeps agent protection local across handlers at priority %i",
+    async (priority) => {
+      const builder = createTestPluginRegistry();
+      for (const id of ["optimizer", "policy"]) {
+        const record = createPluginRecord({ id, origin: "global" });
+        builder.registry.plugins.push(record);
+        const api = builder.createApi(record, {
+          config: {},
+          hookPolicy: { allowPromptModification: true, allowConversationAccess: false },
+        });
+        const instance = getPluginInstance(record)!;
+        onTestFinished(async () => {
+          await instance.dispose();
+        });
+        if (id === "optimizer") {
+          api.on("before_tool_search", () => ({ defer: ["calendar", "mail"] }));
+        } else {
+          api.on(
+            "before_tool_search",
+            (_event, ctx) =>
+              ctx.agentId === "planner" ? { protect: ["calendar", "unknown", "*"] } : undefined,
+            { priority },
+          );
+        }
+      }
+      const runner = createHookRunner(builder.registry);
+      const input = { toolNames: ["mail", "calendar"] };
+      const [planner, reader] = await Promise.all(
+        ["planner", "reader"].map((agentId) => runner.runBeforeToolSearch(input, { agentId })),
+      );
+      expect(planner?.defer).toEqual(["mail"]);
+      expect(reader?.defer).toEqual(["mail", "calendar"]);
+    },
+  );
 });

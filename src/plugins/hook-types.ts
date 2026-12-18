@@ -436,6 +436,7 @@ export type PluginHookBeforeToolSearchEvent = {
 
 export type PluginHookBeforeToolSearchResult = {
   defer?: string[];
+  protect?: string[];
 };
 
 export type PluginHookAfterToolCallEvent = {
