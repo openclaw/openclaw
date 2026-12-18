@@ -2218,7 +2218,7 @@ it("rejects a login outside an addressable panel session", async () => {
   expect(client.browserTabs).not.toHaveBeenCalled();
 });
 
-it("releases the reservation if stopped before the card opens", async () => {
+it("does not reserve or notify if stopped before the sign-in request opens", async () => {
   setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
   const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
   const browserState = getBrowserStateRuntime();
@@ -2241,7 +2241,8 @@ it("releases the reservation if stopped before the card opens", async () => {
     ),
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(controller.signal.aborted).toBe(true);
-  expect(browserState.loginRequests?.has(targetId)).toBe(false);
+  expect(browserLoginForTab(targetId)).toBeUndefined();
+  expect(browserState.gatewayEvents.emit).not.toHaveBeenCalled();
 });
 
 it("keeps the sign-in tab accessible and wakes only the requesting conversation", async () => {

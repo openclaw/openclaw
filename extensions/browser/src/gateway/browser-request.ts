@@ -20,10 +20,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
-import {
-  finishBrowserLogin,
-  resolveBrowserPanelSessionKey,
-} from "../browser-login.js";
+import { finishBrowserLogin, resolveBrowserPanelSessionKey } from "../browser-login.js";
 import {
   BROWSER_PROXY_COMMAND,
   BROWSER_PROXY_UPLOAD_COMMAND,
@@ -183,7 +180,9 @@ export async function handleBrowserGatewayRequest({
     }
     return {
       login: login && login.viewer === connectionSignal ? { id: login.id, tab: login.tab } : null,
-      ...(login && !login.sending && login.viewer !== connectionSignal && { pendingLoginId: login.id }),
+      ...(login &&
+        !login.sending &&
+        login.viewer !== connectionSignal && { pendingLoginId: login.id }),
     };
   };
 

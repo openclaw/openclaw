@@ -54,8 +54,9 @@ export function createBrowserToolDefinition(
   const lines = [
     `Control the browser via OpenClaw's browser control server. Available actions: ${capabilities.actions.join(", ")}.`,
     actions.has("requestLogin")
-      ? 'For an already open page, use action=tabs and read the matching tab. If sign-in blocks the task, call browser with {"action":"requestLogin","target":"host","targetId":"<that tab>"} before replying. The user signs in on the site. Never ask for passwords or codes in chat. Leave that tab alone until the browser returns it. Work elsewhere or end your turn.'
+      ? 'For an already open page, use action=tabs and read the matching tab. If sign-in blocks the task, call browser with {"action":"requestLogin","target":"host","targetId":"<that tab>"} before replying. The user signs in on the site. Leave that tab alone until the browser returns it. Work elsewhere or end your turn.'
       : undefined,
+    "Never ask for an email, password or code in chat.",
     ...(actions.has("profiles")
       ? [
           "Browser choice: omit profile to use the configured default (normally the isolated OpenClaw-managed `openclaw` browser).",

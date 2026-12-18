@@ -1,4 +1,4 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, onSettled, Show, untrack } from "solid-js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/context-types.ts";
 import { showConfirmDialog } from "../../../components/confirm-dialog.ts";
@@ -15,7 +15,11 @@ export function BrowserSignIn(props: {
   source: ApplicationGateway;
   sessionKey: string;
 }) {
-  const { client, source, sessionKey } = props;
+  const { client, source, sessionKey } = untrack(() => ({
+    client: props.client,
+    source: props.source,
+    sessionKey: props.sessionKey,
+  }));
   const [pending, setPending] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -61,11 +65,14 @@ export function BrowserSignIn(props: {
       if (typeof payload !== "string") {
         return;
       }
-      if (event === "plugin.browser.login_requested" && areUiSessionKeysEquivalent(payload, sessionKey)) {
+      if (
+        event === "plugin.browser.login_requested" &&
+        areUiSessionKeysEquivalent(payload, sessionKey)
+      ) {
         void read();
       } else if (event === "plugin.browser.login_ended") {
         ended?.add(payload);
-        if (pending() === payload) {
+        if (untrack(pending) === payload) {
           display(null);
         }
       }
@@ -84,16 +91,21 @@ export function BrowserSignIn(props: {
     }
     const version = revision;
     const current = () =>
-      version === revision && source.snapshot.client === client && source.snapshot.phase === "connected";
+      version === revision &&
+      source.snapshot.client === client &&
+      source.snapshot.phase === "connected";
     setBusy(true);
     try {
-      if (cancel && !(await showConfirmDialog({
-        title: t("browser.cancelSignInTitle"),
-        message: t("browser.cancelSignInMessage"),
-        confirmLabel: t("browser.cancelSignIn"),
-        cancelLabel: t("browser.keepSigningIn"),
-        canConfirm: current,
-      }))) {
+      if (
+        cancel &&
+        !(await showConfirmDialog({
+          title: t("browser.cancelSignInTitle"),
+          message: t("browser.cancelSignInMessage"),
+          confirmLabel: t("browser.cancelSignIn"),
+          cancelLabel: t("browser.keepSigningIn"),
+          canConfirm: current,
+        }))
+      ) {
         return;
       }
       if (!current()) {
@@ -105,7 +117,9 @@ export function BrowserSignIn(props: {
           display(null);
         } else {
           setError("");
-          window.dispatchEvent(new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT, { detail: { open: true, sessionKey } }));
+          window.dispatchEvent(
+            new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT, { detail: { open: true, sessionKey } }),
+          );
         }
       }
     } catch {
@@ -125,7 +139,12 @@ export function BrowserSignIn(props: {
         <button type="button" class="btn btn--sm" disabled={busy()} onClick={() => void act(true)}>
           {t("common.cancel")}
         </button>
-        <button type="button" class="btn primary btn--sm" disabled={busy()} onClick={() => void act(false)}>
+        <button
+          type="button"
+          class="btn primary btn--sm"
+          disabled={busy()}
+          onClick={() => void act(false)}
+        >
           {t("browser.signInOpen")}
         </button>
       </ChatActionCard>

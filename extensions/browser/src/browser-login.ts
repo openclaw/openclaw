@@ -92,7 +92,11 @@ export async function requestBrowserLogin(params: {
   const pending = browserLoginForSession(sessionKey, runtime);
   if (
     pending &&
-    (pending.closed || pending.sending || pending.agentId !== agentId || pending.tab.targetId !== tab.targetId || pending.tab.profile !== profile)
+    (pending.closed ||
+      pending.sending ||
+      pending.agentId !== agentId ||
+      pending.tab.targetId !== tab.targetId ||
+      pending.tab.profile !== profile)
   ) {
     throw new Error(
       "There’s already a sign-in request in this conversation. Continue other work until it finishes.",
