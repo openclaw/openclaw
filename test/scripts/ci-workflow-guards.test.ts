@@ -606,7 +606,8 @@ describe("ci workflow guards", () => {
     }
     expect(upload["continue-on-error"]).toBe(true);
     expect(evaluate["continue-on-error"]).toBe(true);
-    expect(job.steps.indexOf(evaluate)).toBeLessThan(job.steps.indexOf(upload));
+    expect(job.steps.indexOf(upload)).toBeLessThan(job.steps.indexOf(evaluate));
+    expect(evaluate.if).toContain("always()");
     expect(reports.if).toBe(evaluate.if);
     expect(reports["continue-on-error"]).toBe(true);
     expect(reports.with.name).toBe(
@@ -629,7 +630,7 @@ describe("ci workflow guards", () => {
     const root = tempDirs.make("openclaw-adaptive-evaluation-");
     const run = () =>
       runWorkflowShellScript(step.run, {
-        env: { ...process.env, OBSERVATION_ROOT: root },
+        env: { ...process.env, BOAT_TEST_RUNNER: "false", OBSERVATION_ROOT: root },
       });
     expect(run().status).toBe(0);
     const invalid = path.join(root, "a-invalid");
