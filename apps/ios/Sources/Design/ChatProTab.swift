@@ -40,7 +40,7 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
-    var showSideChat: ((String) -> Void)?
+    @State private var sideChat: ChatSideChatVisit?
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
@@ -49,11 +49,11 @@ struct ChatProTab: View {
     }
 
     private var openSideChat: (() -> Void)? {
-        guard let showSideChat, let supported = self.sideChatRoute,
+        guard let supported = self.sideChatRoute,
               supported.generation == self.sideChatGeneration, let model = self.viewModel else { return nil }
         let target = model.currentSessionTarget
         return {
-            guard self.sideChatRequest == nil, supported.generation == self.sideChatGeneration,
+            guard self.sideChat == nil, self.sideChatRequest == nil, supported.generation == self.sideChatGeneration,
                   self.viewModel === model, model.currentSessionTarget == target,
                   let row = model.activeSessionEntry() else { return }
             let id = UUID()
@@ -72,7 +72,7 @@ struct ChatProTab: View {
                     guard response.ok != false, !response.key.isEmpty, response.key != target.sessionKey else {
                         throw CocoaError(.coderInvalidValue)
                     }
-                    showSideChat(response.key)
+                    self.sideChat = ChatSideChatVisit(key: response.key, appModel: self.appModel)
                 } catch {
                     guard self.sideChatRequest == id, supported.generation == self.sideChatGeneration,
                           model.currentSessionTarget == target else { return }
@@ -326,11 +326,17 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
+            .sheet(item: self.$sideChat) { visit in
+                ChatSideChatSheet(visit: visit, assistantName: self.agentDisplayName, options: self.chatTraceDisplayOptions)
+            }
+            .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
+                self.sideChat = nil
+            }
             .onDisappear { self.sideChatRequest = nil }
             .task(id: self.sideChatGeneration) {
                 self.sideChatRequest = nil
                 self.sideChatRoute = nil
-                guard self.showSideChat != nil, let generation = self.sideChatGeneration,
+                guard let generation = self.sideChatGeneration,
                       let gatewayID = self.appModel.chatTranscriptCacheGatewayID,
                       let route = await ChatSideChat.supportedRoute(
                           on: self.appModel.operatorSession, gatewayID: gatewayID),
@@ -347,6 +353,7 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
+                self.sideChat = nil
                 self.sideChatRequest = nil
             }
     }
