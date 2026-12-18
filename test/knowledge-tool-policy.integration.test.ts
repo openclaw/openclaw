@@ -346,6 +346,21 @@ async function openDailyImport(excerpt: string, note = "memory/2026-11-09-handov
   return { f, start, check, submit, note };
 }
 
+it.each([".", "dreams.md"])(
+  "excludes legacy root diaries from configured memory notes for %s",
+  async (extraPath) => {
+    const { f, start, note } = await openDailyImport("Ordinary note.", "memory/dreams.md");
+    for (const name of ["DREAMS.md", "dreams.md"]) {
+      await writeFile(path.join(f.f.root, name), "Retired diary.");
+    }
+    f.context.config = { memory: { search: { enabled: false, extraPaths: [extraPath] } } };
+    start();
+    expect(await f.tool(progress, { operation: "check" })).toMatchObject({
+      files: [{ path: note }],
+    });
+  },
+);
+
 const datedDelivery = "The courier arrived on 2026-11-08.";
 const statedVisit = "On 2026-11-09, the courier arrived.";
 const labelledVisit = "Nov 9, 2026: The courier arrived on Nov 8, 2026.";

@@ -428,7 +428,7 @@ export async function listMemoryImportPaths(
     const relative = sandbox
       ? path.posix.relative(sandbox.sourceRoot, absolute)
       : path.relative(workspace, absolute).split(path.sep).join("/");
-    if (relative === "USER.md" || relative === "DREAMS.md") {
+    if (relative === "USER.md" || relative === "DREAMS.md" || relative === "dreams.md") {
       return [];
     }
     return [relative.startsWith("../") || path.isAbsolute(relative) ? absolute : relative];

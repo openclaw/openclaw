@@ -145,6 +145,50 @@ function expiredRecord(
     : null;
 }
 
+function visitStoredDrafts(
+  request: IDBRequest<IDBCursorWithValue | null>,
+  transaction: IDBTransaction,
+  visit: (record: StoredDurableComposerDraft, cursor: IDBCursorWithValue) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const fail = (error: unknown) => {
+      stopAbort();
+      // A caller may already have written a draft before starting its pruning scan.
+      // Rejecting alone would let that write and partial pruning commit.
+      try {
+        transaction.abort();
+      } catch {}
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+    const stopAbort = listen(
+      transaction,
+      "abort",
+      () => reject(transaction.error ?? new Error("Draft scan aborted")),
+      { once: true },
+    );
+    listen(request, "error", () => fail(request.error ?? new Error("Draft scan failed")), {
+      once: true,
+    });
+    listen(request, "success", () => {
+      try {
+        const cursor = request.result;
+        if (!cursor) {
+          stopAbort();
+          resolve();
+          return;
+        }
+        const record = parseStoredDraft(cursor.value);
+        if (record) {
+          visit(record, cursor);
+        }
+        cursor.continue();
+      } catch (error) {
+        fail(error);
+      }
+    });
+  });
+}
+
 export async function listDurableChatDraftPresence(
   owner: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">,
 ): Promise<
@@ -155,26 +199,29 @@ export async function listDurableChatDraftPresence(
     const database = await openControlUiDatabase();
     const transaction = database.transaction(STORE_NAME, "readonly");
     const store = transaction.objectStore(STORE_NAME);
-    const values: unknown[] = await requestResult(store.index(OWNER_INDEX).getAll(ownerKey(owner)));
     const presence = new Map<string, DurableChatDraftPresence>();
-    for (const value of values) {
-      const record = parseStoredDraft(value);
-      if (
-        !record ||
-        record.gatewayOwner !== owner.gatewayOwner ||
-        record.recoveryScope !== owner.recoveryScope ||
-        !record.scopeKey.startsWith(CHAT_SCOPE_PREFIX)
-      ) {
-        continue;
-      }
-      presence.set(
-        record.scopeKey.slice(CHAT_SCOPE_PREFIX.length),
-        record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
-          ? { revision: record.revision, active: isActiveDraft(record) }
-          : { revision: Number.MAX_SAFE_INTEGER, active: false },
-      );
-    }
-    await transactionComplete(transaction);
+    await Promise.all([
+      transactionComplete(transaction),
+      visitStoredDrafts(
+        store.index(OWNER_INDEX).openCursor(ownerKey(owner)),
+        transaction,
+        (record) => {
+          if (
+            record.gatewayOwner !== owner.gatewayOwner ||
+            record.recoveryScope !== owner.recoveryScope ||
+            !record.scopeKey.startsWith(CHAT_SCOPE_PREFIX)
+          ) {
+            return;
+          }
+          presence.set(
+            record.scopeKey.slice(CHAT_SCOPE_PREFIX.length),
+            record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
+              ? { revision: record.revision, active: isActiveDraft(record) }
+              : { revision: Number.MAX_SAFE_INTEGER, active: false },
+          );
+        },
+      ),
+    ]);
     return { status: "ready", presence };
   } catch {
     return { status: "storage-failed" };
@@ -185,16 +232,11 @@ async function sweepExpiredRecords(database: IDBDatabase): Promise<void> {
   const transaction = database.transaction(STORE_NAME, "readwrite");
   const store = transaction.objectStore(STORE_NAME);
   const now = Date.now();
-  const request = store.openCursor();
   let changed = false;
-  listen(request, "success", () => {
-    try {
-      const cursor = request.result;
-      if (!cursor) {
-        return;
-      }
-      const record = parseStoredDraft(cursor.value);
-      const expired = record ? expiredRecord(record, now) : undefined;
+  await Promise.all([
+    transactionComplete(transaction),
+    visitStoredDrafts(store.openCursor(), transaction, (record, cursor) => {
+      const expired = expiredRecord(record, now);
       if (expired === null) {
         cursor.delete();
         changed = true;
@@ -202,12 +244,8 @@ async function sweepExpiredRecords(database: IDBDatabase): Promise<void> {
         cursor.update(expired);
         changed = true;
       }
-      cursor.continue();
-    } catch {
-      transaction.abort();
-    }
-  });
-  await transactionComplete(transaction);
+    }),
+  ]);
   if (changed) {
     notifyDurableComposerDraftChanges();
   }
@@ -218,25 +256,28 @@ async function pruneOwnerRecords(
   currentOwnerKey: string,
   now: number,
 ): Promise<void> {
-  const values: unknown[] = await requestResult(store.index(OWNER_INDEX).getAll(currentOwnerKey));
-  const records = values.map(parseStoredDraft).filter((record) => record !== null);
-  const active: StoredDurableComposerDraft[] = [];
-  for (const record of records) {
-    const expired = expiredRecord(record, now);
-    if (expired === null) {
-      store.delete(record.key);
-      continue;
-    }
-    if (expired) {
-      store.put(expired);
-      continue;
-    }
-    if (isActiveDraft(record) && !isLegacyChatDraft(record)) {
-      active.push(record);
-    }
-  }
+  const active: Pick<StoredDurableComposerDraft, "key" | "updatedAt">[] = [];
+  await visitStoredDrafts(
+    store.index(OWNER_INDEX).openCursor(currentOwnerKey),
+    store.transaction,
+    (record, cursor) => {
+      const expired = expiredRecord(record, now);
+      if (expired === null) {
+        cursor.delete();
+      } else if (expired) {
+        cursor.update(expired);
+      } else if (isActiveDraft(record) && !isLegacyChatDraft(record)) {
+        active.push({ key: record.key, updatedAt: record.updatedAt });
+      }
+    },
+  );
   active.sort((left, right) => right.updatedAt - left.updatedAt);
-  for (const record of active.slice(MAX_ACTIVE_DRAFTS_PER_OWNER)) {
+  for (const { key } of active.slice(MAX_ACTIVE_DRAFTS_PER_OWNER)) {
+    const record = parseStoredDraft(await requestResult(store.get(key)));
+    if (!record) {
+      store.transaction.abort();
+      throw new Error("Draft disappeared during pruning");
+    }
     store.put(tombstone(record, now));
   }
 }

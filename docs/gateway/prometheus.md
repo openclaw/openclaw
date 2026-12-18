@@ -606,5 +606,5 @@ OpenClaw supports both surfaces independently. You can run either, both, or neit
 - [Prometheus metric catalog](/gateway/prometheus-metrics) — every core metric family, generated from source
 - [Diagnostics export](/gateway/diagnostics) — local diagnostics zip for support bundles
 - [Health and readiness](/gateway/health) — `/healthz` and `/readyz` checks
-- [Logging](/logging) — file-based logging
+- [Logging](/gateway/logging) — file-based logging
 - [OpenTelemetry export](/gateway/opentelemetry) — OTLP push for traces, metrics, and logs

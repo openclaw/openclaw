@@ -32,6 +32,14 @@ extension DashboardManager {
             }
             return .init(title: issue.title, message: issue.message, detail: detail, offersSignIn: issue.offersSignIn)
         }
+        if case ControlChannelError.unreadableRemoteSignIn = error {
+            return .init(
+                title: "Dashboard unavailable",
+                message: String(localized:
+                    "OpenClaw can't connect because this app can't read its saved sign-in details."),
+                detail: String(localized: "Choose Reload to try again now."),
+                offersSignIn: false)
+        }
         let superseded = error is CancellationError
         let title = superseded ? "Reconnecting to the Gateway" : "Dashboard unavailable"
         let message = superseded
