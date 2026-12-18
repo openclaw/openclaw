@@ -87,6 +87,8 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
       const value = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next[field]);
       if (value !== undefined) {
         next[field] = value;
+      } else if (next.kind === "agentTurn" && next[field] !== undefined) {
+        throw new Error(`agentTurn ${field} must be a non-empty string or null`);
       } else {
         delete next[field];
       }
@@ -114,6 +116,16 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
       const value = normalizeTrimmedStringArray(next[field]);
       if (value !== undefined) {
         next[field] = value;
+      } else if (
+        field === "toolsAllow"
+          ? next.toolsAllow !== undefined
+          : next.kind === "agentTurn" && next.fallbacks !== undefined
+      ) {
+        throw new Error(
+          field === "toolsAllow"
+            ? "toolsAllow must be an array of non-empty strings or null"
+            : "agentTurn fallbacks must be an array of non-empty strings or null",
+        );
       } else {
         delete next[field];
       }
@@ -133,6 +145,8 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     const cwd = readNonBlankString(next.cwd);
     if (cwd !== undefined) {
       next.cwd = cwd;
+    } else if (next.kind === "command" && next.cwd !== undefined) {
+      throw new Error("command cwd must be a non-empty string");
     } else {
       delete next.cwd;
     }
@@ -141,12 +155,18 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     next.env = normalizeCommandEnv(next.env);
   }
   if ("input" in next && typeof next.input !== "string") {
+    if (next.kind === "command" && next.input !== undefined) {
+      throw new Error("command input must be a string");
+    }
     delete next.input;
   }
   if (
     "allowUnsafeExternalContent" in next &&
     typeof next.allowUnsafeExternalContent !== "boolean"
   ) {
+    if (next.kind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
+      throw new Error("agentTurn allowUnsafeExternalContent must be a boolean");
+    }
     delete next.allowUnsafeExternalContent;
   }
   if (!("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)) {
