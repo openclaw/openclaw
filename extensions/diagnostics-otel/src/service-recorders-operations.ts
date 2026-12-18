@@ -155,14 +155,15 @@ export function createOperationsRecorders(
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
         const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
         if (runtime.tracesEnabled && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
+          const startTimeMs = evt.observedAtMs ?? evt.ts;
           dispatchSpans.start(
             traceContext,
             runtime.spanWithDuration("openclaw.gateway.rpc.dispatch", attrs, undefined, {
-              startTimeMs: evt.ts,
+              startTimeMs,
               parentContext:
                 runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
             }),
-            evt.ts,
+            startTimeMs,
           );
         }
         return;
@@ -211,17 +212,19 @@ export function createOperationsRecorders(
       if (liveDispatch) {
         runtime.setSpanAttrs(liveDispatch.span, spanAttrs);
       }
+      const endTimeMs =
+        evt.observedAtMs ?? (liveDispatch ? liveDispatch.startedAt + evt.durationMs : evt.ts);
       const span =
         liveDispatch?.span ??
         runtime.spanWithDuration(`openclaw.gateway.rpc.${evt.phase}`, spanAttrs, evt.durationMs, {
-          endTimeMs: evt.ts,
+          endTimeMs,
           parentContext:
             runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
         });
       if (evt.outcome === "error" || evt.outcome === "threw") {
         span.setStatus({ code: SpanStatusCode.ERROR });
       }
-      span.end(liveDispatch ? liveDispatch.startedAt + evt.durationMs : evt.ts);
+      span.end(endTimeMs);
     },
     "queue.lane.enqueue"(evt) {
       const attrs = { "openclaw.lane": normalizeDiagnosticLane(evt.lane) };

@@ -1066,6 +1066,9 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
+  if (trusted && enriched.type === "gateway.rpc" && enriched.observedAtMs !== undefined) {
+    enriched.ts = Math.floor(enriched.observedAtMs);
+  }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {
       case "scavenge":

@@ -74,6 +74,8 @@ export function retainGatewayRpcResponseDiagnostics(
 export type GatewayRpcQueueTiming = { receivedAt: number; dequeuedAt: number };
 
 export class GatewayRpcDiagnostics {
+  readonly startedAt: number;
+  private readonly startedAtUnixMs: number;
   private trace = getActiveDiagnosticTraceContext();
   private queueStartedAt?: number;
   private queueWaitMs?: number;
@@ -85,30 +87,38 @@ export class GatewayRpcDiagnostics {
   constructor(
     private readonly method: string,
     clientKind: Extract<RpcEvent, { phase: "received" }>["clientKind"],
-    readonly startedAt = performance.now(),
+    startedAt?: number,
     queueWaitMs?: number,
     modelsList?: ModelsListAttribution,
     private readonly sessionsList?: SessionsListAttribution,
     cronList?: CronListAttribution,
     private readonly chatHistoryClient?: Pick<ChatHistoryAttribution, "clientKind" | "source">,
   ) {
+    const observedAt = performance.now();
+    this.startedAt = startedAt ?? observedAt;
+    this.startedAtUnixMs = Date.now() - (observedAt - this.startedAt);
     this.queueWaitMs = queueWaitMs;
-    this.emit({
-      type: "gateway.rpc",
-      method,
-      phase: "received",
-      clientKind,
-      ...(modelsList && { modelsList }),
-      ...(sessionsList && { sessionsList }),
-      ...(cronList && { cronList }),
-    });
+    this.emit(
+      {
+        type: "gateway.rpc",
+        method,
+        phase: "received",
+        clientKind,
+        ...(modelsList && { modelsList }),
+        ...(sessionsList && { sessionsList }),
+        ...(cronList && { cronList }),
+      },
+      this.startedAtUnixMs,
+    );
   }
 
-  private emit(event: RpcEvent): void {
+  private emit(event: RpcEvent, observedAtMs?: number): void {
     if (rpcDiagnostics.hasSubscribers) {
       rpcDiagnostics.publish({ ...event, operation: `${event.method}.${event.phase}` });
     }
-    runWithDiagnosticTraceContext(this.trace, () => emitTrustedDiagnosticEvent(event));
+    runWithDiagnosticTraceContext(this.trace, () =>
+      emitTrustedDiagnosticEvent(observedAtMs === undefined ? event : { ...event, observedAtMs }),
+    );
   }
 
   bindTrace(trace = getActiveDiagnosticTraceContext()): void {
@@ -248,15 +258,19 @@ export class GatewayRpcDiagnostics {
       return;
     }
     this.dispatchFinished = true;
-    this.emit({
-      type: "gateway.rpc",
-      method: this.method,
-      phase: "dispatch",
-      outcome: outcome === "returned" && !this.handlerStarted ? "rejected" : outcome,
-      durationMs: performance.now() - this.startedAt,
-      ...(this.queueWaitMs !== undefined ? { queueWaitMs: this.queueWaitMs } : {}),
-      response: this.responseState,
-    });
+    const durationMs = performance.now() - this.startedAt;
+    this.emit(
+      {
+        type: "gateway.rpc",
+        method: this.method,
+        phase: "dispatch",
+        outcome: outcome === "returned" && !this.handlerStarted ? "rejected" : outcome,
+        durationMs,
+        ...(this.queueWaitMs !== undefined ? { queueWaitMs: this.queueWaitMs } : {}),
+        response: this.responseState,
+      },
+      this.startedAtUnixMs + durationMs,
+    );
   }
 }
 
