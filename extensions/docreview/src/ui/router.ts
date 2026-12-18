@@ -197,8 +197,13 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
       if (route === "/api/review" && method === "GET") {
         const documentId = url.searchParams.get("documentId") ?? "";
         const snapshot = await service().snapshot(documentId);
-        const { text, pages, previewError } = await service().readDocument(documentId);
-        sendJson(res, 200, { ...snapshot, text, pages, previewError });
+        const { text, pages, previewError, currentRevision, origin } =
+          await service().readDocument(documentId);
+        if (snapshot.revisionId !== currentRevision.id) {
+          sendJson(res, 409, { error: "Revision changed. Reload the review." });
+          return;
+        }
+        sendJson(res, 200, { ...snapshot, text, pages, previewError, currentRevision, origin });
         return;
       }
       if (route === "/api/page" && method === "GET") {

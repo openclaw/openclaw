@@ -10,7 +10,13 @@ import type { DocumentFormat } from "./ingress.js";
 
 export type DocumentSourceKind = "path" | "upload" | "card" | "vault" | "chat" | "attachment";
 
-export type DocumentSource = {
+export type IngestOrigin = {
+  agentId?: string;
+  sessionKey?: string;
+  cardId?: string;
+};
+
+export type DocumentSource = IngestOrigin & {
   kind: DocumentSourceKind;
   reference: string;
   sha256: string;
@@ -30,6 +36,25 @@ export type DocumentRecord = {
   sources: DocumentSource[];
   currentRevisionId: string;
 };
+
+/** Never infer a routing target from file paths, references, or annotation authors. */
+export function reviewOrigin(document: DocumentRecord): {
+  agentId: string;
+  sessionKey?: string;
+  cardId?: string;
+  fallback: boolean;
+} {
+  // An unattributed content update must not erase the last known routing pair.
+  // Never borrow a session from a different source when the agent changes.
+  const { agentId, sessionKey } = document.sources.findLast((source) => source.agentId) ?? {};
+  const cardId = document.sources.findLast((source) => source.cardId)?.cardId;
+  return {
+    agentId: agentId || "main",
+    ...(agentId && sessionKey ? { sessionKey } : {}),
+    ...(cardId ? { cardId } : {}),
+    fallback: !agentId,
+  };
+}
 
 export type RevisionRecord = {
   id: string;

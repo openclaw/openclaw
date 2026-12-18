@@ -52,7 +52,7 @@ it("appends spoken segments to a highlight, turns it into a comment and keeps it
     via: "session-audio",
   });
   expect(second.body).toBe("Shorten this. Maybe merge it.");
-  expect(second.triage).toBe("pending");
+  expect(second.triage).toBe("accepted");
   expect(second.anchor).toMatchObject({ kind: "text-quote", range: { start: 24, end: 38 } });
   expect(second.history.map((entry) => entry.action)).toEqual(["created", "dictated", "dictated"]);
   // A replayed segment (a retried request) is recorded once.
@@ -78,6 +78,7 @@ it("records general notes without a passage and reports them as unplaceable on w
     via: "session-audio",
   });
   expect(note).toMatchObject({
+    triage: "accepted",
     tool: "note",
     anchor: { kind: "document" },
     via: "session-audio",
@@ -91,7 +92,6 @@ it("records general notes without a passage and reports them as unplaceable on w
     via: "session-audio",
   });
   expect(appended.body).toBe("Overall the tone is fine. Check the dates.");
-  await service.triage({ annotationId: note.id, state: "accepted" });
   const revision = await service.prepareRevision({ documentId });
   expect(revision.skipped).toEqual([
     { annotationId: note.id, reason: "a general note addresses no passage of the text" },

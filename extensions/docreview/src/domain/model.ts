@@ -134,7 +134,10 @@ export type Annotation = {
 
 /** True when the annotation may enter an edited revision (OR-H6). */
 export function contributesToRevision(annotation: Annotation): boolean {
-  return annotation.triage === "accepted" || annotation.triage === "edited";
+  return (
+    annotation.resolution === "open" &&
+    (annotation.triage === "accepted" || annotation.triage === "edited")
+  );
 }
 
 export function isOpen(annotation: Annotation): boolean {

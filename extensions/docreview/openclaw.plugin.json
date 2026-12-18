@@ -15,6 +15,7 @@
     "tools": [
       "docreview_list",
       "docreview_read",
+      "docreview_revise",
       "docreview_ingest",
       "docreview_annotate",
       "docreview_triage",
@@ -24,6 +25,9 @@
   },
   "toolMetadata": {
     "docreview_list": {
+      "optional": true
+    },
+    "docreview_revise": {
       "optional": true
     },
     "docreview_read": {

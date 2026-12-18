@@ -89,7 +89,7 @@ describe("slice 2 wiring", () => {
       quote: "laeuft",
       range: { start: 12, end: 18 },
     });
-    await service.triage({ annotationId: created.id, state: "accepted", origin: "human" });
+    expect(created.triage).toBe("accepted");
     await expect(service.recordVerdict({ documentId, decision: "accept" })).rejects.toThrow(/open/);
   });
 

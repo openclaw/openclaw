@@ -25,6 +25,37 @@ const log = createSubsystemLogger("workboard");
 /** The narrow Gateway surface the sync needs: trusted in-process method dispatch. */
 export type OpenReviewGateway = Pick<OpenClawPluginApi["runtime"]["gateway"], "request">;
 
+/** Project only server-held attribution, never raw tool or Gateway parameters. */
+function reviewOrigin(card: WorkboardCard, scope?: WorkboardMutationScope) {
+  const caller = scope?.mover?.kind === "agent" ? scope.mover : undefined;
+  const owner = caller?.agentId || caller?.sessionKey ? caller : card;
+  return { cardId: card.id, agentId: owner.agentId, sessionKey: owner.sessionKey };
+}
+
+/** A review request can also refer to a document already ingested in chat. */
+export async function linkReviewRequestOrigin(
+  gateway: OpenReviewGateway | undefined,
+  card: WorkboardCard,
+  documentId?: string,
+  scope?: WorkboardMutationScope,
+): Promise<void> {
+  if (!gateway || !documentId?.startsWith("doc_")) {
+    return;
+  }
+  try {
+    await gateway.request(
+      "docreview.ingest.card",
+      { documentId, origin: reviewOrigin(card, scope) },
+      {
+        scopes: ["operator.write"],
+      },
+    );
+  } catch (error) {
+    // The card entry is already durable; a missing plugin must not undo the request.
+    log.warn(`OpenReview attribution for card ${card.id} failed: ${formatErrorMessage(error)}`);
+  }
+}
+
 /**
  * How one file's review link resolved. `request` says what the review-request upsert
  * did: `none` when no request was written (skipped or failed before the upsert).
@@ -310,6 +341,7 @@ export async function syncWorkboardReferenceReview(params: {
         label: ref,
         link: ref,
       });
+      await linkReviewRequestOrigin(gateway, card, documentId);
     } catch (error) {
       review = {
         state: "error",
@@ -326,6 +358,7 @@ export async function syncWorkboardReferenceReview(params: {
   }
   const ingestReference = workboardReferenceReference(cardId, ref);
   const outcome = await ingestViaGateway(gateway, "docreview.document.ingest", {
+    origin: reviewOrigin(card),
     path: ref,
     reference: ingestReference,
     idempotencyKey: ingestReference,
@@ -558,6 +591,7 @@ export async function syncWorkboardAttachmentReview(params: {
     return { review: settled, request: "unchanged" };
   }
   const outcome = await ingestViaGateway(gateway, "docreview.document.ingestBytes", {
+    origin: reviewOrigin(card, params.scope),
     name: attachment.fileName,
     contentBase64: stored.contentBase64,
     ...(attachment.mimeType ? { declaredMime: attachment.mimeType } : {}),
@@ -631,6 +665,7 @@ export async function syncWorkboardArtifactReview(params: {
     return { review: settled, request: "unchanged" };
   }
   const outcome = await ingestViaGateway(gateway, "docreview.document.ingest", {
+    origin: reviewOrigin(card, params.scope),
     path: artifactPath,
     reference,
     idempotencyKey: reference,

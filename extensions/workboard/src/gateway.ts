@@ -35,6 +35,7 @@ import { WORKBOARD_OPERATOR_MOVER } from "./move-wake.js";
 import {
   backfillWorkboardReviewLinks,
   linkAddedAttachmentToOpenReview,
+  linkReviewRequestOrigin,
   linkCardTextReferencesToOpenReview,
   type OpenReviewGateway,
 } from "./openreview-sync.js";
@@ -849,6 +850,9 @@ export function registerWorkboardGatewayMethods(params: {
   ) =>
     register(`workboard.reviewRequests.${method}`, WRITE_SCOPE, async ({ params: input }) => {
       const result = await mutate(readCardIdParam(input), input);
+      if (method === "upsert") {
+        await linkReviewRequestOrigin(api.runtime.gateway, result.card, result.entry?.documentId);
+      }
       return {
         card: redactClaimToken(result.card),
         ...(result.entry ? { entry: result.entry } : {}),
