@@ -530,6 +530,7 @@ const profileSources = /** @type {const} */ ([
       task: "transcription",
       classId: "openclaw:deepgram-realtime-transcription",
       segmentation: "endpointing",
+      inputAudio: true,
     },
   ],
   [
