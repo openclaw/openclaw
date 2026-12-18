@@ -263,7 +263,7 @@ Checks bot registration, AAD app, manifest, and SSO configuration in one pass.
 2. Find the bot in Teams and send a DM.
 3. Check gateway logs for incoming activity.
 
-If the bot stays silent, see [Microsoft Teams troubleshooting](/channels/troubleshooting-msteams-slack-telegram#microsoft-teams).
+If the bot stays silent, see [Microsoft Teams troubleshooting](/channels/troubleshooting-teams-slack-telegram#microsoft-teams).
 
 ## References
 

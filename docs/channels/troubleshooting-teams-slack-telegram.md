@@ -1,13 +1,13 @@
 ---
-summary: "Per-channel fixes for Microsoft Teams, Slack, and Telegram"
+summary: "Channel-specific fixes for Microsoft Teams, Slack, and Telegram"
 read_when:
-  - A Microsoft Teams, Slack, or Telegram bot connects but replies fail
+  - A Microsoft Teams, Slack, or Telegram bot is silent or fails to reply
   - You need channel-specific fixes for Microsoft Teams, Slack, or Telegram
 title: "Microsoft Teams, Slack, and Telegram troubleshooting"
-sidebarTitle: "Teams, Slack, Telegram troubleshooting"
+sidebarTitle: "Teams, Slack, Telegram"
 ---
 
-Run the shared checks in [Channel troubleshooting](/channels/troubleshooting#command-ladder) first, then go to the channel section.
+Channel-specific fixes for Microsoft Teams, Slack, and Telegram. Start with the shared checks in [Channel troubleshooting](/channels/troubleshooting).
 
 ## Microsoft Teams
 
@@ -202,7 +202,6 @@ dig +short api.telegram.org AAAA
 
 ## Related
 
-- [Channel troubleshooting](/channels/troubleshooting)
 - [Pairing](/channels/pairing)
 - [Groups](/channels/groups)
 - [Channel routing](/channels/channel-routing)

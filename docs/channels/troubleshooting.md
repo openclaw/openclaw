@@ -7,7 +7,7 @@ read_when:
 title: "Channel troubleshooting"
 ---
 
-Use this page when a channel connects but behaves wrong. Run the shared checks first, then go to the channel section. Microsoft Teams, Slack, and Telegram fixes are in [Microsoft Teams, Slack, and Telegram troubleshooting](/channels/troubleshooting-msteams-slack-telegram). Channels without a section here keep their fixes in the **Troubleshooting** section of their own page, for example [WhatsApp](/channels/whatsapp#troubleshooting), [Signal](/channels/signal#troubleshooting), [QQ Bot](/channels/qqbot#troubleshooting), and [Matrix encryption](/channels/matrix/encryption).
+Use this page when a channel connects but behaves wrong. Run the shared checks first, then go to the channel section. Channels without a section here keep their fixes in the **Troubleshooting** section of their own page, for example [WhatsApp](/channels/whatsapp#troubleshooting), [Signal](/channels/signal#troubleshooting), [QQ Bot](/channels/qqbot#troubleshooting), and [Matrix encryption](/channels/matrix/encryption).
 
 ## Command ladder
 
@@ -259,9 +259,10 @@ Check `channels.imessage.groupPolicy`, `channels.imessage.groupAllowFrom`, and t
 - Host key in `~/.ssh/known_hosts` on the Gateway host
 - Remote path readability on the Mac running Messages
 
+For Microsoft Teams, Slack, and Telegram, see [Microsoft Teams, Slack, and Telegram troubleshooting](/channels/troubleshooting-teams-slack-telegram).
+
 ## Related
 
-- [Microsoft Teams, Slack, and Telegram troubleshooting](/channels/troubleshooting-msteams-slack-telegram)
 - [Pairing](/channels/pairing)
 - [Groups](/channels/groups)
 - [Channel routing](/channels/channel-routing)

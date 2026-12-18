@@ -32,7 +32,7 @@ Telegram is production-ready for bot DMs and groups via grammY. Long polling is 
 - [Telegram events and operations](/channels/telegram/events) — reaction notifications, config writes, and error reply policy.
 - [Telegram transports](/channels/telegram/transports) — long polling and webhook mode compared.
 - [Telegram Control UI Mini App](/channels/telegram/mini-app) — open the Control UI inside Telegram with `/controlui`.
-- [Telegram troubleshooting](/channels/troubleshooting-msteams-slack-telegram#telegram) — silent groups, missing commands, rejected tokens, and unstable polling.
+- [Telegram troubleshooting](/channels/troubleshooting-teams-slack-telegram#telegram) — silent groups, missing commands, rejected tokens, and unstable polling.
 
 ## Where each section moved
 
@@ -53,7 +53,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="locations-and-venues" />[Locations and venues](/channels/telegram/media#locations-and-venues)
 - <a id="stickers" />[Stickers](/channels/telegram/media#stickers)
 - <a id="error-reply-controls" />[Error reply controls](/channels/telegram/events#error-reply-controls)
-- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting-msteams-slack-telegram#telegram)
+- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting-teams-slack-telegram#telegram)
 - <a id="device-pairing-commands-device-pair-plugin" />[Device pairing commands (`device-pair` plugin)](/channels/telegram/messaging#device-pairing-commands-device-pair-plugin)
 - <a id="create-the-bot-token-in-botfather" />[Create the bot token in BotFather](/channels/telegram/setup#create-the-bot-token-in-botfather)
 - <a id="configure-token-and-dm-policy" />[Configure token and DM policy](/channels/telegram/setup#configure-token-and-dm-policy)
@@ -80,11 +80,11 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="long-polling-vs-webhook" />[Long polling vs webhook](/channels/telegram/transports#long-polling-vs-webhook)
 - <a id="limits-and-cli-targets" />[Limits and CLI targets](/channels/telegram/messaging#limits-and-cli-targets)
 - <a id="exec-approvals-in-telegram" />[Exec approvals in Telegram](/channels/telegram/rich-messages#exec-approvals-in-telegram)
-- <a id="bot-does-not-respond-to-non-mention-group-messages" />[Bot does not respond to non mention group messages](/channels/troubleshooting-msteams-slack-telegram#bot-does-not-respond-to-non-mention-group-messages)
-- <a id="bot-not-seeing-group-messages-at-all" />[Bot not seeing group messages at all](/channels/troubleshooting-msteams-slack-telegram#bot-not-seeing-group-messages-at-all)
-- <a id="commands-work-partially-or-not-at-all" />[Commands work partially or not at all](/channels/troubleshooting-msteams-slack-telegram#commands-work-partially-or-not-at-all)
-- <a id="startup-reports-unauthorized-token" />[Startup reports unauthorized token](/channels/troubleshooting-msteams-slack-telegram#startup-reports-unauthorized-token)
-- <a id="polling-or-network-instability" />[Polling or network instability](/channels/troubleshooting-msteams-slack-telegram#polling-or-network-instability)
+- <a id="bot-does-not-respond-to-non-mention-group-messages" />[Bot does not respond to non mention group messages](/channels/troubleshooting-teams-slack-telegram#bot-does-not-respond-to-non-mention-group-messages)
+- <a id="bot-not-seeing-group-messages-at-all" />[Bot not seeing group messages at all](/channels/troubleshooting-teams-slack-telegram#bot-not-seeing-group-messages-at-all)
+- <a id="commands-work-partially-or-not-at-all" />[Commands work partially or not at all](/channels/troubleshooting-teams-slack-telegram#commands-work-partially-or-not-at-all)
+- <a id="startup-reports-unauthorized-token" />[Startup reports unauthorized token](/channels/troubleshooting-teams-slack-telegram#startup-reports-unauthorized-token)
+- <a id="polling-or-network-instability" />[Polling or network instability](/channels/troubleshooting-teams-slack-telegram#polling-or-network-instability)
 
 ## Configuration reference
 
