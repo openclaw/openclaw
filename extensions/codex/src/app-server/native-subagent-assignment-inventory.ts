@@ -760,6 +760,8 @@ export class CodexNativeSubagentAssignmentInventory {
           const retry = priorFailures
             ?.get(childThreadId)
             ?.find((entry) => entry.runId === saved.runId);
+          // Retries read the whole worker history. A reused run ID alone
+          // cannot tell a resumed turn from an independent follow-up.
           const assignment =
             retry?.nativeTurnId && retry.nativeTurnId !== saved.nativeTurnId ? retry : saved;
           if (blocked.has(childThreadId) && !assignment.recordedCompletion) {

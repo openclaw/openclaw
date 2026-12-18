@@ -1137,6 +1137,8 @@ describe("native pending assignment inventory through registered monitor admissi
     ["interrupted", "owner"],
     ["completed", "owner"],
     ["completed", "overlap"],
+    ["interrupted", "missing first"],
+    ["completed", "missing first"],
   ] as const)(
     "checks whether a saved turn was %s before following its new ID during backoff (%s)",
     async (status, scenario) => {
@@ -1171,8 +1173,16 @@ describe("native pending assignment inventory through registered monitor admissi
           nativeTurnId: scenario === "intermediate" ? "middle-turn" : "resumed-turn",
         };
         await f.record(surviving);
-        if (scenario === "metadata" || scenario === "partial" || scenario === "stale active") {
+        const incomplete = ["metadata", "partial", "stale active", "missing first"].includes(
+          scenario,
+        );
+        if (incomplete) {
+          let reads = 0;
           client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+            reads++;
+            if (scenario === "missing first") {
+              return finalHistory("resumed-turn", "Resumed result");
+            }
             if (scenario === "stale active") {
               return threadRead({
                 turnId: initial.nativeTurnId,
@@ -1190,6 +1200,11 @@ describe("native pending assignment inventory through registered monitor admissi
             return { thread: { ...earlier.thread, turns: [] } };
           });
           await vi.advanceTimersByTimeAsync(2_000);
+          expect(reads).toBeGreaterThan(0);
+          expect(f.deliver).not.toHaveBeenCalled();
+          if (scenario === "missing first") {
+            expect(workerRoster(f, client)).toEqual([]);
+          }
           expect(await f.assignments()).toEqual([surviving]);
         }
         client.setThreadReadFactory("child-thread", () =>
@@ -1212,11 +1227,7 @@ describe("native pending assignment inventory through registered monitor admissi
             );
           }
           await Promise.all([peer?.ready, recovered.ready]);
-          await vi.advanceTimersByTimeAsync(
-            scenario === "partial" || scenario === "metadata" || scenario === "stale active"
-              ? 5_000
-              : 2_000,
-          );
+          await vi.advanceTimersByTimeAsync(incomplete ? 5_000 : 2_000);
         } finally {
           await peer?.unregister();
         }
@@ -4244,11 +4255,15 @@ describe("native pending assignment inventory through registered monitor admissi
     ["separate", "cancelled"],
     ["attached", "empty"],
     ["attached", "cancelled"],
+    ["attached", "metadata"],
+    ["attached", "target only"],
+    ["attached", "prior only"],
+    ["attached", "interrupted"],
   ] as const)("uses a recorded reply before history (%s, %s)", async (source, outcome) => {
     const f = await fixture({ sqlite: true });
     const { second, recorded, submission, save } = submittedReply(f);
     const saved =
-      outcome === "empty"
+      outcome !== "cancelled" && outcome !== "metadata"
         ? recorded.recordedCompletion
         : {
             ...recorded.recordedCompletion,
@@ -4274,7 +4289,29 @@ describe("native pending assignment inventory through registered monitor admissi
     const history = prependHistory(turn, finalHistory("first-turn", "Previous"));
     for (let attempt = 0; attempt < 2; attempt++) {
       const client = createClient();
-      client.setThreadRead(second.childThreadId, history);
+      client.setThreadReadFactory(second.childThreadId, ({ includeTurns }) => {
+        switch (outcome) {
+          case "metadata":
+            if (includeTurns) {
+              throw new Error("history unavailable");
+            }
+            return emptyHistory();
+          case "target only":
+            return finalHistory(second.nativeTurnId, "Raw worker output");
+          case "prior only":
+            return finalHistory("first-turn", "Previous");
+          case "interrupted":
+            return prependHistory(
+              finalHistory("third-turn", "Different answer"),
+              prependHistory(
+                threadRead({ turnId: second.nativeTurnId, status: "interrupted" }),
+                finalHistory("first-turn", "Previous"),
+              ),
+            );
+          default:
+            return history;
+        }
+      });
       const parent = await f.settle(client);
       try {
         expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
@@ -4286,6 +4323,53 @@ describe("native pending assignment inventory through registered monitor admissi
         parent.closeCaller();
         client.close();
       }
+    }
+  });
+
+  it.each([
+    "wrong parent",
+    "wrong child",
+    "unreadable",
+    "reversed",
+    "active",
+    "interrupted",
+  ] as const)("keeps a recorded reply pending for %s", async (scenario) => {
+    const f = await fixture({ sqlite: true });
+    const { second, recorded, submission, save } = submittedReply(f);
+    expect(await save()).toBe(true);
+    const assignment = { ...recorded, submission };
+    expect(await f.record(assignment)).toBe(true);
+    const client = createClient();
+    client.setThreadReadFactory(second.childThreadId, ({ includeTurns }) => {
+      if (scenario === "unreadable" || (scenario === "wrong parent" && includeTurns)) {
+        throw new Error("history unavailable");
+      }
+      if (scenario === "wrong parent") {
+        return emptyHistory("other-parent");
+      }
+      if (scenario === "wrong child") {
+        return threadRead({ childThreadId: "other-child" });
+      }
+      const target = finalHistory(second.nativeTurnId, "Raw output");
+      if (scenario === "reversed") {
+        return prependHistory(finalHistory("first-turn", "Previous"), target);
+      }
+      return prependHistory(
+        target,
+        threadRead({
+          turnId: "first-turn",
+          status: scenario === "active" ? "inProgress" : "interrupted",
+        }),
+      );
+    });
+    const parent = await f.settle(client);
+    try {
+      expect(f.deliver).not.toHaveBeenCalled();
+      expect(await f.assignments()).toEqual([assignment]);
+      expect(storedReceipts(f)).toEqual([submission]);
+    } finally {
+      parent.closeCaller();
+      client.close();
     }
   });
 

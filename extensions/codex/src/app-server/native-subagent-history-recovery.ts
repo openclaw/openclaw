@@ -68,8 +68,8 @@ export class CodexNativeSubagentHistoryRecovery {
     const { recordedCompletion } = options;
     const response = await this.requestThreadRead(childThreadId, true).catch((error: unknown) => {
       if (
-        options.predecessorNativeTurnId ||
-        (options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion)
+        !recordedCompletion &&
+        (options.predecessorNativeTurnId || (options.initialAssignment && !assignment.nativeTurnId))
       ) {
         throw error;
       }
@@ -79,6 +79,10 @@ export class CodexNativeSubagentHistoryRecovery {
     if (!thread || readString(thread, "id")?.trim() !== childThreadId) {
       return { resumable: false, threadState: "unavailable", observedPendingTurns: [] };
     }
+    const identity = {
+      parentThreadId: readThreadParentThreadId(thread),
+      agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
+    };
     const rawTurns = Array.isArray(thread.turns) ? thread.turns : [];
     if (options.predecessorNativeTurnId) {
       const turns = rawTurns.filter(isJsonObject);
@@ -90,15 +94,28 @@ export class CodexNativeSubagentHistoryRecovery {
         )
       ) {
         const missing = !turns.some((turn) => readString(turn, "id") === assignment.nativeTurnId);
-        const prior = readNativeTurnEnd(
-          turns.find((turn) => readString(turn, "id") === options.predecessorNativeTurnId),
+        const predecessor = turns.find(
+          (turn) => readString(turn, "id") === options.predecessorNativeTurnId,
         );
+        const prior = readNativeTurnEnd(predecessor);
+        const canSubmit = prior === "completed" || prior === "failed";
+        // The recorded answer already belongs to this request. Missing history
+        // can hide the pair, but cannot authorize raw output or override a conflict.
+        if (recordedCompletion && (!predecessor || (missing && canSubmit))) {
+          return {
+            ...identity,
+            nativeTurnId: assignment.nativeTurnId,
+            completion: recordedCompletion,
+            resumable: false,
+            threadState: "other",
+            observedPendingTurns: [],
+          };
+        }
         return {
           ...(missing || prior === undefined
             ? {
-                parentThreadId: readThreadParentThreadId(thread),
-                awaitingTurn:
-                  prior === "completed" || prior === "failed" ? "submission" : "history",
+                parentThreadId: identity.parentThreadId,
+                awaitingTurn: canSubmit ? "submission" : "history",
               }
             : {}),
           resumable: false,
@@ -118,7 +135,7 @@ export class CodexNativeSubagentHistoryRecovery {
         );
     if (needsInitial && !initialTurnId) {
       return {
-        parentThreadId: readThreadParentThreadId(thread),
+        parentThreadId: identity.parentThreadId,
         awaitingTurn: forkedFromId ? "fork" : "history",
         resumable: false,
         threadState: "unavailable",
@@ -304,8 +321,7 @@ export class CodexNativeSubagentHistoryRecovery {
     }
     return {
       confirmedInitialTurnId,
-      parentThreadId: readThreadParentThreadId(thread),
-      agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
+      ...identity,
       nativeTurnId: recovery.nativeTurnId,
       nativeTurnState: recovery.nativeTurnState,
       observedPendingTurns,
