@@ -17,7 +17,7 @@ import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SessionCatalogEntrySnapshot } from "../../src/plugins/session-catalog.js";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeFixture, parseTeamShapeOptions } from "./team-shape-fixture.ts";
 
@@ -296,10 +296,7 @@ try {
   assert.equal(bulkReads - readsBefore, operations);
   assert.equal(bindingRows - rowsBefore, operations * adoptionCount);
   assert.equal(JSON.stringify(entries), entryJson, "Listing mutated session metadata");
-  const gc = (kind?: number) =>
-    distribution(
-      collections.filter((item) => kind === undefined || item.kind === kind).map((item) => item.ms),
-    );
+  const gc = createGcSummarizer(collections, distribution);
   const totalGc = gc();
   const promotion = values["gc-log"]
     ? readGatewayGcTrace(path.resolve(values["gc-log"]), profilePath)

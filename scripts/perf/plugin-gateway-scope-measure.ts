@@ -24,7 +24,7 @@ import {
 import { AsyncWorkScope } from "../../src/shared/async-work-scope.js";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { summarizeDurationDistribution } from "../lib/perf-duration-distribution.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -245,12 +245,7 @@ try {
   await nextTurn();
   recordGcCollections(observer.takeRecords(), collections, measuredStart, measuredEnd);
   observer.disconnect();
-  const gc = (kind?: number) =>
-    summarizeDurationDistribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, summarizeDurationDistribution);
   const totalGc = gc();
   const invocationCount = turns * (1 + calls * 2);
   const promotion = values["gc-log"]

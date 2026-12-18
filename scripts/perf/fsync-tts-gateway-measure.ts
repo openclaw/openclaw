@@ -12,7 +12,7 @@ import {
   readGatewayGcTrace,
 } from "../lib/gateway-bench-profile.ts";
 import { BASE_GATEWAY_BENCH_CONFIG, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -290,12 +290,7 @@ try {
   loop.disable();
   await nextTurn();
   observer.disconnect();
-  const gc = (kind?: number) =>
-    distribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, distribution);
   const result = {
     scope:
       "Real isolated Gateway TTS enable/disable RPCs; equal synchronous-flush simulation across main and worker isolates",

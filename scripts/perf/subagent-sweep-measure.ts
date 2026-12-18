@@ -12,7 +12,7 @@ import type { SubagentRunRecord } from "../../src/agents/subagents/registry/suba
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { summarizeDurationDistribution } from "../lib/perf-duration-distribution.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -290,12 +290,7 @@ try {
   if (profile) {
     writeFileSync(profilePath, JSON.stringify(profile));
   }
-  const gc = (kind?: number) =>
-    summarizeDurationDistribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, summarizeDurationDistribution);
   const totalGc = gc();
   const promotion = values["gc-log"]
     ? readGatewayGcTrace(path.resolve(values["gc-log"]), profilePath)

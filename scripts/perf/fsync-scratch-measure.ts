@@ -7,7 +7,7 @@ import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promi
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -128,12 +128,7 @@ try {
   loop.disable();
   await nextTurn();
   observer.disconnect();
-  const gc = (kind?: number) =>
-    distribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, distribution);
   const result = {
     scope:
       "Real container scratch and playback cache owners; injected synchronous fsync delay, not Gateway throughput",

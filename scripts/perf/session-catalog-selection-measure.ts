@@ -16,7 +16,7 @@ import type { GatewayRequestContext } from "../../src/gateway/server-methods/typ
 import type { SessionCatalogProvider } from "../../src/plugins/session-catalog.js";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -660,12 +660,7 @@ try {
   if (values.unchanged) {
     assert.deepEqual(finalGolden, initialGolden);
   }
-  const gc = (kind?: number) =>
-    distribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, distribution);
   const totalGc = gc();
   const promotion = values["gc-log"]
     ? readGatewayGcTrace(path.resolve(values["gc-log"]), profilePath)
