@@ -2045,6 +2045,18 @@
     {
       "source": "/channels/slack/events",
       "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/cli/update/status-and-history",
+      "destination": "/cli/update#update-status"
+    },
+    {
+      "source": "/reference/database-engines",
+      "destination": "/gateway/postgresql"
+    },
+    {
+      "source": "/logging",
+      "destination": "/gateway/logging"
     }
   ],
   "navigation": {
@@ -3271,7 +3283,6 @@
                       },
                       "gateway/audit",
                       "gateway/telemetry",
-                      "logging",
                       "gateway/opentelemetry",
                       {
                         "group": "OpenTelemetry",
@@ -3565,7 +3576,6 @@
                       {
                         "group": "Update",
                         "pages": [
-                          "cli/update/status-and-history",
                           "cli/update/repair-and-recovery",
                           "cli/update/how-updates-run"
                         ]
@@ -3902,7 +3912,6 @@
                   },
                   "reference/transcript-hygiene",
                   "reference/memory-config",
-                  "reference/database-engines",
                   "reference/database-schemas",
                   {
                     "group": "Database schemas",

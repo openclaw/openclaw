@@ -280,7 +280,6 @@ export async function tryRunSystemServicePackageUpdate(
   if (
     opts.dryRun ||
     opts.run ||
-    opts.recovery ||
     opts.sourceUpdate ||
     process.env.OPENCLAW_UPDATE_POST_CORE === "1"
   ) {
@@ -308,9 +307,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const prepareLocally = Boolean(
-    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage,
-  );
+  const pin = opts.gitTag ?? localGitCommit(opts);
+  const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -325,11 +323,18 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
   const installStatus = () =>
     (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
-  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const needsUpstream = opts.sha && !pin;
+  const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
+  if (needsUpstream && !upstreamRef) {
+    throw new Error(
+      "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
+    );
+  }
+  const devSha = opts.channel === "dev" && Boolean(opts.sha);
   if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
     const { status } = await installStatus();
-    if (status.installKind === "package" || switchingToPackage || needsUpstream) {
-      const kind = status.installKind === "git" && !switchingToPackage ? "git" : "package";
+    if (status.installKind === "package" || switchingToPackage || devSha) {
+      const kind = devSha ? "git" : "package";
       const selected = await resolveTarget({
         kind,
         channel: resolveEffectiveUpdateChannel({
@@ -404,12 +409,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         cancelDeadline();
       }
     }
-  }
-  const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
-  if (needsUpstream && !upstreamRef) {
-    throw new Error(
-      "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
-    );
   }
   const target =
     opts.sha && upstreamRef
@@ -498,7 +497,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||
-    (opts.gitTag && record.reason === "timeout")
+    (pin && record.reason === "timeout")
   ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
@@ -817,12 +816,7 @@ async function updateWithoutGateway(
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }
-  if (
-    (opts.tag || opts.gitTag) &&
-    opts.restart &&
-    outcome.status === "current" &&
-    outcome.pluginsChanged
-  ) {
+  if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(

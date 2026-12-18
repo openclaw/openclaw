@@ -401,7 +401,7 @@ it.each(["stable", "beta"])("rejects --sha before looking up the %s package", as
   expect(packageMetadata.fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
 });
 
-it("previews a SHA downgrade against the serving release regardless of restart or channel", async () => {
+it("previews local and dev-channel SHA downgrades against the serving release", async () => {
   await git(fixture.root, "init", "-q", "-b", "operator");
   await git(fixture.root, "add", "package.json");
   await git(fixture.root, ...gitIdentity, "commit", "-qm", "older release");
@@ -430,7 +430,7 @@ it("previews a SHA downgrade against the serving release regardless of restart o
   vi.mocked(installationIdentity.readGitPinInstallation).mockRejectedValueOnce(
     new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
   );
-  await updateCommand({ dryRun: true, json: true, restart: true, sha });
+  await updateCommand({ dryRun: true, json: true, restart: true, channel: "dev", sha });
   expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
     currentVersion: null,
     targetVersion: "2026.9.3",

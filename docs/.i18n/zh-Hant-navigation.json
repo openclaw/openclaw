@@ -1148,7 +1148,6 @@
                 },
                 "zh-TW/gateway/audit",
                 "zh-TW/gateway/telemetry",
-                "zh-TW/logging",
                 "zh-TW/gateway/opentelemetry",
                 {
                   "group": "OpenTelemetry",
@@ -1440,7 +1439,6 @@
                 {
                   "group": "更新",
                   "pages": [
-                    "zh-TW/cli/update/status-and-history",
                     "zh-TW/cli/update/repair-and-recovery",
                     "zh-TW/cli/update/how-updates-run"
                   ]
@@ -1776,7 +1774,6 @@
             },
             "zh-TW/reference/transcript-hygiene",
             "zh-TW/reference/memory-config",
-            "zh-TW/reference/database-engines",
             "zh-TW/reference/database-schemas",
             {
               "group": "資料庫結構描述",

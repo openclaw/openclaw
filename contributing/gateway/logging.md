@@ -1,232 +1,11 @@
----
-summary: "File logs, console output, CLI tailing, and the Control UI Logs tab"
-read_when:
-  - You need a beginner-friendly overview of OpenClaw logging
-  - You want to configure log levels, formats, or redaction
-  - You are troubleshooting and need to find logs quickly
-title: "Logging"
----
+# Logging diagnostic record reference
 
-OpenClaw has two main log surfaces:
+Field-level reference for Gateway diagnostic, timing and performance log records.
+The published user guide is [Gateway logging](https://docs.openclaw.ai/gateway/logging);
+it lists each record by message and links here for field meanings. Keep this file in
+sync when a record's message, fields or thresholds change.
 
-- **File logs** (JSON lines) written by the Gateway.
-- **Console output** in the terminal running the Gateway.
-
-The Control UI **Logs** tab tails the gateway file log. This page explains where
-logs live, how to read them, and how to configure log levels and formats.
-
-## Where logs live
-
-By default, the Gateway writes a rolling log file per day under the selected
-state directory's `logs/` directory. With the default state directory:
-
-`~/.openclaw/logs/openclaw-YYYY-MM-DD.log`
-
-Named profiles use their own state directory and a profile-qualified filename:
-
-`~/.openclaw-<profile>/logs/openclaw-<profile>-YYYY-MM-DD.log`
-
-`OPENCLAW_STATE_DIR` relocates both state and default logs. Test harnesses that
-allocate temporary state therefore keep their logs in that same temporary tree;
-separate Gateways no longer append to a host-wide daily file.
-
-The filename profile segment is lowercase and limited to letters, numbers, and
-dashes. Simple lowercase names stay readable, so the `--dev` shorthand writes
-`openclaw-dev-YYYY-MM-DD.log`. Case, underscores, and literal dashes use a
-reversible dash escape so distinct profile names never share a log file.
-Oversized values set directly through the environment use a bounded hash suffix
-to stay within filesystem filename limits. An explicit `logging.file` overrides
-these defaults.
-
-The date uses the gateway host's local timezone. When `logs/` is unsafe or
-unavailable (and always on Windows), OpenClaw uses `tmp/openclaw-<uid>` under
-the same state directory instead (`tmp/openclaw` without a numeric user ID).
-It never falls back to another Gateway's logs. Dated log files are pruned after
-24 hours.
-
-After upgrading from the host-wide `/tmp/openclaw/` default, use `openclaw logs`
-to discover the active path or update external file collectors to the selected
-state directory. Existing old files are not moved or imported into the new log.
-An explicit `logging.file` remains unchanged; distinct Gateways must use distinct
-override paths. The macOS `scripts/clawlog.sh` utility reads unified logs rather
-than these JSONL files and is unaffected.
-
-Each file rotates when the next write would exceed `logging.maxFileBytes`
-(default: 100 MB). OpenClaw keeps up to five numbered archives beside the
-active file, such as `openclaw-YYYY-MM-DD.1.log` or
-`openclaw-dev-YYYY-MM-DD.1.log`, and keeps writing to a fresh active log instead
-of suppressing diagnostics.
-
-You can override the path in `~/.openclaw/openclaw.json`:
-
-```json
-{
-  "logging": {
-    "file": "/path/to/openclaw.log"
-  }
-}
-```
-
-## How to read logs
-
-### CLI: live tail (recommended)
-
-Tail the gateway log file via RPC:
-
-```bash
-openclaw logs --follow
-openclaw --dev logs --follow
-openclaw --profile work logs --follow
-```
-
-The root profile selector resolves the same profile-specific file used by the
-Gateway, including CLI fallback reads when local RPC is unavailable.
-
-Options:
-
-| Flag                | Default  | Behavior                                                                              |
-| ------------------- | -------- | ------------------------------------------------------------------------------------- |
-| `--follow`          | off      | Keep tailing; reconnects with backoff on disconnect                                   |
-| `--limit <n>`       | `200`    | Max lines per fetch                                                                   |
-| `--max-bytes <n>`   | `250000` | Max bytes to read per fetch                                                           |
-| `--interval <ms>`   | `1000`   | Poll interval while following                                                         |
-| `--json`            | off      | Line-delimited JSON (one event per line)                                              |
-| `--plain`           | off      | Force plain text in TTY sessions                                                      |
-| `--no-color`        | —        | Disable ANSI colors                                                                   |
-| `--utc`             | off      | Render timestamps in UTC (local time is default)                                      |
-| `--local-time`      | off      | Accepted compatibility spelling for the local-time default; no effect beyond it       |
-| `--url` / `--token` | —        | Standard Gateway RPC flags                                                            |
-| `--timeout <ms>`    | `30000`  | Gateway RPC timeout                                                                   |
-| `--expect-final`    | off      | Agent-backed RPC final-response wait flag (accepted here via the shared client layer) |
-
-Output modes:
-
-- **TTY sessions**: pretty, colorized, structured log lines.
-- **Non-TTY sessions**: plain text.
-
-When you pass an explicit `--url`, the CLI does not auto-apply config or
-environment credentials; include `--token` yourself, or the call fails with
-`gateway url override requires explicit credentials`.
-
-In JSON mode, the CLI emits `type`-tagged objects:
-
-- `meta`: stream metadata (file, source, sourceKind, service, cursor, size)
-- `log`: parsed log entry
-- `notice`: truncation / rotation hints
-- `raw`: unparsed log line
-- `error`: gateway connection failures (written to stderr)
-
-If the implicit local loopback Gateway asks for pairing, closes during connect,
-or times out before `logs.tail` answers, `openclaw logs` falls back to the
-configured Gateway file log automatically. Explicit `--url` targets do not use
-this fallback. `openclaw logs --follow` is stricter: on Linux it uses the active
-user-systemd Gateway journal by PID when available, and otherwise retries the
-live Gateway with backoff instead of following a potentially stale side-by-side
-file.
-
-If the Gateway is unreachable, the CLI prints a short hint to run:
-
-```bash
-openclaw doctor
-```
-
-### Control UI (web)
-
-The Control UI's **Logs** tab tails the same file using `logs.tail`.
-See [Control UI](/web/control-ui) for how to open it.
-
-The tab retains the latest 2,000 lines and renders a window around the current
-scroll position. Filter and Export cover the entire retained history; browser
-Find and native text selection cover the rendered window. Use Filter to find an
-older retained line, or Export to copy all matching lines.
-
-Filter ignores case and matches canonically equivalent composed and decomposed
-Unicode text. This normalization applies only to comparisons; displayed and
-exported log lines retain their original text.
-
-Scroll to the bottom, or focus the log stream and press End, to reach the newest
-line. Turn on Auto-follow to keep following new lines as they arrive.
-
-### Channel-only logs
-
-To filter channel activity (WhatsApp/Telegram/etc), use:
-
-```bash
-openclaw channels logs --channel whatsapp
-```
-
-`--channel` defaults to `all`; `--lines <n>` (default 200) and `--json` are also
-available.
-
-## Log formats
-
-### File logs (JSONL)
-
-Each line in the log file is a JSON object. The CLI and Control UI parse these
-entries to render structured output (time, level, subsystem, message).
-
-File-log JSONL records also include machine-filterable top-level fields when
-available:
-
-- `hostname`: gateway host name.
-- `message`: flattened log message text for full-text search.
-- `agent_id`: active agent id when the log call carries agent context.
-- `session_id`: active session id/key when the log call carries session context.
-- `channel`: active channel when the log call carries channel context.
-
-OpenClaw preserves the original structured log arguments alongside these fields
-so existing parsers that read numbered tslog argument keys keep working.
-
-Talk, realtime voice, and managed-room activity emits bounded lifecycle log
-records through this same file-log pipeline. These records include event type,
-mode, transport, provider, and size/timing measurements when available, but omit
-transcript text, audio payloads, turn ids, call ids, and provider item ids.
-
-### Console output
-
-Console logs are **TTY-aware** and formatted for readability:
-
-- Subsystem prefixes (e.g. `gateway/channels/whatsapp`)
-- Level coloring (info/warn/error)
-- Optional compact or JSON mode
-- Structured fields on `warn`, `error`, and `fatal` records, appended as one
-  compact `key=value ...` tail (nested values as JSON, capped at 2 KiB) so
-  plain-text sinks such as journald keep the diagnostics; `info` and lower
-  console lines stay message-only, and the file log always carries the full record.
-  These fields go through the same redaction as the `json` console style before
-  they are flattened, so a sensitive key such as `apiToken` is masked by name and
-  the length cap can only clip text that is already masked
-
-Console formatting is controlled by `logging.consoleStyle`.
-
-Gateway startup notices for `OPENCLAW_RAW_STREAM` and `OPENCLAW_RAW_STREAM_PATH`
-identify configured flags without printing their values. Successful LSP startup,
-native web-search activation, and web-search provider auto-detection stay quiet.
-Video generation retains the first skipped-candidate warning and all returned
-attempts without repeating every skip at debug level.
-
-SQLite worker diagnostics use stderr. After the final backend closes normally,
-the worker flushes queued file logs and gives pending console output up to five
-seconds to drain before acknowledging close. Source-loaded backends and compiled
-workers share the same file-log queue. Forced worker termination can still discard
-pending diagnostics.
-
-### Gateway WebSocket logs
-
-`openclaw gateway` also has WebSocket protocol logging for RPC traffic:
-
-- normal mode: only interesting results (errors, parse errors, slow calls)
-- `--verbose`: all request/response traffic
-- `--ws-log auto|compact|full`: pick the verbose rendering style
-- `--compact`: alias for `--ws-log compact`
-
-Examples:
-
-```bash
-openclaw gateway
-openclaw gateway --verbose --ws-log compact
-openclaw gateway --verbose --ws-log full
-```
+## Agent runtime records
 
 ### Reply watchdog failures
 
@@ -235,7 +14,7 @@ When the reply watchdog stops a run, the existing `lane task error` record inclu
 at most the first five pending tools in start order, each with `toolName`,
 `toolCallId`, and `elapsedMs` measured at the stop decision, before recovery or
 abort cleanup can settle the tools. Code Mode entries can also include the bounded
-`awaiting` bridge details described in [Code Mode internals](/tools/code-mode/internals#nested-tool-execution).
+`awaiting` bridge details described in [Code Mode internals](https://docs.openclaw.ai/tools/code-mode/internals#nested-tool-execution).
 Tool arguments, results, and message content are excluded. Code Mode
 host calls carry their own tool name and call ID, including on worker turns.
 Automation run history appends these pending-tool details to its recovery cause;
@@ -306,34 +85,6 @@ the cause and whether the saved input became `cancelled` or `interrupted`.
 Structured fields include its run, session, and agent IDs. Causes distinguish
 `rpc`, `stop`, `timeout`, `restart`, `archive`, `delete`, `authority-revoked`, and `superseded`;
 unclassified aborts use `aborted`. These records omit message text and attachments.
-
-## Configuring logging
-
-All logging configuration lives under `logging` in `~/.openclaw/openclaw.json`.
-
-```json
-{
-  "logging": {
-    "level": "info",
-    "file": "/path/to/openclaw.log",
-    "consoleLevel": "info",
-    "consoleStyle": "pretty",
-    "redactPatterns": ["sk-.*"]
-  }
-}
-```
-
-### Log levels
-
-Levels: `silent`, `fatal`, `error`, `warn`, `info`, `debug`, `trace`.
-
-- `logging.level`: **file logs** (JSONL) level (default: `info`).
-- `logging.consoleLevel`: **console** verbosity level.
-
-You can override both via the **`OPENCLAW_LOG_LEVEL`** environment variable (e.g. `OPENCLAW_LOG_LEVEL=debug`). The env var takes precedence over the config file, so you can raise verbosity for a single run without editing `openclaw.json`. You can also pass the global CLI option **`--log-level <level>`** (for example, `openclaw --log-level debug gateway run`), which overrides the environment variable for that command.
-
-`--verbose` only affects console output and WS log verbosity; it does not change
-file log levels.
 
 ### Expected shutdown cancellation
 
@@ -432,7 +183,7 @@ preserve the model's continuation data, stop or reclaim it before retrying on
 the Gateway. Earlier tool actions may already have completed, so check their
 results before repeating them.
 
-### Targeted model transport diagnostics
+### Model transport failure fields
 
 OpenAI Responses transport failures retain structured status, code, type, and
 error/cause names. When the active request signal was aborted, `abortReason`
@@ -450,39 +201,7 @@ extension keys appear as `other`; blocks beyond the retained diagnostic prefix
 appear as `content[remaining]`. A history warning identifies changed model
 context; it does not alone prove why a provider's cache-read tokens dropped.
 
-When debugging provider calls, use targeted environment flags instead of raising
-all logs to `debug`:
-
-```bash
-OPENCLAW_DEBUG_MODEL_TRANSPORT=1 openclaw gateway
-OPENCLAW_DEBUG_MODEL_PAYLOAD=tools OPENCLAW_DEBUG_SSE=events openclaw gateway
-```
-
-Available flags:
-
-- `OPENCLAW_DEBUG_MODEL_TRANSPORT=1`: emit request start, fetch response, SDK
-  headers, first streaming event, stream completion, and transport errors at
-  `info` level.
-- `OPENCLAW_DEBUG_MODEL_PAYLOAD=summary`: include a bounded request payload
-  summary in model request logs.
-- `OPENCLAW_DEBUG_MODEL_PAYLOAD=tools`: include all model-facing tool names in
-  the payload summary.
-- `OPENCLAW_DEBUG_MODEL_PAYLOAD=full-redacted`: include a redacted, capped JSON
-  payload snapshot. Use only while debugging; secrets are redacted but prompts
-  and message text may still be present.
-- `OPENCLAW_DEBUG_SSE=events`: emit first-event and stream-completion timing.
-- `OPENCLAW_DEBUG_SSE=peek`: also emit the first five redacted SSE event
-  payloads, capped per event, on transports that support payload peeking.
-  Responses transports remain metadata-only.
-- `OPENCLAW_DEBUG_CODE_MODE=1`: emit code-mode model-surface diagnostics,
-  including bounded activation facts, the final visible surface, and names of
-  provider-native tools filtered because code mode owns the tool surface.
-
-These flags log through normal OpenClaw logging, so `openclaw logs --follow`
-and the Control UI Logs tab show them. For backward compatibility,
-`OPENCLAW_DEBUG_CODE_MODE` also promotes general model-transport diagnostics to
-`info`; dedicated code-mode diagnostics are emitted only when that flag is
-enabled.
+### Model fetch metadata
 
 `[model-fetch]` start and response metadata (provider, API, model, status,
 latency, and request fields such as method, URL, timeout, proxy, and policy)
@@ -525,27 +244,8 @@ debug flag is required.
 `[anthropic] server-side context edit: cleared N tool results (M input tokens)`
 is an info-level line when Anthropic reports applying server-side tool-result
 clearing. It contains counts only, without tool arguments or result content, and
-requires no debug flag. See [Session pruning](/concepts/session-pruning#direct-anthropic-api-key-requests)
+requires no debug flag. See [Session pruning](https://docs.openclaw.ai/concepts/session-pruning#direct-anthropic-api-key-requests)
 for the routes and thresholds that enable clearing.
-
-### Trace correlation
-
-File logs are JSONL. When a log call carries a valid diagnostic trace context,
-OpenClaw writes the trace fields as top-level JSON keys (`traceId`, `spanId`,
-`parentSpanId`, `traceFlags`) so external log processors can correlate the line
-with OTEL spans and provider `traceparent` propagation.
-
-Gateway HTTP requests and Gateway WebSocket frames establish an internal request
-trace scope. Logs and diagnostic events emitted inside that async scope inherit
-the request trace when they do not pass an explicit trace context. Agent run and
-model-call traces become children of the active request trace, so local logs,
-diagnostic snapshots, OTEL spans, and trusted provider `traceparent` headers can
-be joined by `traceId` without logging raw request or model content.
-
-Talk lifecycle log records also flow to diagnostics-otel log export when
-OpenTelemetry log export is enabled, using the same bounded attributes as file
-logs. Configure `diagnostics.otel.logsExporter` to choose OTLP, stdout JSONL, or
-both sinks.
 
 ### Chat-send startup
 
@@ -819,9 +519,9 @@ The records contain fixed labels, counts, timings and diagnostic operation
 identity. They omit connection fingerprints, queries, cursors, homes, paths,
 session/thread identifiers, titles, credentials and raw errors. Existing trace
 context may accompany the log; no trace or audit identity is created. These are
-ordinary performance logs and do not change [audit collection](/gateway/audit),
+ordinary performance logs and do not change [audit collection](https://docs.openclaw.ai/gateway/audit),
 authorization, cache behavior or deadlines. Their sanitized attributes may flow
-through an already-enabled [OpenTelemetry log exporter](/gateway/opentelemetry/privacy-and-trace-context)
+through an already-enabled [OpenTelemetry log exporter](https://docs.openclaw.ai/gateway/opentelemetry/privacy-and-trace-context)
 even when content capture is off. Missing logs do not prove an absence of stalls.
 
 ### Lifecycle queue waits
@@ -904,7 +604,7 @@ Work before lifecycle admission, including request preflight, is outside these i
 A holder sample identifies
 who owns that queue at the sampled instant, not every predecessor responsible
 for the entire wait or which work consumed CPU. These are ordinary performance
-logs. They do not use or change [audit identity](/gateway/audit), decisions,
+logs. They do not use or change [audit identity](https://docs.openclaw.ai/gateway/audit), decisions,
 retention, principal attribution or admission authority.
 
 ### Worker pool capacity
@@ -1366,7 +1066,7 @@ stages before attributing a long turn to Gateway startup. A simultaneous
 `liveness warning` with high event-loop delay
 can explain delays across several sessions.
 
-For shorter delays, [profiler flags](/diagnostics/flags#profiler-flags) lower the
+For shorter delays, [profiler flags](https://docs.openclaw.ai/diagnostics/flags#profiler-flags) lower the
 warning thresholds. They are not required to diagnose a multi-second startup
 stall.
 
@@ -1384,7 +1084,7 @@ On Node 26, the CPU recorder samples every 25 ms and reports samples within the
 stall interval. Counts can include idle samples whose frames `inclusive` omits.
 On Node 24, `sampleMode=interrupt` reports up to three point-in-time stacks.
 `cpuProfile=unavailable` can accompany Linux kernel evidence.
-See [CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay) for runtime limits.
+See [CPU pressure and event-loop delay](https://docs.openclaw.ai/gateway/health#cpu-pressure-and-event-loop-delay) for runtime limits.
 
 For Linux `state=D` stalls, `postReturnStack` shows up to 32 redacted frames,
 including async callers V8 can recover. The report prioritizes the first OpenClaw
@@ -1503,97 +1203,528 @@ Join the response ID to a prompt-cache diagnostic to inspect the same
 completion; a downgrade alone does not prove a cache miss. These are raw file-log
 fields and follow the usual redaction rules at egress.
 
-### Console styles
+## Gateway records
 
-`logging.consoleStyle` accepts `pretty` or `json`:
+### Startup records
 
-- `pretty`: human-friendly, colored, with timestamps.
-- `json`: JSON per line (for log processors).
+At startup, the Gateway logs the resolved default agent model plus the mode defaults that affect new sessions:
 
-A third rendering style, `compact` (tighter output, best for long sessions), is
-applied automatically when stdout is not a TTY. It is no longer a settable
-config value; `openclaw doctor --fix` maps a stored `consoleStyle: "compact"`
-to `"pretty"`.
+```text
+agent model: openai/gpt-6-astra (thinking=medium, fast=on)
+```
 
-### Redaction
+`thinking` comes from the default agent, model params, or the global agent default. When unset it shows `medium`. `fast` comes from the default agent or the model's `fastMode` params.
 
-File logs store raw records with owner-only (`0600`) permissions. OpenClaw masks
-sensitive values when logs are read through `logs.tail` (CLI or Control UI),
-printed to the console, or exported through diagnostic/support bundles and
-OpenTelemetry. Direct file reads are raw: protect and review them before sharing.
-Log messages should contain IDs, sizes, and outcomes, never message text, prompts,
-tool arguments, or tool results. Config snapshots, audit output, and
-credential-bearing URLs and command-line options retain their credential masking.
+If a plugin reload supersedes startup plugin loading, the model line, loaded-plugin summary, and channel warnings use the replacement configuration and plugin metadata.
 
-Gateway agent ingress returns replies through results and session transcripts
-without echoing them to service logs. Nested-agent replies are not printed to
-logs. Interactive `openclaw agent` commands still print replies to stdout.
-Stalled and stuck session diagnostics retain session IDs, ages, tool names, cron
-metadata, and recovery outcomes without copying assistant replies from transcripts.
+Completed `startup phase:` lines include `rssMb` (resident memory for the whole
+process, including workers) and `heapUsedMb` (used JavaScript heap in the main
+isolate). Both values are in MiB and are sampled when the phase finishes, so
+service journals can attribute startup memory growth before readiness. They are
+point-in-time readings, not peak memory measurements.
 
-`logging.redactPatterns` replaces the default regex string list for logs and
-diagnostics. Built-in structural protections for form bodies, structured
-authorization headers, and bare AWS secret access keys always apply, including
-when this list is customized. Text and JSON console output also keep built-in
-masking for credential headers, URL credentials, token flags, and Telegram bot
-tokens. Review diagnostic exports before sharing them.
+Before readiness, plugin load details are logged when loading and registration
+take at least 250 ms or start a pooled worker. `workersStarted` counts confirmed
+pool worker starts caused by that plugin's preparation, module evaluation, and registration;
+`workerScripts` breaks those starts down by script. Concurrent recovery work is
+excluded, as are unmanaged workers created directly by plugins. These are starts,
+not live-worker or retained-memory counts; background
+work that starts after the plugin's load detail is emitted is not included.
+`OPENCLAW_GATEWAY_STARTUP_TRACE=1` also logs the faster, worker-free plugin loads.
 
-If the list contains malformed or rejected patterns, OpenClaw skips those entries,
-keeps valid patterns, and adds the default protections. It warns once per process
-without printing the rejected values. Correct `logging.redactPatterns` in your
-config; directory inspection and Doctor can still report the config error.
+Environment selection reports imports, config reading, recovery (including its
+config-health database read), guarding, and runtime-path pinning separately.
+These sub-phases appear during ordinary foreground Gateway startup without
+enabling full startup tracing. Parent timings include their nested sub-phases;
+do not add them together. Config-health timing includes any private database
+snapshot preparation and cleanup required by that read.
 
-Tool arguments and results are not secret-masked. This includes model context,
-session transcripts, tool events and summaries in the Control UI, session-history
-and search results, and reads of `.env` files. Source such as
-`API_TOKEN = computeToken()` reaches the model unchanged. Existing size limits,
-media handling, and history visibility rules still apply.
+The same lines include `workers` (live tracked worker isolates) and
+`workerHeapSamples` (sampled workers/live workers). When samples are available,
+`workerHeapMb` sums their total heap capacity in MiB; `workerHeapSource=cached`
+identifies the existing diagnostics samples, which may be up to 60 seconds old.
+Missing or stale samples are excluded, so partial coverage is not the total heap
+of all workers. Startup logging never requests new worker samples.
 
-Active session transcripts live in the
-[per-agent SQLite database](/reference/database-schemas#database-layout).
-They can contain credentials and other private data returned by tools or supplied
-in conversation. Protect access to the state directory and review transcripts
-before sharing them. Already-masked historical content cannot be reconstructed.
+### File logger behavior
 
-## Diagnostics and OpenTelemetry
+Update and config previews print their diagnostics to the terminal without
+writing file logs. CLI argument and Gateway startup refusal messages also stay
+visible on the terminal.
 
-Diagnostics are structured, machine-readable events for model runs and
-message-flow telemetry (webhooks, queueing, session state). They do **not**
-replace logs — they feed metrics, traces, and exporters. Events are emitted
-in-process by default (set `diagnostics.enabled: false` to turn them off);
-exporting them is separate.
+Default-directory safety checks, file writes, and rotation run in a lazily started worker, preserving queued record
+order without blocking the Gateway main thread on filesystem checks. Normal
+shutdown drains queued writes; forced process exit retains a synchronous rescue
+for records that have not started writing.
+
+If a group- or world-writable ancestor without the sticky bit blocks both log directories,
+the dropped-record warning identifies the ancestor. Its owner can remove group and other
+write access (`chmod go-w`) for a private directory, or set the sticky bit (`chmod +t`)
+for an intentionally shared temp directory. No change to the log file is needed.
+
+If initial directory preparation fails, later records retry it. Once the path is
+repaired, writing resumes without a restart. Records dropped during the failure
+are not replayed.
+
+Silent logging does not prepare a file. Requests that report or tail the log path
+wait for its directory to pass the same ownership, permission, and ancestor checks
+used by writes; they never report an unqualified fallback path.
+
+By default, logging retains runtime call-site metadata without probing source-map
+files. The existing `TSLOG_SOURCE_MAPS=on` diagnostic override remains available;
+it enables tslog's synchronous source-map lookups.
+
+With config hot reload enabled, changes to `logging.level`, `logging.file`, and
+`logging.maxFileBytes` apply to the next log record, including records from
+long-lived channel loggers. Queued records finish writing to their original file.
+Explicit logger-level overrides, such as Baileys verbosity, remain in effect.
+
+Startup guidance to keep local CLI/SDK and Gateway versions aligned uses `info`;
+it does not indicate that a version mismatch was detected. In-memory auth storage
+initialization does not emit synchronous-storage deprecation warnings. Explicit
+calls to deprecated storage APIs still warn with their replacements.
+
+Subsystem file logs omit call-site metadata (`_meta.path`) for `trace`, `debug`,
+`info`, and `warn` records, including `raw()` lines, to avoid capturing and parsing
+a stack on every routine message. `error` and `fatal` records retain it. Other than
+`info`, all levels retain call-site metadata while diagnostics are enabled and an
+internal log-record consumer is subscribed, preserving [OTLP code locations](https://docs.openclaw.ai/gateway/opentelemetry/privacy-and-trace-context).
+`info` records, including `raw()` lines, remain stack-free with diagnostic consumers;
+their severity, message, structured attributes, and trace context are still exported.
+This follows diagnostic enablement and subscriptions on the next record, including
+for existing subsystem loggers. Log messages, structured fields, and error stacks
+supplied by callers are unchanged.
+
+Talk, realtime voice, and managed-room code paths use the shared file logger for bounded lifecycle records intended for operational debugging and OTLP log export. Transcript text, audio payloads, turn ids, call ids, and provider item ids are never copied into the log record.
+
+Discord realtime voice keeps session lifecycle transitions at `info`; audio chunks
+and transcript deltas use `debug`. Model-fetch starts and successful responses
+also use `debug`, regardless of duration. Non-2xx responses remain at `info`;
+transport failures remain warnings. The existing
+[model transport diagnostic flags](https://docs.openclaw.ai/gateway/logging#targeted-model-transport-diagnostics)
+promote transport details to `info` when enabled.
+
+Successful secret egress forwarding, including credential substitution, uses
+`debug`. Refusals remain at `info`, and certificate failures remain
+warnings. Their structured fields record the proxy outcome without request
+payloads or credentials; see [secret egress proxy](https://docs.openclaw.ai/gateway/secrets/secret-store-and-egress#secret-egress-proxy).
+Code Mode and Tool Search catalog preparation summaries also use `debug`.
+[Prometheus metrics](https://docs.openclaw.ai/gateway/prometheus) count egress outcomes, catalog
+preparations, and model calls independently of log levels.
+
+Per-request GitHub API timing records also use `debug`, including fetches over
+500 ms. Transport failures and rate-limit errors retain their normal handling.
+
+Slow SQLite holds for `session.transcript.append-turn` include `context.messages`,
+the number of messages submitted to that write transaction. This count includes
+replays and messages later skipped by a predicate; it is not a transcript length
+or committed-message count. It contains no message content or identities.
+
+Plugin host cleanup failures during session reset or deletion emit one
+`plugins/cleanup` warning per failure, including the operation, plugin, hook, and
+error. Check the reported cleanup error before retrying. Successful cleanup
+stays quiet, and failures remain best effort. Console diagnostics use the shared
+secret redactor; plain-text console fields are capped at 2,048 characters.
+
+Plugin replacement logs bounded retained-reference snapshots when work queues
+and warns when its drain deadline expires. Structured file records include the
+acquisition owner fields that were available when each reference was created:
+`agentId`, `sessionKey`, `runId`, and `serviceId`. These raw facts identify the
+work holding the previous generation; a missing owner stays `unknown`. Normal
+log egress applies secret redaction, and support bundles omit the nested owner
+details. Plain-text timeout warnings include the bounded structured fields.
+
+### Log tail reads
+
+Gateway tail reads and redaction run in a bounded background worker, so opening
+the Logs tab does not tokenize log records on the shared chat event loop. Each
+response keeps the requested line and byte limits (at most 5,000 lines and 1 MB).
+The byte cursor skips completed records on subsequent polls. The reader may
+inspect older bytes to preserve private-key redaction across window boundaries;
+it uses the current redaction patterns and registered secrets for each request.
+
+### Level decisions
+
+- Embedded-run `continue_normal` decisions log at `debug`. Retry, profile-rotation, model-fallback, and error decisions remain warnings.
+- Trace logging also includes diagnostic timing summaries for selected hot paths, such as plugin tool factory preparation. See [/tools/plugin#slow-plugin-tool-setup](https://docs.openclaw.ai/tools/plugin#slow-plugin-tool-setup).
+
+### SQLite session write errors
+
+Failed SQLite session writes include a bounded, redacted `error` summary in
+their structured file-log record, with cause and error-code details when
+available. Long summaries are truncated. The record retains its write timing
+and store fields.
+
+### Slow SQLite transcript hydration and appends
+
+Slow transcript, session metadata, trajectory, audit writer, and knowledge transactions
+(`session.transcript.*`, `sessions.transcript-*`, `session.metadata.*`, `trajectory.*`,
+`audit.writer.*`, and `knowledge.*`), `session context snapshot read`, and
+`session.lifecycle.delete` include native statement attribution on the existing
+slow-hold warning. `statementExecutionMs` sums native execution calls;
+`callbackOtherMs` is the remaining callback wall time, including JavaScript,
+statement preparation, GC, and scheduling. Neither is CPU time. Hydration also
+reports `callbackGcMs` from the current isolate's native GC sampler on Node;
+absence means unavailable, while zero means no observed collection. GC overlaps
+the statement/other wall times and must not be added to them or subtracted from
+both. It cannot locate a collection within a particular statement.
+
+The warning keeps thread identity before its bounded statement summary. The
+summary ranks five groups by total time from at most 32 retained SQL shapes plus
+an overflow group, reports omitted-group count, and identifies the globally
+slowest statement separately. Statement IDs hash normalized SQL; no SQL text or
+bindings are logged. `rows` counts returned rows (`get`/`all`) or consumed iterator
+rows, including early close; it is not the number of rows SQLite scanned.
+`changes` sums the native rows-affected count from successful `run` calls, including
+zero-row writes. It counts executed changes, even if the transaction later rolls
+back; it excludes trigger and foreign-key cascade effects. Reads keep `rows` and
+do not gain `changes`; writes using `RETURNING` through a read method report only
+returned rows. No additional query is issued to obtain these counts.
+
+### SQLite snapshot cleanup
+
+Failed removal of a temporary read-only SQLite snapshot is recorded once by its
+cleanup owner in the structured file log, with the owned path, removal operation,
+and filesystem error code when available. These diagnostics do not write to
+subprocess stdout or stderr, so a successful read keeps its result and a failed
+update retains its original error detail. Existing required-cleanup failures
+remain errors.
+
+### Agent database open validation
+
+A completed physical agent-database open taking at least one second emits
+`slow OpenClaw agent database open`. The record retains total elapsed time and
+the `open`, `validation`, `configuration`, `schema`, and `registration` phases.
+For a yielded integrity check, it also includes `integrityGateMs` and
+`integrityGateOutcome` (`healthy` or `failed`). The gate includes the check plus
+any driver waits, scheduling, and ownership revalidation. When admission uses a
+separate integrity Worker, its lifetime is included. This does not isolate
+native-check or CPU time.
+
+When required-index validation completes, `canonicalIndexMs` reports the
+subsequent synchronous inspection and any repair or rechecks, and
+`repairedIndexCount` counts indexes successfully repaired by that operation.
+A healthy initial integrity check can still require an index-definition repair.
+A failed initial check can be recovered by a successful repair. Fields are
+absent when their stage does not run, including the yielded-check fields for a
+fresh empty database. These details cover portions of `validation`, not extra
+time to add to it. The summary is emitted only at registration. Earlier failures
+and live cache hits produce no summary. The details add no index names or
+database contents.
+
+### Slow cron list pages
+
+A cron list page taking at least one second emits `cron: slow list page` through
+its existing logger, subject to the file log level. The structured record names
+`operation: "cron.listPage"` and reports `elapsedMs`, `waitToCallbackMs`,
+`callbackMs`, and `completionDelayMs`, plus available source, matched, and returned
+row counts, the outcome, and emitter `pid`, `threadId`, and `isMainThread`. Fast
+pages emit no such record.
+
+These are wall times, not CPU time: waiting includes scheduling delays, callback
+time includes awaited work, and completion delay covers settlement after the
+callback finishes. Each source page is measured separately. Caller visibility
+filtering runs inside the page callback; delivery previews remain outside it. Existing
+trace context is retained when present. Emitter identity identifies the logging process/isolate, not the owner of work
+awaited by the callback. The diagnostic adds no job identifiers,
+job contents, or request parameters.
+
+### Slow cron list requests
+
+With `diagnostics.enabled` active, a `cron.list` handler taking at least one
+second emits `cron: slow list request` through the Gateway logger. The record
+uses the existing request trace/span and reports `elapsedMs` plus fixed
+`phaseDurationsMs` for `setup`, `listing`, `projection`, optional `previews`,
+`response`, and `handlerExit`. Unentered phases are absent.
+
+`sourcePageMs` and `sourcePageCount` aggregate source-page calls, including
+failed calls. `returnedCount` appears once a page is selected.
+`scopeAttemptCount` is zero for direct lists and one for scoped lists. Visibility
+filtering, sorting, revision calculation, and pagination share one locked source
+operation. For scoped lists, `scopeProcessingMs` is listing time minus source-page
+time, covering work outside that operation. These components are already included in
+the listing phase and must not be added to it again.
+
+The bounded branch fields are `compact`, `previewsRequested`, and `scopeApplied`.
+`previewsRequested` describes the selected response mode, not whether execution
+reached that phase. `handlerOutcome` is `returned` or `threw`. `responseOutcome`
+is `none`, `ok`, `error`, or `threw` for the handler's response callback. Its
+`response` phase measures that synchronous callback, and `handlerExit` ends at
+the handler's own cleanup boundary. Neither proves socket delivery or client
+receipt. Outer RPC diagnostics retain those separate outcomes.
+
+All durations are wall time, including awaits and scheduling, not CPU time.
+Fast requests and requests with diagnostics disabled emit no summary. The
+record adds no job identifiers, content, query strings, targets or error text,
+and does not change individual slow-page warnings or response payloads.
+
+### Slow Codex catalog pages
+
+With diagnostics and warning logging enabled, a Codex catalog page taking at
+least one second emits `slow Codex catalog page producer`. Its existing phase
+totals distinguish client acquisition, request waiting, and page processing.
+`diagnosticEpoch` and `operationId` identify the page observation;
+`listOperationId` links its originating logical list when available.
+
+`controlWaitersV1` is a JSON-encoded array joining sampled page waits to the
+physical client and JSON-RPC attempt. Decode the string with `JSON.parse` to
+read its tuples. It keeps the first two and latest two completed waiter summaries.
+`controlWaitersOmitted` counts summaries excluded by the bounds. Each entry has
+these positions:
+
+| Index | Meaning                                                       |
+| ----: | ------------------------------------------------------------- |
+|     0 | Control request ordinal within the page                       |
+|     1 | Overload attempt ordinal within that control request          |
+|     2 | Physical client instance UUID                                 |
+|     3 | JSON-RPC request id                                           |
+|     4 | Waiter ordinal within that wire attempt                       |
+|     5 | `new` or `joined` attempt                                     |
+|     6 | Attempt creation time                                         |
+|     7 | First possible write time, or `null` before any write attempt |
+|     8 | Waiter attachment time                                        |
+|     9 | Waiter settlement time                                        |
+|    10 | Waiter outcome                                                |
+|    11 | Wire outcome observed when the waiter settled                 |
+|    12 | Wire outcome observation time, or `null` while pending        |
+
+Times are rounded process-local monotonic milliseconds, comparable within the
+same process. A later waiter retains the original attempt and possible-write
+times. Waiter outcomes distinguish `resolved`, `native-error`, `timed-out`,
+`aborted`, `authority-rejected`, `local-failed`, and `client-closed`. Wire outcomes
+are `retained-pending`, `native-ok`, `native-error`, `ingress-rejected`,
+`correlation-closed`, or `not-written`.
+
+A possible write does not prove native acceptance. A joined waiter does not
+mean another request was sent, and a timed-out waiter can leave the wire attempt
+pending. Later wire settlement is not promised after the page observation closes.
+These records contain no query, cursor, path, title, authentication data, or raw
+error. Existing bounds remain 64 active observations, 60 warnings per minute,
+28 metadata keys, and 2,048 bytes. Missing or omitted summaries are unavailable
+evidence, not zero activity; durations do not attribute native CPU or client receipt.
+
+### Connect and RPC timing
+
+The validated `connect` handshake also participates in the existing Gateway RPC
+metrics as `method="connect"`, including handler duration, first-response latency,
+response bytes, and delivery failures. Handler time includes completion work after
+the hello write; first-response time ends at the transport's write callback, not
+at browser receipt. These are server wall times, including awaited work. A validated connect rejected
+by restart or suspension admission reports a rejected dispatch and its response;
+it has no handler sample because authentication was never entered.
+
+Connect response logs follow the same slow-response threshold and include `authMs`
+(credentials through authentication), `attachMs` (device authorization, identity,
+scopes, and session attachment), `helloMs` (hello payload preparation), and
+`sendMs` (serialization and transport write callback). Unreached phases are absent.
+Bootstrap redemption or admission work between payload preparation and writing
+can make total response time exceed the sum of these fields. No payload fields
+or credentials are included. Failed connects also record `failurePhase` and the
+existing admission `failureCause` so a rejection before attachment remains attributable.
+
+The attach interval also includes these sub-phase wall times on connect response
+logs: `deviceAuthorizationMs` (pairing policy, lookup and token issuance),
+`nodePreparationMs` (node admission and pairing capture), `identityMs` (profile
+admission), `scopeGrantMs` (scope/role policy and the identity-elevation audit log),
+`operatorDeviceMs` (accepted device credential lookup), and
+`sessionRegistrationMs` (remaining client preparation, access binding and transport
+handoff). Nested fields `deviceLookupMs`, `deviceTokensMs`,
+`profileEnsureMs` and `profileAuthorityMs` isolate pairing and profile operations,
+including cache hits and worker queue/lock waits. Nested times overlap their parent interval;
+do not add them to the total. These are elapsed times, so event-loop stalls during
+awaited work also count. Unused or unreached sub-phases are absent.
+
+Profile preparation further reports `profileAccessIdentityMs` (Cloudflare Access
+verification or verified-assertion reuse), `profileGitHubMetadataMs` (GitHub public
+metadata lookup or reuse), `profileBindingReadMs` (the current local account/email
+or login binding), and `profileWriteMs` (canonical profile ensure/sync, which may
+be a no-op). `profileAuthorityMs` covers local authority acquisition;
+`profileProjectionMs` covers the resulting profile and recipient projection.
+These nested timings contain no identity, assertion, or profile contents. Warm
+account/email lookups use the existing profile catalog and its mutation settlement;
+standalone callers and login aliases retain worker reads. Expired external
+verification still blocks admission when roles or access policy require it.
+Optional avatar adoption remains after hello.
+
+The hello interval includes `snapshotMs` (presence, session defaults, update details,
+and cached health) and `helloDescriptorsMs` (method and event descriptors). These
+are nested wall times, not additional phases. Model catalog publication runs after
+hello and is outside these intervals. Hello replies remain uncompressed even when
+the connection negotiates permessage-deflate, because they can contain credentials.
+
+With `diagnostics.enabled: true` and warning logging enabled, `sessions.list`
+handlers and `sessions.subscribe` snapshot handlers taking at least one second
+also emit `slow session list`. The `operation` field identifies which request
+produced the record. The record
+includes process/thread identity, the request trace, and row counts:
+`selectedRowCount`, `dirtyRowCount`, `materializedRowCount`, and `reusedRowCount`.
+The latter two distinguish selected rows refreshed during this request from
+selected rows already resident when it began. Dirty counts describe pending
+owner work at the start of the request.
+
+`sessions.messages.subscribe` requests taking at least one second emit
+`slow session messages subscribe` with `operation`, `elapsedMs`, and
+`phaseDurationsMs`. Timing starts in the router, before the handler, and separates
+`projectionReadiness`, `accessFacts`, `handlerPreparation`,
+`retainedReadAdmission`, `replayPreparation`, and `observerCommit` from response
+and cleanup work. Ordinary subscriptions prepare committed access facts without
+waiting for display-row refreshes; incognito reads retain their exact-row
+preparation. Approval subscriptions still prepare and validate the authoritative
+replay before acknowledging. Records contain no session keys or message content.
+
+With the same diagnostics and warning settings, `workboard.cards.list` requests
+taking at least one second emit `slow workboard cards list`. The router records
+`setup`, `projectionReadiness`, `accessFacts`, `admission`, `handlerPreparation`,
+`handler` (including response delivery), and `cleanup` in `phaseDurationsMs`.
+This includes authorization before the Workboard handler, so a fast card query
+does not hide a slow session-access preparation.
+
+Fixed `detail.sessionAuthority.*` timings distinguish profile preparation,
+target preparation, and policy checks. Within target preparation,
+`detail.sessionFacts.*` distinguishes inventory construction, storage readiness,
+discovery, row reads, publication settlement, and selection. These are nested
+wall times: do not add them to the outer phases. Failed calls retain the time
+spent in each phase before the failure. Records contain no request parameters,
+session or card IDs, paths, or error contents. Fast requests emit no warning; no additional logging
+configuration is required beyond the existing diagnostics settings.
+
+The `materialize` phase measures the wait for session-row projection readiness. In-flight
+catalog renewals no longer block lists or descriptions once a catalog is loaded:
+reads use the current catalog while its replacement loads in the background, then
+rows refresh with the new catalog. Startup still waits for the first catalog.
+Renewals that retain identical catalog content do not dirty resident rows.
+
+Concurrent lists share metadata preparation and selected-row materialization.
+Selected pages yield to the event loop between bounded materialization batches,
+including when stored facts are already cached. A long `materialize` wait does
+not by itself indicate an event-loop stall or repeated work for each caller.
+
+Profile and run-registry publications refresh their derived display facts without
+rereading session entries. Worker environment and placement publications refresh
+only the selected rows' worker facts on their next presentation. Stored session
+writes publish exact keys; broad list notifications do not schedule an all-row
+drain. Sidebar preferences, `talk.realtime.model`, and other projection-neutral
+config commits retain session rows. Agent identity edits refresh display facts on
+presentation; store admission reconciles physical generations and retains unchanged
+rows. Session policy, roster, sharing, and adopted model catalog changes still
+refresh affected live rows before lists respond. Archived rows stay cold until selected.
+
+Transcript-only row refreshes use a one-second window per resident session: the
+first notification refreshes promptly, and further notifications collapse into a
+trailing refresh. These pending notifications are not dirty rows until that
+refresh is due. Transcript freshness can therefore lag by up to one window;
+optional previews still wait for idle background backfill. Metadata, lifecycle,
+catalog, and topology publications continue to invalidate immediately.
+Transcript notifications do not invalidate parents or children: relationships,
+inherited model settings, and subagent activity have their own metadata or
+registry publications.
+
+Records report phase totals, synchronous selection/row time, and
+`yieldWaitMs`/`yieldCount` for awaiting shared projection readiness. These waits
+can include coalesced work shared with other callers. Phase totals include their
+wait intervals; do not add the detailed counters to those totals again.
+`handlerElapsedMs` starts before parameter validation and excludes
+admission before the handler. The `response` phase includes the synchronous response callback. These are elapsed
+durations, not CPU time or proof of client receipt. No query text or session
+contents are included.
+
+The same record includes fractional-millisecond current-thread CPU measurements
+for synchronous work: `prepareThreadCpuMs`, `rowThreadCpuMs`, and
+`responseThreadCpuMs`. Preparation covers resident selection, filtering, and
+sorting after projection readiness. Row CPU includes presentation and final list
+construction. Both intervals finish before the response callback is measured;
+response CPU excludes network waits. Measurements finish before this diagnostic
+record is published or logged. Projection readiness waits, background
+materialization, intervening microtasks, and worker CPU are not included.
+These are selected inclusive CPU intervals, including same-thread native work and
+garbage collection, not SQL-only CPU or a complete request CPU total.
+
+Unvisited measurements are omitted. Each request retains its own selection,
+presentation, and response CPU without inheriting shared background work.
+If a CPU counter read fails, all CPU fields are omitted for that request;
+its result and elapsed diagnostics are preserved. Existing activation and the
+one-second warning threshold are unchanged, so missing slow records do not account
+for CPU consumed by faster requests.
+
+`chat.send` records `slow chat send <N>ms stage=request` when authorization,
+input admission, and acknowledgement take at least one second. Phase durations
+appear in the message text, including authority, run admission, attachments,
+persistence, and response. A separate `stage=startup ack=<N>ms` record attributes
+post-acknowledgement preparation to workspace setup, reply initialization,
+skill preparation, and authoring. `worktree` covers pending workspace creation;
+ordinary sandbox readiness remains inside inclusive `preparation`.
+`replyInitialization` includes routing, admission-ticket waits, workspace bootstrap,
+media processing, and session initialization until the prepared-session callback.
+Initial session row-reader waits are included in that interval, rather than timed
+separately. `snapshot` measures the agent-run transcript-start reader preparation,
+nested inside `preparation`.
+Startup measurement ends when the agent run starts, or when dispatch exits before starting one.
+Accepted steering instead reports `stage=steer`; a deferred follow-up reports
+`stage=queued`. These records include waits for the active run to commit the input
+at its next boundary, including the steering receipt timeout. They use the same
+one-second threshold and emit at most one post-acknowledgement record per send;
+they are not startup latency. Rejected steering that starts a new run retains
+`stage=startup`.
+These records do not contain message text or session identifiers. Nested phases
+can overlap; their sum is not the request duration. The
+[Prometheus exporter](https://docs.openclaw.ai/gateway/prometheus) records the same fixed phases for fast
+and slow sends when diagnostics are enabled.
+Message formatting is deferred until the one-second threshold is reached.
+
+Catalog lists additionally expose fixed request-stage observations through the
+existing diagnostic event stream and [Prometheus exporter](https://docs.openclaw.ai/gateway/prometheus#catalog-list-stages).
+These include initial/final projection readiness, provider or coalesced waits,
+and synchronous planning/final-delivery thread CPU. Unlike slow logs, these
+observations include requests below one second when an interested trusted
+consumer is active. They do not change warning thresholds, startup-phase history,
+request behavior or diagnostic collection settings.
+
+### Client connections
+
+Normal logging emits one `client connected` record per admitted operator or node
+connection, including CLI and backend clients. It includes the connection ID, client ID and
+display name, mode, role, authentication method, version, platform, build, remote
+address, and authenticated user when present. This replaces the separate
+`authenticated user connected` and `webchat connected` records; those records
+overlapped and did not count ephemeral clients. Request content and credentials
+are not included.
+
+Compare these records with the `connect` RPC counter when investigating
+connection churn. The counter includes failed handshakes; `client connected`
+records admission before the hello response is sent. Client metadata is
+caller-declared, so it identifies the claimed client kind, not a verified process.
+For external pollers, reuse an authenticated Gateway connection for repeated
+requests. Gateway-hosted plugins should use `api.runtime.gateway.request` or
+`api.runtime.nodes`, which dispatch in-process; see
+[Gateway and node runtime](https://docs.openclaw.ai/plugins/sdk-runtime/gateway-and-nodes).
+
+### Console startup notices and worker output
+
+Gateway startup notices for `OPENCLAW_RAW_STREAM` and `OPENCLAW_RAW_STREAM_PATH`
+identify configured flags without printing their values. Successful LSP startup,
+native web-search activation, and web-search provider auto-detection stay quiet.
+Video generation retains the first skipped-candidate warning and all returned
+attempts without repeating every skip at debug level.
+
+SQLite worker diagnostics use stderr. After the final backend closes normally,
+the worker flushes queued file logs and gives pending console output up to five
+seconds to drain before acknowledging close. Source-loaded backends and compiled
+workers share the same file-log queue. Forced worker termination can still discard
+pending diagnostics.
+
+### Redaction details
+
+The built-in bare Telegram-token detector preserves the account/resource portion
+of recognized AWS ARNs. This is not a general redaction exemption:
+configured regexes and explicitly registered secret values still mask matching ARNs.
+
+JSON console output and log tails preserve valid JSON while masking decoded values and serialized record context. Later rules see earlier masks. Structured credential fields use full masks; matched numbers, booleans, and null become the JSON string `"***"`. Log tails retain built-in credential patterns when custom patterns are configured.
+
+Formatted health failures, Doctor Gateway connection notes, diagnostics exports, and captured provider/WebSocket console output retain redaction. `logging.redactPatterns` supplies deployment-specific patterns at these egress boundaries. Log IDs, sizes, and outcomes rather than message text, prompts, tool arguments, or tool results. WebSocket agent-event summaries contain character counts instead of assistant text or tool metadata.
+
+### Skipped message events
 
 When a session directive rejects a turn before model execution, its existing
 `message.processed` event reports `outcome: "skipped"` with a closed `reason`
 code and the usual channel, message, and session correlation. The rejection
 does not add the user's message, model token, or error reply to that event.
-
-Two adjacent surfaces:
-
-- **OpenTelemetry export** — send metrics, traces, and logs over OTLP/HTTP to
-  any OpenTelemetry-compatible collector or backend (Datadog, Grafana,
-  Honeycomb, New Relic, Tempo, etc.). Full configuration, signal catalog,
-  metric/span names, env vars, and privacy model live on a dedicated page:
-  [OpenTelemetry export](/gateway/opentelemetry).
-- **Diagnostics flags** — targeted debug-log flags that route extra logs to
-  `logging.file` without raising `logging.level`. Flags are case-insensitive
-  and support wildcards (`telegram.*`, `*`). Configure under `diagnostics.flags`
-  or via the `OPENCLAW_DIAGNOSTICS=...` env override. Full guide:
-  [Diagnostics flags](/diagnostics/flags).
-
-For OTLP export to a collector, see [OpenTelemetry export](/gateway/opentelemetry).
-
-## Troubleshooting tips
-
-- **Gateway not reachable?** Run `openclaw doctor` first.
-- **Logs empty?** Check that the Gateway is running and writing to the file path
-  in `logging.file`.
-- **Need more detail?** Set `logging.level` to `debug` or `trace` and retry.
-
-## Related
-
-- [OpenTelemetry export](/gateway/opentelemetry) — OTLP/HTTP export, metric/span catalog, privacy model
-- [Diagnostics flags](/diagnostics/flags) — targeted debug-log flags
-- [Gateway logging internals](/gateway/logging) — WS log styles, subsystem prefixes, and console capture
-- [Configuration reference](/gateway/config-observability#diagnostics) — full `diagnostics.*` field reference
-- [`openclaw logs`](/cli/logs) — tail Gateway logs over RPC from the CLI

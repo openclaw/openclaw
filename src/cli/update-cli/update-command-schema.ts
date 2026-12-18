@@ -280,7 +280,10 @@ export async function previewUpdateCommand(params: {
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
     const serving = preflight.gitPin
       ? await readGitPinInstallation(target.root, opts.run?.env).catch((error: unknown) => {
-          if (error instanceof UnverifiedForegroundUpdateOwnerError) {
+          if (
+            target.requestedChannel === "dev" &&
+            error instanceof UnverifiedForegroundUpdateOwnerError
+          ) {
             return { version: null };
           }
           throw error;
@@ -445,10 +448,14 @@ export async function preflightUpdateCommandSchemas(params: {
   let sha: string | undefined;
   let gitPin: string | undefined;
   if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
-    const { resolveGitReleaseTag } = await import("../../update/target.js");
+    const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
     releaseTag = resolveGitReleaseTag(opts);
     sha = opts.sha;
-    gitPin = releaseTag ?? sha;
+    gitPin =
+      releaseTag ??
+      (params.requestedChannel === "dev"
+        ? sha
+        : localGitCommit({ channel: params.requestedChannel, sha }));
   }
   let releaseVersion: string | undefined;
   const run = opts.run;

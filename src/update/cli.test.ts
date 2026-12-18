@@ -223,8 +223,8 @@ it("prepares a pinned commit locally from main without a tracking branch", async
   expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
-it.each(["2000.1.1", "2026.12.2"])(
-  "sends a resolved Git pin and its timeout through the Gateway protocol (version=%s)",
+it.each(["2000.1.1", VERSION, "2026.12.2"])(
+  "sends a resolved dev-channel Git pin and its timeout through the Gateway protocol (version=%s)",
   async (version) => {
     const sha = "a".repeat(40);
     packageTarget.version = version;
@@ -234,6 +234,7 @@ it.each(["2000.1.1", "2026.12.2"])(
       runReleaseUpdateCli({
         json: true,
         restart: true,
+        channel: "dev",
         runningRoot: root,
         sha,
         timeoutMs: 5_000,
@@ -1040,7 +1041,13 @@ it.each([undefined, "a".repeat(40)])(
     runsGet.push(() => ({
       run: { status: "succeeded", phase: "finished", steps: [], after: {}, origin: {} },
     }));
-    await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, sha });
+    await runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      channel: sha ? "dev" : undefined,
+      sha,
+    });
     expect(sent).toEqual([
       sha ? { target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha } } : {},
     ]);
@@ -1053,20 +1060,21 @@ it.each([undefined, "a".repeat(40)])(
   },
 );
 
-it.each([{ restart: false }, { restart: true, tag: "beta" }])(
-  "refuses opaque foreground ownership when RPC cannot carry the update: %j",
-  async (opts) => {
-    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
-      new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
-    );
-    await expect(runReleaseUpdateCli({ json: true, runningRoot: root, ...opts })).rejects.toThrow(
-      "operator access",
-    );
-    expect(sent).toEqual([]);
-    expect(prepared).toEqual([]);
-    expect(createRun).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  { restart: false },
+  { restart: true, tag: "beta" },
+  { restart: true, sha: "a".repeat(40) },
+])("refuses opaque foreground ownership when RPC cannot carry the update: %j", async (opts) => {
+  vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
+    new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
+  );
+  await expect(runReleaseUpdateCli({ json: true, runningRoot: root, ...opts })).rejects.toThrow(
+    "operator access",
+  );
+  expect(sent).toEqual([]);
+  expect(prepared).toEqual([]);
+  expect(createRun).not.toHaveBeenCalled();
+});
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";
@@ -1159,7 +1167,7 @@ it.each(["confirmation", "version inspection", "target resolution"] as const)(
   "bounds downgrade %s by the overall update timeout",
   async (stage) => {
     vi.useFakeTimers();
-    install.kind = stage === "version inspection" ? "git" : "package";
+    install.kind = "git";
     packageTarget.version = "2000.1.1";
     const started = Promise.withResolvers<void>();
     let signal: AbortSignal | undefined;
@@ -1200,7 +1208,8 @@ it.each(["confirmation", "version inspection", "target resolution"] as const)(
       json: false,
       restart: true,
       runningRoot: root,
-      sha: stage === "version inspection" ? "a".repeat(40) : undefined,
+      channel: "dev",
+      sha: "a".repeat(40),
       timeoutMs: 5_000,
     }).then(
       () => null,
