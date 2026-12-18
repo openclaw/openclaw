@@ -11,10 +11,7 @@ import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { hasVerifiedLiveSqliteOwner } from "../infra/sqlite-live-owner.js";
 import { retainSnapshotTempDirectory } from "../infra/sqlite-readonly-location-cleanup.js";
-import {
-  prepareSqliteReadOnlyLocationFromOwnedDatabase,
-  readSourceJournalMode,
-} from "../infra/sqlite-readonly-location.js";
+import { prepareSqliteReadOnlyLocationFromOwnedDatabase } from "../infra/sqlite-readonly-location.js";
 import type {
   AsyncPreparedSqliteReadOnlyLocation,
   RetainedSqliteSnapshotPreparation,
@@ -30,7 +27,6 @@ import {
   prepareSqliteReadOnlyLocationAwaited,
   startSqliteReadOnlyLocationAsync,
 } from "../infra/sqlite-snapshot-source.js";
-import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
 import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
@@ -246,7 +242,9 @@ export function startOpenClawStateReadOperation(
     const admitted =
       "error" in read
         ? read.sourceAdmitted
-        : read.value.type !== "admit" && read.value.sourceAdmitted;
+        : read.value.type !== "admit" &&
+          read.value.type !== "source.snapshotRequired" &&
+          read.value.sourceAdmitted;
     if (admitted === true) {
       receipt.phase = "read";
     } else if (admitted === false && receipt.phase !== "read") {
@@ -261,7 +259,7 @@ export function startOpenClawStateReadOperation(
     return read.value;
   }
 
-  async function query(selectedTransport: ReadTransport) {
+  async function query(selectedTransport: ReadTransport, checkSnapshotRequirement?: true) {
     if (prepared) {
       releasePreparedSource = retainSnapshotTempDirectory(
         prepared.cleanupRoot ?? path.dirname(prepared.location),
@@ -279,6 +277,7 @@ export function startOpenClawStateReadOperation(
             : undefined,
         snapshotRoot: prepared?.cleanupRoot ?? snapshot?.cleanupRoot,
         postgresSnapshot: snapshot?.postgresSnapshot,
+        checkSnapshotRequirement,
       },
       authority,
     );
@@ -395,32 +394,7 @@ export function startOpenClawStateReadOperation(
         }
       }
     }
-    if (native && !independentWarmSource) {
-      if (isPostgresSqlConnection(native.database.db)) {
-        requireNativeDatabaseFile("postgres", "file-snapshot");
-      }
-      prepared = await prepareOwnedStateReadImage(
-        native.database.db,
-        pathname,
-        canReadWarmNativeSourceIndependently(
-          native.database,
-          pathname,
-          context.admission.identity.key,
-        )
-          ? context.admission.identity
-          : undefined,
-        authority,
-        signal,
-      );
-    } else if (
-      !snapshot &&
-      !independentWarmSource &&
-      (preserveArtifacts ||
-        (!borrowed &&
-          !isStatePostgres() &&
-          resolvePathJournalPolicy(pathname) === "rollback" &&
-          readSourceJournalMode(pathname) === "wal"))
-    ) {
+    const prepareSnapshot = async () => {
       const sourceIdentity = { key: context.admission.identity.key };
       if (selection.snapshotPreparation === "awaited" || isSqliteSnapshotReuseActive()) {
         prepared = await prepareSqliteReadOnlyLocationAwaited(pathname, {
@@ -445,8 +419,36 @@ export function startOpenClawStateReadOperation(
         prepared = location;
         startSnapshotCleanup = () => location.startCleanup();
       }
+    };
+    if (native && !independentWarmSource) {
+      if (isPostgresSqlConnection(native.database.db)) {
+        requireNativeDatabaseFile("postgres", "file-snapshot");
+      }
+      prepared = await prepareOwnedStateReadImage(
+        native.database.db,
+        pathname,
+        canReadWarmNativeSourceIndependently(
+          native.database,
+          pathname,
+          context.admission.identity.key,
+        )
+          ? context.admission.identity
+          : undefined,
+        authority,
+        signal,
+      );
+    } else if (!snapshot && !independentWarmSource && preserveArtifacts) {
+      await prepareSnapshot();
     }
-    return query(selectedTransport);
+    const inspectSource =
+      !snapshot && !independentWarmSource && !prepared && !borrowed && !isStatePostgres();
+    const result = await query(selectedTransport, inspectSource ? true : undefined);
+    if (result.ok && result.type === "source.snapshotRequired") {
+      authority.assertCurrent();
+      await prepareSnapshot();
+      return query(selectedTransport);
+    }
+    return result;
   }
 
   const producer = run();
