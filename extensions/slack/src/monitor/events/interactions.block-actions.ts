@@ -46,6 +46,7 @@ import { escapeSlackMrkdwn } from "../mrkdwn.js";
 import {
   bindSlackInteractionPolicyReader,
   enqueueSlackInteractionEvent,
+  resolveSlackInteractionDestination,
   type SlackInteractionCapture,
 } from "./interaction-event.js";
 import { deliverSlackAgentButtonTap } from "./interactions.agent-button.js";
@@ -547,7 +548,7 @@ export function registerSlackBlockActionHandler(params: {
       await respondEphemeral(respond, "You are not authorized to use this control.");
       return;
     }
-    const destination = await runtimeContext.resolveSlackSystemEventRoute({
+    const destination = await resolveSlackInteractionDestination(runtimeContext, {
       interaction: agentText === undefined ? "capture" : undefined,
       channelId: parsed.channelId,
       channelType: auth.channelType,

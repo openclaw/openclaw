@@ -209,7 +209,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         cfg: OpenClawConfig;
         stateDir: string;
         actionTs: string;
-        modal?: { channelId: string; sessionKey: string };
+        modal?: { channelId?: string; sessionKey: string };
       } & ShortcutProfile,
     ) => {
       receive: () => Promise<void>;
@@ -524,66 +524,81 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         throw new Error("Missing registered Slack instance");
       }
       using enqueue = vi.spyOn(runtime.system, "enqueueSessionEvent");
-      const form = instance.run(() =>
-        createSlackShortcut({
-          runtime: api.runtime,
-          cfg: config,
-          stateDir,
-          actionTs: "1700000000.000001",
-          senderId: "U900",
-          initialName: "Ada",
-          modal: { channelId: "C99", sessionKey: threadedModal },
-        }),
-      );
-      try {
-        using captured = vi.spyOn(sessionEvents, "captureChannelInteractionTargetV1");
-        using finalReply = vi
-          .spyOn(routedReplies, "routePreparedReply")
-          .mockResolvedValue({ ok: true, delivered: true });
-        await instance.run(form.receive);
-        expect(captured).toHaveBeenCalledExactlyOnceWith(
-          expect.anything(),
-          "main",
-          threadedModal,
-          expect.objectContaining({
-            context: expect.objectContaining({
-              SenderId: "U900",
-              AccountId: accountId,
-              OriginatingChannel: channel,
-              ChatId: "C99",
-              ChatType: "channel",
-              GroupSpace: "T1",
-              SessionKey: threadedModal,
-              MessageThreadId: modalThread,
+      for (const channelId of ["C99", undefined]) {
+        enqueue.mockClear();
+        const form = instance.run(() =>
+          createSlackShortcut({
+            runtime: api.runtime,
+            cfg: config,
+            stateDir,
+            actionTs: "1700000000.000001",
+            senderId: "U900",
+            initialName: "Ada",
+            modal: { channelId, sessionKey: threadedModal },
+          }),
+        );
+        try {
+          using captured = vi.spyOn(sessionEvents, "captureChannelInteractionTargetV1");
+          using finalReply = vi
+            .spyOn(routedReplies, "routePreparedReply")
+            .mockResolvedValue({ ok: true, delivered: true });
+          await instance.run(form.receive);
+          expect(captured).toHaveBeenCalledExactlyOnceWith(
+            expect.anything(),
+            "main",
+            threadedModal,
+            expect.objectContaining({
+              context: expect.objectContaining({
+                SenderId: "U900",
+                AccountId: accountId,
+                OriginatingChannel: channel,
+                ChatId: "C99",
+                ChatType: "channel",
+                GroupSpace: "T1",
+                SessionKey: threadedModal,
+                MessageThreadId: modalThread,
+              }),
             }),
-          }),
-        );
-        const destination = { channel, accountId, to: "channel:C99", threadId: modalThread };
-        expect(enqueue.mock.calls[0]?.[1].expectedTarget).toBe(
-          await captured.mock.results[0]?.value,
-        );
-        expect(enqueue).toHaveBeenCalledExactlyOnceWith(
-          expect.any(String),
-          expect.objectContaining({
-            sessionKey: threadedModal,
-            deliveryContext: destination,
-          }),
-        );
-        const receipt = enqueue.mock.results[0];
-        if (receipt?.type !== "return") {
-          throw new Error("Missing Slack modal receipt");
+          );
+          const destination = {
+            channel,
+            accountId,
+            to: channelId ? "channel:C99" : undefined,
+            threadId: modalThread,
+          };
+          expect(enqueue.mock.calls[0]?.[1].expectedTarget).toBe(
+            await captured.mock.results[0]?.value,
+          );
+          expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+            expect.any(String),
+            expect.objectContaining({
+              sessionKey: threadedModal,
+              deliveryContext: destination,
+            }),
+          );
+          const receipt = enqueue.mock.results[0];
+          if (receipt?.type !== "return") {
+            throw new Error("Missing Slack modal receipt");
+          }
+          await expect(receipt.value.accepted).resolves.toMatchObject({ ok: true });
+          await expect(receipt.value.settled).resolves.toMatchObject({
+            status: "completed",
+            executionStarted: true,
+            deliveryAttempted: Boolean(channelId),
+            delivered: Boolean(channelId),
+            summary: "Received",
+          });
+          expect(starts.at(-1)).toMatchObject({ sender: "U900", roomPolicy: ["exec"] });
+          if (channelId) {
+            expect(finalReply).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({ ...destination, sessionKey: threadedModal }),
+            );
+          } else {
+            expect(finalReply).not.toHaveBeenCalled();
+          }
+        } finally {
+          await form.close();
         }
-        await expect(receipt.value.accepted).resolves.toMatchObject({ ok: true });
-        await expect(receipt.value.settled).resolves.toMatchObject({
-          status: "completed",
-          executionStarted: true,
-          delivered: true,
-        });
-        expect(finalReply).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ ...destination, sessionKey: threadedModal }),
-        );
-      } finally {
-        await form.close();
       }
       const beforeRecovery = starts.length;
       const expectCompleted = async (

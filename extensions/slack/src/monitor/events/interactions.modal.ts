@@ -4,6 +4,7 @@ import {
   parseThreadSessionSuffix,
   resolveAgentIdFromSessionKey,
 } from "openclaw/plugin-sdk/routing";
+import { normalizeSessionKeyForComparison } from "openclaw/plugin-sdk/session-key-runtime";
 import {
   dispatchSlackPluginInteractiveHandler,
   type SlackInteractiveHandlerResult,
@@ -16,7 +17,11 @@ import { parseSlackChannelType } from "../channel-type.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
-import { enqueueSlackInteractionEvent, type SlackInteractionCapture } from "./interaction-event.js";
+import {
+  enqueueSlackInteractionEvent,
+  resolveSlackInteractionDestination,
+  type SlackInteractionCapture,
+} from "./interaction-event.js";
 import { summarizeSlackViewState } from "./modal-input-summary.js";
 
 type SlackModalBody = {
@@ -62,9 +67,10 @@ function resolveSlackModalSession(sessionKey: string, teamId: string) {
     return {
       channelId: target.id.toUpperCase(),
       threadId,
-      workspaceKey: sessionKey
-        .toLowerCase()
-        .replace(`:${peer.toLowerCase()}`, `:${target.id.toLowerCase()}`),
+      workspaceKey: normalizeSessionKeyForComparison(sessionKey).replace(
+        `:${peer}`,
+        `:${target.id.toLowerCase()}`,
+      ),
     };
   } catch {
     return null;
@@ -269,25 +275,27 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      const target =
-        metadata.sessionKey && !eventScope
-          ? {
-              agentId: resolveAgentIdFromSessionKey(metadata.sessionKey),
-              sessionKey: metadata.sessionKey,
-            }
-          : await runtimeCtx.resolveSlackSystemEventRoute({
-              channelId,
-              channelType: auth.channelType,
-              senderId: userId,
-              threadTs,
-              eventScope,
-              interaction: "capture",
-            });
-      if (
-        !runtimeCtx.isRuntimePolicyCurrent() ||
-        (metadata.sessionKey && target.sessionKey !== metadata.sessionKey)
-      ) {
+      const target = await resolveSlackInteractionDestination(runtimeCtx, {
+        channelId,
+        channelType: auth.channelType,
+        senderId: userId,
+        threadTs,
+        eventScope,
+        interaction: metadata.sessionKey ? "revalidate" : "capture",
+      });
+      if (!runtimeCtx.isRuntimePolicyCurrent()) {
         return;
+      }
+      if (metadata.sessionKey) {
+        const liveKey = target && normalizeSessionKeyForComparison(target.sessionKey);
+        if (
+          !target ||
+          resolveAgentIdFromSessionKey(metadata.sessionKey) !== target.agentId ||
+          (liveKey !== normalizeSessionKeyForComparison(metadata.sessionKey) &&
+            (eventScope || liveKey !== session?.workspaceKey))
+        ) {
+          return;
+        }
       }
       const directTarget =
         !channelId &&
@@ -304,7 +312,7 @@ export function registerModalLifecycleHandler(params: {
         senderName: auth.senderName,
         threadTs,
         sessionOnly: !metadata.channelId && !directTarget,
-        workspaceSessionKey: eventScope ? undefined : session?.workspaceKey,
+        sessionKey: metadata.sessionKey,
       });
       if (!runtimeCtx.isRuntimePolicyCurrent()) {
         return;

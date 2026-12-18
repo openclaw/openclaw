@@ -5,7 +5,11 @@ import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
-import { bindSlackInteractionCapture, enqueueSlackInteractionEvent } from "./interaction-event.js";
+import {
+  bindSlackInteractionCapture,
+  enqueueSlackInteractionEvent,
+  resolveSlackInteractionDestination,
+} from "./interaction-event.js";
 import { registerSlackBlockActionHandler } from "./interactions.block-actions.js";
 import { registerModalLifecycleHandler } from "./interactions.modal.js";
 
@@ -82,7 +86,7 @@ export function registerSlackInteractionEvents(params: {
       messageText: messageBody?.message.text,
       responseUrl: messageBody?.response_url,
     };
-    const destination = await runtimeContext.resolveSlackSystemEventRoute({
+    const destination = await resolveSlackInteractionDestination(runtimeContext, {
       interaction: "capture",
       channelId,
       channelType: auth.channelType,

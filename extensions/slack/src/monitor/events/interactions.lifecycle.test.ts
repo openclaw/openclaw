@@ -46,6 +46,25 @@ const interaction = () => ({
   action: button("pick", "choice", "yes", "Yes"),
 });
 
+function inspectRoomBinding(id: string, sessionKey: () => string) {
+  return vi
+    .spyOn(getSessionBindingService(), "inspectByConversationAsync")
+    .mockImplementation(async (conversation) => ({
+      status: "available",
+      binding:
+        conversation.conversationId === id
+          ? {
+              bindingId: "current",
+              targetSessionKey: sessionKey(),
+              targetKind: "session",
+              conversation,
+              status: "active",
+              boundAt: 1,
+            }
+          : null,
+    }));
+}
+
 function pauseDispatch() {
   const started = createDeferred<void>();
   const dispatch = createDeferred<DispatchPluginInteractiveHandlerResult>();
@@ -179,22 +198,47 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
-  it.each([false, true])(
-    "refuses an unbound follow-up and offers recovery only for an unhandled button (handled: %s)",
-    async (handled) => {
-      const { getHandler, runtimeLog } = setupInteractions({}, () => {
-        Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
+  it.each([
+    { missing: "host capture", handled: false },
+    { missing: "host capture", handled: true },
+    { missing: "binding inspection", handled: false },
+    { missing: "binding inspection", handled: true },
+  ])(
+    "preserves independent controls without $missing (handled: $handled)",
+    async ({ missing, handled }) => {
+      const { getHandler, runtimeLog, resolveSessionKey, app } = setupInteractions({}, () => {
+        if (missing === "host capture") {
+          Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
+        }
       });
+      using inspection = vi
+        .spyOn(getSessionBindingService(), "inspectByConversationAsync")
+        .mockResolvedValue({ status: "unavailable" });
+      if (missing === "binding inspection") {
+        resolveSessionKey.mockImplementation(
+          createMonitorTestContext().resolveSlackSystemEventRoute,
+        );
+      }
       dispatchPluginInteractiveHandlerMock.mockResolvedValueOnce({
         matched: handled,
         handled,
         duplicate: false,
       });
       await getHandler()({ ...interaction(), respond });
-      expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining("registered Slack channel"));
+      if (missing === "host capture") {
+        expect(runtimeLog).toHaveBeenCalledWith(
+          expect.stringContaining("registered Slack channel"),
+        );
+        expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining("Update OpenClaw"));
+      } else {
+        expect(inspection).toHaveBeenCalledOnce();
+      }
       expect(ack).toHaveBeenCalledOnce();
+      expect(dispatchPluginInteractiveHandlerMock).toHaveBeenCalledOnce();
+      expect(captureInteraction).not.toHaveBeenCalled();
       expect(capturePublicTarget).not.toHaveBeenCalled();
       expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      expect(app.client.chat.update).not.toHaveBeenCalled();
       if (handled) {
         expect(respond).not.toHaveBeenCalled();
       } else {
@@ -207,6 +251,37 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
+  it.each(["C1", "200.100"])(
+    "rejects a workspace modal before capture and plugin dispatch when %s has moved",
+    async (id) => {
+      const service = getSessionBindingService();
+      using inspection = inspectRoomBinding(id, () => "agent:ops:main");
+      using touched = vi.spyOn(service, "touchAsync").mockResolvedValue(undefined);
+      const { getViewHandler, resolveSessionKey } = setupInteractions();
+      resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
+      await getViewHandler()({
+        ack,
+        body: {
+          user: { id: "U123" },
+          view: {
+            callback_id: "openclaw:routing_form",
+            private_metadata: JSON.stringify({
+              userId: "U123",
+              sessionKey: "agent:main:slack:channel:C1:thread:200.100",
+              channelId: id === "C1" ? undefined : "C1",
+            }),
+          },
+        },
+      });
+      expect(ack).toHaveBeenCalledOnce();
+      expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
+      expect(captureInteraction).not.toHaveBeenCalled();
+      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      expect(inspection).toHaveBeenLastCalledWith(expect.objectContaining({ conversationId: id }));
+      expect(touched).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["200.100", "agent:main:main"],
     ["C1", "agent:ops:other"],
@@ -215,22 +290,7 @@ describe("Slack interaction lifecycle", () => {
     async (id, replacement) => {
       const service = getSessionBindingService();
       let targetSessionKey = "agent:ops:main";
-      using inspected = vi
-        .spyOn(service, "inspectByConversationAsync")
-        .mockImplementation(async (conversation) => ({
-          status: "available",
-          binding:
-            conversation.conversationId === id
-              ? {
-                  bindingId: "current",
-                  targetSessionKey,
-                  targetKind: "session",
-                  conversation,
-                  status: "active",
-                  boundAt: 1,
-                }
-              : null,
-        }));
+      using inspected = inspectRoomBinding(id, () => targetSessionKey);
       using touched = vi.spyOn(service, "touchAsync").mockResolvedValue(undefined);
       const { getHandler, resolveSessionKey } = setupInteractions();
       resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
@@ -250,7 +310,7 @@ describe("Slack interaction lifecycle", () => {
   );
 
   it.each([false, true])(
-    "keeps the configured room owner through capture and refuses reassignment (initial ACP binding: %s)",
+    "refuses ACP agent follow-ups at capture and after reassignment (initial ACP binding: %s)",
     async (bound) => {
       const { slackPlugin } = await import("../../../channel-plugin-api.js");
       setActivePluginRegistry(
@@ -286,16 +346,16 @@ describe("Slack interaction lifecycle", () => {
         agentId: "main",
         sessionKey: "agent:main:slack:channel:c1",
       });
-      await getHandler()(interaction());
-      expect(captureInteraction).toHaveBeenCalledWith(
-        bound ? "work" : "main",
-        bound ? expect.stringMatching(/^agent:work:acp:binding:/) : "agent:main:slack:channel:c1",
-        expect.anything(),
-      );
-      const source = captureInteraction.mock.calls[0]?.[2];
-      await expect(source?.reauthorize()).resolves.toBeTruthy();
+      await getHandler()({ ...interaction(), respond });
       if (bound) {
-        const sessionKey = captureInteraction.mock.calls[0]?.[1];
+        const { sessionKey } = await current.resolveSlackSystemEventRoute({
+          channelId: "C1",
+          interaction: "revalidate",
+        });
+        expect(sessionKey).toMatch(/^agent:work:acp:binding:/);
+        expect(respond).toHaveBeenCalledWith(
+          expect.objectContaining({ response_type: "ephemeral" }),
+        );
         await getViewHandler()({
           ack,
           body: {
@@ -306,15 +366,20 @@ describe("Slack interaction lifecycle", () => {
             },
           },
         });
-        expect(captureInteraction).toHaveBeenLastCalledWith("work", sessionKey, expect.anything());
-        await expect(captureInteraction.mock.calls[1]?.[2]?.reauthorize()).resolves.toBeTruthy();
+        expect(captureInteraction).not.toHaveBeenCalled();
+        expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+        return;
       }
-      const replacement = bound ? initial : configured;
-      setRuntimeConfigSnapshot(replacement, replacement);
-      for (const capture of captureInteraction.mock.calls) {
-        await expect(capture[2].reauthorize()).resolves.toBe(false);
-      }
-      expect(enqueueSessionEventMock).toHaveBeenCalledTimes(bound ? 2 : 1);
+      expect(captureInteraction).toHaveBeenCalledWith(
+        "main",
+        "agent:main:slack:channel:c1",
+        expect.anything(),
+      );
+      const source = captureInteraction.mock.calls[0]?.[2];
+      await expect(source?.reauthorize()).resolves.toBeTruthy();
+      setRuntimeConfigSnapshot(configured, configured);
+      await expect(source?.reauthorize()).resolves.toBe(false);
+      expect(enqueueSessionEventMock).toHaveBeenCalledOnce();
     },
   );
 

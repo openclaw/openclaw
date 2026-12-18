@@ -49,11 +49,15 @@ account is deactivated or if the conversation moves to another agent or
 session. It never redirects a queued interaction to the new destination.
 On workspace installations, OpenClaw checks the current thread, room and
 configured bindings when it selects the agent and again before execution.
+If the conversation uses [ACP](/tools/acp-agents/bindings), send your
+request as a Slack message. Structured button, shortcut, and modal events
+can't start an ACP turn.
 
 For modals, the channel and workspace must agree with the session.
 On Enterprise Grid, a modal that identifies a room only through its session
 still uses that room's access rules. Replies to a threaded modal stay in
-the thread. A session-only modal doesn't add a Slack reply destination.
+the thread. If a modal identifies the room only by its session, the reply
+stays in that session.
 
 If Slack can't load your profile, rules that match
 your user ID can still apply. If OpenClaw can't confirm your tool permissions,
@@ -69,6 +73,11 @@ checks whether it can queue the request. If a message shortcut fails before
 the agent starts, OpenClaw can use Slack's private response to let you know
 while you still have access. Only the registered Slack channel can start an
 agent turn from these interactions.
+
+If you installed the Slack plugin separately, update OpenClaw and the
+plugin together. An older host that can't verify the interaction sender
+won't start the agent turn. Plugin controls with their own authorization
+checks can still work.
 
 ## Huddles
 

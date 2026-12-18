@@ -223,8 +223,9 @@ export async function captureSessionEventTargetForHost(
     resolveSessionEventKey(agentId, caller.sessionKey);
   }
   const deliver =
-    callerAgentMatches &&
-    (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false)
+    (interaction && !interaction.context.To) ||
+    (callerAgentMatches &&
+      (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false))
       ? false
       : undefined;
   const scheduledCaller =

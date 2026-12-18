@@ -1,5 +1,7 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
+import { isAcpSessionKey } from "openclaw/plugin-sdk/routing";
 import type { ChannelInteractionBindingV1 } from "openclaw/plugin-sdk/session-binding-runtime";
+import { normalizeSessionKeyForComparison } from "openclaw/plugin-sdk/session-key-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveSlackGroupToolSenderKeys } from "../../group-policy.js";
 import { getSlackRuntime } from "../../runtime.js";
@@ -183,6 +185,18 @@ export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
 
 export type SlackInteractionCapture = ReturnType<typeof bindSlackInteractionCapture>;
 
+export async function resolveSlackInteractionDestination(
+  ctx: SlackMonitorContext,
+  event: Parameters<SlackMonitorContext["resolveSlackSystemEventRoute"]>[0],
+) {
+  try {
+    return await ctx.resolveSlackSystemEventRoute(event);
+  } catch {
+    ctx.runtime.log?.("slack:interaction could not confirm the current conversation binding");
+    return undefined;
+  }
+}
+
 export function bindSlackInteractionPolicyReader(
   ctx: SlackMonitorContext,
   readRuntimeContext: SlackMonitorContext["readRuntimeContext"],
@@ -206,14 +220,16 @@ function assertRegisteredInteractionOwner(
     !("captureChannelInteractionTargetV1" in system) ||
     typeof system.captureChannelInteractionTargetV1 !== "function"
   ) {
-    throw new Error("Only a registered Slack channel can capture interaction follow-ups");
+    throw new Error(
+      "Only a registered Slack channel can capture interaction follow-ups. Update OpenClaw and the Slack plugin together to enable verified interactions.",
+    );
   }
 }
 
 async function captureSlackInteractionEventRoute(
   runtime: PluginRuntime,
   readRuntimeContext: SlackMonitorContext["readRuntimeContext"],
-  route: Pick<SessionEventOptions, "agentId" | "sessionKey">,
+  route: Pick<SessionEventOptions, "agentId" | "sessionKey"> | undefined,
   source: {
     ctx: SlackMonitorContext;
     eventScope?: SlackEventScope;
@@ -221,16 +237,27 @@ async function captureSlackInteractionEventRoute(
     senderAuthentication: "verified" | "asserted";
     senderName?: string;
     sessionOnly?: boolean;
-    workspaceSessionKey?: string;
+    sessionKey?: string;
     channelId?: string;
     channelType?: SlackMessageEvent["channel_type"];
     channelName?: string;
     threadTs?: string;
   },
 ): Promise<SlackInteractionEventRoute | undefined> {
+  if (!route) {
+    return undefined;
+  }
   const { ctx, eventScope, senderId, senderName, channelType, channelName, threadTs, channelId } =
     source;
-  const { agentId, sessionKey } = route;
+  const { agentId } = route;
+  if (isAcpSessionKey(route.sessionKey)) {
+    ctx.runtime.log?.(
+      "slack:interaction cannot start an ACP turn. Send a message in the conversation instead.",
+    );
+    return undefined;
+  }
+  const sessionKey = source.sessionKey ?? route.sessionKey;
+  const resolvedKey = normalizeSessionKeyForComparison(route.sessionKey);
   const { accountId } = ctx;
   const readCurrent = bindSlackInteractionPolicyReader(ctx, readRuntimeContext);
   const teamId = eventScope?.teamId ?? ctx.teamId;
@@ -320,8 +347,7 @@ async function captureSlackInteractionEventRoute(
         });
         if (
           destination.agentId !== agentId ||
-          (destination.sessionKey !== sessionKey &&
-            destination.sessionKey !== source.workspaceSessionKey) ||
+          normalizeSessionKeyForComparison(destination.sessionKey) !== resolvedKey ||
           !ctx.isInstallationCurrent() ||
           !current.isRuntimePolicyCurrent()
         ) {

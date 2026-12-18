@@ -20,7 +20,7 @@ export function createSlackShortcut(params: {
   initialName?: string;
   profileFailure?: "once" | "ongoing" | "nameless" | "deactivated";
   global?: boolean;
-  modal?: { channelId: string; sessionKey: string };
+  modal?: { channelId?: string; sessionKey: string };
 }) {
   const queue = createChannelIngressQueueForTests<Parameters<SlackIngressQueue["enqueue"]>[1]>({
     channelId: "slack",
@@ -46,7 +46,7 @@ export function createSlackShortcut(params: {
   });
   vi.spyOn(app.client.conversations, "info").mockResolvedValue({
     ok: true,
-    channel: { id: params.modal?.channelId ?? "C1", name: "general", is_channel: true },
+    channel: { id: params.modal ? "C99" : "C1", name: "general", is_channel: true },
   });
   const lookup = vi.spyOn(app.client.users, "info").mockResolvedValue({
     ok: true,

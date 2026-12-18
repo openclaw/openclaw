@@ -632,9 +632,10 @@ describe("registerSlackInteractionEvents", () => {
     expect(firstCall.dedupeId).not.toBe(secondCall.dedupeId);
   });
 
-  it("resolves plugin binding approvals from shared interactive Slack actions", async () => {
+  it("resolves plugin binding approvals even when the agent route is unavailable", async () => {
     resolveBinding.mockResolvedValueOnce(approvedPluginBindingResult());
-    const { app, act } = setupInteractions();
+    const { app, act, resolveSessionKey } = setupInteractions();
+    resolveSessionKey.mockRejectedValueOnce(new Error("Binding unavailable"));
     await act(
       actionBody(buttonMessage("bind_actions", "openclaw:reply_button", "Approve this bind?"), {
         threadTs: "100.100",
@@ -1461,7 +1462,7 @@ describe("registerSlackInteractionEvents", () => {
       const userId = "U12345678";
       const threadId = "1712345678.123456";
       const sessionKey =
-        "agent:main:slack:channel:team:t11111111:channel:c01234567:thread:1712345678.123456";
+        "agent:main:slack:channel:team:T11111111:channel:C01234567:thread:1712345678.123456";
       let allowed = true;
       const { ctx, submit, resolveSessionKey } = setupInteractions({
         installationIdentity: grid
@@ -1538,6 +1539,29 @@ describe("registerSlackInteractionEvents", () => {
     );
     expect(ack).toHaveBeenCalledOnce();
     expectNotCalled(dispatchPlugin, captureInteraction, enqueueEvent);
+  });
+
+  it("keeps a workspace DM modal on the same peer and thread across session key normalization", async () => {
+    const { submit, resolveSessionKey } = setupInteractions();
+    resolveSessionKey.mockImplementation(
+      createMonitorTestContext({ cfg: { session: { dmScope: "per-channel-peer" } } })
+        .resolveSlackSystemEventRoute,
+    );
+    const userId = "U12345678";
+    const sessionKey = "agent:main:slack:direct:U12345678:thread:1777244748.777299";
+    await submit(
+      modalView(
+        { callback_id: "openclaw:routing_form" },
+        { userId, sessionKey, channelType: "im" },
+      ),
+      userId,
+    );
+    expectSessionEvent("main", sessionKey, userId);
+    expect(eventOptions().deliveryContext).toMatchObject({
+      to: "user:U12345678",
+      threadId: "1777244748.777299",
+    });
+    await expect(captureInteraction.mock.calls[0]?.[2]?.reauthorize()).resolves.toBeTruthy();
   });
 
   it("does not redirect a Grid modal to a different agent after its room moves", async () => {
@@ -1620,6 +1644,7 @@ describe("registerSlackInteractionEvents", () => {
 
   it("captures modal close events and enqueues view closed event", async () => {
     const { ctx, close, resolveSessionKey } = interactionContext();
+    resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
     const trackEvent = vi.fn();
     registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     await close(
@@ -1634,7 +1659,7 @@ describe("registerSlackInteractionEvents", () => {
       { team: { id: "T1" }, is_cleared: true },
     );
     expect(ack).toHaveBeenCalled();
-    expect(resolveSessionKey).not.toHaveBeenCalled();
+    expect(routeInput(resolveSessionKey)).toEqual(["C99", "channel", "U900", undefined, undefined]);
     const options = eventOptions() as { sessionKey?: string };
     const payload = slackInteractionPayload();
     expectRecordFields(payload, {
