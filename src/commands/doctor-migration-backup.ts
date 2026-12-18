@@ -48,13 +48,14 @@ import {
 } from "../infra/update-doctor-migration-attribution.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
-import {
-  CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION,
-  OPENCLAW_AGENT_SCHEMA_VERSION,
-} from "../state/openclaw-agent-db-contract.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
+import {
+  hasSessionWindowOrphans,
+  sessionWindowOrphansBlockMigration,
+} from "../state/openclaw-agent-session-window-repair.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../state/openclaw-database-preflight.types.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -71,7 +72,6 @@ import {
   resolveSchemaMigrationBackupTables,
   resolveSchemaMigrationIntegrityCheck,
 } from "../state/schema-migration-backup-scope.js";
-import { resolveSchemaMigrationIntegrityTables } from "../state/schema-migration-integrity-tables.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
 import { recordDoctorMigrationBackups } from "./doctor-migration-backup-artifacts.js";
@@ -334,24 +334,17 @@ export async function backupDoctorMigrationDatabases(params: {
       integrityChecks,
     });
   };
-  // An automatic migration that validates session_windows preserves orphan windows to a backup and
-  // removes them, with targeted foreign-key checks instead of a live scan.
+  // Backup verification checks the foreign keys a migration validates, so the migration's orphan
+  // window repair runs first. A quarantined store stays untouched until checked Doctor recovery.
   const orphanTargets = (params.check ? [] : (params.agentDatabaseTargets ?? [])).filter(
     (target) => {
       const migration = params.pendingMigrations?.find((entry) => entry.path === target.path);
       if (
         migration?.kind !== "agent" ||
-        // Older sources lack session_windows/session_nodes; the repair owner skips them too.
-        migration.foundVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION - 1 ||
-        !resolveSchemaMigrationIntegrityTables({
+        !sessionWindowOrphansBlockMigration({
           ...migration,
           versionMigrationOnly: params.versionMigrationsOnly,
-        }).includes("session_windows")
-      ) {
-        return false;
-      }
-      // A quarantined store stays untouched until checked Doctor recovery.
-      if (
+        }) ||
         readOpenClawDatabaseQuarantineFailure("agent", target.path, {
           env: params.env,
           fresh: true,
@@ -360,13 +353,7 @@ export async function backupDoctorMigrationDatabases(params: {
         return false;
       }
       using database = openNodeSqliteDatabase(target.path, { readOnly: true });
-      return (
-        /* sqlite-allow-raw -- Read-only orphan probe before doctor maintenance. */ database
-          .prepare(
-            `SELECT 1 FROM session_windows w LEFT JOIN session_nodes n ON n.session_key = w.session_key WHERE n.session_key IS NULL LIMIT 1`,
-          )
-          .get() !== undefined
-      );
+      return hasSessionWindowOrphans(database);
     },
   );
   const orphanChanges =

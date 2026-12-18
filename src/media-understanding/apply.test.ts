@@ -538,6 +538,21 @@ describe("applyMediaUnderstanding", () => {
     expect(ctx.Transcript).toBe("fallback transcript");
   });
 
+  it("marks only really transcribed audio as transcribed", async () => {
+    const ctx = await createAudioCtx({ fileName: "voice.ogg" });
+    await applyAudio(ctx, "spoken note");
+    expect(ctx.media?.[0]?.transcribed).toBe(true);
+
+    const { MediaUnderstandingSkipError } =
+      await import("../../packages/media-understanding-common/src/errors.js");
+    const tiny = await createAudioCtx({ fileName: "tiny.ogg" });
+    await applyAudio(tiny, async () => {
+      throw new MediaUnderstandingSkipError("tooSmall", "audio too small");
+    });
+    expect(tiny.Transcript).toBeTruthy();
+    expect(tiny.media?.[0]?.transcribed).not.toBe(true);
+  });
+
   it("skips audio STT for attachments marked transcribed by channel preflight", async () => {
     const transcribeAudio = vi.fn(async () => ({ text: "duplicate transcript" }));
     const ctx = await createAudioCtx({ fileName: "voice.ogg", body: "preflight transcript" });

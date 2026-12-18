@@ -150,8 +150,6 @@ export function createPageState(
     chatSending: false,
     chatDisplayedLeafEntryId: undefined as string | null | undefined,
     chatBranches: [],
-    chatBranchesSessionKey: null,
-    chatBranchesConnectionEpoch: null,
     chatReplyTarget: null,
     senderAgentAvatars: undefined,
     chatAvatarUrl: null,
@@ -283,7 +281,7 @@ export function createPageState(
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });
   };
   state.handleChatScroll = (event) => handleChatScroll(state, event);
-  state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
+  state.handleChatDraftChange = (...args) => handleChatDraftChange(state, ...args);
   state.handleChatInputHistoryKey = createInputHistoryNavigation(state, context.gateway);
   initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(
@@ -322,7 +320,12 @@ export function createPageState(
       context,
       {
         connected: state.connected,
-        directComposerSend: messageOverride === undefined && options === undefined,
+        directComposerSend:
+          messageOverride === undefined &&
+          (options === undefined ||
+            (options.dictationAudio !== undefined &&
+              !options.followUpMode &&
+              !options.onOutboxAdmitted)),
         message,
         hasAttachments: state.chatAttachments.length > 0,
         isCommand,
@@ -332,7 +335,7 @@ export function createPageState(
     return handleSendChat(
       state,
       messageOverride,
-      onOutboxAdmitted ? { onOutboxAdmitted } : options,
+      onOutboxAdmitted ? { ...options, onOutboxAdmitted } : options,
       submissionAction,
     );
   };
@@ -579,7 +582,14 @@ export function createPageState(
   state.handleCloseImage = () => {
     invalidateImageLightbox(state);
   };
-  projectChatFields(chatHistoryRequests(state), ["historyLoad", "acceptedHistory", "branchQuery"]);
+  // Accepting a new client must republish its rows even when their bytes match
+  // the previous client's retained branch list.
+  projectChatFields(chatHistoryRequests(state), [
+    "historyLoad",
+    "acceptedHistory",
+    "branchQuery",
+    "branchDataScope",
+  ]);
   {
     let value = state.chatQueue;
     const queue = projectSource(state, {

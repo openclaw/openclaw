@@ -4,6 +4,7 @@ import { en } from "./en.ts";
 const enChatMessageMetadata = {
   chat: {
     messages: {
+      dictationAudioSent: "Dictated · Audio sent with transcript",
       attachedContext: {
         label: "Context attached",
         captured: "Captured when this message was sent.",
@@ -25,6 +26,7 @@ const enChatMessageMetadata = {
         unavailable: "No excerpt available.",
         open: "Open source",
       },
+      copyMessageText: "Copy message text",
       copySelection: en.chat.messages.copySelection,
       viaSource: "via {source}",
       sourceKinds: { web: "Web", cli: "CLI", terminal: "TUI", app: "App", rpc: "RPC" },
@@ -90,10 +92,12 @@ const enChatMessageMetadata = {
       contextFor: "Message context for {timestamp}",
     },
     systemNotice: {
+      commandDenied: "Command denied with the note “{note}”",
+      commandAllowed: "Command approved with the note “{note}”",
       modelChanged: "Model changed from {from} to {to}.",
       contextHandoff: "Context handoff {from} → {to}",
       contextHandoffDone: "Context handoff done",
-      contextHandoffDoneTokens: "Context handoff done · {before} → {after} tokens",
+      contextHandoffSizes: "{before} → {after} tokens",
       contextHandoffRestored: "Returned to selected model",
       idleCompacted: "Idle compacted",
       idleCompactedTokens: "Idle compacted · {before} → {after} tokens",
@@ -112,16 +116,6 @@ const enChatMessageMetadata = {
         unknownRisk: "unknown",
         noRationale: "No rationale was provided.",
       },
-      automationRecovery: {
-        label: "System · automation recovery",
-        summary: "Automation failed.",
-      },
-      gatewayRestarted: {
-        label: "System · Gateway restarted",
-      },
-      claudeCliTaskNotification: {
-        label: "System · background task",
-      },
     },
   },
 } satisfies TranslationMap;
@@ -129,13 +123,9 @@ const enChatMessageMetadata = {
 export const registerChatMessageMetadataEnglish = Object.assign(
   () => {
     Object.assign(en.chat.messages, enChatMessageMetadata.chat.messages);
-    const { guardian, automationRecovery, gatewayRestarted, claudeCliTaskNotification, ...labels } =
-      enChatMessageMetadata.chat.systemNotice;
+    const { guardian, ...labels } = enChatMessageMetadata.chat.systemNotice;
     Object.assign(en.chat.systemNotice, labels);
     Object.assign(en.chat.systemNotice.guardian, guardian);
-    Object.assign(en.chat.systemNotice.automationRecovery, automationRecovery);
-    Object.assign(en.chat.systemNotice.gatewayRestarted, gatewayRestarted);
-    Object.assign(en.chat.systemNotice.claudeCliTaskNotification, claudeCliTaskNotification);
   },
   { catalog: enChatMessageMetadata },
 );

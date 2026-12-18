@@ -634,6 +634,17 @@ export class MemoryIndexDatabase {
     );
   }
 
+  restoreFileProvenance(
+    input: MemoryPublicationOperations["source.restoreFileProvenance"]["input"],
+    assertCurrent: () => void,
+  ) {
+    return this.withSourceMutation(() =>
+      this.settlePublication(() =>
+        this.executePublication({ type: "source.restoreFileProvenance", input }, assertCurrent),
+      ),
+    );
+  }
+
   refreshSourceState(
     input: MemoryPublicationOperations["source.refresh"]["input"],
     assertCurrent: () => void,

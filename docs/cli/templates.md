@@ -86,16 +86,42 @@ failed import.
 
 ## Create with an agent
 
-Ask the agent, “create a new template from this agent.” The bundled
-`create-template` skill prepares a private draft and opens review in the same
-conversation. It does not publish, return a review link, or create a session.
-Review requires an administrator Control UI connection and a workspace on the
-Gateway host; otherwise the proposal stays private.
+Choose **Create template** from an agent's sidebar menu, or ask the agent to
+save itself as a template. OpenClaw prepares a private draft in the same
+conversation. Review requires an administrator connection and a workspace on the
+Gateway host.
 
-The agent checks its instructions, avatar, skills, plugins, and active scheduled
-automations, chooses what to include (paused routines stay behind), writes the
-instructions a new owner needs, and opens the private review card. Nothing is
-published unless you choose **Publish**.
+The copy keeps the exact text of the agent's startup instructions, its
+`scripts/` folder, eligible workspace skills with supporting files, exact
+published dependency versions, and the full instructions of active, portable
+scheduled jobs. Public templates list scripts under **Optional scripts**;
+recipients review and turn on each one in Agent Files. Conversations, memory,
+`USER.md`, hidden files, and ordinary project files stay behind. Review flags
+omitted binary files. Check the copied text for personal details before
+publishing.
+
+Portable MCP connections keep their endpoint or command, arguments, tool filters,
+and timeouts. Templates include only the names of environment variables and HTTP
+headers; recipients supply the values. OpenClaw warns when it skips unsupported
+names or arguments, local scripts, packages without exact versions, or remote
+non-HTTPS connections.
+
+**Create template** keeps portable active routines, including those added from a
+template, and skips `HEARTBEAT.md` because importing it starts a new check. It
+warns when it drops delivery or can't preserve a schedule, run condition, or
+specific chat, and skips routines with active hours, an idle-only requirement,
+an empty-scratch check, a per-job tool limit, or a custom delay.
+
+Templates use five-field cron schedules; a leading `0` seconds field is dropped.
+The draft records the schedule's time zone (falling back to the source host's),
+and **Add** uses the adding device's time zone when available, so a 9 a.m.
+routine runs at 9 a.m. there.
+
+For an allowlist of `*` or a Coding, Messaging, or Full profile without an
+explicit allowlist, the copy lists the built-in tools by name and keeps denials
+and workspace-only file access. Extra tools are included only when the agent
+specifies a profile; an inherited profile omits them with a warning. The
+receiving host still applies its own tool policy.
 
 You can also describe a Template that is not this agent, for example “create a
 new template that uses a video plugin and, each morning at 3am, makes a short
@@ -107,23 +133,22 @@ the person adding it must supply, such as a repository or time zone, are asked b
 its first-run [`BOOTSTRAP.md`](/cli/templates#author-locally), which updates the
 declared automation and enables it after they agree.
 
-The optional **Create Template** action in an agent's sidebar row menu runs the
-same skill in that agent's main chat.
-
 Select **Preview** on the draft card to inspect the exact archive files and
 declared requirements. Review is read-only; to change anything, ask the agent to
 revise the proposal, then review again. The display name, ClawHub package slug,
-and publisher are separate identities. The package contains only newly authored
-content, not the source workspace, memories, or conversations. Known private
-paths and credential-like text are rejected; review the rest for personal facts.
+and publisher are separate identities. A described Template includes only the
+files authored for that proposal. Known private paths and credential-like text
+are rejected; review the rest for personal facts.
 
-A proposal may name one avatar image in the agent's workspace: a PNG, JPEG, GIF,
-WebP, or self-contained SVG of at most 2 MiB whose contents match its extension.
-OpenClaw re-encodes it as a PNG of at most 512 pixels and 512 KiB, without the
-original metadata, stored as `assets/icon.png` (the ClawHub listing icon) and
-mapped to `avatars/avatar.png` for each created agent. Links and paths outside
-the workspace are refused. An unusable image fails review; ask the agent to
-remove it to publish without an avatar. Changing the image requires a fresh review.
+Review shows the agent's local or embedded portrait on the card; OpenClaw never
+fetches a remote portrait, and the original stays on the source computer. It
+must be a PNG, JPEG, GIF, WebP, or self-contained SVG of at most 2 MiB whose
+contents match its extension. OpenClaw re-encodes it as a PNG of at most 512
+pixels and 512 KiB, without the original metadata, stored as `assets/icon.png`
+(the ClawHub listing icon) and mapped to `avatars/avatar.png` for each created
+agent. Links and paths outside the workspace are refused. An unusable image
+fails review; ask the agent to remove it to publish without an avatar. Changing
+the image requires a fresh review.
 
 If you are signed out of ClawHub, select **Sign in** on the card, select **Copy &
 open ClawHub**, paste the code, and approve. Cancelling or letting sign-in expire
@@ -311,15 +336,16 @@ agent's main conversation, while `isolated` runs in a separate session.
 Declared automations start with no channel delivery; Add ignores `delivery`.
 Configure channel delivery in the automation's settings after Add.
 
-Environment values remain unresolved references; never package credentials.
+Use environment references such as `API_KEY: "${API_KEY}"`. For remote MCP servers, list required headers with `headerInputs: [Authorization]`. Older strict readers reject this optional field. Add leaves new headers blank. Fill them in under **Settings → MCP**.
 Shared plugins and MCP servers must match existing declarations exactly or Add
 reports the conflict without replacing them. An MCP server's `timeout` and
 `connectTimeout` are in seconds; Add stores and compares them as
 `requestTimeoutMs` and `connectionTimeoutMs` in milliseconds. Plugin and skill
-trust warnings require explicit consent. If a declared plugin still needs setup,
-a referenced environment variable is missing, or an OAuth MCP server is not
-authorized, Add creates the automations disabled. Connect the requirement, then
-enable the jobs; Add does not enable them later.
+trust warnings require explicit consent. Automations are assigned to the new
+agent. They start paused if a plugin needs setup or a required environment
+variable, HTTP header, or MCP OAuth authorization is missing; schedules, prompts,
+and imported scratch are kept. After setup, enable the jobs in the agent's
+automation controls; Add does not enable them later.
 
 A package may declare `agent.heartbeat` in `CLAW.md` or include
 `HEARTBEAT.md`. Add converts those inputs into ordinary interval automations

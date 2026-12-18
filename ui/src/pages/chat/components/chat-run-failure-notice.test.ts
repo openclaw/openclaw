@@ -144,6 +144,17 @@ it("preserves a saved rate-limit model name before the catalog is available", ()
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
+it("does not offer to continue a request that cannot fit even without the recording", () => {
+  drawNotice(
+    failureWith("Request failed", {
+      cause: { provider: "fixture", providerRuntimeFailureKind: "dictation_context_too_large" },
+    }),
+    { failureActionsRunId: "run-a", onRetryRun: vi.fn() },
+  );
+  expect(part("title")?.textContent).toContain("too large even without audio");
+  expect(part("retry")).toBeNull();
+});
+
 it("shows the provider's reason under classified and unclassified failures", () => {
   const detail = "Upstream provider openai returned 429: Rate limit reached";
   const summary = `⚠️ The AI service is having trouble.\n\nError details: ${detail}`;
@@ -213,7 +224,11 @@ it("renders a cached fallback failure without mounting raw diagnostics or a focu
 it("preserves a curated legacy title without rendering its diagnostic tail", () => {
   const title = "The session ended before the reply was saved.";
   const item = failure(title + "\n  at synthetic stack frame");
-  drawNotice({ ...item, runError: { ...item.runError, summaryAsTitle: true } });
+  drawNotice(
+    { ...item, runError: { ...item.runError, summaryAsTitle: true } },
+    { failureActionsRunId: item.runError.runId, onRetryRun: vi.fn() },
+  );
+  expect(part("retry")).toBeNull();
   expect(part("title")?.textContent).toBe(title);
   expect(container.textContent?.trim()).toBe(title);
   expect(query(disclosureTarget)).toBeNull();

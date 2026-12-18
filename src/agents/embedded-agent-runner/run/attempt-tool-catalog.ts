@@ -81,6 +81,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       : undefined;
   const restorePinPlacement = (tools: AnyAgentTool[]) => {
     const definitions = catalogRef?.current ? readToolPin?.() : undefined;
+    if (catalogRef) {
+      // A saved listing is complete. The initial preferred MCP subset is not.
+      catalogRef.hasSessionToolListing = definitions !== undefined;
+    }
     let names: Set<string> | undefined;
     legacyRefusalAliases = readReservations?.(tools);
     let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
@@ -511,7 +515,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
                 (next.has(entry.name)
                   ? !entry.directVisible
                   : entry.directVisible &&
-                    getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined),
+                    (catalogRef.hasSessionToolListing ||
+                      getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined)),
           );
         }
       }

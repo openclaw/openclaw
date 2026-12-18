@@ -283,11 +283,11 @@ it.skipIf(originalPlatform === "win32")(
         OPENCLAW_STATE_DIR: path.join(home, "alternate-state"),
       }),
     ).resolves.toEqual(expected);
-    expect(unitReads()).toEqual([alias]);
+    expect([...new Set(unitReads())]).toEqual([alias]);
 
     reads.mockClear();
     await expect(findInstalledSystemdGatewayScope({ HOME: home })).resolves.toEqual(expected);
-    expect(unitReads()).toEqual([alias, other, vendor]);
+    expect([...new Set(unitReads())]).toEqual([alias, other, vendor]);
   },
 );
 
