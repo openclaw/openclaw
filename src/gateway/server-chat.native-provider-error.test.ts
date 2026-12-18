@@ -173,7 +173,8 @@ it("preserves the recognized usage-limit code and deadline through deferred chat
       rateLimitResetAt: 1_800_000_037_000,
     },
   });
-  expect(payload?.errorMessage).not.toContain(code);
+  expect(payload).not.toHaveProperty("errorMessage");
+  expect(payload?.suppressErrorNotice).toBe(true);
 });
 
 it("preserves exhausted context-budget guidance in live chat, Details, history, and channel replies", async () => {

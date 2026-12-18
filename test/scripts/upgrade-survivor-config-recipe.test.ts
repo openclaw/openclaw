@@ -464,3 +464,11 @@ esac
     },
   );
 });
+
+it.each(["2026.9.37", "2026.10.35", "2026.12.14"])(
+  "keeps the ordinary published config recipe for saved notices at %s",
+  (version) => {
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE", "manual");
+    expect(baselineSteps("saved-notice-history", version)).toEqual(baselineSteps("base", version));
+  },
+);

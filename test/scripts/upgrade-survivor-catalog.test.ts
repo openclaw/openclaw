@@ -8,6 +8,14 @@ import {
 
 const scenarios = { scenarios: ["base"], assertionOnlyScenarios: ["codex-allowlist-survival"] };
 describe("inert upgrade-survivor catalog", () => {
+  it("keeps saved-notice proof opt-in and harness-owned", () => {
+    expect(parseUpgradeSurvivorScenarios("saved-notice-history")).toEqual(["saved-notice-history"]);
+    expect(isTrustedHarnessOwnedUpgradeSurvivorScenario("saved-notice-history")).toBe(true);
+    for (const aggregate of ["reported-issues", "far-reaching"]) {
+      expect(parseUpgradeSurvivorScenarios(aggregate)).not.toContain("saved-notice-history");
+    }
+  });
+
   it("runs manual boot plugin convergence against resolved published baselines when selected", () => {
     const scenario = "boot-plugin-convergence";
     expect(parseUpgradeSurvivorScenarios(scenario)).toEqual([scenario]);

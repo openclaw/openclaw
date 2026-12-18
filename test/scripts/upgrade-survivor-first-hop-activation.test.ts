@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
   assertActivatedFirstHop,
+  assertCompletedFirstHopMaintenance,
   assertPreparedFirstHop,
   snapshotServingPackage,
 } from "../../scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs";
@@ -162,3 +163,35 @@ it.each(["writable", "blocked", "not-requested"] as const)(
     }
   },
 );
+
+it("requires completed maintenance for the original successful run without owed work", () => {
+  const prepared = preparedRun();
+  const status = {
+    lastRun: {
+      ...prepared,
+      phase: "finished",
+      status: "succeeded",
+      steps: [{ step: "plugins", status: "completed" }],
+    },
+    owedSteps: [],
+  };
+  expect(() => assertCompletedFirstHopMaintenance(prepared, status)).not.toThrow();
+  for (const change of [
+    { runId: "other-update" },
+    { phase: "activating" },
+    { status: "failed" },
+    { steps: [{ step: "plugins", status: "failed" }] },
+    { steps: [{ step: "plugins", status: "in_progress" }] },
+    { steps: [...status.lastRun.steps, { step: "finalize:owed:plugins", status: "skipped" }] },
+  ]) {
+    expect(() =>
+      assertCompletedFirstHopMaintenance(prepared, {
+        ...status,
+        lastRun: { ...status.lastRun, ...change },
+      }),
+    ).toThrow();
+  }
+  expect(() =>
+    assertCompletedFirstHopMaintenance(prepared, { ...status, owedSteps: [{ id: "plugins" }] }),
+  ).toThrow("still owes work");
+});

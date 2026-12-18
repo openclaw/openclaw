@@ -862,6 +862,48 @@ describe("scripts/lib/docker-e2e-plan", () => {
     }
   });
 
+  it.each(["2026.9.37", "2026.10.35", "2026.12.14"])(
+    "plans exactly one trusted saved-notice cell against a frozen target at %s",
+    (baseline) => {
+      const scenario = "saved-notice-history";
+      const plan = planFor({
+        selectedLaneNames: ["published-upgrade-survivor"],
+        upgradeSurvivorBaselines: baseline,
+        upgradeSurvivorScenarios: scenario,
+        upgradeSurvivorTargetRoot: tempDirs.make("notice-frozen-target-"),
+        allowFrozenTargetScenarioOmissions: false,
+        liveMode: "skip",
+      });
+      expect(plan.lanes.map(summarizeLane)).toEqual([
+        publishedUpgradeSurvivorLane(
+          `published-upgrade-survivor-${baseline}-${scenario}`,
+          `openclaw@${baseline}`,
+          scenario,
+        ),
+      ]);
+      expect(plan.omittedUnsupportedLanes).toEqual([]);
+      expect(plan.credentials).toEqual([]);
+      expect(plan.requiredPrepublishPluginPackages).toEqual([
+        "@openclaw/codex",
+        "@openclaw/discord",
+        "@openclaw/whatsapp",
+      ]);
+    },
+  );
+
+  it.each([undefined, "latest", "2026.12.15", "2026.12.14 2026.12.15"])(
+    "refuses unsupported saved-notice baselines instead of planning zero or partial proof: %s",
+    (baselines) => {
+      expect(() =>
+        planFor({
+          selectedLaneNames: ["published-upgrade-survivor"],
+          upgradeSurvivorBaselines: baselines,
+          upgradeSurvivorScenarios: "saved-notice-history",
+        }),
+      ).toThrow("exact source-bound baseline");
+    },
+  );
+
   it("plans the plugin publication cell as a bare npm service lane", () => {
     const plan = planFor({ selectedLaneNames: ["published-driver-plugin-publication"] });
     expect(plan.lanes).toHaveLength(1);

@@ -10,6 +10,12 @@ export const UPGRADE_SURVIVOR_ASSERTION_SCENARIOS = Object.freeze([
 export const MINIMUM_UPGRADE_SURVIVOR_BASELINE = "2026.6.1";
 export const CUSTOM_PLUGIN_SIBLINGS_BASELINE = "openclaw@2026.9.4";
 
+export const FAILURE_HISTORY_SOURCES = {
+  "2026.9.37": "81da850122080b7187816ab70f145f3bc9e5efff",
+  "2026.10.35": "eff307fab400f14a0021b55edf63401d748cd5a7",
+  "2026.12.14": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+};
+
 const PACKAGE_RECOVERY_BASELINES = ["openclaw@2026.9.8", "openclaw@2026.9.9"];
 export function isPackageRecoveryScenario(scenario) {
   return (
@@ -42,6 +48,7 @@ const scenarioMinimumBaselines = new Map([
 ]);
 
 const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
+  "saved-notice-history",
   "git-release",
   "pnpm-first-hop",
   "release-update",
@@ -63,6 +70,7 @@ export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
 
 const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
   (scenario) =>
+    scenario !== "saved-notice-history" &&
     scenario !== "abandoned-update" &&
     scenario !== "boot-plugin-convergence" &&
     scenario !== "git-release" &&
@@ -232,6 +240,9 @@ function comparePublishedReleaseVersion(a, b) {
 }
 
 export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec) {
+  if (scenario === "saved-notice-history") {
+    return Object.hasOwn(FAILURE_HISTORY_SOURCES, (baselineSpec ?? "").replace(/^openclaw@/u, ""));
+  }
   if (scenario === "git-release") {
     return ["openclaw@2026.11.12", "openclaw@2026.11.13", "openclaw@2026.12.1-beta.2"].includes(
       baselineSpec,

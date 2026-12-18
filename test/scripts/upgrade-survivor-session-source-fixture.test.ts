@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  assertLegacyFailureHistory,
   assertLegacySessionSourceDisposition,
+  seedLegacyFailureHistory,
   recordLegacySessionSources,
 } from "../../scripts/e2e/lib/upgrade-survivor/session-source-fixture.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -88,3 +90,59 @@ it.each([
     expect(fixture.check).not.toThrow();
   }
 });
+
+it.each([
+  ["2026.9.37", 2],
+  ["2026.10.35", 2],
+  ["2026.12.14", 6],
+] as const)(
+  "keeps the exact base notice fixtures under their declared scenario at %s",
+  (version, count) => {
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE", "1");
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND", "tarball");
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION", version);
+    const fixtures = ["base", "saved-notice-history"].map((scenario) => {
+      const root = dirs.make("survivor-notices-");
+      const sessions = path.join(root, "agents/main/sessions");
+      fs.mkdirSync(sessions, { recursive: true });
+      fs.writeFileSync(path.join(sessions, "sessions.json"), "{}");
+      vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_SCENARIO", scenario);
+      vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT", root);
+      seedLegacyFailureHistory(root);
+      assertLegacyFailureHistory(root, "baseline");
+      const file = path.join(root, "saved-notice-fixture.json");
+      const fixture = JSON.parse(fs.readFileSync(file, "utf8"));
+      expect(fixture.scenario).toBe(scenario);
+      expect(fixture.cases).toHaveLength(count);
+      expect(
+        Object.keys(JSON.parse(fs.readFileSync(path.join(sessions, "sessions.json"), "utf8"))),
+      ).toHaveLength(count);
+      const transcripts = fs
+        .readdirSync(sessions)
+        .filter((name) => name.endsWith(".jsonl"))
+        .sort()
+        .map((name) => fs.readFileSync(path.join(sessions, name), "utf8"));
+      fs.writeFileSync(file, JSON.stringify({ ...fixture, cases: fixture.cases.slice(1) }));
+      expect(() => assertLegacyFailureHistory(root, "baseline")).toThrow("fixture cases");
+      return transcripts;
+    });
+    expect(fixtures[1]).toEqual(fixtures[0]);
+  },
+);
+
+it.each([
+  ["2026.12.15", "1", "tarball"],
+  ["2026.12.14", "0", "tarball"],
+  ["2026.12.14", "1", "npm"],
+])(
+  "refuses a dedicated notice seed rather than silently skipping %s/%s/%s",
+  (version, published, kind) => {
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION", version);
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE", published);
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND", kind);
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_SCENARIO", "saved-notice-history");
+    expect(() => seedLegacyFailureHistory("unused")).toThrow("source-bound published baseline");
+    vi.stubEnv("OPENCLAW_UPGRADE_SURVIVOR_SCENARIO", "base");
+    expect(() => seedLegacyFailureHistory("unused")).not.toThrow();
+  },
+);

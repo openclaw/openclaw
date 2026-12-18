@@ -118,6 +118,20 @@ export async function waitForUpdateActivation(stateDir, runId, settledFile) {
   assert.fail("release update did not finish");
 }
 
+export function assertCompletedFirstHopMaintenance(prepared, status) {
+  assert.equal(status.lastRun?.runId, prepared.runId, "maintenance settled a different update");
+  assertTerminalUpdateReceipt(status.lastRun, "succeeded");
+  assert.equal(status.lastRun.steps?.find((step) => step.step === "plugins")?.status, "completed");
+  assert.deepEqual(status.owedSteps ?? [], [], "first-hop maintenance still owes work");
+  assert.deepEqual(
+    status.lastRun.steps.filter(
+      (step) => step.step.startsWith("finalize:owed:") && step.status === "skipped",
+    ),
+    [],
+    "first-hop receipt deferred work",
+  );
+}
+
 export function assertActivatedFirstHop(prepared, settled, probe, candidate, trial) {
   const serving = probe.targets.find((entry) => entry.url === "ws://127.0.0.1:18789");
   assert.equal(serving?.connect.ok, true, "prepared Gateway must answer authenticated RPC");
@@ -147,7 +161,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     assertActivatedFirstHop(prepared, settled, read(args[2]), candidate, read(args[4]));
     write(args[6], settled);
     write(args[5], { status: "passed", runId: prepared.runId, version: candidate.version });
+  } else if (command === "maintenance") {
+    assertCompletedFirstHopMaintenance(read(args[0]), read(args[1]));
   } else {
-    throw new Error("Expected snapshot, prepared, wait, or activated first-hop assertion mode");
+    throw new Error(
+      "Expected snapshot, prepared, wait, activated, or maintenance first-hop assertion mode",
+    );
   }
 }

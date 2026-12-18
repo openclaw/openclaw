@@ -10,6 +10,7 @@ import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
 } from "../../../lib/sqlite-transcript-payload.mjs";
+import { FAILURE_HISTORY_SOURCES } from "../../../lib/upgrade-survivor-policy.mjs";
 import { readDatabase } from "./observations.mjs";
 
 function captureLegacySessionSources(stateDir) {
@@ -97,20 +98,21 @@ export function assertLegacySessionSourceDisposition(legacyStorePath, source) {
   }
 }
 
-const FAILURE_HISTORY_SOURCES = {
-  "2026.9.37": "81da850122080b7187816ab70f145f3bc9e5efff",
-  "2026.10.35": "eff307fab400f14a0021b55edf63401d748cd5a7",
-  "2026.12.14": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
-};
-
 function failureHistoryVersion() {
   const version = process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION;
-  return process.env.OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE === "1" &&
-    process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO === "base" &&
+  const scenario = process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO;
+  const enabled =
+    process.env.OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE === "1" &&
+    (scenario === "base" || scenario === "saved-notice-history") &&
     process.env.OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND === "tarball" &&
-    Object.hasOwn(FAILURE_HISTORY_SOURCES, version ?? "")
-    ? version
-    : undefined;
+    Object.hasOwn(FAILURE_HISTORY_SOURCES, version ?? "");
+  if (scenario === "saved-notice-history") {
+    assert(
+      enabled,
+      "saved-notice-history requires a source-bound published baseline and candidate tarball",
+    );
+  }
+  return enabled ? version : undefined;
 }
 
 function failureHistoryArtifact(name) {
@@ -120,6 +122,7 @@ function failureHistoryArtifact(name) {
 }
 
 function writeFailureHistoryArtifact(name, value) {
+  value = { scenario: process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO, ...value };
   fs.writeFileSync(failureHistoryArtifact(name), `${JSON.stringify(value, null, 2)}\n`, {
     mode: 0o600,
   });
@@ -127,6 +130,7 @@ function writeFailureHistoryArtifact(name, value) {
 
 function readFailureHistoryFixture() {
   const fixture = JSON.parse(fs.readFileSync(failureHistoryArtifact("fixture"), "utf8"));
+  assert.equal(fixture.scenario, process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO);
   assert.equal(fixture.baselineVersion, failureHistoryVersion());
   assert.equal(fixture.sourceCommit, FAILURE_HISTORY_SOURCES[fixture.baselineVersion]);
   assert.deepEqual(
@@ -594,7 +598,7 @@ export function assertLegacyFailureHistoryRpc([packageRoot]) {
     OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
     OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION: failureHistoryVersion(),
     OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE: "1",
-    OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: "base",
+    OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO,
     OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND: "tarball",
   });
   for (const stage of ["reader-setup", "reader-history"]) {
@@ -624,7 +628,7 @@ export function assertLegacyFailureHistoryRpc([packageRoot]) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    assert(failureHistoryVersion(), "Saved-notice reader requires an exact pinned base cell");
+    assert(failureHistoryVersion(), "Saved-notice reader requires an exact source-bound cell");
     const [stage, packageRoot] = process.argv.slice(2);
     if (stage === "reader-setup") {
       await prepareFailureHistoryReader(packageRoot);

@@ -255,6 +255,21 @@ if [ "$SCENARIO" = "mobile-pairing-reconnect" ] && [ "${OPENCLAW_UPGRADE_SURVIVO
   echo "mobile-pairing-reconnect requires OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1" >&2
   exit 1
 fi
+if [ "$SCENARIO" = "saved-notice-history" ]; then
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ] ||
+    [ "${OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE:-current}" != current ] ||
+    [ "$UPDATE_RESTART_MODE" != manual ] || [ "$ROOT_MANAGED_VPS" != "0" ] || [ "$LIVE_ENABLED" != "0" ]; then
+    echo "saved-notice-history requires a published baseline, current tarball, isolated manual restart, and no live provider" >&2
+    exit 1
+  fi
+  node --input-type=module - "$BASELINE_SPEC" "$HARNESS_ROOT_DIR/scripts/lib/upgrade-survivor-policy.mjs" <<'NODE'
+import { pathToFileURL } from "node:url";
+const { supportsUpgradeSurvivorScenarioAtBaseline } = await import(pathToFileURL(process.argv[3]).href);
+if (!supportsUpgradeSurvivorScenarioAtBaseline("saved-notice-history", process.argv[2])) {
+  throw new Error("saved-notice-history requires an exact source-bound baseline");
+}
+NODE
+fi
 if [ "$SCENARIO" = "boot-plugin-convergence" ] && {
   [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ] ||
     [ "$UPDATE_RESTART_MODE" != "manual" ] ||

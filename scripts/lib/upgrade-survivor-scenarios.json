@@ -2,6 +2,7 @@
   "oldestSupportedBaseline": null,
   "scenarios": [
     "base",
+    "saved-notice-history",
     "pnpm-first-hop",
     "git-release",
     "release-update",

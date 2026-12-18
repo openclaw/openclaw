@@ -507,6 +507,15 @@ function expandUpgradeSurvivorBaselineLanes(
   baselineSpecs.forEach(assertSupportedUpgradeSurvivorBaselineSpec);
   const configuredScenarios = parseUpgradeSurvivorScenarios(rawScenarios);
   const requestedScenarios = configuredScenarios.length > 0 ? configuredScenarios : ["base"];
+  if (requestedScenarios.includes("saved-notice-history")) {
+    for (const spec of baselineSpecs.length > 0 ? baselineSpecs : [undefined]) {
+      if (!supportsUpgradeSurvivorScenarioAtBaseline("saved-notice-history", spec)) {
+        throw new Error(
+          `saved-notice-history requires an exact source-bound baseline: ${spec ?? "unset"}`,
+        );
+      }
+    }
+  }
   const supportedScenarios = filterUpgradeSurvivorScenariosForTarget(
     requestedScenarios,
     targetRoot,

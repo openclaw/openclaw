@@ -1706,7 +1706,7 @@ activate_pending_update() {
   if [ -n "${OPENCLAW_CLAWHUB_URL:-}" ]; then
     local maintenance_status=0
     await_resident_plugin_maintenance first-hop "$receipt" "${cli[@]}" || maintenance_status=$?
-    [ "$SCENARIO" != base ] || [ "$maintenance_status" -eq 0 ] || return "$maintenance_status"
+    { [ "$SCENARIO" != base ] && [ "$SCENARIO" != saved-notice-history ]; } || [ "$maintenance_status" -eq 0 ] || return "$maintenance_status"
   fi
 
   stop_gateway
@@ -1824,7 +1824,7 @@ update_candidate() {
   )
   local serving_before=""
   if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = 1 ] &&
-    [ "${SCENARIO:-}" = base ] && [ "$UPDATE_RESTART_MODE" = manual ]; then
+    { [ "${SCENARIO:-}" = base ] || [ "$SCENARIO" = saved-notice-history ]; } && [ "$UPDATE_RESTART_MODE" = manual ]; then
     local serving_root
     serving_root="$(realpath "$(package_root)")" || return "$?"
     serving_before="${update_json}.serving-before"
@@ -1921,6 +1921,12 @@ update_candidate() {
   if [ "$installed_version" != "$expected_version" ]; then
     echo "update did not leave the selected target installed: $installed_version (expected $expected_version)" >&2
     return 1
+  fi
+  if [ "$SCENARIO" = saved-notice-history ]; then
+    [ "$last_update_restart_route" = resident ] && [ "$update_outcome" = success ] || {
+      echo "saved-notice-history requires the original prepared and activated first hop" >&2
+      return 1
+    }
   fi
   serving_candidate_identity="$candidate_identity"
   if [ "$verify_restart" = "1" ]; then
@@ -2315,7 +2321,12 @@ NODE
 )" || return "$?"
     fi
     case "$state" in
-      completed) return 0 ;;
+      completed)
+        if [ "$SCENARIO" = saved-notice-history ]; then
+          node scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs maintenance \
+            "$receipt" "$status_json" || return "$?"
+        fi
+        return 0 ;;
       failed)
         echo "Resident plugin maintenance failed for the $hop update" >&2
         return 1
@@ -3100,7 +3111,7 @@ if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$baseline_version" = "2026.9.
   phase prepare-native-assignment-proof prepare_native_assignment_proof
 fi
 if [ "$CANDIDATE_KIND" = "tarball" ] && [ -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" ] &&
-  { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
+  { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "saved-notice-history" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
   phase candidate-package-identity node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs \
     candidate "$(package_root)" "$CANDIDATE_SPEC"
 fi
@@ -3224,7 +3235,7 @@ if [ "$native_assignment_enabled" = "1" ]; then
   phase assert-native-assignment-first-hop node scripts/e2e/lib/upgrade-survivor/native-assignments.mjs post-update "$candidate_version"
 fi
 if [ "$CANDIDATE_KIND" = "tarball" ] && [ -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" ] &&
-  { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
+  { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "saved-notice-history" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
   installed_identity_mode=installed
   [ "${resident_install:-0}" != 1 ] || installed_identity_mode=installed-resident
   phase installed-package-identity node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs \

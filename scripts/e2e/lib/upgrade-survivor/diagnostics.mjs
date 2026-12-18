@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
+import { FAILURE_HISTORY_SOURCES } from "../../../lib/upgrade-survivor-policy.mjs";
 import { parseJsonOutputValues } from "../json-output.mjs";
 import { publishedBackupRollback } from "./backup-rollback-summary.mjs";
 import { publishedNativeAssignments } from "./native-assignment-summary.mjs";
@@ -2187,9 +2188,21 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
         "update.json",
         "repair.json",
         "recovery-update.json",
-        ...(snapshot.scenario === "base" &&
-        ["2026.9.37", "2026.10.35", "2026.12.14"].includes(snapshot.baseline.version)
+        ...((snapshot.scenario === "base" || snapshot.scenario === "saved-notice-history") &&
+        Object.hasOwn(FAILURE_HISTORY_SOURCES, snapshot.baseline.version)
           ? savedNoticeLogs
+          : []),
+        ...(snapshot.scenario === "saved-notice-history"
+          ? [
+              "first-hop-plugin-status.json",
+              "first-hop-plugin-status.err",
+              "pending-activation.json",
+              "update.json.serving-before",
+              "update.json.trial",
+              "update.json.trial.after",
+              "update.json.status",
+              "update.json.settled",
+            ]
           : []),
         ...(snapshot.scenario === "custom-plugin-siblings" ? siblingRefusalLogs : []),
         ...(snapshot.scenario === "legacy-operator-state" ? backupRollbackLogs : []),

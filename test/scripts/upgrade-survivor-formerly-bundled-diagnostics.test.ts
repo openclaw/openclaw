@@ -94,3 +94,53 @@ it("does not publish an earlier attempt's Doctor logs when the next attempt fail
     readJson(path.join(published, "failure.json")).logs["formerly-bundled-doctor-doctor-fix.out"],
   ).toBeNull();
 });
+
+it("retains matching first-hop maintenance failure and redacts both status streams", () => {
+  const root = tempDirs.make("survivor-first-hop-maintenance-");
+  const artifacts = path.join(root, "artifacts");
+  mkdirSync(artifacts, { recursive: true });
+  const secret = `sk-proj-${"a".repeat(48)}`;
+  const runId = "fixture-first-hop-run";
+  writeFileSync(
+    path.join(artifacts, "first-hop-plugin-status.json"),
+    JSON.stringify(
+      {
+        lastRun: {
+          runId,
+          steps: [{ step: "plugins", status: "failed", detail: "fixture maintenance failure" }],
+        },
+        apiKey: secret,
+        padding: "bounded line".repeat(2000),
+      },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(
+    path.join(artifacts, "first-hop-plugin-status.err"),
+    `Error: fixture maintenance failure\napiKey=${secret}\n${"bounded line\n".repeat(2000)}`,
+  );
+  const captured = runProcess(
+    process.execPath,
+    [
+      path.resolve("scripts/e2e/lib/upgrade-survivor/diagnostics.mjs"),
+      "capture",
+      artifacts,
+      "update-candidate",
+      "1",
+    ],
+    { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
+  );
+  expect(captured.status, captured.stderr).toBe(0);
+  const published = path.join(root, "published");
+  publishDiagnostics(artifacts, published, redactSensitiveText);
+  const report = readJson(path.join(published, "failure.json"));
+  expect(report.logs["first-hop-plugin-status.json"]).toContain(runId);
+  expect(report.logs["first-hop-plugin-status.json"]).toContain('"status": "failed"');
+  for (const name of ["first-hop-plugin-status.json", "first-hop-plugin-status.err"]) {
+    expect(report.logs[name]).toContain("fixture maintenance failure");
+    expect(report.logs[name]).not.toContain(secret);
+    expect(Buffer.byteLength(JSON.stringify(report.logs[name]))).toBeLessThanOrEqual(16 * 1024);
+    expect(report.omissions[name]).toContain("truncated");
+  }
+});
