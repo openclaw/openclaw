@@ -42,6 +42,9 @@ export function resolveNodeIdFromCandidates(
   }
 
   let strongestMatches = nodes.filter((node) => node.nodeId === q);
+  if (strongestMatches.length === 0 && q.startsWith("ssh:")) {
+    throw new Error("unknown node");
+  }
   if (strongestMatches.length === 0) {
     strongestMatches = nodes.filter((node) => node.remoteIp === q);
   }

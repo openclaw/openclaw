@@ -87,7 +87,6 @@ export function applyToolAvailabilityDescriptions(tools: AnyAgentTool[]): AnyAge
       return replaceDescription(
         tool,
         describeExecTool({
-          parameters: tool.parameters,
           hasCronTool,
           hasProcessTool,
           autoReview: tool.description.includes(EXEC_AUTO_REVIEW_GUIDANCE),

@@ -1,45 +1,39 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
-import type { ExecToolConfig } from "../../../../src/config/types.tools.ts";
+import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
+import type { GatewayNodesConfig } from "../../../../src/config/types.gateway.ts";
 import { formatHostForUrl } from "../../../../src/infra/net/hostname.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { LearnMoreLink, SettingsSection } from "../../components/solid/settings-ui.tsx";
+import { LearnMoreLink } from "../../components/solid/settings-ui.tsx";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import { DeviceDisclosure } from "./view-shared.tsx";
 
-type Machine = NonNullable<ExecToolConfig["machines"]>[string] & { name: string };
+export type Machine = NonNullable<GatewayNodesConfig["ssh"]>[string] & { name: string };
 export const SSH_HELP = "https://docs.openclaw.ai/nodes/node-exec#ssh-machines";
 
-function machinesIn(config: Readonly<Record<string, unknown>>) {
-  const exec = asNullableRecord(asNullableRecord(config.tools)?.exec);
-  return Object.entries(asNullableRecord(exec?.machines) ?? {}).flatMap(([name, value]) => {
-    const saved = asNullableRecord(value);
-    return typeof saved?.host === "string" &&
-      typeof saved.user === "string" &&
-      typeof saved.port === "number"
-      ? [{ name, host: saved.host, user: saved.user, port: saved.port }]
-      : [];
-  });
+function machineIn(config: Readonly<Record<string, unknown>>, name: string): Machine | undefined {
+  const nodes = asNullableRecord(asNullableRecord(config.gateway)?.nodes);
+  const saved = asNullableRecord(asNullableRecord(nodes?.ssh)?.[name]);
+  return typeof saved?.host === "string" &&
+    typeof saved.user === "string" &&
+    typeof saved.port === "number"
+    ? { name, host: saved.host, user: saved.user, port: saved.port }
+    : undefined;
 }
 
 async function changeMachine(config: RuntimeConfigCapability, previous?: Machine, next?: Machine) {
   const saved = await config.patchFromSnapshot((base) => {
-    const machines = machinesIn(base);
+    const current = previous && machineIn(base, previous.name);
     if (
       previous &&
-      !machines.some(
-        (item) =>
-          item.name === previous.name &&
-          item.user === previous.user &&
-          item.host === previous.host &&
-          item.port === previous.port,
-      )
+      (current?.host !== previous.host ||
+        current.user !== previous.user ||
+        current.port !== previous.port)
     ) {
       return { error: t("devices.ssh.changed") };
     }
@@ -49,13 +43,13 @@ async function changeMachine(config: RuntimeConfigCapability, previous?: Machine
     }
     if (next) {
       const { name, ...settings } = next;
-      if (name !== previous?.name && machines.some((item) => item.name === name)) {
+      if (name !== previous?.name && machineIn(base, name)) {
         return { error: t("devices.ssh.duplicate") };
       }
       changes[name] = settings;
     }
     return {
-      options: { note: "Update SSH machines", raw: { tools: { exec: { machines: changes } } } },
+      options: { note: "Update SSH machines", raw: { gateway: { nodes: { ssh: changes } } } },
     };
   });
   if (!saved) {
@@ -193,12 +187,13 @@ export function SshMachineForm(props: {
   );
 }
 
-export function SshMachines(props: {
+export function SshNodeEntry(props: {
+  onEdit?: (machine: Machine) => void;
+  name: string;
   config?: RuntimeConfigCapability;
   saved: Record<string, unknown> | null;
 }) {
-  const machines = createMemo(() => machinesIn(props.saved ?? {}));
-  const [editing, setEditing] = createSignal<Machine | undefined>(undefined);
+  const entry = createMemo(() => machineIn(props.saved ?? {}, props.name));
   const [error, setError] = createSignal("");
   async function remove(machine: Machine, button: HTMLButtonElement) {
     const confirmed = await showConfirmDialog({
@@ -218,69 +213,65 @@ export function SshMachines(props: {
   }
   return (
     <>
-      <Show when={props.saved}>
-        <SettingsSection
-          title={t("devices.ssh.title")}
-          description={t(machines().length ? "devices.ssh.hint" : "devices.ssh.empty")}
-        >
-          <Show when={error()}>
-            <InlineAlert tone="danger" role="alert">
-              {error()}
-            </InlineAlert>
-          </Show>
-          <For each={machines()} keyed={(machine) => machine.name}>
-            {(item) => (
-              <DeviceDisclosure
-                setting={`tools.exec.machines.${item().name}`}
-                name={item().name}
-                meta={[
-                  `${item().user}@${formatHostForUrl(item().host)}${item().port === 22 ? "" : ":" + item().port}`,
-                ]}
-              >
-                <span class="settings-row__desc">
-                  {t("devices.ssh.example", { name: item().name })}
-                </span>
-                <div class="device-entry__actions">
-                  <button class="btn" onClick={() => setEditing(item())}>
-                    {t("devices.ssh.editAction")}
-                  </button>
-                  <button
-                    class="btn danger"
-                    disabled={!props.config}
-                    onClick={(event) => void remove(item(), event.currentTarget)}
-                  >
-                    {t("devices.inventory.removeAction")}
-                  </button>
-                </div>
-              </DeviceDisclosure>
-            )}
-          </For>
-        </SettingsSection>
-      </Show>
-      <Show when={editing()}>
-        {(machine) => (
-          <openclaw-modal-dialog
-            label={t("devices.ssh.edit")}
-            onModal-cancel={() => setEditing(undefined)}
-          >
-            <section class="oc-dialog device-pair-setup">
-              <header class="oc-dialog__header">
-                <h2 class="oc-dialog__title">{t("devices.ssh.edit")}</h2>
-                <IconButton
-                  icon="x"
-                  label={t("common.dismiss")}
-                  onClick={() => setEditing(undefined)}
-                />
-              </header>
-              <SshMachineForm
-                config={props.saved ? props.config : undefined}
-                machine={machine()}
-                close={() => setEditing(undefined)}
-              />
-            </section>
-          </openclaw-modal-dialog>
-        )}
-      </Show>
+      <DeviceDisclosure
+        setting={`gateway.nodes.ssh.${props.name}`}
+        name={props.name}
+        meta={[
+          entry()
+            ? `SSH · ${entry()!.user}@${formatHostForUrl(entry()!.host)}${entry()!.port === 22 ? "" : ":" + entry()!.port}`
+            : "SSH",
+        ]}
+      >
+        <Show when={entry()}>
+          {(item) => (
+            <>
+              <span class="settings-row__desc">
+                {t("devices.ssh.example", { name: item().name })}
+              </span>
+              <div class="device-entry__actions">
+                <button class="btn" onClick={() => props.onEdit?.(item())}>
+                  {t("devices.ssh.editAction")}
+                </button>
+                <button
+                  class="btn danger"
+                  disabled={!props.config}
+                  onClick={(event) => void remove(item(), event.currentTarget)}
+                >
+                  {t("devices.inventory.removeAction")}
+                </button>
+              </div>
+              <Show when={error()}>
+                <InlineAlert tone="danger" role="alert">
+                  {error()}
+                </InlineAlert>
+              </Show>
+            </>
+          )}
+        </Show>
+      </DeviceDisclosure>
     </>
+  );
+}
+
+export function SshEditor(props: {
+  config?: RuntimeConfigCapability;
+  saved: boolean;
+  machine: Machine;
+  close: () => void;
+}) {
+  return (
+    <openclaw-modal-dialog label={t("devices.ssh.edit")} onModal-cancel={() => props.close()}>
+      <section class="oc-dialog device-pair-setup">
+        <header class="oc-dialog__header">
+          <h2 class="oc-dialog__title">{t("devices.ssh.edit")}</h2>
+          <IconButton icon="x" label={t("common.dismiss")} onClick={() => props.close()} />
+        </header>
+        <SshMachineForm
+          config={props.saved ? props.config : undefined}
+          machine={props.machine}
+          close={() => props.close()}
+        />
+      </section>
+    </openclaw-modal-dialog>
   );
 }

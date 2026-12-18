@@ -118,6 +118,7 @@ gateway.controlUi.experimental.chatBubbles
 gateway.controlUi.experimental.composerPredictions.enabled
 gateway.controlUi.experimental.composerPredictions.model
 gateway.controlUi.sessionObserver
+gateway.nodes.ssh.*
 gateway.openclawId.enabled
 gateway.roles.default
 local.accent
@@ -238,7 +239,6 @@ talkPage.talkTranscription
 talkPage.triggerWords
 tools.codeMode.enabled
 tools.codeMode.executor
-tools.exec.machines.*
 tools.exec.node
 tools.media.audio.preferredModel
 tools.profile

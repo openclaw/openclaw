@@ -105,9 +105,6 @@ export function toolOperationLabel(
   const input = resolveToolCallInput(call.name, args);
   if (input.kind === "command") {
     const exec = name === "exec";
-    if (exec && args?.action === "list_machines") {
-      return t("chat.toolCards.sshMachines");
-    }
     if (typeof args?.command === "string" && args.command.trim()) {
       const target = exec && execTargetLabel(args, card.details);
       const key =

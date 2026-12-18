@@ -65,10 +65,12 @@ It does not copy your workspace or keep a shell open between calls.
 
 1. On the computer running OpenClaw, make sure its service account can sign in with an SSH key without a password prompt. Use a real host name or IP address. OpenClaw uses an isolated SSH configuration, so aliases from your personal SSH config do not apply.
 2. Verify the host key with the person who manages the machine. Add the verified key to the service account's `known_hosts`. If a key changes, verify the replacement before updating that file.
-3. As an admin, open **Settings → Devices → Connect a device → Use SSH**. Enter a name such as `Lab`, the address, port, and SSH username. Select **Verify and save**. OpenClaw checks the connection before saving the entry in `tools.exec.machines`.
-4. Ask "Which SSH machines can you use?" or "How much disk space is left on Lab?" Check the SSH machine name in the command row. Expand a saved machine under **SSH machines** to edit or remove it.
+3. As an admin, open **Settings → Devices → Connect a device → Use SSH**. Enter a name such as `Lab`, the address, port, and SSH username. Select **Verify and save**. OpenClaw checks the connection before saving the entry in `gateway.nodes.ssh`.
+4. Open **Systems → Command center** to see the machine alongside paired devices. SSH connects on demand. It does not report live measurements or host a full OpenClaw worker.
 
-The corresponding `exec` call is `{ "machine": "Lab", "command": "df -h" }`. Use automatic routing without a sandbox or a device binding. An unknown name never falls back to local execution. When saved machines are available, a command without a machine or node runs locally. Check the command row for **Local** or **SSH** and the selected name. Omit environment overrides, elevation, terminal, and background options.
+In **New session**, open the device menu below the message box and choose the SSH node. The chat stays on the Gateway and sends commands to that node. Use the same node target as a paired device. For example, ask the agent to list nodes and check disk space on Lab. The agent uses `nodes` with `action: "status"`, then `exec` with `{ "node": "ssh:Lab", "command": "df -h" }`. To target the current chat, send `/exec host=node node=ssh:Lab`. Use the node ID if two names match.
+
+SSH supports foreground commands without environment overrides or a terminal. Unknown or unavailable targets never fall back to local execution.
 
 In **Settings → Agents**, choose the agent and open **Tools → SSH machines**. **All saved machines** includes machines you add later. Choose **Selected only** and turn on the machines the agent can use. Leave all switches off to allow none. Command and approval rules still apply.
 

@@ -57,7 +57,6 @@ export type ExecToolArgs = Record<string, unknown> & {
   host?: string;
   ask?: string;
   node?: string;
-  machine?: string;
 };
 
 type ResolvedExecEnvPreparedState = {
@@ -76,14 +75,7 @@ const resolvedExecWorkdirPreparedStates = new WeakMap<
   ExecToolArgs,
   ResolvedExecWorkdirPreparedState
 >();
-const XML_ARG_VALUE_EXEC_PARAM_KEYS = [
-  "command",
-  "workdir",
-  "host",
-  "ask",
-  "node",
-  "machine",
-] as const;
+const XML_ARG_VALUE_EXEC_PARAM_KEYS = ["command", "workdir", "host", "ask", "node"] as const;
 
 export function assertSupportedExecParams(args: unknown): void {
   if (!isRecord(args)) {
@@ -307,9 +299,6 @@ export function createExecRequestPreparation(params: {
     context: { hookContext?: unknown },
   ): Promise<ExecToolArgs> => {
     assertSupportedExecParams(args);
-    if (isRecord(args) && args.action === "list_machines") {
-      return normalizeParams(args);
-    }
     const execParams = await prepareParamsWithResolvedExecWorkdir(args);
     if (!isExecToolArgsObject(execParams)) {
       return execParams;

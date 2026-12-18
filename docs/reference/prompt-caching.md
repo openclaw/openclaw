@@ -53,7 +53,7 @@ actions. Current observation references and authorization still govern execution
 Provider configuration changes invalidate the tool pin; device readiness does not.
 The existing route and history-boundary refresh contracts remain in effect.
 
-`exec` returns saved SSH names in conversation history without changing the pinned tool definition.
+The `nodes` status result includes eligible SSH names without changing the pinned tool definition.
 
 The `sessions_yield` description does not change with sibling tool availability.
 Per-turn prompt-hook tool restrictions gate execution while retaining the session's

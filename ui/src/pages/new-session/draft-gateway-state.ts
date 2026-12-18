@@ -51,6 +51,7 @@ export class DraftGatewayState {
       return {
         client: client && policy ? client : null,
         runtimeId,
+        agentId: this.read().agentId,
         skip: Boolean(policy?.requiredProfile) || !canWrite,
       };
     },
@@ -162,10 +163,20 @@ export class DraftGatewayState {
     ] as const;
   }
 
+  #inventoryAgentId?: string;
   #synchronizeCloudProfiles() {
     const args = this.#cloudProfileInput();
-    if (!args.every((arg, index) => Object.is(arg, this.#cloudProfileArgs[index]))) {
+    const agentId = this.read().agentId;
+    const agentChanged = agentId !== this.#inventoryAgentId;
+    const changed = !args.every((arg, index) => Object.is(arg, this.#cloudProfileArgs[index]));
+    if (agentChanged) {
+      this.#inventoryAgentId = agentId;
+      this.inventory.retire(true);
+    }
+    if (changed) {
       void this.#readCloudProfiles(args);
+    }
+    if ((changed || agentChanged) && agentId !== "") {
       void this.inventory.start();
     }
   }

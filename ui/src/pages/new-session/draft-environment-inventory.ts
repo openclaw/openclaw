@@ -17,6 +17,7 @@ export class DraftEnvironmentInventory {
     private readonly input: () => {
       client: Pick<GatewayBrowserClient, "request"> | null;
       runtimeId: string | undefined;
+      agentId?: string;
       skip: boolean;
     },
     private readonly changed: () => void,
@@ -30,7 +31,7 @@ export class DraftEnvironmentInventory {
   }
 
   start(): Promise<void> {
-    const { client, runtimeId, skip } = this.input();
+    const { client, runtimeId, skip, agentId } = this.input();
     if (!client) {
       this.retire();
       this.changed();
@@ -44,9 +45,10 @@ export class DraftEnvironmentInventory {
     this.#status = "pending";
     const result = skip
       ? Promise.resolve([])
-      : requestPlaceCatalog(client, runtimeId, { includeProfiles: false }).then(
-          (catalog) => catalog.environments,
-        );
+      : requestPlaceCatalog(client, runtimeId, {
+          includeProfiles: false,
+          ...(agentId ? { agentId } : {}),
+        }).then((catalog) => catalog.environments);
     this.#complete = result
       .then((environments) => {
         if (this.#request !== request) {

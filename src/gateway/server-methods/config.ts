@@ -429,8 +429,8 @@ async function commitGatewayConfigWriteOrRespond(
     respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
     return null;
   }
-  for (const [name, settings] of Object.entries(params.nextConfig.tools?.exec?.machines ?? {})) {
-    if (isDeepStrictEqual(settings, params.snapshot.config.tools?.exec?.machines?.[name])) {
+  for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
+    if (isDeepStrictEqual(settings, params.snapshot.config.gateway?.nodes?.ssh?.[name])) {
       continue;
     }
     const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");

@@ -465,9 +465,7 @@ it("keeps core signatures visible when the catalog overflows", () => {
   expect(index.length).toBeLessThanOrEqual(8_000);
   const lines = index.split("\n");
   const shell = lines.find((line) => line.startsWith("- exec "));
-  expect(shell).toContain("action?:");
-  expect(shell).toContain("command?: string");
-  expect(shell).toContain("machine?: string");
+  expect(shell).toContain("command: string");
   expect(shell).toContain("workdir?: string");
   expect(shell).toContain("timeoutSeconds?: number");
   expect(shell).not.toMatch(/\b(cwd|timeout)\??:/);

@@ -7,6 +7,7 @@ import type {
   InventoryRemovalRequest,
 } from "../../lib/nodes/page-operations.ts";
 import type { DevicePolicyRead } from "./devices-policy-reads.ts";
+import type { Machine } from "./ssh-machines.tsx";
 
 export type DevicesRouteData = {
   gateway: ApplicationContext["gateway"];
@@ -37,6 +38,7 @@ export type DevicesProps = Omit<
   roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
   sshConfig?: RuntimeConfigCapability;
+  onEditSsh?: (machine: Machine) => void;
   savedConfig: Record<string, unknown> | null;
   configLoading: boolean;
   configSaving: boolean;

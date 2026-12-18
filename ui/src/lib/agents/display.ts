@@ -79,7 +79,8 @@ type ConfigSnapshot = {
     >;
     entries?: Record<string, AgentConfigEntry>;
   };
-  tools?: AgentDisplayTools & Pick<ToolsConfig, "exec">;
+  tools?: AgentDisplayTools;
+  gateway?: { nodes?: { ssh?: Record<string, unknown> } };
 };
 
 export function normalizeAgentLabel(
@@ -165,6 +166,7 @@ export function resolveAgentConfig(config: Record<string, unknown> | null, agent
     entry,
     defaults: cfg?.agents?.defaults,
     globalTools: cfg?.tools,
+    ssh: cfg?.gateway?.nodes?.ssh,
   };
 }
 

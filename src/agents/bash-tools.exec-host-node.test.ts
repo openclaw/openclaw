@@ -955,8 +955,12 @@ describe("executeNodeHostCommand", () => {
     run.mockResolvedValue(payload);
     setHostPolicy("full", "always");
     const observe = vi.fn();
+    listNodesMock.mockResolvedValueOnce([
+      { nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"], connected: false },
+    ]);
     await runNode({
-      machine: { name: "Lab", settings: { host: "lab.example", user: "dev", port: 22 } },
+      requestedNode: "ssh:Lab",
+      sshNodes: { Lab: { host: "lab.example", user: "dev", port: 22 } },
       approvalFollowupMode: "agent",
       admitShellDispatch: async () => observe,
     });

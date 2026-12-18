@@ -1,4 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { EXEC_WAIT_RECIPE } from "./bash-tools.exec-output.js";
 
 export const EXEC_AUTO_REVIEW_GUIDANCE =
@@ -8,9 +7,7 @@ export function describeExecTool(params?: {
   hasCronTool?: boolean;
   hasProcessTool?: boolean;
   autoReview?: boolean;
-  parameters?: unknown;
 }): string {
-  const properties = asOptionalRecord(asOptionalRecord(params?.parameters)?.properties);
   const continuation =
     params?.hasProcessTool === false
       ? ["Run shell and wait for completion."]
@@ -25,20 +22,18 @@ export function describeExecTool(params?: {
       ? "For continuous monitoring with future alerts, check automations for supported saved watchers. Ordinary background output cannot wake you to report new events."
       : undefined,
     ...continuation,
-    properties?.machine
-      ? 'To list saved SSH machines or find an unnamed target, first call exec with {"action":"list_machines"}. SSH: machine=exact name, foreground /bin/sh only. Omit host/node/env/pty/yieldMs/elevated. No target = local. Report actual host/output.'
-      : "Omit host/node to use the session's configured host.",
+    "Omit host/node to use the session's configured host.",
     params?.hasCronTool
       ? "A one-time wait in this conversation is one background command; saved, recurring or cross-session follow-ups use automations."
       : undefined,
-    "Local TTY CLI: pty=true.",
+    "TTY CLI/UI/coding agent: pty=true.",
   ]
     .filter(Boolean)
     .join(" ");
   const description =
     process.platform !== "win32"
       ? `${base} Quote arguments containing shell metacharacters, including URL query strings with \`?\` or \`&\`.`
-      : `${base}\nIMPORTANT (local Windows): Run executables directly; do NOT wrap commands in \`cmd /c\`, \`powershell -Command\`, \`& \` prefix, or WSL. Use backslash paths (C:\\path), not forward slashes. Use short executable names (e.g. \`node\`, \`python3\`) instead of full paths.`;
+      : `${base}\nIMPORTANT (Windows): Run executables directly; do NOT wrap commands in \`cmd /c\`, \`powershell -Command\`, \`& \` prefix, or WSL. Use backslash paths (C:\\path), not forward slashes. Use short executable names (e.g. \`node\`, \`python3\`) instead of full paths.`;
   return params?.autoReview ? `${description} ${EXEC_AUTO_REVIEW_GUIDANCE}` : description;
 }
 

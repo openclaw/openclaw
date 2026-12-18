@@ -158,7 +158,7 @@ export async function executeNodeHostCommand(
       workdir: prepared.cwd,
       host: "node",
       nodeId: target.nodeId,
-      ...(params.machine ? { warningText: `Run on SSH machine ${params.machine.name}` } : {}),
+      ...(target.machine ? { warningText: `Run on SSH machine ${target.machine.name}` } : {}),
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,
@@ -359,7 +359,7 @@ export async function executeNodeHostCommand(
         requiresExplicitApproval: (
           fallback: Awaited<ReturnType<typeof resolveCurrentTimeoutFallback>> | undefined,
         ) =>
-          Boolean(params.machine) || (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
+          Boolean(target.machine) || (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };
       const approvalRoute = await execHostShared.createExecApprovalRequestRoute({

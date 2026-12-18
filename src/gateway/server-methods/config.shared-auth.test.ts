@@ -163,9 +163,9 @@ it.each(["config.patch", "config.set", "config.apply"])(
     using verify = vi.spyOn(ssh, "runSshMachineCommand");
     verify.mockResolvedValue({ success: false, timedOut: true });
     const machine = { host: "lab.example", user: "operator", port: 22 };
-    mockPreviousConfig({ tools: { exec: { machines: { Lab: machine } } } });
+    mockPreviousConfig({ gateway: { nodes: { ssh: { Lab: machine } } } });
     const { respond } = await runWrite(method, {
-      tools: { exec: { machines: { Lab: { ...machine, port: 2222 } } } },
+      gateway: { nodes: { ssh: { Lab: { ...machine, port: 2222 } } } },
     });
     expectRpcError(respond, { message: expect.stringContaining("Couldn’t connect over SSH") });
     expect(writeConfigFileMock).not.toHaveBeenCalled();

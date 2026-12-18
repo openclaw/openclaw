@@ -129,7 +129,7 @@ export function AgentTools(
   }
 
   function MachineAccess() {
-    const saved = () => globalTools().exec?.machines;
+    const saved = () => config().ssh;
     const allowed = () => agentTools().exec?.allowMachines;
     const names = createMemo(() =>
       [...new Set([...Object.keys(saved() ?? {}), ...(allowed() ?? [])])].toSorted(),

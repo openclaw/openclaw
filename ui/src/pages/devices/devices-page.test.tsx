@@ -160,13 +160,31 @@ describe("DevicesPage gateway lifecycle", () => {
   });
 
   it("keeps an SSH edit through reconnect but retires it on Gateway replacement", async () => {
-    const { client } = clientFor();
+    const { client } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "node.list"
+          ? {
+              nodes: [
+                {
+                  nodeId: "ssh:Lab",
+                  displayName: "Lab",
+                  platform: "ssh",
+                  commands: ["system.run"],
+                },
+              ],
+            }
+          : responseFor(method),
+      ),
+    );
     const snapshot = gatewaySnapshot(client, true, ["config.patch"], ["operator.admin"]);
     const fixture = gatewayFixture(snapshot);
     const page = mountPage(fixture);
     const machines = { Lab: { host: "lab.example", user: "operator", port: 22 } };
     const publish = () => {
-      setConfigSnapshot(page.config, { valid: true, config: { tools: { exec: { machines } } } });
+      setConfigSnapshot(page.config, {
+        valid: true,
+        config: { gateway: { nodes: { ssh: machines } } },
+      });
       page.publishConfig();
     };
     publish();
@@ -179,9 +197,9 @@ describe("DevicesPage gateway lifecycle", () => {
     fireEvent.input(port(), { target: { value: "2222" } });
     invalidateConfigConnection(page.config);
     fixture.emitSnapshot({ ...snapshot, phase: "reconnecting", hello: null });
-    expect(dialogButton("Save").disabled).toBe(true);
+    await waitForSolid(() => expect(dialogButton("Save").disabled).toBe(true));
     fixture.emitSnapshot(snapshot);
-    expect(dialogButton("Save").disabled).toBe(true);
+    await waitForSolid(() => expect(dialogButton("Save").disabled).toBe(true));
     fixture.emitSnapshot(gatewaySnapshot(client, true, [], ["operator.admin"]));
     publish();
     await waitForSolid(() => {

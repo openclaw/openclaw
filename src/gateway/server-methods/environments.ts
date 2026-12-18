@@ -18,6 +18,7 @@ import {
   validateEnvironmentsAdoptSuggestedProfileParams,
   type SuggestedWorkerProfileSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveAgentSshNodes } from "../../agents/tools/ssh-nodes.js";
 import { readConfigFileSnapshotForWrite, resolveConfigSnapshotHash } from "../../config/io.js";
 import { resolveSuggestedWorkerProfile } from "../../plugins/worker-profile-suggestions.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../../shared/node-desktop-stream.js";
@@ -33,7 +34,7 @@ import {
   WRITE_SCOPE,
   authorizeOperatorScopesForRequiredScope,
 } from "../method-scopes.js";
-import { readKnownNodeCatalog } from "../node-catalog-read.js";
+import { readKnownNodeCatalog, withSshNodes } from "../node-catalog-read.js";
 import {
   isNodeCommandAllowed,
   resolveNodeCommandAllowlist,
@@ -321,7 +322,7 @@ function summarizeNodeEnvironment(
     id: `node:${node.nodeId}`,
     type: "node",
     label: node.displayName ?? node.nodeId,
-    status: node.connected ? "available" : "unavailable",
+    status: node.connected || node.nodeId.startsWith("ssh:") ? "available" : "unavailable",
     ...(platform ? { platform } : {}),
     sessionHost: node.sessionHost === true,
     ...(node.connected && node.workerHost ? { workerHost: { ...node.workerHost } } : {}),
@@ -349,6 +350,7 @@ export async function listGatewayEnvironments(
   inventory = readWorkerInventory(context, false),
   runtimeId?: string,
   includeDesktopSetup = false,
+  agentId?: string,
 ): Promise<EnvironmentSummary[]> {
   const placement = runtimeId ? resolveWorkerPlacementCapabilities(runtimeId) : undefined;
   const { nodes, connectedNodes } = await readKnownNodeCatalog(
@@ -380,7 +382,11 @@ export async function listGatewayEnvironments(
   }
   return [
     gateway,
-    ...nodes
+    ...withSshNodes(
+      nodes,
+      config,
+      agentId ? (resolveAgentSshNodes(config, agentId) ?? {}) : config.gateway?.nodes?.ssh,
+    )
       .filter((node) => !inventory.unreadable.length && !managedCloudNodeIds.has(node.nodeId))
       .map((node) =>
         summarizeNodeEnvironment(
@@ -498,6 +504,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
           inventory,
           params.runtimeId,
           params.includeDesktopSetup,
+          params.agentId,
         );
       }
       const profiles =

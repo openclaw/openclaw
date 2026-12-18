@@ -1,4 +1,4 @@
-import type { ExecToolConfig } from "../config/types.tools.js";
+import type { GatewayNodesConfig } from "../config/types.gateway.js";
 import { formatHostForUrl } from "../infra/net/hostname.js";
 import { resolveSshClient } from "../infra/ssh-client.js";
 import {
@@ -10,7 +10,7 @@ import {
 
 export type ExecMachine = {
   name: string;
-  settings: NonNullable<ExecToolConfig["machines"]>[string];
+  settings: NonNullable<GatewayNodesConfig["ssh"]>[string];
 };
 
 export async function runSshMachineCommand(params: {

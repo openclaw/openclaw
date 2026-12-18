@@ -41,7 +41,7 @@ it.each([
 });
 
 it("uses the reported exec host ahead of the requested SSH name", () => {
-  const args = { command: "hostname", machine: "Lab" };
+  const args = { command: "hostname", node: "ssh:Lab" };
   expect(resolve("exec", args).target).toBe("SSH · Lab");
   expect(resolve("exec", args, { host: "gateway" }).target).toBe("Local");
 });

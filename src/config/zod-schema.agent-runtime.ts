@@ -30,6 +30,7 @@ import {
   SandboxPruneSchema,
 } from "./zod-schema.sandbox.js";
 import { sensitive } from "./zod-schema.sensitive.js";
+import { ExecMachineNameSchema } from "./zod-schema.ssh.js";
 
 const AgentTtsConfigSchema = TtsConfigSchema.unwrap()
   .extend({ prefsPath: z.string().optional() })
@@ -267,13 +268,6 @@ function addExecPolicyModeConflictIssue(
     message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "openclaw doctor --fix" only when the saved file still needs migration.`,
   });
 }
-
-const ExecMachineNameSchema = z
-  .string()
-  .min(1)
-  .max(48)
-  .regex(/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u)
-  .refine((name) => name === name.trim() && !isBlockedObjectKey(name));
 
 const ToolExecSchema = z
   .strictObject(ToolExecBaseShape)
@@ -573,18 +567,7 @@ const ToolsObjectSchema = z
       })
       .optional(),
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema.safeExtend({
-      machines: z
-        .record(
-          ExecMachineNameSchema,
-          z.strictObject({
-            host: z.union([z.hostname(), z.ipv4(), z.ipv6()]),
-            user: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/),
-            port: z.number().int().min(1).max(65535),
-          }),
-        )
-        .optional(),
-    }).optional(),
+    exec: ToolExecSchema.optional(),
     openclaw: OpenClawToolConfigSchema,
     fs: ToolFsSchema,
     subagents: NestedToolPolicySchema,

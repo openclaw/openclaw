@@ -238,7 +238,7 @@ suite.define(() => {
       const exec = { mode: "ask", allowMachines: ["Cedar"] };
       const config = {
         agents: { entries: { main: { tools: { exec } } } },
-        tools: { exec: { machines } },
+        gateway: { nodes: { ssh: machines } },
       };
       const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],

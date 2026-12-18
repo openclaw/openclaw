@@ -33,6 +33,7 @@ import { accessPageHref } from "../access/access-location.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { deviceDesktopEnvironment, DeviceEntryActions } from "./entry-actions.tsx";
 import { HostPressure, HostStats } from "./host-stats.tsx";
+import { SshNodeEntry } from "./ssh-machines.tsx";
 import { PendingDeviceRows, PendingNode } from "./view-pending.tsx";
 import {
   CommandFact,
@@ -83,7 +84,19 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
     ) : undefined;
   const groupedRows = (
     <For each={groups()} keyed={(group) => group.key}>
-      {(group) => <InventoryGroup group={group()} devices={props} />}
+      {(group) => (
+        <Show
+          when={group().primary.id.startsWith("ssh:")}
+          fallback={<InventoryGroup group={group()} devices={props} />}
+        >
+          <SshNodeEntry
+            name={group().primary.name}
+            onEdit={props.onEditSsh}
+            config={props.sshConfig}
+            saved={props.canAdmin ? props.savedConfig : null}
+          />
+        </Show>
+      )}
     </For>
   );
   const deviceRows = (

@@ -66,12 +66,8 @@ to a collector; those collectors retain their own capture policy.
 
 ## Parameters
 
-<ParamField path="action" type="'run' | 'list_machines'" default="run">
-When SSH targeting is available, use `{"action":"list_machines"}` to list saved names without a shell command or SSH connection.
-</ParamField>
-
-<ParamField path="command" type="string">
-Shell command to run. Required for `run`. Omit it for `list_machines`.
+<ParamField path="command" type="string" required>
+Shell command to run.
 Gateway-hosted commands containing a literal NUL (U+0000) return an error before process launch; correct the command and retry.
 Empty arguments, newlines, and literal backslash-zero text remain valid and are not rewritten.
 </ParamField>
@@ -129,7 +125,7 @@ On a paired Linux node that supports PTYs, the command gets a terminal and retur
 </ParamField>
 
 <ParamField path="host" type="'auto' | 'sandbox' | 'gateway' | 'node'" default="auto">
-Without `machine` or `node`, omit `host` or use `auto` to inherit agent and session settings. Automatic routing uses the active sandbox or, otherwise, the Gateway. Required sandboxes always take precedence.
+Where to execute. With no `node` argument, omit `host` or use `auto` to inherit the configured exec host, including agent and session overrides. When that configured host is also `auto`, it resolves to `sandbox` when a sandbox runtime is active and `gateway` otherwise. A session that requires a sandbox stays sandboxed regardless of the configured host.
 
 The model-facing schema and code-mode signature list only hosts permitted by the session's host policy, and omit `sandbox` when no sandbox runtime is active. These choices are captured when the tool is created. Node connectivity is checked at execution time.
 </ParamField>
@@ -138,13 +134,8 @@ The model-facing schema and code-mode signature list only hosts permitted by the
 The baseline ask mode is derived from `tools.exec.mode` and host approvals. For channel-origin model calls, per-call `ask` is ignored when the effective host ask is `off`. Otherwise it can only harden to a stricter mode.
 </ParamField>
 
-<ParamField path="machine" type="string">
-Run one foreground command on a [saved SSH machine](/nodes/node-exec#ssh-machines). Use the exact name, such as `Lab`. Omit `node` and leave `host` unset or set to `auto`. Selecting a specific host or node conflicts with the machine.
-An unknown name returns the available names without running the command.
-</ParamField>
-
 <ParamField path="node" type="string">
-Paired device ID or name. This implies `host=node` with the same policy and approvals. Any other explicit host, including `auto`, conflicts and stops execution.
+Node id/name. With `host` omitted, `node` implies `host=node` and follows the same host policy and approvals. An explicit host other than `node` (including `auto`) conflicts and is rejected before execution; omit `node` to run on the configured host, or omit `host` or set it to `node`.
 </ParamField>
 
 <ParamField path="elevated" type="boolean" default="false">
@@ -160,7 +151,7 @@ Notes:
 - `elevated` escapes the sandbox onto the configured host path: `gateway` by default, or `node` when `tools.exec.host=node` (or the session default is `host=node`). It is only available when elevated access is enabled for the current session/provider.
 - `gateway`/`node` approvals are controlled by the host approvals file.
 - In Gateway allowlist mode, `exec denied: executable could not be resolved` means static analysis could not locate an executable. Check command spelling and the Gateway's `PATH`, or use an installed executable's absolute path. Authorization is still required; the diagnostic does not establish whether a shell function or builtin exists.
-- `node` requires a paired, connected node that supports `system.run` (companion app or headless node host). With no target set, exec selects the sole eligible node. If multiple eligible nodes are connected, set `exec.node`, `tools.exec.node`, or `/exec node=...` to select one. It never uses the active Canvas target. An explicit or bound target must itself be connected and executable. Completed results identify the selected node alongside command output. When the run cannot reach a Gateway to list nodes, such as `openclaw agent --local` with no Gateway running, a `host=node` call is refused and never runs on the local machine; omit `node` and `host` to run on the configured exec host instead (this machine unless `tools.exec.host` is `node`).
+- `node` targets a connected device that supports `system.run` or a [saved SSH node](/nodes/node-exec#ssh-machines). With no target set, exec selects the sole eligible node. If multiple eligible nodes are connected, set `exec.node`, `tools.exec.node`, or `/exec node=...` to select one. It never uses the active Canvas target. An explicit or bound target must be eligible for the command. Completed results identify the selected node alongside command output. When the run cannot reach a Gateway to list nodes, such as `openclaw agent --local` with no Gateway running, a `host=node` call is refused and never runs on the local machine; omit `node` and `host` to run on the configured exec host instead (this machine unless `tools.exec.host` is `node`).
 - Remote `host=node` calls ignore `background`/`yieldMs` and return output when `system.run` finishes. Explicit `background: true` or `yieldMs` requests produce a warning with the execution result, not while approval is pending. No process `sessionId` is returned. For background work on a paired device, use an [OpenClaw worker session](/nodes/session-hosting) with worker-local `exec` and `process`; see [Worker environments](/gateway/background-process#worker-environments).
 - `exec host=node` is the remote shell-execution path for nodes. The legacy `nodes.run` wrapper was removed in 2026.3.31.
 - On non-Windows hosts, exec uses `SHELL` when set. If `SHELL` is unset or a non-interactive placeholder (`/usr/sbin/nologin`, `/usr/bin/false`, common for service users), exec uses `bash` from `PATH`, then `sh`. If `SHELL` is `fish`, it prefers `bash` (or `sh`) from `PATH` to avoid fish-incompatible bashisms, then falls back to `SHELL` if neither exists. The `shell=` field in the agent's runtime prompt names the shell host exec runs; sandboxed and node sessions omit it.

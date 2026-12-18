@@ -15,9 +15,6 @@ const enDevices = {
         "You can view devices, command approvals, and device bindings, but only admins can change them.",
     },
     ssh: {
-      title: "SSH machines",
-      hint: "Use a saved name to run one command at a time. Your command approval rules still apply.",
-      empty: "Choose Connect a device, then Use SSH to add a machine.",
       pair: "Pair a device",
       use: "Use SSH",
       description:

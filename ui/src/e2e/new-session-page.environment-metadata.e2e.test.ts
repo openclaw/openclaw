@@ -124,7 +124,7 @@ suite.define(() => {
         .poll(async () =>
           (await gateway.getRequests("environments.list")).map((request) => request.params),
         )
-        .toContainEqual({ runtimeId: "codex", includeProfiles: false });
+        .toContainEqual({ runtimeId: "codex", agentId: "main", includeProfiles: false });
       await expect
         .poll(() => tooltipTitleText(restrictedDevice))
         .toBe("Ask an admin to allow the required command on this device, or pick another device.");

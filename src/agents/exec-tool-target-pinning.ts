@@ -19,7 +19,7 @@ type CronScheduledToolProjection = Readonly<{
 const scheduledToolProjections = new WeakMap<object, CronScheduledToolProjection>();
 const pinnedTargetArguments = Symbol("openclaw.pinnedExecTargetArguments");
 
-const EXEC_POLICY_PARAMETER_NAMES = new Set(["host", "security", "ask", "machine", "action"]);
+const EXEC_POLICY_PARAMETER_NAMES = new Set(["host", "security", "ask"]);
 const NODE_EXEC_PARAMETER_NAMES = new Set(["command", "workdir", "env", "timeoutSeconds", "node"]);
 const PROCESS_FOLLOWUP_TEXT =
   "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.";
@@ -178,11 +178,6 @@ function pinExecToolArgs(
   pinnedNode: string | undefined,
 ): Record<string, unknown> {
   const source = asNonArrayRecord(args);
-  if (source.machine !== undefined || source.action === "list_machines") {
-    throw markToolExecutionNotStarted(
-      new Error(`exec is pinned to host=${target.host}. You can’t select an SSH machine here.`),
-    );
-  }
   const { host: rawHost, security: _security, ask: _ask, node: requestedNode, ...rest } = source;
   if (target.host === "gateway") {
     const host = requireValidExecTarget(rawHost);
@@ -230,13 +225,10 @@ function restrictExecToolParameters<T>(
   const rawRequired = schema.required;
   const required = Array.isArray(rawRequired)
     ? rawRequired.filter((name) => typeof name !== "string" || includeParameter(name))
-    : [];
-  if (properties.command && !required.includes("command")) {
-    required.push("command");
-  }
+    : rawRequired;
   return {
     ...parameters,
     properties,
-    ...(required.length || Array.isArray(rawRequired) ? { required } : {}),
+    ...(Array.isArray(rawRequired) ? { required } : {}),
   };
 }

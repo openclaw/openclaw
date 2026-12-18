@@ -13,31 +13,6 @@ const processTool = createProcessTool();
 afterEach(() => vi.restoreAllMocks());
 
 describe("tool descriptions", () => {
-  it("keeps the exec prefix identical as SSH machines change", () => {
-    const lab = { host: "lab.example", user: "operator", port: 22 };
-    const inventories: Array<Record<string, typeof lab> | undefined> = [
-      undefined,
-      {},
-      { Cedar: lab },
-      { Pine: lab, Cedar: { ...lab, port: 2222 } },
-      { Pine: lab },
-      {},
-    ];
-    const definitions = inventories.map((machines) => {
-      const [exec] = finalizeAgentTools({
-        tools: [createLazyExecTool({ config: { tools: { exec: { machines } } } })],
-        hookContext: {},
-        wrapBeforeToolCallHook: false,
-      });
-      const { description, parameters } = expectDefined(exec, "finalized exec");
-      return JSON.stringify({ description, parameters });
-    });
-    expect(new Set(definitions).size).toBe(1);
-    expect(definitions[0]).toContain("list_machines");
-    expect(definitions[0]).toContain("foreground /bin/sh only");
-    expect(definitions[0]).not.toMatch(/Cedar|Pine|lab\.example|operator/);
-  });
-
   it("describes workdir as the command's working directory", () => {
     expect(execTool.parameters.properties.workdir).toMatchObject({
       description: expect.stringMatching(/working directory/i),

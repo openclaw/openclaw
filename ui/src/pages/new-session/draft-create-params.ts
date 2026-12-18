@@ -104,18 +104,24 @@ export function buildSelectedSessionCreateParams(
       : {}),
     ...(draft.toolOverrides ? { toolOverrides: draft.toolOverrides } : {}),
     ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
-    ...(projectId ? { projectId } : {}),
-    ...(projectGitUrl ? { projectGitUrl } : {}),
-    ...(repository ? { repository: { ...repository } } : {}),
-    ...(deviceFolder ? { deviceFolder: { ...deviceFolder, path: deviceFolder.path.trim() } } : {}),
-    ...(customFolder ? { cwd: customFolder } : {}),
-    ...(emptyWorkspace ? { worktree: true, worktreeSource: "empty" as const } : {}),
-    ...(draft.worktree && !deviceFolder && !repository && !emptyWorkspace
-      ? {
-          worktree: true,
-          ...(baseRef ? { worktreeBaseRef: baseRef } : {}),
-          ...(worktreeName ? { worktreeName } : {}),
-        }
-      : {}),
+    ...(place.execNode
+      ? { execNode: place.execNode }
+      : {
+          ...(projectId ? { projectId } : {}),
+          ...(projectGitUrl ? { projectGitUrl } : {}),
+          ...(repository ? { repository: { ...repository } } : {}),
+          ...(deviceFolder
+            ? { deviceFolder: { ...deviceFolder, path: deviceFolder.path.trim() } }
+            : {}),
+          ...(customFolder ? { cwd: customFolder } : {}),
+          ...(emptyWorkspace ? { worktree: true, worktreeSource: "empty" as const } : {}),
+          ...(draft.worktree && !deviceFolder && !repository && !emptyWorkspace
+            ? {
+                worktree: true,
+                ...(baseRef ? { worktreeBaseRef: baseRef } : {}),
+                ...(worktreeName ? { worktreeName } : {}),
+              }
+            : {}),
+        }),
   };
 }

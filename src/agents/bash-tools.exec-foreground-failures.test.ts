@@ -137,7 +137,7 @@ describe("exec foreground failures", () => {
 
   it.each([0, 1])("identifies a local run with saved SSH machines on exit %i", async (exitCode) => {
     const machines = { Lab: { host: "lab.example", user: "operator", port: 22 } };
-    const tool = fullExec({ config: { tools: { exec: { machines } } } });
+    const tool = fullExec({ config: { gateway: { nodes: { ssh: machines } } } });
     mockSpawn({ exitCode });
     const result = await tool.execute("local", { command: "hostname" });
     expect(requireTextContent(result)).toMatch(/^Execution host: local/);

@@ -81,7 +81,6 @@ export function createLazyExecTool(
         return (
           presentation?.description ??
           describeExecTool({
-            parameters: parameters(),
             hasCronTool: defaults?.hasCronTool === true,
             hasProcessTool: processToolOffered,
             autoReview: defaults?.mode === "auto",

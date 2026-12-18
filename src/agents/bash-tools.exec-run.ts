@@ -24,7 +24,6 @@ import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { readAgentConfigEntry, tryResolveSoleAgentId } from "./agent-scope-config.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
@@ -63,7 +62,6 @@ import {
   resolveExecReviewerDefaults,
 } from "./bash-tools.exec-support.js";
 import {
-  canOfferExecMachines,
   canInterruptExec,
   resolveExecElevatedMode,
   resolveExecHost,
@@ -84,9 +82,8 @@ import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-ca
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
-import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
-import { ToolInputError, type AgentToolWithMeta } from "./tools/common.js";
-import { textResult } from "./tools/tool-results.js";
+import type { AgentToolWithMeta } from "./tools/common.js";
+import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -99,22 +96,6 @@ function waitForExecOutcome(outcome: ExecProcessHandle["promise"]) {
     ]);
     return { backgrounded, result };
   });
-}
-
-function resolveExecMachines(config: RunnerExecToolDefaults["config"], agentId?: string) {
-  const machines = config?.tools?.exec?.machines;
-  if (!machines || !config?.agents?.entries) {
-    return machines;
-  }
-  const id = agentId ?? tryResolveSoleAgentId(config);
-  const agent = id && readAgentConfigEntry(config, id);
-  if (!agent) {
-    return undefined;
-  }
-  const allowed = agent.tools?.exec?.allowMachines;
-  return allowed
-    ? Object.fromEntries(Object.entries(machines).filter(([name]) => allowed.includes(name)))
-    : machines;
 }
 
 export function createExecTool(defaults?: RunnerExecToolDefaults) {
@@ -177,17 +158,13 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     agentId,
     resolveHostForParams: (params) => resolveExecHost(params, defaults),
   });
-  const tool: AgentToolWithMeta<
-    typeof execSchema | ReturnType<typeof createExecSchema>,
-    ExecToolDetails
-  > = {
+  const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
     name: "exec",
     ...shellExecRepeatIdentity(() => tool.parameters),
     label: "exec",
     displaySummary: EXEC_TOOL_DISPLAY_SUMMARY,
     get description() {
       return describeExecTool({
-        parameters: tool.parameters,
         hasCronTool: defaults?.hasCronTool === true,
         autoReview: defaults?.mode === "auto",
       });
@@ -199,32 +176,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     finalizeBeforeToolCallParams: requestPreparation.finalizeBeforeToolCallParams,
     execute: async (toolCallId, args, signal, onUpdate) => {
       signal?.throwIfAborted();
-      assertSupportedExecParams(args);
-      let params = requestPreparation.normalizeParams(args ?? {});
-      const lookup = params.action === "list_machines";
-      if (!lookup && params.action !== undefined && params.action !== "run") {
-        throw new ToolInputError("Use exec with a command or action=list_machines.");
-      }
-      const eligible = canOfferExecMachines(defaults) && !defaults?.participationRoot;
-      const machines = eligible ? resolveExecMachines(defaults?.config, agentId) : undefined;
-      if ((lookup || params.machine !== undefined) && !eligible) {
-        throw execDeniedError("SSH machine unavailable in this session.");
-      }
-      const listMachines = () =>
-        `Saved SSH machines: ${JSON.stringify(Object.keys(machines ?? {}))}`;
-      if (lookup) {
-        if (params.command || params.machine) {
-          throw new ToolInputError("Use list_machines without a command or machine.");
-        }
-        const list = listMachines();
-        return textResult<ExecToolDetails>(list, {
-          status: "completed",
-          exitCode: null,
-          durationMs: 0,
-          aggregated: list,
-        });
-      }
       const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
+      assertSupportedExecParams(args);
       const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await (safeBinPolicy ??=
         resolveExecSafeBinRuntimePolicy({
           local: {
@@ -261,32 +214,11 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           return createModelExecAutoReviewer(reviewerParams)(input);
         };
       }
+      let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
-      let machine;
-      if (params.machine !== undefined) {
-        const name = params.machine;
-        const settings =
-          machines && typeof name === "string" && Object.hasOwn(machines, name)
-            ? machines[name]
-            : undefined;
-        if (!settings) {
-          throw markToolExecutionNotStarted(
-            new ToolInputError(`Unknown SSH machine. No command ran. ${listMachines()}`),
-          );
-        }
-        if (
-          params.env !== undefined ||
-          params.pty ||
-          params.background ||
-          params.yieldMs !== undefined ||
-          params.elevated
-        ) {
-          throw execDeniedError(
-            "SSH machines support foreground commands only. Omit env, pty, background, yieldMs, and elevated.",
-          );
-        }
-        machine = { name, settings };
-      }
+      const sshNodes = defaults?.participationRoot
+        ? undefined
+        : resolveAgentSshNodes(defaults?.config, agentId);
       const required = params.awaitResults === true;
       const requestedYieldMs = required ? undefined : params.yieldMs;
       const explicitDetachedBackground =
@@ -414,7 +346,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           ].join("\n"),
         );
       }
-      if (typeof params.command !== "string" || !params.command) {
+      if (!params.command) {
         throw new Error("Provide a command to start.");
       }
       await rejectUnsafeExecControlShellCommand(params.command, host);
@@ -590,7 +522,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               pty: params.pty,
               workdir,
               executionContext,
-              machine,
+              sshNodes,
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
@@ -827,7 +759,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
                 session: run.session,
               })
             : buildExecRunningResult(run, requestedYieldMs, warnings);
-        if (host === "gateway" && machines && Object.keys(machines).length) {
+        if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
           toolResult.details.host = host;
           const output = toolResult.content[0];
           if (output?.type === "text") {

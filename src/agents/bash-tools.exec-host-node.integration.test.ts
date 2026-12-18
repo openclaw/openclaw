@@ -357,24 +357,52 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   },
 );
 
-it("asks once for the named SSH machine without using a paired device or its grants", async () => {
+it("resolves SSH through the node catalog, scopes it to the agent and asks before connecting", async () => {
+  const list = () => ({
+    nodes: ["lab", "office"].map((name) => ({
+      nodeId: "ssh:" + name,
+      displayName: name,
+      connected: false,
+      commands: ["system.run"],
+    })),
+  });
+  const host = { host: "lab.example", user: "operator", port: 22 };
   const tool = createExecTool({
     mode: "auto",
     config: {
-      tools: { exec: { machines: { lab: { host: "lab.example", user: "operator", port: 22 } } } },
+      gateway: { nodes: { ssh: { lab: host, office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
     },
-    sessionKey: request.sessionKey,
-    agentId: request.agentId,
+    sessionKey: "agent:research:main",
+    agentId: "research",
   });
-  resolveDecision({ decision: "deny" });
+  rpc
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list());
+  await expect(tool.execute("stale", { node: "ssh:la", command: request.command })).rejects.toThrow(
+    "unknown node",
+  );
+  await expect(tool.execute("unbound", { host: "node", command: request.command })).rejects.toThrow(
+    "none available",
+  );
   await expect(
-    tool.execute("remote", { machine: "lab", host: "auto", node: "", command: request.command }),
-  ).rejects.toThrow("exec denied: user-denied");
+    tool.execute("excluded", { node: "office", command: request.command }),
+  ).rejects.toThrow("unknown node");
+  resolveDecision({ decision: "deny" });
+  await expect(tool.execute("remote", { node: "lab", command: request.command })).rejects.toThrow(
+    "exec denied: user-denied",
+  );
   expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "node.list",
+    "node.list",
+    "node.list",
+    "node.list",
     "exec.approval.request",
     "exec.approval.waitDecision",
   ]);
-  expect(rpc.mock.calls[0]?.[2]).toMatchObject({
+  expect(rpc.mock.calls[4]?.[2]).toMatchObject({
     nodeId: "ssh:lab",
     systemRunPlan: { commandText: request.command },
     unavailableDecisions: ["allow-always"],

@@ -53,10 +53,14 @@ export function projectToolResultDetails(
   const name = invocation.toolName ?? invocation.name;
   if (
     name === "exec" &&
-    record.host === "gateway" &&
+    (record.host === "gateway" || isDisplayRouteIdentifier(record.nodeId, 256)) &&
     (record.status === "running" || record.status === "completed" || record.status === "failed")
   ) {
-    projected.host = record.host;
+    if (record.host === "gateway") {
+      projected.host = record.host;
+    } else {
+      projected.nodeId = record.nodeId;
+    }
     projected.status = record.status;
   }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {

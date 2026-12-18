@@ -2,7 +2,6 @@ import { asOptionalObjectRecord as asRecord } from "@openclaw/normalization-core
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatInlineCodeSpan } from "../shared/markdown-code.js";
-import { execMachineLabel } from "./tool-display-call.js";
 import {
   binaryName,
   hasShellCompoundCommand,
@@ -565,13 +564,6 @@ export function resolveExecDetail(
   }
 
   const title = options?.detailMode === "raw" ? undefined : resolveExecTitle(record);
-  if (record.action === "list_machines") {
-    return "List saved SSH machines";
-  }
-  const machine = execMachineLabel(record);
-  if (machine && typeof record.command === "string") {
-    return `${machine} · ${title ?? compactRawCommand(record.command)}`;
-  }
   const nodeName =
     record.host === "node" && typeof record.node === "string" && record.node.trim()
       ? record.node.trim()

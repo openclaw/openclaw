@@ -133,7 +133,7 @@ function nestedStep(childName: string, parent: AgentActivityItem, child: AgentAc
 
 it("paints the first live command and its outcome without waiting for detail imports", () => {
   document.body.append(container);
-  const args = { command: "sleep 9 && echo SAMPLE_OK", machine: "Lab" };
+  const args = { command: "sleep 9 && echo SAMPLE_OK", node: "ssh:Lab" };
   const draw = (phase: "start" | "result") => {
     const activity = projectAgentToolActivity({
       toolCallId: "call",
@@ -160,7 +160,6 @@ it.each([
   ["lookup_record", { query: "release notes" }, "start", "Lookup Record release notes"],
   ["exec", { title: "Inspect source", code: "return null" }, "result", "Inspect source"],
   ["exec", {}, "result", "Script execution"],
-  ["exec", { action: "list_machines" }, "result", "Saved SSH machines"],
   ["session_status", {}, "result", "Checked chat status"],
 ] as const)("renders accessible %s activity", async (name, args, phase, expected) => {
   const activity = projectAgentToolActivity({

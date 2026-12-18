@@ -84,15 +84,7 @@ export function resolveSessionToolPolicyDigest(
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
-  let tools = config?.tools;
-  if (tools?.exec && (tools.exec.machines !== undefined || !Object.keys(tools.exec).length)) {
-    const { machines: _machines, ...exec } = tools.exec;
-    const { exec: _exec, ...rest } = tools;
-    tools = Object.keys(exec).length ? { ...rest, exec } : rest;
-  }
-  if (tools && !Object.keys(tools).length) {
-    tools = undefined;
-  }
+  const tools = config?.tools;
   return sha256Hex(
     stableStringify([
       // Grants use membership. Reordering an allowlist must not replace the pinned prompt prefix.
