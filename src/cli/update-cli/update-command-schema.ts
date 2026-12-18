@@ -157,9 +157,8 @@ export async function previewUpdateCommand(params: {
     const env = opts.run?.env ?? process.env;
     const owned = await hasReleaseUpdateOwner(env);
     const gitRelease = prepared.installKind === "git" && target.updateInstallKind === "git";
-    const firstGitRelease = gitRelease && !owned;
     const pin =
-      (target.previewFrontend && !target.packageAlreadyCurrent) || (gitRelease && owned)
+      (target.previewFrontend && !target.packageAlreadyCurrent) || gitRelease
         ? await checkGatewayReleasePin(resolvePrefix(env), env)
         : undefined;
     if (pin) {
@@ -198,26 +197,16 @@ export async function previewUpdateCommand(params: {
       actions.push(
         `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
       );
-    } else if (target.updateInstallKind === "git") {
-      if (gitRelease) {
-        const location = firstGitRelease
-          ? "under the state directory"
-          : "beside the serving release";
+    } else if (gitRelease) {
+      const location = owned ? "beside the serving release" : "under the state directory";
+      actions.push(
+        preflight.gitPin
+          ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin} and prepare a separate release ${location} (leaving the source checkout unchanged)`
+          : `Prepare Git release on channel ${target.channel} ${location} (leaving the source checkout unchanged)`,
+      );
+      if (!owned) {
         actions.push(
-          preflight.gitPin
-            ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin} and prepare a separate release ${location} (leaving the source checkout unchanged)`
-            : `Prepare Git release on channel ${target.channel} ${location} (leaving the source checkout unchanged)`,
-        );
-        if (firstGitRelease) {
-          actions.push(
-            "Make the openclaw command and Gateway forward to the managed release launcher",
-          );
-        }
-      } else {
-        actions.push(
-          preflight.gitPin
-            ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin}`
-            : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+          "Make the openclaw command and Gateway forward to the managed release launcher",
         );
       }
     } else if (currentRelease) {
