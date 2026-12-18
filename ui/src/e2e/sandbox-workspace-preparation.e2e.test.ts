@@ -19,8 +19,9 @@ const suite = createControlUiE2eSuite({
 const updateStatus = {
   sentinel: null,
   updateAvailable: null,
-  schedule: { channel: "stable", autoEnabled: false },
+  schedule: { channel: "stable", autoEnabled: false, install: { kind: "package" } },
 };
+const updateMethods = ["config.get", "update.status", "update.runs.list", "status"];
 const states: SandboxWorkspacePreparation[] = [
   { state: "pending", completed: 0, remaining: 3, warnings: [] },
   {
@@ -61,12 +62,14 @@ suite.define(() => {
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
         await installMockGateway(page, {
+          featureMethods: updateMethods,
           operatorScopes: ["operator.read", "operator.admin"],
-          methodResponses: { "update.status": updateStatus },
+          methodResponses: { "update.status": updateStatus, "update.runs.list": { runs: [] } },
         });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
         const timeline = page.locator(".updates-timeline");
         await timeline.waitFor();
+        await timeline.getByText("Up to date", { exact: true }).waitFor();
         expect(
           await page.getByRole("heading", { name: "Sandbox workspaces", exact: true }).count(),
         ).toBe(0);
@@ -130,13 +133,15 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           operatorScopes: ["operator.read", "operator.admin"],
-          featureMethods: ["config.get", "update.status", "status"],
+          featureMethods: updateMethods,
           methodResponses: {
             "update.status": updateStatus,
+            "update.runs.list": { runs: [] },
             status: { sandboxWorkspacePreparation: states[0] },
           },
         });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
+        await page.getByText("Up to date", { exact: true }).waitFor();
         await gateway.waitForRequest("status", { match: { includeChannelSummary: false } });
         const section = page
           .getByRole("heading", { name: "Sandbox workspaces", exact: true })
