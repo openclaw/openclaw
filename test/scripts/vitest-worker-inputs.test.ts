@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { planAdaptiveSelection } from "../../scripts/lib/ci-adaptive-selection.mjs";
 import { collectTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
 import { vitestWorkerRuntimeAssets } from "../../scripts/lib/package-root-modules.mts";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
+import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeFixture } from "./vitest-worker-artifacts.test-support.js";
 
-const roots = useAutoCleanupTempDirTracker(afterEach);
 const context = {
   repository: "example/project",
   revision: "a".repeat(40),
@@ -26,88 +25,97 @@ const owner = { file: "src/fixture.test.ts", project: "fixture", pool: "forks" }
 
 it("rebuilds watched SQL and arriving locale inputs through the compiler cache and shadow graph", async ({
   signal,
+  onTestFinished,
 }) => {
-  const root = roots.make("vitest-worker-inputs-");
-  const sourceRoot = process.cwd();
-  const compiler = "scripts/lib/vitest-worker-compiler.mts";
-  const run = "scripts/lib/vitest-worker-run.mts";
-  const inputs = collectRuntimeImportClosure(sourceRoot, [compiler, run], {
-    includeDynamicImports: true,
-  });
-  for (const name of new Set([
-    ...inputs,
-    ...vitestWorkerRuntimeAssets,
-    "package.json",
-    "pnpm-lock.yaml",
-    "tsconfig.json",
-    "src/cli/daemon-cli.ts",
-    "src/agents/prepared-model-catalog.worker.ts",
-    "src/infra/sqlite-store.worker.ts",
-    "src/state/openclaw-state.worker.ts",
-    "src/commands/doctor-database-engine-inspection.worker.ts",
-    "src/snapshot/database-backup.worker.ts",
-    "src/infra/database-engine/port-command.entry.worker.ts",
-  ])) {
-    const target = path.join(root, name);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(sourceRoot, name), target);
-  }
-  fs.symlinkSync(
-    fs.realpathSync("node_modules"),
-    path.join(root, "node_modules"),
-    process.platform === "win32" ? "junction" : "dir",
-  );
-  writeFixture(
-    root,
-    "scripts/lib/runtime-process-build-entries.mts",
-    'export const runtimeProcessBuildEntries = { fixture: "fixture.ts" };',
-  );
-  writeFixture(
-    root,
-    "scripts/lib/vitest-worker-build-entries.mts",
-    "export const vitestWorkerBuildEntries = {}; export const preservedModuleBuildSources = []; export const preservedModuleBuildAssets = [];",
-  );
-  writeFixture(
-    root,
-    "scripts/lib/vitest-worker-declarations.mts",
-    "export const runtimeProcessDeclarationEntries = {}; export const vitestWorkerDeclarationEntries = {};",
-  );
-  writeFixture(
-    root,
-    "scripts/lib/managed-handoff-build-config.mts",
-    "export const createManagedHandoffBuildConfigs = () => [];",
-  );
-  writeFixture(
-    root,
-    "src/state/openclaw-state-schema.ts",
-    "export const OPENCLAW_STATE_SCHEMA_SQL = '';",
-  );
-  writeFixture(
-    root,
-    "src/gateway/control-ui-public-session-locales.ts",
-    "export const PUBLIC_SESSION_LOCALES = {};",
-  );
-  writeFixture(
-    root,
-    "src/state/postgres-schema.generated/sqlite-state-catalogs.ts",
-    `import {createRequire} from 'node:module';
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  return lifetime.run(async () => {
+    const root = lifetime.createTempDir("vitest-worker-inputs-");
+    const sourceRoot = process.cwd();
+    const compiler = "scripts/lib/vitest-worker-compiler.mts";
+    const run = "scripts/lib/vitest-worker-run.mts";
+    const inputs = collectRuntimeImportClosure(
+      sourceRoot,
+      [compiler, run, "scripts/lib/vitest-cli-mode.mts"],
+      {
+        includeDynamicImports: true,
+      },
+    );
+    for (const name of new Set([
+      ...inputs,
+      ...vitestWorkerRuntimeAssets,
+      "package.json",
+      "pnpm-lock.yaml",
+      "tsconfig.json",
+      "src/cli/daemon-cli.ts",
+      "src/gateway/control-ui-public-session-card-render.ts",
+      "src/agents/prepared-model-catalog.worker.ts",
+      "src/infra/sqlite-store.worker.ts",
+      "src/state/openclaw-state.worker.ts",
+      "src/commands/doctor-database-engine-inspection.worker.ts",
+      "src/snapshot/database-backup.worker.ts",
+      "src/infra/database-engine/port-command.entry.worker.ts",
+    ])) {
+      const target = path.join(root, name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(path.join(sourceRoot, name), target);
+    }
+    fs.symlinkSync(
+      fs.realpathSync("node_modules"),
+      path.join(root, "node_modules"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    writeFixture(
+      root,
+      "scripts/lib/runtime-process-build-entries.mts",
+      'export const runtimeProcessBuildEntries = { fixture: "fixture.ts" };',
+    );
+    writeFixture(
+      root,
+      "scripts/lib/vitest-worker-build-entries.mts",
+      "export const vitestWorkerBuildEntries = {}; export const preservedModuleBuildSources = []; export const preservedModuleBuildAssets = [];",
+    );
+    writeFixture(
+      root,
+      "scripts/lib/vitest-worker-declarations.mts",
+      "export const runtimeProcessDeclarationEntries = {}; export const vitestWorkerDeclarationEntries = {};",
+    );
+    writeFixture(
+      root,
+      "scripts/lib/managed-handoff-build-config.mts",
+      "export const createManagedHandoffBuildConfigs = () => [];",
+    );
+    writeFixture(
+      root,
+      "src/state/openclaw-state-schema.ts",
+      "export const OPENCLAW_STATE_SCHEMA_SQL = '';",
+    );
+    writeFixture(
+      root,
+      "src/gateway/control-ui-public-session-locales.ts",
+      "export const PUBLIC_SESSION_LOCALES = {};",
+    );
+    writeFixture(
+      root,
+      "src/state/postgres-schema.generated/sqlite-state-catalogs.ts",
+      `import {createRequire} from 'node:module';
 export const catalog = createRequire(import.meta.url)('./sqlite-state-catalogs.json');`,
-  );
-  writeFixture(root, sql, "SELECT 'first';");
-  writeFixture(root, catalog, JSON.stringify({ version: 1 }));
-  writeFixture(
-    root,
-    "fixture.ts",
-    `import {parentPort} from 'node:worker_threads';
+    );
+    writeFixture(root, sql, "SELECT 'first';");
+    writeFixture(root, catalog, JSON.stringify({ version: 1 }));
+    writeFixture(
+      root,
+      "fixture.ts",
+      `import {parentPort} from 'node:worker_threads';
 import {OPENCLAW_STATE_SCHEMA_SQL} from './src/state/openclaw-state-schema.ts';
 import {PUBLIC_SESSION_LOCALES} from './src/gateway/control-ui-public-session-locales.ts';
 import {catalog} from './src/state/postgres-schema.generated/sqlite-state-catalogs.ts';
 parentPort.postMessage({sql:OPENCLAW_STATE_SCHEMA_SQL,locale:PUBLIC_SESSION_LOCALES.fr,catalog});`,
-  );
-  const probe = writeFixture(
-    root,
-    "probe.mjs",
-    `import assert from 'node:assert/strict';
+    );
+    const probe = writeFixture(
+      root,
+      "probe.mjs",
+      `import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import fs from 'node:fs';
@@ -130,7 +138,7 @@ const response = new Promise(resolve=>{
 process.send({type:VITEST_WORKER_PREPARE_REQUEST,sourceDependencies:true});
 const reply = await response;
 if (reply.error) throw new Error(reply.error);
-const worker = new Worker(pathToFileURL(process.argv[1]));
+const worker = new Worker(pathToFileURL(process.argv[1]), {execArgv:[]});
 try {
   const [value] = await once(worker, 'message');
   console.log(JSON.stringify({value,sourceDependencies:reply.sourceDependencies}));
@@ -139,110 +147,118 @@ try {
   const manifest = JSON.parse(fs.readFileSync(path.join(owner.descriptor.directory,'manifest.json'),'utf8'));
   console.log(JSON.stringify({inputs:Object.fromEntries(${JSON.stringify([sql, catalog, locale])}.map(file=>[path.join(process.cwd(),file),manifest.inputs[path.join(process.cwd(),file)]]))}));
 } finally {await owner.dispose();}`,
-  );
-  const execute = async () => {
-    const result = await runNodeScript(
-      probe,
-      {
-        ...process.env,
-        CI: "1",
-        GITHUB_ACTIONS: "",
-        OPENCLAW_VITEST_WORKER_CACHE: "1",
-        NODE_OPTIONS: "",
-        NODE_PATH: "",
-        NAPI_RS_NATIVE_LIBRARY_PATH: "",
-        NAPI_RS_WASI_FLAVOR: "",
-        NAPI_RS_FORCE_WASI: "",
-      },
-      undefined,
-      { cwd: root, signal, maxBuffer: 2 * 1024 * 1024 },
     );
-    expect(result.error, result.stderr).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    const [observed, manifest] = result.stdout
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    return { ...observed, ...manifest, stderr: result.stderr };
-  };
-  const first = await execute();
-  expect(first.value).toEqual({ sql: "SELECT 'first';", locale: {}, catalog: { version: 1 } });
-  expect(first.inputs[path.join(root, locale)]).toBeNull();
-  const restored = await execute();
-  expect(restored.stderr).toContain("reused local compiler outputs");
-  expect(restored.value).toEqual(first.value);
-  expect(restored.sourceDependencies).toEqual(first.sourceDependencies);
-  for (const [changed, bytes, expected] of [
-    [
-      locale,
-      JSON.stringify({
-        cache_key: "publicReader.copy",
-        segment_id: "publicReader.copy",
-        source_path: "fixture.ts",
-        src_lang: "en",
-        tgt_lang: "fr",
-        text: "Copy",
-        text_hash: createHash("sha256").update("Copy").digest("hex"),
-        translated: "Copier",
-        updated_at: "2026-01-01T00:00:00Z",
-      }) + "\n",
-      { sql: "SELECT 'first';", locale: { copy: "Copier" }, catalog: { version: 1 } },
-    ],
-    [
-      sql,
-      "SELECT 'second';",
-      { sql: "SELECT 'second';", locale: { copy: "Copier" }, catalog: { version: 1 } },
-    ],
-    [
-      catalog,
-      JSON.stringify({ version: 2 }),
-      { sql: "SELECT 'second';", locale: { copy: "Copier" }, catalog: { version: 2 } },
-    ],
-  ] as const) {
-    const output = first.sourceDependencies.outputs.find((name: string) =>
-      name.endsWith("/dist/fixture.js"),
-    );
-    expect(output).toBeDefined();
-    const inventory = {
-      version: 1,
-      invocation: "fixture",
-      runtime: "node",
-      runtimeVersion: process.version,
-      platform: process.platform,
-      arch: process.arch,
-      dependencyRoot: "",
-      files: [owner],
+    const execute = async () => {
+      const result = await lifetime.track(
+        runNodeScript(
+          probe,
+          {
+            ...process.env,
+            CI: "1",
+            GITHUB_ACTIONS: "",
+            OPENCLAW_VITEST_WORKER_CACHE: "1",
+            NODE_OPTIONS: "",
+            NODE_PATH: "",
+            NAPI_RS_NATIVE_LIBRARY_PATH: "",
+            NAPI_RS_WASI_FLAVOR: "",
+            NAPI_RS_FORCE_WASI: "",
+          },
+          undefined,
+          {
+            cwd: root,
+            signal,
+            maxBuffer: 2 * 1024 * 1024,
+            requireProcessTreeExit: process.platform !== "win32",
+          },
+        ),
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      const [observed, manifest] = result.stdout
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      return { ...observed, ...manifest, stderr: result.stderr };
     };
-    const observations = collectTestObservations(
+    const first = await execute();
+    expect(first.value).toEqual({ sql: "SELECT 'first';", locale: {}, catalog: { version: 1 } });
+    expect(first.inputs[path.join(root, locale)]).toBeNull();
+    const restored = await execute();
+    expect(restored.stderr).toContain("reused local compiler outputs");
+    expect(restored.value).toEqual(first.value);
+    expect(restored.sourceDependencies).toEqual(first.sourceDependencies);
+    for (const [changed, bytes, expected] of [
       [
-        `[vitest:inventory] ${JSON.stringify(inventory)}`,
-        `[vitest:module] ${JSON.stringify({ invocation: "fixture", ...owner, observationFile: owner.file, state: "passed", cases: { passed: 1, failed: 0, skipped: 0, pending: 0 } })}`,
-        `[vitest:run] ${JSON.stringify({ invocation: "fixture", reason: "passed", files: 1, unhandledErrors: 0 })}`,
-      ].join("\n"),
-      context,
-      { version: 1, projects: { fixture: { modules: [output], files: { [owner.file]: [0] } } } },
-      first.sourceDependencies,
-    );
-    expect(observations.invocations[0]?.files[0]?.dependencies).toEqual(
-      expect.arrayContaining([sql, catalog, locale]),
-    );
-    const plan = planAdaptiveSelection(observations, {
-      version: 1,
-      context,
-      baselineRevision: context.revision,
-      baselineTree: context.tree,
-      files: [owner],
-      changedFiles: [changed],
-      audit: false,
-    });
-    expect(plan.fallbackReasons).toEqual([]);
-    expect(plan.candidateFiles).toEqual([{ ...owner, reasons: ["dependency-change"] }]);
-    writeFixture(root, changed, bytes);
-    const updated = await execute();
-    expect(updated.stderr).toContain("cache miss reason: input-validation");
-    expect(updated.value).toEqual(expected);
-    expect(updated.inputs[path.join(root, changed)]).toBe(
-      createHash("sha256").update(bytes).digest("hex"),
-    );
-  }
+        locale,
+        JSON.stringify({
+          cache_key: "publicReader.copy",
+          segment_id: "publicReader.copy",
+          source_path: "fixture.ts",
+          src_lang: "en",
+          tgt_lang: "fr",
+          text: "Copy",
+          text_hash: createHash("sha256").update("Copy").digest("hex"),
+          translated: "Copier",
+          updated_at: "2026-01-01T00:00:00Z",
+        }) + "\n",
+        { sql: "SELECT 'first';", locale: { copy: "Copier" }, catalog: { version: 1 } },
+      ],
+      [
+        sql,
+        "SELECT 'second';",
+        { sql: "SELECT 'second';", locale: { copy: "Copier" }, catalog: { version: 1 } },
+      ],
+      [
+        catalog,
+        JSON.stringify({ version: 2 }),
+        { sql: "SELECT 'second';", locale: { copy: "Copier" }, catalog: { version: 2 } },
+      ],
+    ] as const) {
+      const output = first.sourceDependencies.outputs.find((name: string) =>
+        name.endsWith("/dist/fixture.js"),
+      );
+      expect(output).toBeDefined();
+      const inventory = {
+        version: 1,
+        invocation: "fixture",
+        runtime: "node",
+        runtimeVersion: process.version,
+        platform: process.platform,
+        arch: process.arch,
+        dependencyRoot: "",
+        files: [owner],
+      };
+      const observations = collectTestObservations(
+        [
+          `[vitest:inventory] ${JSON.stringify(inventory)}`,
+          `[vitest:module] ${JSON.stringify({ invocation: "fixture", ...owner, observationFile: owner.file, state: "passed", cases: { passed: 1, failed: 0, skipped: 0, pending: 0 } })}`,
+          `[vitest:run] ${JSON.stringify({ invocation: "fixture", reason: "passed", files: 1, unhandledErrors: 0 })}`,
+        ].join("\n"),
+        context,
+        { version: 1, projects: { fixture: { modules: [output], files: { [owner.file]: [0] } } } },
+        first.sourceDependencies,
+      );
+      expect(observations.invocations[0]?.files[0]?.dependencies).toEqual(
+        expect.arrayContaining([sql, catalog, locale]),
+      );
+      const plan = planAdaptiveSelection(observations, {
+        version: 1,
+        context,
+        baselineRevision: context.revision,
+        baselineTree: context.tree,
+        files: [owner],
+        changedFiles: [changed],
+        audit: false,
+      });
+      expect(plan.fallbackReasons).toEqual([]);
+      expect(plan.candidateFiles).toEqual([{ ...owner, reasons: ["dependency-change"] }]);
+      writeFixture(root, changed, bytes);
+      const updated = await execute();
+      expect(updated.stderr).toContain("cache miss reason: input-validation");
+      expect(updated.value).toEqual(expected);
+      expect(updated.inputs[path.join(root, changed)]).toBe(
+        createHash("sha256").update(bytes).digest("hex"),
+      );
+    }
+  });
 }, 60_000);
