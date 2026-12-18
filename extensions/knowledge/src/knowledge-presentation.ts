@@ -24,12 +24,21 @@ export function displayAliases(
     return !labelled || !known.has(key(labelled[1]!));
   });
 }
-export function agentDisplayName(id: string | undefined, agents: readonly ControlUiAgent[]) {
+export function agentDisplayName(
+  id: string | undefined,
+  agents: readonly ControlUiAgent[],
+  fallbackAgents?: readonly ControlUiAgent[],
+) {
   if (!id) {
     return undefined;
   }
   const agent = agents.find((candidate) => candidate.id === id);
-  return agent?.identity?.name?.trim() || agent?.name?.trim() || id;
+  const name = agent?.identity?.name?.trim() || agent?.name?.trim();
+  if (name) {
+    return name;
+  }
+  const fallback = fallbackAgents?.find((candidate) => candidate.id === id)?.name?.trim();
+  return fallback && fallback !== id ? fallback : undefined;
 }
 export function confidenceView(
   confidence?: Pick<NonNullable<Envelope["attribution_confidence"]>, "level" | "basis">,

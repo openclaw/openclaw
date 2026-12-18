@@ -28,6 +28,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
     feature,
     announcer,
     live,
+    agentName,
     displayName,
     viewedAgent,
     open,
@@ -38,8 +39,9 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
     openSettings,
   } = ui;
   const viewedId = viewedAgent(),
-    viewedName = displayName(viewedId),
+    viewedName = agentName(viewedId) ?? t("knowledge.common.yourAgent"),
     viewedStore = state.storesSnapshot && storeOf(state.storesSnapshot, viewedId);
+  const agentLabel = (id: string) => agentName(id) ?? id;
   const sectionHeadings: Record<SettingsSection, [string, string]> = {
     stores: [t("knowledge.settings.sections.stores"), t("knowledge.settings.storesHint")],
     vocab: [
@@ -47,7 +49,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
       viewedStore
         ? t("knowledge.settings.vocabHintStore", {
             agent: viewedName,
-            store: storeLabel(viewedStore, displayName),
+            store: storeLabel(viewedStore, agentName),
           })
         : t("knowledge.settings.vocabHint", { agent: viewedName }),
     ],
@@ -55,7 +57,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
       t("knowledge.settings.sections.status"),
       viewedStore
         ? t("knowledge.settings.statusHintStore", {
-            store: storeLabel(viewedStore, displayName),
+            store: storeLabel(viewedStore, agentName),
             agent: viewedName,
           })
         : t("knowledge.settings.statusHint", { agent: viewedName }),
@@ -85,7 +87,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
     }
     renderStoreContext();
     shell.slot.append(
-      storesSection(state.storesSnapshot, viewedId, displayName, (changing, mode) => {
+      storesSection(state.storesSnapshot, viewedId, displayName, agentLabel, (changing, mode) => {
         const agentId = changing,
           snapshot = state.storesSnapshot!,
           names = displayName;
@@ -148,7 +150,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
               choice(
                 "checkbox",
                 `share-${agent.id}`,
-                names(agent.id),
+                agentLabel(agent.id),
                 note,
                 !agent.supported || !entry,
                 (checked) => {
@@ -469,7 +471,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
         viewedStore,
         state.storeState,
         viewedName,
-        displayName,
+        agentName,
         () => openSettings("stores"),
         () => void refreshPage(),
       ),
@@ -497,7 +499,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
               viewedStore.kind === "named"
                 ? "knowledge.settings.status.sharedStore"
                 : "knowledge.settings.status.ownStore",
-              { store: storeLabel(viewedStore, displayName) },
+              { store: storeLabel(viewedStore, agentName) },
             )
           : t("knowledge.settings.status.unknown"),
       ],
@@ -519,14 +521,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
           .filter(Boolean)
           .join(" "),
       ],
-      [
-        t("knowledge.settings.status.changes"),
-        t("knowledge.settings.status.changesValue", {
-          agents: viewedStore?.members.length
-            ? viewedStore.members.map(displayName).join(", ")
-            : viewedName,
-        }),
-      ],
+      [t("knowledge.settings.status.changes"), t("knowledge.settings.status.changesReadOnly")],
       [
         t("knowledge.settings.status.live"),
         t(
@@ -602,7 +597,7 @@ function assignmentApplied(
   result: FeatureOutput<FullOutputContract, "stores_change">,
   agent: string,
 ) {
-  const { s, displayName, viewedAgent, announce, load, refresh, renderStoreContext } = ui;
+  const { s, agentName, viewedAgent, announce, load, refresh, renderStoreContext } = ui;
   if (!result.snapshot) {
     return;
   }
@@ -613,8 +608,8 @@ function assignmentApplied(
   if (result.outcome === "applied") {
     announce(
       t("knowledge.settings.nowUses", {
-        agent: displayName(agent),
-        store: entry ? storeLabel(entry, displayName) : t("knowledge.settings.differentStore"),
+        agent: agentName(agent) ?? t("knowledge.stores.agent"),
+        store: entry ? storeLabel(entry, agentName) : t("knowledge.settings.differentStore"),
       }),
     );
   }

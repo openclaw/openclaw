@@ -116,6 +116,7 @@ export default {
       access: "Read and update from direct sessions with the owner.",
       changes: "Changes",
       changesValue: "Made by {agents} in chat. These pages only read.",
+      changesReadOnly: "Made in chat. These pages only read.",
       live: "Live",
       watching: "Watching for changes · checked {time}",
       watchUnavailable: "OpenClaw can’t watch for store changes. Status checked at {time}.",

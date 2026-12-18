@@ -357,7 +357,7 @@ export async function showDetail(
       [
         r.writtenByAgentId
           ? t("knowledge.record.savedBy", {
-              agent: agentName(r.writtenByAgentId) ?? r.writtenByAgentId,
+              agent: agentName(r.writtenByAgentId) ?? t("knowledge.stores.agent"),
             })
           : t("knowledge.record.authorUnknown"),
         t("knowledge.record.revision", { revision: String(r.revision) }),

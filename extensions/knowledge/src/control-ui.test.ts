@@ -26,6 +26,7 @@ function mount(
     actions: Record<string, unknown>;
     page?: { sessions: unknown[]; hasMore: boolean };
     roster?: unknown[];
+    agents?: UI.ControlUiAgent[];
     admin?: boolean;
     jobs?: { id: string; effectiveAgentId: string; declarationKey: string; enabled: boolean }[];
   },
@@ -91,7 +92,11 @@ function mount(
         return roster();
       },
     },
-    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main", defaultId: "main" },
+    agents: {
+      rows: fixture?.agents ?? [{ id: "main", name: "Main" }],
+      selectedId: "main",
+      defaultId: "main",
+    },
     navigation: { openPage: vi.fn() },
     ui: {
       registerPage,
@@ -135,10 +140,11 @@ it("schedules only weekly consolidation for a new writable store without running
     {},
     {
       admin: true,
+      agents: [{ id: "main" }],
       actions: {
         stores_snapshot: {
           defaultAgent: "main",
-          agents: [{ id: "main", name: "Main", supported: true, binding: "agent:main" }],
+          agents: [{ id: "main", name: "main", supported: true, binding: "agent:main" }],
           stores: [
             {
               binding: "agent:main",
@@ -155,6 +161,10 @@ it("schedules only weekly consolidation for a new writable store without running
     },
   );
   await vi.waitFor(() => expect(calls).toContain("cron.add"));
+  await shows("Agent’s knowledge doesn’t exist yet");
+  await shows("It’s created the first time your agent uses knowledge.");
+  expect($(".knowledge-store-context")?.textContent).toContain("Agent’s knowledge");
+  expect($(".knowledge-agent-select option")?.textContent).toBe("main");
   expect(request).toHaveBeenCalledWith(
     "cron.add",
     expect.objectContaining({
@@ -210,7 +220,12 @@ it.each([
   },
 );
 
-it("imports into every agent’s own session and refuses a partial upgrade", async () => {
+it.each([
+  { name: "Birch Grove", snapshotName: "birch", label: "Birch Grove" },
+  { name: " ", snapshotName: "birch", label: "An agent" },
+  { name: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
+])("preserves import targets for $label", async (scenario) => {
+  const { name, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
   const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
@@ -222,7 +237,13 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
         ok: true,
         result:
           params.actionId === "stores_snapshot"
-            ? { agents: ["ember", "birch"].map((id) => ({ id, name: id, binding: `agent:${id}` })) }
+            ? {
+                agents: ["ember", "birch"].map((id) => ({
+                  id,
+                  name: id === "birch" ? snapshotName : id,
+                  binding: `agent:${id}`,
+                })),
+              }
             : { missing: [] },
       };
     }
@@ -254,12 +275,12 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
   const target = Object.assign({}, host, {
     request,
     connection: { ...host.connection, canWrite: true },
-    agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
+    agents: { ...host.agents, rows: name === undefined ? [] : [{ id: "birch", name }] },
     sessions: { ...host.sessions, create },
   });
   await expect(
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  ).rejects.toThrow(`${label} couldn’t finish copying memories`);
   expect(sends).toMatchObject(
     ["ember", "birch"].map((agentId) => ({
       agentId,

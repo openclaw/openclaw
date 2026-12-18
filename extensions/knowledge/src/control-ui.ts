@@ -155,7 +155,8 @@ export default defineControlUiPlugin({
         toolbar.after(updates);
         const recentBack: RecentCursor[] = [];
         const recentExpanded = new Set<number | string>();
-        const agentName = (id = s.agentId) => agentDisplayName(id, s.context.host.agents.rows);
+        const agentName = (id = s.agentId) =>
+          agentDisplayName(id, s.context.host.agents.rows, s.storesSnapshot?.agents);
         const askLabel = () =>
           t("knowledge.page.ask", { agent: agentName() ?? t("knowledge.common.yourAgent") });
         const searchPlaceholder = () =>
@@ -324,10 +325,8 @@ export default defineControlUiPlugin({
           renderToolbar();
           void load();
         }
-        const displayName = (id: string) =>
-          agentDisplayName(id, s.context.host.agents.rows) ??
-          s.storesSnapshot?.agents.find((a) => a.id === id)?.name ??
-          id;
+        const displayName = (id: string) => agentName(id) ?? t("knowledge.stores.agent");
+        const agentLabel = (id: string) => agentName(id) ?? id;
         const viewedAgent = () => s.viewing || s.storesSnapshot?.defaultAgent || s.agentId;
         const announce = (text: string) => {
           announcer.textContent = "";
@@ -385,8 +384,13 @@ export default defineControlUiPlugin({
             storeContext.replaceChildren();
             if (s.storesSnapshot?.agents.length) {
               storeContext.append(
-                storeBar(s.storesSnapshot, viewedAgent(), displayName, selectAgent, () =>
-                  openSettings("stores"),
+                storeBar(
+                  s.storesSnapshot,
+                  viewedAgent(),
+                  displayName,
+                  agentLabel,
+                  selectAgent,
+                  () => openSettings("stores"),
                 ),
               );
             }
@@ -417,10 +421,12 @@ export default defineControlUiPlugin({
           announce(
             entry
               ? t("knowledge.page.viewingStore", {
-                  agent: displayName(agent),
-                  store: storeLabel(entry, displayName),
+                  agent: agentName(agent) ?? t("knowledge.common.yourAgent"),
+                  store: storeLabel(entry, agentName),
                 })
-              : t("knowledge.page.viewing", { agent: displayName(agent) }),
+              : t("knowledge.page.viewing", {
+                  agent: agentName(agent) ?? t("knowledge.common.yourAgent"),
+                }),
           );
           renderStoreContext();
           s.tab = s.tab === "settings" || s.tab === "scribes" ? s.tab : "recent";
@@ -524,7 +530,7 @@ export default defineControlUiPlugin({
                       : undefined,
                     s.storeState,
                     agentName() ?? t("knowledge.common.yourAgent"),
-                    displayName,
+                    agentName,
                     () => openSettings("stores"),
                     () => void refresh(),
                   ),

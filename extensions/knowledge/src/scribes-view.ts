@@ -260,8 +260,8 @@ function pageNames(ui: Page) {
   const entry = ui.s.storesSnapshot && storeOf(ui.s.storesSnapshot, agentId);
   return {
     agentId,
-    agentName: ui.displayName(agentId),
-    storeName: entry ? storeLabel(entry, ui.displayName) : t("knowledge.common.knowledge"),
+    agentName: ui.agentName(agentId) ?? t("knowledge.common.yourAgent"),
+    storeName: entry ? storeLabel(entry, ui.agentName) : t("knowledge.common.knowledge"),
   };
 }
 
