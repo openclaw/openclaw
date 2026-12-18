@@ -404,9 +404,10 @@ async function initializeThreadBindingManager(
           return null;
         }
         const mutation = captureBindingMutation(manager, runtime, conversationId);
+        const fileBotIds = new Map<string, number | undefined>();
         const record = fromSessionBindingInput({
           accountId,
-          existing: selectActiveTelegramBinding(params.cfg, mutation.previous),
+          existing: selectActiveTelegramBinding(params.cfg, mutation.previous, fileBotIds),
           input: {
             targetSessionKey,
             targetKind,
@@ -420,7 +421,12 @@ async function initializeThreadBindingManager(
           parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm"
         ) {
           // Capture the bot at bind time. Account names survive bot replacement.
-          record.botUserId = resolveTelegramAccountBotId(params.cfg, accountId, "strict");
+          record.botUserId = resolveTelegramAccountBotId(
+            params.cfg,
+            accountId,
+            "strict",
+            fileBotIds,
+          );
         }
         if (!nativeTopicCreated) {
           assertCurrent?.();

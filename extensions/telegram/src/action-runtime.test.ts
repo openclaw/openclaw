@@ -1251,10 +1251,10 @@ describe("Telegram registered action authority and input contracts", () => {
     const key = telegramTopicDeletionKey("default", "-1001", 77);
     await openTelegramTopicProgress().register(key, true);
     resetTelegramTopicNameCacheForTest();
-    const state = getTelegramRuntime().state;
-    const open = state.openKeyedStoreV2.bind(state);
+    const stores = getTelegramRuntime().state;
+    const open = stores.openKeyedStoreV2.bind(stores);
     let available = true;
-    const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((opts, authority) => {
+    const spy = vi.spyOn(stores, "openKeyedStoreV2").mockImplementation((opts, authority) => {
       if (opts.namespace.startsWith("telegram.topic-name-cache.")) {
         throw new Error("Topic store unavailable");
       }

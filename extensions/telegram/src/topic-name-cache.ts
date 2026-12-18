@@ -251,9 +251,9 @@ function unattributed(entry: CachedTopic | undefined) {
   return entry !== undefined && !entry.retired && entry.botUserId === undefined;
 }
 
-function hasUnattributedTopic(state: TopicNameStoreState, chatId: string) {
+function hasUnattributedTopic(store: TopicNameStore, chatId: string) {
   const prefix = cacheKey(chatId, "");
-  for (const [key, entry] of state.store) {
+  for (const [key, entry] of store) {
     if (key.startsWith(prefix) && unattributed(entry)) {
       return true;
     }
@@ -270,7 +270,7 @@ async function retirePendingTopics(
   if (typeof scope !== "object" || chatId.startsWith("-")) {
     return;
   }
-  if (key ? !unattributed(state.store.get(key)) : !hasUnattributedTopic(state, chatId)) {
+  if (key ? !unattributed(state.store.get(key)) : !hasUnattributedTopic(state.store, chatId)) {
     return;
   }
   // The deletion receipt commits before cache cleanup. On restart a replacement
