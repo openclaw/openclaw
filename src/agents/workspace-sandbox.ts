@@ -142,6 +142,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sessionKey = params.sessionKey?.trim() || params.sessionId;
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
+  let sessionWorktreePath: string | undefined;
   let fullAccessConsentSessionId: string | undefined;
   let grant: SandboxExecutionGrant | undefined;
   let placementRequired = false;
@@ -204,6 +205,9 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         );
       }
       preparedWorktreePath = prepared?.worktree.path;
+      sessionWorktreePath =
+        preparedWorktreePath ??
+        (entry.sessionRoot === entry.spawnedCwd ? entry.sessionRoot : undefined);
     }
   }
   const prepareWorkspace = async (
@@ -296,6 +300,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
           }),
           effectiveWorkspace,
           resolvedWorkspace,
+          ...(sessionWorktreePath ? { sessionWorktreePath } : {}),
           sessionPermissionRoot,
           sessionPermissionPolicy,
           sandbox,

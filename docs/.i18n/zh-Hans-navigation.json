@@ -357,7 +357,6 @@
         {
           "group": "macOS 配套应用",
           "pages": [
-            "zh-CN/platforms/mac/dev-setup",
             "zh-CN/platforms/mac/menu-bar",
             "zh-CN/platforms/mac/voicewake",
             "zh-CN/platforms/mac/voice-overlay",
@@ -575,14 +574,6 @@
             "zh-CN/releases/index",
             "zh-CN/releases/2026.7.1",
             "zh-CN/releases/2026.6.11"
-          ]
-        },
-        {
-          "group": "发布流程",
-          "pages": [
-            "zh-CN/reference/RELEASING",
-            "zh-CN/reference/full-release-validation",
-            "zh-CN/reference/release-performance-sweep"
           ]
         }
       ]
