@@ -18,6 +18,7 @@ function createTlonSendReceipt(params: {
   messageId: string;
   conversationId: string;
   kind: MessageReceiptPartKind;
+  replyToId?: string;
 }) {
   return createMessageReceiptFromOutboundResults({
     results: [
@@ -27,7 +28,11 @@ function createTlonSendReceipt(params: {
         conversationId: params.conversationId,
       },
     ],
-    threadId: params.conversationId,
+    // No threadId: core reads a receipt threadId as where the reply was placed, and for Tlon the
+    // conversation id names the chat (dm ship, club, or group nest), not a thread inside it.
+    // A group reply carries the id of the post it answers in replyToId instead, so core can still
+    // tell a reply inside the source thread from one posted to a different thread.
+    ...(params.replyToId ? { replyToId: params.replyToId } : {}),
     kind: params.kind,
   });
 }
@@ -153,7 +158,10 @@ export async function sendGroupMessageWithStory({
     messageId,
     receipt: createTlonSendReceipt({
       messageId,
-      conversationId: `${hostShip}/${channelName}`,
+      conversationId: `chat/${hostShip}/${channelName}`,
+      // The unformatted id, because core compares it with the same decimal id it holds for the
+      // post being answered; `formattedReplyId` is only the wire encoding of that id.
+      ...(replyToId ? { replyToId } : {}),
       kind,
     }),
   };

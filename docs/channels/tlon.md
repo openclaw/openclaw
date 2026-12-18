@@ -459,6 +459,11 @@ Full configuration: [Configuration](/gateway/configuration)
 - Group replies need an @ mention (e.g. `~your-bot-ship`) unless thread participation or a bot-owned thread policy allows them.
 - Thread replies land in-thread; the bot also gets the last 10 messages of thread context prepended
   for the agent.
+- Direct messages and clubs have no threads. Group replies name their thread through the reply
+  target, so their delivery receipts identify the conversation, each sent message, and the post
+  being answered. A reply posted into a different thread than the one the bot is talking in is
+  therefore not recorded as an answer to the current conversation; top-level group posts carry no
+  reply target and are recorded normally.
 - Rich text (bold, italic, code, headers, lists) converts to Tlon's native format.
 - Sending an inbound message that asks for a channel summary (for example "summarize this
   channel") triggers a built-in history summarization instead of the normal reply flow.
