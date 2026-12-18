@@ -41,7 +41,7 @@ import { createOperationsRecorders } from "./service-recorders-operations.js";
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
 import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
-import { resolveTraceOptions, rootSamplingOff } from "./service-trace-options.js";
+import { resolveTraceOptions } from "./service-trace-options.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
 
@@ -347,6 +347,7 @@ export function createDiagnosticsOtelService(
       const serviceName =
         otel.serviceName?.trim() || process.env.OTEL_SERVICE_NAME || DEFAULT_SERVICE_NAME;
       const sampleRate = asFiniteNumberInRange(otel.sampleRate, { min: 0, max: 1 });
+      const { rootRatio, ...traceOptions } = resolveTraceOptions(sampleRate);
       const captureContent = otel.captureContent === true;
 
       const resource = resources.resourceFromAttributes({
@@ -464,7 +465,7 @@ export function createDiagnosticsOtelService(
             active.traceProvider = new TracerProvider({
               resource: detectedResource,
               spanProcessors: [spanProcessor],
-              ...resolveTraceOptions(sampleRate),
+              ...traceOptions,
               ...(sdkMetricsEnabled && active.meterProvider
                 ? { meterProvider: active.meterProvider }
                 : {}),
@@ -526,7 +527,7 @@ export function createDiagnosticsOtelService(
         serviceName,
       });
       active.logProvider = diagnosticsLogs.logProvider;
-      if (otel.controlUi === true && spanProcessor && !rootSamplingOff(sampleRate)) {
+      if (otel.controlUi === true && spanProcessor && rootRatio > 0) {
         // Browser spans reuse this exporter pipeline; an external preloaded SDK owns no processor here.
         // A sampler that starts no traces leaves the relay off, so browsers stop tracing too.
         const processor = spanProcessor;

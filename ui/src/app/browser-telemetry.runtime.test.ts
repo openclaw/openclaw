@@ -73,6 +73,22 @@ describe("Control UI interaction tracker", () => {
     expect(tracker.claim().context).toBeUndefined();
   });
 
+  it("stops admitting requests one idle window after the click while a slow request runs", () => {
+    const { spans, tracker } = track();
+    document.body.appendChild(document.createElement("button")).click();
+    const slow = tracker.claim();
+    expect(slow.context).toBeDefined();
+
+    vi.advanceTimersByTime(2_000);
+    const refresh = tracker.claim();
+    expect(refresh.context).toBeUndefined();
+    refresh.release();
+    slow.release();
+    const slowEnd = Date.now();
+    vi.advanceTimersByTime(300);
+    expect(spans).toMatchObject([{ name: "ui.click", ended: 1, endTime: slowEnd }]);
+  });
+
   it("ends a click at the cap while its request is still open, once", () => {
     const { spans, tracker } = track();
     document.body.appendChild(document.createElement("button")).click();

@@ -22,7 +22,11 @@ type ControlUiBootstrapRequestOptions = Partial<GatewayHttpRequestAuthOptions> &
   agentId?: string;
 };
 
-/** Mirrors the diagnostics-otel service's trace gate; the plugin still refuses relays it cannot export. */
+/**
+ * Mirrors the diagnostics-otel service's config trace gate; the plugin still refuses relays it
+ * cannot export. Accepted edge case: an OTEL_TRACES_SAMPLER env that samples nothing is plugin-owned,
+ * so the browser loads telemetry once and turns it off when its first export is refused.
+ */
 function resolveControlUiBrowserTelemetry(
   config: OpenClawConfig | undefined,
 ): Pick<ControlUiBootstrapConfig, "browserTelemetry"> {

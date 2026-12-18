@@ -134,7 +134,8 @@ export function createInteractionTracker(
         interaction.context = api.trace.setSpan(api.context.active(), interaction.span);
       }
       interaction.open += 1;
-      clearTimeout(interaction.idle);
+      // Admission closes one idle window after the last claim, even while this request is slow.
+      settleLater(interaction);
       let released = false;
       return {
         context: interaction.context,

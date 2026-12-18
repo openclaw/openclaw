@@ -152,10 +152,12 @@ export function createOperationsRecorders(
         return;
       }
       const attrs = { "openclaw.gateway.rpc.method": evt.method };
+      // Relayed browser telemetry keeps its metrics but adds no Gateway spans for exported batches.
+      const traced = runtime.tracesEnabled && evt.method !== CONTROL_UI_TELEMETRY_EXPORT_METHOD;
       if (evt.phase === "received") {
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
         const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-        if (runtime.tracesEnabled && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
+        if (traced && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
           dispatchSpans.start(
             traceContext,
             runtime.spanWithDuration("openclaw.gateway.rpc.dispatch", attrs, undefined, {
@@ -194,8 +196,7 @@ export function createOperationsRecorders(
           }
           break;
       }
-      // Relayed browser telemetry would otherwise add Gateway root spans for every exported batch.
-      if (!runtime.tracesEnabled || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
+      if (!traced) {
         return;
       }
       const spanAttrs = {

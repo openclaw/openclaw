@@ -22,6 +22,8 @@ const NANOS_RE = /^\d{1,20}$/u;
 // A path segment that reads like a route word; anything else (ids, session keys) becomes ":id".
 const ROUTE_WORD_RE = /^[A-Za-z_.-]{1,48}$/u;
 const SEVERITY = { INFO: 9 as SeverityNumber, ERROR: 17 as SeverityNumber };
+// Attributes that can quote user text (OTel recordException copies Error.message here).
+const CONTENT_KEYS = new Set(["exception.message"]);
 
 type Attributes = Record<string, string | number | boolean>;
 
@@ -69,10 +71,10 @@ function sanitizeString(value: string): string {
   return /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)/iu.test(value) ? templateTelemetryUrl(value) : clip(value);
 }
 
-function sanitizeAttributes(attributes: Attributes): Attributes {
+function sanitizeAttributes(attributes: Attributes, captureContent: boolean): Attributes {
   const sanitized: Attributes = {};
   for (const [key, value] of Object.entries(attributes).slice(0, MAX_ATTRIBUTES)) {
-    if (ATTRIBUTE_KEY_RE.test(key)) {
+    if (ATTRIBUTE_KEY_RE.test(key) && (captureContent || !CONTENT_KEYS.has(key))) {
       sanitized[key] = typeof value === "string" ? sanitizeString(value) : value;
     }
   }
@@ -116,7 +118,11 @@ function hrTimeDiff(start: HrTime, end: HrTime): HrTime {
   return [Math.floor(nanos / 1e9), nanos % 1e9];
 }
 
-function readSpan(raw: unknown, scopeName: string, resource: Resource): ReadableSpan | undefined {
+function readSpan(
+  raw: unknown,
+  scopeName: string,
+  sink: ControlUiTelemetrySink,
+): ReadableSpan | undefined {
   if (!isRecord(raw) || typeof raw.name !== "string") {
     return undefined;
   }
@@ -148,7 +154,10 @@ function readSpan(raw: unknown, scopeName: string, resource: Resource): Readable
             {
               name: clip(event.name),
               time,
-              attributes: sanitizeAttributes(readOtlpAttributes(event.attributes)),
+              attributes: sanitizeAttributes(
+                readOtlpAttributes(event.attributes),
+                sink.captureContent,
+              ),
             },
           ]
         : [];
@@ -173,11 +182,11 @@ function readSpan(raw: unknown, scopeName: string, resource: Resource): Readable
     duration: hrTimeDiff(startTime, endTime),
     // OTLP status codes match the API enum: 0 unset, 1 ok, 2 error.
     status: { code: statusCode === 1 || statusCode === 2 ? statusCode : 0 },
-    attributes: sanitizeAttributes(readOtlpAttributes(raw.attributes)),
+    attributes: sanitizeAttributes(readOtlpAttributes(raw.attributes), sink.captureContent),
     links: [],
     events,
     ended: true,
-    resource,
+    resource: sink.resource,
     instrumentationScope: { name: scopeName },
     droppedAttributesCount: 0,
     droppedEventsCount: 0,
@@ -185,7 +194,7 @@ function readSpan(raw: unknown, scopeName: string, resource: Resource): Readable
   };
 }
 
-function* readSpans(traces: unknown, resource: Resource): Generator<ReadableSpan> {
+function* readSpans(traces: unknown, sink: ControlUiTelemetrySink): Generator<ReadableSpan> {
   const resourceSpans =
     isRecord(traces) && Array.isArray(traces.resourceSpans) ? traces.resourceSpans : [];
   for (const entry of resourceSpans) {
@@ -199,7 +208,7 @@ function* readSpans(traces: unknown, resource: Resource): Generator<ReadableSpan
           ? clip(scope.scope.name)
           : "control-ui";
       for (const raw of scope.spans) {
-        const span = readSpan(raw, scopeName, resource);
+        const span = readSpan(raw, scopeName, sink);
         if (span) {
           yield span;
         }
@@ -338,7 +347,7 @@ export function createControlUiTelemetryRelay() {
       if (!isRecord(body)) {
         throw new ControlUiTelemetryInputError("Expected a Faro payload object.");
       }
-      const spans = [...readSpans(body.traces, current.resource)];
+      const spans = [...readSpans(body.traces, current)];
       const logItems = (["exception", "measurement", "event"] as const).flatMap((kind) => {
         const list = body[`${kind}s`];
         return Array.isArray(list) ? list.filter(isRecord).map((raw) => ({ kind, raw })) : [];
@@ -359,7 +368,10 @@ export function createControlUiTelemetryRelay() {
           if (!parsed) {
             continue;
           }
-          const attributes = sanitizeAttributes({ ...metaAttributes, ...parsed.attributes });
+          const attributes = sanitizeAttributes(
+            { ...metaAttributes, ...parsed.attributes },
+            current.captureContent,
+          );
           const context = logContextFor(raw);
           const timestamp = readTimestamp(raw.timestamp);
           current.emitLog({

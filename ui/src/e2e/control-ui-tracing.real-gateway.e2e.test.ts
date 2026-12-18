@@ -102,9 +102,9 @@ async function dashboardUrl(route: string) {
   return url.href;
 }
 
-function findClickTrace(spans: CapturedSpan[]) {
+function findClickTrace(spans: CapturedSpan[], traceId: string) {
   for (const rpc of spans) {
-    if (rpc.name !== "gateway.rpc chat.send") {
+    if (rpc.name !== "gateway.rpc chat.send" || rpc.traceId !== traceId) {
       continue;
     }
     const click = spans.find((span) => span.spanId === rpc.parentSpanId);
@@ -139,25 +139,24 @@ suite.define(() => {
         }, errorMarker);
         await replies.nth(1).waitFor({ timeout: 60_000 });
 
+        // Session startup also sends chat.send; the injected error identifies the second Send.
         await expect
-          .poll(() => findClickTrace(receiver.capturedSpans), { timeout: 30_000 })
+          .poll(() => receiver.capturedLogRecords.find((record) => record.body === "Error"), {
+            timeout: 30_000,
+          })
+          .toMatchObject({ traceId: expect.any(String) });
+        const errorTraceId = receiver.capturedLogRecords.find(
+          (record) => record.body === "Error",
+        )!.traceId!;
+        await expect
+          .poll(() => findClickTrace(receiver.capturedSpans, errorTraceId), { timeout: 30_000 })
           .toBeDefined();
-        const { click, rpc, server } = findClickTrace(receiver.capturedSpans)!;
+        const { click, rpc, server } = findClickTrace(receiver.capturedSpans, errorTraceId)!;
         expect(click).toMatchObject({ name: "ui.click", parent: false });
         expect(click.serviceName).toMatch(/-control-ui$/u);
         expect(rpc.traceId).toBe(click.traceId);
         expect(server.traceId).toBe(click.traceId);
         expect(server.serviceName).not.toMatch(/-control-ui$/u);
-
-        await expect
-          .poll(
-            () =>
-              receiver.capturedLogRecords.find(
-                (record) => record.body === "Error" && record.traceId === click.traceId,
-              ),
-            { timeout: 30_000 },
-          )
-          .toMatchObject({ traceId: click.traceId });
         const leaks = Object.values(receiver.capturedBodyText)
           .flat()
           .filter((entry) => entry.startsWith("[detected leak needle] "));

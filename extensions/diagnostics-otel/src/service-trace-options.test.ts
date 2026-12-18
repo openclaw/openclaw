@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { rootSamplingOff } from "./service-trace-options.js";
+import { resolveTraceOptions } from "./service-trace-options.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
-describe("rootSamplingOff", () => {
+describe("resolveTraceOptions root sampling", () => {
   it.each([
     [0, undefined, true],
     [0.25, "always_off", false],
@@ -20,6 +20,6 @@ describe("rootSamplingOff", () => {
     if (ratio) {
       vi.stubEnv("OTEL_TRACES_SAMPLER_ARG", ratio);
     }
-    expect(rootSamplingOff(sampleRate)).toBe(off);
+    expect(resolveTraceOptions(sampleRate).rootRatio === 0).toBe(off);
   });
 });

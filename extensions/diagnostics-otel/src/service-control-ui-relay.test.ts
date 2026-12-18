@@ -150,6 +150,34 @@ describe("Control UI telemetry relay", () => {
     expect(vitals?.context).toBeUndefined();
   });
 
+  it.each([false, true])(
+    "applies captureContent=%s to span and span-event exception messages",
+    (captureContent) => {
+      const { relay, spans } = boundRelay(false, captureContent);
+      const message = { key: "exception.message", value: { stringValue: "quoted prompt" } };
+      relay.relay(
+        faroBody([
+          otlpSpan({
+            attributes: [message],
+            events: [
+              {
+                name: "exception",
+                timeUnixNano: "1766050000100000000",
+                attributes: [message, { key: "exception.type", value: { stringValue: "Error" } }],
+              },
+            ],
+          }),
+        ]),
+      );
+      const expected = captureContent ? "quoted prompt" : undefined;
+      expect(spans[0]?.attributes["exception.message"]).toBe(expected);
+      expect(spans[0]?.events[0]?.attributes).toEqual({
+        "exception.type": "Error",
+        ...(captureContent ? { "exception.message": "quoted prompt" } : {}),
+      });
+    },
+  );
+
   it("refuses oversized batches before exporting any of them", () => {
     const { relay, spans } = boundRelay();
     const many = Array.from({ length: 513 }, (_, index) =>
