@@ -645,12 +645,15 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         this.dirty = true;
         return null;
       }
-      const prepared = await prepareMemoryIndexInWorker({
-        ...settings,
-        source,
-        content: read.content,
-        pathClassification: read.pathClassification,
-      });
+      const prepared = await prepareMemoryIndexInWorker(
+        {
+          ...settings,
+          source,
+          content: read.content,
+          pathClassification: read.pathClassification,
+        },
+        signal,
+      );
       return {
         entry:
           prepared.contentHash !== undefined ? { ...entry, hash: prepared.contentHash } : entry,
@@ -786,7 +789,9 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       }
     }
     const sample = embeddings.find((embedding) => embedding.length > 0);
-    const vectorReady = sample ? await this.ensureVectorReady(sample.length) : false;
+    const vectorReady = sample
+      ? await this.ensureVectorReady(sample.length, this.syncSignal)
+      : false;
     let offset = 0;
     let cursor = 0;
     while (cursor < prepared.length) {
@@ -893,7 +898,9 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       throw err;
     }
     const sample = embeddings.find((embedding) => embedding.length > 0);
-    const vectorReady = sample ? await this.ensureVectorReady(sample.length) : false;
+    const vectorReady = sample
+      ? await this.ensureVectorReady(sample.length, this.syncSignal)
+      : false;
     await this.writeChunkGroup([{ prepared, embeddings, vectorReady }], generation);
   }
 }

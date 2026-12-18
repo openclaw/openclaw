@@ -170,7 +170,12 @@ export class MemoryIndexDatabase {
     );
     let db: DatabaseSync | undefined;
     try {
-      const connection = await store.execute({ type: "connection.inspect", input: undefined });
+      signal?.throwIfAborted();
+      const connection = await store.execute(
+        { type: "connection.inspect", input: undefined },
+        { signal },
+      );
+      signal?.throwIfAborted();
       assertMemoryShadowIdentity(filename, connection.fileIdentity);
       db = openNodeSqliteDatabase(filename, { readOnly: true, allowExtension });
       const database = new MemoryIndexDatabase(db);
@@ -295,16 +300,23 @@ export class MemoryIndexDatabase {
     );
   }
 
-  async writeMetadata(meta: NonNullable<MemoryDatabaseFacts["meta"]>): Promise<void> {
+  async writeMetadata(
+    meta: NonNullable<MemoryDatabaseFacts["meta"]>,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (this.facts.serialized === JSON.stringify(meta)) {
       return;
     }
     await this.settlePublication(() =>
-      this.executePublication({ type: "index.writeMetadata", input: meta }, () => {
-        if (!this.isOpen) {
-          throw new Error("Memory database owner closed before writing index metadata");
-        }
-      }),
+      this.executePublication(
+        { type: "index.writeMetadata", input: meta },
+        () => {
+          if (!this.isOpen) {
+            throw new Error("Memory database owner closed before writing index metadata");
+          }
+        },
+        { signal },
+      ),
     );
   }
 
@@ -474,11 +486,14 @@ export class MemoryIndexDatabase {
   private withPublicationWorker<T>(
     operation: (store: PublicationWorker["store"]) => Promise<T>,
     assertCurrent: () => void,
+    signal?: AbortSignal,
   ): Promise<T> {
     const run = async () => {
+      signal?.throwIfAborted();
       assertCurrent();
       try {
         const worker = await this.getPublicationWorker();
+        signal?.throwIfAborted();
         return await operation(worker.store);
       } catch (error) {
         const [cleanup] = await Promise.allSettled([this.retirePublicationWorker()]);
@@ -514,6 +529,7 @@ export class MemoryIndexDatabase {
     return this.withPublicationWorker(
       (store) => store.execute(command, assertCurrent, options),
       assertCurrent,
+      options?.signal,
     );
   }
 
@@ -702,9 +718,10 @@ export class MemoryIndexDatabase {
   async updateIndexStructure<Key extends "vector.ensure" | "index.upgradeProviderKey">(
     command: { type: Key; input: MemoryPublicationOperations[Key]["input"] },
     assertCurrent: () => void,
+    signal?: AbortSignal,
   ) {
     return this.settlePublication<boolean | void>(() =>
-      this.executePublication(command, assertCurrent),
+      this.executePublication(command, assertCurrent, { signal }),
     );
   }
 

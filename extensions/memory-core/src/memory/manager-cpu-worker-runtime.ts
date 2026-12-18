@@ -297,12 +297,19 @@ export async function runMemoryVectorFallback(
   return result.rows;
 }
 
-export async function prepareMemoryIndexInWorker(input: MemoryIndexPreparationInput) {
+export async function prepareMemoryIndexInWorker(
+  input: MemoryIndexPreparationInput,
+  signal?: AbortSignal,
+) {
   if (input.source === "sessions") {
     throw new Error("Session sources stream through prepareSessionIndexInWorker");
   }
+  const task: MemoryIndexTask = { kind: "prepare", input };
   const result = await indexing.run(
-    { kind: "prepare", input },
+    () => {
+      signal?.throwIfAborted();
+      return task;
+    },
     { inputBytes: input.content.length * 2 },
   );
   if (result.kind !== "prepared") {

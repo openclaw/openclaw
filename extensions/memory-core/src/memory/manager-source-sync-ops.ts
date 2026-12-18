@@ -457,6 +457,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
               expectedHash: existing.hash,
             },
             assertCurrent,
+            this.syncSignal,
           ))
         ) {
           throw new MemoryIndexRevisionConflictError(

@@ -600,7 +600,8 @@ export abstract class MemoryManagerSyncBase {
     this.database.vectorDegradedWriteWarningShown = false;
   }
 
-  protected async ensureVectorReady(dimensions?: number): Promise<boolean> {
+  protected async ensureVectorReady(dimensions?: number, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted();
     if (!this.vector.enabled) {
       return false;
     }
@@ -624,8 +625,10 @@ export abstract class MemoryManagerSyncBase {
       this.vector.loadError = message;
       this.database.vectorReady = null;
       log.warn(`sqlite-vec unavailable: ${message}`);
+      signal?.throwIfAborted();
       return false;
     }
+    signal?.throwIfAborted();
     if (
       ready &&
       typeof dimensions === "number" &&
@@ -647,6 +650,7 @@ export abstract class MemoryManagerSyncBase {
           },
         },
         () => this.assertDatabaseMutationCurrent(database),
+        signal,
       );
       database.ensuredVectorDimensions = dimensions;
       this.vector.dims = dimensions;

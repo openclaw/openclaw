@@ -8,7 +8,10 @@ import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/pro
 import { expect, it, vi } from "vitest";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import type { MemoryIndexTask, MemoryIndexTaskResult } from "./manager-cpu-worker-runtime.js";
-import { prepareSessionIndexInWorker } from "./manager-cpu-worker-runtime.js";
+import {
+  prepareMemoryIndexInWorker,
+  prepareSessionIndexInWorker,
+} from "./manager-cpu-worker-runtime.js";
 import {
   prepareMemoryIndexChunks,
   type MemoryIndexPreparationInput,
@@ -33,6 +36,45 @@ function input(content: string): MemoryIndexPreparationInput {
 }
 
 const provenance = { originClass: "untrusted", sessionKind: "interactive", observedAt: 7 } as const;
+
+it("refuses Markdown preparation cancelled while waiting for compute dispatch", async () => {
+  const controller = new AbortController();
+  const reason = new Error("Markdown preparation stopped");
+  const entered = createDeferred<void>();
+  const release = createDeferred<void>();
+  // oxlint-disable-next-line typescript/unbound-method -- Invoked with the intercepted worker pool.
+  const run = WorkerTaskPool.prototype.run;
+  using delayed = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(function (
+    this: WorkerTaskPool<MemoryIndexTask, MemoryIndexTaskResult>,
+    task,
+    options,
+  ) {
+    return run.call(
+      this,
+      async () => {
+        entered.resolve();
+        await release.promise;
+        return typeof task === "function" ? task() : task;
+      },
+      options,
+    );
+  });
+  const preparation = { ...input("Keep the old index."), source: "memory" as const };
+  const pending = prepareMemoryIndexInWorker(preparation, controller.signal);
+  void pending.catch(() => undefined);
+  try {
+    await entered.promise;
+    controller.abort(reason);
+    release.resolve();
+    await expect(pending).rejects.toBe(reason);
+    expect((await prepareMemoryIndexInWorker(preparation)).chunks[0]?.text).toBe(
+      preparation.content,
+    );
+  } finally {
+    release.resolve();
+    await Promise.allSettled([pending]);
+  }
+});
 const summary = { hash: "fixture" } as SessionEntrySummary;
 
 function pagedExport(count: number, line: (index: number) => string, linesPerPage = 2048) {

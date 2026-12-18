@@ -229,7 +229,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         }
 
         this.syncSignal?.throwIfAborted();
-        await this.database.writeMetadata(nextMeta);
+        await this.database.writeMetadata(nextMeta, this.syncSignal);
         return {
           nextMeta,
           vectorIndexComplete,

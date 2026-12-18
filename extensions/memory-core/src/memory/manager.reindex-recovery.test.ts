@@ -208,6 +208,7 @@ describe("memory manager reindex recovery", () => {
     "queued publication",
     "publication transaction",
     "metadata admission",
+    "queued metadata",
     "shadow cleanup",
     "shadow open",
     "queued source read",
@@ -229,6 +230,8 @@ describe("memory manager reindex recovery", () => {
     const admissions: string[] = [];
     const queued = createDeferred<void>();
     let reservation: Awaited<ReturnType<typeof reservePublishedWriter>> | undefined;
+    // oxlint-disable-next-line typescript/unbound-method -- Invoked with the intercepted database owner.
+    const writeMetadata = MemoryIndexDatabase.prototype.writeMetadata;
     const metadata = vi.spyOn(MemoryIndexDatabase.prototype, "writeMetadata");
     const openShadow = MemoryIndexDatabase.openShadow.bind(MemoryIndexDatabase);
     const opens = vi.spyOn(MemoryIndexDatabase, "openShadow");
@@ -254,6 +257,18 @@ describe("memory manager reindex recovery", () => {
       vi.spyOn(owner, "executeSourceSync").mockImplementationOnce(async (...args) => {
         await syncSources(...args);
         controller.abort(cancelled);
+      });
+    } else if (phase === "queued metadata") {
+      metadata.mockImplementationOnce(async function (this: MemoryIndexDatabase, ...args) {
+        const release = createDeferred<void>();
+        const blocker = this.withPrivateAccess(() => release.promise);
+        const pending = writeMetadata.apply(this, args);
+        void pending.catch(() => undefined);
+        controller.abort(cancelled);
+        release.resolve();
+        await blocker;
+        await expect(pending).rejects.toBe(cancelled);
+        return pending;
       });
     }
     if (
