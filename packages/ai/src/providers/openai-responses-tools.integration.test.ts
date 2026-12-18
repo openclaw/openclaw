@@ -57,7 +57,7 @@ function completedResponseEvents() {
 it.each(
   (["provider", "transport"] as const).flatMap((entrypoint) =>
     [
-      { endpointClass: "custom", supportsStrictMode: undefined, strict: undefined },
+      { endpointClass: "custom", supportsStrictMode: undefined, strict: false },
       { endpointClass: "custom", supportsStrictMode: false, strict: undefined },
       { endpointClass: "custom", supportsStrictMode: true, strict: false },
       { endpointClass: "openai-public", supportsStrictMode: undefined, strict: false },
@@ -74,7 +74,7 @@ it.each(
     const model = { ...responsesLoopbackModel, compat: { supportsStrictMode } };
     const parameters = Object.freeze({
       ...schema(Object.freeze({ prompt: string, note: string })),
-      required: Object.freeze(["prompt", "note"]),
+      required: Object.freeze(["prompt"]),
     });
     let descriptionReads = 0;
     const tools: Tool[] = [
