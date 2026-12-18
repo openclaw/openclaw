@@ -22,10 +22,13 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
-import { createManagerIndexFixture, holdMemoryTestOperation } from "./manager-index.test-support.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
-import * as memorySourceState from "./manager-source-state.js";
+import {
+  createManagerIndexFixture,
+  holdMemoryTestOperation,
+} from "./manager-index.test-support.js";
 import { bindSqliteWorkerBackend } from "./manager-publication.worker.js";
+import * as memorySourceState from "./manager-source-state.js";
 
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
 const schemaRead =
@@ -55,12 +58,12 @@ describe("memory index schema admission", () => {
     const controller = new AbortController();
     const gate = holdMemoryTestOperation(() => undefined);
     const inspectSources = memorySourceState.inspectMemorySourceState.bind(memorySourceState);
-    const inspection = vi.spyOn(memorySourceState, "inspectMemorySourceState").mockImplementationOnce(
-      async (params) => {
+    const inspection = vi
+      .spyOn(memorySourceState, "inspectMemorySourceState")
+      .mockImplementationOnce(async (params) => {
         await gate.run();
         return inspectSources(params);
-      },
-    );
+      });
     const cfg = fixture.createConfig({ provider: "none", sources: ["memory"] });
     const pending = getMemorySearchManager({
       runInBackgroundContext: runInMemoryTestBackgroundContext,
@@ -78,7 +81,10 @@ describe("memory index schema admission", () => {
       expect(result.manager).toBeNull();
       expect(result.error).toBeUndefined();
       const retry = await fixture.getFreshManager(cfg, "cli", true);
-      expect((await retry.statusAsync()).sourceCounts?.find((source) => source.source === "memory")?.eligible).toBeGreaterThan(0);
+      expect(
+        (await retry.statusAsync()).sourceCounts?.find((source) => source.source === "memory")
+          ?.eligible,
+      ).toBeGreaterThan(0);
     } finally {
       gate.release();
       inspection.mockRestore();
@@ -88,7 +94,11 @@ describe("memory index schema admission", () => {
   });
 
   it("does not read session source state after an interrupted corpus lookup", async () => {
-    const cfg = fixture.createConfig({ provider: "none", sources: ["memory", "sessions"], sessionMemory: true });
+    const cfg = fixture.createConfig({
+      provider: "none",
+      sources: ["memory", "sessions"],
+      sessionMemory: true,
+    });
     await fixture.seedSessionTranscript({
       sessionId: "cancelled-corpus",
       messages: [{ role: "user", content: "Remember the cobalt telescope.", timestamp: 1 }],
@@ -97,14 +107,15 @@ describe("memory index schema admission", () => {
     const controller = new AbortController();
     const cancelled = new Error("Corpus lookup cancelled");
     const gate = holdMemoryTestOperation(() => undefined);
-    const listCorpus = memorySessions.listSessionTranscriptCorpusEntriesForAgent.bind(memorySessions);
-    const corpus = vi.spyOn(memorySessions, "listSessionTranscriptCorpusEntriesForAgent").mockImplementationOnce(
-      async (agentId, options) => {
+    const listCorpus =
+      memorySessions.listSessionTranscriptCorpusEntriesForAgent.bind(memorySessions);
+    const corpus = vi
+      .spyOn(memorySessions, "listSessionTranscriptCorpusEntriesForAgent")
+      .mockImplementationOnce(async (agentId, options) => {
         const entries = await listCorpus(agentId, options);
         await gate.run();
         return entries;
-      },
-    );
+      });
     const reads = vi.spyOn(MemoryIndexDatabase.prototype, "readSourceState");
     const sync = manager.sync({ reason: "cli", force: true, signal: controller.signal });
     try {

@@ -755,7 +755,7 @@ it.each(["index", "status --index"])(
 it("does not report disabled memory when manager acquisition is cancelled", async () => {
   getRuntimeConfig.mockReturnValue(configuredAgents);
   const controller = new AbortController();
-  getMemorySearchManager.mockImplementationOnce(async () => {
+  getMemorySearchManager.mockImplementation(async () => {
     controller.abort();
     return { manager: null };
   });
