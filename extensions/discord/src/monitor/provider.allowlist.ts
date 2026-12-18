@@ -164,6 +164,11 @@ export async function resolveDiscordAllowlistConfig(params: {
           if (!source) {
             continue;
           }
+          // Shadow wildcard access for collisions only in this resolved policy.
+          // Never mutate the authored rules or override an explicit numeric rule.
+          for (const id of entry.ambiguousGuildIds ?? []) {
+            nextGuilds[id] ??= { channels: { "*": { enabled: false } } };
+          }
           const sourceGuild = sourceGuildEntries[source.guildKey] ?? {};
           // A missing child must not drop a uniquely identified guild's restrictions.
           if (entry.guildId && (entry.resolved || source.guildKey !== entry.guildId)) {

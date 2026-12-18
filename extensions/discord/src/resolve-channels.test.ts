@@ -49,7 +49,11 @@ describe("resolveDiscordChannelAllowlist", () => {
     ];
     expect(
       await resolve(["ops", "ops/general", "111/general"], { guilds, channels: [channel("333")] }),
-    ).toMatchObject([{ resolved: false }, { resolved: false }, { resolved: true, guildId: "111" }]);
+    ).toMatchObject([
+      { resolved: false, ambiguousGuildIds: ["111", "222"] },
+      { resolved: false, ambiguousGuildIds: ["111", "222"] },
+      { resolved: true, guildId: "111" },
+    ]);
   });
 
   it("prefers a matching guild channel over a public thread", async () => {

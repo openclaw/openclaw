@@ -380,16 +380,6 @@ export class GatewayPlugin implements GatewayPluginContract {
         adapter?.onVoiceStateUpdate(payload.d);
       }
     }
-    const dataRecord = asOptionalRecord(payload.d);
-    const guildId =
-      payload.t === GatewayDispatchEvents.GuildCreate ||
-      payload.t === GatewayDispatchEvents.GuildUpdate ||
-      payload.t === GatewayDispatchEvents.GuildDelete
-        ? dataRecord?.id
-        : dataRecord?.guild_id;
-    if (typeof guildId === "string" && this.options.isGuildPaused?.(guildId)) {
-      return;
-    }
     const data =
       payload.t === GatewayDispatchEvents.MessageCreate
         ? payload.d

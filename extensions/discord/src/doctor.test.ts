@@ -135,10 +135,7 @@ describe("discord doctor", () => {
     expect(cfg.channels?.discord?.guilds?.ops).toEqual(rule);
   });
 
-  it("persists account-specific pauses through serialized config until the name rule is rekeyed", async () => {
-    const { resolveDiscordAccount } = await import("./accounts.js");
-    const { authorizeDiscordVoiceIngress } = await import("./voice/access.js");
-    const { discordPausedGuildIds } = await import("./guild-pause.js");
+  it("warns about colliding server names without changing account rules", async () => {
     const guilds = await import("./guilds.js");
     const directory = vi.spyOn(guilds, "listGuilds").mockResolvedValue([
       { id: "123", name: "Ops", slug: "ops" },
@@ -149,31 +146,23 @@ describe("discord doctor", () => {
       const cfg = discordConfig({
         accounts: { Work: { token: "fixture", guilds: { ops: { roles: ["11"] }, "789": {} } } },
       });
-      const result = await discordDoctor.repairConfig?.({
+      const original = structuredClone(cfg);
+      const result = await discordDoctor.runConfigSequence?.({ cfg, env: {}, shouldRepair: false });
+      expect(result?.changeNotes).toEqual([]);
+      expect(result?.warningNotes).toEqual([
+        expect.stringContaining(
+          'accounts["Work"].guilds["ops"] matches multiple servers (123, 456)',
+        ),
+      ]);
+      const unattended = await discordDoctor.repairConfig?.({
         cfg,
         doctorFixCommand: "openclaw doctor --fix",
-        env: {},
       });
-      const serialized = JSON.stringify(result?.config);
-      const persisted: OpenClawConfig = JSON.parse(serialized);
-      const entries = persisted.channels?.discord?.accounts?.Work?.guilds;
-      expect(discordPausedGuildIds(entries, "work")).toEqual(new Set(["123", "456"]));
-      expect(discordPausedGuildIds(entries, "other")).toEqual(new Set());
-      const account = resolveDiscordAccount({ cfg: persisted, accountId: "work" });
-      const voiceAccess = await authorizeDiscordVoiceIngress({
-        cfg: persisted,
-        discordConfig: account.config,
-        accountId: account.accountId,
-        guildId: "123",
-        guildName: "Ops",
-        channelId: "77",
-        channelSlug: "general",
-        memberRoleIds: ["11"],
-        sender: { id: "88" },
-      });
-      expect(voiceAccess).toMatchObject({ ok: false, message: expect.stringContaining("paused") });
+      expect(unattended?.changes).toEqual([]);
+      expect(unattended?.config).toEqual(original);
+      expect(cfg).toEqual(original);
       const migrated = await discordDoctor.repairConfig?.({
-        cfg: persisted,
+        cfg,
         doctorFixCommand: "openclaw doctor --fix",
         requestText: async () => "123",
       });
@@ -184,6 +173,20 @@ describe("discord doctor", () => {
       directory.mockRestore();
     }
   });
+
+  it.each(["", "ops", undefined])(
+    "retains the name rule without a confirmed numeric ID (%s)",
+    async (answer) => {
+      const cfg = discordConfig({ guilds: { ops: { roles: ["11"] } } });
+      const result = await discordDoctor.repairConfig?.({
+        cfg,
+        doctorFixCommand: "openclaw doctor --fix",
+        requestText: async () => answer,
+      });
+      expect(result?.changes).toEqual([]);
+      expect(result?.config.channels?.discord?.guilds).toEqual({ ops: { roles: ["11"] } });
+    },
+  );
 
   it("repairs numeric ids across Discord scopes without changing string entries", () => {
     const cfg = discordConfig({

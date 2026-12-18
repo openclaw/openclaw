@@ -117,24 +117,10 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
     user, and tool restrictions. If the ID already has a rule in that scope,
     review both entries and resolve the conflict in your config.
 
-    Unattended Doctor checks each configured bot's server directory. If several
-    servers match a name rule, Doctor records their IDs on that rule and pauses
-    incoming events from those servers for that bot, including after restart.
-    Other servers continue working. To resume, run interactive repair or rename
-    the rule to the intended server ID in your config. These steps apply to both
-    `channels.discord.guilds` and `channels.discord.accounts.<account>.guilds`.
-
-    The pause takes effect when Doctor saves the server IDs. If Nix or another
-    deployment manager makes the config read-only, Doctor reports the matching
-    IDs and config path and continues diagnosis. Incoming activity follows the
-    existing rules. Rename the rule to the intended numeric ID in your
-    deployment source and redeploy. If another process edited a writable config
-    during the lookup, review that edit and rerun Doctor.
-
-    Before manually downgrading to a release that predates this check, resolve
-    each paused rule with interactive Doctor. If you rekey it by hand, also
-    remove `doctorPausedGuildIds` from the rekeyed rule so the older release can
-    read it.
+    Doctor warns about ambiguous server names without changing your saved rules.
+    Use numeric IDs in both `channels.discord.guilds` and
+    `channels.discord.accounts.<account>.guilds`. For read-only deployments,
+    update the deployment source and redeploy.
 
     Example:
 
@@ -241,7 +227,7 @@ Channel ID entries win; name or slug keys resolved at startup or on a policy rel
 
 When a thread or forum post matches a parent channel entry, that entry's configured tool policy, including sender overrides, carries into the agent. An explicit thread ID entry takes precedence over the parent. With `autoThread`, the message that opens the thread also keeps the tool policy of the channel it was posted in.
 
-Guild names must resolve to a single server at policy load. If lookup fails or multiple servers match, the name grants no access. Explicit wildcard rules still apply. Resolved guild-name entries also keep their tool policies bound to the guild ID. An explicit guild ID entry takes precedence over a resolved name, and each account replaces its bindings on policy reload.
+Guild names must resolve to a single server at policy load. If lookup fails or multiple servers match, the name grants no access. When several servers match, their channels are disabled in memory instead of inheriting wildcard access. Explicit numeric rules still win. Resolved guild-name entries also keep their tool policies bound to the guild ID. An explicit guild ID entry takes precedence over a resolved name, and each account replaces its bindings on policy reload.
 
 ### Applying access-policy changes
 

@@ -429,11 +429,14 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
         cfg: state.candidate,
         env: process.env,
         shouldRepair,
-        unattendedSourceHash:
-          shouldRepair || interactive ? undefined : (snapshot.hash ?? undefined),
       }),
     );
-    notes.emitDoctorNotes({ note, ...channelDoctorSequence });
+    notes.emitDoctorNotes({
+      note,
+      changeNotes: channelDoctorSequence.changeNotes,
+      infoNotes: channelDoctorSequence.infoNotes,
+      warningNotes: channelDoctorSequence.warningNotes,
+    });
     channelWorkObserved =
       channelDoctorSequence.changeNotes.length > 0 || channelDoctorSequence.warningNotes.length > 0;
 

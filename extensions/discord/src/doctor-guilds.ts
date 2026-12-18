@@ -7,7 +7,6 @@ import { normalizeDiscordSlug } from "./monitor/allow-list.js";
 
 type GuildScope = {
   guilds: Record<string, DiscordGuildEntry>;
-  accountKey?: string;
   entry: DiscordGuildEntry;
   name: string;
   path: string;
@@ -30,7 +29,6 @@ export function namedGuildRules(cfg: OpenClawConfig): GuildScope[] {
           : `channels.discord.accounts[${JSON.stringify(accountKey)}]`;
       rules.push({
         guilds,
-        accountKey,
         entry,
         name,
         path: `${scope}.guilds[${JSON.stringify(name)}]`.replace(/\p{Cc}/gu, " "),
@@ -50,12 +48,14 @@ export function guildIdGuidance(path: string, doctorFixCommand: string): string 
   return `- ${path} uses a server name. Rename the key to the numeric server ID in your config or run "${doctorFixCommand}" interactively.`;
 }
 
-export async function findDiscordGuildPauses(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
+export async function collectDiscordGuildCollisionWarnings(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+) {
   const rules = namedGuildRules(cfg);
-  const changes: Array<{ rule: GuildScope; accountId: string; ids: string[] }> = [];
   const warnings: string[] = [];
   if (!rules.length) {
-    return { changes, warnings };
+    return warnings;
   }
   for (const accountKey of listDiscordAccountIds(cfg)) {
     const account = inspectDiscordAccount({
@@ -92,40 +92,12 @@ export async function findDiscordGuildPauses(cfg: OpenClawConfig, env: NodeJS.Pr
     for (const rule of effectiveRules) {
       const slug = normalizeDiscordSlug(rule.name);
       const matches = new Set(guilds.filter((g) => slug && g.slug === slug).map((g) => g.id));
-      const paused = rule.entry.doctorPausedGuildIds?.[accountId] ?? [];
-      if (matches.size > 1 || paused.length > 0) {
-        const ids = [...new Set([...paused, ...matches])].toSorted();
-        if (ids.some((id) => !paused.includes(id))) {
-          changes.push({ rule, accountId, ids });
-        } else {
-          warnings.push(
-            `- Discord account ${accountId}: server access remains paused for ${rule.path}. ${guildIdGuidance(rule.path, "openclaw doctor --fix").slice(2)}`,
-          );
-        }
+      if (matches.size > 1) {
+        warnings.push(
+          `- Discord account ${JSON.stringify(accountId)}: ${rule.path} matches multiple servers (${[...matches].toSorted().join(", ")}). Replace the name with the intended numeric server ID.`,
+        );
       }
     }
   }
-  return { changes, warnings };
-}
-
-export function applyDiscordGuildPauses(
-  cfg: OpenClawConfig,
-  changes: Awaited<ReturnType<typeof findDiscordGuildPauses>>["changes"],
-): string[] {
-  const notes: string[] = [];
-  for (const { rule, accountId, ids } of changes) {
-    const discord = cfg.channels?.discord;
-    const scope = rule.accountKey === undefined ? discord : discord?.accounts?.[rule.accountKey];
-    const entry = scope?.guilds?.[rule.name];
-    if (!entry) {
-      throw new Error(
-        `Discord rule ${rule.path} changed during the server directory check. Run Doctor again.`,
-      );
-    }
-    entry.doctorPausedGuildIds = { ...entry.doctorPausedGuildIds, [accountId]: ids };
-    notes.push(
-      `Discord account ${accountId}: paused servers ${ids.join(", ")} for ${rule.path}. To resume, rename the rule to the intended numeric server ID in your config or run "openclaw doctor --fix" interactively.`,
-    );
-  }
-  return notes;
+  return warnings;
 }

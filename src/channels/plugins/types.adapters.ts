@@ -439,8 +439,6 @@ export type ChannelDoctorAdapter = {
     cfg: OpenClawConfig;
     env: NodeJS.ProcessEnv;
     shouldRepair: boolean;
-    /** Source revision for narrowly scoped unattended state repair without --fix. */
-    unattendedSourceHash?: string;
   }) => ChannelDoctorSequenceResult | Promise<ChannelDoctorSequenceResult>;
   cleanStaleConfig?: (params: {
     cfg: OpenClawConfig;
