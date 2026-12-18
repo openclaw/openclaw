@@ -36,7 +36,8 @@ extension OpenClawIDV2Channel {
                   case let .object(fields) = original,
                   fields["bindingDigest"] == .string(self.route.bindingDigest),
                   fields["clawId"]?.encoded == JSON.string(self.context.clawID).encoded,
-                  fields["generation"]?.encoded == JSON.string(self.context.generation).encoded else {
+                  fields["generation"]?.encoded == JSON.string(self.context.generation).encoded
+            else {
                 throw OpenClawIDNodeEnrollmentError.notAdmitted
             }
             _ = try join.nodeDescription()
@@ -59,7 +60,11 @@ extension OpenClawIDV2Channel {
         try Task.checkCancellation()
         let response = try JSON.parse(prepared).fields(["statement"])
         let authorization = try self.membershipAuthorization(
-            response["statement"], method: method, params: original, revision: Int64(revision), digest: digest,
+            response["statement"],
+            method: method,
+            params: original,
+            revision: Int64(revision),
+            digest: digest,
             target: target)
         let proof = JSON.object([
             "operationId": .string(authorization.operationID), "device": authorization.device,

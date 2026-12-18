@@ -18,7 +18,8 @@ extension OpenClawIDV2Channel {
         guard case let .object(statement) = prepared,
               case let .string(operationID) = statement["operationId"],
               UUID(uuidString: operationID) != nil,
-              let expires = try statement["expiresAtMs"]?.number(), expires > now, expires - now <= 120_000 else {
+              let expires = try statement["expiresAtMs"]?.number(), expires > now, expires - now <= 120_000
+        else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
         let expected = JSON.object([
@@ -60,7 +61,7 @@ extension OpenClawIDV2Channel {
     private func checkDashboardChange(_ action: String, params: JSON, target: JSON) throws {
         guard self.context.role == .owner || action == "removeDevice" || action == "setRecoveryKey",
               action == "approve" || target == .null else { throw Failure.notAdmitted }
-        let base: Set<String> = ["action", "revision", "digest"]
+        let base: Set = ["action", "revision", "digest"]
         switch action {
         case "inviteMember":
             let fields = try params.fields(

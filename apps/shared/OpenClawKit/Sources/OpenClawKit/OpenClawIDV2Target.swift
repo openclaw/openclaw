@@ -25,7 +25,8 @@ struct OpenClawIDV2Target: Sendable {
             optional: ["grantId", "scopeDigest"])
         guard let role = try OpenClawIDClientRecoveryContext.Role(rawValue: grant["role"]!.text()),
               (grant["grantId"] == nil) == (grant["scopeDigest"] == nil),
-              role == .owner || grant["grantId"] != nil else {
+              role == .owner || grant["grantId"] != nil
+        else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
         let context = try OpenClawIDClientRecoveryContext(

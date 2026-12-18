@@ -27,7 +27,9 @@ struct OpenClawIDV2OwnerToolsTests {
             self.channel = try OpenClawIDV2Channel(
                 device: OpenClawIDV2Device(
                     edSeed: Data(repeating: 2, count: 32), mlSeed: Data(repeating: 3, count: 32)),
-                context: context, route: target.verify(target.sign()), grantID: "grant-a",
+                context: context,
+                route: target.verify(target.sign()),
+                grantID: "grant-a",
                 scopeDigest: Identity.base64URL(Data(repeating: 4, count: 32)),
                 clientKey: "iroh:" + String(repeating: "cd", count: 32))
             let secret = Identity.base64URL(Data(repeating: 7, count: 32))
@@ -41,8 +43,13 @@ struct OpenClawIDV2OwnerToolsTests {
             self.candidate = try JSONDecoder().decode(AnyCodable.self, from: self.request.encoded)
         }
 
-        var approval: Change { .approve(join: self.join, request: self.candidate, code: self.join.code) }
-        var target: JSON { .object(["request": self.request, "code": .string(self.join.code), "role": .null]) }
+        var approval: Change {
+            .approve(join: self.join, request: self.candidate, code: self.join.code)
+        }
+
+        var target: JSON {
+            .object(["request": self.request, "code": .string(self.join.code), "role": .null])
+        }
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
@@ -54,7 +61,7 @@ struct OpenClawIDV2OwnerToolsTests {
             "bindingDigest": .string(fixture.channel.route.bindingDigest), "accountId": .string("owner"),
             "grantId": .string("grant-a"), "peerKey": .string(fixture.channel.clientKey),
             "revision": .integer(3), "digest": .string(Self.digest), "operationId": .string(Self.operationID),
-            "expiresAtMs": .integer(Int64(Date().timeIntervalSince1970 * 1000) + 60_000),
+            "expiresAtMs": .integer(Int64(Date().timeIntervalSince1970 * 1000) + 60000),
             "params": params, "target": target,
         ]
     }
@@ -71,9 +78,9 @@ struct OpenClawIDV2OwnerToolsTests {
             #require(pair["mlDsa87"]).text(), count: 2592))
         guard case let .object(body) = statement else { throw OpenClawIDNodeEnrollmentError.malformed }
         let payload = Data("openclaw/membership-mutation/v2\0".utf8) + statement.encoded
-        let message = Data("openclaw/browser-device/v2\0".utf8) + JSON.object([
+        let message = try Data("openclaw/browser-device/v2\0".utf8) + JSON.object([
             "v": .integer(2), "profile": .string("Ed25519+ML-DSA-87"), "keys": keys,
-            "clawId": .string("test"), "generation": .string("g1"), "role": try #require(body["role"]),
+            "clawId": .string("test"), "generation": .string("g1"), "role": #require(body["role"]),
             "purpose": .string("statement"), "payload": .string(Identity.base64URL(payload)),
         ]).encoded
         let edSignature = try Identity.decodeBase64URL(#require(proof["ed25519"]).text(), count: 64)
@@ -108,7 +115,8 @@ struct OpenClawIDV2OwnerToolsTests {
             let statement = JSON.object(self.statement(fixture, params: .object(params), target: target))
             var calls = 0
             let result = try await fixture.channel.mutateOwnerTools(
-                change, revision: 3, digest: Self.digest) { method, wire in
+                change, revision: 3, digest: Self.digest)
+            { method, wire in
                 calls += 1
                 #expect(method == Self.method)
                 let body = try JSON.parse(JSONEncoder().encode(wire))
@@ -197,7 +205,8 @@ struct OpenClawIDV2OwnerToolsTests {
         let proof = try JSON.parse(fixture.channel.dashboardMembershipProof(statement.encoded))
         try self.verify(
             .object(["operationId": .string(Self.operationID), "device": proof]),
-            statement: statement, keys: fixture.channel.device.keys)
+            statement: statement,
+            keys: fixture.channel.device.keys)
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
@@ -258,7 +267,7 @@ struct OpenClawIDV2OwnerToolsTests {
                 "bindingDigest": .string(channel.route.bindingDigest),
                 "role": .string("member"), "accountId": .string("owner"), "grantId": .string("grant-a"),
                 "rootPin": .string(channel.context.rootPin), "method": .string("approval"), "operationId": pending,
-                "expiresAtMs": .integer(Int64(Date().timeIntervalSince1970 * 1000) + 60_000),
+                "expiresAtMs": .integer(Int64(Date().timeIntervalSince1970 * 1000) + 60000),
                 "keys": channel.device.keys, "scopeDigest": .string(channel.scopeDigest), "recoveryKey": .string(""),
                 "challenge": .string(Self.digest), "predecessorRevision": .integer(3),
                 "predecessorDigest": .string(Self.digest), "peerKey": .string(fixture.join.peerKey),
@@ -266,7 +275,8 @@ struct OpenClawIDV2OwnerToolsTests {
             let digest = OpenClawIDV2Device.enrollmentDigest(request)
             let code = try JSON.string(OpenClawIDV2Enrollment.comparisonCode(digest))
             var fields = self.statement(
-                fixture, params: .object(["operationId": pending, "code": code]),
+                fixture,
+                params: .object(["operationId": pending, "code": code]),
                 target: .object(["request": .object(request), "code": code]))
             fields["method"] = .string("openclawId.enrollment.approve")
             try self.verifyDashboard(fixture, fields)

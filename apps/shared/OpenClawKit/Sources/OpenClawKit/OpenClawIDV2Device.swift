@@ -39,8 +39,8 @@ struct OpenClawIDV2Device: Sendable {
         context: OpenClawIDClientRecoveryContext,
         enrollment: Enrollment) throws -> OpenClawIDCanonicalJSON
     {
-        var proof: [String: OpenClawIDCanonicalJSON] = [
-            "device": try self.signaturePair(for: enrollment.message),
+        var proof: [String: OpenClawIDCanonicalJSON] = try [
+            "device": self.signaturePair(for: enrollment.message),
         ]
         if let kit {
             let signer = try Self.recoverySigner(kit: kit, context: context)
@@ -64,7 +64,11 @@ struct OpenClawIDV2Device: Sendable {
 
     private func message(context: OpenClawIDClientRecoveryContext, purpose: String, payload: Data) throws -> Data {
         try self.message(
-            role: context.role, clawID: context.clawID, generation: context.generation, purpose: purpose, payload: payload)
+            role: context.role,
+            clawID: context.clawID,
+            generation: context.generation,
+            purpose: purpose,
+            payload: payload)
     }
 
     func joinProof(

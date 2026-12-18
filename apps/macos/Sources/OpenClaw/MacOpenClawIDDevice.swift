@@ -361,7 +361,8 @@ final class MacOpenClawIDDeviceStore {
                     store: store)
                 await store.close()
                 guard enrolled.matchesOperator(memberAccountID: device.memberAccountID),
-                      (device.memberRole == nil) == (device.memberAccountID == nil) else {
+                      (device.memberRole == nil) == (device.memberAccountID == nil)
+                else {
                     throw OpenClawIDNodeEnrollmentError.notAdmitted
                 }
                 let route = await MacOpenClawIDV2Route(store: self, device: device, channel: enrolled.channel)

@@ -16,7 +16,8 @@ struct MacOpenClawIDOwnerToolsConnection {
         let origin = endpoint.config.url
         guard case let .browser(tunnel) = endpoint.openClawIDTransport,
               let authority = endpoint.routeAuthority, endpoint.revision != nil,
-              origin.host == device.hostname, origin.absoluteString == "wss://\(device.hostname)/" else {
+              origin.host == device.hostname, origin.absoluteString == "wss://\(device.hostname)/"
+        else {
             throw OpenClawIDNodeEnrollmentError.wrongHost
         }
         try Task.checkCancellation()
@@ -30,11 +31,20 @@ struct MacOpenClawIDOwnerToolsConnection {
         try check()
         let session = OpenClawIDNodeWebSocketSession(tunnel: tunnel, logicalOrigin: origin, role: .operator)
         let client = GatewayChannelActor(
-            url: origin, token: nil, session: WebSocketSessionBox(session: session),
+            url: origin,
+            token: nil,
+            session: WebSocketSessionBox(session: session),
             connectOptions: GatewayConnectOptions(
-                role: "operator", scopes: ["operator.admin"], scopesAreExplicit: true,
-                caps: [], commands: [], permissions: [:], clientId: "openclaw-macos", clientMode: "ui",
-                clientDisplayName: InstanceIdentity.displayName, allowStoredDeviceAuth: false))
+                role: "operator",
+                scopes: ["operator.admin"],
+                scopesAreExplicit: true,
+                caps: [],
+                commands: [],
+                permissions: [:],
+                clientId: "openclaw-macos",
+                clientMode: "ui",
+                clientDisplayName: InstanceIdentity.displayName,
+                allowStoredDeviceAuth: false))
         do {
             let generation = try await client.connectOnce()
             try check()

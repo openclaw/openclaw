@@ -23,7 +23,9 @@ struct OpenClawIDV2JoinTests {
         #expect(throws: Failure.self) { try OpenClawIDV2Invitation(link, kind: .node) }
         for invalid in [
             link + "&v=2", link + "&extra=1", link.replacingOccurrences(of: "#", with: "?"),
-            link.replacingOccurrences(of: "v=2", with: "v=1"), link.replacingOccurrences(of: "bindingDigest", with: "b"),
+            link.replacingOccurrences(of: "v=2", with: "v=1"), link.replacingOccurrences(
+                of: "bindingDigest",
+                with: "b"),
             link.replacingOccurrences(of: "https://", with: "https://user@"),
         ] {
             #expect(throws: Failure.self) { try OpenClawIDV2Invitation(invalid, kind: .member) }
@@ -74,9 +76,19 @@ struct OpenClawIDV2JoinTests {
         let fields = try proof.fields(["request", "proof", "device"])
         let request = try #require(fields["request"])
         let payload = Data("openclaw/join/v2\0".utf8) + request.encoded
-        let mac = HMAC<SHA256>.authenticationCode(for: payload, using: SymmetricKey(data: Data(repeating: 7, count: 32)))
+        let mac = HMAC<SHA256>.authenticationCode(
+            for: payload,
+            using: SymmetricKey(data: Data(repeating: 7, count: 32)))
         #expect(fields["proof"] == .string(Identity.base64URL(Data(mac))))
-        let body = try request.fields(["clawId", "generation", "bindingDigest", "keys", "peerKey", "inviteId", "target"])
+        let body = try request.fields([
+            "clawId",
+            "generation",
+            "bindingDigest",
+            "keys",
+            "peerKey",
+            "inviteId",
+            "target",
+        ])
         let pair = try #require(body["keys"])
         let keys = try pair.fields(["ed25519", "mlDsa87"])
         let device = try #require(fields["device"]).fields(["ed25519", "mlDsa87"])
@@ -128,7 +140,8 @@ struct OpenClawIDV2JoinTests {
         #expect(waiting == nil)
         await #expect(throws: Failure.notAdmitted) {
             try await resumed.approval(
-                discovery: service, session: .init(token: "ds_other", accountID: "owner", email: nil, expiresAt: .max),
+                discovery: service,
+                session: .init(token: "ds_other", accountID: "owner", email: nil, expiresAt: .max),
                 relayURL: relay)
         }
         var row: [String: JSON] = [

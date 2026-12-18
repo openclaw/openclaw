@@ -128,9 +128,9 @@ struct OpenClawIDV2Route: Sendable {
               case let .string(grantDigest) = fields["grantDigest"],
               ownerKey != gatewayKey,
               [ownerID, context.clawID, context.generation].allSatisfy(OpenClawIDClientRecoveryContext.validField),
-              (context.role == .node ? context.accountID.isEmpty :
-                  OpenClawIDClientRecoveryContext.validField(context.accountID)),
-                  ownerID.utf8.elementsEqual(context.accountID.utf8) == (context.role == .owner)
+              context.role == .node ? context.accountID.isEmpty :
+              OpenClawIDClientRecoveryContext.validField(context.accountID),
+              ownerID.utf8.elementsEqual(context.accountID.utf8) == (context.role == .owner)
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         _ = try Identity.decodeBase64URL(grantDigest, count: 32)
         let profile = JSON.string(OpenClawIDOwnershipChallenge.profile)

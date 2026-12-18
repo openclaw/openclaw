@@ -48,6 +48,7 @@ final class OpenClawIDSettingsModel {
         _ = self.revision
         return self.store.load()?.nodeEnrollmentID != nil
     }
+
     @ObservationIgnored private let store: MacOpenClawIDDeviceStore
     @ObservationIgnored private let completeJoin: (String) throws -> Void
 

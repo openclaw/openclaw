@@ -74,22 +74,40 @@ struct OpenClawIDV2DeviceTests {
         let device = try OpenClawIDV2Device(edSeed: self.edSeed, mlSeed: self.mlSeed)
         var request = fixture.request(keys: device.keys, recoveryKey: "")
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
-            try device.enrollment(context: fixture.context, request: .object(request), recoveryKey: "",
-                                  peerKey: Self.peer, method: "kit", nowMs: 1)
+            try device.enrollment(
+                context: fixture.context,
+                request: .object(request),
+                recoveryKey: "",
+                peerKey: Self.peer,
+                method: "kit",
+                nowMs: 1)
         }
         request["method"] = .string("approval")
         let enrollment = try device.enrollment(
-            context: fixture.context, request: .object(request), recoveryKey: "",
-            peerKey: Self.peer, method: "approval", nowMs: 1)
+            context: fixture.context,
+            request: .object(request),
+            recoveryKey: "",
+            peerKey: Self.peer,
+            method: "approval",
+            nowMs: 1)
         let proof = try device.proof(kit: nil, context: fixture.context, enrollment: enrollment)
         #expect(try proof.fields(["device"]).count == 1)
         for role: Context.Role in [.owner, .node] {
             request["role"] = .string(role.rawValue)
-            let context = Context(role: role, clawID: "claw-a", generation: "g1",
-                                  rootPin: fixture.context.rootPin, accountID: "acct-a")
+            let context = Context(
+                role: role,
+                clawID: "claw-a",
+                generation: "g1",
+                rootPin: fixture.context.rootPin,
+                accountID: "acct-a")
             #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
-                try device.enrollment(context: context, request: .object(request), recoveryKey: "",
-                                      peerKey: Self.peer, method: "approval", nowMs: 1)
+                try device.enrollment(
+                    context: context,
+                    request: .object(request),
+                    recoveryKey: "",
+                    peerKey: Self.peer,
+                    method: "approval",
+                    nowMs: 1)
             }
         }
     }

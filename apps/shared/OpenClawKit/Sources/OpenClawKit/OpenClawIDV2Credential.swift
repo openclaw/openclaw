@@ -9,7 +9,9 @@ public struct OpenClawIDV2Credential: Sendable {
     public let relayURL: URL
 
     private var nodeRequestID: String?
-    public var isNode: Bool { self.channel.context.role == .node }
+    public var isNode: Bool {
+        self.channel.context.role == .node
+    }
 
     public func matchesBinding(digest: String, generation: String, accountID: String) -> Bool {
         self.channel.route.bindingDigest == digest &&
@@ -96,14 +98,20 @@ public struct OpenClawIDV2Credential: Sendable {
         let claw = try OpenClawIDV2Claw(state["claw"]!, accountID: nil)
         guard result["ok"] == .bool(true), result["grantId"] == .string(self.channel.grantID),
               result["scopeDigest"] == .string(self.channel.scopeDigest),
-              claw.route.bindingDigest == self.channel.route.bindingDigest else {
+              claw.route.bindingDigest == self.channel.route.bindingDigest
+        else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
-        guard claw.route.revision > self.channel.route.revision || claw.route.checkpoint == self.channel.route.checkpoint
+        guard claw.route.revision > self.channel.route.revision || claw.route.checkpoint == self.channel.route
+            .checkpoint
         else { throw OpenClawIDNodeEnrollmentError.rollback }
         return OpenClawIDV2Channel(
-            device: self.channel.device, context: context, route: claw.route, grantID: self.channel.grantID,
-            scopeDigest: self.channel.scopeDigest, clientKey: self.channel.clientKey)
+            device: self.channel.device,
+            context: context,
+            route: claw.route,
+            grantID: self.channel.grantID,
+            scopeDigest: self.channel.scopeDigest,
+            clientKey: self.channel.clientKey)
     }
 
     public enum RouteUpdate: Sendable {
@@ -172,7 +180,8 @@ public struct OpenClawIDV2Credential: Sendable {
             guard claw.route.bindingDigest == current.bindingDigest,
                   claw.context.role == self.channel.context.role,
                   claw.context.accountID.utf8.elementsEqual(self.channel.context.accountID.utf8),
-                  claw.route.revision > current.revision || claw.route.checkpoint == current.checkpoint else {
+                  claw.route.revision > current.revision || claw.route.checkpoint == current.checkpoint
+            else {
                 throw OpenClawIDNodeEnrollmentError.rollback
             }
             if let scope = claw.memberScope, scope != self.channel.scopeDigest {

@@ -136,11 +136,19 @@ struct MacNodeOpenClawIDTransportTests {
         let message = Data("openclaw/discovery-route/v2\0".utf8) + JSON.object(route).encoded
         route["signature"] = try .string(OpenClawIDNodeIdentity.base64URL(gateway.signature(for: message)))
         let verified = try OpenClawIDV2Route(
-            binding: .object(binding), bindingDigest: digest, context: context,
-            hostname: "claw.example.test", text: JSON.object(route).canonical, previous: previous)
+            binding: .object(binding),
+            bindingDigest: digest,
+            context: context,
+            hostname: "claw.example.test",
+            text: JSON.object(route).canonical,
+            previous: previous)
         return OpenClawIDV2Channel(
-            device: keys.device, context: context, route: verified, grantID: "node-grant",
-            scopeDigest: OpenClawIDNodeIdentity.base64URL(Data(repeating: 4, count: 32)), clientKey: keys.peer.peerKey)
+            device: keys.device,
+            context: context,
+            route: verified,
+            grantID: "node-grant",
+            scopeDigest: OpenClawIDNodeIdentity.base64URL(Data(repeating: 4, count: 32)),
+            clientKey: keys.peer.peerKey)
     }
 
     @Test

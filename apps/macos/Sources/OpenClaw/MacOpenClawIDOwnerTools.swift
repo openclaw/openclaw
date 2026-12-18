@@ -36,7 +36,8 @@ struct MacOpenClawIDOwnerTools {
 
         func accessory(inviteID: String, parent: String) throws -> Invite {
             guard self.role == "owner", let invite = self.invites.first(where: { $0.inviteId == inviteID }),
-                  invite.kind == "node", invite.role == nil, invite.parentPeerKey == parent else {
+                  invite.kind == "node", invite.role == nil, invite.parentPeerKey == parent
+            else {
                 throw OpenClawIDNodeEnrollmentError.notAdmitted
             }
             return invite
@@ -72,16 +73,18 @@ struct MacOpenClawIDOwnerTools {
         let owner = try await Self.credential(device.deviceEnrollmentID, device: device, databaseURL: store.databaseURL)
         guard owner.matchesOperator(memberAccountID: nil) else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
         return try await MacOpenClawIDOwnerToolsConnection.withConnection(
-            endpoint: endpoint, device: device,
+            endpoint: endpoint,
+            device: device,
             checkRoute: { generation, tunnel in
                 guard store.load() == device, GatewayEndpointStore.shared.routeRevision == endpoint.revision else {
                     throw CancellationError()
                 }
                 try MacOpenClawIDOperatorRoute.shared.requireOwnerToolsRoute(
                     enrollmentID: device.deviceEnrollmentID, generation: generation, tunnel: tunnel)
-            }) { connection in
+            },
+            perform: { connection in
                 try await perform(Self(device: device, store: store, connection: connection, owner: owner))
-            }
+            })
     }
 
     private static func credential(_ id: UUID, device: MacOpenClawIDDevice, databaseURL: URL) async throws
@@ -89,8 +92,11 @@ struct MacOpenClawIDOwnerTools {
     {
         let trust = OpenClawIDNodeNativeTrustStore(databaseURL: databaseURL, enrollmentID: id, assertCurrent: {})
         let saved = try await OpenClawIDV2Credential.restore(
-            enrollmentID: id, hostname: device.hostname, clawID: device.clawID,
-            discoveryOrigin: device.discoveryOrigin, store: trust)
+            enrollmentID: id,
+            hostname: device.hostname,
+            clawID: device.clawID,
+            discoveryOrigin: device.discoveryOrigin,
+            store: trust)
         await trust.close()
         return saved
     }
@@ -110,7 +116,8 @@ struct MacOpenClawIDOwnerTools {
         guard listing.role == "owner", listing.currentPeerKey == self.owner.identity.peerKey,
               listing.clawId == self.device.clawID, listing.hostname == self.device.hostname,
               self.owner.matchesBinding(
-                  digest: listing.bindingDigest, generation: listing.generation, accountID: listing.accountId) else {
+                  digest: listing.bindingDigest, generation: listing.generation, accountID: listing.accountId)
+        else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
         return listing
@@ -136,7 +143,8 @@ struct MacOpenClawIDOwnerTools {
             listing: listing)
         let link = try OpenClawIDV2Invitation(invite.url, kind: .node)
         guard link.clawID == listing.clawId, link.hostname == listing.hostname, link.inviteID == invite.inviteId,
-              link.generation == listing.generation, link.bindingDigest == listing.bindingDigest else {
+              link.generation == listing.generation, link.bindingDigest == listing.bindingDigest
+        else {
             throw OpenClawIDNodeEnrollmentError.rootMismatch
         }
         _ = try await self.list().accessory(inviteID: link.inviteID, parent: parent)
@@ -155,7 +163,9 @@ struct MacOpenClawIDOwnerTools {
                 .init(id: staged.id, origin: staged.origin, join: join), owner: self.device.deviceEnrollmentID)
         }
         return try Pending(
-            owner: self.device, id: staged.id, join: join,
+            owner: self.device,
+            id: staged.id,
+            join: join,
             commands: join.nodeDescription().commands.joined(separator: ", "))
     }
 
@@ -176,8 +186,11 @@ struct MacOpenClawIDOwnerTools {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
         return try await pending.join.finish(
-            id: pending.id, discovery: .init(origin: self.device.discoveryOrigin), session: nil,
-            relayURL: self.owner.relayURL, databaseURL: self.store.databaseURL) != nil
+            id: pending.id,
+            discovery: .init(origin: self.device.discoveryOrigin),
+            session: nil,
+            relayURL: self.owner.relayURL,
+            databaseURL: self.store.databaseURL) != nil
     }
 
     func cancel(_ pending: Pending) async throws {

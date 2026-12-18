@@ -125,7 +125,8 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
                 self.hostname = link.hostname
                 self.description = description
                 return .addMac(
-                    claw: link.hostname, device: description.displayName,
+                    claw: link.hostname,
+                    device: description.displayName,
                     capabilities: description.commands.joined(separator: ", "))
             }
             let link = try OpenClawIDNodeEnrollmentLink(invitation)
@@ -227,7 +228,11 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
             try self.pendingStore?.stageNode(.init(id: pending.id, origin: discoveryOrigin, join: request))
         }
         self.pendingV2 = (pending.id, request)
-        return .compareCode(claw: request.hostname, device: description.displayName, code: request.code, approvalURL: nil)
+        return .compareCode(
+            claw: request.hostname,
+            device: description.displayName,
+            code: request.code,
+            approvalURL: nil)
     }
 
     private func checkV2() async throws -> OnboardingOpenClawIDStep {
@@ -245,8 +250,11 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
         let request = pending.join
         guard request.submitted else { return try await self.requestV2() }
         let approved = try await request.finish(
-            id: pending.id, discovery: .init(origin: discoveryOrigin, http: self.http, now: self.now),
-            session: nil, relayURL: relay, databaseURL: self.databaseURL)
+            id: pending.id,
+            discovery: .init(origin: discoveryOrigin, http: self.http, now: self.now),
+            session: nil,
+            relayURL: relay,
+            databaseURL: self.databaseURL)
         do {
             try authority.check()
         } catch {
@@ -258,8 +266,12 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
                 claw: request.hostname, device: description.displayName, code: request.code, approvalURL: nil)
         }
         let target = MacNodeOpenClawIDTarget(
-            hostname: approved.hostname, enrollmentID: pending.id, databaseURL: self.databaseURL,
-            identityStore: self.identityStore(pending.id), clawID: approved.clawID, discoveryOrigin: discoveryOrigin)
+            hostname: approved.hostname,
+            enrollmentID: pending.id,
+            databaseURL: self.databaseURL,
+            identityStore: self.identityStore(pending.id),
+            clawID: approved.clawID,
+            discoveryOrigin: discoveryOrigin)
         self.install(target)
         self.pendingStore?.clearPendingNode(pending.id)
         self.installedTarget = target

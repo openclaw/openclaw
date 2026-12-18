@@ -203,8 +203,12 @@ struct OnboardingOpenClawIDMemberJoinTests {
         let store = MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database())
         let deviceID = UUID()
         store.savePendingJoin(.init(
-            hostname: Self.claw, clawID: Self.clawID, rootFingerprint: "fp:" + String(repeating: "a", count: 64),
-            discoveryOrigin: Self.configuration.discoveryOrigin, deviceEnrollmentID: deviceID, accountID: "acct_bob",
+            hostname: Self.claw,
+            clawID: Self.clawID,
+            rootFingerprint: "fp:" + String(repeating: "a", count: 64),
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: deviceID,
+            accountID: "acct_bob",
             requestedAt: effects.now.addingTimeInterval(-7 * 86400)))
         let http = MemberDiscovery()
         let service = Self.service(http: http, effects: effects, defaults: defaults)
@@ -536,7 +540,8 @@ struct OnboardingOpenClawIDMemberJoinTests {
                     "eph_n": .string(OpenClawIDNodeIdentity.hex(ephN)), "device_pub_e": .string(approver.signingKey),
                 ]).encoded))
                 let key = HKDF<SHA256>.deriveKey(
-                    inputKeyMaterial: SymmetricKey(data: shared), salt: Data(),
+                    inputKeyMaterial: SymmetricKey(data: shared),
+                    salt: Data(),
                     info: Data(("openclaw/sas-mac/v1" + OpenClawIDNodeIdentity.hex(transcript)).utf8),
                     outputByteCount: 32)
                 let descriptor = try self.descriptor().fields([
@@ -558,13 +563,22 @@ struct OnboardingOpenClawIDMemberJoinTests {
         private func descriptor() throws -> OpenClawIDCanonicalJSON {
             let root = try OnboardingOpenClawIDMemberJoinTests.root()
             let now = Int64(Date().timeIntervalSince1970)
-            let binding = try OpenClawIDStatement.sign("ServerBinding", body: .object([
-                "claw_id": .string(OnboardingOpenClawIDMemberJoinTests.clawID),
-                "hostname": .string(OnboardingOpenClawIDMemberJoinTests.claw),
-                "k_srv": .string("iroh:" + String(repeating: "5", count: 64)),
-                "k_gw": .string("ed25519:" + OpenClawIDNodeIdentity.hex(self.gateway.publicKey.rawRepresentation)),
-                "binding_seq": .integer(1), "root_epoch": .integer(1), "issued_at": .integer(now),
-            ]), signer: root)
+            let binding = try OpenClawIDStatement.sign(
+                "ServerBinding",
+                body: .object([
+                    "claw_id": .string(OnboardingOpenClawIDMemberJoinTests
+                        .clawID),
+                    "hostname": .string(OnboardingOpenClawIDMemberJoinTests
+                        .claw),
+                    "k_srv": .string("iroh:" + String(
+                        repeating: "5",
+                        count: 64)),
+                    "k_gw": .string("ed25519:" + OpenClawIDNodeIdentity
+                        .hex(self.gateway.publicKey.rawRepresentation)),
+                    "binding_seq": .integer(1), "root_epoch": .integer(1),
+                    "issued_at": .integer(now),
+                ]),
+                signer: root)
             return .object([
                 "v": .integer(1), "claw_id": .string(OnboardingOpenClawIDMemberJoinTests.clawID),
                 "transport": .string("iroh"), "relay_url": .string("https://relay.example.test"),

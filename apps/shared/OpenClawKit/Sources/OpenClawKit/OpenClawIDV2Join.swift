@@ -21,7 +21,8 @@ public struct OpenClawIDV2Invitation: Sendable {
         else { throw OpenClawIDNodeEnrollmentError.invalidLink }
         var fields: [String: String] = [:]
         for item in items {
-            guard let value = item.value, fields[item.name] == nil else { throw OpenClawIDNodeEnrollmentError.invalidLink }
+            guard let value = item.value,
+                  fields[item.name] == nil else { throw OpenClawIDNodeEnrollmentError.invalidLink }
             fields[item.name] = value
         }
         guard fields["v"] == "2", let clawID = fields["clawId"], let generation = fields["generation"],
@@ -58,16 +59,23 @@ public struct OpenClawIDV2Join: Sendable {
     public let clawID: String
     public let code: String
     public let accountID: String?
-    public var peerKey: String { self.keys.peer.peerKey }
-    public var submitted: Bool { self.requestID != nil }
+    public var peerKey: String {
+        self.keys.peer.peerKey
+    }
+
+    public var submitted: Bool {
+        self.requestID != nil
+    }
 
     public func nodeDescription() throws -> OpenClawIDNodeEnrollmentDescription {
         guard self.target["role"] == .string("node"), self.accountID == nil,
               let fields = try self.target["description"]?.fields(["display_name", "platform", "commands", "caps"])
         else { throw Failure.invalidIdentity }
         return try .init(
-            displayName: fields["display_name"]!.text(), platform: fields["platform"]!.text(),
-            commands: fields["commands"]!.list().map { try $0.text() }, caps: fields["caps"]!.list().map { try $0.text() })
+            displayName: fields["display_name"]!.text(),
+            platform: fields["platform"]!.text(),
+            commands: fields["commands"]!.list().map { try $0.text() },
+            caps: fields["caps"]!.list().map { try $0.text() })
     }
 
     public init(invitation: OpenClawIDV2Invitation, accountID: String, label: String) throws {
@@ -98,10 +106,16 @@ public struct OpenClawIDV2Join: Sendable {
         let mac = HMAC<SHA256>.authenticationCode(for: payload, using: invitation.secret)
         let device = try keys.device.joinProof(
             role: invitation.kind == .node ? .node : .member,
-            clawID: invitation.clawID, generation: invitation.generation, payload: payload)
-        try self.init(hostname: invitation.hostname, keys: keys, proof: .object([
-            "request": request, "proof": .string(Identity.base64URL(Data(mac))), "device": device,
-        ]), requestID: nil)
+            clawID: invitation.clawID,
+            generation: invitation.generation,
+            payload: payload)
+        try self.init(
+            hostname: invitation.hostname,
+            keys: keys,
+            proof: .object([
+                "request": request, "proof": .string(Identity.base64URL(Data(mac))), "device": device,
+            ]),
+            requestID: nil)
     }
 
     private init(hostname: String, keys: OpenClawIDV2Keys, proof: JSON, requestID: String?) throws {
@@ -156,8 +170,10 @@ public struct OpenClawIDV2Join: Sendable {
         var bytes = try Identity.decodeBase64URL(fields["seed"]!.text(), count: 96)
         defer { bytes.resetBytes(in: 0..<bytes.count) }
         return try Self(
-            hostname: fields["hostname"]!.text(), keys: OpenClawIDV2Keys(secret: SymmetricKey(data: bytes)),
-            proof: fields["join"]!, requestID: fields["requestId"] == .null ? nil : fields["requestId"]!.text())
+            hostname: fields["hostname"]!.text(),
+            keys: OpenClawIDV2Keys(secret: SymmetricKey(data: bytes)),
+            proof: fields["join"]!,
+            requestID: fields["requestId"] == .null ? nil : fields["requestId"]!.text())
     }
 
     private var path: String {
@@ -198,11 +214,13 @@ public struct OpenClawIDV2Join: Sendable {
         let claw = try OpenClawIDV2Claw(.object(listing), accountID: self.accountID)
         let context = claw.context
         guard claw.route.bindingDigest == self.bindingDigest, claw.hostname == self.hostname,
-              claw.clawID.utf8.elementsEqual(self.clawID.utf8), context.generation.utf8.elementsEqual(self.generation.utf8),
+              claw.clawID.utf8.elementsEqual(self.clawID.utf8),
+              context.generation.utf8.elementsEqual(self.generation.utf8),
               self.target["role"] == .string(context.role.rawValue) else { throw Failure.rootMismatch }
         let digest: String
         if let description = self.target["description"] {
-            digest = Identity.base64URL(Data(SHA256.hash(data: Data("openclaw/node-scope/v2\0".utf8) + description.encoded)))
+            digest = Identity
+                .base64URL(Data(SHA256.hash(data: Data("openclaw/node-scope/v2\0".utf8) + description.encoded)))
         } else if let memberScope = claw.memberScope {
             digest = memberScope
         } else {
@@ -242,8 +260,12 @@ public struct OpenClawIDV2Join: Sendable {
         try Task.checkCancellation()
         let store = OpenClawIDNodeNativeTrustStore(databaseURL: databaseURL, enrollmentID: id, assertCurrent: {})
         try await store.saveV2Evidence(.init(
-            enrollmentID: id, discoveryOrigin: discovery.origin, relayURL: credential.relayURL,
-            serverKey: credential.serverKey, peerKey: self.peerKey, evidence: approved.evidence), hostname: self.hostname)
+            enrollmentID: id,
+            discoveryOrigin: discovery.origin,
+            relayURL: credential.relayURL,
+            serverKey: credential.serverKey,
+            peerKey: self.peerKey,
+            evidence: approved.evidence), hostname: self.hostname)
         await store.close()
         try Task.checkCancellation()
         try OpenClawIDV2Credential.retain(secret: self.keys.secret, evidence: approved.evidence, enrollmentID: id)

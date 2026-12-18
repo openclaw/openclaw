@@ -9,9 +9,12 @@ import Testing
 struct MacOpenClawIDOwnerToolsConnectionTests {
     private func device() throws -> MacOpenClawIDDevice {
         try MacOpenClawIDDevice(
-            hostname: "studio.example.test", clawID: "studio",
+            hostname: "studio.example.test",
+            clawID: "studio",
             discoveryOrigin: #require(URL(string: "https://discovery.example.test")),
-            deviceEnrollmentID: UUID(), nodeEnrollmentID: nil, approvedWith: .recoveryV2)
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: nil,
+            approvedWith: .recoveryV2)
     }
 
     @Test(arguments: [false, true])
@@ -23,8 +26,10 @@ struct MacOpenClawIDOwnerToolsConnectionTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let wire = OwnerToolsWire(loseSocket: loseSocket)
         let tunnel = try OpenClawIDNodeTunnel(
-            endpoint: wire, relayURL: #require(URL(string: "https://relay.example.test/")),
-            clock: .init(), requiresProof: true)
+            endpoint: wire,
+            relayURL: #require(URL(string: "https://relay.example.test/")),
+            clock: .init(),
+            requiresProof: true)
         {
             .init(serverKey: "server", admission: { _ in await wire.admit() })
         }
@@ -39,12 +44,14 @@ struct MacOpenClawIDOwnerToolsConnectionTests {
                 deviceId: identity.deviceId, role: "operator", token: "unrelated-fixture-token"))
             let current = LockIsolated(true)
             try await MacOpenClawIDOwnerToolsConnection.withConnection(
-                endpoint: endpoint, device: self.device(),
+                endpoint: endpoint,
+                device: self.device(),
                 checkRoute: { generation, routeTunnel in
                     #expect(generation == 7)
                     #expect(routeTunnel === tunnel)
                     guard current.value else { throw CancellationError() }
-                }) { connection in
+                },
+                perform: { connection in
                     let method = "openclawId.membership"
                     await #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) {
                         try await connection.request("health", params: [:])
@@ -61,7 +68,7 @@ struct MacOpenClawIDOwnerToolsConnectionTests {
                     await #expect(throws: CancellationError.self) {
                         try await connection.request(method, params: ["action": AnyCodable("removeNode")])
                     }
-                }
+                })
         }
         #expect(await wire.actions == ["list", "prepare"])
         #expect(await wire.streamCount == 1)
@@ -88,7 +95,8 @@ struct MacOpenClawIDOwnerToolsConnectionTests {
     @Test func `settings rejects an unbound or wrong claw endpoint before dialing`() async throws {
         let wire = OwnerToolsWire(loseSocket: false)
         let tunnel = try OpenClawIDNodeTunnel(
-            endpoint: wire, verifiedServerKey: { "server" },
+            endpoint: wire,
+            verifiedServerKey: { "server" },
             relayURL: #require(URL(string: "https://relay.example.test/")))
         let url = try #require(URL(string: "wss://studio.example.test/"))
         let other = try #require(URL(string: "wss://elsewhere.example.test/"))
@@ -104,10 +112,12 @@ struct MacOpenClawIDOwnerToolsConnectionTests {
         for endpoint in endpoints {
             await #expect(throws: OpenClawIDNodeEnrollmentError.wrongHost) {
                 try await MacOpenClawIDOwnerToolsConnection.withConnection(
-                    endpoint: endpoint, device: self.device(),
-                    checkRoute: { _, _ in Issue.record("Unexpected route") }) { _ in
+                    endpoint: endpoint,
+                    device: self.device(),
+                    checkRoute: { _, _ in Issue.record("Unexpected route") },
+                    perform: { _ in
                         Issue.record("Unexpected connection")
-                    }
+                    })
             }
         }
         #expect(await wire.streamCount == 0)
@@ -134,13 +144,33 @@ private actor OwnerToolsWire: OpenClawIDNodeEndpoint, OpenClawIDNodeConnection, 
         return self
     }
 
-    func admit() { self.admitted = true }
-    func relayStatus() -> [OpenClawIDNodeRelayStatus] { [] }
-    func shutdown() { self.incoming.continuation.finish() }
-    func close(code _: Int64) { self.shutdown() }
-    func finish() { self.shutdown() }
-    func reset(code _: Int64) { self.shutdown() }
-    func stop(code _: Int64) { self.shutdown() }
+    func admit() {
+        self.admitted = true
+    }
+
+    func relayStatus() -> [OpenClawIDNodeRelayStatus] {
+        []
+    }
+
+    func shutdown() {
+        self.incoming.continuation.finish()
+    }
+
+    func close(code _: Int64) {
+        self.shutdown()
+    }
+
+    func finish() {
+        self.shutdown()
+    }
+
+    func reset(code _: Int64) {
+        self.shutdown()
+    }
+
+    func stop(code _: Int64) {
+        self.shutdown()
+    }
 
     func closed() async throws -> OpenClawIDNodeClose {
         try await Task.sleep(for: .seconds(3600))
@@ -171,7 +201,7 @@ private actor OwnerToolsWire: OpenClawIDNodeEndpoint, OpenClawIDNodeConnection, 
             let expected = try Codec.requestHead(path: "/")
             #expect(bytes == expected)
             self.upgraded = true
-            self.incoming.continuation.yield(try Codec.frame(Data(#"{"status":101}"#.utf8)))
+            try self.incoming.continuation.yield(Codec.frame(Data(#"{"status":101}"#.utf8)))
             try self.reply(GatewayWebSocketTestSupport.connectChallengeData())
             return
         }
@@ -196,15 +226,15 @@ private actor OwnerToolsWire: OpenClawIDNodeEndpoint, OpenClawIDNodeConnection, 
         #expect(GatewayWebSocketTestSupport.requestMethod(from: message) == "openclawId.membership")
         let object = try #require(try JSONSerialization.jsonObject(with: Data(frame.dropFirst())) as? [String: Any])
         let params = try #require(object["params"] as? [String: Any])
-        self.actions.append(try #require(params["action"] as? String))
+        try self.actions.append(#require(params["action"] as? String))
         if self.loseSocket, self.actions.count == 2 {
-            self.incoming.continuation.yield(try Codec.message(.close(1001, "retired")))
+            try self.incoming.continuation.yield(Codec.message(.close(1001, "retired")))
         } else {
             try self.reply(GatewayWebSocketTestSupport.okResponseData(id: id))
         }
     }
 
     private func reply(_ data: Data) throws {
-        self.incoming.continuation.yield(try Codec.message(.binary(data)))
+        try self.incoming.continuation.yield(Codec.message(.binary(data)))
     }
 }

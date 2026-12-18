@@ -18,7 +18,9 @@ struct OnboardingOpenClawIDSignInTests {
         #expect(MacOpenClawIDConfiguration.current(info: ["OpenClawIDClientID": ""]) == nil)
         #expect(MacOpenClawIDConfiguration.current(info: ["OpenClawIDIssuer": "http://id.example.test"]) == nil)
         let service = OnboardingOpenClawIDSignInService(
-            configuration: nil, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: nil,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: Self.environment(http: Discovery()))
         #expect(service.accountUnavailableReason != nil)
     }
@@ -228,7 +230,9 @@ struct OnboardingOpenClawIDSignInTests {
     @Test func `sign in lists claws and routes each relationship`() async throws {
         let http = Discovery()
         let service = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: Self.environment(http: http))
         #expect(try await service.start(.connect) == .signIn)
         let claws = try await service.perform(.signIn)
@@ -292,17 +296,23 @@ struct OnboardingOpenClawIDSignInTests {
         let http = Discovery(empty: true)
         var environment = Self.environment(http: http)
         let service = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: environment)
         #expect(try await service.perform(.signIn) == .problem(.notInvited(account: "owner@example.test")))
         environment.signIn = { _ in throw MacOpenClawIDSignInError.cancelled }
         let cancelled = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: environment)
         #expect(try await cancelled.perform(.signIn) == .signIn)
         environment.signIn = { _ in throw MacOpenClawIDSignInError.stateMismatch }
         let failed = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: environment)
         #expect(try await failed.perform(.signIn) == .problem(.signInFailed))
     }
@@ -376,7 +386,9 @@ struct OnboardingOpenClawIDSignInTests {
         var environment = Self.environment(http: http)
         environment.install = { _, _ in installed = true }
         let service = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: environment)
         _ = try await service.perform(.signIn)
         _ = try await service.perform(.selectClaw(Discovery.studio))
@@ -447,9 +459,12 @@ struct OnboardingOpenClawIDSignInTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database())
         let device = MacOpenClawIDDevice(
-            hostname: "studio.example.test", clawID: Discovery.studio,
-            discoveryOrigin: Self.configuration.discoveryOrigin, deviceEnrollmentID: UUID(),
-            nodeEnrollmentID: UUID(), approvedWith: .device)
+            hostname: "studio.example.test",
+            clawID: Discovery.studio,
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: UUID(),
+            approvedWith: .device)
         store.save(device)
         var joined: [String] = []
         let model = OpenClawIDSettingsModel(store: store, completeJoin: { joined.append($0) })
@@ -472,7 +487,9 @@ struct OnboardingOpenClawIDSignInTests {
         var installed = false
         environment.install = { _, _ in installed = true }
         let service = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: environment)
         _ = try await service.perform(.signIn)
         _ = try await service.perform(.selectClaw(Discovery.studio))
@@ -651,11 +668,17 @@ struct OnboardingOpenClawIDSignInTests {
             let peer = try OpenClawIDNodeIdentity(seed: Data(repeating: 2, count: 32))
             let node = try OpenClawIDNodeIdentity(seed: Data(repeating: 3, count: 32))
             let now = Int64(Date().timeIntervalSince1970)
-            let binding = try OpenClawIDStatement.sign("ServerBinding", body: .object([
-                "claw_id": .string(Self.studio), "hostname": .string("studio-k7x2q.crabd.me"),
-                "k_srv": .string(gateway.peerKey), "k_gw": .string(gateway.signingKey),
-                "binding_seq": .integer(1), "root_epoch": .integer(1), "issued_at": .integer(now),
-            ]), signer: root)
+            let binding = try OpenClawIDStatement.sign(
+                "ServerBinding",
+                body: .object([
+                    "claw_id": .string(Self.studio),
+                    "hostname": .string("studio-k7x2q.crabd.me"),
+                    "k_srv": .string(gateway.peerKey),
+                    "k_gw": .string(gateway.signingKey),
+                    "binding_seq": .integer(1), "root_epoch": .integer(1),
+                    "issued_at": .integer(now),
+                ]),
+                signer: root)
             let value: OpenClawIDCanonicalJSON
             if descriptor {
                 value = .object(["descriptor": .object([
@@ -664,17 +687,27 @@ struct OnboardingOpenClawIDSignInTests {
                     "binding": binding, "published_at": .integer(now),
                 ])])
             } else {
-                let snapshot = try OpenClawIDStatement.sign("MembershipSnapshot", body: .object([
-                    "claw_id": .string(Self.studio), "seq": .integer(self.admitted ? 2 : 1),
-                    "binding_seq": .integer(1), "issued_at": .integer(now),
-                    "owner_devices": .array(self.admitted ? [.object([
-                        "device_pub": .string(device.signingKey), "caps": .array([]),
-                    ])] : []),
-                    "owner_peer_keys": .array(self.admitted ? [.string(peer.peerKey)] : []),
-                    "node_peer_keys": .array(self.admitted ? [.string(node.peerKey)] : []),
-                    "members": .array([]),
-                    "protocols": .object(["statement": .array([.integer(1)]), "descriptor": .array([.integer(1)])]),
-                ]), signer: gateway)
+                let snapshot = try OpenClawIDStatement.sign(
+                    "MembershipSnapshot",
+                    body: .object([
+                        "claw_id": .string(Self.studio),
+                        "seq": .integer(self.admitted ? 2 : 1),
+                        "binding_seq": .integer(1), "issued_at": .integer(now),
+                        "owner_devices": .array(self.admitted ? [.object([
+                            "device_pub": .string(device.signingKey),
+                            "caps": .array([]),
+                        ])] : []),
+                        "owner_peer_keys": .array(self
+                            .admitted ? [.string(peer.peerKey)] : []),
+                        "node_peer_keys": .array(self
+                            .admitted ? [.string(node.peerKey)] : []),
+                        "members": .array([]),
+                        "protocols": .object([
+                            "statement": .array([.integer(1)]),
+                            "descriptor": .array([.integer(1)]),
+                        ]),
+                    ]),
+                    signer: gateway)
                 value = .object(["snapshot": snapshot])
             }
             return .init(status: 200, body: value.encoded)

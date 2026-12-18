@@ -31,7 +31,8 @@ final class DashboardMembershipMessageHandler: NSObject, WKScriptMessageHandlerW
               ControlUIDocumentHost.isTrustedLinkSource(message.frameInfo.request.url, dashboardURL: self.url),
               let statement = message.body as? String, statement.utf8.count <= 1_048_576,
               let device = try? self.sign(Data(statement.utf8)),
-              let result = try? JSONSerialization.jsonObject(with: device) else {
+              let result = try? JSONSerialization.jsonObject(with: device)
+        else {
             replyHandler(nil, "Membership approval unavailable")
             return
         }

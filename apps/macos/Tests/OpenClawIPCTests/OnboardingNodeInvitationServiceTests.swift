@@ -58,17 +58,22 @@ struct OnboardingNodeInvitationServiceTests {
         }
     }
 
-    @Test func `a v2 invitation signs the commands without account credentials and never installs while pending`() async throws {
+    @Test func `a v2 invitation signs the commands without account credentials and never installs while pending`()
+        async throws
+    {
         let key = String(repeating: "A", count: 43)
         let link = "openclaw-node://claw.example.test/join#v=2&clawId=test&generation=g1&bindingDigest=\(key)" +
             "&inviteId=be6d608a-6460-4a87-83f6-7b40a3dbc31e&secret=\(key)"
         let service = OnboardingNodeInvitationService(
-            databaseURL: URL(fileURLWithPath: "/unused.sqlite"), readInvitation: { link },
+            databaseURL: URL(fileURLWithPath: "/unused.sqlite"),
+            readInvitation: { link },
             describeNode: {
                 try OpenClawIDNodeEnrollmentDescription(
                     displayName: "Fixture Mac", platform: "macos", commands: ["system.run"], caps: ["system"])
-            }, http: PendingV2(),
-            install: { _ in Issue.record("A pending node is not approved") }, isConnected: { _ in false })
+            },
+            http: PendingV2(),
+            install: { _ in Issue.record("A pending node is not approved") },
+            isConnected: { _ in false })
         let review = try await service.perform(.pasteNodeInvitation(discoveryOrigin: "https://discovery.example.test"))
         #expect(review == .addMac(claw: "claw.example.test", device: "Fixture Mac", capabilities: "system.run"))
         let compare = try await service.perform(.requestNode)
@@ -111,7 +116,8 @@ struct OnboardingNodeInvitationServiceTests {
         let hostname = try OpenClawIDNodeEnrollmentLink(carried).hostname
         let expected = OnboardingOpenClawIDStep.addMac(claw: hostname, device: "Build node", capabilities: "")
         #expect(try await service.perform(.pasteNodeInvitation(discoveryOrigin: "")) == expected)
-        #expect(try await service.perform(.pasteNodeInvitation(discoveryOrigin: "https://override.example")) == expected)
+        #expect(try await service
+            .perform(.pasteNodeInvitation(discoveryOrigin: "https://override.example")) == expected)
         await #expect(throws: OpenClawIDNodeEnrollmentError.invalidLink) {
             try await service.perform(.pasteNodeInvitation(discoveryOrigin: "http://override.example"))
         }
