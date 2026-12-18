@@ -686,10 +686,15 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onGoalSubmit: nativeConversation
         ? (draft, submissionAction) => submitChatGoalDraft(state, draft, submissionAction)
         : undefined,
-      onSideChatSelection: (annotation) =>
-        isCurrentAgent() &&
-        state.sessionKey === annotation.sessionKey &&
-        this.openSessionCompanion(state, "", formatChatSelectionQuote(annotation)),
+      onSideChatSelection: (annotation) => {
+        if (!isCurrentAgent() || state.sessionKey !== annotation.sessionKey) {
+          return false;
+        }
+        const message = formatChatSelectionQuote(annotation);
+        return annotation.comment.trim()
+          ? this.openSessionCompanion(state, message)
+          : this.openSessionCompanion(state, "", `${message}\n\n`);
+      },
       replyTarget: state.chatReplyTarget ?? null,
       onClearReply: () => setReply(null),
       onSetReply: sessionDisabledBanner ? undefined : setReply,

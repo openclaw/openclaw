@@ -199,8 +199,11 @@ export function createChatViewFrame(
     selection: ChatSelectionSource,
     anchorRect: DOMRect,
     stage: (annotation: ChatSelectionAnnotation) => boolean | Promise<boolean>,
-    onCancel?: () => void,
-    widget?: WidgetCommentEditorScope,
+    {
+      onCancel,
+      widget,
+      sideChat,
+    }: { onCancel?: () => void; widget?: WidgetCommentEditorScope; sideChat?: boolean } = {},
   ) => {
     const readSignal = props.readSignal;
     const sessionKey = props.sessionKey;
@@ -222,6 +225,7 @@ export function createChatViewFrame(
           selectionAnchor: widget ? undefined : { selection, bubbles: commentSourceBubbles() },
           comment: "",
           readSignal: editorSignal,
+          sideChat,
           onCancel,
           onSave: (comment) => {
             if (!current()) {
@@ -329,6 +333,7 @@ export function createChatViewFrame(
               selection,
               anchorRect,
               (annotation) => props.onSideChatSelection?.(annotation) ?? false,
+              { sideChat: true },
             )
         : undefined,
     onNewSessionSelection: (selection) => {
@@ -356,8 +361,7 @@ export function createChatViewFrame(
                 focusComposer();
                 return true;
               },
-              widget?.onCancel ?? focusComposer,
-              widget,
+              { onCancel: widget?.onCancel ?? focusComposer, widget },
             )
         : undefined,
     onFocusComposer: () => focusComposer(true),

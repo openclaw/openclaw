@@ -99,38 +99,68 @@ async function selectText(text: Locator) {
 }
 
 suite.define(() => {
-  it.each(viewports)("forks a selection into a regular composer at $width px", async (viewport) => {
-    await withPage(
-      async ({ page, composer, comment, toolbar }) => {
-        const gateway = await openSelection(page, { attachmentMaxBytes: 1 });
-        await composer.fill(draft);
-        await selectText(selectedSource(page));
-        await button(toolbar, "Ask in side chat").click();
-        const question = "Check the rollback steps. " + "More detail. ".repeat(40).trim();
-        await submitComment(comment, question);
-        const create = await gateway.waitForRequest("sessions.create");
-        expect(create.params).toMatchObject({
-          surface: "side-chat",
-          fork: true,
-          parentSessionKey: expect.any(String),
-        });
-        const child = page.getByRole("textbox", { name: "Chat composer", exact: true }).last();
-        await expect.poll(() => child.inputValue()).toBe(`${quotedSelection}\n\n${question}`);
-        if (viewport.width > 1000) {
-          expect(await composer.first().inputValue()).toBe(draft);
-        }
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        await child.press("Enter");
-        const send = await gateway.waitForRequest("chat.send");
-        expect(send.params).toMatchObject({ message: `${quotedSelection}\n\n${question}` });
-        expect(send.params).not.toMatchObject({
-          sessionKey: (create.params as { parentSessionKey: string }).parentSessionKey,
-        });
-        expect(await gateway.getRequests("sessions.companion.ask")).toHaveLength(0);
-      },
-      { viewport },
-    );
-  });
+  it.each(viewports)(
+    "sends the quote and comment once in Side chat at $width px",
+    async (viewport) => {
+      await withPage(
+        async ({ page, composer, comment, toolbar }) => {
+          const gateway = await openSelection(page, { attachmentMaxBytes: 1 });
+          await composer.fill(draft);
+          await selectText(selectedSource(page));
+          await button(toolbar, "Ask in side chat").click();
+          const question = "Check the rollback steps. " + "More detail. ".repeat(40).trim();
+          await comment.fill(question);
+          await comment.press("Enter");
+          const create = await gateway.waitForRequest("sessions.create");
+          expect(create.params).toMatchObject({
+            surface: "side-chat",
+            fork: true,
+            parentSessionKey: expect.any(String),
+            message: `${quotedSelection}\n\n${question}`,
+          });
+          const child = page.getByRole("textbox", { name: "Chat composer", exact: true }).last();
+          await expect.poll(() => child.inputValue()).toBe("");
+          if (viewport.width > 1000) {
+            expect(await composer.first().inputValue()).toBe(draft);
+          }
+          expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.companion.ask")).toHaveLength(0);
+        },
+        { viewport },
+      );
+    },
+  );
+
+  it.each(viewports)(
+    "focuses the Side chat composer below the unsent quote at $width px",
+    async (viewport) => {
+      await withPage(
+        async ({ page, composer, comment, toolbar }) => {
+          const gateway = await openSelection(page);
+          await composer.fill(draft);
+          await selectText(selectedSource(page));
+          await button(toolbar, "Ask in side chat").click();
+          if (viewport.width < 1000) {
+            await comment.fill("   ");
+          }
+          await comment.press("Enter");
+          expect((await gateway.waitForRequest("sessions.create")).params).not.toHaveProperty(
+            "message",
+          );
+          const child = page.getByRole("textbox", { name: "Chat composer", exact: true }).last();
+          await expect.poll(() => child.inputValue()).toBe(`${quotedSelection}\n\n`);
+          await page.keyboard.type("Who owns this?");
+          await expect.poll(() => child.inputValue()).toBe(`${quotedSelection}\n\nWho owns this?`);
+          if (viewport.width > 1000) {
+            expect(await composer.first().inputValue()).toBe(draft);
+          }
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        },
+        { viewport },
+      );
+    },
+  );
 
   it("keeps the selection editor open when a fork is refused", async () => {
     await withPage(async ({ page, composer, comment, toolbar }) => {
@@ -140,7 +170,7 @@ suite.define(() => {
       await button(toolbar, "Ask in side chat").click();
       await gateway.deferNext("sessions.create");
       const question = "What are our rollback options?";
-      await submitComment(comment, question);
+      await submitComment(comment, question, "Send message");
       await gateway.waitForRequest("sessions.create");
       await gateway.rejectDeferred("sessions.create", { message: "Parent is no longer available" });
       await page.getByText("Parent is no longer available", { exact: false }).first().waitFor();

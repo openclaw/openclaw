@@ -471,6 +471,7 @@ export function createChatPageState(
       if (options.splitRight.draft) {
         preparePaneSessionHandoff(context(), next.activePaneId, trimmed, {
           draft: options.splitRight.draft,
+          focus: true,
           attachments: [],
         });
       }

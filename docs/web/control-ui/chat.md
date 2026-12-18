@@ -95,7 +95,7 @@ The worker prefers MP4 when the browser's H.264 (and AAC, for audio) encoders ar
 Highlight text in a message to attach it to a message:
 
 - **Add to chat** stages the passage with an optional comment in the main composer. Enter saves; Shift+Enter adds a line. Saving does not send.
-- **Ask in side chat** stages it in [Side chat](#side-chat). With the Home agent sidebar open beside another chat, this becomes **Add to Home agent**.
+- **Ask in side chat** opens [Side chat](#side-chat) with the passage quoted. With the Home agent sidebar open beside another chat, this becomes **Add to Home agent**.
 - **New session** opens the launcher with the passage attached; starting the session sends it as a quote with a link back to its source.
 
 Click a saved comment's marker to edit or delete it; the comment count offers **Remove all comments** (not undoable). Sent passages appear as quotes followed by your comment.
@@ -345,11 +345,13 @@ Omit `channel` and `target` to reply to the current conversation. ClawHub suppli
 
 ## Side chat
 
-Side chat opens a fork of the current conversation in a split pane. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question after either command to send it in the fork. If the original session is running, the fork starts at the last completed assistant message.
+Side chat lets you ask a question beside the current conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question after either command to send it in Side chat.
 
-**Ask in side chat** places the selected passage and your comment in the new composer's draft. Review it and send when ready. The original conversation keeps its draft and does not receive the reply.
+Select a passage and choose **Ask in side chat**. Add a comment and press Enter or click the send arrow to send the quote and comment together. Leave the comment blank and press Enter to type below the quote in the Side chat composer. Nothing is sent until you submit that draft.
 
-The fork uses the normal session permissions and model controls. The agent treats the copied history as background. It answers you in the fork rather than continuing the original task or sending conclusions back unless you ask. It is a separate conversation, not a private read-only observer. Closing the pane leaves the session in the sidebar. Archive it when you are done. On narrow screens, only the active pane appears.
+Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and doesn't receive your question or the reply.
+
+Side chat has the usual permissions and model controls. Closing the pane leaves the conversation in the sidebar. Archive it when you're done. On narrow screens, only the active pane appears.
 
 ### Session headline
 

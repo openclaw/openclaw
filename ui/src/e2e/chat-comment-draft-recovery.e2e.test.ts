@@ -28,7 +28,7 @@ async function reloadAfterCommentSave(page: Page, text: string | null) {
 }
 
 suite.define(() => {
-  it("restores a comment-only side-chat draft after reloading and preserves edits and removal", async () => {
+  it("restores a quote-only side-chat draft after reloading and preserves edits and removal", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, locale: "en-US" },
       async ({ page }) => {
@@ -48,10 +48,9 @@ suite.define(() => {
         const input = page
           .getByRole("dialog", { name: "Comment", exact: true })
           .getByRole("textbox");
-        await input.fill("Confirm the checklist owner.");
         await input.press("Enter");
         const child = chatInputs(page).last();
-        const draft = `> Review the deployment checklist before the release\\.\n\nConfirm the checklist owner.`;
+        const draft = `> Review the deployment checklist before the release\\.\n\n`;
         await expect.poll(() => child.inputValue()).toBe(draft);
         await gateway.setSessionsListResponse(
           chatSessionListResponse(
@@ -65,7 +64,7 @@ suite.define(() => {
         );
         await reloadAfterCommentSave(page, draft);
         await expect.poll(() => child.inputValue()).toBe(draft);
-        const edited = draft.replace("checklist owner", "revised checklist owner");
+        const edited = `${draft}Confirm the checklist owner.`;
         await child.fill(edited);
         await reloadAfterCommentSave(page, edited);
         await expect.poll(() => child.inputValue()).toBe(edited);
