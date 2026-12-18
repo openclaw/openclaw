@@ -142,21 +142,33 @@ export async function prepareUpdate(params: {
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
-  const discardSupersededRecovery = async () => {
-    if (!supersededTrial) {
-      return;
-    }
+  const discardPriorRecovery = async (trial: Trial) => {
+    const controller = new AbortController();
+    const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
+    const assertCurrent = () => {
+      if (Date.now() >= deadline) {
+        controller.abort();
+      }
+      controller.signal.throwIfAborted();
+    };
     try {
+      assertCurrent();
       await discardUpdatePostgresRecovery({
-        releaseRoot: path.resolve(prefix, supersededTrial.target),
-        runId: supersededTrial.runId,
+        releaseRoot: path.resolve(prefix, trial.target),
+        runId: trial.runId,
         env,
+        requireRestoreManifest: trial.phase !== "pending",
+        assertCurrent,
+        signal: controller.signal,
       });
     } catch {
       createSubsystemLogger("update").warn(
-        "Superseded PostgreSQL recovery images were retained for inspection.",
+        "Prior-trial PostgreSQL recovery images were retained for inspection.",
       );
+    } finally {
+      cancelDeadline();
     }
+    return !controller.signal.aborted && Date.now() < deadline;
   };
   const interrupted: FinishUpdateRunInput = { status: "failed", reason: "interrupted" };
   const interruptSuperseded = async (runId: string) => {
@@ -179,9 +191,15 @@ export async function prepareUpdate(params: {
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
     if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
+      if (Date.now() >= deadline) {
+        return cleanupTimedOut();
+      }
       await interruptSuperseded(supersededTrial.runId);
-      await discardSupersededRecovery();
+      const withinDeadline = await discardPriorRecovery(supersededTrial);
       await removeTrial(prefix);
+      if (!withinDeadline) {
+        return cleanupTimedOut();
+      }
     }
     const pluginsChanged = await maintainPlugins(serving.root);
     await finishRun({ status: "skipped", reason: "already-current" });
@@ -203,6 +221,11 @@ export async function prepareUpdate(params: {
   };
   const timedOut = () =>
     fail("timeout", "The update timed out before staging the release. Run the update again.");
+  const cleanupTimedOut = () =>
+    fail(
+      "timeout",
+      "The update timed out during cleanup of the previous trial. Run the update again.",
+    );
   const resolveCandidate = (options: Parameters<typeof resolveTarget>[0]) =>
     resolveTarget(options).catch((error: unknown) => {
       throw error instanceof UpdatePreMutationError
@@ -331,17 +354,8 @@ export async function prepareUpdate(params: {
         ((trial.phase === "committed" && trial.outcome?.status === "succeeded") ||
           (trial.phase === "rolled-back" && trial.outcome?.status === "rolled-back"))
       ) {
-        try {
-          await discardUpdatePostgresRecovery({
-            releaseRoot: path.resolve(prefix, trial.target),
-            runId: trial.runId,
-            env,
-            requireRestoreManifest: true,
-          });
-        } catch {
-          createSubsystemLogger("update").warn(
-            "Completed-trial PostgreSQL recovery images were retained for inspection.",
-          );
+        if (!(await discardPriorRecovery(trial))) {
+          return await cleanupTimedOut();
         }
       }
       if (missingGit) {
@@ -708,9 +722,13 @@ export async function prepareUpdate(params: {
         }
       }
       undoPinChannel = false;
-      if (superseded) {
-        await interruptSuperseded(superseded);
-        await discardSupersededRecovery();
+      if (supersededTrial) {
+        await interruptSuperseded(supersededTrial.runId);
+        if (!(await discardPriorRecovery(supersededTrial))) {
+          createSubsystemLogger("update").warn(
+            "The update trial is pending; its deadline expired during cleanup of the previous trial.",
+          );
+        }
       }
       return { status: "pending", record };
     } catch (error) {

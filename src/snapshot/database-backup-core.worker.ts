@@ -156,6 +156,7 @@ export async function clonePostgresSchema(params: {
   descriptor: PortDescriptor;
   anchor: Anchor;
   assertCurrent: () => void;
+  afterDiscard?: () => Promise<void>;
 }) {
   const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
   try {
@@ -169,6 +170,7 @@ export async function clonePostgresSchema(params: {
     return { namespace, verification };
   } catch (error) {
     await discardPostgresNamespace(params.client, namespace);
+    await params.afterDiscard?.();
     throw error;
   }
 }

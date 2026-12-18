@@ -151,16 +151,21 @@ export async function publishStateUpgradeRestore(
     targets: readonly { path: string; engine: DatabaseTarget["engine"] | "file" }[];
     config: OpenClawConfig;
     allowPreparedPostgres?: boolean;
+    assertManifestOwnerCurrent?: () => void;
+    withPostgresTargetCustody?: (sourcePath: string, run: () => Promise<void>) => Promise<void>;
   },
 ): Promise<(() => void) | undefined> {
   if (!restore) {
     return undefined;
   }
   const releaseRoot = path.join(path.dirname(restore.file), "openclaw");
-  const databasePaths = new Set(
-    plan.targets.filter((target) => target.engine !== "file").map((target) => target.path),
-  );
-  const assertCurrent = () => {
+  const assertManifestOwnerCurrent =
+    plan.assertManifestOwnerCurrent ??
+    (() => {
+      getOpenClawDatabaseMaintenanceScope()?.assertOwnerCurrent();
+    });
+  const assertCurrent = (sourcePath?: string) => {
+    assertManifestOwnerCurrent();
     if (!plan.targets.some((target) => target.engine === "postgres")) {
       return;
     }
@@ -170,7 +175,10 @@ export async function publishStateUpgradeRestore(
     }
     scope.assertOwnerCurrent();
     for (const target of plan.targets) {
-      if (target.engine === "postgres") {
+      if (
+        target.engine === "postgres" &&
+        (sourcePath === undefined ? !plan.withPostgresTargetCustody : sourcePath === target.path)
+      ) {
         scope.assertDatabaseAccess(target.path);
         if (!maintenanceOwnerHasSourceCustody(scope, target.path)) {
           throw new Error("Prepared PostgreSQL recovery requires drained source custody");
@@ -187,6 +195,8 @@ export async function publishStateUpgradeRestore(
         runId: restore.runId,
         config: plan.config,
         requireRestoreManifest: true,
+        assertCurrent,
+        signal: getOpenClawDatabaseMaintenanceScope()?.signal,
       });
     } catch {
       log.warn("Unused prepared PostgreSQL recovery images were retained for inspection.");
@@ -241,114 +251,135 @@ export async function publishStateUpgradeRestore(
       writeRestoreManifest(restore, refreshed);
     }
     await retirePrepared();
-    return completeProspectiveFiles(restore, restore.existing, prospective, assertCurrent);
+    return completeProspectiveFiles(
+      restore,
+      restore.existing,
+      prospective,
+      assertManifestOwnerCurrent,
+    );
   }
   const files: RestoreFile[] = [];
   for (const target of plan.targets) {
     const live = target.path;
-    const family = prospective.get(live);
-    if (family) {
-      for (const file of family) {
-        files.push({ live: file, preimage: null });
-      }
-      continue;
-    }
-    const preimage = `${live}.pre-${restore.generation}`;
-    const temporary = `${preimage}.tmp-${process.pid}`;
-    const startedAt = performance.now();
-    let reused = false;
-    let databaseIdentity: string | undefined;
-    if (target.engine === "postgres") {
-      assertCurrent();
-      const retainExisting =
-        fs.existsSync(preimage) &&
-        (await retainPreparedPostgresRecoveryImage({
-          releaseRoot,
-          runId: restore.runId,
-          anchorPath: preimage,
-        }));
-      assertCurrent();
-      reused =
-        plan.allowPreparedPostgres === true &&
-        (await reusePreparedPostgresRecovery({
-          releaseRoot,
-          runId: restore.runId,
-          sourcePath: live,
-          targetPath: temporary,
-          config: plan.config,
-        }));
-      assertCurrent();
-      if (!reused) {
-        const copied = await clonePostgresUpgrade(
-          live,
-          temporary,
-          plan.config,
-          getOpenClawDatabaseMaintenanceScope()?.signal,
-        );
-        databaseIdentity = copied.databaseIdentity;
-        assertCurrent();
-      }
-      if (fs.existsSync(preimage)) {
-        const existing = readBackupEngineImage(preimage, live);
-        const next = readBackupEngineImage(temporary, live);
-        const sameNamespace =
-          existing.engine === "postgres" &&
-          next.engine === "postgres" &&
-          existing.storeId === next.storeId &&
-          existing.namespace === next.namespace;
-        if (!sameNamespace && !retainExisting) {
-          assertCurrent();
-          await retirePostgresUpgrade(preimage, plan.config, [...databasePaths]);
-          assertCurrent();
+    const publishTarget = async () => {
+      const family = prospective.get(live);
+      if (family) {
+        for (const file of family) {
+          files.push({ live: file, preimage: null });
         }
+        return;
       }
-    } else {
-      if (target.engine === "sqlite") {
-        checkpointOriginal(live);
-      }
-      fs.rmSync(temporary, { force: true });
+      const preimage = `${live}.pre-${restore.generation}`;
+      const temporary = `${preimage}.tmp-${process.pid}`;
+      const startedAt = performance.now();
+      let reused = false;
+      let databaseIdentity: string | undefined;
+      let publishedAnchor = false;
       try {
-        await copySqliteFile(live, temporary, fs.lstatSync(live, { bigint: true }));
-      } catch (error) {
+        if (target.engine === "postgres") {
+          assertCurrent(live);
+          if (fs.existsSync(preimage)) {
+            await retainPreparedPostgresRecoveryImage({
+              releaseRoot,
+              runId: restore.runId,
+              anchorPath: preimage,
+            });
+          }
+          assertCurrent(live);
+          reused =
+            plan.allowPreparedPostgres === true &&
+            (await reusePreparedPostgresRecovery({
+              releaseRoot,
+              runId: restore.runId,
+              sourcePath: live,
+              targetPath: temporary,
+              config: plan.config,
+            }));
+          assertCurrent(live);
+          if (!reused) {
+            const copied = await clonePostgresUpgrade(
+              live,
+              temporary,
+              plan.config,
+              getOpenClawDatabaseMaintenanceScope()?.signal,
+            );
+            databaseIdentity = copied.databaseIdentity;
+            assertCurrent(live);
+          }
+        } else {
+          if (target.engine === "sqlite") {
+            checkpointOriginal(live);
+          }
+          fs.rmSync(temporary, { force: true });
+          try {
+            await copySqliteFile(live, temporary, fs.lstatSync(live, { bigint: true }));
+          } catch (error) {
+            fs.rmSync(temporary, { force: true });
+            throw error;
+          }
+        }
+        assertCurrent(live);
+        fsyncPath(temporary);
+        assertCurrent(live);
+        fs.renameSync(temporary, preimage);
+        publishedAnchor = true;
+        assertCurrent(live);
         fs.rmSync(temporary, { force: true });
+        fsyncPath(path.dirname(preimage), true);
+        if (target.engine === "postgres") {
+          try {
+            recordPreparedPostgresRecoveryPublication({
+              releaseRoot,
+              runId: restore.runId,
+              sourcePath: live,
+              preimage,
+              reused,
+              databaseIdentity,
+            });
+          } catch (error) {
+            if (reused) {
+              throw error;
+            }
+            log.warn(
+              "Prepared PostgreSQL recovery publication receipt was unavailable; private evidence is retained for inspection.",
+            );
+          }
+        }
+      } catch (error) {
+        const incomplete = publishedAnchor ? preimage : temporary;
+        if (
+          target.engine === "postgres" &&
+          !reused &&
+          databaseIdentity &&
+          fs.existsSync(incomplete)
+        ) {
+          await retainPreparedPostgresRecoveryImage({
+            releaseRoot,
+            runId: restore.runId,
+            anchorPath: incomplete,
+            publication: { sourcePath: live, databaseIdentity },
+          });
+          if (!publishedAnchor) {
+            fs.unlinkSync(temporary);
+          }
+        }
         throw error;
       }
-    }
-    assertCurrent();
-    fsyncPath(temporary);
-    assertCurrent();
-    fs.renameSync(temporary, preimage);
-    assertCurrent();
-    fs.rmSync(temporary, { force: true });
-    fsyncPath(path.dirname(preimage), true);
-    if (target.engine === "postgres") {
-      try {
-        recordPreparedPostgresRecoveryPublication({
-          releaseRoot,
-          runId: restore.runId,
-          sourcePath: live,
-          preimage,
-          reused,
-          databaseIdentity,
-        });
-      } catch (error) {
-        if (reused) {
-          throw error;
+      files.push({ live, preimage });
+      const size = fs.statSync(preimage).size;
+      log.info(
+        `Recovery image ${reused ? "reused" : "copied"}: ${live}, ${size} bytes, ${(performance.now() - startedAt).toFixed(1)}ms`,
+      );
+      if (target.engine !== "file") {
+        for (const suffix of COMPANIONS) {
+          files.push({ live: `${live}${suffix}`, preimage: null });
         }
-        log.warn(
-          "Prepared PostgreSQL recovery publication receipt was unavailable; private evidence is retained for inspection.",
-        );
       }
-    }
-    files.push({ live, preimage });
-    const size = fs.statSync(preimage).size;
-    log.info(
-      `Recovery image ${reused ? "reused" : "copied"}: ${live}, ${size} bytes, ${(performance.now() - startedAt).toFixed(1)}ms`,
-    );
-    if (target.engine !== "file") {
-      for (const suffix of COMPANIONS) {
-        files.push({ live: `${live}${suffix}`, preimage: null });
-      }
+    };
+    if (target.engine === "postgres" && plan.withPostgresTargetCustody) {
+      await plan.withPostgresTargetCustody(live, publishTarget);
+    } else {
+      await publishTarget();
     }
   }
   const manifest: RestoreManifest = { v: 1, runId: restore.runId, files };
@@ -359,7 +390,7 @@ export async function publishStateUpgradeRestore(
   assertCurrent();
   writeRestoreManifest(restore, manifest);
   await retirePrepared();
-  return completeProspectiveFiles(restore, manifest, prospective, assertCurrent);
+  return completeProspectiveFiles(restore, manifest, prospective, assertManifestOwnerCurrent);
 }
 
 function fsyncPath(pathname: string, directory = false): void {

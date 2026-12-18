@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
+import * as updateCli from "../cli/update-cli/shared.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
@@ -58,7 +59,7 @@ import {
   root,
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
-import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
+import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
 
@@ -900,15 +901,32 @@ describe("package release conversion", () => {
           .map((field) => path.resolve(field.slice("worktree ".length)));
         expect(worktrees).toContain(await fs.realpath(path.resolve(resolvePrefix(), trial.target)));
         const retry = await createUpdateRunAsync({ trigger: "cli" });
+        const now = Date.now;
+        let elapsedMs = 0;
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + elapsedMs);
+        const discard = vi
+          .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
+          .mockImplementationOnce(async () => {
+            elapsedMs = 60_001;
+          });
         expect(
           await prepareUpdate({
             runId: retry.runId,
             runningRoot: target.checkout,
             runningVersion: "2026.11.6",
             channel: "dev",
+            timeoutMs: 60_000,
             node,
           }),
         ).toMatchObject({ status: "pending" });
+        clock.mockRestore();
+        expect(
+          discard.mock.calls.map(([request]) => [
+            request.runId,
+            request.signal instanceof AbortSignal,
+          ]),
+        ).toEqual([[run.runId, true]]);
+        discard.mockRestore();
         expect(await readTrial()).toMatchObject({ phase: "pending", runId: retry.runId });
         expect(await getUpdateRunAsync(run.runId)).toMatchObject({
           status: "failed",
@@ -1515,9 +1533,19 @@ it.each([
     cleanupFails: false,
     priorStatus: "rolled-back" as const,
   },
+  ...(["expired", "in-flight", "between retirements"] as const).map((cleanupDeadline) => ({
+    name: `completed-trial cleanup deadline: ${cleanupDeadline}`,
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: "rolled-back" as const,
+    cleanupDeadline,
+  })),
 ])(
   "online PostgreSQL preparation keeps trial publication ordered: $name",
-  async ({ captureFails, cleanupFails, priorStatus, wrongInstallation }) => {
+  async (scenario) => {
+    const { captureFails, cleanupFails, priorStatus } = scenario;
+    const wrongInstallation = "wrongInstallation" in scenario && scenario.wrongInstallation;
+    const cleanupDeadline = "cleanupDeadline" in scenario ? scenario.cleanupDeadline : undefined;
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("HOME", root);
     const source = path.join(root, "state", "state", "openclaw.sqlite");
@@ -1576,9 +1604,29 @@ it.each([
         }
         return { prepared: 1, changed: 0 };
       });
+    const timeoutMs = 60_000;
+    let now = Date.now();
+    const deadline = now + timeoutMs;
+    let abortedBeforeSettlement = false;
+    let nextRetirementStarted = false;
+    let settlingLockOwner: string | undefined;
     const discard = vi
       .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
       .mockImplementation(async (params) => {
+        if (cleanupDeadline) {
+          now = deadline;
+          if (cleanupDeadline === "between retirements") {
+            params.assertCurrent?.();
+            nextRetirementStarted = true;
+            return;
+          }
+          if (params.signal && !params.signal.aborted) {
+            await once(params.signal, "abort", { signal: AbortSignal.timeout(2_000) });
+            abortedBeforeSettlement = true;
+          }
+          settlingLockOwner = (await readUpdateLock())?.runId;
+          return;
+        }
         if (cleanupFails) {
           throw new Error("Fixture recovery cleanup is uncertain");
         }
@@ -1618,13 +1666,39 @@ it.each([
         );
         await fs.writeFile(path.join(runningRoot, "openclaw.mjs"), "console.log('other');");
       }
+      if (cleanupDeadline) {
+        vi.spyOn(Date, "now").mockImplementation(() => now);
+        const assertOwner = updateCli.assertGlobalUpdateOwner;
+        vi.spyOn(updateCli, "assertGlobalUpdateOwner").mockImplementationOnce(async (params) => {
+          await assertOwner(params);
+          now = cleanupDeadline === "expired" ? deadline : deadline - 1;
+        });
+      }
       const outcome = await prepareUpdate({
         runId: run.runId,
         runningRoot,
         runningVersion: "2026.11.6",
         channel: "dev",
+        ...(cleanupDeadline ? { timeoutMs } : {}),
         node,
       });
+      if (cleanupDeadline) {
+        expect(outcome).toMatchObject({ status: "failed", reason: "timeout" });
+        expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+          phase: "finished",
+          reason: "timeout",
+        });
+        expect(await readTrial()).toMatchObject({ runId: priorRunId, phase: "rolled-back" });
+        expect(capture).not.toHaveBeenCalled();
+        expect(discard).toHaveBeenCalledTimes(cleanupDeadline === "expired" ? 0 : 1);
+        expect(nextRetirementStarted).toBe(false);
+        if (cleanupDeadline === "in-flight") {
+          expect(abortedBeforeSettlement).toBe(true);
+          expect(settlingLockOwner).toBe(run.runId);
+        }
+        expect(await readUpdateLock()).toBeNull();
+        return;
+      }
       if (wrongInstallation) {
         expect(outcome, JSON.stringify(outcome)).toMatchObject({
           status: "failed",

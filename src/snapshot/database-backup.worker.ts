@@ -20,6 +20,7 @@ import {
   type BackupTask,
   type BackupReply,
 } from "./database-backup.operations.js";
+import { readPostgresConnectionIdentity } from "./postgres-generation.js";
 
 serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
   if (task.operation === "preflight-upgrade") {
@@ -87,7 +88,17 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
     return withDatabasePortPostgres(
       task.params.config,
       anchor,
-      (_client, descriptor) => Promise.resolve(descriptor.id),
+      async (client, descriptor) => {
+        if (
+          task.params.databaseIdentity &&
+          (await readPostgresConnectionIdentity(client)) !== task.params.databaseIdentity
+        ) {
+          throw new Error(
+            "Prepared PostgreSQL recovery belongs to a different database connection",
+          );
+        }
+        return descriptor.id;
+      },
       task.params.pluginOwners,
     );
   }

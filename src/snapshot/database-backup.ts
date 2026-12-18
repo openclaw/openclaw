@@ -306,8 +306,17 @@ export function prunePostgresSchemaCaptures(
   );
 }
 
-export function readPostgresBackupFamily(sourcePath: string, config: OpenClawConfig) {
-  return runBackupTask<string>({ operation: "family", params: { sourcePath, config } }, () => {});
+export function readPostgresBackupFamily(
+  sourcePath: string,
+  config: OpenClawConfig,
+  databaseIdentity?: string,
+  signal?: AbortSignal,
+) {
+  return runBackupTask<string>(
+    { operation: "family", params: { sourcePath, config, databaseIdentity } },
+    () => signal?.throwIfAborted(),
+    signal,
+  );
 }
 
 export function fingerprintPostgresBackup(

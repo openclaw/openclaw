@@ -52,6 +52,7 @@ beforeEach(() => {
     return { namespace: "prepared", databaseIdentity: "a".repeat(64) };
   });
   vi.spyOn(backup, "retirePostgresUpgrade").mockResolvedValue();
+  vi.spyOn(backup, "readPostgresBackupFamily").mockResolvedValue("state");
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -1106,4 +1107,273 @@ it("records the creating database identity for a replaced fresh publication", as
   );
   expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
   expect(fs.existsSync(manifest)).toBe(true);
+});
+
+it.each(["absent", "unreadable"] as const)(
+  "review-10 preserves an unknown old preimage when recovery accounting is %s",
+  async (receipt) => {
+    const f = fixture();
+    if (receipt === "unreadable") {
+      await f.prepare();
+      fs.writeFileSync(
+        path.join(f.root, "release", ".postgres-recovery", "receipts.sqlite"),
+        "not sqlite",
+      );
+    }
+    fs.writeFileSync(f.targetPath, "unknown previous anchor");
+    const old = fs.readFileSync(f.targetPath);
+    const inspect = vi.spyOn(imageInspection, "readBackupEngineImage").mockImplementation(() => {
+      throw new Error("old image is unreadable");
+    });
+    await expect(f.publish(false)).resolves.toBeUndefined();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+    expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+    const root = path.join(f.root, "release", ".postgres-recovery");
+    const kept = path.join(
+      root,
+      `retained-${createHash("sha256").update(old).digest("hex")}.sqlite`,
+    );
+    expect(fs.readFileSync(kept)).toEqual(old);
+  },
+);
+
+it("review-10 narrows prospective entries under the manifest owner after agent custody closes", async () => {
+  const f = fixture("agents/main/agent/openclaw-agent.sqlite");
+  const future = path.join(f.root, "unused.json");
+  const parent = createOpenClawDatabaseMaintenanceScope({
+    schemaMaintenance: true,
+    assertOwnerCurrent() {},
+    assertDatabaseAccess() {
+      throw new Error("parent does not own agent");
+    },
+  });
+  await parent.run(async () => {
+    const child = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertOwnerCurrent() {},
+      assertDatabaseAccess(file) {
+        if (file !== f.sourcePath) {
+          throw new Error("wrong agent");
+        }
+      },
+    });
+    const complete = await child.run(() =>
+      publishStateUpgradeRestore(
+        {
+          file: path.join(f.root, "release", ".restore"),
+          stateDir: f.root,
+          runId: f.runId,
+          generation: "candidate",
+          existing: undefined,
+        },
+        {
+          targets: [
+            { path: f.sourcePath, engine: "postgres" },
+            { path: future, engine: "file" },
+          ],
+          config: f.config,
+          assertManifestOwnerCurrent: () => parent.assertOwnerCurrent(),
+        },
+      ),
+    );
+    await child.close();
+    expect(complete).toBeTypeOf("function");
+    expect(() => complete?.()).not.toThrow();
+    const manifest = JSON.parse(fs.readFileSync(path.join(f.root, "release", ".restore"), "utf8"));
+    expect(manifest.files.some((entry: { live: string }) => entry.live === future)).toBe(false);
+    expect(manifest.files).toContainEqual({ live: f.sourcePath, preimage: f.targetPath });
+  });
+  await parent.close();
+});
+
+it.each(["owner", "deadline"] as const)(
+  "review-10 stops retirement between images after %s loss",
+  async (loss) => {
+    const f = fixture();
+    const second = path.join(f.root, "second.sqlite");
+    writeValue(second, "second");
+    await preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath, second] });
+    const controller = new AbortController();
+    let lost = false;
+    vi.mocked(backup.retirePostgresUpgrade).mockImplementationOnce(async () => {
+      lost = true;
+      controller.abort(new Error("deadline expired"));
+    });
+    await expect(
+      discardPreparedPostgresRecovery({
+        ...f,
+        ...(loss === "deadline"
+          ? { signal: controller.signal }
+          : {
+              assertCurrent() {
+                if (lost) {
+                  throw new Error("owner lost");
+                }
+              },
+            }),
+      }),
+    ).rejects.toThrow(loss === "deadline" ? "deadline expired" : "owner lost");
+    expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(1);
+    const root = path.join(f.root, "release", ".postgres-recovery");
+    using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+    expect(
+      db.prepare("SELECT retired FROM prepared_postgres_recovery ORDER BY rowid").all(),
+    ).toEqual([{ retired: 1 }, { retired: 0 }]);
+    expect(fs.readdirSync(root).filter((name) => name.endsWith(".sqlite"))).toHaveLength(3);
+  },
+);
+
+it("review-10 looks up one target receipt through its primary key during reuse", async () => {
+  const f = fixture();
+  await f.prepare();
+  const spy = vi.spyOn(DatabaseSync.prototype, "prepare");
+  await expect(f.scope.run(f.reuse)).resolves.toBe(true);
+  const queries = spy.mock.calls.map(([sql]) => sql);
+  spy.mockRestore();
+  const reads = queries.filter((sql) => /SELECT \* FROM prepared_postgres_recovery/iu.test(sql));
+  expect(reads).toHaveLength(1);
+  expect(reads[0]).toMatch(/WHERE source_path\s*=\s*\?/iu);
+});
+
+it("review-10 retains a completed fresh clone when custody is lost before rename", async () => {
+  const f = fixture();
+  await f.prepare();
+  writeValue(f.sourcePath, "after");
+  let lost = false;
+  const scope = createOpenClawDatabaseMaintenanceScope({
+    schemaMaintenance: true,
+    assertOwnerCurrent() {
+      if (lost) {
+        throw new Error("owner lost");
+      }
+    },
+    assertDatabaseAccess(file) {
+      if (file !== f.sourcePath) {
+        throw new Error("wrong source");
+      }
+    },
+  });
+  const original = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
+  vi.mocked(backup.clonePostgresUpgrade).mockImplementation(async (...args) => {
+    const result = await original(...args);
+    lost = true;
+    return result;
+  });
+  await expect(
+    scope.run(() =>
+      publishStateUpgradeRestore(
+        {
+          file: path.join(f.root, "release", ".restore"),
+          stateDir: f.root,
+          runId: f.runId,
+          generation: "candidate",
+          existing: undefined,
+        },
+        { targets: [{ path: f.sourcePath, engine: "postgres" }], config: f.config },
+      ),
+    ),
+  ).rejects.toThrow("owner lost");
+  const root = path.join(f.root, "release", ".postgres-recovery");
+  const retained = fs
+    .readdirSync(root)
+    .filter((name) => /^retained-[a-f0-9]{64}\.sqlite$/u.test(name));
+  expect(retained).toHaveLength(1);
+  expect(fingerprint(path.join(root, retained[0]!))).toBe(fingerprint(f.sourcePath));
+  using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+  expect(
+    db
+      .prepare("SELECT source_path, database_identity, retired FROM replaced_postgres_recovery")
+      .all(),
+  ).toEqual([{ source_path: f.sourcePath, database_identity: "a".repeat(64), retired: 0 }]);
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+});
+
+it("review-10 reuses shared state before agent admission changes its rows", async () => {
+  const f = fixture("state/openclaw.sqlite");
+  const agent = path.join(f.root, "agents/main/agent/openclaw-agent.sqlite");
+  fs.mkdirSync(path.dirname(agent), { recursive: true });
+  writeValue(agent, "agent-before");
+  await preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath, agent] });
+  const stateDigest = fingerprint(f.sourcePath);
+  let agentAdmissions = 0;
+  await f.scope.run(() =>
+    publishStateUpgradeRestore(
+      {
+        file: path.join(f.root, "release", ".restore"),
+        stateDir: f.root,
+        runId: f.runId,
+        generation: "candidate",
+        existing: undefined,
+      },
+      {
+        targets: [
+          { path: f.sourcePath, engine: "postgres" },
+          { path: agent, engine: "postgres" },
+        ],
+        config: f.config,
+        allowPreparedPostgres: true,
+        assertManifestOwnerCurrent: () => f.scope.assertOwnerCurrent(),
+        async withPostgresTargetCustody(sourcePath, run) {
+          if (sourcePath === f.sourcePath) {
+            return run();
+          }
+          agentAdmissions++;
+          expect(fingerprint(f.targetPath)).toBe(stateDigest);
+          writeValue(f.sourcePath, "agent-maintenance-lease");
+          const child = createOpenClawDatabaseMaintenanceScope({
+            schemaMaintenance: true,
+            assertOwnerCurrent() {},
+            assertDatabaseAccess(file) {
+              if (file !== agent) {
+                throw new Error("not this agent");
+              }
+            },
+          });
+          try {
+            await child.run(run);
+          } finally {
+            await child.close();
+          }
+        },
+      },
+    ),
+  );
+  expect(agentAdmissions).toBe(1);
+  expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
+  expect(fingerprint(f.targetPath)).toBe(stateDigest);
+  expect(fingerprint(`${agent}.pre-candidate`)).toBe(fingerprint(agent));
+});
+
+it("review-10 refuses manifest narrowing after its owner is lost", async () => {
+  const f = fixture();
+  const future = path.join(f.root, "prospective.json");
+  let lost = false;
+  const complete = await f.scope.run(() =>
+    publishStateUpgradeRestore(
+      {
+        file: path.join(f.root, "release", ".restore"),
+        stateDir: f.root,
+        runId: f.runId,
+        generation: "candidate",
+        existing: undefined,
+      },
+      {
+        targets: [
+          { path: f.sourcePath, engine: "postgres" },
+          { path: future, engine: "file" },
+        ],
+        config: f.config,
+        assertManifestOwnerCurrent() {
+          if (lost) {
+            throw new Error("manifest owner lost");
+          }
+        },
+      },
+    ),
+  );
+  const before = fs.readFileSync(path.join(f.root, "release", ".restore"));
+  lost = true;
+  expect(() => complete?.()).toThrow("manifest owner lost");
+  expect(fs.readFileSync(path.join(f.root, "release", ".restore"))).toEqual(before);
 });

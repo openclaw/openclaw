@@ -21,6 +21,7 @@ import {
   fingerprintPostgresBackup,
   fingerprintPostgresUpdate,
   refreshPostgresUpdateRecovery,
+  readPostgresBackupFamily,
   retirePostgresUpgrade,
 } from "../snapshot/database-backup.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -104,7 +105,7 @@ function anchorName(sourcePath: string): string {
   return `${hash(Buffer.from(sourcePath))}.sqlite`;
 }
 
-function readCaptures(releaseRoot: string, runId: string): Capture[] {
+function readCaptures(releaseRoot: string, runId: string, sourcePath?: string): Capture[] {
   const file = receiptFile(releaseRoot);
   if (!fs.existsSync(file)) {
     return [];
@@ -113,10 +114,19 @@ function readCaptures(releaseRoot: string, runId: string): Capture[] {
   if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) {
     throw new Error("Unsupported prepared PostgreSQL recovery receipt");
   }
-  const rows = db.prepare("SELECT * FROM prepared_postgres_recovery").all();
+  const rows =
+    sourcePath === undefined
+      ? db.prepare("SELECT * FROM prepared_postgres_recovery").all()
+      : db
+          .prepare("SELECT * FROM prepared_postgres_recovery WHERE source_path = ?")
+          .all(sourcePath);
   return rows.map((row) => {
     const capture = captureSchema.parse(row);
-    if (capture.run_id !== runId || capture.anchor_name !== anchorName(capture.source_path)) {
+    if (
+      capture.run_id !== runId ||
+      capture.anchor_name !== anchorName(capture.source_path) ||
+      (sourcePath !== undefined && capture.source_path !== sourcePath)
+    ) {
       throw new Error("Prepared PostgreSQL recovery receipt does not match this update");
     }
     return capture;
@@ -297,9 +307,7 @@ export async function reusePreparedPostgresRecovery(params: {
 }): Promise<boolean> {
   let capture: Capture | undefined;
   try {
-    capture = readCaptures(params.releaseRoot, params.runId).find(
-      (entry) => entry.source_path === params.sourcePath,
-    );
+    capture = readCaptures(params.releaseRoot, params.runId, params.sourcePath)[0];
   } catch {
     return false;
   }
@@ -404,16 +412,22 @@ export async function retainPreparedPostgresRecoveryImage(params: {
   releaseRoot: string;
   runId: string;
   anchorPath: string;
+  publication?: { sourcePath: string; databaseIdentity: string };
 }): Promise<boolean> {
   const root = directory(params.releaseRoot);
-  if (!fs.existsSync(root)) {
-    return false;
-  }
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   if (!fs.lstatSync(root).isDirectory() || !fs.lstatSync(params.anchorPath).isFile()) {
     throw new Error("Prepared PostgreSQL recovery anchor is invalid; preserve it for inspection");
   }
   const expected = sha256FileSync(params.anchorPath);
-  let published: Publication | undefined;
+  let published: Publication | undefined =
+    params.publication &&
+    publicationSchema.parse({
+      run_id: params.runId,
+      source_path: params.publication.sourcePath,
+      database_identity: params.publication.databaseIdentity,
+      anchor_sha256: expected,
+    });
   try {
     const captures = readCaptures(params.releaseRoot, params.runId);
     if (
@@ -429,7 +443,7 @@ export async function retainPreparedPostgresRecoveryImage(params: {
     ) {
       return true;
     }
-    published = readPublications(params.releaseRoot, params.runId).find(
+    published ??= readPublications(params.releaseRoot, params.runId).find(
       (publication) => publication.anchor_sha256 === expected,
     );
   } catch {}
@@ -449,13 +463,11 @@ export async function retainPreparedPostgresRecoveryImage(params: {
       db.exec("PRAGMA synchronous = FULL");
       db.prepare(`INSERT INTO replaced_postgres_recovery
         (run_id, source_path, anchor_name, database_identity, anchor_sha256)
-        SELECT run_id, source_path, ?, database_identity, anchor_sha256
-        FROM published_postgres_recovery
-        WHERE run_id = ? AND source_path = ? AND anchor_sha256 = ?
-        ON CONFLICT(anchor_name) DO NOTHING`).run(
-        path.basename(retained),
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(anchor_name) DO NOTHING`).run(
         params.runId,
         published.source_path,
+        path.basename(retained),
+        published.database_identity,
         expected,
       );
       const replacement = replacementSchema.parse(
@@ -499,9 +511,8 @@ export function recordPreparedPostgresRecoveryPublication(params: {
   reused: boolean;
   databaseIdentity?: string;
 }): void {
-  const capture = readCaptures(params.releaseRoot, params.runId).find(
-    (entry) => entry.source_path === params.sourcePath && entry.retired === 0,
-  );
+  const candidate = readCaptures(params.releaseRoot, params.runId, params.sourcePath)[0];
+  const capture = candidate?.retired === 0 ? candidate : undefined;
   if (params.reused && !capture) {
     throw new Error("Reused PostgreSQL recovery capture receipt is missing or retired");
   }
@@ -553,7 +564,14 @@ export async function discardPreparedPostgresRecovery(params: {
   config: OpenClawConfig;
   activeAnchors?: readonly string[];
   requireRestoreManifest?: boolean;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
 }): Promise<void> {
+  const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+  };
+  assertCurrent();
   const root = directory(params.releaseRoot);
   if (!fs.existsSync(root)) {
     return;
@@ -588,6 +606,7 @@ export async function discardPreparedPostgresRecovery(params: {
     dispositions.set(publication.source_path, publication.anchor_sha256);
   }
   for (const [sourcePath, published] of dispositions) {
+    assertCurrent();
     const file = manifest?.files.find((entry) => entry.live === sourcePath);
     if (!published && !file) {
       continue;
@@ -609,6 +628,21 @@ export async function discardPreparedPostgresRecovery(params: {
         "Published PostgreSQL recovery anchor is missing, changed, or not independent; preserve it for inspection",
       );
     }
+    const identity =
+      publications.find((entry) => entry.source_path === sourcePath)?.database_identity ??
+      captures.find((entry) => entry.source_path === sourcePath)?.database_identity;
+    if (!identity) {
+      throw new Error(
+        "Published PostgreSQL recovery identity is missing; preserve it for inspection",
+      );
+    }
+    await readPostgresBackupFamily(
+      preimage ? file.preimage! : file.live,
+      params.config,
+      identity,
+      params.signal,
+    );
+    assertCurrent();
   }
   const sources = new Set(
     [...captures, ...publications, ...replacements].map((capture) => capture.source_path),
@@ -624,6 +658,7 @@ export async function discardPreparedPostgresRecovery(params: {
   const preservedAnchors = [...(params.activeAnchors ?? []), ...protectedAnchors];
   const active = [...sources, ...preservedAnchors];
   for (const capture of captures) {
+    assertCurrent();
     const anchor = path.join(directory(params.releaseRoot), capture.anchor_name);
     if (!fs.lstatSync(anchor).isFile() || sha256FileSync(anchor) !== capture.anchor_sha256) {
       throw new Error("Prepared PostgreSQL recovery anchor changed; preserve it for inspection");
@@ -647,6 +682,7 @@ export async function discardPreparedPostgresRecovery(params: {
     }
   }
   for (const replacement of replacements) {
+    assertCurrent();
     const anchor = path.join(root, replacement.anchor_name);
     if (!fs.lstatSync(anchor).isFile() || sha256FileSync(anchor) !== replacement.anchor_sha256) {
       throw new Error("Replaced PostgreSQL recovery anchor changed; preserve it for inspection");
@@ -669,6 +705,7 @@ export async function discardPreparedPostgresRecovery(params: {
       }
     }
   }
+  assertCurrent();
   fs.rmSync(root, { recursive: true });
 }
 
@@ -724,6 +761,8 @@ export async function discardUpdatePostgresRecovery(params: {
   runId: string;
   env: NodeJS.ProcessEnv;
   requireRestoreManifest?: boolean;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
 }): Promise<void> {
   if (!fs.existsSync(directory(params.releaseRoot))) {
     return;

@@ -1117,4 +1117,47 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     },
     90_000,
   );
+
+  it("review-10 preserves alternatives when the published server image is absent", async () => {
+    const f = await fixture(41);
+    await f.prepare();
+    await f.write("after-capture");
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const privateAnchor = path.join(
+      root,
+      fs.readdirSync(root).find((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))!,
+    );
+    const retire = vi
+      .spyOn(backup, "retirePostgresUpgrade")
+      .mockRejectedValueOnce(new Error("retain for retry"));
+    await f.publish();
+    retire.mockRestore();
+    expect(await f.value(privateAnchor)).toBe('"before-capture"');
+    const published = readBackupEngine(f.preimage);
+    expect(published.engine).toBe("postgres");
+    if (published.engine !== "postgres") {
+      throw new Error("missing published namespace");
+    }
+    await f.client.query(`DROP SCHEMA "${published.namespace}" CASCADE`);
+    await expect(
+      discardUpdatePostgresRecovery({
+        releaseRoot: f.releaseRoot,
+        runId: f.runId,
+        env: f.env,
+        requireRestoreManifest: true,
+      }),
+    ).rejects.toThrow();
+    expect(await f.value(privateAnchor)).toBe('"before-capture"');
+    expect(fs.existsSync(path.join(root, "receipts.sqlite"))).toBe(true);
+  }, 90_000);
+
+  it("review-10 removes only the unfinished local anchor after clone identity refusal", async () => {
+    const f = await fixture(41);
+    const target = path.join(f.root, "unfinished.sqlite");
+    await expect(
+      backup.clonePostgresUpgrade(f.sourcePath, target, f.config, undefined, "0".repeat(64)),
+    ).rejects.toThrow("different database");
+    expect(fs.existsSync(target)).toBe(false);
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
 });

@@ -509,6 +509,7 @@ export async function clonePostgresUpgradeInWorker(params: {
     preserveRowIds: true,
   });
   const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
+  let materializing = false;
   return withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
     const databaseIdentity = await readPostgresConnectionIdentity(client);
     if (params.databaseIdentity && databaseIdentity !== params.databaseIdentity) {
@@ -517,8 +518,10 @@ export async function clonePostgresUpgradeInWorker(params: {
     const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
     const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
     const rebuildable = await descriptor.postgresRebuildableRelations?.(source);
+    materializing = true;
     const { namespace } = await clonePostgresSchema({
       ...params,
+      afterDiscard: () => fs.unlink(params.anchorPath).catch(ignoreMissingPath),
       client,
       anchor,
       descriptor: {
@@ -535,9 +538,13 @@ export async function clonePostgresUpgradeInWorker(params: {
       return { namespace, databaseIdentity };
     } catch (error) {
       await discardPostgresNamespace(client, namespace);
+      await fs.unlink(params.anchorPath).catch(ignoreMissingPath);
       throw error;
     }
-  }).catch((error: unknown) => {
+  }).catch(async (error: unknown) => {
+    if (!materializing) {
+      await fs.unlink(params.anchorPath).catch(ignoreMissingPath);
+    }
     if (isRecord(error) && error.code === "53100") {
       throw new Error(
         "The PostgreSQL server has insufficient disk space for the protected database copy. The original PostgreSQL data was not migrated. Free space on the PostgreSQL server, then run openclaw update.",
@@ -656,6 +663,7 @@ export type BackupTask =
       params: {
         sourcePath: string;
         config: OpenClawConfig;
+        databaseIdentity?: string;
         pluginOwners?: DatabasePortPluginOwners;
       };
     }
