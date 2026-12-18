@@ -84,14 +84,21 @@ export function cheapProtection(pr, policy = "response") {
   if (pr.state !== "open" || pr.merged || pr.locked) {
     return "closed-or-merged";
   }
-  const advisoryLabel = policy === "stale" && pr.head ? SECURITY_BOUNDARY : null;
-  if (labelsOf(pr).some((label) => label !== advisoryLabel && PROTECTED.has(label))) {
+  const stale = policy === "stale";
+  if (
+    labelsOf(pr).some((label) => {
+      if (stale && (label === "maintainer" || (pr.head && label === SECURITY_BOUNDARY))) {
+        return false;
+      }
+      return PROTECTED.has(label);
+    })
+  ) {
     return "protected-label";
   }
   if (!pr.head && labelsOf(pr).includes("enhancement")) {
     return "protected-label";
   }
-  if (ASSOCIATIONS.has(pr.author_association)) {
+  if (!stale && ASSOCIATIONS.has(pr.author_association)) {
     return "maintainer-author";
   }
   return null;

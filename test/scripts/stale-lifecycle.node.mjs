@@ -9,7 +9,7 @@ import {
   runBarnacleAutoResponse,
   managedLabelSpecs,
 } from "../../scripts/github/barnacle-auto-response.mjs";
-import { reader, snapshotOf } from "../../scripts/github/barnacle-state.mjs";
+import { cheapProtection, reader, snapshotOf } from "../../scripts/github/barnacle-state.mjs";
 import {
   closeMessage,
   closeBody,
@@ -1749,7 +1749,32 @@ describe("Barnacle PR inactivity", () => {
     seed.comments = [];
     assert.equal(evaluateItem(seed, NOW).action, "warn");
     seed.ownershipProtection = "maintainer-ownership";
+    assert.equal(evaluateItem(seed, NOW).action, "warn");
+    seed.ownershipProtection = "unknown-ownership";
     assert.equal(evaluateItem(seed, NOW).action, "preserve");
+  });
+
+  for (const kind of ["issue", "pull-request"]) {
+    it(`closes a warned maintainer ${kind} after the normal grace period`, async () => {
+      const seed = kind === "issue" ? issueSnapshot() : snapshot();
+      seed.pr.author_association = "MEMBER";
+      seed.pr.labels.push({ name: "maintainer" });
+      seed.comments = [comment(1, noticeBody(seed.pr))];
+      const h = harness(seed);
+      h.options.github.rest.repos.getCollaboratorPermissionLevel = async () => ({
+        data: { permission: "write", role_name: "maintain" },
+      });
+      await runStaleLifecycle({ ...h.options, dryRun: false });
+      assert.deepEqual(h.writes, ["close-comment", "close"]);
+    });
+  }
+
+  it("keeps maintainer exemptions for non-stale responses", () => {
+    const { pr } = snapshot();
+    pr.author_association = "OWNER";
+    assert.equal(cheapProtection(pr), "maintainer-author");
+    pr.labels.push({ name: "maintainer" });
+    assert.equal(cheapProtection(pr), "protected-label");
   });
 
   for (const name of [
@@ -1758,7 +1783,6 @@ describe("Barnacle PR inactivity", () => {
     "P0",
     "no-stale",
     "bad-barnacle",
-    "maintainer",
     "status: 👀 ready for maintainer look",
   ]) {
     it(`preserves ${name}`, () => {
@@ -1868,14 +1892,10 @@ describe("Barnacle PR inactivity", () => {
           state.pr.head.sha = "b".repeat(40);
         }
         if (kind === "assignment") {
-          state.ownershipProtection = "maintainer-ownership";
+          state.pr.assignees = [human];
+          state.timeline.push({ event: "assigned", actor: human, created_at: RECENT });
         }
       });
-      if (kind === "assignment") {
-        h.options.github.rest.repos.getCollaboratorPermissionLevel = async () => ({
-          data: { permission: h.state.ownershipProtection ? "write" : "read", role_name: "read" },
-        });
-      }
       await assert.rejects(
         runStaleLifecycle({ ...h.options, dryRun: false }),
         /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
