@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as EmbeddedAgent from "../../agents/embedded-agent.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
@@ -19,7 +17,6 @@ import { withAdminIngress } from "../../channels/message-access/operator-authori
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
-  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -29,23 +26,15 @@ import { createDirectChatContext } from "../../gateway/server-chat.agent-events.
 import { createGatewayInstanceRuntime } from "../../gateway/server-instance-runtime.js";
 import { createRequestGatewayMethodRegistry } from "../../gateway/server-methods.js";
 import { GatewayScheduler } from "../../infra/gateway-scheduler.js";
-import {
-  initializeGlobalHookRunner,
-  resetGlobalHookRunner,
-} from "../../plugins/hook-runner-global.js";
+import { initializeGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { addTestHook } from "../../plugins/hooks.test-fixtures.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
 } from "../../plugins/legacy-sdk-resource-host.js";
 import { loadOpenClawPlugins } from "../../plugins/loader.js";
-import { waitForPluginCacheRetirement } from "../../plugins/plugin-cache.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
-import {
-  disposePluginRegistryInstances,
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "../../plugins/runtime.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "../../plugins/types.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
@@ -56,6 +45,11 @@ import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { dispatchInboundMessage } from "../dispatch.js";
 import type { ReplyPayload } from "../types.js";
+import {
+  readCommandUserMessages,
+  retireCommandPlugin,
+  writeCommandPlugin,
+} from "./commands-plugin-fixtures.test-support.js";
 import { createReplyAgentDefaults } from "./get-reply-config.test-support.js";
 import { resetInboundDedupe } from "./inbound-dedupe.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -119,23 +113,17 @@ async function withChannelCommandPlugin(
       gateway.resolveGatewayContext = resolveGatewayContext;
       const storePath = path.join(state.sessionsDir("main"), "sessions.json");
       const sessionKey = `agent:main:${channelId}:channel:maintainers`;
-      const messages = async (role: "user" | "assistant") => {
+      const messages = () => {
         const entry = loadSessionEntry({ agentId: "main", sessionKey, storePath });
-        const events = await loadTranscriptEvents({
-          agentId: "main",
+        return readCommandUserMessages(
           sessionKey,
           storePath,
-          sessionId: expectDefined(entry?.sessionId, "requester session"),
-        });
-        return events.flatMap((event) => {
-          const record = asOptionalRecord(event);
-          const message = asOptionalRecord(record?.message);
-          return record?.type === "message" && message?.role === role ? [message] : [];
-        });
+          expectDefined(entry?.sessionId, "requester session"),
+        );
       };
-      const userInputs = async () => (await messages("user")).map((message) => message.content);
+      const userInputs = async () => (await messages()).map((message) => message.content);
       const userInputKeys = async () =>
-        (await messages("user")).map((message) =>
+        (await messages()).map((message) =>
           String(message.idempotencyKey).replace(/^(channel-user:v1:|command-input:).*$/u, "$1"),
         );
       const probe = async (ctx: PluginCommandContext): Promise<Probe> => ({
@@ -145,20 +133,6 @@ async function withChannelCommandPlugin(
       });
       const handler = vi.fn<Handler>(async (ctx) => ({ text: JSON.stringify(await probe(ctx)) }));
       Reflect.set(globalThis, bridge, handler);
-      const pluginDir = state.path("channel-controller-plugin");
-      await fs.mkdir(pluginDir);
-      const pluginFile = path.join(pluginDir, "index.cjs");
-      await fs.writeFile(
-        path.join(pluginDir, "openclaw.plugin.json"),
-        JSON.stringify({
-          id: pluginId,
-          configSchema: { type: "object", additionalProperties: false, properties: {} },
-          contracts: {
-            commandRuntimeCapabilities: ["subagents", "scheduledTurns"],
-            sessionScheduledTurns: ["requester-command"],
-          },
-        }),
-      );
       const commands = [
         { name: "review-permissions", requireAuth: true, activeRunSafe: true },
         { name: "review-panel", requireAuth: true, runtimeCapabilities: ["subagents"] },
@@ -168,19 +142,17 @@ async function withChannelCommandPlugin(
           runtimeCapabilities: ["subagents", "scheduledTurns"],
         },
       ];
-      await fs.writeFile(
-        pluginFile,
-        `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
-        for (const command of ${JSON.stringify(commands)}) {
-          api.registerCommand({ ...command, description: "Synthetic channel command",
-            acceptsArgs: true,
-            handler(ctx) {
-              return globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(bridge))})](ctx);
-            }
-          });
-        }
-      } };`,
-      );
+      const plugins = await writeCommandPlugin({
+        dir: state.path("channel-controller-plugin"),
+        pluginId,
+        bridge,
+        commands,
+        description: "Synthetic channel command",
+        contracts: {
+          commandRuntimeCapabilities: ["subagents", "scheduledTurns"],
+          sessionScheduledTurns: ["requester-command"],
+        },
+      });
       const nextConfig: OpenClawConfig = {
         ...cfg,
         agents: {
@@ -194,11 +166,7 @@ async function withChannelCommandPlugin(
             : {}),
         },
         session: { ...cfg.session, store: storePath },
-        plugins: {
-          allow: [pluginId],
-          load: { paths: [pluginFile] },
-          entries: { [pluginId]: { enabled: true } },
-        },
+        plugins,
         ...(options.nativeChildren ? { tools: { swarm: { maxConcurrent: 1 } } } : {}),
       };
       Object.assign(cfg, nextConfig);
@@ -373,15 +341,7 @@ async function withChannelCommandPlugin(
         for (const blocker of blockers.splice(0)) {
           releaseSwarmRun(blocker);
         }
-        Reflect.deleteProperty(globalThis, bridge);
-        resetGlobalHookRunner();
-        resetPluginRuntimeStateForTest();
-        if (registry) {
-          await expect(disposePluginRegistryInstances(registry)).resolves.toMatchObject({
-            failures: [],
-          });
-        }
-        await expect(waitForPluginCacheRetirement()).resolves.toMatchObject({ failures: [] });
+        await retireCommandPlugin(bridge, registry);
       }
     },
     options.authority ?? "role",
@@ -480,46 +440,39 @@ describe("plugin command native capabilities through channel ingress", () => {
   ] as const)(
     "grants an authorized $channelId sender with $authority operator authority a live runtime",
     async (options) => {
-      await withChannelCommandPlugin(
-        async ({ handler, probe, send, userInputs, userInputKeys }) => {
-          let listed: unknown;
-          handler.mockImplementationOnce(async (ctx) => {
-            const native = expectDefined(
-              ctx.runtimeContext?.subagents,
-              "channel command capability",
-            );
-            listed = await expectDefined(native.list, "native list")({});
-            return { text: JSON.stringify(await probe(ctx)) };
-          });
-          expect(readProbe(await send("/review-panel"))).toEqual({
-            subagents: true,
-            scheduledTurns: false,
-            userInputs: ["/review-panel"],
-          });
-          expect(listed).toEqual([]);
-          expect(readProbe(await send("/review-schedule"))).toEqual({
-            subagents: true,
-            scheduledTurns: true,
-            userInputs: ["/review-panel", "/review-schedule"],
-          });
-          expect(readProbe(await send("/review-panel login code: 482913"))).toMatchObject({
-            subagents: true,
-            userInputs: [
-              "/review-panel",
-              "/review-schedule",
-              "/review-panel login code: [login code redacted]",
-            ],
-          });
-          expect(await userInputKeys()).toEqual([
-            "channel-user:v1:",
-            "channel-user:v1:",
-            "channel-user:v1:",
-          ]);
-          expect(await userInputs()).toHaveLength(3);
-          expect(runEmbeddedAgent).not.toHaveBeenCalled();
-        },
-        options,
-      );
+      await withChannelCommandPlugin(async ({ handler, probe, send, userInputKeys }) => {
+        let listed: unknown;
+        handler.mockImplementationOnce(async (ctx) => {
+          const native = expectDefined(ctx.runtimeContext?.subagents, "channel command capability");
+          listed = await expectDefined(native.list, "native list")({});
+          return { text: JSON.stringify(await probe(ctx)) };
+        });
+        expect(readProbe(await send("/review-panel"))).toEqual({
+          subagents: true,
+          scheduledTurns: false,
+          userInputs: ["/review-panel"],
+        });
+        expect(listed).toEqual([]);
+        expect(readProbe(await send("/review-schedule"))).toEqual({
+          subagents: true,
+          scheduledTurns: true,
+          userInputs: ["/review-panel", "/review-schedule"],
+        });
+        expect(readProbe(await send("/review-panel login code: 482913"))).toMatchObject({
+          subagents: true,
+          userInputs: [
+            "/review-panel",
+            "/review-schedule",
+            "/review-panel login code: [login code redacted]",
+          ],
+        });
+        expect(await userInputKeys()).toEqual([
+          "channel-user:v1:",
+          "channel-user:v1:",
+          "channel-user:v1:",
+        ]);
+        expect(runEmbeddedAgent).not.toHaveBeenCalled();
+      }, options);
     },
   );
 

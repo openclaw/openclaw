@@ -484,7 +484,38 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
     args: string[];
     inputReceipt: string;
   }[] = [];
-  const orderedExtensions = projects
+  const staleProjects = projects.flatMap(({ extensionId, config }) => {
+    const inputReceipt = resolveBoundaryInputReceiptPath(extensionId);
+    const args = [
+      compilerWorker,
+      JSON.stringify({
+        configFile: config,
+        inputReceipt: portableRelativePath(repoRoot, inputReceipt),
+        emit: false,
+      }),
+    ];
+    const recordPath = resolveBoundaryTsStampPath(extensionId);
+    mkdirSync(dirname(inputReceipt), { recursive: true });
+    if (
+      before.matchesReceipt(
+        readArtifactRecord(recordPath),
+        config,
+        args,
+        [portableRelativePath(repoRoot, inputReceipt)],
+        inputReceipt,
+      )
+    ) {
+      skippedCompileCount += 1;
+      if (verboseFreshLogs) {
+        process.stdout.write(
+          `[${skippedCompileCount}/${extensionIds.length}] ${extensionId} (fresh; skipping)\n`,
+        );
+      }
+      return [];
+    }
+    return [{ extensionId, config, inputReceipt, args, recordPath }];
+  });
+  const orderedExtensions = staleProjects
     .map((project) =>
       Object.assign(project, {
         sourceBytes: collectFilesSync(join(repoRoot, "extensions", project.extensionId), {
@@ -493,46 +524,19 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
       }),
     )
     .toSorted((left, right) => right.sourceBytes - left.sourceBytes);
-  const steps = orderedExtensions
-    .map(({ extensionId, config }, index) => {
-      const inputReceipt = resolveBoundaryInputReceiptPath(extensionId);
-      const args = [
-        compilerWorker,
-        JSON.stringify({
-          configFile: config,
-          inputReceipt: portableRelativePath(repoRoot, inputReceipt),
-          emit: false,
-        }),
-      ];
-      const recordPath = resolveBoundaryTsStampPath(extensionId);
-      mkdirSync(dirname(inputReceipt), { recursive: true });
-      if (
-        before.matchesReceipt(
-          readArtifactRecord(recordPath),
-          config,
-          args,
-          [portableRelativePath(repoRoot, inputReceipt)],
-          inputReceipt,
-        )
-      ) {
-        skippedCompileCount += 1;
-        if (verboseFreshLogs) {
-          process.stdout.write(
-            `[${index + 1}/${extensionIds.length}] ${extensionId} (fresh; skipping)\n`,
-          );
-        }
-        return null;
-      }
+  const steps = orderedExtensions.map(
+    ({ extensionId, config, inputReceipt, args, recordPath }, index) => {
+      const stepNumber = skippedCompileCount + index + 1;
       rmSync(recordPath, { force: true });
       rmSync(inputReceipt, { force: true });
       return {
         label: extensionId,
         onStart() {
-          process.stdout.write(`[${index + 1}/${extensionIds.length}] ${extensionId}\n`);
+          process.stdout.write(`[${stepNumber}/${extensionIds.length}] ${extensionId}\n`);
         },
         onSuccess(result) {
           process.stdout.write(
-            `[${index + 1}/${extensionIds.length}] ${extensionId} (${result.elapsedMs}ms)\n`,
+            `[${stepNumber}/${extensionIds.length}] ${extensionId} (${result.elapsedMs}ms)\n`,
           );
           completed.push({ recordPath, config, args, inputReceipt });
           compileTimings.push({
@@ -544,8 +548,8 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
         env: compilerEnv,
         timeoutMs: 120_000,
       } satisfies BoundaryStep;
-    })
-    .filter((step) => step !== null);
+    },
+  );
   if (!verboseFreshLogs && skippedCompileCount > 0) {
     process.stdout.write(
       formatSkippedCompileProgress({

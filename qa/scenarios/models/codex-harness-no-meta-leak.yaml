@@ -19,7 +19,7 @@ scenario:
   docsRefs:
     - docs/plugins/sdk-agent-harness.md
     - docs/concepts/qa-e2e-automation.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/codex/src/app-server/event-projector.ts
     - extensions/qa-lab/src/suite-runtime-agent-session.ts

@@ -56,6 +56,7 @@ export type AgentRunChannelContext = Pick<
   "messageProvider" | "chatType" | "channelContext" | "approvalReviewerDeviceId" | "messageThreadId"
 > & {
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   conversationId?: string | null;
   messageChannel?: string;

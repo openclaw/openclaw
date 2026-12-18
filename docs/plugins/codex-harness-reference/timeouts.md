@@ -59,7 +59,10 @@ Foreground `node_exec` uses the exec tool's resolved command and node transport
 budget instead of the ordinary 90 second default or 600 second cap. An omitted
 `timeoutSeconds` inherits the exec tool's runtime, per-agent, or global default
 (1800 seconds when unconfigured). A positive override controls the command
-budget. Per-call `timeoutSeconds: 0` disables the command timer while preserving
+budget. Before node selection, the watchdog reserves time for a possible
+[Mac companion approval](/platforms/mac/xpc). Only nodes that report app
+execution use that extra time for the invocation.
+Per-call `timeoutSeconds: 0` disables the command timer while preserving
 the node transport's bounded wait based on the exec default. The dynamic-tool
 watchdog adds 30000 ms for setup and completion; the app-server watchdog receives
 that same resolved budget and adds another 30000 ms for response delivery.
@@ -109,6 +112,12 @@ exact thread and turn identity, or an authoritative failure or cancellation.
 Silence, completed tool output, and a completed-looking assistant message do
 not prove that the turn has finished. Partial output remains available on
 failure, but OpenClaw does not upgrade a timeout or lost client into success.
+
+When Stop cannot confirm interruption, the debug log records whether the last
+interrupt request was not sent, rejected, acknowledged, or unconfirmed. It
+distinguishes a failed request from a missing terminal notification and a closed
+client. An acknowledgment alone does not prove that the turn finished. Check
+the original work before repeating a tool with side effects.
 
 The existing `agents.defaults.timeoutSeconds` setting supplies one elapsed
 execution budget per attempt, defaulting to 48 hours. Progress does not reset

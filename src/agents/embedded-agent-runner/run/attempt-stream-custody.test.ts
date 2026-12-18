@@ -5,11 +5,7 @@ import {
   type AssistantMessageEvent,
 } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { CliPluginInvocationResources } from "../../../cli/plugin-invocation-resources.js";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
@@ -49,6 +45,7 @@ import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../harness/tool-authority.runtime.js";
 import { observeSettlement } from "../../promise-settlement.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
@@ -434,7 +431,7 @@ it.for(["caller cancellation", "reclamation"] as const)(
     });
     setDiagnosticsEnabledForProcess(true);
     startDiagnosticRunActivityTracking();
-    const enteredProvider = createDeferred();
+    const enteredProvider = createTestCheckpoint();
     const providerAborted = createDeferred();
     const releaseProvider = createDeferred();
     const work = new AsyncWorkScope();
@@ -643,12 +640,9 @@ it.for(["caller cancellation", "reclamation"] as const)(
       void active.catch(() => {});
       const activeSettled = observeSettlement(active);
       const ownerSettled = observeSettlement(operation.ownerSettlement);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          enteredProvider.promise,
-          active,
-          "Watchdog attempt settled before entering the provider",
-        ),
+      await enteredProvider.waitBefore(
+        active,
+        "Watchdog attempt settled before entering the provider",
         signal,
       );
       if (!prepared || !attemptControls || !lateTranscriptWrite) {

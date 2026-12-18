@@ -465,7 +465,7 @@ function extractInstallSmokePackHelper(name: string, nextName: string) {
   return extractBetween(SCRIPT_PATH, `${name}() {`, `\n\n${nextName}() {`);
 }
 
-function runInstallSmokePackHelpers(packJson: unknown, budgetBytes?: number) {
+function runInstallSmokePackHelpers(packJson: unknown) {
   const root = tempDirs.make("openclaw-install-pack-helper-");
   const packJsonPath = join(root, "pack.json");
   writeFileSync(packJsonPath, JSON.stringify(packJson), "utf8");
@@ -475,16 +475,11 @@ function runInstallSmokePackHelpers(packJson: unknown, budgetBytes?: number) {
     HARNESS_ROOT: process.cwd(),
     GITHUB_ACTIONS: "false",
   };
-  delete env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES;
-  if (budgetBytes !== undefined) {
-    env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES = String(budgetBytes);
-  }
   const result = runBash(
     `set -euo pipefail
 ${extractInstallSmokePackHelper("normalize_npm_pack_json_file", "run_install_smoke_container")}
-${extractInstallSmokePackHelper("assert_pack_unpacked_size_budget", "print_pack_delta_audit")}
 normalize_npm_pack_json_file "$PACK_JSON_PATH"
-assert_pack_unpacked_size_budget "fixture" "$PACK_JSON_PATH"`,
+`,
     env,
   );
   return {
@@ -1084,20 +1079,11 @@ printf 'status=%s\\n' "$status"
     );
   });
 
-  it("normalizes npm 12 pack output and enforces the budget without tsx", () => {
+  it("normalizes npm 12 pack output without tsx", () => {
     const pack = { filename: "openclaw-2026.8.1.tgz", unpackedSize: 100, version: "2026.8.1" };
-    const withinBudget = runInstallSmokePackHelpers({ openclaw: pack });
-    expect(withinBudget.result).toMatchObject({ status: 0, stderr: "" });
-    expect(withinBudget.normalized).toEqual([pack]);
-
-    const oversized = runInstallSmokePackHelpers(
-      [{ name: "ignored" }, { filename: "candidate.tgz", unpackedSize: 101 }],
-      100,
-    );
-    expect(oversized.result.status).not.toBe(0);
-    expect(oversized.result.stderr).toContain(
-      "candidate.tgz unpackedSize 101 bytes (0.0 MiB) exceeds budget 100 bytes",
-    );
+    const packed = runInstallSmokePackHelpers({ openclaw: pack });
+    expect(packed.result).toMatchObject({ status: 0, stderr: "" });
+    expect(packed.normalized).toEqual([pack]);
   });
 
   it("rejects path-like npm pack tarball filenames in update smoke metadata", () => {
@@ -1192,6 +1178,43 @@ printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
       expect(result.status).toBe(1);
       expect(result.stdout.trim().split("\n")).toEqual(["update", "update", "update"]);
       expect(result.stderr).toContain("apt-get update failed (attempt 3)");
+    },
+  );
+
+  it.each([
+    [1, 0, 0, "index download index download install"],
+    [3, 0, 1, "index download index download index download"],
+    [0, 7, 7, "index download install"],
+  ] as const)(
+    "refreshes stale non-root package indexes without retrying installation (%i, %i)",
+    (failures, installStatus, status, trace) => {
+      const dockerfile = readFileSync(NONROOT_DOCKERFILE_PATH, "utf8");
+      const start = dockerfile.indexOf("  set -eux;");
+      const layer = dockerfile
+        .slice(start, dockerfile.indexOf("\n\n", start))
+        .replace(/\\\r?\n/gu, " ");
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+      downloads=0
+      apt-get() {
+        case " $* " in
+          *" update "*) echo index ;;
+          *" --download-only "*) echo download; downloads=$((downloads + 1)); ((downloads > ${failures})) ;;
+          *" --no-download "*) echo install; return ${installStatus} ;;
+          *) return 90 ;;
+        esac
+      }
+      sleep() { :; }
+      ${layer}
+    `,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status).toBe(status);
+      expect(result.stdout.trim().split("\n").join(" ")).toBe(trace);
     },
   );
 

@@ -89,7 +89,6 @@ suite.define(() => {
           const initialRequest = (await gateway.getRequests("models.list"))[0];
           expect(initialRequest?.params).toEqual({
             agentId: "main",
-            preparedOnly: true,
             view: "configured",
           });
           expect(await warning.isVisible().catch(() => false)).toBe(initiallyUnavailable);

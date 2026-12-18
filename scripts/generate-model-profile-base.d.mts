@@ -5,18 +5,35 @@ type Reasoning = NonNullable<
 export type ProfileSource = readonly [
   exportStem: string,
   source: string,
-  defaults?:
+  binding?:
+    | { selector: { classId: string } | { canonicalModelId: string | readonly string[] } }
     | { provider: string; model: string | readonly string[]; scope?: "catalog" }
     | {
         provider: string;
         classId?: string;
         runtime?: "muse";
+        canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        pluginOnly?: true;
       }
-    | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
+    | {
+        provider: string;
+        canonicalModelId: string | readonly string[];
+        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        fallback: "defaultThinkingLevel";
+        classId?: never;
+        pluginOnly?: never;
+      }
+    | {
+        provider: string;
+        classId: string;
+        fallback: "cacheRetention" | "defaultThinkingLevel";
+        pluginOnly?: true;
+      }
     | {
         provider: string;
         task: "speech-synthesis";
+        voice?: false;
         classId?: string;
         speed?: readonly [number, number];
         language?: true;
@@ -31,6 +48,7 @@ export type ProfileSource = readonly [
         classId: string;
         mode?: never;
         segmentation?: "endpointing" | "commit-strategy" | "provider";
+        inputAudio?: true;
       }
     | {
         provider: string;
@@ -43,9 +61,16 @@ export type ProfileSource = readonly [
         provider: string;
         task: "realtime";
         classId: string;
+        mode: "delegation";
+      }
+    | {
+        provider: string;
+        task: "realtime";
+        classId: string;
         mode: "conversation";
         audio?: "pcm16-mono";
         inputTranscriptionModel?: true;
+        createResponse?: true;
         interruptResponse?: true;
       },
 ];

@@ -1,5 +1,5 @@
-import http, { createServer, type IncomingMessage } from "node:http";
-import { expect, it, vi } from "vitest";
+import { createServer } from "node:http";
+import { expect, it } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   formatIrohEndpointKey,
@@ -23,12 +23,12 @@ import {
   listenProvider,
   writeToolCall,
 } from "./gateway-provider-fixture.test-support.js";
-import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { observeOpenClawIdPeers } from "./server.openclaw-id-peers.test-support.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -186,26 +186,7 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
   for (const person of Object.values(people)) {
     peers.set(person.origin, formatIrohEndpointKey((await generateEd25519Signer()).publicKey));
   }
-  // oxlint-disable-next-line typescript/unbound-method -- The observer supplies the original server receiver.
-  const emit = http.Server.prototype.emit;
-  const intercepted = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
-    this: http.Server,
-    event,
-    ...args
-  ) {
-    if (event === "upgrade" || event === "request") {
-      const req = args[0] as IncomingMessage;
-      const peerKey = req.headers.origin ? peers.get(req.headers.origin) : undefined;
-      if (peerKey) {
-        markGatewayIngressTransport(req, {
-          kind: "openclaw-id-tunnel",
-          peerKey,
-          clientIp: "fd7a:115c:a1e0::1",
-        });
-      }
-    }
-    return emit.call(this, event, ...args);
-  });
+  const intercepted = observeOpenClawIdPeers(peers);
   try {
     await state.writeConfig({
       agents: {

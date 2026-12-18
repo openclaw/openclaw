@@ -77,6 +77,7 @@ function createOperatorRunFixture() {
   };
   const params: Parameters<typeof runOpenAiCompatibleAgentCommand>[0] = {
     message: "Continue my work",
+    agentId: "main",
     sessionKey: "agent:main:visitor-work",
     runId: "compat-request",
     messageChannel: "webchat",
@@ -191,7 +192,7 @@ describe("OpenAI-compatible operator run authority", () => {
               requestAuth: authenticated.requestAuth,
               senderIsOwner: false,
             }),
-          ).resolves.toEqual({ allowed: true });
+          ).resolves.toEqual({ allowed: true, sessionKey: fixture.params.sessionKey });
           expect(sharingProfiles.mock.calls[0]?.[0]?.internal?.openclawIdPrincipal).toBe(principal);
           fixture.params.requestAuth = authenticated.requestAuth;
           fixture.params.operatorScopes = authenticated.operatorScopes;
@@ -201,6 +202,7 @@ describe("OpenAI-compatible operator run authority", () => {
             const authority = options.operatorAuthority;
             assert(authority, "HTTP member did not retain its operator source");
             expect(authority.profileId).toBe(person.id);
+            expect(authority.requesterBound).toBe(true);
             if (kind === "member") {
               expect(authority.readCurrentRoleFacts?.().policy).toMatchObject({
                 sessions: { others: "write" },
@@ -297,6 +299,7 @@ describe("OpenAI-compatible operator run authority", () => {
           const authority = options.operatorAuthority;
           assert(authority, "Expected the original operator authority");
           expect(authority.profileId).toBe(fixture.person.id);
+          expect(authority.requesterBound).toBe(true);
           expect(authority.scopes).toEqual(["operator.sessions.write"]);
           child = prepareAgentRunAdmission({
             cfg: fixture.cfg,
@@ -542,6 +545,7 @@ describe("OpenAI-compatible command admission", () => {
       });
       const pending = runOpenAiCompatibleAgentCommand({
         message: "probe",
+        agentId: "main",
         sessionKey: "agent:main:main",
         runId: "http-run",
         messageChannel: "webchat",

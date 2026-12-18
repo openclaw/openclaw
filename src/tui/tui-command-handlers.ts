@@ -769,7 +769,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const descriptor = resolveTuiCommandDescriptor(name);
     const command = sessionTransition.active;
     const commandName = descriptor?.name ?? "";
-    const chatDraft = args && (commandName === "btw" || commandName === "followup");
+    const chatDraft =
+      !descriptor || (args && (commandName === "btw" || commandName === "followup"));
     if (command && !chatDraft && !["exit", "stop", "abort"].includes(commandName)) {
       reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;

@@ -3,25 +3,35 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
-import {
   deleteMemoryCoreWorkspaceEntry,
   readMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
   writeMemoryCoreWorkspaceEntry,
 } from "./dreaming-state.js";
-import { referencesSession } from "./memory-forget-content.js";
-import { listWorkspaceDirectory, readWorkspaceText } from "./memory-workspace-files.js";
+import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
+import {
+  inspectWorkspaceFile,
+  listWorkspaceDirectory,
+  readWorkspaceText,
+} from "./memory-workspace-files.js";
+import { readSessionIngestionState, writeSessionIngestionState } from "./session-backfill-state.js";
+import { readSessionEvidence } from "./session-corpus-evidence.js";
+import {
+  removeSessionImports,
+  retainedSessionImportHashes,
+  sessionImportBoundary,
+} from "./session-import-item.js";
 import {
   renderSessionCorpusLine,
   releasedSessionMessageHash,
   SESSION_CORPUS_RELATIVE_DIR,
   type SessionIngestionCandidate,
 } from "./session-ingestion.js";
-
-const SESSION_BACKFILL_BASELINE_KEY_PREFIX = "complete-baseline:";
+import {
+  commitMemoryContent,
+  hashMemoryContent,
+  readMemoryContent,
+} from "./short-term-promotion-memory-write.js";
 
 type SessionBackfillRewindCandidate = {
   contentIndex: number;
@@ -33,8 +43,11 @@ type SessionBackfillRewindCandidate = {
 
 type SessionBackfillRewindBatch = {
   version: 1;
+  agentId?: string;
   candidates: SessionBackfillRewindCandidate[];
   applied?: true;
+  createdDay?: string;
+  rollback?: { afterHash: string; hashes: string[] };
 };
 
 type SessionBackfillBaseline = {
@@ -42,18 +55,6 @@ type SessionBackfillBaseline = {
   complete: true;
   agentId: string;
 };
-
-export async function markSessionBackfillRewindBaseline(params: {
-  workspaceDir: string;
-  agentId: string;
-}): Promise<void> {
-  await writeMemoryCoreWorkspaceEntry<SessionBackfillBaseline>({
-    namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
-    workspaceDir: params.workspaceDir,
-    key: `${SESSION_BACKFILL_BASELINE_KEY_PREFIX}${params.agentId}`,
-    value: { version: 1, complete: true, agentId: params.agentId },
-  });
-}
 
 function isSessionBackfillRewindCandidate(value: unknown): value is SessionBackfillRewindCandidate {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -139,20 +140,19 @@ function hasReleasedQuote(
 function indexCorpusDay(day: string, raw: string) {
   const lines = raw ? raw.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
   const positions = Map.groupBy(lines.keys(), (index) => lines[index]!);
-  let outputs: Map<string, number> | undefined;
+  let outputs: Set<string> | undefined;
   let released: ReleasedQuotes | undefined;
   return {
-    count: (rendered: string) => positions.get(rendered)?.length ?? 0,
-    findOutput(output: string) {
+    hasOutput(output: string) {
       if (!outputs) {
-        outputs = new Map();
+        outputs = new Set();
         for (const [line, offsets] of positions) {
-          for (const [occurrence, offset] of offsets.entries()) {
-            outputs.set(corpusOutput(day, line, occurrence), offset + 1);
+          for (const occurrence of offsets.keys()) {
+            outputs.add(corpusOutput(day, line, occurrence));
           }
         }
       }
-      return outputs.get(output);
+      return outputs.has(output);
     },
     hasReleasedQuote(source: string, snippet: string) {
       if (!released) {
@@ -176,25 +176,38 @@ function readRewindEntries(workspaceDir: string) {
   });
 }
 
-async function readBackfillHistory(workspaceDir: string) {
+async function readBackfillHistory(workspaceDir: string, agentId: string) {
+  const createdDays = new Set<string>();
+  const reservations = new Map<string, Set<string>>();
   const applied = new Set<string>();
   const written = new Set<string>();
-  const rewindFrom = new Map<string, number>();
+  const rewindFrom = new Map<string, Map<string, number>>();
   const pending: Array<{ hash: string; output: string }> = [];
   const released: SessionBackfillRewindCandidate[] = [];
   for (const { value } of await readRewindEntries(workspaceDir)) {
-    if (!isSessionBackfillRewindBatch(value)) {
+    if (
+      !isSessionBackfillRewindBatch(value) ||
+      (value.agentId !== undefined && value.agentId !== agentId)
+    ) {
       continue;
     }
+    if (value.agentId === agentId && value.createdDay) {
+      createdDays.add(value.createdDay);
+    }
     for (const item of value.candidates.filter(isSessionBackfillRewindCandidate)) {
-      rewindFrom.set(
-        item.stateKey,
-        Math.min(rewindFrom.get(item.stateKey) ?? Infinity, item.contentIndex),
-      );
+      if (value.agentId === undefined && value.applied) {
+        continue;
+      }
       if (value.applied) {
         applied.add(item.hash);
+        const positions = getOrCreate(rewindFrom, item.stateKey, () => new Map<string, number>());
+        positions.set(item.hash, Math.min(positions.get(item.hash) ?? Infinity, item.contentIndex));
         if (item.output) {
           written.add(item.output);
+        }
+      } else if (value.agentId !== undefined) {
+        if (item.output) {
+          getOrCreate(reservations, item.hash, () => new Set<string>()).add(item.output);
         }
       } else if (isReleasedHash(item.hash)) {
         released.push(item);
@@ -207,7 +220,9 @@ async function readBackfillHistory(workspaceDir: string) {
     }
   }
   return {
+    createdDays,
     applied,
+    reservations,
     written,
     rewindFrom,
     pending: Map.groupBy(pending, (item) => item.hash),
@@ -234,15 +249,7 @@ function emptyIfMissing<T>(empty: T) {
   };
 }
 
-export type SessionBackfillCandidate = SessionIngestionCandidate & {
-  existingCorpusLine?: { day: string; output: string; line: number };
-};
-export type SessionBackfillJournal = ReturnType<typeof openSessionBackfillJournal>;
-
-export function openSessionBackfillJournal(
-  workspaceDir: string,
-  seenMessages: Record<string, string[]>,
-) {
+export async function openSessionBackfillJournal(workspaceDir: string, agentId: string) {
   const corpusDir = path.join(workspaceDir, SESSION_CORPUS_RELATIVE_DIR);
   const readDay = (day: string) =>
     readWorkspaceText(workspaceDir, path.join(corpusDir, day + ".txt")).catch(emptyIfMissing(""));
@@ -251,15 +258,16 @@ export function openSessionBackfillJournal(
     getOrCreate(days, day, async () => indexCorpusDay(day, await readDay(day)));
   let corpusFiles: ReturnType<typeof listWorkspaceDirectory> | undefined;
   const undated = new Map<string, Promise<ReleasedQuotes>>();
-  const releasedSeen = new Map<string, Set<string>>();
-  const oldSeen = (scope: string) =>
-    getOrCreate(releasedSeen, scope, () => new Set(seenMessages[scope]?.filter(isReleasedHash)));
-  let history: ReturnType<typeof readBackfillHistory> | undefined;
+  const prior = await readBackfillHistory(workspaceDir, agentId);
+  const pendingDays = new Map<string, Promise<Set<string>>>();
+  const legacyQuotes = Map.groupBy(
+    prior.releasedByHash.size
+      ? (await readSessionEvidence(workspaceDir)).filter(({ value }) => value.manual)
+      : [],
+    ({ value }) => value.source,
+  );
 
-  async function matchesRelease(
-    candidate: SessionIngestionCandidate,
-    prior: Awaited<ReturnType<typeof readBackfillHistory>>,
-  ) {
+  async function matchesRelease(candidate: SessionIngestionCandidate) {
     const { timestampMs, hashes, sqliteScope } = candidate.released;
     if (timestampMs > 0) {
       const sources = new Set(
@@ -277,6 +285,20 @@ export function openSessionBackfillJournal(
           possibleDays.add(date.toISOString().slice(0, 10));
         }
       }
+      for (const source of sources) {
+        if (
+          legacyQuotes
+            .get(source)
+            ?.some(
+              ({ key, value }) =>
+                possibleDays.has(value.day) &&
+                key ===
+                  hashMemoryContent(renderSessionCorpusLine(source, value.line, candidate.snippet)),
+            )
+        ) {
+          return true;
+        }
+      }
       for (const day of possibleDays) {
         const corpus = await corpusDay(day);
         for (const source of sources) {
@@ -289,26 +311,32 @@ export function openSessionBackfillJournal(
     }
 
     const scopes = sqliteScope ? [candidate.scope, sqliteScope] : [candidate.scope];
-    const origin = candidate.sessionOrigin;
-    if (
-      !origin ||
-      !scopes.some((scope) => prior.releasedByScope.has(scope) || oldSeen(scope).size)
-    ) {
+    if (!candidate.sessionOrigin || !scopes.some((scope) => prior.releasedByScope.has(scope))) {
       return false;
+    }
+    for (const scope of scopes) {
+      for (const item of prior.releasedByScope.get(scope) ?? []) {
+        const source = historicalSource(item);
+        if (
+          legacyQuotes
+            .get(source)
+            ?.some(
+              ({ key, value }) =>
+                releasedSessionMessageHash(scope, 0, value.line, candidate.snippet) === item.hash &&
+                key ===
+                  hashMemoryContent(renderSessionCorpusLine(source, value.line, candidate.snippet)),
+            )
+        ) {
+          return true;
+        }
+      }
     }
     const quotes = await getOrCreate(undated, candidate.scope, async () => {
       const index: ReleasedQuotes = new Map();
       const knownSources = new Set(
         scopes.flatMap((scope) => (prior.releasedByScope.get(scope) ?? []).map(historicalSource)),
       );
-      const sessionIds = new Set([origin.sessionId]);
-      const accepted = new Map<string, boolean>();
-      const accept = (source: string) =>
-        getOrCreate(
-          accepted,
-          source,
-          () => knownSources.has(source) || referencesSession(source, origin.agentId, sessionIds),
-        );
+      const accept = (source: string) => knownSources.has(source);
       corpusFiles ??= listWorkspaceDirectory(workspaceDir, corpusDir).catch(emptyIfMissing([]));
       for (const file of await corpusFiles) {
         if (file.isFile() && /^\d{4}-\d{2}-\d{2}\.txt$/u.test(file.name)) {
@@ -324,8 +352,8 @@ export function openSessionBackfillJournal(
         scopes.some((scope) => {
           const hash = releasedSessionMessageHash(scope, 0, line, candidate.snippet);
           return (
-            oldSeen(scope).has(hash) ||
-            prior.releasedByHash.get(hash)?.some((item) => historicalSource(item) === source)
+            prior.releasedByHash.get(hash)?.some((item) => historicalSource(item) === source) ===
+            true
           );
         }),
       ),
@@ -342,30 +370,56 @@ export function openSessionBackfillJournal(
     stateKey: item.stateKey,
     ...(output ? { output } : {}),
   });
-  const write = async (candidates: SessionBackfillRewindCandidate[], applied?: true) => {
+  const write = async (
+    candidates: SessionBackfillRewindCandidate[],
+    applied?: true,
+    createdDay?: string,
+  ) => {
     if (!candidates.length) {
       return;
     }
-    const key = createHash("sha256").update(JSON.stringify(candidates)).digest("hex");
+    const key = createHash("sha256")
+      .update(JSON.stringify([agentId, candidates]))
+      .digest("hex");
     await writeMemoryCoreWorkspaceEntry<SessionBackfillRewindBatch>({
       namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
       workspaceDir,
       key,
-      value: { version: 1, candidates, ...(applied ? { applied } : {}) },
+      value: {
+        version: 1,
+        agentId,
+        candidates,
+        ...(applied ? { applied } : {}),
+        ...(createdDay ? { createdDay } : {}),
+      },
     });
   };
   return {
     async inspect(
       candidate: SessionIngestionCandidate,
-    ): Promise<"applied" | "copy" | "unresolved" | SessionBackfillCandidate["existingCorpusLine"]> {
-      const prior = await (history ??= readBackfillHistory(workspaceDir));
+    ): Promise<"applied" | "copy" | "unresolved" | undefined> {
       if (prior.applied.has(candidate.hash)) {
-        return (prior.rewindFrom.get(candidate.stateKey) ?? Infinity) <= candidate.contentIndex
+        return (prior.rewindFrom.get(candidate.stateKey)?.get(candidate.hash) ?? Infinity) <=
+          candidate.contentIndex
           ? "applied"
           : "copy";
       }
-      if (candidate.alreadySeen) {
-        return "applied";
+      // A timezone change can move a retry to a different day. A retained marker keeps
+      // its original output receipt; only the current transcript positions need recording.
+      for (const output of prior.reservations.get(candidate.hash) ?? []) {
+        const day = output.slice(0, 10);
+        if (day === candidate.day) {
+          continue;
+        }
+        const retained = await getOrCreate(pendingDays, day, async () => {
+          const { filePath } = await excerptPath(workspaceDir, agentId, day);
+          return new Set(
+            retainedSessionImportHashes(await readMemoryContent(filePath, workspaceDir), agentId),
+          );
+        });
+        if (retained.has(candidate.hash)) {
+          return "copy";
+        }
       }
       let disputed = false;
       for (const { output } of prior.pending.get(candidate.hash) ?? []) {
@@ -373,74 +427,215 @@ export function openSessionBackfillJournal(
           continue;
         }
         const day = output.slice(0, 10);
-        const line = (await corpusDay(day)).findOutput(output);
-        if (line !== undefined) {
+        if ((await corpusDay(day)).hasOutput(output)) {
           if (prior.owners.get(output)!.every((owner) => owner.hash === candidate.hash)) {
-            return { day, output, line };
+            return undefined;
           }
           disputed = true;
         }
       }
-      return disputed || (await matchesRelease(candidate, prior)) ? "unresolved" : undefined;
+      return disputed || (await matchesRelease(candidate)) ? "unresolved" : undefined;
     },
     recordCopies: (copies: SessionIngestionCandidate[]) =>
       write(
         copies.map((item) => location(item)),
         true,
       ),
-    async reserve(
+    async publish(
       day: string,
-      selected: SessionBackfillCandidate[],
+      selected: SessionIngestionCandidate[],
       positions: SessionIngestionCandidate[],
     ) {
+      const { filePath, exists } = await excerptPath(workspaceDir, agentId, day);
+      const createdDay = !exists || prior.createdDays.has(day) ? day : undefined;
+      const previous = await readMemoryContent(filePath, workspaceDir);
+      const existing = new Set(previous.split(/\r?\n/u));
+      const additions: string[] = [];
+      let boundary = "";
+      // The selected candidate is one of the rewind positions. Copies share its hash, not its citation.
       const outputs = new Map<SessionIngestionCandidate, string>();
-      const counts = new Map<string, number>();
-      const corpus = await corpusDay(day);
-      for (const candidate of selected) {
-        if (candidate.existingCorpusLine) {
-          outputs.set(candidate, candidate.existingCorpusLine.output);
-        } else {
-          const occurrence = counts.get(candidate.rendered) ?? corpus.count(candidate.rendered);
-          outputs.set(candidate, corpusOutput(day, candidate.rendered, occurrence));
-          counts.set(candidate.rendered, occurrence + 1);
+      for (const item of selected) {
+        const marker = `<!-- openclaw:session-import:${item.scope}:${item.hash} -->`;
+        const line = `- ${item.rendered} ${marker}`;
+        const output = corpusOutput(day, line, 0);
+        const reserved = prior.reservations.get(item.hash);
+        if (!existing.has(line) && !(reserved && previous.includes(marker))) {
+          additions.push(line);
+          if (previous) {
+            boundary = `\n${sessionImportBoundary(item.hash)}`;
+          }
+        } else if (!reserved?.has(output)) {
+          // A retry can select a different copy. Keep the retained marker's original receipt.
+          continue;
         }
+        outputs.set(item, output);
       }
       const candidates = positions.map((item) => location(item, outputs.get(item)));
-      await write(candidates);
-      return () => write(candidates, true);
+      await write(candidates, undefined, createdDay);
+      if (additions.length) {
+        await commitExcerpts(
+          workspaceDir,
+          filePath,
+          previous,
+          additions.join("\n\n") + boundary + "\n\n" + previous,
+        );
+      }
+      await write(candidates, true, createdDay);
+      return additions.length;
     },
   };
+}
+
+async function excerptPath(workspaceDir: string, agentId: string, day: string) {
+  if (!/^[a-z0-9_-]+$/i.test(agentId) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    throw new Error("Invalid session import destination");
+  }
+  const filePath = path.join(workspaceDir, "memory", "session-backfill", agentId, `${day}.md`);
+  let component = workspaceDir;
+  for (const part of ["memory", "session-backfill", agentId, `${day}.md`]) {
+    component = path.join(component, part);
+    const stat = await inspectWorkspaceFile(workspaceDir, component, false).catch(
+      emptyIfMissing(null),
+    );
+    if (!stat) {
+      return { filePath, exists: false };
+    }
+    if (stat.isSymbolicLink() || (component === filePath ? !stat.isFile() : !stat.isDirectory())) {
+      throw new Error("Session import requires a regular workspace file.");
+    }
+  }
+  return { filePath, exists: true };
+}
+
+async function commitExcerpts(
+  workspaceDir: string,
+  filePath: string,
+  previous: string,
+  next: string | null,
+) {
+  captureMemoryMutationAuthority()?.();
+  await commitMemoryContent({
+    workspaceDir,
+    filePath,
+    expectedContent: previous,
+    expectedHash: hashMemoryContent(previous),
+    content: next,
+    tempPrefix: "session-import",
+    conflictMessage: "Session excerpts changed during import. Retry with the current file.",
+  });
+}
+
+export async function readSessionImportReceipts(workspaceDir: string, agentId: string) {
+  const entries = await readRewindEntries(workspaceDir);
+  const batchEntries = entries.flatMap(({ key, value }) =>
+    isSessionBackfillRewindBatch(value) && value.agentId === agentId ? [{ key, value }] : [],
+  );
+  // A copy-only receipt does not supersede a reservation left by an interrupted publication.
+  const published = new Set<string>();
+  for (const { value } of batchEntries) {
+    if (value.applied) {
+      for (const item of value.candidates) {
+        if (isSessionBackfillRewindCandidate(item) && typeof item.output === "string") {
+          published.add(item.hash);
+        }
+      }
+    }
+  }
+  const sources = new Map<string, Set<string>>();
+  const batchesByDay = new Map<string, Set<(typeof batchEntries)[number]>>();
+  const outputs = new Set<string>();
+  for (const entry of batchEntries) {
+    for (const item of entry.value.candidates) {
+      if (
+        !isSessionBackfillRewindCandidate(item) ||
+        typeof item.output !== "string" ||
+        (!entry.value.applied && published.has(item.hash))
+      ) {
+        continue;
+      }
+      getOrCreate(sources, `${item.scope}:${item.hash}`, () => new Set<string>()).add(
+        historicalSource(item),
+      );
+      outputs.add(item.output);
+      getOrCreate(batchesByDay, item.output.slice(0, 10), () => new Set()).add(entry);
+    }
+  }
+  return { batchEntries, sources, batchesByDay, outputs };
 }
 
 export async function rewindSessionBackfillIngestionState(params: {
   workspaceDir: string;
   agentId: string;
-}): Promise<{
-  completeCoverage: boolean;
-  rewoundCandidates: number;
-}> {
-  const entries = await readRewindEntries(params.workspaceDir);
-  const completeCoverage = entries.some(
-    (entry) =>
-      entry.key === `${SESSION_BACKFILL_BASELINE_KEY_PREFIX}${params.agentId}` &&
-      "complete" in entry.value &&
-      entry.value.agentId === params.agentId,
+}): Promise<number> {
+  const { batchEntries, sources, batchesByDay, outputs } = await readSessionImportReceipts(
+    params.workspaceDir,
+    params.agentId,
   );
-  const batchEntries = entries.filter((entry) => isSessionBackfillRewindBatch(entry.value));
-  const candidates = batchEntries.flatMap((entry) =>
-    isSessionBackfillRewindBatch(entry.value)
-      ? entry.value.candidates.filter(isSessionBackfillRewindCandidate)
-      : [],
-  );
-  if (candidates.length === 0) {
-    await deleteSessionBackfillRewindBatches(params.workspaceDir, batchEntries);
-    return { completeCoverage, rewoundCandidates: 0 };
+  const rewindHashes = new Set<string>();
+  const retainedHashes = new Set<string>();
+  const store = { namespace: SESSION_BACKFILL_REWIND_NAMESPACE, workspaceDir: params.workspaceDir };
+  let removed = 0;
+  for (const [day, batches] of batchesByDay) {
+    const { filePath } = await excerptPath(params.workspaceDir, params.agentId, day);
+    const previous = await readMemoryContent(filePath, params.workspaceDir);
+    const previousHash = hashMemoryContent(previous);
+    let created = false;
+    for (const { value } of batches) {
+      created ||= value.createdDay === day;
+      if (value.rollback?.afterHash === previousHash) {
+        for (const hash of value.rollback.hashes) {
+          rewindHashes.add(hash);
+        }
+      }
+    }
+    const lines = previous.split("\n");
+    const retained = removeSessionImports(
+      previous,
+      lines,
+      (item, line) => {
+        if (item.edited || !outputs.delete(corpusOutput(day, line.replace(/\r$/, ""), 0))) {
+          return false;
+        }
+        removed++;
+        rewindHashes.add(item.hash);
+        return true;
+      },
+      sources,
+    );
+    const next = retained.lines.join("\n");
+    for (const hash of retainedSessionImportHashes(next, params.agentId)) {
+      retainedHashes.add(hash);
+    }
+    if (previous !== next) {
+      const afterHash = hashMemoryContent(next);
+      for (const { key, value } of batches) {
+        const hashes = value.candidates
+          .filter((item) => isSessionBackfillRewindCandidate(item) && rewindHashes.has(item.hash))
+          .map((item) => item.hash);
+        if (hashes.length) {
+          await writeMemoryCoreWorkspaceEntry<SessionBackfillRewindBatch>({
+            ...store,
+            key,
+            value: { ...value, rollback: { afterHash, hashes } },
+          });
+        }
+      }
+      await commitExcerpts(params.workspaceDir, filePath, previous, !next && created ? null : next);
+    }
   }
-
+  for (const hash of retainedHashes) {
+    rewindHashes.delete(hash);
+  }
+  if (!rewindHashes.size) {
+    return removed;
+  }
   const state = await readSessionIngestionState(params.workspaceDir);
   const removedHashesByScope = new Map<string, Set<string>>();
   const rewindLineByStateKey = new Map<string, number>();
-  for (const candidate of candidates) {
+  for (const candidate of batchEntries.flatMap(({ value }) => value.candidates)) {
+    if (!isSessionBackfillRewindCandidate(candidate) || !rewindHashes.has(candidate.hash)) {
+      continue;
+    }
     const hashes = removedHashesByScope.get(candidate.scope) ?? new Set<string>();
     hashes.add(candidate.hash);
     removedHashesByScope.set(candidate.scope, hashes);
@@ -473,54 +668,24 @@ export async function rewindSessionBackfillIngestionState(params: {
     }
   }
   await writeSessionIngestionState(params.workspaceDir, { ...state, files, seenMessages });
-  await deleteSessionBackfillRewindBatches(params.workspaceDir, batchEntries);
-  return { completeCoverage, rewoundCandidates: candidates.length };
-}
-
-async function deleteSessionBackfillRewindBatches(
-  workspaceDir: string,
-  entries: Array<{ key: string }>,
-): Promise<void> {
-  const deletions = entries.map((entry) =>
-    deleteMemoryCoreWorkspaceEntry({
-      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
-      workspaceDir,
-      key: entry.key,
-    }),
-  );
-  try {
-    await Promise.all(deletions);
-  } finally {
-    await Promise.allSettled(deletions);
+  for (const { key, value } of batchEntries) {
+    const retained = value.candidates.filter(
+      (candidate) =>
+        !isSessionBackfillRewindCandidate(candidate) || !rewindHashes.has(candidate.hash),
+    );
+    if (!value.rollback && retained.length === value.candidates.length) {
+      continue;
+    }
+    if (retained.length) {
+      const { rollback: _settled, ...batch } = value;
+      await writeMemoryCoreWorkspaceEntry({
+        ...store,
+        key,
+        value: { ...batch, candidates: retained },
+      });
+    } else {
+      await deleteMemoryCoreWorkspaceEntry({ ...store, key });
+    }
   }
-}
-
-function belongsToAgentSeenState(key: string, agentId: string): boolean {
-  const archivePrefix = "archive:";
-  if (!key.startsWith(archivePrefix)) {
-    return key.startsWith(`${agentId}:`);
-  }
-  const archiveAgentEnd = key.indexOf(":", archivePrefix.length);
-  if (archiveAgentEnd === -1) {
-    return agentId === "archive";
-  }
-  return key.slice(archivePrefix.length, archiveAgentEnd) === agentId;
-}
-
-export async function resetSessionBackfillIngestionState(params: {
-  workspaceDir: string;
-  agentId: string;
-}): Promise<void> {
-  const state = await readSessionIngestionState(params.workspaceDir);
-  await writeSessionIngestionState(params.workspaceDir, {
-    ...state,
-    files: Object.fromEntries(
-      Object.entries(state.files).filter(([key]) => !key.startsWith(`${params.agentId}:`)),
-    ),
-    seenMessages: Object.fromEntries(
-      Object.entries(state.seenMessages).filter(
-        ([key]) => !belongsToAgentSeenState(key, params.agentId),
-      ),
-    ),
-  });
+  return removed;
 }

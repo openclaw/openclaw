@@ -512,6 +512,7 @@ export async function appendSessionTranscriptReport(
   const selection = {
     kind: report.kind,
     customTypes: [...report.customTypes],
+    customRunId: report.customRunId,
   };
   const selectReport = report.selectReport;
   return withReportWorker(
