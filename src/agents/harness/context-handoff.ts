@@ -19,6 +19,7 @@ import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
 const HANDOFF_WINDOW_SHARE = 0.08;
+const OLDER_TOOL_WORK_VIEW_BYTES = 64_000;
 /** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
 const TOOL_RESULT_STUB_CHARS = 4_000;
 const MAX_POINTER_IDS = 8;
@@ -516,6 +517,12 @@ function selectHandoff<T>(input: {
   add(items.findLastIndex((item) => item.role === "assistant"));
   add(items.findLastIndex((item) => item.toolWork));
   for (const toolWork of [false, true]) {
+    if (toolWork) {
+      bytes -= Math.max(0, input.maxBytes - OLDER_TOOL_WORK_VIEW_BYTES);
+    }
+    if (bytes <= 0) {
+      break;
+    }
     for (let index = items.length - 1; index >= 0; index--) {
       if (Boolean(items[index]!.toolWork) === toolWork) {
         add(index);
@@ -960,10 +967,33 @@ export function selectSwitchView(params: {
   }
   const anchor = idle ? turns.length : anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
-  // A route that has read this context from its start, or a small history, replays it whole.
+  if (anchor === 0 || maxBytes === Infinity) {
+    return undefined;
+  }
+  const startsItem = (message: AgentMessage, index: number) =>
+    (message.role === "assistant" || (message.role === "user" && !isLateMedia(message))) &&
+    !insidePair(index);
+  const hasOlderToolWork = () => {
+    let group = first;
+    let toolGroup: number | undefined;
+    for (let index = first; index < historyEnd; index++) {
+      const message = messages[index]!;
+      if (startsItem(message, index)) {
+        group = index;
+      }
+      if (message.role === "toolResult") {
+        if (toolGroup !== undefined && toolGroup !== group) {
+          return true;
+        }
+        toolGroup = group;
+      }
+    }
+    return false;
+  };
+  const historyBytes = bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0);
   if (
-    anchor === 0 ||
-    bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes
+    historyBytes <= maxBytes &&
+    (historyBytes <= OLDER_TOOL_WORK_VIEW_BYTES || !hasOlderToolWork())
   ) {
     return undefined;
   }
@@ -1003,13 +1033,7 @@ export function selectSwitchView(params: {
       elided ||= elidedResult !== message;
       const stubbed = withoutContextUsage(elidedResult);
       const answersNotice = group?.role === SCHEDULER_NOTICE_ITEM_ROLE && message.role === "user";
-      if (
-        group &&
-        (answersNotice ||
-          (message.role !== "user" && message.role !== "assistant") ||
-          insidePair(index) ||
-          (message.role === "user" && isLateMedia(message)))
-      ) {
+      if (group && (answersNotice || !startsItem(message, index))) {
         if (answersNotice) {
           group.role = "user";
         }

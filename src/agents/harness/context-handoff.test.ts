@@ -340,6 +340,32 @@ it("keeps the conversation of a tool-heavy history ahead of older tool output", 
   expect(sent).not.toContain("out 0 ");
 });
 
+it("includes older tool work only while the entire 1M handoff fits in 64 KB", () => {
+  const toolIds = (turns: number, size: number) => {
+    const history = Array.from({ length: turns }, (_, index) => [
+      userTurn(`ASK ${index}`),
+      reply(A, "checking", `call-${index}`),
+      toolResult(`call-${index}`, "r".repeat(3_500)),
+      reply(A, `DONE ${index} ${"a".repeat(size)}`),
+    ]).flat();
+    const view = selectNativeSwitchHistory({
+      messages: history,
+      route: B,
+      sessionKey: "agent:main:test",
+      historyTool: true,
+      contextTokens: 1_000_000,
+    });
+    const sent = view?.messages ?? history;
+    expect(
+      sent.filter((row) => row.role === "assistant" && row.stopReason === "stop"),
+    ).toHaveLength(turns);
+    return sent.filter((row) => row.role === "toolResult").map((row) => row.toolCallId);
+  };
+  expect(toolIds(2, 1_000)).toEqual(["call-0", "call-1"]);
+  expect(toolIds(3, 25_000)).toEqual(["call-2"]);
+  expect(toolIds(3, 18_000)).toEqual(["call-1", "call-2"]);
+});
+
 it("never splits a tool call from its result", () => {
   const history = Array.from({ length: 12 }, (_, index) => [
     userTurn(`run ${index}`),
