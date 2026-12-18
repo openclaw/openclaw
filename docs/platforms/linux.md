@@ -92,9 +92,9 @@ or **Allow for Now**. For a trusted Primary or saved Gateway, **Always Allow**
 remembers your choice across restarts. This covers microphone input only.
 Use HTTPS or a loopback Gateway address.
 
-To remove a saved permission, open the **Microphone access** section under
-**Gateways → Manage Gateways…** and choose **Forget**. Restart OpenClaw to
-clear temporary access in open windows.
+To remove a saved permission, open that Gateway and go to **Settings → Gateway**.
+Under **Microphone access**, choose **Forget microphone access**. Other Gateways
+keep their permissions. Restart OpenClaw to clear temporary access in open windows.
 
 [Talk mode](/nodes/talk) over WebRTC requires WebRTC support in the system
 WebKitGTK. Gateway relay and provider WebSocket transports use Web Audio and need

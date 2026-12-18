@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { SystemInfoResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
+import { nativeGatewaysCapability } from "../../app/native-gateways.runtime.ts";
 import { isRemoteControlUiIngress } from "../../app/remote-ingress.ts";
 import type { GatewayStatusSnapshot } from "../../components/gateway-vitals.ts";
 import {
@@ -34,6 +35,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { formatGatewayHost } from "../../lib/gateway-host.ts";
 import { classifyGatewaySecret } from "../../lib/gateway-secret-shape.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { CONNECTION_SETTINGS_TARGET_IDS } from "../config/settings-targets.ts";
 import type { ConnectionDraft } from "./connection-draft.ts";
 
@@ -327,6 +329,48 @@ function BrowserSection(props: ConnectionProps) {
   );
 }
 
+function GatewayMicrophoneAccess() {
+  const gateways = nativeGatewaysCapability();
+  const projection = gateways && projectOwner(gateways, (owner) => owner.snapshot);
+  const current = () => {
+    const snapshot = projection?.read();
+    return snapshot?.gateways.find((gateway) => gateway.id === snapshot.currentId);
+  };
+  const remembered = () => projection?.read()?.microphoneAccessRemembered;
+  return (
+    <Show when={gateways?.forgetMicrophoneAccess && typeof remembered() === "boolean" && current()}>
+      {(gateway) => (
+        <SettingsRow
+          info
+          title={t("connection.access.microphone")}
+          description={
+            <span role="status">
+              {t(
+                remembered()
+                  ? "connection.access.microphoneAllowed"
+                  : "connection.access.microphoneAsk",
+                { gateway: gateway().name },
+              )}
+            </span>
+          }
+          stackedOnNarrow
+          control={
+            <Show when={remembered()}>
+              <button
+                type="button"
+                class="btn"
+                onClick={() => gateways?.forgetMicrophoneAccess?.()}
+              >
+                {t("connection.access.forgetMicrophone")}
+              </button>
+            </Show>
+          }
+        />
+      )}
+    </Show>
+  );
+}
+
 export function ConnectionView(props: ConnectionProps) {
   let gatewayUrlInput: HTMLInputElement | undefined;
   const remoteIngress = isRemoteControlUiIngress();
@@ -371,6 +415,7 @@ export function ConnectionView(props: ConnectionProps) {
             </Show>
           }
         />
+        <GatewayMicrophoneAccess />
         <Show when={!remoteIngress}>
           <SettingsRow
             setting="local.gatewayUrl"
