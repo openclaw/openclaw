@@ -37,7 +37,12 @@ import {
 import { requestChatHistory, type GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
-import { readYieldHistory, recordYieldedChildren, takeYieldSuccessor } from "./translator.yield.js";
+import {
+  hasPendingYield,
+  readYieldHistory,
+  recordYieldedChildren,
+  takeYieldSuccessor,
+} from "./translator.yield.js";
 
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 
@@ -294,11 +299,8 @@ export class AcpTranslatorPromptStream {
         return;
       }
 
-      const pending = this.findPendingBySessionKey(sessionKey, runId);
-      const stoppedYield =
-        pending?.yieldWait &&
-        runId === activeReplyRunId(pending) &&
-        (state === "aborted" || state === "error");
+      const pending = this.findPendingBySessionKey(sessionKey, runId, state);
+      const stoppedYield = pending?.yieldWait && (state === "aborted" || state === "error");
       if (!pending || ((pending.replyRunId || pending.yieldWait) && !stoppedYield)) {
         return;
       }
@@ -909,6 +911,7 @@ export class AcpTranslatorPromptStream {
       result?.terminalReply?.disposition === "silent" ||
       result?.terminalReply?.disposition === "empty";
     const toolOwner = ownedRunId(pending);
+    let lastMessage: Record<string, unknown> | undefined;
     const reply = await recoverTerminalReply({
       runId: activeReplyRunId(pending),
       ...(pending.replyRunId ? { userTurnRunId: pending.idempotencyKey } : { followSteer: true }),
@@ -921,6 +924,7 @@ export class AcpTranslatorPromptStream {
       signal,
       onMessage: recoverTools
         ? (message) => {
+            lastMessage = message;
             const blocks = message.role === "toolResult" ? [message] : message.content;
             for (const block of Array.isArray(blocks) ? blocks : []) {
               if (!isRecord(block)) {
@@ -1016,7 +1020,13 @@ export class AcpTranslatorPromptStream {
         });
       }
     }
-    return noReply ? { outputText: "" } : reply;
+    const stillWaiting =
+      pending.yieldedChildren !== undefined &&
+      lastMessage !== undefined &&
+      !reply.unavailable &&
+      (noReply || (!reply.outputText && !result?.terminalReply)) &&
+      hasPendingYield(pending.yieldedChildren, lastMessage);
+    return { ...(noReply ? { outputText: "" } : reply), stillWaiting };
   }
 
   private async emitCommittedReplyRemainder(
@@ -1040,7 +1050,10 @@ export class AcpTranslatorPromptStream {
     return {};
   }
 
-  private async followYield(pending: AcpPendingPrompt): Promise<boolean> {
+  private async followYield(
+    pending: AcpPendingPrompt,
+    mode: "new" | "resume" = "new",
+  ): Promise<boolean> {
     if (pending.replyRunId && !pending.yieldedChildren) {
       return false;
     }
@@ -1086,7 +1099,10 @@ export class AcpTranslatorPromptStream {
           if (!active()) {
             return true;
           }
-          recordYieldedChildren(children, current, messages);
+          if (mode === "new") {
+            recordYieldedChildren(children, current, messages);
+            pending.yieldOwnerRunId = current;
+          }
           if (!children.size) {
             pending.yieldWait = undefined;
             return false;
@@ -1151,11 +1167,18 @@ export class AcpTranslatorPromptStream {
     disconnectContext = pending.disconnectContext,
   ): Promise<void> {
     const { sessionId } = pending;
-    if (result.status === "ok" && result.yielded === true && (await this.followYield(pending))) {
-      return;
+    const terminal = resolveAgentRunWaitTerminalFacts(result);
+    if (terminal?.status === "ok") {
+      if (pending.yieldWait) {
+        pending.disconnectContext = undefined;
+        await pending.yieldWait();
+        return;
+      }
+      if (result.yielded === true && (await this.followYield(pending))) {
+        return;
+      }
     }
     const disposition = result.terminalReply?.disposition;
-    const terminal = resolveAgentRunWaitTerminalFacts(result);
     const cancelled = terminal && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
     if (disposition || cancelled) {
       void pending.confirmAcceptance?.();
@@ -1167,6 +1190,13 @@ export class AcpTranslatorPromptStream {
       }
     }
     const reply = await this.readCommittedReply(pending, result);
+    if (pending.disconnectContext !== disconnectContext) {
+      return;
+    }
+    if (terminal?.status === "ok" && reply.stillWaiting && !isTokenLimit(result.stopReason)) {
+      await this.followYield(pending, "resume");
+      return;
+    }
     if (reply.steerTargetRunId) {
       void this.followReplyRun(pending, reply.steerTargetRunId);
       return;
@@ -1175,13 +1205,6 @@ export class AcpTranslatorPromptStream {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
-    }
-    if (
-      reply.unavailable === "history-request-failed" &&
-      pending.disconnectContext &&
-      pending.disconnectContext !== disconnectContext
-    ) {
-      return;
     }
     const sentText = await this.resolveSentReplyText(pending, reply.outputText);
     if (!this.claimPendingPrompt(pending)) {
@@ -1226,10 +1249,14 @@ export class AcpTranslatorPromptStream {
   private findPendingBySessionKey(
     sessionKey: string,
     runId?: string,
+    state?: string,
   ): AcpPendingPrompt | undefined {
     for (const pending of this.pendingPrompts.values()) {
       if (pending.sessionKey !== sessionKey) {
         continue;
+      }
+      if (state === "aborted" && runId && pending.yieldWait && pending.yieldOwnerRunId === runId) {
+        return pending;
       }
       if (runId ? ownedRunId(pending) !== runId : pending.yieldedChildren || pending.yieldWait) {
         continue;

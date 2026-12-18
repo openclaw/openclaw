@@ -8,7 +8,7 @@ import { requestChatHistory } from "./translator.replay.js";
 
 type YieldedChildren = Map<string, string>;
 
-function spawnResult(message: Record<string, unknown>) {
+function toolResult(message: Record<string, unknown>) {
   if (message.role === "toolResult") {
     return message;
   }
@@ -22,6 +22,35 @@ function spawnResult(message: Record<string, unknown>) {
   return undefined;
 }
 
+function textDetails(result: Record<string, unknown>) {
+  const text = Array.isArray(result.content)
+    ? result.content.map(asRecord).find((part) => part.type === "text")?.text
+    : undefined;
+  return typeof text === "string" ? safeParseJsonRecord(text) : undefined;
+}
+
+export function hasPendingYield(children: YieldedChildren, message: Record<string, unknown>) {
+  const result = toolResult(message);
+  if (result?.toolName !== "sessions_yield" || result.isError === true) {
+    return false;
+  }
+  const { status, pendingChildren } = asRecord(result.details ?? textDetails(result));
+  return (
+    status === "already_pending" &&
+    Array.isArray(pendingChildren) &&
+    pendingChildren.some((entry) => {
+      const child = asRecord(entry);
+      return (
+        child.wakeArmed === true &&
+        (child.state === "running" || child.state === "completing") &&
+        typeof child.runId === "string" &&
+        typeof child.childSessionKey === "string" &&
+        children.get(child.runId) === child.childSessionKey
+      );
+    })
+  );
+}
+
 export function recordYieldedChildren(
   children: YieldedChildren,
   runId: string,
@@ -32,18 +61,13 @@ export function recordYieldedChildren(
     if (asRecord(message["__openclaw"]).runId !== runId) {
       continue;
     }
-    const result = spawnResult(message);
+    const result = toolResult(message);
     if (result?.toolName !== "sessions_spawn") {
       continue;
     }
-    const text = Array.isArray(result.content)
-      ? result.content.map(asRecord).find((part) => part.type === "text")?.text
-      : undefined;
     const spawn =
       normalizeAcceptedSessionSpawnResult(result) ??
-      normalizeAcceptedSessionSpawnResult({
-        details: typeof text === "string" ? safeParseJsonRecord(text) : undefined,
-      });
+      normalizeAcceptedSessionSpawnResult({ details: textDetails(result) });
     if (spawn?.expectsCompletionMessage) {
       children.set(spawn.runId, spawn.childSessionKey);
     }

@@ -20,6 +20,7 @@ export type AcpPendingPrompt = {
   ledgerSessionId?: string;
   idempotencyKey: string;
   replyRunId?: string;
+  yieldOwnerRunId?: string;
   yieldedChildren?: Map<string, string>;
   yieldWait?: (message?: unknown) => Promise<boolean>;
   sendAccepted?: boolean;
