@@ -10,22 +10,16 @@ export function createComposerDictationOptions(
   state: ChatComposerState,
   devicePicker: ComposerMicrophoneOwner,
   setError: (error: string | null) => void,
-  runIdle = false,
 ) {
   return {
     client: props.gatewayClient ?? null,
     sessionKey: props.sessionKey,
-    sessionId: props.currentSessionId || props.selectedSession?.sessionId,
     draftKey: composerDraftKey(props),
     connected: props.connected,
     enabled: true,
-    get idleForAudio() {
-      return runIdle && !props.queue.some((item) => item.sessionKey === props.sessionKey);
-    },
     readDictationReady: devicePicker.readDictationReady,
     realtimeTalkActive: props.realtimeTalkActive === true,
     recovery: props.dictationRecovery,
-    readDraft: () => state.dictationSelection?.value || props.getDraft?.() || props.draft,
     canRestore: () => !state.composerComposing,
     onRecovered: () => {
       const interrupted = t("chat.composer.dictationDisconnected");
@@ -84,7 +78,7 @@ export function createComposerDictationOptions(
       if (recording) {
         state.editRevision += 1;
       } else {
-        commitComposerDraft(props, value, undefined, "dictation");
+        commitComposerDraft(props, value);
       }
       state.dictationSelection = captured;
       queueMicrotask(() => {

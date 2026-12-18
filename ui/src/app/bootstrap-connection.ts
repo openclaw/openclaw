@@ -21,7 +21,7 @@ import {
   loadSettings,
   resolvePageGatewaySettings,
   saveSettings,
-} from "./settings-storage.ts";
+} from "./settings.ts";
 import {
   normalizeLegacyTerminalViewLocation,
   resolveApplicationStartupSettings,
