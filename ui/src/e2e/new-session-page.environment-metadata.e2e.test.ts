@@ -163,6 +163,7 @@ suite.define(() => {
   it("renders authoritative device eligibility and exact live capacity", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, {
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
         workspace: WORKSPACE,
         workspaceGit: true,
         methodResponses: {
@@ -186,6 +187,10 @@ suite.define(() => {
                 lastConnectedAtMs: 1_000,
                 lastDisconnectedAtMs: 4_000,
               }),
+              deviceEnvironment("node:ssh:Cedar", "Cedar", {
+                sessionHost: false,
+                capabilities: ["ssh"],
+              }),
               deviceEnvironment("node:disabled", "Hosting disabled", { sessionHost: false }),
               deviceEnvironment("node:outdated", "Outdated runner", {
                 workerSlots: { total: 1, available: 1 },
@@ -206,6 +211,9 @@ suite.define(() => {
       expect(await row("alpha-device").isEnabled()).toBe(true);
       const details = (id: string) =>
         row(id).locator("xpath=ancestor::openclaw-tooltip[1]").locator('[slot="content"]');
+      const ssh = row("ssh:Cedar");
+      expect(await ssh.isDisabled()).toBe(true);
+      expect(await tooltipTitleText(ssh)).toContain("Ask an admin to allow the required command");
       await row("alpha-device").hover();
       await pollText(details("alpha-device")).toContain("macOS");
       expect(await details("alpha-device").textContent()).toContain("2 of 4 session slots in use");
