@@ -271,6 +271,47 @@ it("cleans up the copied image and propagates cancellation during its fingerprin
   expect(fs.existsSync(f.targetPath)).toBe(false);
 });
 
+it.each(["changed source", "failed image scan", "failed copy"])(
+  "propagates cancellation during retirement of the final %s capture",
+  async (failure) => {
+    const f = fixture();
+    const controller = new AbortController();
+    const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+    vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (source, target) => {
+      fs.copyFileSync(source, target);
+      if (failure === "changed source") {
+        writeValue(source, "acknowledged-during-capture");
+      }
+      if (failure === "failed copy") {
+        throw new Error("copy failed");
+      }
+      return { namespace: "prepared" };
+    });
+    vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => {
+      if (failure === "failed image scan" && args[3]) {
+        throw new Error("image unavailable");
+      }
+      return scan(...args);
+    });
+    vi.mocked(backup.retirePostgresUpgrade).mockImplementationOnce(async () => {
+      controller.abort(new Error("preparation deadline expired during retirement"));
+    });
+    await expect(
+      preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath], signal: controller.signal }),
+    ).rejects.toThrow("preparation deadline expired during retirement");
+    expect(backup.retirePostgresUpgrade).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      f.config,
+      [f.sourcePath],
+      "a".repeat(64),
+    );
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    expect(fs.readdirSync(root)).toEqual(["receipts.sqlite"]);
+    expect(fs.existsSync(f.targetPath)).toBe(false);
+    expect(fs.existsSync(f.sourcePath)).toBe(true);
+  },
+);
+
 it("propagates cancellation during an optional online fingerprint", async () => {
   const f = fixture();
   const controller = new AbortController();

@@ -614,6 +614,10 @@ it.each(["checksum", "source"] as const)(
 
 it.each([
   "valid",
+  "metadataAtLimits",
+  "oversizedBuildMetadata",
+  "oversizedPackageMetadata",
+  "invalidBuildMetadata",
   "targetSha",
   "runId",
   "repository",
@@ -641,14 +645,25 @@ it.each([
   f.file("repo/scripts/install.sh", "#!/bin/sh\ntrue\n");
   f.file("repo/scripts/install-cli.sh", "#!/bin/sh\ntrue\n");
   f.file("src/package.json", pkg);
-  f.file("package/package.json", pkg);
+  const atLimits = variant === "metadataAtLimits";
+  const admitted = variant === "valid" || atLimits;
+  const boundary = (metadata: string, limit: number, overflow: boolean) =>
+    atLimits || overflow ? metadata.padEnd(limit + Number(overflow), "\n") : metadata;
+  const build = JSON.stringify({
+    buildId: variant === "buildId" ? "" : buildId,
+    version,
+    commit: variant === "packageCommit" ? other : null,
+    note: "synthetic-private-metadata",
+  });
+  f.file(
+    "package/package.json",
+    boundary(pkg, 1024 * 1024, variant === "oversizedPackageMetadata"),
+  );
   f.file(
     "package/dist/build-info.json",
-    JSON.stringify({
-      buildId: variant === "buildId" ? "" : buildId,
-      version,
-      commit: variant === "packageCommit" ? other : null,
-    }),
+    variant === "invalidBuildMetadata"
+      ? "synthetic-private-metadata"
+      : boundary(build, 16 * 1024, variant === "oversizedBuildMetadata"),
   );
   expect(
     f.run(
@@ -730,9 +745,10 @@ it.each([
             : manifestSha,
     },
   );
-  expect(existsSync(f.file("reached-docker")), result.stderr).toBe(variant === "valid");
+  expect(result.stdout + result.stderr).not.toContain("synthetic-private-metadata");
+  expect(existsSync(f.file("reached-docker")), result.stderr).toBe(admitted);
   expect(sha("payload/candidate.tgz")).toBe(digest);
-  if (variant === "valid") {
+  if (admitted) {
     expect(JSON.parse(f.read("evidence/public/admission.json"))).toMatchObject({
       source: head,
       packageCommit: null,
@@ -747,6 +763,9 @@ it.each([
     expect(result.status).not.toBe(0);
     expect(existsSync(f.file("evidence"))).toBe(false);
     const expected = {
+      oversizedBuildMetadata: "invalid or oversized cutover build metadata",
+      oversizedPackageMetadata: "invalid or oversized cutover package metadata",
+      invalidBuildMetadata: "invalid or oversized cutover build metadata",
       targetSha: "targetSha",
       runId: "runId",
       repository: "repository",

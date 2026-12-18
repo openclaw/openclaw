@@ -281,53 +281,77 @@ export async function readPostgresConnectionIdentity(client: Client): Promise<st
     .digest("hex");
 }
 
-function normalizeUpdateCatalog(value: unknown, namespace: string): unknown {
-  if (typeof value === "string") {
-    const parts: Array<string | { namespace: true }> = [];
-    let offset = 0;
-    const tokens =
-      /[eE]'(?:''|\\[\s\S]|[^'\\])*'|'(?:''|[^'])*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)[\s\S]*?\1|--[^\n]*|\/\*|[A-Za-z_][A-Za-z_0-9$]*/gu;
-    let match: RegExpExecArray | null;
-    while ((match = tokens.exec(value)) !== null) {
-      if (match[0] === "/*") {
-        let depth = 1;
-        let end = tokens.lastIndex;
-        while (depth > 0 && end < value.length) {
-          if (value.startsWith("/*", end)) {
-            depth++;
-            end += 2;
-          } else if (value.startsWith("*/", end)) {
-            depth--;
-            end += 2;
-          } else {
-            end++;
-          }
+function normalizeUpdateSql(value: string, namespace: string): unknown {
+  const parts: Array<string | { namespace: true }> = [];
+  let offset = 0;
+  const tokens =
+    /[eE]'(?:''|\\[\s\S]|[^'\\])*'|'(?:''|[^'])*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z_0-9\u0080-\u{10FFFF}]*)?\$)[\s\S]*?\1|--[^\n]*|\/\*|[A-Za-z_\u0080-\u{10FFFF}][A-Za-z_0-9$\u0080-\u{10FFFF}]*/gu;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(value)) !== null) {
+    if (match[0] === "/*") {
+      let depth = 1;
+      let end = tokens.lastIndex;
+      while (depth > 0 && end < value.length) {
+        if (value.startsWith("/*", end)) {
+          depth++;
+          end += 2;
+        } else if (value.startsWith("*/", end)) {
+          depth--;
+          end += 2;
+        } else {
+          end++;
         }
-        tokens.lastIndex = end;
-        continue;
       }
-      if (
-        (match[0] === namespace || match[0] === quote(namespace)) &&
-        /^\s*\./u.test(value.slice(match.index + match[0].length))
-      ) {
-        parts.push(value.slice(offset, match.index), { namespace: true });
-        offset = match.index + match[0].length;
-      }
+      tokens.lastIndex = end;
+      continue;
     }
-    parts.push(value.slice(offset));
-    return parts;
+    if (
+      (match[0] === namespace || match[0] === quote(namespace)) &&
+      /^\s*\./u.test(value.slice(match.index + match[0].length))
+    ) {
+      parts.push(value.slice(offset, match.index), { namespace: true });
+      offset = match.index + match[0].length;
+    }
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => normalizeUpdateCatalog(item, namespace));
+  parts.push(value.slice(offset));
+  return parts;
+}
+
+function normalizeUpdateCatalog(fact: PostgresCatalogFact, namespace: string): unknown {
+  if (fact.kind === "functionDefinition" || fact.kind === "viewDefinition") {
+    return {
+      ...fact,
+      table:
+        fact.kind === "functionDefinition" ? normalizeUpdateSql(fact.table, namespace) : fact.table,
+      value:
+        typeof fact.value === "string" ? normalizeUpdateSql(fact.value, namespace) : fact.value,
+    };
   }
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value)
+  const fields: Readonly<Record<string, readonly string[]>> = {
+    column: ["type", "default"],
+    columnDefinition: ["default", "collation"],
+    constraintDefinition: ["definition"],
+    indexDefinition: ["definition"],
+    triggerDefinition: ["definition", "function"],
+  };
+  if (fact.value === null || typeof fact.value !== "object" || Array.isArray(fact.value)) {
+    return fact;
+  }
+  return {
+    ...fact,
+    value: Object.fromEntries(
+      Object.entries(fact.value)
         .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-        .map(([key, item]) => [key, normalizeUpdateCatalog(item, namespace)]),
-    );
-  }
-  return value;
+        .map(([key, value]) => [
+          key,
+          typeof value === "string" && fields[fact.kind]?.includes(key)
+            ? normalizeUpdateSql(value, namespace)
+            : fact.kind === "textSearchDefinition" && key === "namespace" && value === namespace
+              ? { namespace: true }
+              : value,
+        ]),
+    ),
+  };
 }
 
 export function fingerprintPostgresUpdateContents(

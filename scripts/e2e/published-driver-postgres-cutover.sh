@@ -11,7 +11,19 @@ export CUTOVER_T_SHA256="$3" CUTOVER_T_COMMIT="$4"
 [[ "$3" =~ ^[0-9a-f]{64}$ && "$4" =~ ^[0-9a-f]{40}$ ]] || die 'invalid cutover seal'
 [[ "${CUTOVER_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ && "${CUTOVER_ARTIFACT_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || die 'invalid producer artifact or run ID'
 digest=$(sha256sum "$archive"); [[ ${digest%% *} == "$3" ]] || die 'cutover archive checksum mismatch'
-build=$(tar -xOf "$archive" package/dist/build-info.json)
+read_package_metadata() {
+  tar -xOf "$archive" "$1" 2>/dev/null | python3 -c '
+import json, sys
+def invalid_constant(_):
+    raise ValueError()
+limit = int(sys.argv[1])
+data = sys.stdin.buffer.read(limit + 1)
+if len(data) > limit or not isinstance(json.loads(data.decode("utf-8"), parse_constant=invalid_constant), dict):
+    sys.exit(1)
+sys.stdout.buffer.write(data)
+' "$2" 2>/dev/null
+}
+build=$(read_package_metadata package/dist/build-info.json 16384) || die 'invalid or oversized cutover build metadata'
 manifest="$(dirname "$archive")/install-smoke-candidate-payload.json"
 manifest_sha=${CUTOVER_MANIFEST_SHA256:-}
 producer_harness=""
@@ -49,8 +61,8 @@ jq -e '.buildId | type == "string" and test("\\A[A-Za-z0-9._-]{1,96}\\z")' <<<"$
 source_status=$(git -C "$source_dir" status --porcelain --untracked-files=normal)
 [[ -z "$source_status" ]] || die 'cutover source is not clean'
 version=$(jq -er '.version | select(type == "string" and length <= 96 and test("\\A[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9_.-]+)?\\z"))' "$source_dir/package.json")
-schemas=$(tar -xOf "$archive" package/package.json | jq -ec --arg version "$version" \
-  'select(.name=="openclaw" and .version==$version) | .openclaw.schemaVersions | {state,agent}') || die 'cutover package/source version mismatch'
+schemas=$(read_package_metadata package/package.json 1048576 | jq -ec --arg version "$version" \
+  'select(.name=="openclaw" and .version==$version) | .openclaw.schemaVersions | {state,agent}' 2>/dev/null) || die 'invalid or oversized cutover package metadata, or package/source version mismatch'
 jq -e --arg version "$version" '.version==$version' <<<"$build" >/dev/null || die 'cutover build/source version mismatch'
 [[ $(uname -s) == Linux ]] || die 'Linux Docker runner required'
 

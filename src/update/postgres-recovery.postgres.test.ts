@@ -434,6 +434,82 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(`${second}.pre-${f.generation}`)).toBe('"before-capture"');
   }, 90_000);
 
+  it.each([false, true])(
+    "retires replaced fresh publications after successful retry (retirement interruption: %s)",
+    async (interruptRetirement) => {
+      const f = await fixture(41);
+      const second = path.join(f.root, "state", "second.sqlite");
+      const clone = backup.clonePostgresUpgrade;
+      await clone(f.sourcePath, second, f.config);
+      await f.prepare();
+      const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      const privateAnchor = path.join(
+        privateRoot,
+        fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
+      );
+      const original = readBackupEngine(privateAnchor);
+      if (original.engine !== "postgres") {
+        throw new Error("Expected online capture");
+      }
+      const obsolete = [original.namespace];
+      const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+      for (const attempt of [1, 2]) {
+        await f.write(`acknowledged-before-failure-${attempt}`);
+        copying
+          .mockImplementationOnce(clone)
+          .mockRejectedValueOnce(new Error("second store unavailable"));
+        await expect(f.publish([{ path: second, engine: "postgres" }])).rejects.toThrow(
+          "second store unavailable",
+        );
+        const previous = readBackupEngine(f.preimage);
+        if (previous.engine !== "postgres") {
+          throw new Error("Expected recaptured image");
+        }
+        expect(obsolete).not.toContain(previous.namespace);
+        obsolete.push(previous.namespace);
+        expect(await f.value(f.preimage)).toBe(
+          JSON.stringify(`acknowledged-before-failure-${attempt}`),
+        );
+      }
+      const retirement = vi.spyOn(backup, "retirePostgresUpgrade");
+      if (interruptRetirement) {
+        retirement.mockRejectedValueOnce(new Error("retirement temporarily unavailable"));
+      }
+      await f.write("acknowledged-before-success");
+      await f.publish([{ path: second, engine: "postgres" }]);
+      expect(copying).toHaveBeenCalledTimes(6);
+      if (interruptRetirement) {
+        expect(fs.existsSync(privateRoot)).toBe(true);
+        await discardUpdatePostgresRecovery({
+          releaseRoot: f.releaseRoot,
+          runId: f.runId,
+          env: f.env,
+          requireRestoreManifest: true,
+        });
+      }
+      expect(fs.existsSync(privateRoot)).toBe(false);
+      for (const namespace of obsolete) {
+        expect(
+          (await f.client.query("SELECT to_regnamespace($1) AS value", [namespace])).rows[0]?.value,
+        ).toBeNull();
+      }
+      expect(retirement).toHaveBeenCalledTimes(interruptRetirement ? 4 : 3);
+      for (const call of retirement.mock.calls) {
+        expect(call[3]).toMatch(/^[a-f0-9]{64}$/u);
+      }
+      expect(await f.value(f.preimage)).toBe('"acknowledged-before-success"');
+      expect(await f.value(`${second}.pre-${f.generation}`)).toBe('"before-capture"');
+      await f.write("failed-trial-write");
+      retireSqliteDatabaseAdmissionForPath(f.sourcePath);
+      runInNewContext(
+        `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
+        { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+      );
+      expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-success"');
+    },
+    90_000,
+  );
+
   it.each(["missing", "unreadable"] as const)(
     "publishes a verified retry without destroying old recovery evidence when the receipt is %s",
     async (change) => {
