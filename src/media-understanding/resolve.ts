@@ -92,6 +92,7 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
+  request?: { prompt?: string };
 };
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {
@@ -118,7 +119,7 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   maxChars?: number;
   timeoutMs: number;
   prompt: string;
-  hasConfiguredPrompt: boolean;
+  hasExplicitPrompt: boolean;
 } {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
@@ -140,10 +141,11 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
     maxChars,
     timeoutMs,
     prompt:
-      maxChars && capability !== "audio"
+      params.request?.prompt ??
+      (maxChars && capability !== "audio"
         ? `${basePrompt} Respond in at most ${maxChars} characters.`
-        : basePrompt,
-    hasConfiguredPrompt: Boolean(configuredPrompt),
+        : basePrompt),
+    hasExplicitPrompt: params.request?.prompt !== undefined || Boolean(configuredPrompt),
   };
 }
 
