@@ -8,7 +8,7 @@ import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-h
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { transformProviderSystemPrompt } from "../../plugins/provider-runtime.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
-import { toolGrantPolicy } from "../../shared/tool-grant.js";
+import { toolGrantNames, toolGrantPolicy } from "../../shared/tool-grant.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
@@ -287,6 +287,7 @@ export async function buildPreparedCompactionRuntime(
       runId: params.runId,
       agentDir,
       agentAccountId: params.agentAccountId,
+      scheduledToolPolicy: params.scheduledToolPolicy,
       messageProvider: resolvedMessageProvider,
       chatType: params.chatType,
       requesterOrigin: params.requesterOrigin,
@@ -311,18 +312,24 @@ export async function buildPreparedCompactionRuntime(
       cwd: effectiveCwd,
       spawnWorkspaceDir,
       skillsSnapshot: skillsSnapshotForRun,
+      // Lean filters tools during construction. Applying the grant only to the
+      // finished prompt cannot recover a tool already removed from that list.
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
     };
     const runtimeCapabilityProfile = await prepareConversationCapabilityProfile({
       ...conversationContext,
       agentId: sandboxAgentId,
       conversationToolPolicy: params.conversationToolPolicy,
+      runtimePluginToolGrant: params.runtimePluginToolGrant,
       senderIsOwner: params.senderIsOwner,
       sandboxToolPolicy: sandbox?.tools,
       inputProvenance: params.inputProvenance,
       trustedInternalHandoff: params.trustedInternalHandoff,
       pluginMetadataSnapshot: params.preparedModelRuntime.metadataSnapshot,
     });
-    const toolsEnabled = supportsModelTools(effectiveModel);
+    // Saved schemas can still form the cache prefix. Only currently callable
+    // tools may contribute recovery guidance to the next turn.
+    const toolsEnabled = !params.disableTools && supportsModelTools(effectiveModel);
     const authProfileStore = toolsEnabled
       ? (getPreparedModelRuntimeAuthStore(params.preparedModelRuntime) ??
         (await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir)))

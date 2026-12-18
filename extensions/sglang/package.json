@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/sglang-provider",
-  "version": "2026.12.13",
+  "version": "2026.12.14",
   "private": true,
   "description": "OpenClaw SGLang provider plugin",
   "type": "module",

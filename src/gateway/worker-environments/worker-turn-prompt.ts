@@ -24,6 +24,10 @@ import {
   prepareHarnessContextEnginePrompt,
   bootstrapHarnessContextEngine,
 } from "../../agents/harness/context-engine-lifecycle.js";
+import {
+  escapeInternalRuntimeContextDelimiters,
+  type RuntimeContextFragment,
+} from "../../agents/internal-runtime-context.js";
 import type { PreparedModelProfile } from "../../agents/model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
 import { prepareAgentPromptProjects } from "../../agents/prompt-projects.js";
@@ -109,9 +113,9 @@ export async function prepareWorkerTurnPrompt(params: {
     preparedModelRuntime,
   };
   const isRawModelRun = turn.modelRun === true || turn.promptMode === "none";
-  const capabilityToolNames = new Set(
-    params.surface.tools.map(({ definition }) => definition.name),
-  );
+  // The surface retains gated definitions for prefix stability. Only issued, callable
+  // handles can inform bootstrap, the context engine and capability guidance.
+  const capabilityToolNames = new Set(params.toolRuntime.applyPromptToolsAllow());
   const setup = {
     sessionAgentId: agentId,
     resolvedWorkspace: turn.workspaceDir,
@@ -150,6 +154,7 @@ export async function prepareWorkerTurnPrompt(params: {
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
     effectiveTools: projection.tools,
+    codeModeShellAvailable: () => projection.codeModeShellAvailable,
     toolSchemaDirectoryPrompt: () => projection.toolSchemaDirectoryPrompt,
     runGrantedToolDirectory: () => projection.runGrantedToolDirectory,
     isRawModelRun,
@@ -261,6 +266,7 @@ export async function prepareWorkerTurnPrompt(params: {
   let commitSystemPrompt:
     | ((manager: SessionManager, write: <T>(run: () => Promise<T>) => Promise<T>) => Promise<void>)
     | undefined;
+  let promptUpdateFor: ((history: readonly unknown[]) => RuntimeContextFragment[]) | undefined;
   if (!isRawModelRun) {
     const routeKey = buildSystemPromptRouteKey({
       provider: model.provider,
@@ -305,6 +311,17 @@ export async function prepareWorkerTurnPrompt(params: {
       historyBoundaryCount: params.manager.getBoundaryCount(),
     });
     params.history = retirePromptUpdates(params.history, pinned.restart);
+    promptUpdateFor = (history) => {
+      const update = pinned.updateFor(history);
+      return update
+        ? [
+            {
+              kind: "runtime-instruction",
+              text: escapeInternalRuntimeContextDelimiters(update.content.trimEnd()),
+            },
+          ]
+        : [];
+    };
     systemPromptText = pinned.systemPrompt;
     prompt.recordPublishedSystemPrompt?.(systemPromptText);
     commitSystemPrompt = async (manager, write) => {
@@ -320,7 +337,7 @@ export async function prepareWorkerTurnPrompt(params: {
     attempt,
     messages: params.history,
     prompt: assembly,
-    capabilityToolNames,
+    capabilityToolNames: prompt.promptCapabilityToolNames,
     executionHost: false,
     sessionVersion: params.manager.getHeader()?.version,
     boundaryTimezone: resolveUserTimezone(turn.config?.agents?.defaults?.userTimezone),
@@ -341,6 +358,7 @@ export async function prepareWorkerTurnPrompt(params: {
     history.pop();
   }
   params.assertCurrent();
+  const updateFor = promptUpdateFor;
   return {
     contextEngineTurn,
     userTurnTimestamp: userTurnMessage.timestamp,
@@ -351,6 +369,13 @@ export async function prepareWorkerTurnPrompt(params: {
       context.promptForModel === context.promptForSession ? undefined : context.promptForModel,
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
-    runtimeContextForHistory: isRawModelRun ? undefined : context.runtimeContextForHistory,
+    runtimeContextForHistory: isRawModelRun
+      ? undefined
+      : updateFor
+        ? (messages: readonly unknown[]) => [
+            ...context.runtimeContextForHistory(messages),
+            ...updateFor(messages),
+          ]
+        : context.runtimeContextForHistory,
   };
 }

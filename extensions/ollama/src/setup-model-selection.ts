@@ -9,7 +9,7 @@ import {
   buildOllamaModelDefinition,
   capLocalOllamaModelContext,
   enrichOllamaModelsWithContext,
-  isOllamaEmbeddingOnlyModel,
+  isOllamaNonChatModel,
   isOllamaRemoteModel,
   mergeOllamaModelShowInfo,
   readOllamaModelShowInfo,
@@ -68,7 +68,7 @@ export function orderPreferredOllamaModelIds(modelIds: Iterable<string>): string
 }
 
 function isOllamaToolsCapableModel(model: OllamaModelWithContext): boolean {
-  return !isOllamaEmbeddingOnlyModel(model) && model.capabilities?.includes("tools") === true;
+  return !isOllamaNonChatModel(model) && model.capabilities?.includes("tools") === true;
 }
 
 export function selectAppGuidedOllamaModelFromDiscovery(
@@ -93,13 +93,79 @@ export function selectAppGuidedOllamaModelFromDiscovery(
   return orderPreferredOllamaModelIds(fastest.map((model) => model.name))[0];
 }
 
-export function buildAppGuidedOllamaModel(params: {
-  baseUrl: string;
-  model: OllamaTagModel;
-  showInfo: OllamaModelShowInfo;
-  configuredCloudModel?: ModelDefinitionConfig;
-  configuredMaxTokens?: number;
-}): ModelDefinitionConfig | undefined {
+export function createOllamaSetupModelLookup(
+  models: readonly ModelDefinitionConfig[],
+  baseUrl: string,
+) {
+  // Tags are local to a server. Prefer an authored exact ID, then the first
+  // equivalent bare or :latest tag in config order.
+  const exact = new Map<string, ModelDefinitionConfig>();
+  const aliases = new Map<string, ModelDefinitionConfig>();
+  for (const model of models) {
+    if (model.baseUrl && resolveOllamaApiBase(model.baseUrl.trim()) !== baseUrl) {
+      continue;
+    }
+    if (!exact.has(model.id)) {
+      exact.set(model.id, model);
+    }
+    const key = getOllamaLatestDedupeKey(model.id);
+    if (!aliases.has(key)) {
+      aliases.set(key, model);
+    }
+  }
+  return (id: string) => exact.get(id) ?? aliases.get(getOllamaLatestDedupeKey(id));
+}
+
+type OllamaSetupLimits = {
+  configuredModel?: ModelDefinitionConfig;
+  providerApi?: ModelDefinitionConfig["api"];
+  providerMaxTokens?: number;
+};
+
+export function applyOllamaSetupLimits(
+  model: ModelDefinitionConfig,
+  baseUrl: string,
+  limits: OllamaSetupLimits,
+): ModelDefinitionConfig {
+  const { configuredModel, providerApi, providerMaxTokens } = limits;
+  // The provider switches to native, but an explicit adapter on the selected
+  // row still wins. Never transfer options between different transports.
+  const api = configuredModel?.id === model.id ? configuredModel.api : undefined;
+  const sameAdapter = (configuredModel?.api ?? providerApi ?? "ollama") === (api ?? "ollama");
+  const capped = capLocalOllamaModelContext(model, baseUrl);
+  const contextTokens =
+    (sameAdapter ? configuredModel?.contextTokens : undefined) ?? capped.contextTokens;
+  // Setup persists discovery as model config. Apply the provider default
+  // before that generated value could take precedence over it on the next run.
+  const maxTokens =
+    configuredModel?.maxTokens ??
+    (providerMaxTokens === undefined
+      ? capped.maxTokens
+      : Math.min(
+          providerMaxTokens,
+          capped.contextWindow ?? providerMaxTokens,
+          contextTokens ?? providerMaxTokens,
+        ));
+  return {
+    ...capped,
+    // Auth patches merge by ID. Write even absent settings so a tag reused
+    // on another server cannot pick up its former endpoint or options.
+    api: api ?? capped.api,
+    baseUrl: configuredModel?.id === model.id ? configuredModel.baseUrl : capped.baseUrl,
+    params: sameAdapter ? (configuredModel?.params ?? capped.params) : undefined,
+    contextTokens,
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+  };
+}
+
+export function buildAppGuidedOllamaModel(
+  params: OllamaSetupLimits & {
+    baseUrl: string;
+    model: OllamaTagModel;
+    showInfo: OllamaModelShowInfo;
+    configuredCloudModel?: ModelDefinitionConfig;
+  },
+): ModelDefinitionConfig | undefined {
   const { baseUrl, model, showInfo, configuredCloudModel } = params;
   const contextWindow = showInfo.contextWindow ?? configuredCloudModel?.contextWindow;
   const supportsTools =
@@ -120,16 +186,16 @@ export function buildAppGuidedOllamaModel(params: {
       ...showInfo,
       remote: isHostedOllamaCloud(baseUrl) || isOllamaRemoteModel(model),
     });
-  return capLocalOllamaModelContext(
+  return applyOllamaSetupLimits(
     {
       ...definition,
-      maxTokens: params.configuredMaxTokens ?? definition.maxTokens,
       ...(showInfo.parameterCount !== undefined ? { parameterCount: showInfo.parameterCount } : {}),
       thinkingLevelMap: definition.thinkingLevelMap ?? showInfo.thinkingLevelMap,
       contextWindow,
       compat: { ...definition.compat, supportsTools: true },
     },
     baseUrl,
+    params,
   );
 }
 
@@ -139,7 +205,7 @@ export function buildOllamaModelsConfig(
 ) {
   return modelNames.flatMap((name) => {
     const discovered = discoveredModelsByName?.get(name);
-    if (discovered && isOllamaEmbeddingOnlyModel(discovered)) {
+    if (discovered && isOllamaNonChatModel(discovered)) {
       return [];
     }
     const { parameterCount: _parameterCount, ...model } = buildOllamaModelDefinition(

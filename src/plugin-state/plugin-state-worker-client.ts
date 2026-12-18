@@ -177,7 +177,11 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
         typedCommand.type === "pluginState.lookupMany" ||
         typedCommand.type === "pluginState.entries" ||
         typedCommand.type === "pluginState.count" ||
-        (typedCommand.type === "pluginState.registerIfAbsent" &&
+        ((typedCommand.type === "pluginState.registerIfAbsent" ||
+          (typedCommand.type === "pluginState.delete" &&
+            !signal &&
+            !assertCurrent &&
+            publication?.isOnlyPending())) &&
           readCommittedPluginStateNamespace(context.admission.identity.key, typedCommand.input)) ||
         unfilteredKeyRange ||
         typedCommand.type === "pluginState.clearRuntimeHealth")
@@ -261,6 +265,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
         }
         const rows = scopes.map((scope) =>
           typedCommand.type === "pluginState.clearRuntimeHealth" ||
+          typedCommand.type === "pluginState.delete" ||
           typedCommand.type === "pluginState.registerIfAbsent"
             ? readCommittedPluginStateNamespace(identity, scope)
             : readPluginStateNamespace(identity, scope),
@@ -276,14 +281,23 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           const view = rows[0]!;
           const postgres = context.databaseEngineSelection?.effectiveEngines.state === "postgres";
           switch (typedCommand.type) {
+            case "pluginState.delete":
             case "pluginState.registerIfAbsent":
-              if (
-                canRejectResidentPluginStateClaim(view, typedCommand.input, databasePath, postgres)
+              if (typedCommand.type === "pluginState.delete") {
+                assertPluginStateKey(postgres, typedCommand.input.key, "delete");
+                if (
+                  !publication?.isOnlyPending() ||
+                  view.has(toUSVString(typedCommand.input.key))
+                ) {
+                  break;
+                }
+              } else if (
+                !canRejectResidentPluginStateClaim(view, typedCommand.input, databasePath, postgres)
               ) {
-                // SAFETY: Earlier writes settled above; an occupied claim returns false unchanged.
-                return false as PluginStateWorkerRequests[Key]["output"];
+                break;
               }
-              break;
+              // SAFETY: A missing delete or occupied claim returns false without changing rows.
+              return false as PluginStateWorkerRequests[Key]["output"];
             case "pluginState.executeOperation": {
               const snapshots: Record<string, readonly PluginStateReadRow[]> = {};
               for (const [index, scope] of scopes.entries()) {

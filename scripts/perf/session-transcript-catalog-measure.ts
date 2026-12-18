@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import os from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionTranscriptCatalogPage } from "../../src/gateway/session-transcript-catalog.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
@@ -139,9 +139,6 @@ function comparablePage(page: SessionTranscriptCatalogPage) {
   }
   return { items: page.items };
 }
-function allocatedBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocatedBytes(child), 0);
-}
 const inspector = new Session();
 const pauses: number[] = [];
 const observer = new PerformanceObserver((list) => {
@@ -225,6 +222,7 @@ try {
   }
   const firstPage = await read(params[0]!);
   assert.equal(JSON.stringify(firstPage), golden[0]);
+  const mainAllocatedBytes = sampled ? sumSampledHeapBytes(sampled.profile.head) : undefined;
   const result = {
     mode: values.mode,
     node: process.version,
@@ -247,10 +245,9 @@ try {
     threadCpuMs: values.mode === "timing" ? (threadCpu.user + threadCpu.system) / 1000 : undefined,
     processCpuMs:
       values.mode === "timing" ? (processCpu.user + processCpu.system) / 1000 : undefined,
-    mainAllocatedBytes: sampled ? allocatedBytes(sampled.profile.head) : undefined,
-    mainAllocatedBytesPerRead: sampled
-      ? allocatedBytes(sampled.profile.head) / iterations
-      : undefined,
+    mainAllocatedBytes,
+    mainAllocatedBytesPerRead:
+      mainAllocatedBytes === undefined ? undefined : mainAllocatedBytes / iterations,
     mainGcMs: values.mode === "timing" ? pauses.reduce((sum, pause) => sum + pause, 0) : undefined,
     mainGcCount: values.mode === "timing" ? pauses.length : undefined,
     mainGcMaxMs: values.mode === "timing" ? Math.max(0, ...pauses) : undefined,

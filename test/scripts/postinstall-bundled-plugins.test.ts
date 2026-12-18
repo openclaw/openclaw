@@ -56,7 +56,7 @@ async function seedDist(
   await writePackageDistInventory(root);
   await writeFiles(path.join(root, "dist"), stale);
 }
-function runPostinstall(packageRoot: string, env: NodeJS.ProcessEnv = {}, windows = false) {
+function runPostinstall(packageRoot: string, env: NodeJS.ProcessEnv, windows = false) {
   const home = path.join(packageRoot, "home");
   const script = path.join(packageRoot, "scripts/postinstall-bundled-plugins.mjs");
   const args = windows
