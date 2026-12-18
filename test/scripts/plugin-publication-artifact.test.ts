@@ -966,8 +966,22 @@ describe("plugin publication artifact", () => {
         expected: { ...fixture.expected, runStatePolicy: "completed-success-or-failure" },
       }),
     ).rejects.toThrow("must be completed");
-    const expected = { ...fixture.expected, runStatePolicy: "published-before-cutoff" };
+    const expected = {
+      ...fixture.expected,
+      runStatePolicy: "completed-producer-before-cutoff",
+      producerJobId: 1000,
+    };
     await expect(downloadFixture(fixture, { expected })).rejects.toThrow("publication cutoff");
+    fixture.bodies.set("/actions/jobs/1000", {
+      id: 1000,
+      run_id: RUN_ID,
+      run_attempt: RUN_ATTEMPT,
+      head_sha: WORKFLOW_SHA,
+      check_run_url: `https://api.github.com/repos/${REPOSITORY}/check-runs/1000`,
+      status: "completed",
+      conclusion: "failure",
+      completed_at: "2026-01-01T00:01:02Z",
+    });
     const result = await downloadFixture(fixture, {
       expected: { ...expected, publishedBefore: "2026-01-01T00:02:00Z" },
     });

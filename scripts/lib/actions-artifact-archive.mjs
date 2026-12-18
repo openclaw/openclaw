@@ -702,19 +702,23 @@ function requireExpectedBinding(params) {
   if (
     runStatePolicy !== "completed-success" &&
     runStatePolicy !== "completed-success-or-failure" &&
-    runStatePolicy !== "published-before-cutoff" &&
+    runStatePolicy !== "completed-producer-before-cutoff" &&
     runStatePolicy !== "same-run-producer-success" &&
     runStatePolicy !== "completed-producer-success"
   ) {
     throw new Error(`Unsupported workflow run-state policy: ${runStatePolicy}`);
   }
   const publishedBefore =
-    runStatePolicy === "published-before-cutoff"
+    runStatePolicy === "completed-producer-before-cutoff"
       ? assertTrimmedString(expected.publishedBefore, "artifact publication cutoff")
       : undefined;
   if (publishedBefore !== undefined && !Number.isFinite(Date.parse(publishedBefore))) {
     throw new Error("Invalid artifact publication cutoff.");
   }
+  const producerJobId =
+    runStatePolicy === "completed-producer-before-cutoff"
+      ? assertPositiveInteger(expected.producerJobId, "producer job ID")
+      : undefined;
   const consumerRunAttempt =
     runStatePolicy === "same-run-producer-success"
       ? assertPositiveInteger(expected.consumerRunAttempt, "consumer workflow run attempt")
@@ -738,6 +742,7 @@ function requireExpectedBinding(params) {
     ...identity,
     consumerRunAttempt,
     producerJobName,
+    ...(producerJobId ? { producerJobId } : {}),
     ...(producerStepName ? { producerStepName } : {}),
     runStatePolicy,
     ...(publishedBefore ? { publishedBefore } : {}),
@@ -794,7 +799,7 @@ export function validateActionsArtifactBinding(params) {
     if (run.status !== "completed" || !["success", "failure"].includes(run.conclusion)) {
       throw new Error("Observation workflow attempt must be completed successfully or failed.");
     }
-  } else if (expected.runStatePolicy === "published-before-cutoff") {
+  } else if (expected.runStatePolicy === "completed-producer-before-cutoff") {
     const active = run.status === "in_progress" && run.conclusion === null;
     const completed = run.status === "completed" && ["success", "failure"].includes(run.conclusion);
     const startedAt = Date.parse(run.created_at);
@@ -839,7 +844,8 @@ export function validateActionsArtifactProducerJob(params) {
   const expected = requireExpectedBinding(params);
   if (
     expected.runStatePolicy !== "same-run-producer-success" &&
-    expected.runStatePolicy !== "completed-producer-success"
+    expected.runStatePolicy !== "completed-producer-success" &&
+    expected.runStatePolicy !== "completed-producer-before-cutoff"
   ) {
     return expected;
   }
@@ -855,11 +861,16 @@ export function validateActionsArtifactProducerJob(params) {
   ) {
     throw new Error("Actions workflow jobs inventory is incomplete.");
   }
-  const matches = response.jobs.filter((job) => job?.name === expected.producerJobName);
+  const matches = response.jobs.filter((job) =>
+    expected.producerJobId
+      ? job?.id === expected.producerJobId
+      : job?.name === expected.producerJobName,
+  );
   if (matches.length !== 1) {
     throw new Error("Actions artifact producer job must be unique.");
   }
   const [producerJob] = matches;
+  const observation = expected.runStatePolicy === "completed-producer-before-cutoff";
   const producerCompleted =
     producerJob.status === "completed" &&
     typeof producerJob.conclusion === "string" &&
@@ -876,9 +887,22 @@ export function validateActionsArtifactProducerJob(params) {
     producerJob.run_attempt !== expected.runAttempt ||
     producerJob.head_sha !== expected.workflowSha ||
     (!producerCompleted && !activeUpload) ||
-    (!expected.producerStepName && producerJob.conclusion !== "success")
+    (!observation && !expected.producerStepName && producerJob.conclusion !== "success")
   ) {
     throw new Error("Actions artifact producer job did not complete successfully.");
+  }
+  if (observation) {
+    const completedAt = Date.parse(producerJob.completed_at);
+    if (
+      producerJob.check_run_url !==
+        `https://api.github.com/repos/${expected.repository}/check-runs/${expected.producerJobId}` ||
+      !["success", "failure"].includes(producerJob.conclusion) ||
+      typeof producerJob.completed_at !== "string" ||
+      !Number.isFinite(completedAt) ||
+      completedAt >= Date.parse(expected.publishedBefore)
+    ) {
+      throw new Error("Actions artifact producer did not finish before the consumer starts.");
+    }
   }
   if (expected.producerStepName) {
     const steps = producerJob.steps?.filter((step) => step.name === expected.producerStepName);
@@ -1315,7 +1339,14 @@ export async function downloadActionsArtifactArchive(params) {
   );
   validateActionsArtifactBinding({ artifactMetadata, expected, workflowRun });
   let workflowJobs;
-  if (
+  if (expected.runStatePolicy === "completed-producer-before-cutoff") {
+    const job = await transfer.json(
+      `actions/jobs/${expected.producerJobId}`,
+      "GitHub Actions artifact producer job",
+    );
+    workflowJobs = { total_count: 1, jobs: [job] };
+    validateActionsArtifactProducerJob({ expected, workflowJobs });
+  } else if (
     expected.runStatePolicy === "same-run-producer-success" ||
     expected.runStatePolicy === "completed-producer-success"
   ) {

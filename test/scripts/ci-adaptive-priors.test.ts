@@ -54,6 +54,8 @@ function fixture(
     digestMismatch?: boolean;
     status?: string;
     freshStatus?: string;
+    producerJobId?: number;
+    producerJob?: Record<string, unknown>;
     conclusion?: string | null;
     freshConclusion?: string | null;
     comparison?: Record<string, unknown>;
@@ -77,7 +79,7 @@ function fixture(
     repository: { full_name: repository },
     head_repository: { full_name: repository },
     created_at: options.runCreatedAt ?? earlier,
-    updated_at: options.updatedAt ?? earlier,
+    updated_at: earlier,
   };
   const context = { repository, revision: prior.revision, tree: options.contextTree ?? tree };
   const launch = JSON.stringify({ version: 1, runtime: "node" });
@@ -107,7 +109,7 @@ function fixture(
   const archive = makeStoredZip(files);
   const artifacts = Array.from({ length: options.artifacts ?? 1 }, (_, index) => ({
     id: index + prior.artifactId,
-    name: `ci-test-observations-${prior.id}-1-${index}`,
+    name: `ci-test-observations-${prior.id}-1-${options.producerJobId ? `job-${options.producerJobId + index}` : index}`,
     expired: false,
     created_at: options.createdAt ?? earlier,
     size_in_bytes: archive.length,
@@ -141,6 +143,19 @@ function fixture(
       body = {
         workflow_runs:
           url.searchParams.get("status") === "completed" && run.status !== "completed" ? [] : [run],
+      };
+    } else if (endpoint.startsWith("actions/jobs/")) {
+      const id = Number(endpoint.slice("actions/jobs/".length));
+      body = {
+        id,
+        run_id: prior.id,
+        run_attempt: 1,
+        head_sha: prior.revision,
+        check_run_url: `https://api.github.com/repos/${repository}/check-runs/${id}`,
+        status: "completed",
+        conclusion: "success",
+        completed_at: earlier,
+        ...options.producerJob,
       };
     } else if (endpoint === `actions/runs/${prior.id}/artifacts`) {
       body = { artifacts, total_count: artifacts.length };
@@ -192,6 +207,35 @@ function fixture(
 }
 
 describe("adaptive CI prior restore", () => {
+  it("keeps the fifth earlier run in the discovery window for scheduled consumers", async () => {
+    const f = fixture();
+    const runs = [
+      { ...f.run, id: 30, status: "in_progress", conclusion: null, created_at: cutoff },
+      ...[24, 23, 22, 21].map((id) => ({ ...f.run, id })),
+      f.run,
+    ];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
+        const created = url.searchParams.get("created");
+        return Response.json({
+          workflow_runs: runs
+            .filter(
+              (run) =>
+                (url.searchParams.get("status") !== "completed" || run.status === "completed") &&
+                (!created || Date.parse(run.created_at) < Date.parse(created.slice(1))),
+            )
+            .slice(0, 5),
+        });
+      }
+      if (/\/actions\/runs\/2[1-4]\/artifacts$/u.test(url.pathname)) {
+        return Response.json({ artifacts: [], total_count: 0 });
+      }
+      return f.fetchImpl(input, init);
+    };
+    expect((await restoreCiAdaptivePriors({ env, fetchImpl })).candidates).toHaveLength(2);
+  });
+
   it.each([
     { status: "in_progress", conclusion: null },
     { status: "completed", conclusion: "failure" },
@@ -202,7 +246,7 @@ describe("adaptive CI prior restore", () => {
       freshConclusion: "failure",
     },
   ])("restores published observations while unrelated jobs finish: %j", async (state) => {
-    const f = fixture({ ...state, updatedAt: later });
+    const f = fixture({ ...state, updatedAt: later, producerJobId: 1000 });
     const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
     expect(bundle.candidates).toHaveLength(2);
     expect(bundle.candidates.map((candidate) => candidate.observations)).toEqual([
@@ -213,7 +257,7 @@ describe("adaptive CI prior restore", () => {
   });
 
   it("checks the fresh artifact publication time before downloading its archive", async () => {
-    const f = fixture({ status: "in_progress", conclusion: null });
+    const f = fixture({ status: "in_progress", conclusion: null, producerJobId: 1000 });
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.pathname.endsWith("/artifacts/100")) {
@@ -223,6 +267,37 @@ describe("adaptive CI prior restore", () => {
     };
     expect((await restoreCiAdaptivePriors({ env, fetchImpl })).candidates).toEqual([]);
     expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
+  });
+
+  it.each([
+    { completed_at: cutoff },
+    { completed_at: later },
+    { run_attempt: 2 },
+    { head_sha: "f".repeat(40) },
+    { check_run_url: `https://api.github.com/repos/${repository}/check-runs/999` },
+    { status: "in_progress", conclusion: null },
+    { conclusion: "cancelled" },
+  ])("rejects an unavailable or mismatched producer before download: %j", async (producerJob) => {
+    const f = fixture({
+      status: "in_progress",
+      conclusion: null,
+      producerJobId: 1000,
+      producerJob,
+    });
+    expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl })).candidates).toEqual([]);
+    expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
+  });
+
+  it("retains the workflow-completion cutoff for legacy artifact names", async () => {
+    for (const state of [
+      { status: "in_progress", conclusion: null },
+      { status: "completed", conclusion: "success", updatedAt: later },
+    ]) {
+      const f = fixture(state);
+      expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl })).candidates).toEqual(
+        [],
+      );
+    }
   });
 
   it.each([false, true])("prefers broader archives (invalid sizes=%s)", async (invalidSizes) => {
@@ -468,7 +543,7 @@ describe("adaptive CI prior restore", () => {
       (await restoreCiAdaptivePriors({ env, fetchImpl: cancelled.fetchImpl })).candidates,
     ).toEqual([]);
     expect(cancelled.requests.some((request) => request.endsWith("/zip"))).toBe(false);
-    const changed = fixture({ freshConclusion: "cancelled" });
+    const changed = fixture({ producerJobId: 1000, freshConclusion: "cancelled" });
     expect(
       (await restoreCiAdaptivePriors({ env, fetchImpl: changed.fetchImpl })).candidates,
     ).toEqual([]);
@@ -557,7 +632,8 @@ describe("adaptive CI prior restore", () => {
     ["unexpected archive member", { extraMember: true }],
     ["fresh fork provenance", { freshFork: true }],
     ["archive digest", { digestMismatch: true }],
-    ["fresh producer start after cutoff", { freshRunCreatedAt: later }],
+    ["fresh producer start after cutoff", { producerJobId: 1000, freshRunCreatedAt: later }],
+    ["legacy completion after cutoff", { updatedAt: later }],
     ["divergent history", { comparison: { merge_base_commit: { sha: "c".repeat(40) } } }],
     [
       "wrong comparison base",
