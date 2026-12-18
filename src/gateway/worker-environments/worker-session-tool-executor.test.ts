@@ -521,6 +521,19 @@ describe("worker session tool topology", () => {
     },
   );
 
+  it("preserves the existing device folder when creating a worker child", async () => {
+    setEntry(SOURCE.sessionKey, SOURCE.sessionId);
+    const deviceFolder = { deviceId: "paired-device", path: "/projects/example" };
+    sessionEntries.get(SOURCE.sessionKey)!.deviceFolder = deviceFolder;
+
+    await spawn("spawn-device-folder-child", "Read the files in this folder");
+
+    const createParams = gatewayCreate.mock.calls[0]?.[0]?.params;
+    expect(createParams).toMatchObject({ deviceFolder });
+    expect(createParams).not.toHaveProperty("worktree");
+    expect(spawnState.order).toEqual(["create", "dispatch", "send"]);
+  });
+
   it.each(["create", "dispatch", "send"] as const)(
     "recovers a lost child %s response without repeating committed effects",
     async (stage) => {
