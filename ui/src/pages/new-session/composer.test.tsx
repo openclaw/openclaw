@@ -484,6 +484,21 @@ describe("new-session composer keyboard submission", () => {
       getSkillCommandCompletions("harbor_updated", composerTextarea.getSkillCommands()),
     ).toEqual([]);
 
+    typeDraft(textarea, "/harbor_other");
+    await waitForSolid(() => expect(menu()).toContain("/harbor_other"));
+    const insideToken = "/harbor_o".length;
+    textarea.setSelectionRange(insideToken, insideToken);
+    textarea.dispatchEvent(new Event("select", { bubbles: true }));
+    flush();
+    expect(menu()).toContain("/harbor_other");
+    const caretRefresh = invalidate();
+    enter(textarea);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("/harbor_other");
+    caretRefresh.resolve({ commands: [skillEntry("harbor_other")] });
+    await settle();
+    flush();
+
     typeDraft(textarea, "/harbor");
     const stale = invalidate();
     const staleRequest = composerTextarea.refreshSkillCommands(client);

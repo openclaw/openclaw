@@ -43,7 +43,7 @@ export function createNewSessionComposerTextarea() {
     ...createDirectDictationTextarea(() => textarea),
     critterVisit: Math.random(),
     skillMenu: createSkillMenu(),
-    slashMenu: createSlashMenu(() => control.getSkillCommands()),
+    slashMenu: createSlashMenu((): readonly SlashCommandDef[] => control.getSkillCommands()),
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
     composing: false,

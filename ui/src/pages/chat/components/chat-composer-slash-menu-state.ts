@@ -259,7 +259,7 @@ export function createSlashMenu(getCommands?: () => readonly SlashCommandDef[]) 
       state.slashMenuMode === "command" &&
       completion.query === previousCompletion?.query &&
       completion.start === previousCompletion.start &&
-      completion.end === previousCompletion.end &&
+      (getCommands || completion.end === previousCompletion.end) &&
       completion.inline === previousCompletion.inline &&
       completion.skillOnly === previousCompletion.skillOnly
         ? (state.slashMenuItems[state.slashMenuIndex]?.name ?? pendingCommandSelection)
