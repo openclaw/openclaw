@@ -100,14 +100,13 @@ function formatUpdateRunDiagnostic(value: string): string {
     .trim()
     .split(/\r?\n/u)
     .map((line) => line.replace(/^npm (?:error|ERR!)(?: |$)/u, ""));
+  const error = lines.findIndex((line) => /^\w*Error(?: \[[^\]]+\])?:/u.test(line));
+  if (error !== -1) {
+    lines.splice(0, error);
+  }
   const frame = lines.findIndex((line) => /^\s+at /u.test(line));
   if (frame !== -1) {
     lines.splice(frame);
-  }
-  const internal = lines.findIndex((line) => /^node:\S+:\d+$/u.test(line));
-  const error = lines.findIndex((line) => /^\w*Error(?: \[[^\]]+\])?:/u.test(line));
-  if (internal !== -1 && error > internal) {
-    lines.splice(internal, error - internal);
   }
   return lines.join(" ").replace(/\s+/gu, " ").trim();
 }

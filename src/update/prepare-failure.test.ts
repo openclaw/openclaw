@@ -196,7 +196,9 @@ it.each([
               ? "ENOENT: no such file or directory"
               : "Cannot find module",
         );
-      expect.soft(summary).toContain(filename);
+      if (failure !== "syntax") {
+        expect.soft(summary).toContain(filename);
+      }
       expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
       expect.soft(summary).not.toMatch(/still running|keeps running/u);
       expect.soft(summary).toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
@@ -206,8 +208,9 @@ it.each([
       if (failure === "syntax") {
         expect.soft(diagnostic?.detail).toContain(`${filename}:1\nconst broken = ;\n`);
         expect.soft(diagnostic?.detail).toMatch(/const broken = ;\n\s+\^/u);
-        expect.soft(summary).toContain(`${filename}:1 const broken = ;`);
-        expect.soft(summary).toContain("^");
+        expect.soft(summary).not.toContain(`${filename}:1`);
+        expect.soft(summary).not.toContain("const broken = ;");
+        expect.soft(summary).not.toContain("^");
       } else {
         expect.soft(summary).not.toContain("throw err;");
         expect.soft(summary).not.toContain("node:fs:");

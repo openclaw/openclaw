@@ -907,13 +907,12 @@ it.each([
     expect(stripAnsi(result.stderrTail).length).toBeGreaterThan(1024);
     const summary = renderUpdateRunSummary(record);
     expect.soft(summary).toContain(cause);
-    expect.soft(summary).toContain("node install.cjs");
-    expect.soft(summary).toMatch(/path .*openclaw/u);
+    expect.soft(summary).not.toContain("node install.cjs");
+    expect.soft(summary).not.toMatch(/path .*openclaw/u);
+    expect.soft(summary).not.toContain(source);
+    expect.soft(summary).not.toContain("^");
     if (failure === "missing input") {
       expect.soft(summary).toContain("missing-install-input.json");
-    } else {
-      expect.soft(summary).toContain(`install.cjs:1 ${source}`);
-      expect.soft(summary).toContain("^");
     }
     expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
     expect.soft(summary).not.toContain("throw err;");
@@ -952,8 +951,10 @@ it.each([
       expect.soft(detail?.length).toBeLessThanOrEqual(1024);
       const preparedSummary = renderUpdateRunSummary(saved!);
       expect.soft(preparedSummary).toContain(cause);
-      expect.soft(preparedSummary).toContain("node install.cjs");
-      expect.soft(preparedSummary).toMatch(/path .*openclaw/u);
+      expect.soft(preparedSummary).not.toContain("node install.cjs");
+      expect.soft(preparedSummary).not.toMatch(/path .*openclaw/u);
+      expect.soft(preparedSummary).not.toContain(source);
+      expect.soft(preparedSummary).not.toContain("^");
       if (failure === "missing input") {
         expect.soft(detail).toContain("missing-install-input.json");
         expect.soft(preparedSummary).toContain("missing-install-input.json");
@@ -962,8 +963,6 @@ it.each([
 npm error ${source}
 `);
         expect.soft(detail).toMatch(/\nnpm error +\^/u);
-        expect.soft(preparedSummary).toContain(`install.cjs:1 ${source}`);
-        expect.soft(preparedSummary).toContain("^");
       }
       expect.soft(preparedSummary).not.toContain("throw err;");
       expect.soft(preparedSummary).not.toContain("node:fs:");
