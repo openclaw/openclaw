@@ -51,6 +51,14 @@ import {
 
 export type { ChatEventPayload } from "./chat-history.ts";
 
+export function readInjectedChatMessageId(payload?: ChatEventPayload): string | null {
+  // chat.inject emits a persisted assistant message with sequence zero. It has
+  // no outgoing user input to retire, even when browser storage is unavailable.
+  return payload?.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
+    ? payload.runId.slice("inject-".length)
+    : null;
+}
+
 function isPendingLocalChatRun(state: ChatState, runId: string): boolean {
   return state.chatQueue.some((item) => item.sendRunId === runId && item.sendState === "sending");
 }
@@ -135,10 +143,7 @@ export function handleChatGatewayEvent(
       errorKind,
       recoveryProvider,
     );
-  const injectedMessageId =
-    payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
-      ? payload.runId.slice("inject-".length)
-      : null;
+  const injectedMessageId = readInjectedChatMessageId(payload);
   const sessionMatches = uiConversationMatches(
     state,
     state.sessionKey,

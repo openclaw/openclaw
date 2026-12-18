@@ -512,6 +512,60 @@ describe("terminal queued-turn ownership", () => {
 
 describe("terminal retirement commit", () => {
   useChatSendBrowserFixture();
+  it.each([true, false])(
+    "renders injected assistant messages without outgoing cleanup (visible: %s)",
+    async (visible) => {
+      pendingImport.release();
+      const [
+        { storageTargetForComposer, subscribeStoredChatOutboxChanges },
+        actions,
+        { readChatMessagesFromCache },
+      ] = await Promise.all([
+        import("../../lib/chat/outbox-store.ts"),
+        import("./chat-send-actions.ts"),
+        import("./session-message-cache.ts"),
+      ]);
+      const { state, send } = await harness("active-run");
+      state.chatRunId = "active-run";
+      state.chatError = "Existing warning";
+      const target = visible ? state.sessionKey : "agent:main:other";
+      const key = storageTargetForComposer(state).key;
+      const originalGet = sessionStorage.getItem.bind(sessionStorage);
+      const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+        if (target === key) throw new Error("Storage unavailable");
+        return originalGet(target);
+      });
+      const stop = subscribeStoredChatOutboxChanges(() => {});
+      const event = new StorageEvent("storage", { key });
+      Object.defineProperty(event, "storageArea", { value: sessionStorage });
+      window.dispatchEvent(event);
+      reader.mockClear();
+      const resume = vi.spyOn(actions, "resumeStoredChatOutboxes").mockResolvedValue(undefined);
+      try {
+        send("chat", {
+          sessionKey: target,
+          runId: "inject-note",
+          seq: 0,
+          state: "final",
+          message: { role: "assistant", content: "Injected note" },
+        });
+        await vi.dynamicImportSettled();
+        const messages = visible
+          ? state.chatMessages
+          : readChatMessagesFromCache(state.chatMessagesBySession!, state, { sessionKey: target });
+        expect(JSON.stringify(messages)).toContain("Injected note");
+        expect(state.chatRunId).toBe("active-run");
+        expect(state.chatError).toBe("Existing warning");
+        expect(resume).not.toHaveBeenCalled();
+        expect(reader.mock.calls.some(([target]) => target === key)).toBe(false);
+      } finally {
+        stop();
+        reader.mockRestore();
+        resume.mockRestore();
+      }
+    },
+  );
+
   it.each(["none", "command", "read", "read-once", "write"])(
     "renders the terminal reply but only wakes queues after retirement commits (failure: %s)",
     async (failure) => {

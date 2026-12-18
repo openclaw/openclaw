@@ -16,7 +16,11 @@ import {
   resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
-import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
+import {
+  handleChatGatewayEvent,
+  readInjectedChatMessageId,
+  type ChatEventPayload,
+} from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   pullRequestLinksIn,
@@ -257,6 +261,10 @@ function applyPageGatewayEvent(
         },
         payload?.state === "delta" ? "animation-frame" : "immediate",
       );
+    if (readInjectedChatMessageId(terminalPayload)) {
+      apply(false);
+      return;
+    }
     if (!terminalPayload) {
       apply();
       return;
