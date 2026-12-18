@@ -3,6 +3,7 @@ import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { upsertAuthProfileWithLockOrThrow } from "../agents/auth-profiles/upsert-with-lock.js";
+import { resolveOpenAICompatibleModelDefaults } from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { CUSTOM_LOCAL_AUTH_MARKER, isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { normalizeBaseUrl } from "../agents/provider-request-config.js";
@@ -21,10 +22,7 @@ import type { WizardPrompter } from "../wizard/prompts.js";
 import { listOpenClawPluginManifestMetadata } from "./manifest-metadata-scan.js";
 import { applyAuthProfileConfig } from "./provider-auth-helpers.js";
 import type { ProviderNonInteractiveApiKeyResult } from "./provider-auth-types.js";
-import {
-  resolveSelfHostedModelReasoning,
-  type SelfHostedModelDefaults,
-} from "./provider-self-hosted-discovery.js";
+import { resolveSelfHostedModelReasoning } from "./provider-self-hosted-discovery.js";
 import type { ProviderAuthMethodNonInteractiveContext, ProviderAuthResult } from "./types.js";
 
 export {
@@ -53,7 +51,6 @@ export function applyProviderDefaultModel(cfg: OpenClawConfig, modelRef: string)
 }
 
 type OpenAICompatibleSelfHostedProviderOptions = {
-  modelDefaults?: SelfHostedModelDefaults;
   input?: Array<"text" | "image">;
   reasoning?: boolean;
   contextWindow?: number;
@@ -80,7 +77,7 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
   const defaults =
     (params.reasoning ?? savedModel?.reasoning) === false
       ? undefined
-      : params.modelDefaults?.(params.modelId, "setup");
+      : resolveOpenAICompatibleModelDefaults(params.modelId);
   const configuredModel: ModelDefinitionConfig = {
     ...defaults,
     ...savedModel,

@@ -38,6 +38,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   type OpenAICompatibleModelDiscoveryRow,
   projectLiveCatalogRow,
+  resolveListedModelDefaults,
   selectLiveCatalogRows,
   type SelectedLiveCatalogRow,
   readOpenAICompatibleLiveModelId,
@@ -549,6 +550,13 @@ export async function discoverOpenAICompatibleLocalModels(
     }
   }
 
+  const configured = params.configuredProvider;
+  const savedModel =
+    configured &&
+    createConfiguredProviderModelResolver(
+      configured.catalogDeclaration ?? configured.config.models?.providers?.[configured.id],
+      configured.id,
+    );
   const models: ModelDefinitionConfig[] = [];
   for (const { id: modelId, model, props, chat, servingTokens } of result.catalogRows) {
     const meta = asOptionalRecord(model.meta);
@@ -565,6 +573,13 @@ export async function discoverOpenAICompatibleLocalModels(
       readOpenAICompatibleContextWindow(model) ??
       parentContextWindow ??
       SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+    const defaults = chat === false ? undefined : resolveListedModelDefaults(modelId, model);
+    const saved = defaults && savedModel?.(modelId);
+    const optedOut =
+      saved?.reasoning === false &&
+      normalizeBaseUrl(saved.baseUrl, params.baseUrl) === normalizeBaseUrl(params.baseUrl);
+    const reasoning =
+      !optedOut && (defaults?.reasoning ?? resolveSelfHostedModelReasoning(modelId));
     models.push({
       id: modelId,
       name:
@@ -573,9 +588,15 @@ export async function discoverOpenAICompatibleLocalModels(
         normalizeOptionalString(model.name) ??
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
-      reasoning: resolveSelfHostedModelReasoning(modelId),
+      reasoning,
+      ...(defaults && reasoning
+        ? {
+            thinkingLevelMap: defaults.thinkingLevelMap,
+            compat: { ...defaults.compat, thinkingRequired: true },
+          }
+        : {}),
       ...(chat === false ? { inference: { chat: false } } : {}),
-      input: ["text"],
+      input: defaults?.input ?? ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
       maxTokens:
@@ -594,38 +615,6 @@ export async function discoverOpenAICompatibleLocalModels(
 }
 
 export type SelfHostedModelListingStatus = "ready" | "failed";
-
-export type SelfHostedModelDefaults = (
-  modelId: string,
-  source: "setup" | "discovery",
-) => Pick<ModelDefinitionConfig, "input" | "reasoning" | "compat" | "thinkingLevelMap"> | undefined;
-
-export function applySelfHostedModelDefaults(params: {
-  models: ModelDefinitionConfig[];
-  providerId: string;
-  configured?: ModelProviderConfig;
-  baseUrl: string;
-  defaults: SelfHostedModelDefaults;
-}) {
-  const configuredModel = createConfiguredProviderModelResolver(
-    params.configured,
-    params.providerId,
-  );
-  return params.models.map((model) => {
-    const defaults = params.defaults(model.id, "discovery");
-    if (!defaults) {
-      return model;
-    }
-    const saved = configuredModel(model.id);
-    if (
-      saved?.reasoning === false &&
-      normalizeBaseUrl(saved.baseUrl, params.baseUrl) === params.baseUrl
-    ) {
-      return { ...model, input: defaults.input, reasoning: false };
-    }
-    return { ...model, ...defaults };
-  });
-}
 
 export async function discoverOpenAICompatibleSelfHostedProvider<
   T extends Record<string, unknown>,

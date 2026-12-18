@@ -6,6 +6,7 @@ import {
   readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
+  resolveOpenAICompatibleModelDefaults,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { resolveDefaultModelMaxTokens } from "openclaw/plugin-sdk/provider-model-shared";
@@ -154,14 +155,24 @@ export async function discoverHuggingfaceModels(
           : [];
         const servedContextWindow = routeLimit(providers, "context_length");
         const maxCompletionTokens = routeLimit(providers, "max_completion_tokens");
+        const defaults =
+          evidence.inference?.chat === false ? undefined : resolveOpenAICompatibleModelDefaults(id);
+        const reasoning =
+          entry.reasoning === undefined
+            ? (defaults?.reasoning ?? false)
+            : entry.reasoning !== null && entry.reasoning !== false;
         const model: ModelDefinitionConfig = catalogById.get(id) ?? {
           id,
           name: displayNameFromApiEntry(entry),
-          reasoning: entry.reasoning !== undefined && entry.reasoning !== null,
-          input:
-            Array.isArray(modalities) && modalities.includes("image")
+          reasoning,
+          ...(reasoning && defaults
+            ? { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap }
+            : {}),
+          input: Array.isArray(modalities)
+            ? modalities.includes("image")
               ? ["text", "image"]
-              : ["text"],
+              : ["text"]
+            : (defaults?.input ?? ["text"]),
           cost: HUGGINGFACE_DEFAULT_COST,
           contextWindow: HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
           maxTokens: resolveDefaultModelMaxTokens(

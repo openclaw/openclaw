@@ -56,6 +56,24 @@ type VendorModelFacts = Pick<ModelCompatConfig, "requiresReasoningContentOnAssis
   reasoning?: boolean;
 };
 
+function resolveVendorAlias(modelId: string) {
+  switch (
+    modelId
+      .trim()
+      .toLowerCase()
+      .replace(/^mistral(?:ai)?\//, "")
+  ) {
+    case "nemochonk-nano-95b-a7b-preview":
+    case "mistral-5-nano":
+      return { provider: "mistral", id: "mistral-5-nano" };
+    case "nemochonk-flash-422b-a24b-preview":
+    case "mistral-5-flash":
+      return { provider: "mistral", id: "mistral-5-flash" };
+    default:
+      return undefined;
+  }
+}
+
 export function createVendorModelFactsResolver(): (route: {
   provider?: string;
   id: string;
@@ -63,8 +81,9 @@ export function createVendorModelFactsResolver(): (route: {
 }) => VendorModelFacts | undefined {
   const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
   return ({ provider, id, api }) => {
-    const rows = resolveBundledCatalogRowsByCanonicalKey(id);
-    const vendor = rows?.vendor;
+    const alias = resolveVendorAlias(id);
+    const rows = alias ? undefined : resolveBundledCatalogRowsByCanonicalKey(id);
+    const vendor = alias ?? rows?.vendor;
     if (
       vendor &&
       provider !== undefined &&
@@ -110,7 +129,8 @@ export function createVendorModelRowResolver(): (route: {
 }) => VendorModelRow | undefined {
   const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
   return ({ provider, modelId }) => {
-    const vendor = resolveBundledCatalogRowsByCanonicalKey(modelId)?.vendor;
+    const vendor =
+      resolveVendorAlias(modelId) ?? resolveBundledCatalogRowsByCanonicalKey(modelId)?.vendor;
     if (
       !vendor ||
       (provider !== undefined &&
@@ -143,4 +163,28 @@ export function resolveVendorModelRow(
   route: Parameters<ReturnType<typeof createVendorModelRowResolver>>[0],
 ) {
   return (resolveSharedVendorModelRow ??= createVendorModelRowResolver())(route);
+}
+
+export function resolveOpenAICompatibleModelDefaults(
+  modelId: string,
+): Pick<ModelDefinitionConfig, "input" | "reasoning" | "compat" | "thinkingLevelMap"> | undefined {
+  if (!resolveVendorAlias(modelId)) {
+    return undefined;
+  }
+  const row = resolveVendorModelRow({ modelId });
+  if (!row) {
+    return undefined;
+  }
+  return {
+    input: [...row.input],
+    reasoning: row.reasoning,
+    thinkingLevelMap: row.thinkingLevelMap,
+    compat: {
+      defaultThinkingLevel: row.compat?.defaultThinkingLevel,
+      thinkingLevels: row.compat?.thinkingLevels,
+      supportsReasoningEffort: true,
+      supportsDeveloperRole: false,
+      requiresToolResultName: true,
+    },
+  };
 }

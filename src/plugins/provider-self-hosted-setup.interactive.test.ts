@@ -107,22 +107,22 @@ it("returns normalized interactive setup results", async () => {
 });
 
 it("uses model defaults for a new deployment but preserves a saved opt-out", async () => {
+  const modelId = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
   const defaults = {
     reasoning: true,
     input: ["text", "image"],
-    compat: { thinkingRequired: true, defaultThinkingLevel: "high" },
+    compat: { defaultThinkingLevel: "high" },
     thinkingLevelMap: { low: "low", max: "max" },
   } as const;
   const setup = (cfg: OpenClawConfig) =>
     configure({
       ...fixtureProvider,
       cfg,
-      prompter: prompts("", "key", "served-model"),
-      modelDefaults: () => ({ ...defaults, input: [...defaults.input] }),
+      prompter: prompts("", "key", modelId),
     });
   const first = await setup({});
   expect(first.configPatch?.models?.providers?.fixture?.models?.[0]).toMatchObject(defaults);
-  const saved = buildCatalogModel("served-model", { reasoning: false, input: ["text"] });
+  const saved = buildCatalogModel(modelId, { reasoning: false, input: ["text"] });
   const again = await setup({
     models: {
       providers: {
@@ -134,7 +134,7 @@ it("uses model defaults for a new deployment but preserves a saved opt-out", asy
     },
   });
   expect(again.configPatch?.models?.providers?.fixture?.models).toEqual([saved]);
-  const enabled = buildCatalogModel("served-model", {
+  const enabled = buildCatalogModel(modelId, {
     reasoning: true,
     maxTokens: 4096,
     compat: { defaultThinkingLevel: "low" },
@@ -150,10 +150,10 @@ it("uses model defaults for a new deployment but preserves a saved opt-out", asy
       },
     },
   });
-  expect(updated.configPatch?.models?.providers?.fixture?.models).toEqual([
+  expect(updated.configPatch?.models?.providers?.fixture?.models).toMatchObject([
     {
       ...enabled,
-      compat: { thinkingRequired: true, defaultThinkingLevel: "low" },
+      compat: { defaultThinkingLevel: "low" },
       thinkingLevelMap: { low: "low", max: null },
     },
   ]);

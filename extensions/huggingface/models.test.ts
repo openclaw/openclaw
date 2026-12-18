@@ -25,6 +25,27 @@ it.each([503, 200])("keeps the advisory catalog for HTTP %s with no rows", async
   });
 });
 
+it("recognizes listed NemoChonk previews without overriding route restrictions", async () => {
+  const nano = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
+  const flash = "mistralai/NemoChonk-Flash-422B-A24B-Preview";
+  stubModels([
+    { id: nano, providers: [{ context_length: 65536, supports_tools: false }] },
+    { id: flash, reasoning: null, architecture: { input_modalities: ["text"] } },
+  ]);
+  const models = await discoverHuggingfaceModels("synthetic-key");
+  expect(models).toMatchObject([
+    {
+      id: nano,
+      input: ["text", "image"],
+      reasoning: true,
+      contextWindow: 65536,
+      compat: { supportsTools: false, thinkingLevels: ["low", "high", "max"] },
+    },
+    { id: flash, reasoning: false, input: ["text"] },
+  ]);
+  expect(models[1]?.compat?.thinkingRequired).toBeUndefined();
+});
+
 it("limits discovered models to every available route regardless of provider order", async () => {
   const bundledModel = HUGGINGFACE_MODEL_CATALOG[0]!;
   stubModels([
