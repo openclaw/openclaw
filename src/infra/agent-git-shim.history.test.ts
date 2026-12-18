@@ -301,6 +301,57 @@ it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs
   }),
 );
 
+it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standard input", () =>
+  withHistoryFixture(async ({ root, origin, reader, git, env, shim }) => {
+    const bundle = "local update.bundle";
+    git(origin, [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "bundle tip",
+    ]);
+    const tip = git(origin, ["rev-parse", "HEAD"]).trim();
+    const cases = [
+      { args: [bundle, "HEAD"], paced: true },
+      { args: ["--filter=blob:none", bundle, "HEAD"], paced: true },
+      { args: ["--stdin", bundle], paced: false },
+    ];
+    for (const [index, { args, paced }] of cases.entries()) {
+      const { linked } = await reader();
+      git(origin, ["bundle", "create", path.join(linked, bundle), "HEAD~1..HEAD"]);
+      const readTip = () =>
+        spawnSync("git", ["-C", linked, "cat-file", "-t", tip], {
+          env: { ...env, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" },
+          encoding: "utf8",
+        });
+      expect(readTip().status).not.toBe(0);
+      const trace = path.join(root, `bundle-fetch-${index}.json`);
+      const result = spawnSync(shim, ["-C", linked, "fetch", "--no-write-fetch-head", ...args], {
+        input: args.includes("--stdin") ? "HEAD\n" : "",
+        env: {
+          ...env,
+          GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+          GIT_TRACE2_EVENT: trace,
+        },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const events = await fs.readFile(trace, "utf8");
+      expect(events.includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      expect(events.includes("core.packedGitLimit=256m")).toBe(paced);
+      expect(events.includes("core.packedGitWindowSize=32m")).toBe(paced);
+      expect(events.includes("--no-filter")).toBe(args.includes("--filter=blob:none"));
+      const imported = readTip();
+      expect(imported.status, imported.stderr).toBe(0);
+      expect(imported.stdout.trim()).toBe("commit");
+    }
+  }),
+);
+
 it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holding up stdin", () =>
   withHistoryFixture(async ({ root, reader, git, env, shim }) => {
     const { linked } = await reader();
