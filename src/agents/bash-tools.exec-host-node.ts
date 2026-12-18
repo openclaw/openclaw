@@ -619,7 +619,7 @@ export async function executeNodeHostCommand(
     approvalSource: inlineApprovalSource,
     runId: inlineApprovalId,
   });
-  if (params.admitShellDispatch) {
+  if (params.admitShellDispatch && !inlineApprovalId) {
     await execHostShared.waitWhileRestartHoldingExec(params.signal);
   }
   params.signal?.throwIfAborted();

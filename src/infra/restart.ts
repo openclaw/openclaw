@@ -906,6 +906,8 @@ export function scheduleGatewayRestart(opts?: {
       );
       clearPendingScheduledRestart();
     } else {
+      const promotedFromNonUpdate =
+        isUpdateRestartReason(reason) && !isUpdateRestartReason(pendingRestartReason);
       const restartReasonPromoted = shouldPreferRestartReason(reason, pendingRestartReason);
       if (restartReasonPromoted) {
         pendingRestartReason = reason;
@@ -922,7 +924,7 @@ export function scheduleGatewayRestart(opts?: {
         emitHooksQueued ||
         (!preservePendingHooks &&
           opts?.emitHooks === undefined &&
-          (restartReasonPromoted || opts?.successorOwner !== undefined))
+          (promotedFromNonUpdate || opts?.successorOwner !== undefined))
       ) {
         requestOwner.emitHooks = nextPendingEmitHooks;
         requestOwner.sessionKey = opts?.emitHooks ? opts.sessionKey : undefined;

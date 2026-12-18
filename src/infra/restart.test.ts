@@ -338,8 +338,12 @@ it.each([
   setPreRestartDeferralCheck(() => 1);
   try {
     scheduleGatewayRestart({ delayMs: 1000, reason: first, emitHooks: { emitRestart } });
-    scheduleGatewayRestart({ delayMs: 500, reason: second, emitHooks: { emitRestart } });
-    await vi.advanceTimersByTimeAsync(500 + 60_500);
+    scheduleGatewayRestart({
+      delayMs: first === "update.auto" ? 1500 : 500,
+      reason: second,
+      ...(first === "update.auto" ? {} : { emitHooks: { emitRestart } }),
+    });
+    await vi.advanceTimersByTimeAsync((first === "update.auto" ? 1000 : 500) + 60_500);
     expect(emitRestart).toHaveBeenCalledOnce();
     expect(emitRestart.mock.calls[0]?.[0]).toBe("update.run");
   } finally {
