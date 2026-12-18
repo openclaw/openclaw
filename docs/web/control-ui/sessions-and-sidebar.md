@@ -280,13 +280,14 @@ group. The group menu offers **New session defaults** (working directory and Loc
 or Worktree), **Rename group**, **New group**, and **Delete group**. Deleting a
 group moves its sessions to Other. Creating a Worktree requires an initial commit.
 
-**Nested sessions.** Persistent child sessions and forks appear indented under their
-parent with a child count. Drag a child onto **Move to top level**, or choose **Move
-to top level** from its menu, to promote it. Promotion keeps the conversation URL,
-transcript, and workspace; promote a child before pinning it. Subagent runs never
-appear as rows; open a parent and select **Subagents**, or use `/subagents list`,
-`/subagents info <id|#>`, or `/subagents log <id|#>`. See
-[Sub-agent slash command](/tools/subagents/slash-command).
+**Nested sessions.** Drag an ungrouped chat onto another active chat in the same
+agent to nest it. The breadcrumb follows placement. Dropping onto a pin nests a
+child, pins a top-level chat, or reorders existing pins. To promote a child,
+drag it onto **Move to top level** or choose that menu action. Moves preserve
+the URL, transcript, workspace, origin, and execution.
+
+Subagent runs aren't rows. Open **Subagents** on the parent or use
+[the subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**
 

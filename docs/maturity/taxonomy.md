@@ -7,7 +7,7 @@ summary: "Reference for the product areas and categories behind the OpenClaw mat
 
 # Maturity taxonomy
 
-The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2035 capabilities.
+The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2061 capabilities.
 
 ## How to read this page
 
@@ -271,7 +271,7 @@ Categories: [Channel Setup and Operations](/channels/signal), [Access and Identi
 
 **Regional channel cohort**: M2 Alpha. Important regional coverage, but public support level should be calibrated per account type, upstream approval, and maintainer proof.
 
-Categories: [Channel Setup and Operations](/channels/index), Access and Identity, Conversation Routing and Delivery, Media and Rich Content.
+Categories: [Channel Setup and Operations](/channels/index), [Access and Identity](/channels/pairing), [Conversation Routing and Delivery](/channels/channel-routing), [Media and Rich Content](/channels/feishu).
 
 **Current catalog members:** [Feishu](/channels/feishu), [QQ bot](/channels/qqbot), [WeChat](/channels/wechat), [WeCom](/channels/wecom), [Yuanbao](/channels/yuanbao), [Zalo](/channels/zalo), [Zalo ClawBot](/channels/zaloclawbot), [Zalo personal](/channels/zalouser)
 
@@ -280,7 +280,7 @@ Categories: [Channel Setup and Operations](/channels/index), Access and Identity
 
 **Community channel cohort**: M2 Alpha. Supported surfaces exist, but maturity likely varies by upstream and maintainer coverage. Score individually later.
 
-Categories: Channel Setup and Operations, Access and Identity, Conversation Routing and Delivery, Media and Rich Content.
+Categories: [Channel Setup and Operations](/channels/index), [Access and Identity](/channels/pairing), [Conversation Routing and Delivery](/channels/channel-routing), [Media and Rich Content](/channels/mattermost).
 
 **Current catalog members:** [Buzz](/channels/buzz), [ClickClack](/channels/clickclack), [IRC](/channels/irc), [LINE](/channels/line), [Mattermost](/channels/mattermost), [Nextcloud Talk](/channels/nextcloud-talk), [Nostr](/channels/nostr), [Raft](/channels/raft), [Reef](/channels/reef), [SMS](/channels/sms), [Synology Chat](/channels/synology-chat), [Tlon](/channels/tlon), [Twitch](/channels/twitch)
 

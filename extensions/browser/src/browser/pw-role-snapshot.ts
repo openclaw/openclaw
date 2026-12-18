@@ -1,6 +1,13 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { REDACTED_FIELD_VALUE, VALUE_FIELD_ROLES } from "./sensitive-field-values.js";
+import {
+  REDACTED_FIELD_VALUE,
+  SensitiveSnapshotValues,
+  type FieldDescriptor,
+  isSensitiveFieldDescriptor,
+  SnapshotLabelFragments,
+  VALUE_FIELD_ROLES,
+} from "./sensitive-field-values.js";
 import { INTERACTIVE_ROLES, STRUCTURAL_ROLES } from "./snapshot-roles.js";
 
 type RoleRef = {
@@ -219,6 +226,7 @@ function parseSnapshotLine(line: string) {
     }
   }
   const attributes = suffix.match(/^(?:\s+\[[^\][]*\])*/)?.[0];
+  suffix += quoted?.[2] ?? "";
   const ref = attributes?.match(/\[ref=([^\][]+)\]/)?.[1];
   return {
     prefix,
@@ -226,7 +234,8 @@ function parseSnapshotLine(line: string) {
     role: normalizeLowercaseStringOrEmpty(roleRaw),
     nameToken,
     ref,
-    suffix: suffix + (quoted?.[2] ?? ""),
+    suffix,
+    tail: suffix.slice(attributes?.length ?? 0),
   };
 }
 
@@ -294,19 +303,58 @@ function parseAiSnapshotRef(ref: string | undefined): string | null {
   return ref && /^(?:f\d+)?e\d+$|^\d{1,9}$/i.test(ref) ? ref : null;
 }
 
-export async function redactAiSnapshotFieldValues(
-  aiSnapshot: string,
-  isSensitiveRef: (ref: string) => Promise<boolean>,
-): Promise<string> {
-  const lines = aiSnapshot.split("\n");
-  const fields: Array<{ ref: string | null; values: Array<{ index: number; head: string }> }> = [];
-  for (const [index, line] of lines.entries()) {
-    const parsed = parseSnapshotLine(line);
-    if (!parsed || !VALUE_FIELD_ROLES.has(parsed.role)) {
+export function findAiSnapshotFrameRefs(raw: string): string[] {
+  const frames: string[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.includes("iframe")) {
       continue;
     }
-    const attributes = parsed.suffix.match(/^(?:\s+\[[^\][]*\])*/)?.[0] ?? "";
-    const tail = parsed.suffix.slice(attributes.length);
+    const parsed = parseSnapshotLine(line);
+    if (parsed?.role === "iframe" && parsed.tail === ":") {
+      const ref = parseAiSnapshotRef(parsed.ref);
+      if (ref) {
+        frames.push(ref);
+      }
+    }
+  }
+  return frames;
+}
+
+function decodeSnapshotScalar(value: string): string {
+  return value.startsWith('"')
+    ? JSON.parse(
+        value.replace(/\\\\|\\x([\da-f]{2})/gi, (escape, hex: string | undefined) =>
+          hex ? `\\u00${hex}` : escape,
+        ),
+      )
+    : value;
+}
+
+export async function redactAiSnapshotFieldValues(
+  aiSnapshot: string,
+  describeRef: (ref: string) => Promise<FieldDescriptor | null>,
+  sensitive = new SensitiveSnapshotValues(),
+  maskedLinkRefs?: Set<string>,
+): Promise<string> {
+  const lines = aiSnapshot.split("\n");
+  const localNames = new Map<number, SensitiveSnapshotValues>();
+  const ordinaryValueRows = new Set<number>();
+  const fields: Array<{
+    lineIndex: number;
+    ref: string | null;
+    fieldRole: string | undefined;
+    values: Array<{ index: number; head: string }>;
+  }> = [];
+  for (const [index, line] of lines.entries()) {
+    const parsed = parseSnapshotLine(line);
+    if (!parsed) {
+      continue;
+    }
+    const fieldRole = VALUE_FIELD_ROLES.has(parsed.role);
+    if (!fieldRole && (!parsed.ref || !parsed.tail.startsWith(":"))) {
+      continue;
+    }
+    const { tail } = parsed;
     const values: Array<{ index: number; head: string }> = [];
     if (/^: \S/.test(tail) && line.endsWith(tail)) {
       values.push({ index, head: line.slice(0, line.length - tail.length + 2) });
@@ -324,19 +372,140 @@ export async function redactAiSnapshotFieldValues(
       }
     }
     if (values.length) {
-      fields.push({ ref: parseAiSnapshotRef(parsed.ref), values });
+      fields.push({
+        lineIndex: index,
+        ref: parseAiSnapshotRef(parsed.ref),
+        fieldRole: fieldRole ? parsed.role : undefined,
+        values,
+      });
     }
   }
   await Promise.all(
-    fields.map(async ({ ref, values }) => {
-      if (ref && !(await isSensitiveRef(ref))) {
+    fields.map(async ({ lineIndex, ref, fieldRole, values }) => {
+      const field = ref ? await describeRef(ref) : null;
+      if (field && !isSensitiveFieldDescriptor(field)) {
+        if (
+          fieldRole &&
+          fieldRole !== "combobox" &&
+          (field.tagName === "INPUT" || field.tagName === "TEXTAREA")
+        ) {
+          for (const { index } of values) {
+            ordinaryValueRows.add(index);
+          }
+        }
         return;
       }
+      if (!field && !fieldRole) {
+        return;
+      }
+      const matches = ref ? sensitive : new SensitiveSnapshotValues(sensitive);
+      if (!ref) {
+        localNames.set(lineIndex, matches);
+      }
       for (const { index, head } of values) {
+        const value = lines[index]!.slice(head.length);
+        matches.add(decodeSnapshotScalar(value));
         lines[index] = `${head}${REDACTED_FIELD_VALUE}`;
       }
     }),
   );
+  if (!sensitive.needsRedaction && !localNames.size) {
+    return lines.join("\n");
+  }
+  const maskedControls = new Set<number>();
+  const fragments = new SnapshotLabelFragments(sensitive);
+  for (const [index, line] of lines.entries()) {
+    const parsed = parseSnapshotLine(line);
+    const depth = getIndentLevel(line);
+    fragments.enter(depth, parsed?.role ?? "", Boolean(parsed?.nameToken));
+    if (!parsed) {
+      const placeholder = line.match(/^(\s*- \/placeholder: )(.+)$/s);
+      if (placeholder) {
+        const text = decodeSnapshotScalar(placeholder[2]!);
+        if (sensitive.redact(text) !== text) {
+          lines[index] = placeholder[1] + REDACTED_FIELD_VALUE;
+        }
+      }
+      continue;
+    }
+    const { role, tail, nameToken } = parsed;
+    const name = decodeSnapshotName(nameToken);
+    if (name && nameToken) {
+      const token = line.startsWith("'", parsed.prefix.length)
+        ? nameToken.replaceAll("'", "''")
+        : nameToken;
+      const maskName = () => {
+        if (INTERACTIVE_ROLES.has(role)) {
+          maskedControls.add(index);
+        }
+        if (role === "link" && maskedLinkRefs) {
+          const ref = parseAiSnapshotRef(parsed.ref);
+          if (ref) {
+            maskedLinkRefs.add(ref);
+          }
+        }
+        lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
+      };
+      fragments.add(depth, name, maskName, role);
+      if (
+        sensitive.redact(name) !== name ||
+        localNames.get(index)?.redact(name) === REDACTED_FIELD_VALUE
+      ) {
+        maskName();
+      }
+    }
+    if (!ordinaryValueRows.has(index) && tail.startsWith(": ") && line.endsWith(tail)) {
+      const text = decodeSnapshotScalar(tail.slice(2));
+      const maskValue = () => {
+        const current = lines[index]!;
+        if (current.endsWith(tail)) {
+          lines[index] = current.slice(0, current.length - tail.length + 2) + REDACTED_FIELD_VALUE;
+        }
+      };
+      fragments.add(depth, text, maskValue);
+      const masked = VALUE_FIELD_ROLES.has(role)
+        ? sensitive.redactSelection(role, text)
+        : sensitive.redact(text);
+      if (masked !== text) {
+        maskValue();
+      }
+    }
+  }
+  fragments.flush();
+  // Names can be masked during fragment flush. Inherit that decision through
+  // formatting, but start a fresh scope for every nested interactive control.
+  if (maskedControls.size) {
+    const controls: Array<{ depth: number; masked: boolean }> = [];
+    for (const [index, line] of lines.entries()) {
+      const depth = getIndentLevel(line);
+      while (controls.length && controls.at(-1)!.depth >= depth) {
+        controls.pop();
+      }
+      const parsed = parseSnapshotLine(line);
+      if (!parsed) {
+        continue;
+      }
+      const control = INTERACTIVE_ROLES.has(parsed.role);
+      if (control) {
+        controls.push({ depth, masked: maskedControls.has(index) });
+      }
+      if (!controls.at(-1)?.masked || ordinaryValueRows.has(index)) {
+        continue;
+      }
+      const { tail, nameToken, prefix } = parsed;
+      let maskedLine = line;
+      if (tail.startsWith(": ") && line.endsWith(tail)) {
+        maskedLine = line.slice(0, line.length - tail.length + 2) + REDACTED_FIELD_VALUE;
+      }
+      if (!control && nameToken) {
+        const token = line.startsWith("'", prefix.length)
+          ? nameToken.replaceAll("'", "''")
+          : nameToken;
+        maskedLine = maskedLine.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
+      }
+      lines[index] = maskedLine;
+    }
+  }
   return lines.join("\n");
 }
 

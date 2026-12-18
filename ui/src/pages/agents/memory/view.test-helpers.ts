@@ -5,10 +5,9 @@ import { en } from "../../../i18n/locales/en.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { renderMemoryWikiPanel } from "./view.tsx";
 
-export const fullMemoryWikiPanelViewAccess: Parameters<typeof renderMemoryWikiPanel>[0]["access"] =
-  {
-    canOpenConfig: true,
-  };
+const fullMemoryWikiPanelViewAccess: Parameters<typeof renderMemoryWikiPanel>[0]["access"] = {
+  canOpenConfig: true,
+};
 
 type MemoryWikiPanelProps = Parameters<typeof renderMemoryWikiPanel>[0];
 

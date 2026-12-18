@@ -335,6 +335,25 @@ it("prices every switch view from what it sends, after a held summary is gone to
   expect(seen).toEqual({ repacked: true, appended: true, summaryGone: true });
 });
 
+it("keeps the conversation of a tool-heavy history ahead of older tool output", () => {
+  const history = Array.from({ length: 12 }, (_, index) => [
+    userTurn(`ASK ${index}`),
+    reply(A, `checking ${index}`, `call-${index}`),
+    toolResult(`call-${index}`, `out ${index} ${"r".repeat(3_500)}`),
+    reply(A, `DONE ${index}`),
+  ]).flat();
+  const view = viewOf(history, B)!;
+  const sent = JSON.stringify(view.messages);
+  expect(view.omitted).toBeGreaterThan(0);
+  for (let index = 0; index < 12; index++) {
+    expect(sent).toContain(`ASK ${index}`);
+    expect(sent).toContain(`DONE ${index}`);
+  }
+  // The newest tool work stays; the oldest is what gives way.
+  expect(sent).toContain("out 11 ");
+  expect(sent).not.toContain("out 0 ");
+});
+
 it("never splits a tool call from its result", () => {
   const history = Array.from({ length: 12 }, (_, index) => [
     userTurn(`run ${index}`),

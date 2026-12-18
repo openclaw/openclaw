@@ -9,11 +9,12 @@ import type {
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
 import type { SessionCreateParams, SessionCreateRequestOptions } from "./create.ts";
-import type {
-  SessionPatch,
-  SessionPatchOptions,
-  SessionPatchResult,
-  SessionPatchRoute,
+import {
+  changesSessionPlacement,
+  type SessionPatch,
+  type SessionPatchOptions,
+  type SessionPatchResult,
+  type SessionPatchRoute,
 } from "./patch.ts";
 import { mapSessionResultRows } from "./reconcile.ts";
 import { createSessionArchiveState } from "./session-archive-state.ts";
@@ -169,8 +170,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       patchParams.label !== undefined ||
       patchParams.icon !== undefined ||
       patchParams.color !== undefined ||
-      options.previewSidebarRoot ||
-      patchParams.category !== undefined ||
+      changesSessionPlacement(patchParams) ||
       patchParams.snoozedUntil !== undefined ||
       patchParams.pinned !== undefined ||
       patchParams.unread === false ||

@@ -5,7 +5,13 @@ import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
 import { pruneRemovedProviderPluginModelCatalogs } from "../agents/plugin-model-catalog.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/io.js";
+import {
+  resolveAgentModelPrimaryValue,
+  resolveSelectedModelFallbacksOverride,
+} from "../config/model-input.js";
+import { compareCatalogInputs } from "../config/model-runtime-inputs.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { collectConfiguredProviderIds } from "../plugins/gateway-startup-plugin-config.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { GatewayReloadPlan } from "./config-reload-plan.js";
@@ -63,6 +69,25 @@ function isModelAliasOnlyReload(
   return changed;
 }
 
+function haveSamePluginInputs(
+  paths: readonly string[],
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+) {
+  if (
+    paths.every(
+      (path) =>
+        !isProviderAuthRelevantReloadPath(path) || path === "auth" || path.startsWith("auth."),
+    )
+  ) {
+    return true;
+  }
+  return (
+    paths.every((path) => /^(?:agents|meta|ui)(?:\.|$)/.test(path)) &&
+    isDeepStrictEqual(collectConfiguredProviderIds(before), collectConfiguredProviderIds(after))
+  );
+}
+
 export function createGatewayModelRuntimeReload() {
   let pending: { config: OpenClawConfig; sourceConfig: OpenClawConfig } | undefined;
   return {
@@ -78,23 +103,43 @@ export function createGatewayModelRuntimeReload() {
         nextConfig,
       );
       const changedPaths = resolveModelRuntimeReloadPaths(plan, baseline.config, nextConfig);
+      const { selectionChanged, sameCatalogInputs } = compareCatalogInputs(
+        baseline.config,
+        nextConfig,
+      );
       const retainNativeInventory =
+        !selectionChanged &&
         !pluginCapabilitiesChanged &&
         isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
-      const preservePluginGenerations =
-        retainNativeInventory ||
-        (!pluginCapabilitiesChanged &&
-          changedPaths.every(
-            (path) =>
-              !isProviderAuthRelevantReloadPath(path) ||
-              path === "auth" ||
-              path.startsWith("auth."),
-          ));
       const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
+      const agentId = agentIds?.size === 1 ? agentIds.values().next().value : undefined;
+      const before = agentId && baseline.config.agents?.entries?.[agentId]?.model;
+      const after = agentId && nextConfig.agents?.entries?.[agentId]?.model;
+      const primaryEdit =
+        agentId !== undefined &&
+        resolveAgentModelPrimaryValue(before) !== resolveAgentModelPrimaryValue(after) &&
+        isDeepStrictEqual(
+          resolveSelectedModelFallbacksOverride(before),
+          resolveSelectedModelFallbacksOverride(after),
+        ) &&
+        changedPaths.every(
+          (path) =>
+            /^agents\.entries\.[^.]+\.model(?:\.primary)?$/.test(path) ||
+            path === "meta" ||
+            path.startsWith("meta."),
+        );
+      const preservePluginGenerations =
+        !pluginCapabilitiesChanged &&
+        (retainNativeInventory ||
+          ((sameCatalogInputs || primaryEdit) &&
+            haveSamePluginInputs(changedPaths, baseline.config, nextConfig)));
       return {
         required:
           pending !== undefined || doesReloadAffectProviderAuth(plan, previousConfig, nextConfig),
-        refreshContextWindows: pending !== undefined || shouldRefreshContextWindowCache(plan),
+        refreshContextWindows:
+          pending !== undefined ||
+          selectionChanged ||
+          shouldRefreshContextWindowCache(plan, sameCatalogInputs),
         agentIds,
         scope: {
           ...(agentIds ? { agentIds } : {}),

@@ -15,6 +15,7 @@ import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionListQuery,
+  childSessionArchiveFilter,
 } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
@@ -397,7 +398,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (isSessionRouteId(this.inputs.activeRouteId)) {
       void this.loadActiveSessionLineage(this.inputs.getRouteSessionKey());
     }
-    scheduleSidebarChildSessions(this, () => this.inputs.childSessionParents());
+    this.movedParents.clear();
+    scheduleSidebarChildSessions(this, () => this.inputs.childSessionParents(this.movedParents));
   }
 
   disconnect(retainOwner = false): void {
@@ -745,10 +747,20 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     );
   }
 
+  private readonly movedParents = new Set<string>();
+
+  private currentChildQuery(parentKey: string) {
+    const query = this.childSessionQueries.get(parentKey);
+    return query &&
+      Boolean(query.scope.sidebarChildren) === this.movedParents.has(parentKey) &&
+      query.scope.archivedFilter ===
+        childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter())
+      ? query
+      : undefined;
+  }
+
   needsChildSessionLoad(parentKey: string): boolean {
-    return (
-      !this.childSessionQueries.has(parentKey) && !this.childSessionErrorsByParent.has(parentKey)
-    );
+    return !this.currentChildQuery(parentKey) && !this.childSessionErrorsByParent.has(parentKey);
   }
 
   async loadChildSessions(parentKey: string, retry = false): Promise<void> {
@@ -761,7 +773,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     ) {
       return;
     }
-    const existing = this.childSessionQueries.get(parentKey);
+    const existing = this.currentChildQuery(parentKey);
     if (existing) {
       await existing.refresh;
       await existing.hydration;
@@ -770,12 +782,17 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     // The owner filter resets all child queries when involvingMe flips, so one
     // query scope per parent follows the sidebar filter.
     const involvingMe = this.inputs.sidebarSessionOwnerFilter().involvingMe || undefined;
+    const archivedFilter = childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter());
+    const sidebarChildren = this.movedParents.has(parentKey) || undefined;
     const scope = {
+      ...(sidebarChildren ? { sidebarChildren } : {}),
       ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      ...(archivedFilter ? { archivedFilter } : {}),
       source: "sidebar" as const,
       ...(involvingMe ? { involvingMe } : {}),
     };
-    const query: SidebarChildSessionQuery = {};
+    this.childSessionQueries.get(parentKey)?.observation?.dispose();
+    const query: SidebarChildSessionQuery = { scope };
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
       this.inputs.isConnected &&
@@ -788,7 +805,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         sessions,
         parentKey,
         query,
-        involvingMe,
         retry,
         isCurrent,
         captureChildRead: () => this.lineage.captureChildRead(scope),

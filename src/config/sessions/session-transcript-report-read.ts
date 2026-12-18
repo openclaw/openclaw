@@ -121,7 +121,10 @@ export function buildTranscriptReportNavigation(
   rows: Iterable<ReportPayloadRow>,
   customSelection?: CustomTranscriptSelection,
 ) {
-  return new TranscriptReportNavigation(readReportFacts(rows, customSelection));
+  return new TranscriptReportNavigation(
+    readReportFacts(rows, customSelection),
+    customSelection ? "custom-branch" : "report",
+  );
 }
 
 function* readReportFacts(
@@ -164,7 +167,7 @@ function* readReportFacts(
         customSelection.candidates.add(row.seq);
       }
     }
-    yield { seq: row.seq, facts };
+    yield { seq: row.seq, facts, event };
   }
   if (hasRows) {
     assertCurrentSessionTranscriptHeader(header);

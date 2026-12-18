@@ -61,10 +61,8 @@ it.each(["direct", "prepared"] as const)(
         dispose() {},
       }));
     }
-    const observed: Array<[unknown, string]> = [];
-    const bound = gateBoundTool(tool, source, (result, toolName) =>
-      observed.push([result, toolName]),
-    );
+    const observed: string[] = [];
+    const bound = gateBoundTool(tool, source, (_result, toolName) => observed.push(toolName));
     bound.name = "sessions_list";
     const invoke = async () => {
       if (mode === "direct") {
@@ -90,6 +88,6 @@ it.each(["direct", "prepared"] as const)(
     active = false;
     await expect(invoke()).rejects.toThrow("source revoked");
     expect(executions).toBe(2);
-    expect(observed.map(([, toolName]) => toolName)).toEqual(["read", "read"]);
+    expect(observed).toEqual(["read", "read"]);
   },
 );

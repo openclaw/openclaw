@@ -23,7 +23,7 @@ import {
   spyRuntimeLogs,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { openMemoryCoreStateStore } from "./dreaming-state.js";
+import { openMemoryCoreStateStore } from "./memory-core-state-store.js";
 import type { MemoryForgetReport } from "./memory-forget-report.js";
 import { MemorySyncOutcomeLedger } from "./memory/manager-sync-outcome.js";
 import {

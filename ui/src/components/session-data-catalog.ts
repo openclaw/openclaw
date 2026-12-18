@@ -57,7 +57,7 @@ export interface SessionDataInputs {
   readonly sessionCatalogRowsVisible: boolean;
   samePresence(previous: PresencePayload | undefined, next: PresencePayload | undefined): boolean;
   getRouteSessionKey(): string;
-  childSessionParents(): Set<string>;
+  childSessionParents(moved?: Set<string>): Set<string>;
   readonly sessionDataContext: ApplicationContext;
   dismissTransientMenus(): boolean;
   expandedAgentId(): string;
