@@ -75,7 +75,7 @@ it("refuses a queued session export before admitting its worker input", async ()
     admitted(input);
     await options?.onRequest?.(
       { kind: "session-entries", index: 0, value: { summary: null } },
-      controller.signal,
+      { signal: controller.signal, yieldSignal: controller.signal },
     );
     return { ok: true, value: { entries: [] } };
   });
