@@ -330,11 +330,13 @@ export function compactTestObservations(observations) {
         ...file,
         dependencies:
           file.dependencies?.map((dependency) => {
-            if (!indexes.has(dependency)) {
-              indexes.set(dependency, dependencyPaths.length);
+            let index = indexes.get(dependency);
+            if (index === undefined) {
+              index = dependencyPaths.length;
+              indexes.set(dependency, index);
               dependencyPaths.push(dependency);
             }
-            return indexes.get(dependency);
+            return index;
           }) ?? null,
       })),
     })),

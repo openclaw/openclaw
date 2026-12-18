@@ -10,8 +10,6 @@ title: "Chat"
 sidebarTitle: "Chat"
 ---
 
-How the chat pane behaves: session controls, the composer, and how the transcript renders.
-
 Session sharing distinguishes owners, members, and viewers. A read-only session does not grant permission to send messages. Public sharing asks **Make this session public?** before publishing. Review the conversation and images for private information: disabling public access cannot recall downloaded copies.
 
 When your role or session policy blocks messages (sandbox requirements, shared-session write restrictions, or read-only operator access), the composer is disabled and shows the reason. Your draft stays in place.
@@ -131,6 +129,7 @@ The model and thinking pickers patch the active session (`sessions.patch`) as pe
 - Provider headings show **API**, a plan name, or **Subscription**. Expand **Account** to choose a saved account for the provider; in New session this applies only to that session. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 - If `agents.defaults.modelPolicy.allow` is non-empty, it drives the picker (including `provider/*` entries). Otherwise the picker shows the selected primary, fallback, utility, and tool models plus providers with usable auth; `agents.defaults.models` neither restricts nor adds entries. The full catalog is available through `models.list` with `view: "all"`.
 - For catalog-backed OpenAI models, the effort picker offers **Off** only when the model supports disabled reasoning.
+- Mistral Vibe, GitHub Copilot CLI, OpenCode ACP, and Qwen Code share a tab with their provider, each keeping its own models and settings. For models with several runtimes, **Runs on** chooses one.
 - Chat and New session block sending when the Gateway reports missing provider credentials (pointing to **Models → Connect provider**) or a confirmed authentication failure. If a New session model lookup takes over 30 seconds, controls show **Models unavailable**; open the picker to retry.
 
 ### Context breakdown
@@ -206,6 +205,7 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 - A recovery card explains what stopped the reply and offers the applicable actions: **Try again** (continues without replaying the prompt), **Choose another model**, **Open Models** (opens Models settings for that provider; it does not sign in or change credentials), or **Check status**. Unrecognized failures show the provider's redacted error while live.
 - When a provider reports a reset time, the card offers **Try at [time]**. Keep the chat open to retry once then; **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching to an eligible model on another provider offers **Continue**.
 - Error banners offer **Copy error** and, when useful, **Details**.
+- While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. **Copy message text** copies your submitted text (not files) without sending it.
 - If the conversation changes before your message runs, select **Refresh** to load the new history without losing your draft, then send again.
 - Retained partial replies from an aborted, timed-out, or canceled run show **Interrupted**. If a reply cannot be saved, stopping still succeeds with a save warning; copy any text you want to keep.
 - Archived sessions stay readable; unarchive to continue.
@@ -393,7 +393,7 @@ Submitting on the New session page opens the conversation. **Cmd/Ctrl+Shift+Ente
 
 ### Split view
 
-Open the session **⋯** menu and select **Open split view**, or use **View** to split a pane right or down. Each pane has its own transcript and composer. Drag a session from the sidebar into the chat to open it in a pane. The active pane drives the sidebar selection and URL. **Close pane** (×) closes only that view. Narrow screens show only the active pane. Layouts persist in the browser.
+Open the session **⋯** menu and select **Open split view**, or use **View** to split a pane right or down. Each pane has its own transcript and composer. Drag a session from the sidebar into the chat to open it in a pane. The active pane drives the sidebar selection and URL. **Close pane** closes only that view. Narrow screens show only the active pane. Layouts persist in the browser.
 
 Agents with the `screen` tool can change panes and panels in the browser that requested the turn; see [Screen](/tools/screen).
 
@@ -409,7 +409,7 @@ Task progress cards show the current step. The options menu offers **Refresh tas
 
 ### Files
 
-The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Selecting a file, or a file reference in chat or a tool card, opens it in a tab with a source view; Markdown, HTML, and desktop SVG also offer **Preview**.
+The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Selecting a file, or a file reference in chat or a tool card, opens it in a tab with a source view; Markdown, HTML, and desktop SVG also offer **Preview**. Hover a file for **Download file**.
 
 When the Gateway advertises `sessions.files.set` to an `operator.admin` connection, **Edit file** enables editing with Cmd/Ctrl-S save. Saves compare against the content hash from `sessions.files.get`: if the file changed, choose **Reload** or **Overwrite**. Edits are limited to existing files up to 256 KiB UTF-8 inside the workspace. If an update blocks reloading, use **Review file drafts** to copy or download unsaved edits.
 
@@ -481,7 +481,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 - You can stop work you started from any browser or device while you can control the conversation. Owning or joining a conversation does not grant Stop over another person's work.
 - Stopping pauses the composer queue: a **Queue paused** row offers **Resume** and **Clear paused**. Messages sent after stopping go out normally; when both kinds wait, each row shows **Paused** or **Queued**. **Clear paused** keeps failed messages and their **Retry** and **Discard** actions.
 - If Stop reports incomplete descendant cancellation, check `/subagents list` and ask the agent to retry. See [Sub-agent stopping](/tools/subagents#stopping).
-- Plain text such as `stop` is a normal message.
+- Plain text `stop` is a normal message.
 
 ### Follow-ups while the agent is working
 
