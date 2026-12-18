@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -291,6 +292,27 @@ it("bounds admission and detects writes behind its cursor without starving later
   }
 });
 
+it("reads the pending list only when the caller can use it", async () => {
+  const db = createDatabase();
+  seedSessions(db, "pending-");
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
+  const pages: number[] = [];
+  let previous: ReturnType<typeof maintainSessionTranscriptIndexStatus>["traversal"];
+  const result = await drainTranscriptIndexStatus(async () => {
+    const status = transaction(db, () =>
+      maintainSessionTranscriptIndexStatus(db, false, { previous }),
+    );
+    previous = status.traversal;
+    pages.push(status.sessionIds.length);
+    return status;
+  });
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.slice(0, -1).every((size) => size === 0)).toBe(true);
+  expect(result.sessionIds).toEqual(
+    Array.from({ length: 300 }, (_, index) => `pending-${String(index).padStart(3, "0")}`),
+  );
+});
+
 it("classifies a pending batch with bounded SQL and preserves later projection changes", () => {
   const db = createDatabase();
   settle(db);
@@ -506,3 +528,42 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
     siblingRevision.unknown = false;
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "keeps index tracking larger than the default cache off temp files",
+  () => {
+    const db = createDatabase(path.join(tempDirs.make("index-temp-store-"), "agent.sqlite"));
+    db.exec("PRAGMA temp_store = FILE");
+    maintain(db);
+    transaction(db, () =>
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
+        INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+          SELECT 'agent:main:temp-' || i, 'temp-' || i, '{}', 1 FROM n ORDER BY i * 7919 % 40000;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+          SELECT current_session_id, session_key, 1, 1 FROM session_nodes ORDER BY rowid;`),
+    );
+    maintain(db);
+    const ids = db
+      .prepare("SELECT session_id FROM session_windows ORDER BY session_id LIMIT 128")
+      .all()
+      .map((row) => (row as { session_id: string }).session_id);
+    transaction(db, () =>
+      db
+        .prepare(
+          `DELETE FROM session_windows WHERE session_id IN (${ids.map(() => "?").join(", ")})`,
+        )
+        .run(...ids),
+    );
+    const tempFiles = fs.readdirSync("/proc/self/fd").filter((fd) => {
+      try {
+        return fs.readlinkSync(`/proc/self/fd/${fd}`).includes("etilqs_");
+      } catch {
+        return false;
+      }
+    });
+    expect(
+      (db.prepare("PRAGMA temp.page_count").get() as { page_count: number }).page_count,
+    ).toBeGreaterThan(500);
+    expect(tempFiles).toEqual([]);
+  },
+);

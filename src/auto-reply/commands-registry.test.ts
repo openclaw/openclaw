@@ -17,6 +17,7 @@ import {
   parseCommandArgs,
   resolveCommandArgChoices,
   resolveCommandArgMenu,
+  resolveCommandArgMenuAsync,
   resolveTextCommand,
   shouldHandleTextCommands,
 } from "./commands-registry.js";
@@ -347,6 +348,50 @@ describe("commands registry", () => {
           expectLength(choice.value, 100);
         }
       }
+    }
+  });
+
+  it("uses the routed model and agent for fast mode cutoffs without leaking cached choices", async () => {
+    const command = chatCommand("fast");
+    const cfg = {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: {
+          model: "fixture/global",
+          models: {
+            "fixture/global": { params: { fastAutoOnSeconds: 30 } },
+            "fixture/agent": { params: { fastAutoOnSeconds: 25 } },
+          },
+        },
+        entries: {
+          main: {},
+          alpha: {
+            model: "fixture/agent",
+            models: {
+              "fixture/agent": { params: { fast_seconds: 15 } },
+              "fixture/session": { params: { fastAutoOnSeconds: 5 } },
+            },
+          },
+          beta: { model: "fixture/agent" },
+        },
+      },
+    };
+    for (const [agentId, model, seconds] of [
+      ["alpha", undefined, 15],
+      ["beta", undefined, 25],
+      ["alpha", "session", 5],
+      ["alpha", "global", 30],
+      [undefined, undefined, 30],
+    ] as const) {
+      const params = {
+        cfg,
+        command,
+        session: agentId ? { agentId, sessionKey: `agent:${agentId}:main` } : undefined,
+        ...(model ? { provider: "fixture", model } : {}),
+      };
+      const expected = { value: "auto", label: `auto (${seconds} sec)` };
+      expect((await resolveCommandArgMenuAsync(params))?.choices).toContainEqual(expected);
+      expect(argMenu(params).choices).toContainEqual(expected);
     }
   });
 

@@ -1,4 +1,6 @@
-export const DEFAULT_GRADIUM_VOICE_ID = "YTpq7expH9539ERJ";
+import { GRADIUM_SPEECH_DEFAULTS } from "../agents/model-profiles/gradium-speech.generated.js";
+
+export const DEFAULT_GRADIUM_VOICE_ID = GRADIUM_SPEECH_DEFAULTS.voice;
 
 export function buildGradiumSpeechRequestBody(params: {
   text: string;

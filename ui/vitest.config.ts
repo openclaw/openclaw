@@ -21,11 +21,11 @@ import {
 } from "../test/vitest/vitest.performance-config.ts";
 import { createRedactingReporterPlugin } from "../test/vitest/vitest.reporters.ts";
 import { nonIsolatedRunnerPath, sharedVitestConfig } from "../test/vitest/vitest.shared.config.ts";
-import { uiIsolatedTestFiles } from "../test/vitest/vitest.ui-isolated-paths.mjs";
+import { getUiIsolatedTestFiles } from "../test/vitest/vitest.ui-isolated-paths.mjs";
 import {
   resolveUiTypeScriptPath,
-  uiNodeDrivenBrowserTestFiles,
-  uiTimingTestFiles,
+  getUiNodeDrivenBrowserTestFiles,
+  getUiTimingTestFiles,
 } from "../test/vitest/vitest.ui-paths.mjs";
 import { controlUiLocaleModulesPlugin } from "./config/control-ui-locales.ts";
 import { controlUiSolidPlugin } from "./config/control-ui-solid.ts";
@@ -66,9 +66,14 @@ const sharedUiTestConfig = {
   hookTimeout: 60_000,
 } as const;
 const nodeSetupFiles = ["./src/test-helpers/dom.setup.ts"];
-const nodeDrivenBrowserLayoutTests = relativizeScopedPatterns(uiNodeDrivenBrowserTestFiles, "ui");
-const timingTests = relativizeScopedPatterns(uiTimingTestFiles, "ui");
-const mockRegistryUnitTests = uiIsolatedTestFiles.map((testFile) => testFile.slice("ui/".length));
+const nodeDrivenBrowserLayoutTests = relativizeScopedPatterns(
+  getUiNodeDrivenBrowserTestFiles(),
+  "ui",
+);
+const timingTests = relativizeScopedPatterns(getUiTimingTestFiles(), "ui");
+const mockRegistryUnitTests = getUiIsolatedTestFiles().map((testFile) =>
+  testFile.slice("ui/".length),
+);
 const mockRegistryBrowserTests = [
   "src/lib/toast-host.loading.browser.test.ts",
   "src/pages/chat/chat-pane-frame-updates.browser.test.tsx",

@@ -234,14 +234,14 @@ describe("markdown sidebar", () => {
 
   it("handles markdown preview session links with click", async () => {
     const onOpenSessionLink = vi.fn();
-    const sessionKey = "agent:roboclaw:dashboard:2139bddb-3211-4641-b993-10f619f124e6";
+    const sessionKey = "agent:roboclaw:dashboard:2b3c4d5e-2222-4333-8444-555566667777";
     const panel = await mountPanel(
       { kind: "markdown", content: `Open \`${sessionKey}\`` },
       { filePresentation: "mobile", onOpenSessionLink },
     );
 
     const link = panel.querySelector<HTMLAnchorElement>("a.markdown-session-link");
-    link?.setAttribute("href", "/chat/roboclaw/2139bddb");
+    link?.setAttribute("href", "/chat/roboclaw/2b3c4d5e");
     activateLink(link, "click");
 
     expect(onOpenSessionLink).toHaveBeenCalledWith({ sessionKey, agentId: "roboclaw" });

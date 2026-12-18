@@ -18,6 +18,7 @@ import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { replaceSessionEntrySync } from "./session-accessor.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import * as coldMutations from "./session-cold-storage-mutation.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
@@ -115,6 +116,7 @@ function leftoverPayload(fixture: Fixture, sessionId: string) {
 
 function observeCleanupDiscovery() {
   const passes: { discoveries: number; archives: number }[] = [];
+  const scans: number[] = [];
   const snapshot = snapshots.runSqliteReadSnapshotSync;
   vi.spyOn(snapshots, "runSqliteReadSnapshotSync").mockImplementation((database, run, options) => {
     if (options?.operationLabel !== "cold transcript selection") {
@@ -122,13 +124,21 @@ function observeCleanupDiscovery() {
     }
     const work = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database),
-      ["archives"],
-      (sql) => (sql.includes('as "hasCleanup"') ? "archives" : null),
+      ["archives", "scans"],
+      (sql) =>
+        sql.includes('as "hasCleanup"')
+          ? "archives"
+          : sql.includes('from "transcript_events"') &&
+              sql.includes('"seq" >') &&
+              !sql.includes("count(")
+            ? "scans"
+            : null,
     );
     try {
       return snapshot(database, run, options);
     } finally {
       passes.push({ discoveries: work.counts.archives, archives: work.rowCounts.archives });
+      scans.push(work.counts.scans);
       work.restore();
     }
   });
@@ -141,6 +151,7 @@ function observeCleanupDiscovery() {
   let prepare = runInThread();
   return {
     passes,
+    scans,
     inThread,
     get prepare() {
       return prepare;
@@ -159,6 +170,77 @@ async function runPasses(fixture: Fixture, count: number) {
 }
 
 describe("cold cleanup discovery after a clean pass", () => {
+  it("verifies clean archives once and skips their row scans on later full passes", async () => {
+    const fixture = await createFixture("verified");
+    seedFileArchives(fixture, archiveIds("discovery", 200));
+    const observed = observeCleanupDiscovery();
+    const mutations = vi.spyOn(coldMutations, "runColdMutation");
+    const verdicts = () =>
+      mutations.mock.calls.flatMap(([plan]) =>
+        plan.kind === "cold-maintain" ? [plan.cleanupMarks?.verdicts.length ?? 0] : [],
+      );
+
+    await runPasses(fixture, 3);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73, 0]);
+    expect(observed.scans).toEqual([128, 73, 0]);
+    expect(verdicts()).toEqual([128, 73]);
+    expect(
+      fixture
+        .database()
+        .prepare("SELECT count(*) AS count FROM session_transcript_cold_cleanup_marks")
+        .get(),
+    ).toEqual({ count: 201 });
+
+    const realNow = Date.now;
+    vi.spyOn(Date, "now").mockImplementation(() => realNow.call(Date) + SIX_HOURS_MS + 1);
+    observed.passes.length = 0;
+    observed.scans.length = 0;
+    mutations.mockClear();
+    await runPasses(fixture, 3);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73, 0]);
+    expect(observed.scans).toEqual([0, 0, 0]);
+    expect(verdicts()).toEqual([]);
+
+    addCleanupLeftover(fixture, "discovery-0150");
+    vi.spyOn(Date, "now").mockImplementation(() => realNow.call(Date) + 2 * SIX_HOURS_MS + 2);
+    observed.passes.length = 0;
+    observed.scans.length = 0;
+    await runPasses(fixture, 2);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73]);
+    expect(observed.scans).toEqual([0, 1]);
+    expect(leftoverPayload(fixture, "discovery-0150")).toBeNull();
+  });
+
+  it("creates the mark table on first use in a store upgraded without it", async () => {
+    const fixture = await createFixture("upgraded");
+    seedFileArchives(fixture, archiveIds("upgraded", 3));
+    fixture.database().exec("DROP TABLE session_transcript_cold_cleanup_marks");
+    await closeOpenClawAgentDatabasesAsync();
+    const observed = observeCleanupDiscovery();
+    const marks = () =>
+      fixture
+        .database()
+        .prepare(
+          "SELECT count(*) AS count, count(verified_rule) AS verified FROM session_transcript_cold_cleanup_marks",
+        )
+        .get();
+
+    await runPasses(fixture, 1);
+    expect(observed.scans).toEqual([4]);
+    expect(marks()).toEqual({ count: 0, verified: 0 });
+
+    const realNow = Date.now;
+    vi.spyOn(Date, "now").mockImplementation(() => realNow.call(Date) + SIX_HOURS_MS + 1);
+    await runPasses(fixture, 1);
+    expect(observed.scans).toEqual([4, 4]);
+    expect(marks()).toEqual({ count: 4, verified: 4 });
+
+    vi.spyOn(Date, "now").mockImplementation(() => realNow.call(Date) + 2 * SIX_HOURS_MS + 2);
+    await runPasses(fixture, 1);
+    expect(observed.scans).toEqual([4, 4, 0]);
+    expect(readSessionColdTranscript(fixture.database(), historicalId)?.storage).toBe("file");
+  });
+
   it("stops rereading clean file archives until the rescan interval or a restore attempt", async () => {
     const fixture = await createFixture("idle");
     seedFileArchives(fixture, archiveIds("discovery", 200));

@@ -22,6 +22,7 @@ import {
   expectRecordFields,
   mockCallArg,
   invokeAgent,
+  mainAgentParams,
   prime,
 } from "./agent.test-harness.js";
 import {
@@ -90,15 +91,7 @@ export function registerAgentAbortSubagentTests() {
       const unrelatedChildSessionKey = "agent:main:subagent:owned-by-other-turn";
       let childOperation: ReturnType<typeof createReplyOperation> | undefined;
       try {
-        await invokeAgent(
-          {
-            message: "hi",
-            agentId: "main",
-            sessionKey: "agent:main:main",
-            idempotencyKey: runId,
-          },
-          { context, reqId: runId, client },
-        );
+        await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId, client });
         const parentSource = rpcSourceTesting.get(runId);
         expect(parentSource).toBeDefined();
         parentSettlement = Promise.all([

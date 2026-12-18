@@ -120,6 +120,15 @@ describe("shared operator recovery dialect", () => {
     ).toEqual({ kind: "gateway", snapshot: released.source.snapshot });
   });
 
+  it("keeps a restricted sender's ceiling through a stored queued source", () => {
+    const queued = { kind: "gateway", snapshot: ordinary, permissionCeiling: "read-only" };
+    const reloaded: unknown = structuredClone(queued);
+    expect(decodeQueuedOperatorRecoverySource(reloaded)).toEqual(queued);
+    expect(decodeQueuedOperatorRecoverySource({ kind: "unavailable" })).toEqual({
+      kind: "unavailable",
+    });
+  });
+
   it("retains bound invitation evidence in both durable carriers", () => {
     const snapshot = participant();
     const stored = JSON.stringify(source(snapshot));

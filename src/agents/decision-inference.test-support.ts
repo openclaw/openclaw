@@ -22,6 +22,8 @@ import {
   createColdPluginHermeticEnv,
 } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
+import { prepareOpenClawModelProfiles } from "./model-profile.js";
+import type { PreparedTaskModelProfile } from "./model-profile.types.js";
 import { acquireAgentRunPreparedModelRuntime } from "./prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
@@ -157,6 +159,50 @@ export function prepareDecisionRuntime(
 }
 
 export const unavailable = (reason: string) => ({ status: "unavailable", reason });
+
+export function decisionProfiles(
+  behavior: NonNullable<PreparedTaskModelProfile<"decision">["behavior"]>,
+  {
+    provider = "decision-prepared-fixture",
+    modelId = "native",
+    wireModelId,
+  }: { provider?: string; modelId?: string; wireModelId?: string } = {},
+) {
+  const base = {
+    apiVersion: "agentprofiles.io/v2",
+    kind: "AgentProfile",
+    metadata: { namespace: "openclaw", name: "base" },
+    spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
+  };
+  return prepareOpenClawModelProfiles(
+    {
+      schemaVersion: 2,
+      profiles: [
+        base,
+        {
+          ...base,
+          metadata: { namespace: "fixture", name: "defaults" },
+          extends: "openclaw/base",
+          spec: { common: { behavior: { decision: behavior } } },
+        },
+        {
+          ...base,
+          metadata: { namespace: "fixture", name: "decision" },
+          extends: "fixture/defaults",
+          appliesTo: {
+            providers: [provider],
+            ...(wireModelId ? { modelIds: [{ exact: wireModelId }] } : {}),
+            tasks: ["decision"],
+            runtimes: ["embedded"],
+          },
+          spec: {},
+        },
+      ],
+      bindings: [{ selector: { canonicalModelId: modelId }, profileId: "fixture/decision" }],
+    },
+    { fallbackProfileId: "openclaw/base" },
+  );
+}
 
 export function decisionOptions(
   overrides: Partial<DecisionEvaluateOptionsV2> = {},

@@ -191,7 +191,8 @@ describe("named node host policy", () => {
 
 describe("foreground node exec wait budgets", () => {
   it.each([
-    { timeoutSec: undefined, timeoutSeconds: undefined, expectedMs: 1_810_000 },
+    { timeoutSec: undefined, timeoutSeconds: undefined, expectedMs: 1_830_000 },
+    { timeoutSec: 120, timeoutSeconds: 5, expectedMs: 35_000 },
     { timeoutSec: 120, timeoutSeconds: 0, expectedMs: 130_000 },
   ])(
     "keeps prepared and pinned budgets for $timeoutSec/$timeoutSeconds seconds",

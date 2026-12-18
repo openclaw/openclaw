@@ -64,7 +64,25 @@ describe("shipped Plugin SDK removal authorization", () => {
     },
   );
 
-  it.each(["deprecated", "removal-pending", "removed"] as const)(
+  it.each([surface, `${surface}.send`, `${surface} send`])(
+    "keeps shipped names protected during a pending review of %s",
+    (pending) => {
+      const review = {
+        ...record,
+        status: "removal-pending" as const,
+        surfaces: [pending],
+        removeAfter: "2026-10-01",
+      };
+      expect(evaluatePluginSdkShippedSurface(inventory, missingName, [review], now)).toEqual([
+        { subpath: "messaging", missingSubpath: false, names: ["send"] },
+      ]);
+      expect(evaluatePluginSdkShippedSurface(inventory, new Map(), [review], now)).toEqual([
+        { subpath: "messaging", missingSubpath: true, names: ["receive", "send"] },
+      ]);
+    },
+  );
+
+  it.each(["deprecated", "removed"] as const)(
     "honors a reached subpath window for %s records",
     (status) => {
       expect(

@@ -137,7 +137,7 @@ const imageRequest = (question = "What does this show?", content = imageBase64) 
   attachments: [{ mimeType: "image/png", content }],
 });
 
-const completion = (text = "The session is reading a file.") => ({
+const completion = (text: string) => ({
   meta: { durationMs: 1, finalAssistantVisibleText: text },
 });
 
@@ -212,7 +212,7 @@ async function invokeAsk(
   companion: ReturnType<typeof createSessionCompanion>,
   params: Record<string, unknown>,
   connId: string,
-  cfg: OpenClawConfig = {},
+  cfg: OpenClawConfig,
   getCommittedRuntimeConfig?: () => OpenClawConfig,
 ) {
   const respond = vi.fn();

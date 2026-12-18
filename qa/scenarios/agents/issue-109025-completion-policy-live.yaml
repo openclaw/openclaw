@@ -34,7 +34,7 @@ scenario:
   docsRefs:
     - docs/gateway/config-tools.md
     - docs/tools/subagents.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/requester-tool-policy.ts
     - src/agents/subagents/announce/subagent-announce-delivery.ts

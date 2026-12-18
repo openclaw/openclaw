@@ -181,6 +181,7 @@ export async function dispatchMcpAppMessage(
   if (options !== undefined && !messageOptions) {
     return false;
   }
+  const preview = JSON.stringify(params.content);
   if (
     params.role !== "user" ||
     !params.content.length ||
@@ -189,7 +190,7 @@ export async function dispatchMcpAppMessage(
       messageOptions.target !== "active" &&
       messageOptions.target !== "new") ||
     (messageOptions?.send !== undefined && messageOptions.send !== true) ||
-    JSON.stringify(params.content).length > 8 * 1024 * 1024 ||
+    preview.length > 8 * 1024 * 1024 ||
     !isWidgetFrameInteractable(frame) ||
     !allowWidgetPrompt(binding.sessionKey + "\0" + binding.viewId, Date.now())
   ) {
@@ -198,24 +199,6 @@ export async function dispatchMcpAppMessage(
   if (hasWidgetCommandHeuristic(normalizeWidgetPromptText(mcpAppMessageText(params.content)))) {
     return false;
   }
-  const preview = params.content
-    .map((block) => {
-      const title = block._meta?.["openai/title"];
-      if (typeof title === "string" && title.trim()) {
-        return title;
-      }
-      if (block.type === "text") {
-        return block.text;
-      }
-      if (block.type === "resource_link") {
-        return block.title ?? block.name;
-      }
-      if (block.type === "resource") {
-        return block.resource.uri;
-      }
-      return block.type;
-    })
-    .join("\n\n");
   if (!(await confirm(preview)) || isCurrent?.() === false || !isWidgetFrameInteractable(frame)) {
     return false;
   }

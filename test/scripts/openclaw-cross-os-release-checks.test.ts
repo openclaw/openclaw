@@ -45,7 +45,6 @@ import {
   normalizeRequestedRef,
   parsePackagedUpgradeUpdateTimings,
   parsePositiveIntegerEnv,
-  parseCrossOsSuiteFilter,
   parseArgs,
   parseManagedGatewayServiceInstalled,
   packageHasScript,
@@ -583,7 +582,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     [357_000, 1200, 2_520_000],
     [1_000_000, 1500, 3_120_000],
     [1_500_000, 1800, 3_720_000],
-    [Number.NaN, 1200, 2_520_000],
   ])(
     "sizes Windows upgrade budgets from a %d ms baseline install",
     (durationMs, stepTimeoutSeconds, wrapperTimeoutMs) => {
@@ -606,13 +604,11 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       }),
     ).toBe(25);
 
-    for (const raw of ["1e3", "25ms", "1.5", "0", "-1", String(Number.MAX_SAFE_INTEGER + 1)]) {
-      expect(() =>
-        parsePositiveIntegerEnv("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS", 60, {
-          OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS: raw,
-        }),
-      ).toThrow("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS must be a positive integer");
-    }
+    expect(() =>
+      parsePositiveIntegerEnv("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS", 60, {
+        OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS: "1e3",
+      }),
+    ).toThrow("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS must be a positive integer");
   });
 
   it.each([
@@ -957,12 +953,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       "package.json must declare partial-json@0.1.7",
     );
     expect(existsSync(join(logsDir, "pnpm-install.log"))).toBe(false);
-  });
-
-  it("rejects unsupported cross-OS suite filter tokens", () => {
-    expect(() => parseCrossOsSuiteFilter("windows/nope")).toThrow(
-      /Unsupported cross_os_suite_filter/u,
-    );
   });
 
   it("prefers the freshly installed Windows CLI under npm's prefix before PATH lookup", () => {

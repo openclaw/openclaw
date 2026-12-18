@@ -135,7 +135,7 @@ Leaving `agents.defaults.timeoutSeconds` unset gives each model attempt the 48-h
 - `params` merge precedence (config): `agents.defaults.params` (global base), then `agents.defaults.models["provider/model"].params` (shared per-model), then `agents.entries.*.models["provider/model"].params` (agent-specific per-model), then `agents.entries.*.params` (agent-wide). Later layers override by key. See [Prompt Caching](/reference/prompt-caching) for details.
 - Nucleus sampling accepts `params.topP` or `params.top_p`. If both are present after config merging, `topP` wins; a per-request `topP` overrides either spelling. Google forwards the value on Interactions, GenerateContent, and Vertex routes. Provider-specific sampling restrictions still apply.
 - `params.seed` requests reproducible sampling where the provider supports it. Google forwards it on Interactions, GenerateContent, and Vertex routes, and Mistral receives it as `random_seed`. Google does not forward `presencePenalty` or `frequencyPenalty`.
-- `params.repetitionRecovery`: `"stop"` (default) or `"continue-once"` for the built-in agent loop. For example, set `agents.defaults.models["ollama/qwen3"].params.repetitionRecovery` to `"continue-once"` to opt in for that model. An agent-specific model entry can override it; global and agent-wide `params` do not enable recovery. If the repetition detector stops output after tools have finished but before delivering an answer, OpenClaw can make one more request to the same model from the saved tool results. That request includes a one-time internal reminder to return to the outstanding task and use recorded results rather than repeat completed actions. It adds latency and may incur another model charge. A second repetition stop ends the run; disabling retries or cancelling the run still stops it. This setting does not change repetition detection.
+- `params.repetitionRecovery`: `"stop"` (default) or `"continue-once"` for the built-in agent loop. For example, set `agents.defaults.models["ollama/qwen3"].params.repetitionRecovery` to `"continue-once"` to opt in for that model. An agent-specific model entry can override it; global and agent-wide `params` do not enable recovery. If the repetition detector stops output after tools have finished but before delivering an answer, OpenClaw can make one more request to the same model from the saved tool results. That request includes a one-time internal reminder to return to the outstanding task and use recorded results rather than repeat completed actions. The reminder is kept as hidden session history, so later requests extend the same prompt instead of rewriting it. It adds latency and may incur another model charge. A second repetition stop ends the run; disabling retries or cancelling the run still stops it. This setting does not change repetition detection.
 - `params.repetitionGuard`: `"standard"` (default) or `"aggressive"` for the built-in agent loop. Aggressive mode can stop irregular multi-line loops earlier, but can also truncate intentional repetitive records. Native/external harnesses are unaffected. See [output budgets and repetition stops](/gateway/local-models#output-budgets-and-repetition-stops).
 - Model `params.thinking` sets that model's thinking default; an agent-specific model entry overrides the shared entry. Per-message and session choices, followed by the agent's `thinkingDefault`, take precedence over either model setting. See [thinking resolution order](/tools/thinking#resolution-order).
 - `models.providers.openrouter.params.provider`: OpenRouter-wide default provider-routing policy. OpenClaw forwards this to OpenRouter's request `provider` object; per-model `agents.defaults.models["openrouter/<model>"].params.provider` and agent params override by key. See [OpenRouter provider routing](/providers/openrouter#advanced-configuration).
@@ -181,6 +181,19 @@ Existing per-message, session, and configured parameter overrides retain their
 precedence. A missing profile or one incompatible with the selected route fails
 selection with the canonical profile error; OpenClaw does not silently fall back
 to a different profile. Changing this key applies when the next run is prepared.
+
+Run `/context detail` or `/context json` to check the profile OpenClaw selected
+for the recorded run. The report shows how OpenClaw chose the profile and
+which profile supplied each recorded default. The request can still override
+those defaults before it reaches the provider.
+
+You can still read a saved report after removing the configured model.
+In that case the current context window appears as unknown.
+
+The report limits ancestry, origins, and selection diagnostics to 32 entries
+each. It shows recognized profile and field names and omits prompt content,
+setting values, and pack paths. Estimates and older reports cannot establish a
+selection. `native-deferred` means no native profile selection was recorded.
 
 <a id="agentsdefaultsmodelselectionscope" />
 

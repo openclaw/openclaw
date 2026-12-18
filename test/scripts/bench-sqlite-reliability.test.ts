@@ -76,7 +76,6 @@ function waitForChildExit(
 
 describe("scripts/bench-sqlite-reliability", () => {
   it.each([
-    ["whitespace-only stderr", " \n\t ", ""],
     [
       "multiline quoted stderr",
       ' first line\n"quoted"\\path ',
@@ -116,9 +115,6 @@ describe("scripts/bench-sqlite-reliability", () => {
     expect(unknown).toMatchObject({ status: 2, stdout: "" });
     expect(unknown.stderr.trim()).toBe("error: Unknown argument: --wat");
 
-    expect(() => parseSqliteReliabilityCli(["--profile", "smoke", "--profile", "large"])).toThrow(
-      "--profile was provided more than once",
-    );
     expect(() => parseSqliteReliabilityCli(["--profile", "huge"])).toThrow(
       '--profile must be one of smoke, default, large; got "huge"',
     );

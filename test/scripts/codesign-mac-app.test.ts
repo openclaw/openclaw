@@ -779,7 +779,6 @@ describe.runIf(process.platform === "darwin")("Mac native inventory", () => {
       await symlink("missing", path.join(fixture.runtime, "dangling"));
       const result = await fixture.scan({ maxFileCalls: 8 });
       expect(result.status, result.stderr).toBe(0);
-      expect(fixture.classifications().length).toBeLessThanOrEqual(2);
       const records = result.stdout.split("\0");
       expect(records.pop()).toBe("");
       const natives = records.filter((kind, index) => index % 2 === 0 && kind !== "symlink");

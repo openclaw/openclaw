@@ -52,7 +52,7 @@ type UnresolvedPath = {
   error?: unknown;
 };
 
-export type CleanupPathUnresolved = UnresolvedPath & {
+type CleanupPathUnresolved = UnresolvedPath & {
   target: string;
   rawSuffix: string;
   via?: CleanupPathLink;

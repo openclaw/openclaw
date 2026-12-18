@@ -23,10 +23,7 @@ import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
 } from "../../sessions/transcript-display-position.js";
-import type {
-  TranscriptReadWindow,
-  TranscriptReadWindowOptions,
-} from "../../sessions/transcript-read-window.js";
+import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import type {
   SessionTranscriptRawDeltaLimits,
@@ -201,16 +198,12 @@ export function readSessionActorMemoryProjection(
       : { anchorSeq: seq };
   };
   const recent = (
-    options: {
-      maxMessages: number;
-      maxBytes?: number;
-      maxLines?: number;
-    } & TranscriptReadWindowOptions,
+    options: Extract<SessionTranscriptProjectionSelection, { kind: "recent" }>["options"],
   ) => {
     const maxMessages = resolveIntegerOption(options.maxMessages, 0, { min: 0, max: 10_000 });
     const maxLines = resolveIntegerOption(options.maxLines, maxMessages * 20 + 20, { min: 0 });
     const changed = change(options.expectedReadWindow);
-    const start =
+    let start =
       !maxMessages || !maxLines
         ? history.length
         : resolveSessionActorMemoryHistoryStart(
@@ -224,6 +217,16 @@ export function readSessionActorMemoryProjection(
             maxMessages,
             true,
           );
+    if (options.sinceUsageBoundary) {
+      // These controls remain in actor history even when older messages are kept.
+      for (let index = history.length - 1; index >= start; index--) {
+        const event = history[index]?.event;
+        if (isRecord(event) && (event.type === "reset" || event.type === "compaction")) {
+          start = index + 1;
+          break;
+        }
+      }
+    }
     const rows = history.slice(start);
     return {
       messages: messages(rows, start, SOURCE_PAGE_MAX_BYTES),

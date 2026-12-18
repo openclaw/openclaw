@@ -545,7 +545,6 @@ it.each(["settled", "reset"] as const)(
     const stop = observe(released);
     observe(removed)();
     root.release();
-    expect(released).not.toHaveBeenCalled();
     await retained.run(async () => {
       retained.release();
       expect(released).not.toHaveBeenCalled();

@@ -335,12 +335,12 @@ process.exit(expected.exit ?? 0);
       mkdirSync(stateDir, { recursive: true });
       writeFileSync(join(stateDir, "state.json"), JSON.stringify(state));
     },
-    candidate(publishCommand: string, attempt = 3) {
+    candidate(publishCommand: string, attempt = 3, tagPublished = true) {
       const candidateDir = join(stateDir, "candidate");
       mkdirSync(candidateDir, { recursive: true });
       writeFileSync(
         join(candidateDir, "release-candidate-evidence.json"),
-        JSON.stringify({ publishCommand, fullReleaseValidationRunAttempt: attempt }),
+        JSON.stringify({ publishCommand, fullReleaseValidationRunAttempt: attempt, tagPublished }),
       );
     },
     readState(): ReleaseState {

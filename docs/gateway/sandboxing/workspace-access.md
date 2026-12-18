@@ -282,7 +282,9 @@ tracked or previously admitted build-cache inputs remain protected. Unreadable
 eligible files fail capture. Plain workspaces keep their filesystem capture policy
 even when staging creates Git metadata. Older remote manifests can contain cache
 files whose origin is unknown; those exact paths remain preserved. This does not
-change the initial Gateway-source snapshot policy.
+change the initial Gateway-source snapshot policy. Each dispatch reads the session
+worktree's current `.gitignore` and `.worktreeinclude`, including worker changes
+synced back; see [synchronize workspace files](/gateway/cloud-workers/session-lifecycle#synchronize-workspace-files).
 
 If you are a guest, you can ask the agent:
 

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { captureCleanupPath } from "../commands/cleanup-path-dependencies.js";
 import {
   assertNoUnmigratedWorkspaceState,
   assertWorkspaceStateMigrationReady,
@@ -269,6 +270,99 @@ describe("legacy workspace reset cleanup", () => {
     );
   });
 
+  it("retires only lexical alias markers before reusing an unlinked alias", async () => {
+    const targetDir = await createAlias();
+    const aliasPlan = await prepareLegacyWorkspaceStateReset(workspaceDir, { scope: "alias" });
+    const aliasMarkers = aliasPlan.candidates.map(({ sourcePath }) => sourcePath);
+    const targetPaths = resolveLegacyWorkspaceSourcePaths(targetDir, options);
+    const targetMarkers = [
+      targetPaths.setupStatePaths[0]!,
+      targetPaths.stateDirAttestationPaths[0]!,
+      targetPaths.siblingAttestationPaths[0]!,
+    ];
+    await writeCandidates(aliasMarkers);
+    await writeCandidates(targetMarkers);
+    await expect(assertNoUnmigratedWorkspaceState({ workspaceDir })).rejects.toThrow();
+    await fs.unlink(workspaceDir);
+
+    const result = await removeLegacyWorkspaceStateForReset(aliasPlan);
+
+    expect(result.warnings).toEqual([]);
+    await expectMissing(aliasMarkers);
+    for (const candidate of targetMarkers) {
+      await expect(fs.readFile(candidate, "utf8")).resolves.toBe(
+        candidate.includes("workspace-state") ? '{"version":1}\n' : marker,
+      );
+    }
+    await fs.mkdir(workspaceDir);
+    await expect(assertNoUnmigratedWorkspaceState({ workspaceDir })).resolves.toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "preserves a surviving child's sibling claims (terminal link: %s)",
+    async (terminalLink) => {
+      const targetParent = await createAlias();
+      const target = path.join(targetParent, "child");
+      workspaceDir = path.join(workspaceDir, "child");
+      const finalTarget = path.join(homeDir, "final-workspace");
+      if (terminalLink) {
+        await fs.mkdir(finalTarget);
+        await fs.symlink(finalTarget, target, process.platform === "win32" ? "junction" : "dir");
+      } else {
+        await fs.mkdir(target);
+      }
+      const retained = [`${target}.attested`, `${target}.attested.doctor-importing`];
+      await writeCandidates(retained);
+      const plan = await prepareLegacyWorkspaceStateReset(workspaceDir, {
+        scope: "alias",
+        retainedEntry: { workspaceEntry: target, capture: captureCleanupPath },
+      });
+      const lexical = plan.candidates.map(({ sourcePath }) => sourcePath);
+      expect(lexical.length).toBeGreaterThan(0);
+      expect(lexical.some((candidate) => retained.includes(candidate))).toBe(false);
+      await writeCandidates(lexical);
+      await fs.unlink(path.dirname(workspaceDir));
+
+      const result = await removeLegacyWorkspaceStateForReset(plan);
+
+      expect(result.warnings).toEqual([]);
+      await expectMissing(lexical);
+      for (const candidate of retained) {
+        expect(await fs.readFile(candidate, "utf8")).toBe(marker);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retires verified lexical claims without following a looping retained sibling",
+    async () => {
+      const targetParent = await createAlias();
+      const target = path.join(targetParent, "child");
+      await fs.mkdir(target);
+      workspaceDir = path.join(workspaceDir, "child");
+      const loop = `${target}.attested`;
+      await fs.symlink(path.basename(loop), loop);
+      const claim = `${loop}.doctor-importing`;
+      await writeCandidates([claim]);
+      const plan = await prepareLegacyWorkspaceStateReset(workspaceDir, {
+        scope: "alias",
+        retainedEntry: { workspaceEntry: target, capture: captureCleanupPath },
+      });
+      const lexical = plan.candidates.map(({ sourcePath }) => sourcePath);
+      await writeCandidates(lexical);
+      await fs.unlink(path.dirname(workspaceDir));
+
+      const result = await removeLegacyWorkspaceStateForReset(plan);
+
+      expect(result.warnings).toEqual([]);
+      await expectMissing(lexical);
+      expect((await fs.lstat(loop)).isSymbolicLink()).toBe(true);
+      expect(await fs.readFile(claim, "utf8")).toBe(marker);
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await expect(assertNoUnmigratedWorkspaceState({ workspaceDir })).resolves.toBeUndefined();
+    },
+  );
+
   it("rechecks every workspace at lifecycle boundaries after runtime cached absence", async () => {
     const workspaceDirs = [workspaceDir, path.join(homeDir, "secondary")];
     const checkReady = () => assertWorkspaceStateMigrationReady({ workspaceDirs, ...options });
@@ -332,6 +426,35 @@ describe("legacy workspace reset cleanup", () => {
         await expect(fs.readFile(replacementCandidates[1]!, "utf8")).resolves.toBe(marker);
       } else {
         await expectMissing([workspaceDir]);
+      }
+    },
+  );
+
+  it.each(["removed", "retargeted"] as const)(
+    "cleans captured sibling markers after a parent alias is %s",
+    async (change) => {
+      const parent = path.join(homeDir, "real-parent");
+      const alias = path.join(homeDir, "parent-alias");
+      workspaceDir = path.join(alias, "child");
+      await fs.mkdir(path.join(parent, "child"), { recursive: true });
+      await fs.symlink(parent, alias, process.platform === "win32" ? "junction" : "dir");
+      const sibling = path.join(parent, "child.attested");
+      const claim = `${sibling}.doctor-importing`;
+      await writeCandidates([sibling, claim]);
+      const plan = await prepare();
+      await fs.unlink(alias);
+      const replacement = path.join(homeDir, "replacement-parent");
+      const replacementMarker = path.join(replacement, "child.attested");
+      if (change === "retargeted") {
+        await fs.mkdir(path.join(replacement, "child"), { recursive: true });
+        await writeCandidates([replacementMarker]);
+        await fs.symlink(replacement, alias, process.platform === "win32" ? "junction" : "dir");
+      }
+      const result = await removeLegacyWorkspaceStateForReset(plan);
+      expect(result.warnings).toEqual([]);
+      await expectMissing([sibling, claim]);
+      if (change === "retargeted") {
+        expect(await fs.readFile(replacementMarker, "utf8")).toBe(marker);
       }
     },
   );

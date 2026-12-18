@@ -1318,7 +1318,11 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   } else {
     assert(
       main.skillsSnapshot?.prompt === "legacy prompt survives as metadata",
-      "legacy session metadata prompt was not preserved",
+      `legacy session metadata prompt was not preserved (${getScenario()}, ${stage}, ${source}): ${
+        typeof main.skillsSnapshot?.prompt === "string"
+          ? "prompt replaced before inference; check for unexpected turns or scheduled jobs"
+          : "prompt missing from migrated skills snapshot"
+      }`,
     );
   }
   assert(
@@ -1803,7 +1807,11 @@ function assertStatusJson([file, candidate, trialFile, updateFile]) {
         const inPlaceSwap =
           receipt.run &&
           receipt.mode === "npm" &&
-          receipt.steps?.some((step) => step.name === "global install swap" && step.exitCode === 0);
+          receipt.steps?.some(
+            (step) =>
+              (step.name === "package-swap" || step.name === "global install swap") &&
+              step.exitCode === 0,
+          );
         if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
           assert(hasTrial, "Update reported activation without a launcher trial");
           trial = readJson(trialFile);

@@ -145,6 +145,7 @@ function createPreparedPrepackFixture(entrySource: string) {
     "docs/page.md": "# Package docs\n",
     "dist/index.js": "export {};\n",
     "dist/control-ui/index.html": "<!doctype html>\n",
+    "dist/control-ui/assets/gzip.list": "assets/fixture.js",
     "dist/control-ui/assets/fixture.js.br": "prepared asset fixture\n",
     "dist/control-ui/assets/fixture.js.gz": "prepared asset fixture\n",
     ...workerSourceFiles,

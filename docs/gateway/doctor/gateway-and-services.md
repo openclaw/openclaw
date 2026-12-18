@@ -31,9 +31,13 @@ restoration failure; slow startup does not undo a completed repair.
   <Accordion title="8. Gateway service migrations and cleanup hints">
     Run `openclaw doctor` interactively to review legacy gateway services (launchd/systemd/schtasks) and confirm supported cleanup. Explicit repair maintenance skips this separate cleanup flow. Removal is reported separately from installation; use `openclaw gateway install` when the intended native service is missing. Doctor can also scan for extra gateway-like services and print cleanup hints. Profile-named OpenClaw gateway services are considered first-class and are not flagged as "extra."
 
-    Cleanup previews include only legacy launchd services and recognized legacy systemd unit names in the user scope. Legacy Windows services, unrecognized Linux unit names, and services in the system scope remain findings for manual review.
+    Doctor names the services it can stop and remove. Press Enter or choose **No** to keep them. If none qualify, Doctor skips the question.
+
+    Cleanup covers only your own services. On macOS, Doctor checks what the LaunchAgent runs. A label or filename containing `clawdbot` alone does not qualify. On Linux, Doctor only offers to remove recognized legacy systemd units. Review Windows services, unrecognized Linux units, and system-wide services manually.
 
     Windows extra-service hints use read-only `schtasks /Query` inspection. Node hosts remain visible in diagnostics; discovery alone does not make a service a removal target. Unreadable unrelated Scheduled Tasks do not block discovery or test runtime preparation, regardless of whether they are running. Selected tasks, recognized OpenClaw launchers, and custom aliases with OpenClaw launcher content still report incomplete inspection when their command cannot be verified.
+
+    On Linux, if only a backup file remains in the user service directory, Doctor offers to remove just that file. It leaves any service with the same name running elsewhere alone.
 
     Linux user-service cleanup preserves the unit file if stopping or disabling the service fails. An interrupted status check does not permit file-only removal; that fallback is reported only when `systemctl` is unavailable.
 
@@ -110,8 +114,6 @@ restoration failure; slow startup does not undo a completed repair.
     Doctor checks workspace bootstrap candidates (`AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`, and `MEMORY.md`) against the configured character budget after runtime filtering. Root `BOOTSTRAP.md` is excluded after workspace setup completes. It reports per-file raw vs. injected character counts, truncation percentage, truncation cause (`max/file` or `max/total`), and total injected characters as a fraction of the total budget. Truncation warnings explain that the model receives start/end excerpts as space permits, with a bounded policy digest for `AGENTS.md` when available; other middle text is omitted. Files dropped by the total budget are identified as contributing no content. When files are truncated or near the limit, doctor prints tips for tuning `agents.defaults.bootstrapMaxChars` and `agents.defaults.bootstrapTotalMaxChars`. `USER.md` is the exception: it has a fixed 4,000-character cap that these settings cannot raise, so doctor names the cap and recommends compacting the file instead. See [User model](/concepts/user-model).
 
     This includes files declared by the bundled `bootstrap-extra-files` hook when a fresh Gateway startup would select it, provided each matched basename is one of those six (for example, `packages/core/AGENTS.md`). Other basenames are ignored. Doctor uses each agent's workspace and limits without importing or running custom hook handlers. It predicts fresh-start selection, not the previous handler generation that a running Gateway can retain after a failed hook reload.
-
-    Doctor also reports root `MEMORY.md` and `USER.md` files, and personal `users/<profile-id>/USER.md` files, that the active memory runtime classifies as `untrusted` (check `core/doctor/memory-provenance`). Automatic context excludes those files. Each finding names the file and the time and session of the last recorded tracked write; that record keeps only the latest tracked write, so it may not be the write that quarantined the file. See [Freeform edits and quarantine](/concepts/memory-provenance#freeform-edits-and-quarantine).
 
   </Accordion>
   <Accordion title="11c. Shell completion">

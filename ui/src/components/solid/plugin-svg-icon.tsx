@@ -1,7 +1,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { Icon, type IconName } from "./icon.tsx";
 
-export type PluginSvgIconProps = {
+type PluginSvgIconProps = {
   icon: IconName;
   iconSvg?: string;
   class?: string;

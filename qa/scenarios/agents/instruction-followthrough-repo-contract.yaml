@@ -16,7 +16,7 @@ scenario:
     - Agent does not ask for permission before the first feasible action.
     - Final reply makes the completed read/write sequence explicit.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/channels/qa-channel.md
   codeRefs:
     - src/agents/system-prompt.ts

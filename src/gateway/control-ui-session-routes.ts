@@ -13,7 +13,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAssistantAgentId } from "./assistant-identity.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
 import { createControlUiPublicSessionRequestGate } from "./control-ui-public-session-admission.js";
-import { buildPublicSessionMediaBaseUrl } from "./control-ui-public-session-attachments.js";
 import type { PublicSessionCardRenderer } from "./control-ui-public-session-card.js";
 import { isSecurePublicSessionIngress } from "./control-ui-public-session-ingress.js";
 import { controlUiSessionEntryPath } from "./control-ui-session-entry-path.js";
@@ -119,8 +118,11 @@ export function createControlUiSessionRoutes(options: {
       }
       if (isControlUiPublicSessionPath(pathname, basePath)) {
         const requestGate = publicGate();
-        const { PUBLIC_SESSION_CONTENT_SECURITY_POLICY, servePublicSessionRepresentation } =
-          await (publicSessionModule ??= import("./control-ui-public-session.runtime.js"));
+        const {
+          PUBLIC_SESSION_CONTENT_SECURITY_POLICY,
+          buildPublicSessionMediaBaseUrl,
+          servePublicSessionRepresentation,
+        } = await (publicSessionModule ??= import("./control-ui-public-session.runtime.js"));
         const card = {
           pullRequests: options.getGatewayRequestContext?.()?.controlUiSessionPullRequests,
           render: async (cardInput: Parameters<PublicSessionCardRenderer["render"]>[0]) => {

@@ -75,9 +75,7 @@ function gitRead(
   deadline: number,
   options: {
     absent?: boolean;
-    quiet?: boolean;
     indexPath?: string;
-    failure?: (status: number) => string | undefined;
   } = {},
 ): Buffer | undefined {
   const result = spawnSync("git", [...gitOptions, ...location, ...args], {
@@ -85,10 +83,10 @@ function gitRead(
       ...gitEnvironment(),
       ...(options.indexPath ? { GIT_INDEX_FILE: options.indexPath } : {}),
     },
-    stdio: ["ignore", options.quiet ? "ignore" : "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe"],
     timeout: remainingTime(deadline),
     killSignal: "SIGKILL",
-    maxBuffer: options.quiet ? 1024 * 1024 : maxMetadataBytes,
+    maxBuffer: maxMetadataBytes,
   });
   if (!result.error && options.absent && result.status === 1) {
     return undefined;
@@ -97,11 +95,7 @@ function gitRead(
     throw workBudgetExceeded();
   }
   if (result.error || result.status !== 0) {
-    const reason =
-      !result.error && typeof result.status === "number"
-        ? options.failure?.(result.status)
-        : undefined;
-    throw new Error(reason ?? `source witness Git ${args[0]} could not verify local objects`);
+    throw new Error(`source witness Git ${args[0]} could not verify local objects`);
   }
   return result.stdout ?? Buffer.alloc(0);
 }
@@ -520,20 +514,39 @@ export async function verifySourceWitness(params: {
     const ref = resolveRef(location, refName, deadline);
     gitRead(location, ["merge-base", "--is-ancestor", commit, ref.commit], deadline);
     const noReferences = supportsNoReferences(location, deadline);
-    gitRead(
-      location,
-      [
-        "fsck",
-        "--connectivity-only",
-        "--no-dangling",
-        "--no-reflogs",
-        "--no-progress",
-        ...(noReferences ? ["--no-references"] : []),
-        ref.oid,
-      ],
-      deadline,
-      { quiet: true, failure: fsckFailure },
-    );
+    let fsckStatus: number;
+    try {
+      fsckStatus = await runManagedCommand({
+        bin: "git",
+        args: [
+          ...gitOptions,
+          ...location,
+          "fsck",
+          "--connectivity-only",
+          "--no-dangling",
+          "--no-reflogs",
+          "--no-progress",
+          ...(noReferences ? ["--no-references"] : []),
+          ref.oid,
+        ],
+        env: gitEnvironment(),
+        stdio: "ignore",
+        timeoutMs: remainingTime(deadline),
+        signal: params.signal,
+        requireProcessTreeExit: true,
+      });
+    } catch (error) {
+      if (!hasUnjoinedWork(error) && (error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+        throw workBudgetExceeded();
+      }
+      throw error;
+    }
+    params.signal?.throwIfAborted();
+    if (fsckStatus !== 0) {
+      throw new Error(
+        fsckFailure(fsckStatus) ?? "source witness Git fsck could not verify local objects",
+      );
+    }
     const listing = gitRead(
       location,
       ["ls-tree", "-r", "-t", "-z", "--full-tree", commit],

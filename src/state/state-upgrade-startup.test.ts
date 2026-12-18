@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
@@ -414,6 +415,6 @@ it.each([true, false])(
     } else {
       expect(fs.existsSync(manifest)).toBe(false);
     }
-    expect(fs.readFileSync(file)).toEqual(original);
+    expectBytesEqual(fs.readFileSync(file), original, "converged state database");
   },
 );

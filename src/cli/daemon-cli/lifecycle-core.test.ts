@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
@@ -404,6 +405,34 @@ it("skips drift warning when disabled", async () => {
   expect(payload.warnings).toBeUndefined();
 });
 
+it.each([
+  { status: "running", state: "active", subState: "running" },
+  { status: "unknown", state: "activating", subState: "auto-restart" },
+])("stops a disabled systemd unit in $subState before unmanaged recovery", async (runtime) => {
+  mockProcessPlatform("linux");
+  service.isLoaded.mockResolvedValue(false);
+  service.readRuntime.mockResolvedValue(runtime);
+  const onNotLoaded = vi.fn(async () => null);
+
+  await runServiceStop({ ...createServiceRunArgs(), onNotLoaded });
+
+  expect(service.stop).toHaveBeenCalledOnce();
+  expect(onNotLoaded).not.toHaveBeenCalled();
+  expect(readJsonLog()).toMatchObject({ result: "stopped", service: { loaded: false } });
+});
+
+it("does not fall back after uncertain systemd runtime inspection cleanup", async () => {
+  mockProcessPlatform("linux");
+  service.isLoaded.mockResolvedValue(false);
+  service.readRuntime.mockRejectedValue(new CommandProcessCleanupError());
+  const onNotLoaded = vi.fn(async () => null);
+
+  await expect(runServiceStop({ ...createServiceRunArgs(), onNotLoaded })).rejects.toThrow(
+    "__exit__:1",
+  );
+  expectNoCalls(service.stop, onNotLoaded);
+});
+
 it("runs a requested managed stop even when the service is not loaded", async () => {
   const onNotLoaded = vi.fn(async () => ({
     result: "stopped" as const,
@@ -740,6 +769,18 @@ it("never reports recovery success after a failed post-check", async () => {
   expect(lifecycleTestRuntime.error.mock.calls).toEqual([]);
   expect(lifecycleTestRuntime.writeJson).toHaveBeenCalledOnce();
   expect(service.restart).not.toHaveBeenCalled();
+});
+
+it("includes retained service warnings in JSON uninstall output", async () => {
+  missingService();
+  const message = "The old service is still running.";
+  service.uninstall.mockImplementationOnce(async ({ warn }) => warn?.(message));
+  await runServiceUninstall({
+    ...createServiceRunArgs(),
+    stopBeforeUninstall: true,
+    assertNotLoadedAfterUninstall: true,
+  });
+  expect(readJsonLog()).toMatchObject({ result: "uninstalled", warnings: [message] });
 });
 
 const failureHint = "Run openclaw gateway status --deep to inspect the service, then retry.";

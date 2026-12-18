@@ -309,6 +309,23 @@ describe("trusted in-process Gateway session creation", () => {
     );
   });
 
+  it("retains an explicit owner scope through local and transport dispatch", async () => {
+    const params = { port: 3000 };
+    const options = { scopes: ["operator.admin" as const] };
+    await callInProcessGatewayTool("portal.open", params, options);
+    expectDispatch(
+      "portal.open",
+      params,
+      expect.objectContaining({
+        syntheticScopeMode: "exact",
+        syntheticScopes: options.scopes,
+      }),
+    );
+    mocks.hasContext = false;
+    await callInProcessGatewayTool("portal.open", params, options);
+    expect(mocks.callGatewayTool).toHaveBeenCalledWith("portal.open", {}, params, options);
+  });
+
   it("refuses creation transport before forwarding admitted operator authority", async () => {
     mocks.hasContext = false;
     await expect(

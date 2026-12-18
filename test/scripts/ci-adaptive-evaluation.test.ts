@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { evaluateAdaptiveCapture } from "../../scripts/lib/ci-adaptive-evaluation.mjs";
 import { compactTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
 
-function capture() {
+function capture(dependencyReason?: string | null) {
   const context = {
     repository: "example/project",
     revision: "a".repeat(40),
@@ -32,7 +32,8 @@ function capture() {
       complete: true,
       outcome: index === 0 ? "passed" : "failed",
       durationMs: 10,
-      dependencies: ["src/shared.ts"],
+      dependencies: index === 1 && dependencyReason !== undefined ? null : ["src/shared.ts"],
+      dependencyReason: index === 1 ? dependencyReason : undefined,
     })),
   };
   const observations = { version: 1, context, invocations: [invocation] };
@@ -122,6 +123,18 @@ describe("recorded adaptive evaluation", () => {
     expect(report.observedCompleteFileMs).toBe(10);
   });
 
+  it.each(["compiled-worker", null, "unrecognized"])(
+    "reports unavailable dependency evidence without inferring a cause (%s)",
+    (reason) => {
+      const report = evaluateAdaptiveCapture(capture(reason));
+      expect(report.dependencyCoverage).toEqual({
+        recorded: 1,
+        unavailable: 1,
+        reasons: { [reason === "compiled-worker" ? reason : "unattributed"]: 1 },
+      });
+    },
+  );
+
   it.each(["source", "invocation"])("rejects invalid %s evidence", (kind) => {
     const input = capture();
     if (kind === "source") {
@@ -143,9 +156,9 @@ describe("recorded adaptive evaluation", () => {
         "--output",
         path.join(dir, "report.json"),
       ]);
-      expect(
-        JSON.parse(readFileSync(path.join(dir, "report.json"), "utf8")).selection.failedOmitted,
-      ).toBe(1);
+      const report = JSON.parse(readFileSync(path.join(dir, "report.json"), "utf8"));
+      expect(report.selection.failedOmitted).toBe(1);
+      expect(report.dependencyCoverage).toEqual({ recorded: 2, unavailable: 0, reasons: {} });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

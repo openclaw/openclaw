@@ -68,7 +68,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   const preflight = await runDoctorConfigPreflight({
     retiredStateAdmitted: params.retiredStateAdmitted,
     stateSchemaPreparation: params.stateSchemaPreparation,
-    integrityCheck: params.options.fullIntegrityCheck ? "full" : "quick",
+    integrityCheck: params.options.integrityCheck,
     observe: false,
     invocationPurpose: "doctor",
     repairPrefixedConfig: shouldRepair,

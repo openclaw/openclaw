@@ -90,6 +90,11 @@ it.each([
               fs.copyFileSync(path.join(pluginRoot, file.name), path.join(fixtureRoot, file.name));
             }
           }
+          const profiles = path.join(pluginRoot, "model-profiles");
+          fs.cpSync(profiles, path.join(fixtureRoot, "model-profiles"), {
+            recursive: true,
+            filter: (file) => file === profiles || file.endsWith(".generated.ts"),
+          });
           const declared = readOpenRouterManifest();
           const models = declared.modelCatalog?.providers?.openrouter?.models;
           if (!models) {

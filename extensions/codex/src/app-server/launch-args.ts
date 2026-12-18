@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const CODEX_VALUE_OPTIONS = new Set([
   "-m",
@@ -128,8 +129,9 @@ export function resolveCodexPrivateLauncher(params: {
   command: string;
   args: readonly string[];
   cwd: string;
-}): { launcherArgs: string[]; nativeArgs: string[] } {
+}): { launcherArgs: string[]; launcherFiles: string[]; nativeArgs: string[] } {
   const launcherArgs: string[] = [];
+  const launcherFiles: string[] = [];
   let nativeArgs = [...params.args];
   const executable = params.command.split(/[\\/]/u).at(-1)?.toLowerCase();
   if (executable && ["node", "node.exe", "nodejs", "nodejs.exe"].includes(executable)) {
@@ -159,12 +161,15 @@ export function resolveCodexPrivateLauncher(params: {
         if (attached && !moduleOption) {
           launcherArgs.push(raw);
         } else {
-          launcherArgs.push(
-            name,
-            moduleOption
-              ? resolveNodeLauncherModule(value, normalizedName, path.resolve(params.cwd))
-              : value,
-          );
+          const argument = moduleOption
+            ? resolveNodeLauncherModule(value, normalizedName, path.resolve(params.cwd))
+            : value;
+          launcherArgs.push(name, argument);
+          if (moduleOption && path.isAbsolute(argument)) {
+            launcherFiles.push(argument);
+          } else if (moduleOption && argument.startsWith("file:")) {
+            launcherFiles.push(fileURLToPath(argument));
+          }
         }
       } else if (!attached && NODE_LAUNCH_FLAGS.has(name)) {
         launcherArgs.push(raw);
@@ -178,7 +183,9 @@ export function resolveCodexPrivateLauncher(params: {
     if (!script) {
       throw new Error("Private Codex turns require a Node wrapper script");
     }
-    launcherArgs.push(path.resolve(params.cwd, script));
+    const scriptPath = path.resolve(params.cwd, script);
+    launcherArgs.push(scriptPath);
+    launcherFiles.push(scriptPath);
     nativeArgs = params.args.slice(index + 1);
     if (!readCodexArgs(nativeArgs).some(({ name }) => name === "app-server")) {
       throw new Error(
@@ -208,7 +215,7 @@ export function resolveCodexPrivateLauncher(params: {
       "Private Codex turns cannot isolate this launcher prefix; use a Node script or a directly executable wrapper",
     );
   }
-  return { launcherArgs, nativeArgs };
+  return { launcherArgs, launcherFiles, nativeArgs };
 }
 
 export function isCodexAppServerProxyLaunch(args: readonly string[]): boolean {

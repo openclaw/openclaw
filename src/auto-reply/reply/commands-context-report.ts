@@ -19,6 +19,7 @@ import { selectModelCatalogRuntimeEntry } from "../../agents/model-catalog-view.
 import { resolveModelContextWindowProfile } from "../../agents/model-context-window.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
+import { readModelProfileReport } from "../../agents/system-prompt-profile-report.js";
 import { buildSystemPromptReport } from "../../agents/system-prompt-report.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import {
@@ -81,6 +82,34 @@ const LATEST_RUN_MAX_MESSAGES = 200;
 const LATEST_RUN_MAX_BYTES = 1024 * 1024;
 const formatBudgetTokens = (tokens: number) =>
   formatCompactTokenCount(tokens, { trimTrailingZero: true });
+
+function formatModelProfile(report: SessionSystemPromptReport, detailed: boolean): string[] {
+  if (report.source !== "run") {
+    return [];
+  }
+  const profile = report.modelProfile;
+  if (profile?.status !== "resolved") {
+    return [`Model profile: ${profile?.status ?? "unavailable"} (no selection recorded)`];
+  }
+  const lines = [`Model profile (admitted): ${profile.profileId} · ${profile.selectionSource}`];
+  if (detailed) {
+    if (profile.ancestry.length) {
+      const ancestry = profile.ancestry.map((entry) => entry.profileId).join(" → ");
+      lines.push(`Profile ancestry: ${ancestry}`);
+    }
+    for (const origin of profile.origins) {
+      const kind = origin.inherited ? `${origin.kind}, inherited` : origin.kind;
+      lines.push(`Profile origin: ${origin.field} ← ${origin.profileId} (${kind})`);
+    }
+    for (const diagnostic of profile.diagnostics) {
+      lines.push(`Profile diagnostic: ${diagnostic.profileId}: ${diagnostic.reason}`);
+    }
+    if (profile.truncated) {
+      lines.push("Profile metadata truncated.");
+    }
+  }
+  return lines;
+}
 
 function formatContextBudget(params: {
   report: SessionSystemPromptReport;
@@ -165,15 +194,20 @@ function formatContextBudget(params: {
   }
   if (report.source === "estimate") {
     lines.push("", "Estimated: no run has been recorded for this session yet.");
+  } else if (report.modelProfile) {
+    lines.push(...formatModelProfile(report, false));
   }
   lines.push("", "More: /context list · /context detail · /context map · /context json");
   return lines.join("\n");
 }
 
-function resolveRunContextReport(params: HandleCommandsParams): SessionSystemPromptReport | null {
-  const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
-  const existing = targetSessionEntry?.systemPromptReport;
-  return existing?.source === "run" ? existing : null;
+function resolveRunContextReport(
+  entry: SessionEntry | undefined,
+): SessionSystemPromptReport | null {
+  const report = entry?.systemPromptReport;
+  return report?.source === "run"
+    ? { ...report, modelProfile: readModelProfileReport(report) }
+    : null;
 }
 
 function resolveContextReportAgentId(params: HandleCommandsParams): string {
@@ -266,15 +300,10 @@ async function buildTranscriptCompactabilityLines(
   ];
 }
 
-async function resolveContextReport(
+async function estimateContextReport(
   params: HandleCommandsParams,
+  targetSessionEntry: SessionEntry | undefined,
 ): Promise<SessionSystemPromptReport> {
-  const runReport = resolveRunContextReport(params);
-  if (runReport) {
-    return runReport;
-  }
-
-  const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
   const sessionAgentId = resolveContextReportAgentId(params);
   const bootstrapMaxChars = resolveBootstrapMaxChars(params.cfg, sessionAgentId);
   const bootstrapTotalMaxChars = resolveBootstrapTotalMaxChars(params.cfg, sessionAgentId);
@@ -301,36 +330,11 @@ async function resolveContextReport(
   });
 }
 
-export async function buildContextReply(params: HandleCommandsParams): Promise<ReplyPayload> {
-  const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
-  const commandBody = params.command.commandBodyNormalized;
-  const args = commandBody.startsWith("/context ") ? commandBody.slice(8).trim() : "";
-  const sub = normalizeLowercaseStringOrEmpty(args.split(/\s+/).find(Boolean));
-
-  if (sub === "help") {
-    return {
-      text: [
-        "🧠 /context",
-        "",
-        "What counts as context (high-level), plus a breakdown mode.",
-        "",
-        "Try:",
-        "- /context        (prompt budget: where the context window is going)",
-        "- /context list   (short breakdown)",
-        "- /context detail (per-file + per-tool + per-skill + system prompt size + compactable chat history counts)",
-        "- /context map    (WinDirStat-style treemap image)",
-        "- /context json   (same, machine-readable)",
-        "",
-        "Inline shortcut = a command token inside a normal message (e.g. “hey /status”). It runs immediately (allowlisted senders only) and is stripped before the model sees the remaining text.",
-      ].join("\n"),
-    };
-  }
-
-  const model = params.model;
-  if (!model) {
-    return { text: NO_MODEL_CONFIGURED_MESSAGE };
-  }
-  const cachedContextUsageTokens = resolveFreshSessionTotalTokens(targetSessionEntry);
+async function resolveReportContextTokens(
+  params: HandleCommandsParams,
+  targetSessionEntry: SessionEntry | undefined,
+  model: string,
+): Promise<number | null> {
   const agentId = resolveContextReportAgentId(params);
   const runtime = resolveEffectiveAgentRuntime({
     cfg: params.cfg,
@@ -378,25 +382,63 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     }).contextTokens,
     allowCacheLookup: false,
   });
+  return (
+    resolveProjectedSessionContextTokens({
+      entry: targetSessionEntry,
+      provider: params.provider,
+      model,
+      agentHarnessId: runtime,
+      resolvedContextTokens: modelContext.contextTokens,
+      authoredContextTokens: modelContext.authoredContextTokens,
+    }) ?? null
+  );
+}
+
+export async function buildContextReply(params: HandleCommandsParams): Promise<ReplyPayload> {
+  const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
+  const commandBody = params.command.commandBodyNormalized;
+  const args = commandBody.startsWith("/context ") ? commandBody.slice(8).trim() : "";
+  const sub = normalizeLowercaseStringOrEmpty(args.split(/\s+/).find(Boolean));
+
+  if (sub === "help") {
+    return {
+      text: [
+        "🧠 /context",
+        "",
+        "What counts as context (high-level), plus a breakdown mode.",
+        "",
+        "Try:",
+        "- /context        (prompt budget: where the context window is going)",
+        "- /context list   (short breakdown)",
+        "- /context detail (per-file + per-tool + per-skill + system prompt size + compactable chat history counts)",
+        "- /context map    (WinDirStat-style treemap image)",
+        "- /context json   (same, machine-readable)",
+        "",
+        "Inline shortcut = a command token inside a normal message (e.g. “hey /status”). It runs immediately (allowlisted senders only) and is stripped before the model sees the remaining text.",
+      ].join("\n"),
+    };
+  }
+
+  // The recorded run can outlive its model configuration. Only estimates and
+  // current window sizing require a model that is still available.
+  const runReport = resolveRunContextReport(targetSessionEntry);
+  const model = params.model;
+  if (!model && !runReport) {
+    return { text: NO_MODEL_CONFIGURED_MESSAGE };
+  }
+  const cachedContextUsageTokens = resolveFreshSessionTotalTokens(targetSessionEntry);
   const session = {
     totalTokens: cachedContextUsageTokens ?? null,
     totalTokensFresh: targetSessionEntry ? cachedContextUsageTokens !== undefined : null,
     inputTokens: targetSessionEntry?.inputTokens ?? null,
     outputTokens: targetSessionEntry?.outputTokens ?? null,
-    contextTokens:
-      resolveProjectedSessionContextTokens({
-        entry: targetSessionEntry,
-        provider: params.provider,
-        model,
-        agentHarnessId: runtime,
-        resolvedContextTokens: modelContext.contextTokens,
-        authoredContextTokens: modelContext.authoredContextTokens,
-      }) ?? null,
+    contextTokens: model
+      ? await resolveReportContextTokens(params, targetSessionEntry, model)
+      : null,
   } as const;
 
   if (sub === "map") {
-    const report = resolveRunContextReport(params);
-    if (!report) {
+    if (!runReport) {
       return {
         text: [
           "Context treemap unavailable.",
@@ -431,11 +473,11 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
       { name: "Tool results", value: totals.toolResults },
       { name: "Summaries", value: totals.summaries },
       { name: "Other", value: totals.other },
-      { name: "Runtime context", value: report.currentTurn?.runtimeContextChars ?? 0 },
-      { name: "Model-only prompt", value: report.currentTurn?.modelOnlyPromptChars ?? 0 },
+      { name: "Runtime context", value: runReport.currentTurn?.runtimeContextChars ?? 0 },
+      { name: "Model-only prompt", value: runReport.currentTurn?.modelOnlyPromptChars ?? 0 },
     ].filter((leaf) => leaf.value > 0);
     const treemap = await renderContextTreemapPng({
-      report,
+      report: runReport,
       session: {
         cachedContextTokens: cachedContextUsageTokens ?? null,
         contextWindowTokens: session.contextTokens,
@@ -450,7 +492,7 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     };
   }
 
-  const report = await resolveContextReport(params);
+  const report = runReport ?? (await estimateContextReport(params, targetSessionEntry));
 
   if (!sub) {
     const { loadCurrentSessionCostSummary } = await import("./commands-session-cost.runtime.js");
@@ -571,6 +613,7 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     `Bootstrap max/total: ${bootstrapTotalLabel}`,
     sandboxLine,
     systemPromptLine,
+    ...formatModelProfile(report, detailed),
     ...(bootstrapWarningLines.length ? ["", ...bootstrapWarningLines] : []),
     "",
     "Injected workspace files:",

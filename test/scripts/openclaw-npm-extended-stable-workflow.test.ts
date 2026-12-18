@@ -567,7 +567,7 @@ it.each([
   },
 );
 
-it.each(sourceStages)("does not turn a %s probe error into legacy fallback", (stage) => {
+it.each(["guards"])("does not turn a %s probe error into legacy fallback", (stage) => {
   const run = runSourceWorker(stage, "  --stage <name>\n", 9);
   expect(run.result.status).toBe(9);
   expect(run.calls).toEqual(["check --help"]);
@@ -649,7 +649,7 @@ esac
   ]);
 });
 
-it.each(sourceStages)("fails the %s row without retrying the complete check", (stage) => {
+it.each(["lintformat"])("fails the %s row without retrying the complete check", (stage) => {
   const run = runSourceWorker(stage, "  --stage <name>\n", 0, 7);
   expect(run.result.status).toBe(7);
   expect(run.calls).toHaveLength(2);

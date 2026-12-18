@@ -18,6 +18,7 @@ export type TrustedSessionCreation = Partial<AgentRuntimeSessionSpawnContext> & 
   sandbox?: "required";
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   requesterSessionKey?: string;
+  applyAgentPermissionDefault?: true;
   unclaimedLabel?: true;
   childSessionPublication?: import("../channels/message-access/child-session-publication.js").ChildSessionPublication;
 };

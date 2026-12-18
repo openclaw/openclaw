@@ -596,6 +596,79 @@ function wirePayloads(events: readonly TraceEvent[], method: string) {
 
 describe("slack delivery trace goldens", () => {
   const store = createSlackSessionStoreFixture("slack-progress-clarification-");
+  it("keeps the human opener when first handling a long group DM thread", async () => {
+    const channel = "G0OPENER";
+    const root = {
+      type: "message",
+      user: "U0OPENERHUMAN",
+      text:
+        "The opening post contains the decision for this discussion. ".repeat(3) +
+        "MPIM-OPENER-C7A92",
+      ts: "1767225600.000001",
+    };
+    const replies = Array.from({ length: 21 }, (_, index) => ({
+      type: "message",
+      user: USER_ID,
+      text: `Discussion reply ${index + 1}`,
+      ts: `1767225601.${String(index + 1).padStart(6, "0")}`,
+      thread_ts: root.ts,
+    }));
+    const { client } = createSlackHttpRecorder();
+    traceState.client = client as unknown as Record<string, unknown>;
+    vi.spyOn(client.conversations, "replies").mockImplementation(async (params) => ({
+      ok: true,
+      messages: params.limit === 1 ? [root] : [root, ...replies],
+      has_more: false,
+      response_metadata: { next_cursor: "" },
+    }));
+    const ingress = createSlackSystemEventTestHarness();
+    const ctx = createInboundSlackTestContext({
+      app: Object.assign(ingress.ctx.app, { client }),
+      cfg: {
+        session: { store: store.makeTmpStorePath().storePath },
+        messages: { ackReactionScope: "off", inbound: { debounceMs: 0 } },
+        channels: { slack: { dm: { groupEnabled: true, groupChannels: [channel] } } },
+      },
+    });
+    ctx.historyLimit = 50;
+    ctx.botUserId = "U0OPENERBOT";
+    ctx.botId = "B0OPENERBOT";
+    ctx.readRuntimeContext = async () => ctx;
+    ctx.isRuntimePolicyCurrent = () => true;
+    ctx.resolveChannelName = async () => ({ name: "opener-test", type: "mpim" });
+    ctx.resolveUserName = async (id) => ({ name: id });
+    const handle = createSlackMessageHandler({ ctx });
+    registerSlackMessageEvents({
+      ctx,
+      handleSlackMessage: (event, opts) => handle(event, { ...opts, awaitDispatch: true }),
+    });
+    traceState.scriptTurn = async (turn) => {
+      await turn.replyOptions?.turnAdoptionLifecycle?.onAdopted();
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    };
+    const send = (event: typeof root & { thread_ts?: string }) =>
+      ingress.getHandler("message")!({
+        body: { api_app_id: "A1", team_id: "T1" },
+        event: { channel, channel_type: "mpim", ...event },
+      });
+    await send({
+      type: "message",
+      user: USER_ID,
+      text: "<@U0OPENERBOT> What code ends the opening post?",
+      ts: "1767225602.000001",
+      thread_ts: root.ts,
+    });
+    const context = traceState.turn?.ctxPayload;
+    expect(context?.ChatType).toBe("group");
+    expect(context?.ThreadHistoryBody).toContain(root.text);
+    expect(context?.ThreadHistoryBody?.match(/MPIM-OPENER-C7A92/g)).toHaveLength(1);
+    expect(context?.ThreadHistoryBody).toContain(`${root.user} (user)`);
+    expect(context?.ThreadHistoryBody?.match(/Discussion reply \d+/g)).toHaveLength(20);
+    for (const reply of replies.slice(1)) {
+      expect(context?.ThreadHistoryBody).toContain(reply.text);
+    }
+  });
+
   const cases = [
     { channelType: "channel", progress: { style: "compact" }, replyToMode: "off" },
     { channelType: "channel", progress: { style: "card", toolProgress: true }, replyToMode: "off" },

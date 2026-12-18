@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type TSchema } from "typebox";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
@@ -389,39 +390,6 @@ export function createVideoGenerateTool(
             const primaryModelRef = parseVideoGenerationModelRef(
               videoGenerationModelConfig.primary,
             );
-            const requestKey = buildMediaGenerationRequestKey({
-              tool: "video_generate",
-              prompt,
-              provider:
-                selectedProvider?.id ?? explicitModelRef?.provider ?? primaryModelRef?.provider,
-              model:
-                model !== undefined
-                  ? (explicitModelRef?.model ?? model)
-                  : (primaryModelRef?.model ??
-                    videoGenerationModelConfig.primary ??
-                    selectedProvider?.defaultModel),
-              size,
-              aspectRatio,
-              resolution,
-              durationSeconds,
-              audio,
-              watermark,
-              filename,
-              providerOptions,
-              imageInputs: references.image.inputs,
-              imageRoles: references.image.roles,
-              videoInputs: references.video.inputs,
-              videoRoles: references.video.roles,
-              audioInputs: references.audio.inputs,
-              audioRoles: references.audio.roles,
-            });
-            const duplicateGuardResult = await createVideoGenerateDuplicateGuardResult(
-              options?.agentSessionKey,
-              { prompt, requestKey, agentId: options?.requesterAgentId },
-            );
-            if (duplicateGuardResult) {
-              return { kind: "result" as const, result: duplicateGuardResult };
-            }
             signal?.throwIfAborted();
             acquired?.assertOpen();
             const loadReferences = async (expectedKind: keyof typeof references) => {
@@ -457,6 +425,50 @@ export function createVideoGenerateTool(
             const loadedReferenceImages = await loadReferences("image");
             const loadedReferenceVideos = await loadReferences("video");
             const loadedReferenceAudios = await loadReferences("audio");
+            const requestKey = buildMediaGenerationRequestKey({
+              tool: "video_generate",
+              prompt,
+              provider:
+                selectedProvider?.id ?? explicitModelRef?.provider ?? primaryModelRef?.provider,
+              model:
+                model !== undefined
+                  ? (explicitModelRef?.model ?? model)
+                  : (primaryModelRef?.model ??
+                    videoGenerationModelConfig.primary ??
+                    selectedProvider?.defaultModel),
+              size,
+              aspectRatio,
+              resolution,
+              durationSeconds,
+              audio,
+              watermark,
+              filename,
+              providerOptions,
+              imageInputs: references.image.inputs,
+              imageRoles: references.image.roles,
+              videoInputs: references.video.inputs,
+              videoRoles: references.video.roles,
+              audioInputs: references.audio.inputs,
+              audioRoles: references.audio.roles,
+              referenceContents: [
+                ...loadedReferenceImages,
+                ...loadedReferenceVideos,
+                ...loadedReferenceAudios,
+              ].map(({ source }) =>
+                source.buffer
+                  ? createHash("sha256").update(source.buffer).digest("hex")
+                  : undefined,
+              ),
+            });
+            const duplicateGuardResult = await createVideoGenerateDuplicateGuardResult(
+              options?.agentSessionKey,
+              { prompt, requestKey, agentId: options?.requesterAgentId },
+            );
+            if (duplicateGuardResult) {
+              return { kind: "result" as const, result: duplicateGuardResult };
+            }
+            signal?.throwIfAborted();
+            acquired?.assertOpen();
             return {
               kind: "task" as const,
               params: {

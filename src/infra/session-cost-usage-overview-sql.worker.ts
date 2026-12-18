@@ -4,6 +4,10 @@ import {
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
+import {
+  parseSessionEntryJson,
+  selectSessionEntryRows,
+} from "../config/sessions/session-accessor.sqlite-status.js";
 import { admitCanonicalSessionEntry } from "../config/sessions/session-entry-json.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -11,12 +15,16 @@ import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { usageCreatorKey } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar, type UsageCalendar } from "../shared/usage-calendar.js";
+import { rankUsageOverviewPageRows } from "../shared/usage-overview.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
+  hasSessionUsageIndex,
   hasSessionUsageTables,
   SESSION_NODE_USAGE_FACT_FIELDS,
+  SESSION_NODE_USAGE_RESTRICTED_INDEX,
   sessionNodeUsageFactsQuery,
+  sessionNodeUsageRestrictedQuery,
   type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
@@ -32,11 +40,18 @@ import {
   sqliteStringSetEntries,
 } from "./kysely-sync.js";
 import {
+  createUsageArchiveIndex,
+  matchesUsageArchiveSource,
+} from "./session-cost-usage-collection.js";
+import {
   createUsageOverviewBatchBuilder,
   type UsageOverviewBatch,
 } from "./session-cost-usage-overview-batch.js";
 import {
+  readSessionUsageArchiveUpdatesInDatabase,
   readSessionUsageGroupedRowsInDatabase,
+  readSessionUsageSourceCheckpointsInDatabase,
+  readUsageFileKeysInRange,
   type SessionUsageGroupedRows,
   type SessionUsageSourceSelection,
 } from "./session-cost-usage-partitions.worker.js";
@@ -46,16 +61,22 @@ import {
   QUARTER_MS,
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
-import { USAGE_COST_ROLLUP_FACTS_PREFIXES } from "./session-cost-usage-rollup-codec.js";
+import {
+  decodeUsageCostRollupFacts,
+  matchesUsageJsonlCheckpoint,
+  USAGE_COST_ROLLUP_FACTS_PREFIXES,
+} from "./session-cost-usage-rollup-codec.js";
 import {
   TOTAL_COLUMNS,
   UNTIMESTAMPED_USAGE_QUARTER,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import type { UsageDailyBucket } from "./session-cost-usage.types.js";
+import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-usage.types.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
-type OverviewDatabase = UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">;
+type OverviewDatabase = UsageTablesDatabase &
+  Pick<DB, "session_windows" | "session_nodes" | "session_entry_snapshots">;
 
 export type UsageOverviewSqlCreator = {
   actor: string | null;
@@ -68,6 +89,7 @@ export type UsageOverviewSqlFile = {
   sessionFile: string;
   sessionId?: string;
   mtimeMs: number;
+  observed?: UsageCostTranscriptFile;
 };
 
 export type UsageOverviewSqlViewer = {
@@ -92,6 +114,7 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
 }
 
 type UsageOverviewSqlReport = {
+  creatorScoped?: boolean;
   population: number;
   instances: number;
   pending: number;
@@ -128,7 +151,9 @@ type UsageOverviewSqlReport = {
   filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
   page: UsageOverviewSqlPageRow[];
   matched?: UsageOverviewSqlMatched;
-  pageHistoryElsewhere: Array<{ sessionKey: string; sessionId: string }>;
+  entries: Record<string, { entry: SessionEntry; sessionFile: string; hasContext: boolean }>;
+  families?: Record<string, string[]>;
+  rangeKeys: string[];
   refresh: string[];
   refreshFiles: string[];
 };
@@ -180,36 +205,121 @@ function decodeOverviewEntry(facts: string): OverviewEntry {
   return admitCanonicalSessionEntry(decodeSessionNodeUsageFacts(facts));
 }
 
-function readOverviewEntries(db: EngineConnection, ids: Set<string>) {
-  const entries = new Map<string, string>();
+type OverviewEntries = {
+  keys: () => IterableIterator<string>;
+  has: (key: string) => boolean;
+  get: (key: string) => OverviewEntry;
+  sessionId: (key: string) => string;
+};
+
+function readOverviewEntries(db: EngineConnection, ids: ReadonlySet<string>) {
+  const stored = new Map<string, string | OverviewEntry>();
   const history = new Set<string>();
-  for (const row of iterateStatement(db, sessionNodeUsageFactsQuery("history"))) {
+  const sessionIds = new Map<string, string>();
+  const related = new Set<string>();
+  for (const row of iterateStatement(db, sessionNodeUsageFactsQuery(db, [...ids], true))) {
+    if (!row.history) {
+      stored.set(row.session_key, row.facts);
+      sessionIds.set(row.session_key, row.session_id);
+      continue;
+    }
     try {
       const entry = decodeOverviewEntry(row.facts);
       for (const id of entry.usageFamilySessionIds ?? []) {
-        ids.add(id);
+        if (!ids.has(id)) {
+          related.add(id);
+        }
       }
       history.add(row.session_key);
-      entries.set(row.session_key, row.facts);
+      stored.set(row.session_key, entry);
     } catch {
       continue;
     }
   }
-  for (const row of iterateStatement(db, sessionNodeUsageFactsQuery([...ids]))) {
-    entries.set(row.session_key, row.facts);
+  if (related.size) {
+    for (const row of iterateStatement(db, sessionNodeUsageFactsQuery(db, [...related]))) {
+      if (!stored.has(row.session_key)) {
+        stored.set(row.session_key, row.facts);
+        sessionIds.set(row.session_key, row.session_id);
+      }
+    }
   }
+  const entries: OverviewEntries = {
+    keys: () => stored.keys(),
+    has: (key) => stored.has(key),
+    get: (key) => {
+      const value = stored.get(key)!;
+      if (typeof value !== "string") {
+        return value;
+      }
+      const entry = decodeOverviewEntry(value);
+      stored.set(key, entry);
+      return entry;
+    },
+    sessionId: (key) => {
+      const value = stored.get(key)!;
+      return typeof value === "string" ? sessionIds.get(key)! : value.sessionId;
+    },
+  };
   return { entries, history };
 }
 
 function readVisibleOverviewKeys(
   db: EngineConnection,
-  stored: ReadonlyMap<string, string>,
+  stored: OverviewEntries,
   viewer: UsageOverviewSqlViewer,
 ): Set<string> {
   const creatorIds = new Set(viewer.creatorIds);
   const keys = [...stored.keys()].filter((key) => !isIncognitoSessionKey(key));
+  const visible = new Set<string>();
+  const includeIfVisible = (sessionKey: string, shared: number, member: number) => {
+    if (viewer.sessionCap !== "none" && member === 1 && shared === 1) {
+      visible.add(sessionKey);
+      return;
+    }
+    const creator = sessionCreatorProfileId(stored.get(sessionKey).createdActor);
+    if (creator !== undefined && creatorIds.has(creator)) {
+      visible.add(sessionKey);
+    }
+  };
+  if (hasSessionUsageIndex(db, SESSION_NODE_USAGE_RESTRICTED_INDEX)) {
+    const draftKeys = new Set<string>();
+    const incognitoKeys = new Set<string>();
+    for (const row of iterateStatement(db, sessionNodeUsageRestrictedQuery(db, keys))) {
+      if (row.kind === 2) {
+        incognitoKeys.add(row.session_key);
+      } else if (row.kind === 1) {
+        draftKeys.add(row.session_key);
+      }
+    }
+    let memberKeys: Set<string> | undefined;
+    if (viewer.sessionCap === "invited") {
+      memberKeys = new Set<string>();
+      if (viewer.creatorIds.length > 0 && keys.length > 0) {
+        const query = /* kysely-allow-raw: scoped membership lookup using the identity index. */ sql<{
+          session_key: string;
+        }>`SELECT session_key FROM session_members
+          WHERE identity_id IN ${sqliteStringSet(viewer.creatorIds)}
+            AND session_key IN ${sqliteStringSet(keys)}`;
+        for (const row of iterateStatement(db, query)) {
+          memberKeys.add(row.session_key);
+        }
+      }
+    }
+    for (const key of keys) {
+      if (incognitoKeys.has(key)) {
+        continue;
+      }
+      includeIfVisible(
+        key,
+        draftKeys.has(key) ? 0 : 1,
+        memberKeys === undefined || memberKeys.has(key) ? 1 : 0,
+      );
+    }
+    return visible;
+  }
   const entry = expressionBuilder<{ n: DB["session_nodes"] }, "n">().ref("n.entry_json");
-  const rows = iterateStatement(
+  for (const row of iterateStatement(
     db,
     /* kysely-allow-raw: visibility facts of the range's session rows, by primary key. */
     sql<{ session_key: string; shared: number; member: number }>`SELECT n.session_key,
@@ -221,41 +331,30 @@ function readVisibleOverviewKeys(
       } AS member
       FROM session_nodes n WHERE n.session_key IN ${sqliteStringSet(keys)}
         AND ${jsonType(db, entry, ["incognito"])} IS NOT 'true'`,
-  );
-  const visible = new Set<string>();
-  for (const row of rows) {
-    if (viewer.sessionCap !== "none" && row.member === 1 && row.shared === 1) {
-      visible.add(row.session_key);
-      continue;
-    }
-    const creator = sessionCreatorProfileId(
-      decodeOverviewEntry(stored.get(row.session_key)!).createdActor,
-    );
-    if (creator !== undefined && creatorIds.has(creator)) {
-      visible.add(row.session_key);
-    }
+  )) {
+    includeIfVisible(row.session_key, row.shared, row.member);
   }
   return visible;
 }
 
 function overviewOwnerKeys(
-  stored: ReadonlyMap<string, string>,
+  stored: OverviewEntries,
   history: ReadonlySet<string>,
   visible?: ReadonlySet<string>,
 ) {
   const current = new Map<string, string>();
   const aliases = new Map<string, string[]>();
-  const entry = (key: string) => decodeOverviewEntry(stored.get(key)!);
+  const entry = stored.get;
   const resolve = (keys: string[], id: string) =>
     resolvePreferredSessionKeyForSessionIdMatches(
       keys.map((key) => [key, entry(key)]),
       id,
     );
-  for (const [key, facts] of stored) {
+  for (const key of stored.keys()) {
     if (visible && !visible.has(key)) {
       continue;
     }
-    const { sessionId } = decodeSessionNodeUsageFacts(facts);
+    const sessionId = stored.sessionId(key);
     if (!sessionId) {
       continue;
     }
@@ -298,6 +397,128 @@ function overviewOwnerKeys(
     }
   }
   return { current, historical };
+}
+
+function readUsageFileChanges(
+  db: EngineConnection,
+  visible: readonly UsageCostTranscriptFile[],
+  covered: readonly UsageOverviewSqlFile[],
+  older: readonly UsageOverviewSqlFile[],
+  startMs: number,
+) {
+  const changed = new Set<string>();
+  const excluded = new Set(covered.map((file) => file.rollupKey));
+  const archiveIndex = createUsageArchiveIndex([
+    ...visible.map((file) => [file.filePath, file] as const),
+    ...[...covered, ...older].flatMap((file) =>
+      file.observed ? [[file.rollupKey, file.observed] as const] : [],
+    ),
+  ]);
+  const updates = archiveIndex
+    ? readSessionUsageArchiveUpdatesInDatabase(db, archiveIndex.currentKey)
+    : undefined;
+  const olderKeys = new Set(older.map((file) => file.rollupKey));
+  const predecessors = new Map<string, string>();
+  if (archiveIndex && updates && olderKeys.size) {
+    for (const key of updates.keys()) {
+      const primary = archiveIndex.currentKey(key);
+      if (primary && primary !== key && olderKeys.has(primary)) {
+        predecessors.set(key, primary);
+      }
+    }
+  }
+  const candidates = new Set<string>();
+  for (const key of readUsageFileKeysInRange(db, [...olderKeys, ...predecessors.keys()], startMs)) {
+    candidates.add(predecessors.get(key) ?? key);
+  }
+  const files = [
+    ...visible,
+    ...older.flatMap((file) =>
+      file.observed && candidates.has(file.rollupKey) ? [file.observed] : [],
+    ),
+  ];
+  const retained = new Map<string, string>();
+  const olderRefresh = new Set<string>();
+  if (!files.length && !covered.length && !older.length) {
+    return { changedFiles: [], excludedFiles: [], retained, olderRefresh, candidates };
+  }
+  const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
+    db,
+    files.map((file) => file.filePath),
+  );
+  const counted = new Set<string>();
+  const selectedUpdates = new Map<string, number>();
+  for (const file of files) {
+    const row = checkpoints?.get(file.filePath);
+    if (!row) {
+      continue;
+    }
+    const checkpoint = decodeUsageCostRollupFacts(
+      row.rollupFacts,
+      row.updatedAt,
+      row.pricingFingerprint,
+    )?.checkpoint;
+    if (checkpoint?.kind !== "jsonl" || !matchesUsageJsonlCheckpoint(checkpoint, file)) {
+      changed.add(file.filePath);
+    }
+    if (row.factsValid) {
+      counted.add(file.filePath);
+      if (
+        updates?.size &&
+        checkpoint?.kind === "jsonl" &&
+        matchesUsageArchiveSource(checkpoint, file)
+      ) {
+        selectedUpdates.set(file.filePath, row.updatedAt);
+      }
+    }
+  }
+  // Old files have no page row. Their matching checkpoints can still have in-range charges.
+  for (const key of candidates) {
+    if (changed.has(key) || !counted.has(key)) {
+      excluded.add(key);
+      olderRefresh.add(key);
+    }
+  }
+  if (archiveIndex && updates) {
+    const pending = new Map<string, string>();
+    for (const [key, updatedAt] of updates) {
+      const primary = archiveIndex.currentKey(key);
+      if (!primary || primary === key) {
+        continue;
+      }
+      excluded.add(key);
+      if (excluded.has(primary)) {
+        continue;
+      }
+      pending.set(key, primary);
+      archiveIndex.remember(key, updatedAt);
+    }
+    if (pending.size) {
+      const previous = readSessionUsageSourceCheckpointsInDatabase(db, [...pending.keys()], {
+        includeFacts: false,
+      });
+      for (const primary of new Set(pending.values())) {
+        const kept = archiveIndex
+          .recoveryKeys(primary, selectedUpdates.get(primary))
+          .find((key) => (key === primary ? counted.has(key) : previous?.get(key)?.factsValid));
+        if (kept) {
+          if (kept !== primary) {
+            retained.set(primary, kept);
+            excluded.add(primary);
+            excluded.delete(kept);
+          }
+          changed.add(kept);
+        }
+      }
+    }
+  }
+  return {
+    changedFiles: [...changed],
+    excludedFiles: [...excluded],
+    retained,
+    olderRefresh,
+    candidates,
+  };
 }
 
 function readUsageOverviewSqlInDatabase(
@@ -369,7 +590,7 @@ function readUsageOverviewSqlInDatabase(
     ids.add(source.session_id);
   }
   const { entries: storedFacts, history } = readOverviewEntries(db, ids);
-  const entryOf = (key: string) => decodeOverviewEntry(storedFacts.get(key)!);
+  const entryOf = storedFacts.get;
   const everyOwner = overviewOwnerKeys(storedFacts, history);
   const visible = params.viewer && readVisibleOverviewKeys(db, storedFacts, params.viewer);
   const visibleOwner = visible ? overviewOwnerKeys(storedFacts, history, visible) : everyOwner;
@@ -405,17 +626,22 @@ function readUsageOverviewSqlInDatabase(
           sql`SELECT value FROM ${sqliteStringSet(fileIds)} WHERE value IN (SELECT session_id FROM session_windows)`,
         ).map((row) => row.value)),
   ]);
-  const files = params.files.filter((file) => !file.sessionId || !covered.has(file.sessionId));
-  const coveredFiles = params.files.flatMap((file) =>
-    file.sessionId && covered.has(file.sessionId) ? [file.rollupKey] : [],
+  const coveredByStore = (file: UsageOverviewSqlFile) =>
+    file.sessionId !== undefined && covered.has(file.sessionId);
+  const files = params.files.filter(
+    (file) => !coveredByStore(file) && file.mtimeMs >= params.startMs,
   );
-  const ownerRowOf = (sessionId: string | null | undefined) => {
+  const coveredFiles = params.files.filter(coveredByStore);
+  const olderFiles = params.files.filter(
+    (file) => !coveredByStore(file) && file.mtimeMs < params.startMs,
+  );
+  const ownerRowOf = (sessionId: string | null | undefined, rowFor = rowOf) => {
     if (!sessionId) {
       return undefined;
     }
     const owner = ownerOf(sessionId);
     if (owner) {
-      return rowOf(owner);
+      return rowFor(owner);
     }
     return ownerOf(sessionId, everyOwner) !== undefined ? null : undefined;
   };
@@ -424,7 +650,7 @@ function readUsageOverviewSqlInDatabase(
   if (params.grouping === "family") {
     for (const [rowId, key] of rowKeys.entries()) {
       if (!ownerless.has(rowId)) {
-        memberRows.set(decodeSessionNodeUsageFacts(storedFacts.get(key)!).sessionId, rowId);
+        memberRows.set(storedFacts.sessionId(key), rowId);
       }
     }
   }
@@ -463,11 +689,11 @@ function readUsageOverviewSqlInDatabase(
     const updatedAt = entry?.updatedAt ?? windowMtimes.get(unowned!)!;
     rowCreators[rowId] = creatorId;
     rowUpdatedAt[rowId] = updatedAt;
-    if (!creatorKept[creatorId]) {
+    if (!params.page.creatorsOnly && !creatorKept[creatorId]) {
       dropped.add(rowId);
       continue;
     }
-    if (!entry) {
+    if (!entry || params.page.creatorsOnly) {
       rowAttributes.push(`${rowId}:${updatedAt}::${creatorId}`);
       continue;
     }
@@ -493,6 +719,17 @@ function readUsageOverviewSqlInDatabase(
   const keptStart = rowKeys.length;
   let nextRow = keptStart;
   const viewerIds = params.viewer && new Set(params.viewer.creatorIds);
+  const keptCreatorRow = (creatorId: number) => {
+    const rowId = nextRow++;
+    rowCreators[rowId] = creatorId;
+    rowUpdatedAt[rowId] = 0;
+    if (params.page.creatorsOnly || creatorKept[creatorId]) {
+      rowAttributes.push(`${rowId}:0::${creatorId}`);
+    } else {
+      dropped.add(rowId);
+    }
+    return rowId;
+  };
   const keptRow = (facts: KeptFacts) => {
     if (
       viewerIds &&
@@ -509,43 +746,74 @@ function readUsageOverviewSqlInDatabase(
     ) {
       return null;
     }
-    const rowId = nextRow++;
-    const creatorId = creatorFor({ createdActor: keptActor(facts) });
-    rowCreators[rowId] = creatorId;
-    rowUpdatedAt[rowId] = 0;
-    if (creatorKept[creatorId]) {
-      rowAttributes.push(`${rowId}:0::${creatorId}`);
-    } else {
-      dropped.add(rowId);
-    }
-    return rowId;
+    return keptCreatorRow(creatorFor({ createdActor: keptActor(facts) }));
   };
-  const memberRowIds = new Set(memberRows.values());
+  const memberRowIds = params.page.creatorsOnly ? undefined : new Set(memberRows.values());
   const keptMembers: string[] = [];
   for (const [index, source] of keptSources.entries()) {
     const rowId = keptSourceRows[index] === undefined ? keptRow(source) : keptSourceRows[index];
     if (rowId !== null) {
-      memberRowIds.add(rowId);
+      memberRowIds?.add(rowId);
       if (!dropped.has(rowId)) {
         keptMembers.push(`${rowId}:${source.source_id}`);
       }
     }
   }
-  const fileMembers: string[] = [];
+  const visibleFiles: { rowId: number; index: number }[] = [];
+  const observedFiles: UsageCostTranscriptFile[] = [];
   for (const [index, file] of files.entries()) {
     const rowId =
       fileRows[index] === undefined
         ? keptRow({ created_actor_type: null, created_actor_id: null, private: 1 })
         : fileRows[index];
     if (rowId !== null) {
-      memberRowIds.add(rowId);
+      memberRowIds?.add(rowId);
       if (!dropped.has(rowId)) {
-        fileMembers.push(`${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${file.rollupKey}`);
+        visibleFiles.push({ rowId, index });
+        if (file.observed) {
+          observedFiles.push(file.observed);
+        }
       }
     }
   }
+  const { changedFiles, excludedFiles, retained, olderRefresh, candidates } = readUsageFileChanges(
+    db,
+    observedFiles,
+    coveredFiles,
+    olderFiles,
+    usageFrom,
+  );
+  const refreshFiles: string[] = [];
+  // A restored file can contribute to the filtered totals without adding a live page row.
+  for (const file of olderFiles) {
+    if (!candidates.has(file.rollupKey)) {
+      continue;
+    }
+    const owner = ownerRowOf(file.sessionId, (key) => keptCreatorRow(creatorFor(entryOf(key))));
+    const rowId =
+      owner === undefined
+        ? keptRow({ created_actor_type: null, created_actor_id: null, private: 1 })
+        : owner;
+    if (rowId === null || dropped.has(rowId)) {
+      continue;
+    }
+    if (olderRefresh.has(file.rollupKey)) {
+      if (!params.page.creatorsOnly) {
+        refreshFiles.push(file.sessionFile);
+      }
+    } else {
+      memberRowIds?.add(rowId);
+      visibleFiles.push({ rowId, index: files.length });
+      files.push(file);
+    }
+  }
+  const fileMembers = visibleFiles.map(({ rowId, index }) => {
+    const file = files[index]!;
+    const key = retained.get(file.rollupKey) ?? file.rollupKey;
+    return `${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${key}`;
+  });
   const options = new Map<number, { sessions: number; latest: number }>();
-  for (const rowId of memberRowIds) {
+  for (const rowId of memberRowIds ?? []) {
     const creatorId = rowCreators[rowId]!;
     const option = options.get(creatorId) ?? { sessions: 0, latest: 0 };
     option.sessions += 1;
@@ -617,7 +885,7 @@ function readUsageOverviewSqlInDatabase(
     sql`${parts.kind} AS kind, ${parts.k1 ?? sql`NULL`} AS k1, ${parts.k2 ?? sql`NULL`} AS k2, ${parts.k3 ?? sql`NULL`} AS k3, ${parts.k4 ?? sql`NULL`} AS k4, ${parts.num ?? sql`NULL`} AS num, ${parts.rest ?? sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`}, ${parts.totals ?? sql.join(TOTAL_COLUMNS.map((name) => sql`0 AS ${ref(name)}`))}`;
   const missingCount = sql`sum(miss.n) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`;
   const creator = sql`ps.creator_id`;
-  const counted = sql`(ps.state < 2 AND (ps.first_at IS NOT NULL OR ps.messages > 0))`;
+  const counted = sql`(ps.state < 2 AND (ps.active_days <> '' OR ps.messages > 0))`;
   const duration = sql`(ps.last_at - ps.first_at)`;
   const live = sql`ps.row_id < ${keptStart}`;
   const pageMetric = {
@@ -668,21 +936,40 @@ function readUsageOverviewSqlInDatabase(
       kinds.map((kind) => sql`SELECT ${kind} AS kind`),
       sql` UNION ALL `,
     )}) g`;
-  const attributionGroups = sql`
+  const creatorTotals = params.page.creatorsOnly
+    ? sql`
 UNION ALL SELECT ${columns({
-    kind: prefixed(sql`g.kind`),
-    k1: sql`CASE g.kind WHEN 'channel' THEN ps.channel ELSE ${creator} END`,
-    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, CASE g.kind WHEN 'creator' THEN sum(${counted}) ELSE 0 END AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
-    totals: totals("ps"),
-  })} FROM ps${prefixes}${grain(["channel", "creator"])}
+        kind: "creator",
+        k1: sql`c.creator_id`,
+        rest: sql`c.sessions, c.cached, c.counted, 0 AS pending, c.latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+        totals: totals("rdays"),
+      })} FROM (
+    SELECT ps.creator_id, count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, max(ps.updated_at) AS latest
+    FROM ps GROUP BY ps.creator_id
+  ) c LEFT JOIN rdays ON rdays.creator_id = c.creator_id GROUP BY c.creator_id
+UNION ALL SELECT ${columns({
+        kind: "creator-day",
+        k1: sql`rdays.creator_id`,
+        num: sql`rdays.day`,
+        rest: sql`0 AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+        totals: sql.join(TOTAL_COLUMNS.map((name) => ref(name, "rdays"))),
+      })} FROM rdays WHERE rdays.day IS NOT NULL`
+    : sql`
+UNION ALL SELECT ${columns({
+        kind: prefixed(sql`g.kind`),
+        k1: sql`CASE g.kind WHEN 'channel' THEN ps.channel ELSE ${creator} END`,
+        rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, CASE g.kind WHEN 'creator' THEN sum(${counted}) ELSE 0 END AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+        totals: totals("ps"),
+      })} FROM ps${prefixes}${grain(["channel", "creator"])}
   WHERE ${admitted} AND (g.kind = 'creator' OR ps.channel IS NOT NULL)
   GROUP BY ${byPrefix}g.kind, 2
 UNION ALL SELECT ${columns({
-    kind: prefixed("creator-day"),
-    k1: creator,
-    num: sql`rdays.day`,
-    totals: totals("rdays"),
-  })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id${prefixes} WHERE ${admitted} AND rdays.day IS NOT NULL GROUP BY ${byPrefix}${creator}, rdays.day
+        kind: prefixed("creator-day"),
+        k1: creator,
+        num: sql`rdays.day`,
+        totals: totals("rdays"),
+      })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id${prefixes} WHERE ${admitted} AND rdays.day IS NOT NULL GROUP BY ${byPrefix}${creator}, rdays.day`;
+  const attributionGroups = sql`${creatorTotals}
 UNION ALL SELECT ${columns({
     kind: prefixed("creator-activity"),
     k1: creator,
@@ -696,6 +983,7 @@ UNION ALL SELECT ${columns({
     rest: missingCount,
   })} FROM miss JOIN ps ON ps.row_id = miss.row_id${prefixes}${grain(["channel-missing", "creator-missing", "creator-day-missing"])}
   WHERE ${admitted} AND (g.kind <> 'channel-missing' OR ps.channel IS NOT NULL)
+    ${params.page.creatorsOnly ? sql`AND EXISTS (SELECT 1 FROM rdays WHERE missing_cost_entries > 0)` : sql``}
   GROUP BY ${byPrefix}g.kind, 2, 6, miss.label`;
   const summaryRest = sql`sum(CASE WHEN ps.state < 2 THEN ps.messages END) AS messages,
       sum(CASE WHEN ps.state < 2 THEN ps.errors END) AS errors,
@@ -736,6 +1024,17 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
           sql`NULL AS ${/* kysely-allow-raw: literal usage table column names of this statement. */ sql.ref(name)}`,
       ),
     )} LIMIT 0`;
+  const activityCreators =
+    params.page.creatorsOnly && keptKeys
+      ? sqliteStringSet(creatorKept.flatMap((keep, id) => (keep ? [String(id)] : [])))
+      : undefined;
+  const scoped = sql`EXISTS (SELECT 1 FROM pop WHERE state > 0)`;
+  const activityFilter = activityCreators
+    ? sql` AND (NOT ${scoped} OR ps.creator_id IN ${activityCreators})`
+    : sql``;
+  const ownedPopulation = activityCreators
+    ? sql`SELECT row_id FROM rowattr WHERE creator_id IN ${activityCreators}`
+    : undefined;
   const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
     hasRows
       ? sql``
@@ -813,10 +1112,32 @@ pop AS MATERIALIZED (
   FROM kmem k JOIN session_usage_sources s ON s.source_id = k.source_id
   UNION ALL
   SELECT f.row_id, NULL, f.mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2 ELSE 0 END,
+    CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2
+      ${changedFiles.length ? sql`WHEN f.rollup_key IN ${sqliteStringSet(changedFiles)} THEN 1` : sql``}
+      ELSE 0 END,
     coalesce(s.scanned_at, 0), f.file_idx
   FROM fmem f LEFT JOIN session_usage_sources s ON s.rollup_key = f.rollup_key
 ),
+${
+  params.page.creatorsOnly
+    ? sql`
+rdays AS MATERIALIZED (
+  SELECT a.creator_id, ${day} AS day, ${totals("q")}
+  FROM pop JOIN rowattr a ON a.row_id = pop.row_id
+  CROSS JOIN session_usage_quarters q ON q.source_id = pop.source_id
+  WHERE pop.state < 2 AND ${quarterRange}
+  GROUP BY a.creator_id, day
+),
+ps AS MATERIALIZED (
+  SELECT p.row_id, a.updated_at, a.channel, a.creator_id,
+    max(p.state) AS state, max(p.scanned_at) AS scanned_at,
+    ${params.includeUntimestamped ? sql`sum(q.messages_total)` : sql`0`} AS messages,
+    coalesce(group_concat(DISTINCT ${day} ORDER BY ${day}), '') AS active_days
+  FROM pop p JOIN rowattr a ON a.row_id = p.row_id
+  LEFT JOIN session_usage_quarters q ON p.state < 2 AND q.source_id = p.source_id AND ${quarterRange}
+  GROUP BY p.row_id
+),`
+    : sql`
 rdays AS MATERIALIZED (
   SELECT pop.row_id, ${day} AS day, ${totals("q")},
     sum(q.messages_total) AS messages, sum(q.errors) AS errors,
@@ -849,7 +1170,8 @@ bound AS MATERIALIZED (
   SELECT ${pageMetric} AS metric, ps.updated_at, t.tie FROM ps JOIN tie t ON t.row_id = ps.row_id
   WHERE ${live} ORDER BY 1 ${pageOrder}, 2 ${pageOrder}, 3 ${pageOrder}
   LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
-),
+),`
+}
 -- CROSS JOIN keeps the population outer: each source seeks its model rows by primary key,
 -- never a scan of every stored model row.
 models AS MATERIALIZED (
@@ -887,25 +1209,32 @@ miss AS MATERIALIZED (
 ),
 range_sources AS MATERIALIZED (
   SELECT r.source_id, ${COUNTED_RULES}
-    AND coalesce(s.session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal}), 0) = 0
-    AND s.rollup_key NOT IN ${sqliteStringSet(coveredFiles)} AS counted
+    AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id AND ${internal})
+    AND s.rollup_key NOT IN ${sqliteStringSet(excludedFiles)} AS counted
   FROM range_quarter_sources r JOIN session_usage_sources s ON s.source_id = r.source_id
 ),
 tq AS MATERIALIZED (
   SELECT t.source_id, t.tool, min(t.quarter_time) AS quarter_time, sum(t.calls) AS calls
-  FROM (${rangeSources}) r CROSS JOIN session_usage_tools t ON t.source_id = r.source_id
+  FROM ${
+    restricted
+      ? sql`(${rangeSources}) r CROSS JOIN session_usage_tools t ON t.source_id = r.source_id`
+      : sql`session_usage_tools t JOIN (${rangeSources}) r ON r.source_id = t.source_id`
+  }
   WHERE ${reported(sql`t.quarter_time`)}
   GROUP BY t.source_id, t.tool
 )
 SELECT ${columns({
     kind: "summary",
-    num: sql`(SELECT count(*) FROM pop)`,
+    k1: activityCreators ? sql`CASE WHEN ${scoped} THEN 'creator' END` : undefined,
+    num: ownedPopulation
+      ? sql`CASE WHEN ${scoped} THEN (SELECT count(*) FROM pop WHERE row_id IN (${ownedPopulation})) ELSE (SELECT count(*) FROM pop) END`
+      : sql`(SELECT count(*) FROM pop)`,
     rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted,
-      (SELECT coalesce(sum(state = 2), 0) FROM ps) AS pending,
+      (SELECT count(*) FROM ps WHERE state = 2${activityFilter}) AS pending,
       max(CASE WHEN ps.state < 2 THEN ps.scanned_at END) AS latest,
-      ${summaryRest}`,
-    totals: totals("ps"),
-  })} FROM ps WHERE ${live}${attributionGroups}${matchedGroups}
+      ${params.page.creatorsOnly ? sql`0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count` : summaryRest}`,
+    totals: params.page.creatorsOnly ? undefined : totals("ps"),
+  })} FROM ps WHERE ${live}${activityFilter}${attributionGroups}${matchedGroups}
 ${
   params.page.creatorsOnly
     ? sql``
@@ -936,7 +1265,8 @@ UNION ALL SELECT ${columns({
 `
 }
 UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
-  FROM pop WHERE pop.state > 0 GROUP BY pop.session_id, pop.file_idx${
+  FROM pop WHERE pop.state > 0${ownedPopulation ? sql` AND pop.row_id IN (${ownedPopulation})` : sql``}
+  GROUP BY pop.session_id, pop.file_idx${
     params.page.creatorsOnly
       ? sql``
       : sql`
@@ -948,7 +1278,6 @@ UNION ALL SELECT ${columns({
   }`;
   const groupedRows = new Map<string, ReportRow[]>();
   const refresh: string[] = [];
-  const refreshFiles: string[] = [];
   const missing = new Map<string, Record<string, number>>();
   for (const row of iterateStatement(db, statement)) {
     if (row.kind.endsWith("-missing")) {
@@ -1035,6 +1364,7 @@ UNION ALL SELECT ${columns({
   const selSummary = of("sel-summary")[0];
   const selDays = of("sel-days")[0];
   const report: UsageOverviewSqlReport = {
+    ...(summary?.k1 === "creator" ? { creatorScoped: true } : {}),
     population: summary?.sessions ?? 0,
     instances: Number(summary?.num ?? 0),
     pending: summary?.pending ?? 0,
@@ -1076,26 +1406,64 @@ UNION ALL SELECT ${columns({
         sessionId: file ? file.sessionId! : row.k1!,
         sessionKey: rowKeys[rowId]!,
         mtimeMs: Number(row.num),
-        sessionFile: file?.sessionFile ?? (unowned && params.sessionFileOf(unowned)),
+        sessionFile: file?.sessionFile ?? params.sessionFileOf(row.k1!),
         historyOwnerKey: unowned ? visibleOwner.historical.get(unowned) : undefined,
         metric: row.longest ?? 0,
         updatedAt: row.latest ?? 0,
       };
     }),
-    pageHistoryElsewhere: [],
+    entries: {},
+    rangeKeys: [],
     refresh,
     refreshFiles,
   };
-  if (params.grouping === "family") {
-    for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
-      const facts = storedFacts.get(sessionKey);
-      for (const sessionId of (facts && decodeOverviewEntry(facts).usageFamilySessionIds) || []) {
-        if (ownerOf(sessionId) !== sessionKey) {
-          report.pageHistoryElsewhere.push({ sessionKey, sessionId });
-        }
-      }
+  const hydrate = params.page.hydrate;
+  const wanted =
+    hydrate &&
+    new Set(
+      rankUsageOverviewPageRows(new Map(report.page.map((row) => [row.sessionKey, row])), {
+        ...params.page,
+        ...hydrate,
+      }).concat(params.page.selected),
+    );
+  const pageKeys = new Set<string>();
+  for (const row of report.page) {
+    if (wanted && !wanted.has(row.sessionKey)) {
+      continue;
+    }
+    if (storedFacts.has(row.sessionKey)) {
+      pageKeys.add(row.sessionKey);
+    }
+    if (row.historyOwnerKey) {
+      pageKeys.add(row.historyOwnerKey);
     }
   }
+  const fileOf = new Map(
+    files.flatMap((file) => (file.sessionId ? [[file.sessionId, file.sessionFile]] : [])),
+  );
+  report.entries = readUsageOverviewPageEntriesInDatabase(
+    db,
+    pageKeys,
+    (sessionId) => fileOf.get(sessionId) ?? params.sessionFileOf(sessionId),
+  );
+  if (params.grouping === "family") {
+    report.families = {};
+    for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
+      if (!storedFacts.has(sessionKey)) {
+        continue;
+      }
+      const { sessionId, usageFamilySessionIds } = entryOf(sessionKey);
+      report.families[sessionKey] = [
+        ...new Set(
+          [
+            sessionId,
+            ...(usageFamilySessionIds ?? []).filter((id) => ownerOf(id) === sessionKey),
+          ].filter(Boolean),
+        ),
+      ];
+    }
+  }
+  report.rangeKeys = [...storedFacts.keys()];
   const selection =
     summedMatch && hasRows
       ? {
@@ -1182,6 +1550,41 @@ export function readKeptUsageSourcesInDatabase(
   });
 }
 
+function readUsageOverviewPageEntriesInDatabase(
+  db: EngineConnection,
+  keys: ReadonlySet<string>,
+  sessionFileOf: (sessionId: string) => string,
+): UsageOverviewSqlReport["entries"] {
+  const entries: UsageOverviewSqlReport["entries"] = {};
+  if (keys.size === 0) {
+    return entries;
+  }
+  const pageEntries = selectSessionEntryRows({ db }, "list")
+    .select((eb) =>
+      eb
+        .exists(
+          eb
+            .selectFrom("session_entry_snapshots")
+            .select(sql.lit(1).as("one"))
+            .whereRef("session_entry_snapshots.session_key", "=", "session_nodes.session_key")
+            .where("field", "=", "systemPromptReport"),
+        )
+        .as("has_context"),
+    )
+    .where("session_key", "in", sqliteStringSet([...keys]));
+  for (const row of iterateSqliteQuerySync(db, pageEntries)) {
+    const entry = parseSessionEntryJson(row, "list");
+    if (entry) {
+      entries[row.session_key] = {
+        entry,
+        hasContext: Number(row.has_context) === 1,
+        sessionFile: sessionFileOf(entry.sessionId),
+      };
+    }
+  }
+  return entries;
+}
+
 export type UsageOverviewSqlPageOrder = {
   creatorsOnly?: boolean;
   size: number;
@@ -1189,13 +1592,14 @@ export type UsageOverviewSqlPageOrder = {
   ascending: boolean;
   selected: string[];
   days?: string[];
+  hydrate?: { offset: number; limit: number };
 };
 
 type UsageOverviewSqlPageRow = {
   sessionId: string;
   sessionKey: string;
   mtimeMs: number;
-  sessionFile?: string;
+  sessionFile: string;
   historyOwnerKey?: string;
   metric: number;
   updatedAt: number;
@@ -1284,62 +1688,64 @@ export async function readUsageOverviewSqlInWorker(params: {
       if (isPostgresSqlConnection(db)) {
         return "unsupported-engine" as const;
       }
-      const dayStart = operation.includeUntimestamped
-        ? firstUsageDayStart(db, calendar, operation)
-        : operation.startMs;
-      const range = createUsageQuarterRange({
-        startMs: dayStart,
-        endMs: operation.endMs,
-        calendar,
-      });
-      const dayStarts = wholeQuarterDayStarts(range, dayStart, operation.endMs);
-      if (!dayStarts) {
-        return "split-quarters" as const;
-      }
-      const dates = dayStarts.map((start) => calendar.at(start).date);
-      const selectedDays = operation.page.days?.flatMap((date) => {
-        const day = dates.indexOf(date);
-        return day < 0 ? [] : [day];
-      });
-      const overview = readUsageOverviewSqlInDatabase(db, {
-        agentId: params.agentId,
-        startMs: operation.startMs,
-        endMs: operation.endMs,
-        dayStarts,
-        ...(selectedDays ? { selectedDays } : {}),
-        grouping: operation.grouping,
-        page: operation.page,
-        files,
-        ...(operation.viewer ? { viewer: operation.viewer } : {}),
-        ...(operation.creatorKeys ? { creatorKeys: operation.creatorKeys } : {}),
-        ...(operation.includeUntimestamped ? { includeUntimestamped: true } : {}),
-        isCacheStore: params.isCacheStore,
-        sessionFileOf: params.sessionFileOf,
-      });
-      if (typeof overview === "string") {
-        return overview;
-      }
-      const grouped =
-        overview.sources &&
-        readSessionUsageGroupedRowsInDatabase(db, {
-          sources: overview.sources,
-          startMs: usageFrom,
+      return runSqliteReadSnapshotSync(db, () => {
+        const dayStart = operation.includeUntimestamped
+          ? firstUsageDayStart(db, calendar, operation)
+          : operation.startMs;
+        const range = createUsageQuarterRange({
+          startMs: dayStart,
           endMs: operation.endMs,
+          calendar,
         });
-      const matched =
-        overview.selection &&
-        readSessionUsageGroupedRowsInDatabase(db, {
-          sources: overview.selection.sources,
-          startMs: usageFrom,
+        const dayStarts = wholeQuarterDayStarts(range, dayStart, operation.endMs);
+        if (!dayStarts) {
+          return "split-quarters" as const;
+        }
+        const dates = dayStarts.map((start) => calendar.at(start).date);
+        const selectedDays = operation.page.days?.flatMap((date) => {
+          const day = dates.indexOf(date);
+          return day < 0 ? [] : [day];
+        });
+        const overview = readUsageOverviewSqlInDatabase(db, {
+          agentId: params.agentId,
+          startMs: operation.startMs,
           endMs: operation.endMs,
+          dayStarts,
+          ...(selectedDays ? { selectedDays } : {}),
+          grouping: operation.grouping,
+          page: operation.page,
+          files,
+          ...(operation.viewer ? { viewer: operation.viewer } : {}),
+          ...(operation.creatorKeys ? { creatorKeys: operation.creatorKeys } : {}),
+          ...(operation.includeUntimestamped ? { includeUntimestamped: true } : {}),
+          isCacheStore: params.isCacheStore,
+          sessionFileOf: params.sessionFileOf,
         });
-      return {
-        range,
-        dates,
-        report: overview.report,
-        grouped: grouped && { ...grouped, tools: overview.tools },
-        matched: matched && { ...matched, tools: overview.selection!.tools },
-      };
+        if (typeof overview === "string") {
+          return overview;
+        }
+        const grouped =
+          overview.sources &&
+          readSessionUsageGroupedRowsInDatabase(db, {
+            sources: overview.sources,
+            startMs: usageFrom,
+            endMs: operation.endMs,
+          });
+        const matched =
+          overview.selection &&
+          readSessionUsageGroupedRowsInDatabase(db, {
+            sources: overview.selection.sources,
+            startMs: usageFrom,
+            endMs: operation.endMs,
+          });
+        return {
+          range,
+          dates,
+          report: overview.report,
+          grouped: grouped && { ...grouped, tools: overview.tools },
+          matched: matched && { ...matched, tools: overview.selection!.tools },
+        };
+      });
     },
     () => "busy" as const,
   );

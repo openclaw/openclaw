@@ -10,7 +10,6 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
-import * as commandRunner from "../../process/exec-runner.js";
 import * as commandExec from "../../process/exec.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
@@ -47,7 +46,6 @@ import {
   releaseTemplateReaderAsync,
   retainTemplateReaderAsync,
 } from "./template-registry-async.js";
-import type { WorktreeWarmPoolRequest } from "./template-registry.js";
 
 vi.mock("./filesystem-backend.js", () => ({
   detectWorktreeFilesystemBackend: vi.fn(),
@@ -197,7 +195,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     ]);
   });
 
-  it("reuses the retained managed generation when the base alternates A to B to A", async () => {
+  it("reuses the one source template when the base alternates A to B to A", async () => {
     const base = await git(repo, "rev-parse", "HEAD");
     await service.create({ repoRoot: repo, name: "first-a", baseRef: base });
     const original = (await listTemplatesAsync(env))[0]!;
@@ -257,7 +255,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     expect(await git(repo, "status", "--porcelain")).toBe("");
   });
 
-  it.each(["small", "remote-restore", "invalid"])(
+  it.each(["small", "remote-restore", "stale"])(
     "admits only reusable source clones under disk pressure (%s)",
     async (mode) => {
       const sourceBytes = mode === "small" ? 32 * 1024 : 32 * 1024 ** 2;
@@ -283,11 +281,9 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
           git(repo, "config", "--get", `branch.${seed.branch}.remote`),
         ).rejects.toThrow();
       }
-      if (mode === "invalid") {
-        await fs.writeFile(
-          path.join((await listTemplatesAsync(env))[0]!.path, "README.md"),
-          "changed template",
-        );
+      if (mode === "stale") {
+        await fs.writeFile(path.join(repo, "large.bin"), Buffer.alloc(sourceBytes, 9));
+        await git(repo, "commit", "-am", "changed large source");
       }
       const available = 4 * 1024 ** 3 + (mode === "small" ? 1 : 24) * 1024 ** 2;
       const stats = fsSync.statfsSync(repo);
@@ -301,7 +297,9 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
         const created = await result;
         expect((await fs.stat(path.join(created.path, "large.bin"))).size).toBe(sourceBytes);
         if (mode === "small") {
-          expect(backend.cloneTemplate).toHaveBeenCalledTimes(1);
+          // The seed and the limited create both snapshot the template at its own commit,
+          // which writes no new data and passes the fixed headroom check.
+          expect(backend.cloneTemplate).toHaveBeenCalledTimes(2);
         }
         if (restores) {
           expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe(
@@ -386,7 +384,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "reserves setup room from the commit estimate for a prepared checkout",
+    "snapshots the template commit and reserves setup room from its estimate",
     async () => {
       await fs.mkdir(path.join(repo, ".openclaw"));
       await fs.writeFile(
@@ -394,57 +392,35 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
         "#!/bin/sh\nprintf ran > setup-ran\n",
         { mode: 0o755 },
       );
+      await git(repo, "add", ".openclaw");
+      await git(repo, "commit", "-m", "setup hook");
       const stats = fsSync.statfsSync(path.dirname(repo));
       vi.spyOn(fsSync, "statfsSync").mockImplementation(() =>
         createWorktreeCapacityStatfs(stats, 100 * 1024 ** 3),
       );
-      const requests: WorktreeWarmPoolRequest[] = [];
-      const unsubscribe = service.onWarmPoolNeeded((request) => requests.push(request));
-      try {
-        await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
-        await service.prewarm(requests.at(-1)!, {});
-        const estimate = capacity.estimateWorktreeGitBytes;
-        vi.spyOn(capacity, "estimateWorktreeGitBytes").mockImplementation(async (...args) =>
-          args[0] === repo ? 5 * 1024 ** 3 : await estimate(...args),
+      const seed = await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
+      const realEstimate = capacity.estimateWorktreeGitBytes;
+      const estimate = vi
+        .spyOn(capacity, "estimateWorktreeGitBytes")
+        .mockImplementation(async (...args) =>
+          args[0] === repo ? 5 * 1024 ** 3 : await realEstimate(...args),
         );
-        const admissions = vi.spyOn(capacityStore, "reserveWorktreeCapacity");
-        vi.mocked(backend.cloneTemplate).mockClear();
+      const admissions = vi.spyOn(capacityStore, "reserveWorktreeCapacity");
+      vi.mocked(backend.cloneTemplate).mockClear();
 
-        const warm = await service.create({ repoRoot: repo, name: "warm", baseRef: "HEAD" });
+      const next = await service.create({
+        repoRoot: repo,
+        name: "next",
+        checkoutCommit: await git(seed.path, "rev-parse", "HEAD"),
+      });
 
-        expect(backend.cloneTemplate).not.toHaveBeenCalled();
-        expect(await fs.readFile(path.join(warm.path, "setup-ran"), "utf8")).toBe("ran");
-        const setup = admissions.mock.calls
-          .map(([input]) => input.request.demands.find((demand) => demand.bytes > 0))
-          .findLast((demand) => demand !== undefined);
-        expect(setup?.bytes).toBe(5 * 1024 ** 3);
-      } finally {
-        unsubscribe();
-      }
-    },
-  );
-
-  it.each([
-    ["rw", 1],
-    ["ro", 0],
-  ] as const)(
-    "refills the prepared checkout only when no sandbox can write the source (%s workspace)",
-    async (access, templateClones) => {
-      sandboxAccess = access;
-      const requests: WorktreeWarmPoolRequest[] = [];
-      const unsubscribe = service.onWarmPoolNeeded((request) => requests.push(request));
-      try {
-        await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
-        await service.prewarm(requests.at(-1)!, {});
-        vi.mocked(backend.cloneTemplate).mockClear();
-
-        const next = await service.create({ repoRoot: repo, name: "next", baseRef: "HEAD" });
-
-        expect(backend.cloneTemplate).toHaveBeenCalledTimes(templateClones);
-        expect(await git(next.path, "status", "--porcelain")).toBe("");
-      } finally {
-        unsubscribe();
-      }
+      expect(backend.cloneTemplate).toHaveBeenCalledTimes(1);
+      expect(estimate).toHaveBeenCalledOnce();
+      expect(await fs.readFile(path.join(next.path, "setup-ran"), "utf8")).toBe("ran");
+      const setup = admissions.mock.calls
+        .map(([input]) => input.request.demands.find((demand) => demand.bytes > 0))
+        .findLast((demand) => demand !== undefined);
+      expect(setup?.bytes).toBe(5 * 1024 ** 3);
     },
   );
 
@@ -493,24 +469,14 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
           : undefined;
       return { sourceStat, copiedStat, sourceBytes, copiedBytes, cloneMetadata };
     };
+    // A same-commit snapshot keeps the copied template index as-is, without a refresh.
     const copies: Awaited<ReturnType<typeof inspectCopy>>[] = [];
-    const inspectionErrors: unknown[] = [];
-    const run = commandRunner.runCommandWithTimeout;
-    vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-      if (argv.includes("update-index") && argv.includes("--refresh")) {
-        try {
-          copies.push(await inspectCopy(argv[argv.indexOf("-C") + 1]!));
-        } catch (error) {
-          inspectionErrors.push(error);
-        }
-      }
-      return await run(argv, options);
-    });
     const first = await service.create({
       repoRoot: repo,
       name: "first-deep-source-checkout",
       baseRef: "HEAD",
     });
+    copies.push(await inspectCopy(first.path));
     expect((await git(first.path, "rev-parse", "--absolute-git-dir")).length).toBeGreaterThan(220);
     const template = (await listTemplatesAsync(env))[0];
     assert(template);
@@ -522,10 +488,10 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
       name: "second-deep-source-checkout",
       baseRef: "HEAD",
     });
+    copies.push(await inspectCopy(second.path));
 
     expect(backend.createTemplate).toHaveBeenCalledTimes(1);
     expect(backend.cloneTemplate).toHaveBeenCalledTimes(2);
-    expect(inspectionErrors).toEqual([]);
     expect(copies).toHaveLength(2);
     for (const { sourceStat, copiedStat, sourceBytes, copiedBytes, cloneMetadata } of copies) {
       expect(copiedBytes).toEqual(sourceBytes);

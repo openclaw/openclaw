@@ -6,7 +6,6 @@ import {
   appendTranscriptEventSnapshotSync,
   appendTranscriptMessageSnapshotSync,
 } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   assertSessionTranscriptInitialWriter,
@@ -125,7 +124,7 @@ export class SessionManagerNativePersistence extends SessionManagerHydration {
       if (!isCurrentView()) {
         return;
       }
-      const previous = cloneTranscriptView(this.captureTranscriptView());
+      const previous = this.cloneTranscriptView();
       stageSqliteTransactionState(database, {
         stage: () => {},
         commit: () => {},

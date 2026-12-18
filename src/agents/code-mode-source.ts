@@ -1,5 +1,6 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
+import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { visibleWidth } from "../../packages/terminal-core/src/ansi.js";
+import { CODE_MODE_LINE_BREAK, parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
 import { ToolInputError } from "./tool-input-error.js";
 
 const JAVASCRIPT_EXPORT =
@@ -196,8 +197,20 @@ export function prepareSource(code: string): string {
   }
   if (!parsed.ok) {
     const message = truncateUtf16Safe(parsed.message, 240);
+    const text = code.split(CODE_MODE_LINE_BREAK)[parsed.line - 1] ?? "";
+    const before = sliceUtf16Safe(text, Math.max(0, parsed.column - 30), parsed.column);
+    const after = sliceUtf16Safe(text, parsed.column, parsed.column + 30);
+    const lead = `${before.length < parsed.column ? "…" : ""}${before}`;
+    const excerpt = `${lead}${after}${parsed.column + after.length < text.length ? "…" : ""}`;
+    const caret = `${lead
+      .split("\t")
+      .map((segment) => " ".repeat(visibleWidth(segment)))
+      .join("\t")}^`;
+    const location = `SyntaxError at openclaw-code-mode:user.js:${parsed.line}:${parsed.column + 1}`;
     throw new ToolInputError(
-      `SyntaxError at openclaw-code-mode:user.js:${parsed.line}:${parsed.column + 1}: ${message}. No tools were dispatched; correct the JavaScript source and submit it again.`,
+      parsed.endsEarly
+        ? `${location}: the program ends unexpectedly after line ${parsed.line}, mid-statement:\n${excerpt}\n${caret}\nAn unescaped quote may have ended the code string early. No tools were dispatched; resend the complete program.`
+        : `${location}: ${message}.\n${excerpt}\n${caret}\nNo tools were dispatched; correct the JavaScript source and submit it again.`,
     );
   }
   if (

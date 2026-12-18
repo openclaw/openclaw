@@ -13,11 +13,11 @@ import {
   asOptionalRecord,
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { XIAOMI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
+import responseFormats from "./speech-formats.json" with { type: "json" };
 
 const DEFAULT_XIAOMI_TTS_BASE_URL = "https://api.xiaomimimo.com/v1";
 const DEFAULT_XIAOMI_TTS_MODEL = "mimo-v2.5-tts";
-const DEFAULT_XIAOMI_TTS_VOICE = "mimo_default";
-const DEFAULT_XIAOMI_TTS_FORMAT = "mp3";
 const XIAOMI_TTS_VOICE_DESIGN_MODEL = "mimo-v2.5-tts-voicedesign";
 const DEFAULT_XIAOMI_TTS_VOICE_DESIGN_STYLE =
   "Warm, natural, and friendly voice with clear pronunciation and conversational pacing.";
@@ -34,11 +34,9 @@ const XIAOMI_TTS_VOICES = [
   "Dean",
 ] as const;
 
-const XIAOMI_TTS_FORMATS = ["mp3", "wav"] as const;
-
-function normalizeXiaomiTtsFormat(value: unknown): (typeof XIAOMI_TTS_FORMATS)[number] | undefined {
+function normalizeXiaomiTtsFormat(value: unknown) {
   const normalized = trimToUndefined(value)?.toLowerCase();
-  return XIAOMI_TTS_FORMATS.find((format) => format === normalized);
+  return responseFormats.find((format) => format === normalized);
 }
 
 function normalizeXiaomiTtsProviderConfig(rawConfig: Record<string, unknown>) {
@@ -58,11 +56,13 @@ function normalizeXiaomiTtsProviderConfig(rawConfig: Record<string, unknown>) {
     model:
       options.model ?? trimToUndefined(process.env.XIAOMI_TTS_MODEL) ?? DEFAULT_XIAOMI_TTS_MODEL,
     voice:
-      options.voice ?? trimToUndefined(process.env.XIAOMI_TTS_VOICE) ?? DEFAULT_XIAOMI_TTS_VOICE,
+      options.voice ??
+      trimToUndefined(process.env.XIAOMI_TTS_VOICE) ??
+      XIAOMI_SPEECH_DEFAULTS.voice,
     format:
       options.format ??
       normalizeXiaomiTtsFormat(process.env.XIAOMI_TTS_FORMAT) ??
-      DEFAULT_XIAOMI_TTS_FORMAT,
+      XIAOMI_SPEECH_DEFAULTS.outputFormat,
     style: options.style,
   };
 }

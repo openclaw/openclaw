@@ -49,7 +49,18 @@ type SavedLogsReader = {
   geometry?: LogsReaderGeometry;
 };
 
-const savedReaders = new WeakMap<NavigationHistoryEntry, SavedLogsReader>();
+const savedReaders = new Map<string, { reader: SavedLogsReader; stop: () => void }>();
+
+function saveReader(entry: NavigationHistoryEntry, reader?: SavedLogsReader) {
+  const id = entry.id;
+  savedReaders.get(id)?.stop();
+  if (!reader) {
+    savedReaders.delete(id);
+    return;
+  }
+  const stop = listen(entry, "dispose", () => savedReaders.delete(id), { once: true });
+  savedReaders.set(id, { reader, stop });
+}
 
 export function renderSolid() {
   return (
@@ -63,7 +74,7 @@ function LogsPage() {
   const context = useApplication();
   const navigation = globalThis.navigation;
   let entry = navigation?.currentEntry;
-  let pendingReader = entry ? savedReaders.get(entry) : undefined;
+  let pendingReader = entry ? savedReaders.get(entry.id)?.reader : undefined;
   const [status, setStatus] = createSignal(createPanelRefreshStatus(), { ownedWrite: true });
   const [file, setFile] = createSignal<string | null>(null, { ownedWrite: true });
   const [slots, setSlots] = createStore<LogRow[]>([], { shallow: true });
@@ -294,18 +305,18 @@ function LogsPage() {
         }
         stopHistory?.();
         if (pendingReader) {
-          savedReaders.set(previous, pendingReader);
+          saveReader(previous, pendingReader);
           return;
         }
-        savedReaders.delete(previous);
         const anchor = !autoFollow() && readerViewport?.readAnchor();
         const logFile = file();
         const currentRows = entries();
         const first = anchor && currentRows.at(0);
         if (!anchor || !first || !logFile || cursor === null || cursorScopeKey === undefined) {
+          saveReader(previous);
           return;
         }
-        savedReaders.set(previous, {
+        saveReader(previous, {
           scopeKey: cursorScopeKey,
           file: logFile,
           bootId: cursorBootId,

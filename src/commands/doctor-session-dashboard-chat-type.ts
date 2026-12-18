@@ -33,6 +33,7 @@ export async function repairLegacyDashboardChatTypes(params: {
   env: NodeJS.ProcessEnv;
   targets?: readonly ExistingAgentDatabaseTarget[];
   integrityCheck?: "quick" | "full";
+  assertCurrent?: () => void;
 }) {
   const sessionKeys: string[] = [];
   const report = await repairCanonicalSessionEntries({

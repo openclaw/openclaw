@@ -52,7 +52,7 @@ function tracked(queue: Queue, text: string, debounceMs = 0) {
 }
 const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => ({
   buildInput: () =>
-    buildCodexUserInput(options.currentInboundContext?.text ?? text, options.images),
+    buildCodexUserInput(options.currentInboundContext?.text || text, options.images),
   message: {
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
@@ -434,8 +434,13 @@ describe("Codex app-server steering queue", () => {
     const queue = createQueue({ request });
 
     const options = { debounceMs: 5, images: [image] };
+    let caption = "second";
     const first = queue.queue("first", options);
-    const second = queue.queue("second", options);
+    const second = queue.queue(caption, {
+      ...options,
+      currentInboundContext: { text: "", refreshQueuedMessage: async () => ({ prompt: caption }) },
+    });
+    caption = "updated second";
     const settled = vi.fn();
     const delivery = Promise.all([first, second]).then(settled);
     await vi.advanceTimersByTimeAsync(5);
@@ -452,7 +457,7 @@ describe("Codex app-server steering queue", () => {
         input: [
           { type: "text", text: "first", text_elements: [] },
           { type: "image", url: `data:image/png;base64,${image.data}` },
-          { type: "text", text: "second", text_elements: [] },
+          { type: "text", text: "updated second", text_elements: [] },
           { type: "image", url: `data:image/png;base64,${image.data}` },
         ],
         clientUserMessageId: "openclaw:turn-1:steer:1",

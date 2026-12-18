@@ -24,7 +24,10 @@ function withDiscovery(
   }, run);
 }
 
-const result = (id: string) => ({ kind: "success", models: [{ config: { id } }] });
+const result = (id: string) => ({
+  kind: "success",
+  models: [{ config: { id, compat: { toolSchemaProfile: "llamacpp" } } }],
+});
 
 it.each([
   ["<!doctype html><html></html>", true],
@@ -90,6 +93,147 @@ it("keeps an ordinary listener generic while allowing explicit Llama setup on th
     },
   );
 });
+
+it("keeps Llama and llama.cpp counts on their own ready rows", async () => {
+  await withDiscovery(
+    ({ url }) =>
+      url === "/models"
+        ? {
+            data: [
+              { id: "alpha", meta: { n_params: 596_049_920 } },
+              { id: "alpha-alt", status: { value: "sleeping" }, parameterCount: 8_000_000_000 },
+              { id: "alpha-preview" },
+              { id: "loading", status: { value: "loading" }, meta: { n_params: 99 } },
+              { id: "failed", status: { value: "unloaded", failed: true }, meta: { n_params: 99 } },
+            ],
+          }
+        : {},
+    async (baseUrl) => {
+      for (const server of [undefined, LLAMA_APP_SERVER]) {
+        const listing = await discoverLlamaServer({ baseUrl, server });
+        expect(
+          listing.kind === "success" &&
+            listing.models.map(({ config }) => [config.id, config.parameterCount]),
+        ).toEqual([
+          ["alpha", 596_049_920],
+          ["alpha-alt", 8_000_000_000],
+          ["alpha-preview", undefined],
+          ["loading", undefined],
+          ["failed", undefined],
+        ]);
+      }
+    },
+  );
+});
+
+it.each([false, true])(
+  "separates compatible context fields from active slots (defaults: %s)",
+  async (useRuntimeDefaults) => {
+    const props: string[] = [];
+    await withDiscovery(
+      ({ url }) => {
+        if (url === "/models") {
+          const status = { value: "unloaded" };
+          return {
+            data: [
+              { id: "ready", context_window: 40960, status: { value: "loaded" } },
+              { id: "cold", context_size: 32768, status },
+              { id: "trained", meta: { n_ctx_train: 16384 }, context_window: 4096, status },
+              { id: "native", context_length: 65536, context_size: 8192, status },
+            ],
+          };
+        }
+        if (url?.startsWith("/props?")) {
+          props.push(url);
+          return { n_ctx: 4096 };
+        }
+        return {};
+      },
+      async (baseUrl) => {
+        for (const server of [undefined, LLAMA_APP_SERVER]) {
+          props.length = 0;
+          const listing = await discoverLlamaServer({ baseUrl, server, useRuntimeDefaults });
+          expect(
+            listing.kind === "success" &&
+              Object.fromEntries(
+                listing.models.map(({ config }) => [
+                  config.id,
+                  [config.contextWindow, config.contextTokens],
+                ]),
+              ),
+          ).toEqual({
+            ready: [40960, 4096],
+            cold: [32768, undefined],
+            trained: [16384, undefined],
+            native: [65536, undefined],
+          });
+          expect(props).toEqual(["/props?model=ready&autoload=false"]);
+        }
+      },
+    );
+  },
+);
+
+it.each([false, true])(
+  "uses one ready chat row per Llama route (reversed: %s)",
+  async (reverse) => {
+    const chat = {
+      id: "local",
+      status: { value: "loaded" },
+      model_type: "llm",
+      meta: { n_params: 596_049_920 },
+    };
+    const rows = [
+      { ...chat, model_type: "embedding", meta: { n_params: 70_000_000_000 } },
+      { ...chat, status: { value: "downloading" } },
+      chat,
+      { id: chat.id, status: chat.status, model_type: "llm", parameterCount: 596_049_920 },
+      { ...chat, id: "ambiguous", meta: { n_params: 70_000_000_000 } },
+      { ...chat, id: "ambiguous" },
+      { id: "cold", context_length: 32768, status: { value: "unloaded" } },
+      { ...chat, id: "cold", status: { value: "incomplete" } },
+      { ...chat, id: "cold", object: "collection" },
+    ];
+    const props: string[] = [];
+    await withDiscovery(
+      ({ url }) => {
+        if (url === "/models") {
+          return { data: reverse ? rows.toReversed() : rows };
+        }
+        if (url?.startsWith("/props?")) {
+          props.push(url);
+          return { n_ctx: 8_192 };
+        }
+        return {};
+      },
+      async (baseUrl) => {
+        for (const server of [undefined, LLAMA_APP_SERVER]) {
+          props.length = 0;
+          const listing = await discoverLlamaServer({ baseUrl, server });
+          expect(
+            listing.kind === "success" &&
+              listing.models
+                .toSorted((a, b) => a.config.id.localeCompare(b.config.id))
+                .map(({ config }) => [
+                  config.id,
+                  config.parameterCount,
+                  config.contextTokens,
+                  config.inference?.chat,
+                ]),
+          ).toEqual([
+            ["ambiguous", undefined, 8_192, undefined],
+            ["cold", undefined, undefined, undefined],
+            ["local", 596_049_920, 8_192, undefined],
+          ]);
+          expect(props.toSorted()).toEqual([
+            "/props?model=ambiguous&autoload=false",
+            "/props?model=local&autoload=false",
+          ]);
+        }
+      },
+    );
+  },
+);
 
 it("selects a cold chat model instead of unfinished downloads and non-text router models", async () => {
   const rows = [
@@ -234,6 +378,7 @@ it("seeds verified router facts only in explicit replace mode and refreshes with
           data: ["model-a", "model-b"].map((id) => ({
             id,
             status: { value: id === loadedModel ? "loaded" : "unloaded" },
+            meta: { n_params: id === "model-a" ? 7_000_000_000 : 12_000_000_000 },
           })),
         };
       }
@@ -266,18 +411,26 @@ it("seeds verified router facts only in explicit replace mode and refreshes with
       expect(provider.models.find((model) => model.id === "model-a")).toMatchObject(
         facts(32768, true),
       );
+      expect(JSON.stringify(saved)).not.toContain('"parameterCount"');
       const unloaded = provider.models.find((model) => model.id === "model-b");
       expect(unloaded).toMatchObject({ id: "model-b" });
       expect(JSON.stringify(unloaded)).not.toMatch(absentFacts);
 
       const refreshModel = async () =>
         (await refresh(saved)).find((model) => model.id === "model-b");
-      expect(JSON.stringify(await refreshModel())).not.toMatch(absentFacts);
+      const cold = await refreshModel();
+      expect(JSON.stringify(cold)).not.toMatch(absentFacts);
+      expect(cold).not.toHaveProperty("parameterCount");
       loadedModel = "model-b";
-      expect(await refreshModel()).toMatchObject(facts(32768, true));
+      expect(await refreshModel()).toMatchObject({
+        ...facts(32768, true),
+        parameterCount: 12_000_000_000,
+      });
 
       const savedModels = provider.models;
       for (const route of [
+        { baseUrl },
+        { baseUrl: `${baseUrl}/v1?pool=other` },
         { baseUrl: `${baseUrl}/other/v1` },
         { api: "openai-responses" as const },
       ]) {
@@ -286,6 +439,7 @@ it("seeds verified router facts only in explicit replace mode and refreshes with
         );
         const otherRoute = await refreshModel();
         expect(otherRoute).toMatchObject(route);
+        expect(otherRoute).not.toHaveProperty("parameterCount");
         expect(JSON.stringify(otherRoute)).not.toMatch(absentFacts);
       }
       provider.models = savedModels.map((model) =>
@@ -293,7 +447,7 @@ it("seeds verified router facts only in explicit replace mode and refreshes with
       );
       expect(await refreshModel()).toMatchObject(facts(24000, false, 16000));
       expect(propsRequests).toEqual(
-        ["a", "a", "b", "b", "b", "b"].map((id) => `?model=model-${id}&autoload=false`),
+        ["a", "a", "b", "b", "b", "b", "b", "b"].map((id) => `?model=model-${id}&autoload=false`),
       );
     },
   );

@@ -17,21 +17,26 @@ import {
 import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
+import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
-import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
-  handoffMaxBytes,
+  type ContextHandoffRecord,
   mayUseSwitchView,
+  resolveHandoffMaxBytes,
   selectSwitchView,
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import {
+  appliesOwnIdleSummary,
+  IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
   readsForeignIdleSummary,
 } from "../../prompt-cache-idle-compaction.js";
+import { restoreHeldIdleSummary } from "../../prompt-cache-idle-summary-store.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -43,6 +48,7 @@ import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
+import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import {
   bindToolResultPromptProjectionKeys,
@@ -124,6 +130,8 @@ export async function prepareEmbeddedAttemptHistory(
   let explicitChatFork = false;
   // The request carries a switch view, not the branch a compaction cut replaces.
   let projectedHistory = false;
+  // The switch view this request opens its route's run with, which its replies record.
+  let handoffRecord: ContextHandoffRecord | undefined;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -159,6 +167,17 @@ export async function prepareEmbeddedAttemptHistory(
             assertActive,
           )
         : undefined;
+    // A summary keep-warm stored before a Gateway restart is held again, for the request boundary
+    // to apply on a cold return or discard on a warm one.
+    if (attempt.sessionKey && sessionEntry?.idleSummary) {
+      restoreHeldIdleSummary({
+        key: promptCacheKeepWarmCandidateKey(sessionAgentId, attempt.sessionKey),
+        target: sessionManager.getSessionTarget(),
+        entry: sessionEntry,
+        row: { agentId: sessionAgentId, sessionKey: attempt.sessionKey, storePath },
+        config: attempt.config,
+      });
+    }
     const inherited =
       attempt.sessionKey &&
       sessionEntry?.forkSource &&
@@ -189,6 +208,7 @@ export async function prepareEmbeddedAttemptHistory(
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
       messages: replayBound,
+      currentTurn: input.prepared.sessionRuntime.preparedUserTurnMessage,
       allowedToolNames: replayAllowedToolNames,
       sessionManager,
     });
@@ -374,6 +394,30 @@ export async function prepareEmbeddedAttemptHistory(
           attempt.abortSignal,
           viewTarget,
         ));
+      // A cold return of a large session that its own idle summary cannot compact gets a view.
+      const ownHeld =
+        held &&
+        !held.pendingAppend &&
+        held.route.provider === attempt.provider &&
+        held.route.model === attempt.modelId
+          ? held
+          : undefined;
+      const compaction = attempt.config?.agents?.defaults?.compaction;
+      const idleReturn =
+        !cacheReadFork &&
+        sessionEntry &&
+        isPromptCacheKeepWarmSessionKey(sessionKey) &&
+        compaction?.idle !== false &&
+        compaction?.enabled !== false &&
+        !(
+          ownHeld &&
+          (await appliesOwnIdleSummary(ownHeld, sessionManager, attempt.abortSignal, viewTarget))
+        )
+          ? {
+              minPromptTokens: IDLE_COMPACTION_MIN_PROMPT_TOKENS,
+              cacheExpiresAt: sessionEntry.promptCacheExpiresAt,
+            }
+          : undefined;
       assertActive();
       const checkpoint = () =>
         readable && foreignHeld?.result.firstKeptEntryId
@@ -384,6 +428,7 @@ export async function prepareEmbeddedAttemptHistory(
             }
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
+      const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
       // The admitted turn travels apart from the history, but its tool work is route evidence.
       const view = selectSwitchView({
         messages: activeTurn ? [...limited, ...activeTurn] : limited,
@@ -400,10 +445,12 @@ export async function prepareEmbeddedAttemptHistory(
             retention: transport.effectivePromptCacheRetention,
             promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
           }),
-        maxBytes: handoffMaxBytes(
-          attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
-          resolveMaxActiveTranscriptBytes(attempt.config),
-        ),
+        maxBytes: resolveHandoffMaxBytes({
+          contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
+          config: attempt.config,
+          maxActiveTranscriptBytes: transcriptMaxBytes,
+        }),
+        transcriptMaxBytes,
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
@@ -416,6 +463,7 @@ export async function prepareEmbeddedAttemptHistory(
           };
         },
         checkpoint,
+        ...(idleReturn ? { idleReturn } : {}),
         entryId: (message) => {
           if (!entryIds) {
             entryIds = new Map();
@@ -434,10 +482,18 @@ export async function prepareEmbeddedAttemptHistory(
       if (view) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
+        handoffRecord = cacheReadFork ? undefined : view.record;
         // No user notice: the view's pointer lets the model read omitted turns itself.
         if (view.switched) {
           log.info(
             `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
+          );
+        } else if (view.idle) {
+          if (!cacheReadFork) {
+            declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+          }
+          log.info(
+            `idle return view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
           );
         }
       }
@@ -451,7 +507,9 @@ export async function prepareEmbeddedAttemptHistory(
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
+    registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
+    beforePrompt: scheduledNoticePrompt(attempt.runId),
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
     messages: activeSession.messages,
@@ -513,5 +571,6 @@ export async function prepareEmbeddedAttemptHistory(
     ...prepared,
     ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
     ...(projectedHistory ? { projectedHistory: true as const } : {}),
+    ...(handoffRecord ? { handoffRecord } : {}),
   };
 }
