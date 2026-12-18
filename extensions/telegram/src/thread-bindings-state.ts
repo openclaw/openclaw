@@ -23,7 +23,7 @@ type TelegramThreadBindingsState = {
   pendingMutations: WeakMap<TelegramThreadBindingManager, Map<string, PendingBindingMutation>>;
   bindingsByAccountConversation: Map<string, TelegramThreadBindingRecord>;
   pendingTopics: Set<TopicVisibility>;
-  deletingTopics: Map<string, Promise<"deleted" | "warning" | "unknown">>;
+  deletingTopics: Map<string, Promise<"deleted" | "warning" | "unrecorded" | "unknown">>;
 };
 
 const TELEGRAM_THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.telegramThreadBindingsState");

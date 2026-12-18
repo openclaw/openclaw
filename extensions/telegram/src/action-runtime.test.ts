@@ -612,7 +612,29 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({ threads: [] });
   });
 
-  it.for(["confirmed", "lost", "revoked"] as const)(
+  function failDeletionWrite(failure: "record" | "cache") {
+    const failRecord = vi.fn(async () => {
+      throw new Error("storage unavailable");
+    });
+    const failRemoval = vi.fn(async () => {
+      throw new Error("cache unavailable");
+    });
+    const local = getTelegramRuntime().state;
+    const open = local.openKeyedStoreV2.bind(local);
+    const spy = vi.spyOn(local, "openKeyedStoreV2").mockImplementation((opts, authority) => {
+      const store = open(opts, authority);
+      if (failure === "record" && opts.namespace === "telegram.topic-discovery") {
+        vi.spyOn(store, "register").mockImplementationOnce(failRecord);
+      }
+      if (failure === "cache" && opts.namespace.startsWith("telegram.topic-name-cache.")) {
+        vi.spyOn(store, "compareAndApply").mockImplementationOnce(failRemoval);
+      }
+      return store;
+    });
+    return { spy, failRemoval, failRecord };
+  }
+
+  it.for(["confirmed", "lost", "revoked", "unrecorded", "cleanup"] as const)(
     "shares overlapping forum deletion across accounts (%s)",
     async (outcome, { signal }) => {
       const telegram = cfg.channels!.telegram!;
@@ -637,6 +659,17 @@ describe("Telegram registered action authority and input contracts", () => {
         res.destroy();
         return true;
       };
+      if (outcome === "cleanup") {
+        const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+        await updateTopicMetadata("-1001", 77, { name: "Budget" }, scope, "edit", "observe");
+        resetTelegramTopicNameCacheForTest();
+      }
+      const failure =
+        outcome === "unrecorded"
+          ? failDeletionWrite("record")
+          : outcome === "cleanup"
+            ? failDeletionWrite("cache")
+            : undefined;
       const first = invoke("thread-delete", deletion, admin);
       let second: ReturnType<typeof invoke> | undefined;
       let revoked = false;
@@ -689,12 +722,33 @@ describe("Telegram registered action authority and input contracts", () => {
               : { status: "fulfilled", value: { details: { alreadyDeleted: true } } },
           );
         }
+        if (failure) {
+          const missing = outcome === "unrecorded";
+          expect(failure.failRecord).toHaveBeenCalledTimes(missing ? 1 : 0);
+          expect(failure.failRemoval).toHaveBeenCalledTimes(missing ? 0 : 1);
+          const stop = /could not record the deletion.*Do not repeat.*Verify the topic/;
+          expect(results[0]).toMatchObject({
+            value: {
+              details: {
+                warning: expect.stringMatching(missing ? stop : /retry local cleanup only/),
+              },
+            },
+          });
+          expect(results[1]).toMatchObject({
+            value: {
+              details: {
+                warning: expect.stringMatching(missing ? stop : /Check the original request/),
+              },
+            },
+          });
+        }
         expect((await readDeletedTelegramTopics("other", "-1001", cfg)).deleted).toEqual(
-          new Set(outcome === "lost" ? [] : [77]),
+          new Set(outcome === "lost" || outcome === "unrecorded" ? [] : [77]),
         );
       } finally {
         held.release.resolve();
         await Promise.allSettled([first, second]);
+        failure?.spy.mockRestore();
       }
     },
   );
@@ -2045,14 +2099,11 @@ describe("Telegram registered action authority and input contracts", () => {
     ]);
   });
 
-  it.each(["record", "cache"])(
+  it.each(["record", "cache"] as const)(
     "reports recovery after a confirmed deletion with a failed %s write",
     async (failure) => {
       cfg.channels!.telegram!.actions = { deleteForumTopic: true };
       cfg.channels!.telegram!.botToken = "123456:original";
-      const failRemoval = vi.fn(async () => {
-        throw new Error("cache unavailable");
-      });
       if (failure === "cache") {
         const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
         await updateTopicMetadata("456", 77, { name: "Budget" }, scope, "edit", "observe");
@@ -2060,18 +2111,7 @@ describe("Telegram registered action authority and input contracts", () => {
       }
       fixture.responseFor = (method) =>
         method === "getChat" ? { id: 456, type: "private" } : true;
-      const local = getTelegramRuntime().state;
-      const open = local.openKeyedStoreV2.bind(local);
-      const spy = vi.spyOn(local, "openKeyedStoreV2").mockImplementation((opts) => {
-        const store = open(opts);
-        if (failure === "record" && opts.namespace === "telegram.topic-discovery") {
-          vi.spyOn(store, "register").mockRejectedValueOnce(new Error("storage unavailable"));
-        }
-        if (failure === "cache" && opts.namespace.startsWith("telegram.topic-name-cache.")) {
-          vi.spyOn(store, "compareAndApply").mockImplementationOnce(failRemoval);
-        }
-        return store;
-      });
+      const { spy, failRemoval } = failDeletionWrite(failure);
       try {
         const result = await invoke(
           "thread-delete",

@@ -269,6 +269,8 @@ async function requestTopicMutation<T>(
   }
 }
 
+const UNRECORDED_DELETION_WARNING =
+  "Telegram deleted the topic, but OpenClaw could not record the deletion. Do not repeat the delete command. Verify the topic in Telegram, check local storage and remove its stale configured address.";
 const RETAINED_BINDING_WARNING =
   "OpenClaw kept an older binding without a bot ID or verified endpoint. Check the account, endpoint and topic before detaching it. Repeating the delete command will leave it in place.";
 
@@ -313,6 +315,7 @@ export async function deleteForumTopicTelegram(
       chatId,
       threadId,
       alreadyDeleted: true,
+      ...(result === "unrecorded" ? { warning: UNRECORDED_DELETION_WARNING } : {}),
       ...(result === "warning"
         ? {
             warning:
@@ -328,12 +331,12 @@ export async function deleteForumTopicTelegram(
   deletingTopics.set(
     key,
     deletion.then(
-      (result) => (result.warning ? "warning" : "deleted"),
+      ({ outcome }) => outcome,
       () => "unknown",
     ),
   );
   try {
-    return await deletion;
+    return (await deletion).response;
   } finally {
     deletingTopics.delete(key);
   }
@@ -356,18 +359,28 @@ async function deleteConfirmedForumTopic(
   });
   let cleanup: TelegramTopicCleanup;
   let recorded = Boolean(alreadyDeleted);
+
+  // Only the initiating account can act on cleanup details. A missing receipt
+  // takes priority even if later cleanup also failed, since a retry could send again.
+  function complete(warning?: string) {
+    return {
+      outcome: !recorded ? "unrecorded" : warning ? "warning" : "deleted",
+      response: {
+        ok: true,
+        chatId,
+        threadId,
+        ...(alreadyDeleted ? { alreadyDeleted: true } : { deleted: true }),
+        ...(warning ? { warning } : {}),
+      },
+    } as const;
+  }
+
   if (alreadyDeleted) {
     opts.signal?.throwIfAborted();
     opts.assertPlatformSendAuthorized?.();
     retireTelegramTopicBindings(key);
     if (alreadyDeleted === true || "retainedBinding" in alreadyDeleted) {
-      return {
-        ok: true,
-        chatId,
-        threadId,
-        alreadyDeleted: true,
-        ...(alreadyDeleted !== true ? { warning: RETAINED_BINDING_WARNING } : {}),
-      };
+      return complete(alreadyDeleted === true ? undefined : RETAINED_BINDING_WARNING);
     }
     if (direct && alreadyDeleted.cleanup.accountId !== accountId) {
       throw new Error("Check the saved Telegram deletion record before retrying local cleanup.");
@@ -376,13 +389,9 @@ async function deleteConfirmedForumTopic(
     // Sharing the forum's deletion does not authorize another account to
     // consume the original cache observations or detach its own bindings.
     if (cleanup.accountId !== accountId) {
-      return {
-        ok: true,
-        chatId,
-        threadId,
-        alreadyDeleted: true,
-        warning: "Telegram deleted this topic. Retry local cleanup with the original account.",
-      };
+      return complete(
+        "Telegram deleted this topic. Retry local cleanup with the original account.",
+      );
     }
   } else {
     cleanup = await run(async (context) => {
@@ -441,9 +450,7 @@ async function deleteConfirmedForumTopic(
       await progress.register(key, { cleanup });
       recorded = true;
     } catch {
-      warnings.push(
-        "Telegram deleted the topic, but OpenClaw could not record the deletion. Do not repeat the delete command. Verify the topic in Telegram, check local storage and remove its stale configured address.",
-      );
+      warnings.push(UNRECORDED_DELETION_WARNING);
     }
     // Hide live and pending routes before fallible cleanup, including the private bot’s own topic.
     retireTelegramTopicBindings(key);
@@ -482,13 +489,7 @@ async function deleteConfirmedForumTopic(
   if (retainedBinding) {
     warnings.push(RETAINED_BINDING_WARNING);
   }
-  return {
-    ok: true,
-    chatId,
-    threadId,
-    ...(alreadyDeleted ? { alreadyDeleted: true } : { deleted: true }),
-    ...(warnings.length ? { warning: warnings.join(" ") } : {}),
-  };
+  return complete(warnings.join(" "));
 }
 
 export async function renameForumTopicTelegram(
