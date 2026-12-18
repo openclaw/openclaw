@@ -1,12 +1,15 @@
 import { registerListener } from "../../../../src/shared/listeners.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { chatQueueOrderKey, isMovableChatQueueItem } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
+  uiConversationMatches,
+} from "../../lib/sessions/session-key.ts";
 import {
   getChatAttachmentDataUrl,
   releaseDisplacedChatAttachmentPayloads,
@@ -15,6 +18,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   anyChatOutboxPaneMatches,
   readQueuedMessageById,
+  locateVisibleQueuedMessage,
   type ChatQueueScopedSessionHost,
 } from "./chat-queue.ts";
 
@@ -30,12 +34,13 @@ export type QueuedMessageEdit = {
   revision: number;
   replyToId?: string;
   readonly sessionKey: string;
+  // An inline edit belongs to the live pane even when its source has only a legacy bucket address.
+  readonly paneSessionKey: string;
   source: ChatQueueItem;
   sourceWasDurable: boolean;
 };
 
 type QueuedMessageEditHost = ChatQueueScopedSessionHost & {
-  client?: Pick<GatewayBrowserClient, "recoveryScope" | "recoveryScopeReady"> | null;
   chatQueuedEdit?: QueuedMessageEdit | null;
 };
 
@@ -64,7 +69,8 @@ function currentQueuedMessageEditOwner(host: QueuedMessageEditHost) {
     return null;
   }
   return {
-    ...resolveUiConversationIdentity(host, host.sessionKey),
+    ...resolveStoredUiConversationIdentity(host, host.sessionKey),
+    paneSessionKey: resolveUiConversationIdentity(host, host.sessionKey).sessionKey,
     gatewayOwner: storageTargetForGateway(host.settings?.gatewayUrl).gatewayOwner,
     recoveryScope: host.client?.recoveryScope?.trim() || undefined,
   };
@@ -91,7 +97,14 @@ export function activeQueuedMessageEdit(host: QueuedMessageEditHost): QueuedMess
     !owner ||
     edit.gatewayOwner !== owner.gatewayOwner ||
     edit.recoveryScope !== owner.recoveryScope ||
-    storedChatOutboxScopeKey(edit) !== storedChatOutboxScopeKey(owner)
+    storedChatOutboxScopeKey(edit) !== storedChatOutboxScopeKey(owner) ||
+    !uiConversationMatches(
+      host,
+      owner.paneSessionKey,
+      edit.paneSessionKey,
+      edit.agentId,
+      owner.agentId,
+    )
   ) {
     return null;
   }
@@ -103,14 +116,10 @@ export function isQueuedMessageBeingEdited(
   id: string,
 ): boolean {
   const gatewayOwner = storageTargetForGateway(host.settings?.gatewayUrl).gatewayOwner;
-  return anyChatOutboxPaneMatches(
-    host,
-    (pane) =>
-      pane.chatQueuedEdit?.id === id &&
-      pane.chatQueuedEdit.gatewayOwner === gatewayOwner &&
-      storedChatOutboxScopeKey(pane.chatQueuedEdit) ===
-        storedChatOutboxScopeKey(resolveUiConversationIdentity(pane, pane.sessionKey)),
-  );
+  return anyChatOutboxPaneMatches(host, (pane) => {
+    const edit = activeQueuedMessageEdit(pane);
+    return edit?.id === id && edit.gatewayOwner === gatewayOwner;
+  });
 }
 
 export function beginQueuedMessageEdit(
@@ -118,7 +127,7 @@ export function beginQueuedMessageEdit(
   id: string,
 ): QueuedMessageEditResult {
   const owner = currentQueuedMessageEditOwner(host);
-  const item = readQueuedMessageById(host, id);
+  const item = locateVisibleQueuedMessage(host, id)?.item;
   if (
     !owner ||
     !item ||

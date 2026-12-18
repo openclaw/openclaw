@@ -1,3 +1,4 @@
+import type { ContentChunk } from "@mistralai/mistralai/models/components";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
@@ -25,6 +26,7 @@ import {
   formatReplayToolResults,
 } from "./providers/tool-result-text.js";
 import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
+import { replayCompletionsToolCall } from "./transports/openai-completions-replay.js";
 import {
   isRuntimeContextMessage,
   runtimeContextContentToText,
@@ -49,6 +51,8 @@ export function convertMessages(
   compat: ResolvedOpenAICompletionsCompat,
   options: {
     cacheOptOutIndexes?: Set<number>;
+    replayMistralThinking?: boolean;
+    googleEndpoint?: boolean;
     preserveSystemPromptCacheBoundary?: boolean;
     supportsTools?: boolean;
     strictMessageKeys?: boolean;
@@ -165,16 +169,35 @@ export function convertMessages(
       };
 
       const assistantTexts: string[] = [];
+      const mistralContent: ContentChunk[] | undefined =
+        options.replayMistralThinking &&
+        model.reasoning &&
+        !compat.requiresThinkingAsText &&
+        msg.provider === model.provider &&
+        msg.api === model.api &&
+        msg.model === model.id
+          ? []
+          : undefined;
+      const appendText = (text: string) => {
+        assistantTexts.push(text);
+        mistralContent?.push({ type: "text", text });
+      };
       const nonEmptyThinkingBlocks: ThinkingContent[] = [];
       let replaySignature: string | undefined;
       const toolCalls: ToolCall[] = [];
       msg.content.forEach((block) => {
         if (block.type === "text" && block.text.trim().length > 0) {
-          assistantTexts.push(sanitizeSurrogates(block.text));
+          appendText(sanitizeSurrogates(block.text));
         } else if (block.type === "thinking") {
           replaySignature ??= block.thinkingSignature;
           if (block.thinking.trim().length > 0) {
             nonEmptyThinkingBlocks.push(block);
+            if (!block.redacted && !block.thinkingSignature) {
+              mistralContent?.push({
+                type: "thinking",
+                thinking: [{ type: "text", text: sanitizeSurrogates(block.thinking) }],
+              });
+            }
           }
         } else if (block.type === "toolCall") {
           const native =
@@ -185,11 +208,13 @@ export function convertMessages(
           if (nativeToolProtocol && native) {
             toolCalls.push(block);
           } else {
-            assistantTexts.push(formatReplayToolCall(block));
+            appendText(formatReplayToolCall(block));
           }
         }
       });
-      if (nonEmptyThinkingBlocks.length > 0 && compat.requiresThinkingAsText) {
+      if (mistralContent?.some((part) => part.type === "thinking")) {
+        Object.assign(assistantMsg, { content: mistralContent });
+      } else if (nonEmptyThinkingBlocks.length > 0 && compat.requiresThinkingAsText) {
         const thinkingText = nonEmptyThinkingBlocks
           .map((block) => sanitizeSurrogates(block.thinking))
           .join("\n\n");
@@ -222,17 +247,15 @@ export function convertMessages(
       }
 
       if (toolCalls.length > 0) {
-        assistantMsg.tool_calls = toolCalls.map((toolCall) => ({
-          id: toolCall.id,
-          type: "function" as const,
-          function: {
-            name: toolCall.name,
-            arguments: JSON.stringify(toolCall.arguments),
-          },
-        }));
+        const sameRoute =
+          msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
+        const google = model.provider === "google" || options.googleEndpoint === true;
+        assistantMsg.tool_calls = toolCalls.map((toolCall) =>
+          replayCompletionsToolCall(toolCall, model, google, sameRoute),
+        );
         const reasoningDetails = toolCalls.flatMap((toolCall) => {
           const signature = toolCall.thoughtSignature;
-          if (!signature) {
+          if (!signature || toolCall.thoughtSignatureFormat) {
             return [];
           }
           try {

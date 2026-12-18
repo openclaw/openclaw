@@ -9,7 +9,11 @@ import { filterStringEntries } from "@openclaw/normalization-core/string-normali
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import { resolveSleepDelayMs, RetrySupervisor, sleepWithAbort } from "@openclaw/retry";
 import { GatewayEventListeners } from "./event-listeners.js";
-import { GatewayPendingRequests, type GatewayProtocolRequestTiming } from "./pending-request.js";
+import {
+  GatewayPendingRequests,
+  type GatewayProtocolRequestTiming,
+  type GatewayRequestTrace,
+} from "./pending-request.js";
 import type {
   CloseSnapshot,
   ConnectTimingState,
@@ -32,6 +36,7 @@ export {
   GatewayProtocolRequestTimeoutError,
   type GatewayProtocolRequestOptions,
   type GatewayProtocolRequestTiming,
+  type GatewayRequestTrace,
 };
 
 export type {

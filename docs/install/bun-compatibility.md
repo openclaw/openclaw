@@ -16,7 +16,7 @@ Node fallback and build processes accept Node **24.16.0+ on 24.x, or 26.1.0+**. 
 
 OpenClaw supports only the **latest stable Bun release (currently 1.4.4)** and the **pinned OpenClaw Bun fork**. Older stock releases are rejected before CLI or Gateway work, even if their SQLite checks pass. Both supported runtimes require an available **`node:sqlite`** API and the same [WAL-safe SQLite floor as Node](/install/node-compatibility#why-the-floors-exist).
 
-Stock Bun 1.4.4 adds the eMudhra compromised-key blocklist for full handshakes, but this is partial remediation: saved TLS sessions can retain earlier authorization, and QUIC early data can bypass changed trust policy. The pinned OpenClaw fork includes the current-trust session and early-data repair in [Bun #213](https://github.com/openclaw/bun/pull/213), published as `openclaw-v1.4.4-20261026-191755ec11-webkit-b82bc917e9`. Its detailed incident/session/product proof is native macOS ARM64; other release targets have build and smoke checks, with shared Windows compatibility checks on x64 and ARM64. See [the exact shared pin and qualification limits](/ci/pipeline#test-runtime-selection). Use a supported patched Node runtime or the qualified pinned fork for current compromised-key rejection. Publication and a source pin do not update an existing installation or establish fleet delivery.
+Stock Bun 1.4.4 adds the eMudhra compromised-key blocklist for full handshakes, but this is partial remediation: saved TLS sessions can retain earlier authorization, and QUIC early data can bypass changed trust policy. The pinned OpenClaw fork includes the current-trust session and early-data repair in [Bun #213](https://github.com/openclaw/bun/pull/213), published as `openclaw-v1.4.4-20261026-191755ec11-webkit-b82bc917e9`. Its detailed incident/session/product proof is native macOS ARM64; other release targets have build and smoke checks, with shared Windows compatibility checks on x64 and ARM64. See [the exact shared pin and qualification limits](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#test-runtime-selection). Use a supported patched Node runtime or the qualified pinned fork for current compromised-key rejection. Publication and a source pin do not update an existing installation or establish fleet delivery.
 
 | Platform | SQLite library Bun uses                       | Extension loading              | What OpenClaw does                                 |
 | -------- | --------------------------------------------- | ------------------------------ | -------------------------------------------------- |
@@ -31,7 +31,7 @@ The platform defaults come from [Bun's SQLite build policy](https://github.com/o
 Both desktop apps and CI consume the single `scripts/lib/openclaw-bun.json` pin.
 Every repin requires both CI's paired Bun replay and Bun-only smoke, and the
 native macOS app's checks and two-binary test set; a failure in either blocks the
-pin for all consumers. See [shared runtime pin](/platforms/mac/dev-setup#shared-bun-pin-and-repin-gate).
+pin for all consumers. See [shared runtime pin](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#shared-bun-pin-and-repin-gate).
 The Linux Tauri app leaves existing Gateway services unchanged on startup and
 updates. Switching to its current bundled Bun requires **Use bundled runtime…**;
 see [explicit runtime selection](/platforms/linux#adopt-the-bundled-runtime).
@@ -55,7 +55,7 @@ migrate through the installed updater before a same-version switch to Bun,
 with verified Node rollback. Independently managed services and saved operator
 runtime pins remain with their existing owner. See
 [Gateway on macOS](/platforms/mac/bundled-gateway) and
-[macOS developer setup](/platforms/mac/dev-setup).
+[macOS developer setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md).
 
 <a id="sqlite-library-selection" />
 

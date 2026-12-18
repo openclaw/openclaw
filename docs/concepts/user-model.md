@@ -101,7 +101,7 @@ workspace-root `USER.md` remains shared regardless of the workspace directory's 
 Codex connections without a managed inference relay use shared workspace
 preferences only: they omit the selected personal overlay because native thread
 instructions can be inherited by child agents. Managed relay connections retain
-parent-only personal-profile delivery. See [Codex workspace bootstrap files](/plugins/codex-harness-reference/workspace-bootstrap-files#skills-persona-and-memory-without-a-managed-relay).
+parent-only personal-profile delivery. See [Codex workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files#skills-persona-and-memory-without-a-managed-relay).
 
 Files are refreshed on later turns. Reassigning the session changes personal
 context on the next new turn, not the running turn. Another participant's message waits for a separate turn under their own permissions without switching the session's personal-context selection.
@@ -344,12 +344,13 @@ need to reconnect.
 
 ## Channel identity links
 
-An administrator can attest that a stable channel sender belongs to an existing Gateway profile. The link includes the channel, the configured channel account, and the sender's native ID. Display names, usernames, and `session.identityLinks` do not establish this association.
+With token or password access, create a person without signing them in or linking a channel. Names can repeat. Use the returned `profileId` with `users.linkChannelIdentity`. Display names, usernames, and `session.identityLinks` never establish identity.
 
-All three Gateway methods require `operator.admin`:
+These methods require `operator.admin`:
 
 | Method                        | Parameters              | Result                                    |
 | ----------------------------- | ----------------------- | ----------------------------------------- |
+| `users.create`                | `displayName`           | New `profileId`                           |
 | `users.linkChannelIdentity`   | `profileId`, `identity` | The primary profile ID and saved identity |
 | `users.listChannelIdentities` | `profileId`             | `links` for that profile                  |
 | `users.unlinkChannelIdentity` | `profileId`, `identity` | `removed`                                 |

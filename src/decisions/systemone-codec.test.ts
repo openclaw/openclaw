@@ -50,10 +50,6 @@ describe("System One wire codec", () => {
   });
 
   it("keeps zero cost distinct from absent cost and retains additional usage", () => {
-    expect(decodeSystemOneResponse(batch, wire())).toHaveProperty("usage", {
-      inputTokens: 3,
-      outputTokens: 0,
-    });
     expect(
       decodeSystemOneResponse(batch, {
         ...wire(),

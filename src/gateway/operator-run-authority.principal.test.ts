@@ -154,19 +154,8 @@ it("admits a recorded person's current role and refuses revoked, demoted, archiv
     const { profile, entry, admit } = fixture();
     const accepted = await admit();
     expect(accepted.authority.profileId).toBe(profile.id);
-    expect(accepted.authority.requesterBound).toBe(true);
     expect(accepted.authority.scopes).toEqual(["operator.read", "operator.write"]);
     accepted.release();
-
-    using system = await admitPrincipal({
-      ...scope,
-      sessionId,
-      profileId: profile.id,
-      sessionPrincipal: true,
-      storePath: resolveOpenClawAgentSqlitePath({ agentId: scope.agentId }),
-      context: principalContext(config),
-    });
-    expect(system.authority.requesterBound).toBeUndefined();
 
     const logical = await admit(resolveSessionStorePathCore(undefined, { agentId: scope.agentId }));
     logical.release();

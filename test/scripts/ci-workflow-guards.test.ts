@@ -592,13 +592,19 @@ describe("ci workflow guards", () => {
         matrix: { adaptive_observations: true },
       };
       expect(evaluateWorkflowCondition(upload.if, context)).toBe(expected);
+      expect(evaluateWorkflowCondition(upload.if, { ...context, failed: true })).toBe(expected);
       expect(evaluateWorkflowCondition(evaluate.if, { ...context, failed: true })).toBe(expected);
-      expect(
-        evaluateWorkflowCondition(evaluate.if, {
-          ...context,
-          matrix: { adaptive_observations: false },
-        }),
-      ).toBe(false);
+      for (const matrix of [{ adaptive_observations: false }, {}]) {
+        const unobserved = { ...context, matrix, failed: true };
+        for (const step of [upload, evaluate, reports]) {
+          expect(evaluateWorkflowCondition(step.if, unobserved)).toBe(false);
+        }
+        expect(
+          Boolean(
+            evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, unobserved),
+          ),
+        ).toBe(false);
+      }
       expect(
         Boolean(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, context)),
       ).toBe(expected);
@@ -607,6 +613,7 @@ describe("ci workflow guards", () => {
     expect(upload["continue-on-error"]).toBe(true);
     expect(evaluate["continue-on-error"]).toBe(true);
     expect(job.steps.indexOf(upload)).toBeLessThan(job.steps.indexOf(evaluate));
+    expect(upload.if).toContain("always()");
     expect(evaluate.if).toContain("always()");
     expect(reports.if).toBe(evaluate.if);
     expect(reports["continue-on-error"]).toBe(true);
@@ -3259,6 +3266,32 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         ...overrides,
       }),
     ).toBe(minutes);
+  });
+
+  it.each([
+    [{ task: "test-third-party", app_lint: "third-party" }, 35],
+    [{ task: "test-third-party" }, 20],
+    [{ task: "test-play" }, 20],
+    [{ task: "test-wear", lint: true, app_lint: "third-party" }, 20],
+    [{ task: "ktlint", app_lint: "play" }, 20],
+  ] as const)("bounds Android validation time for %j", (matrix, minutes) => {
+    for (const overrides of [
+      { runnerBackend: "github" },
+      { runnerBackend: "blacksmith" },
+      { runnerBackend: "hybrid", runAttempt: 2 },
+      { eventName: "pull_request", headRepository: "example/openclaw", runAttempt: 2 },
+    ] as const) {
+      expect(
+        ciValue("android", "timeout-minutes", {
+          eventName: "pull_request",
+          repository: "openclaw/openclaw",
+          headRepository: "openclaw/openclaw",
+          runAttempt: 1,
+          matrix,
+          ...overrides,
+        }),
+      ).toBe(minutes);
+    }
   });
 
   it("gives breaker-routed hosted jobs their hosted timeout budgets", () => {
@@ -9194,12 +9227,14 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     chmodSync(trustedFinalizer, 0o755);
 
     const digest = (contents: Buffer) => createHash("sha256").update(contents).digest("hex");
-    const pluginSource = Buffer.from(
+    const pluginScript = inTag("appimage-plugin.sh");
+    writeFileSync(
+      pluginScript,
       [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
         'if [[ ${1:-} == "--appimage-offset" ]]; then',
-        "  printf '16\\n'",
+        '  printf "%s\\n" "${PLUGIN_RUNTIME_SIZE:?}"',
         "  exit 0",
         "fi",
         '[[ "$1" == "--appdir" && -d "$2" ]]',
@@ -9212,6 +9247,34 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
         "",
       ].join("\n"),
     );
+    const pluginBinary = inTag("appimage-plugin");
+    const inheritedUpdateInformation =
+      "gh-releases-zsync|linuxdeploy|linuxdeploy-plugin-appimage|continuous|linuxdeploy-plugin-appimage-x86_64.AppImage";
+    expectProcessExit(
+      spawnSync("cc", ["-x", "c", "-", "-o", pluginBinary], {
+        encoding: "utf8",
+        input: `
+#include <stdlib.h>
+#include <unistd.h>
+__attribute__((section(".upd_info"), used))
+const char update_information[1024] = "${inheritedUpdateInformation}";
+int main(int argc, char **argv) {
+  char *args[argc + 2];
+  args[0] = "bash";
+  args[1] = getenv("PLUGIN_SCRIPT");
+  for (int i = 1; i <= argc; i++) args[i + 1] = argv[i];
+  execv("/bin/bash", args);
+  return 1;
+}
+`,
+      }),
+    );
+    const pluginRuntime = readFileSync(pluginBinary);
+    const updateInformationOffset = pluginRuntime.indexOf(inheritedUpdateInformation);
+    expect(updateInformationOffset).toBeGreaterThan(0);
+    const updateInformationSize = 1024;
+    const runtimeSize = pluginRuntime.length;
+    const pluginSource = Buffer.concat([pluginRuntime, Buffer.from("payload")]);
     const createToolFixtures = (
       arch: "x86_64" | "aarch64",
       sourceDir: string,
@@ -9293,6 +9356,8 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     const toolEnv = {
       ...process.env,
       EXPECTED_ARCH: "x86_64",
+      PLUGIN_SCRIPT: pluginScript,
+      PLUGIN_RUNTIME_SIZE: String(runtimeSize),
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
       SYNTHETIC_UNAME_MACHINE: "x86_64",
       SYNTHETIC_UNAME_SYSTEM: "Linux",
@@ -9328,7 +9393,27 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       toolSources.get("linuxdeploy-plugin-appimage.AppImage"),
       "AppImage plugin source",
     );
-    expect(readFileSync(runtime)).toEqual(appImagePlugin.subarray(0, 16));
+    const derivedRuntime = readFileSync(runtime);
+    expect(derivedRuntime.length, "derived runtime length").toBe(runtimeSize);
+    expect(
+      derivedRuntime.subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "derived runtime must not inherit the plugin's update information",
+    ).toEqual(Buffer.alloc(updateInformationSize));
+    expect(
+      Buffer.concat([
+        derivedRuntime.subarray(0, updateInformationOffset),
+        derivedRuntime.subarray(updateInformationOffset + updateInformationSize),
+      ]),
+      "every derived runtime byte outside .upd_info must match the pinned plugin",
+    ).toEqual(
+      Buffer.concat([
+        appImagePlugin.subarray(0, updateInformationOffset),
+        appImagePlugin.subarray(updateInformationOffset + updateInformationSize, runtimeSize),
+      ]),
+    );
     expect(statSync(runtime).mode & 0o777).toBe(0o444);
     const rejectedStaleCache = runTools(["prepare"]);
     expect(rejectedStaleCache.status).not.toBe(0);
@@ -9394,8 +9479,12 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     restoreTool("linuxdeploy-plugin-gtk.sh");
 
     resetBundle();
+    const tamperedRuntime = Buffer.from(derivedRuntime);
+    const tamperOffset = updateInformationOffset - 1;
+    tamperedRuntime.writeUInt8(tamperedRuntime.readUInt8(tamperOffset) ^ 1, tamperOffset);
     chmodSync(runtime, 0o644);
-    writeFileSync(runtime, Buffer.concat([readFileSync(runtime), Buffer.from("tampered")]));
+    writeFileSync(runtime, tamperedRuntime);
+    chmodSync(runtime, 0o444);
     const rejectedRuntime = runFinalizer();
     expect(rejectedRuntime.status).not.toBe(0);
     expect(bundle.state(pluginSentinel)).toMatchObject({
@@ -9403,13 +9492,49 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       library: true,
       executed: false,
     });
-    writeFileSync(runtime, appImagePlugin.subarray(0, 16), { mode: 0o644 });
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, derivedRuntime);
+    chmodSync(runtime, 0o444);
+
+    resetBundle();
+    const inheritedRuntime = Buffer.from(derivedRuntime);
+    Buffer.from(inheritedUpdateInformation, "latin1").copy(
+      inheritedRuntime,
+      updateInformationOffset,
+    );
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, inheritedRuntime);
+    chmodSync(runtime, 0o444);
+    const rejectedInheritedUpdateInformation = runFinalizer();
+    expect(
+      rejectedInheritedUpdateInformation.status,
+      `${rejectedInheritedUpdateInformation.stdout}${rejectedInheritedUpdateInformation.stderr}`,
+    ).not.toBe(0);
+    expect(bundle.state(pluginSentinel)).toMatchObject({
+      bytes: Buffer.from("pre-finalized"),
+      library: true,
+      executed: false,
+    });
+    expect(readFileSync(`${appImage}.sig`, "utf8")).toBe("stale-signature");
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, derivedRuntime);
     chmodSync(runtime, 0o444);
 
     resetBundle();
     expectProcessExit(runFinalizer());
     expect(readFileSync(appImage).subarray(0, 16)).toEqual(appImagePlugin.subarray(0, 16));
     expect(readFileSync(appImage, "utf8")).toContain("#!/bin/sh");
+    expect(
+      readFileSync(appImage).includes(Buffer.from(inheritedUpdateInformation, "latin1")),
+      "finalized AppImage must not advertise the plugin's update information",
+    ).toBe(false);
+    expect(
+      readFileSync(appImage).subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "finalized AppImage .upd_info must stay empty",
+    ).toEqual(Buffer.alloc(updateInformationSize));
     expect(bundle.state(pluginSentinel)).toMatchObject({
       signature: false,
       library: false,
@@ -9463,6 +9588,17 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     expect(readFileSync(armBundle.appImage).subarray(0, 16)).toEqual(
       appImagePlugin.subarray(0, 16),
     );
+    expect(
+      readFileSync(path.join(armToolsDir, ".appimage-runtime-aarch64")).subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "derived aarch64 runtime must not inherit the plugin's update information",
+    ).toEqual(Buffer.alloc(updateInformationSize));
+    expect(
+      readFileSync(armBundle.appImage).includes(Buffer.from(inheritedUpdateInformation, "latin1")),
+      "finalized aarch64 AppImage must not advertise the plugin's update information",
+    ).toBe(false);
 
     const writeSigningToolFixtures = (root: string) => {
       const bin = path.join(root, "bin");
