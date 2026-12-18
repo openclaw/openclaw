@@ -71,8 +71,6 @@ export async function isTelegramHistoryNodeAllowed(
   });
 }
 
-// A delegated listing can outlive the sender's admission. Use the same
-// topic overrides and current pairing records as inbound DMs, without issuing a challenge.
 export async function assertTelegramDmListingAllowed(
   params: TelegramHistoryScope & { senderId: string; telegramCfg: TelegramAccountConfig },
 ) {

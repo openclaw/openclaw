@@ -1203,7 +1203,19 @@ describe("Telegram registered action authority and input contracts", () => {
         inputError: RangeError,
       };
       const view = { operatorId: "operator" };
-      const notice = async () => (await prepareTelegramThreadListing(input)).notice?.(view);
+      const notice = async (elapsedMs = 0) => {
+        const page = await prepareTelegramThreadListing(input);
+        if (!elapsedMs) {
+          return page.notice?.(view);
+        }
+        // Keep getChat on real time or its shared rate limiter delays later requests.
+        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + elapsedMs);
+        try {
+          return await page.notice?.(view);
+        } finally {
+          clock.mockRestore();
+        }
+      };
       expect(await notice()).toContain("known Telegram topics");
 
       const telegram = cfg.channels!.telegram!;
@@ -1224,18 +1236,12 @@ describe("Telegram registered action authority and input contracts", () => {
       telegram.groups = { "-1001": { enabled: true } };
       telegram.direct = { "*": { enabled: false }, "456": { enabled: true } };
       resetPluginStateStoreForTests();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
-      try {
-        expect(await notice()).toContain("known Telegram topics");
-        const after = requests.length;
-        await acknowledgeTelegramThreadNotice({ ...input, ...view });
-        expect(requests).toHaveLength(after);
-        clock.mockReturnValue(Date.now() + 61_000);
-        resetPluginStateStoreForTests();
-        expect(await notice()).toBeUndefined();
-      } finally {
-        clock.mockRestore();
-      }
+      expect(await notice(61_000)).toContain("known Telegram topics");
+      const after = requests.length;
+      await acknowledgeTelegramThreadNotice({ ...input, ...view });
+      expect(requests).toHaveLength(after);
+      resetPluginStateStoreForTests();
+      expect(await notice(122_000)).toBeUndefined();
     },
   );
 
@@ -1475,6 +1481,7 @@ describe("Telegram registered action authority and input contracts", () => {
     };
     const allowed = async () => {
       expect(await list()).toMatchObject({
+        scope: "current",
         threads: [{ target: "456:topic:77", label: "Invoices" }],
       });
     };
@@ -1492,15 +1499,103 @@ describe("Telegram registered action authority and input contracts", () => {
     telegram.direct = { "456": { allowFrom: ["999"], topics: { "77": { allowFrom: ["456"] } } } };
     await allowed();
     delete telegram.direct;
+    const operator = async () => {
+      const page = await prepareTelegramThreadListing({
+        cfg,
+        accountId: "default",
+        agentId: "main",
+        parent: "456",
+        ...directoryContext,
+      });
+      expect(page.entries).toEqual([{ id: "456:topic:77", kind: "user", name: "Invoices" }]);
+    };
     telegram.dmPolicy = "allowlist";
+    telegram.allowFrom = ["456"];
+    await operator();
+    await allowed();
     telegram.allowFrom = ["999"];
     await denied();
+    await operator();
     telegram.allowFrom = ["456"];
     await allowed();
     telegram.direct = { "456": { allowFrom: ["999"] } };
     await denied();
     telegram.direct = { "456": { dmPolicy: "disabled" } };
     await denied();
+    expect(requests).toEqual([]);
+  });
+
+  it("keeps the current topic address when optional metadata is unavailable", async () => {
+    cfg.channels!.telegram!.allowFrom = ["456"];
+    const current = privateTopicContext();
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    await recordTopicCreation("456", 77, { name: "Invoices" }, scope, "inbound");
+    resetTelegramTopicNameCacheForTest();
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    const unavailable = () => {
+      throw new Error("Topic store unavailable");
+    };
+    try {
+      open.mockImplementationOnce(unavailable);
+      const page = await invoke("thread-list", {}, current);
+      expect(page.details).toEqual(
+        expect.objectContaining({
+          scope: "current",
+          threads: [{ target: "456:topic:77", threadId: "77", thread: { source: "session" } }],
+        }),
+      );
+      open.mockImplementationOnce(unavailable);
+      await expect(readTelegramTopicSnapshot("456", scope)).rejects.toThrow(
+        "Topic store unavailable",
+      );
+      expect((await invoke("thread-list", {}, current)).details).toMatchObject({
+        threads: [{ target: "456:topic:77", label: "Invoices" }],
+      });
+    } finally {
+      open.mockRestore();
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("reads one cold topic key without hydrating the directory", async () => {
+    cfg.channels!.telegram!.allowFrom = ["456"];
+    const current = privateTopicContext();
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    await recordTopicCreation("456", 77, { name: "Invoices" }, scope, "inbound");
+    await recordTopicCreation("456", 78, { name: "Other" }, scope, "inbound");
+    resetTelegramTopicNameCacheForTest();
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    const read = () => invoke("thread-list", {}, current);
+    try {
+      expect((await read()).details).toMatchObject({
+        threads: [{ target: "456:topic:77", label: "Invoices" }],
+      });
+      const result = open.mock.results[0];
+      if (result?.type !== "return") {
+        throw new Error("Missing topic store");
+      }
+      const lookup = vi.spyOn(result.value, "lookup");
+      const scan = vi.spyOn(result.value, "entries");
+      try {
+        lookup.mockRejectedValueOnce(new Error("Topic read unavailable"));
+        const page = await read();
+        expect(page.details).toEqual(
+          expect.objectContaining({
+            threads: [{ target: "456:topic:77", threadId: "77", thread: { source: "session" } }],
+          }),
+        );
+        expect(lookup).toHaveBeenCalledExactlyOnceWith("456:77");
+        expect(scan).not.toHaveBeenCalled();
+        expect((await read()).details).toMatchObject({
+          threads: [{ target: "456:topic:77", label: "Invoices" }],
+        });
+      } finally {
+        lookup.mockRestore();
+        scan.mockRestore();
+      }
+    } finally {
+      open.mockRestore();
+    }
     expect(requests).toEqual([]);
   });
 

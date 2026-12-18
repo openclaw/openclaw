@@ -24,7 +24,7 @@ import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 import {
-  readTelegramTopicSnapshot,
+  readTelegramSessionTopic,
   resolveTelegramTopicNameCacheScope,
 } from "./topic-name-cache.js";
 
@@ -214,7 +214,7 @@ export async function readTelegramHistoryAction(
     const topic =
       scope.threadId === undefined
         ? undefined
-        : (await readTelegramTopicSnapshot(scope.chatId, cacheScope, kind)).get(scope.threadId);
+        : await readTelegramSessionTopic(scope.chatId, scope.threadId, cacheScope, kind);
     assertCurrent();
     return jsonResult({
       ok: true,
