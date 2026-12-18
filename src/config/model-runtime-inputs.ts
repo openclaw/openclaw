@@ -71,28 +71,34 @@ function catalogInputs(config: OpenClawConfig) {
   };
 }
 
+const imageRouteKeys = ["imageModel", "pdfModel"] as const;
+
+function configuredImageRoutes(cfg: OpenClawConfig) {
+  return imageRouteKeys.map((key) => {
+    const model = cfg.agents?.defaults?.[key];
+    if (!model) {
+      return undefined;
+    }
+    const imageModel = resolveConfiguredImageModelRefs({
+      cfg,
+      imageModelConfig: typeof model === "string" ? { primary: model } : model,
+    });
+    const effective = {
+      ...cfg,
+      agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel } },
+    };
+    return {
+      configured: resolveImageFallbackCandidates({ cfg: effective }),
+      retries: resolveIndependentImageRetries({ cfg: effective }),
+    };
+  });
+}
+
 function modelTargets(cfg: OpenClawConfig, agentId?: string) {
-  const imageModel = !agentId && cfg.agents?.defaults?.imageModel;
-  let image:
-    | {
-        configured: ReturnType<typeof resolveImageFallbackCandidates>;
-        retries: ReturnType<typeof resolveIndependentImageRetries>;
-      }
-    | undefined;
-  if (imageModel) {
+  let image: ReturnType<typeof configuredImageRoutes> | undefined;
+  if (!agentId) {
     try {
-      const qualified = resolveConfiguredImageModelRefs({
-        cfg,
-        imageModelConfig: typeof imageModel === "string" ? { primary: imageModel } : imageModel,
-      });
-      const effective = {
-        ...cfg,
-        agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel: qualified } },
-      };
-      image = {
-        configured: resolveImageFallbackCandidates({ cfg: effective }),
-        retries: resolveIndependentImageRetries({ cfg: effective }),
-      };
+      image = configuredImageRoutes(cfg);
     } catch {
       return undefined;
     }
@@ -246,7 +252,9 @@ function aliasSelectionChanged(
       !/^agents\.(defaults|entries\.[^.]+)\.(model|utilityModel|subagents\.model)(\.|$)/.test(
         path,
       ) &&
-      !/^agents\.defaults\.imageModel(\.|$)/.test(path)
+      !imageRouteKeys.some(
+        (key) => path === `agents.defaults.${key}` || path.startsWith(`agents.defaults.${key}.`),
+      )
     ) {
       unverified.add(agentId);
     }

@@ -237,26 +237,29 @@ it.each(["utility", "subagent"] as const)(
   },
 );
 
-it.each(["model", "imageModel"] as const)("compares the deduplicated %s fallback chain", (key) => {
-  const config = (target: string): OpenClawConfig => ({
-    agents: {
-      defaults: {
-        [key]: { primary: "audit/main", fallbacks: ["audit/one", "audit/two", "audit/quick"] },
-        models: {
-          "audit/one": { alias: target === "one" ? "quick" : "other" },
-          "audit/two": { alias: target === "two" ? "quick" : "spare" },
+it.each(["model", "imageModel", "pdfModel"] as const)(
+  "compares the deduplicated %s fallback chain",
+  (key) => {
+    const config = (target: string): OpenClawConfig => ({
+      agents: {
+        defaults: {
+          [key]: { primary: "audit/main", fallbacks: ["audit/one", "audit/two", "audit/quick"] },
+          models: {
+            "audit/one": { alias: target === "one" ? "quick" : "other" },
+            "audit/two": { alias: target === "two" ? "quick" : "spare" },
+          },
         },
       },
-    },
-  });
-  const before = config("one");
-  const after = config("two");
-  for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
-    expect(reload.refreshContextWindows).toBe(false);
-    expect(reload.scope.preservePluginGenerations).toBe(true);
-  }
-  expect(prepareReload(after, config("none")).refreshContextWindows).toBe(true);
-});
+    });
+    const before = config("one");
+    const after = config("two");
+    for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+      expect(reload.refreshContextWindows).toBe(false);
+      expect(reload.scope.preservePluginGenerations).toBe(true);
+    }
+    expect(prepareReload(after, config("none")).refreshContextWindows).toBe(true);
+  },
+);
 
 it.each(["inherited", "direct chat", "cleared"] as const)(
   "checks ordinary retries independently of the starting model for %s",
@@ -546,6 +549,29 @@ it.each(["fixture/main", "another/main"])(
     } finally {
       setCurrentPluginMetadataSnapshot(undefined);
     }
+  },
+);
+
+it.each(["imageModel", "pdfModel"] as const)(
+  "retains inventory unless an alias selects a different %s",
+  (key) => {
+    const config = (model: string, move: boolean): OpenClawConfig => ({
+      agents: {
+        defaults: {
+          [key]: model,
+          models: {
+            "audit/main": { alias: move ? "old" : "quick" },
+            "audit/one": { alias: move ? "quick" : "new" },
+          },
+        },
+      },
+    });
+    const reload = (model: string) => prepareReload(config(model, false), config(model, true));
+    expect(reload("openai/gpt-4o").scope).toEqual({
+      retainNativeInventory: true,
+      preservePluginGenerations: true,
+    });
+    expect(reload("audit/quick").refreshContextWindows).toBe(true);
   },
 );
 
