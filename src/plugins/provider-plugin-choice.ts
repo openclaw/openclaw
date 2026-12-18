@@ -6,7 +6,6 @@ export function buildProviderPluginMethodChoice(providerId: string, methodId: st
   return `${PROVIDER_PLUGIN_CHOICE_PREFIX}${normalizeOptionalString(providerId) ?? ""}:${normalizeOptionalString(methodId) ?? ""}`;
 }
 
-/** Parse explicit dispatch identity before consulting user-facing manifest choice IDs. */
 export function parseProviderPluginMethodChoice(
   choice: string,
 ): { providerId: string; methodId?: string } | undefined {

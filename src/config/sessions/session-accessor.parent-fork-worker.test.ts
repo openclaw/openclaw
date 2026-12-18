@@ -7,7 +7,7 @@ import {
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { loadSessionEntry, replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { forkSessionEntryFromParentTargetWithPatch } from "./session-accessor.sqlite-parent-session.js";
-import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-read.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-parent-fork-worker-");

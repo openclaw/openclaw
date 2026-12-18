@@ -79,7 +79,6 @@ vi.mock("../send-reactions.js", () => ({
   removeReactionSignal: vi.fn(async () => ({ ok: true })),
 }));
 
-// Reload the same runtime graph for the process-restart case; retain the durable queue.
 async function loadRuntime() {
   const [channel, handler, harness, ingress, plugins, replies] = await Promise.all([
     import("../channel.js"),

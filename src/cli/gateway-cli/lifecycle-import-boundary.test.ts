@@ -29,13 +29,11 @@ vi.mock("../../logging/subsystem.js", () => ({
 }));
 vi.mock("../../logging/logger.js", () => ({ flushLogger: async () => {} }));
 
-// Prepare transforms and compiled subprocesses before case deadlines; cases reset evaluation.
 await import("../../infra/runtime-process-entrypoints.js");
 await import("./run-loop.js");
 
 let activeCase: Promise<void> | undefined;
 afterEach(async () => {
-  // A timed-out body retains its mocks until its owned loop and cleanup settle.
   await activeCase?.catch(() => {});
   activeCase = undefined;
   vi.doUnmock("./lifecycle.runtime.js");
@@ -141,7 +139,6 @@ describe("gateway lifecycle hub import boundaries", () => {
                 });
               });
               vi.doMock("./lifecycle.runtime.js", missingChunk);
-              // Prove new imports fail while the already-running owner retains its hub.
               await expect(import("./lifecycle.runtime.js")).rejects.toThrow();
               expect(missingChunk).toHaveBeenCalledOnce();
               missingChunk.mockClear();

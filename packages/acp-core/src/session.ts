@@ -3,7 +3,6 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import type { AcpSession } from "./types.js";
 
 export type AcpSessionStore = {
-  /** Creates or refreshes an in-memory ACP session under the supplied session id. */
   createSession: (params: {
     sessionKey: string;
     cwd: string;
@@ -12,7 +11,6 @@ export type AcpSessionStore = {
   }) => AcpSession;
   hasSession: (sessionId: string) => boolean;
   getSession: (sessionId: string) => AcpSession | undefined;
-  /** Binds an active runtime run to a session so cancel/close can abort it later. */
   setActiveRun: (sessionId: string, runId: string, abortController: AbortController) => void;
   clearActiveRun: (sessionId: string, expectedRunId?: string) => void;
   cancelActiveRun: (sessionId: string, expectedRunId?: string) => boolean;
@@ -22,20 +20,12 @@ export type AcpSessionStore = {
 const DEFAULT_MAX_SESSIONS = 5_000;
 const DEFAULT_IDLE_TTL_MS = 24 * 60 * 60 * 1_000;
 
-/** Creates the bounded in-memory ACP session registry used by local ACP runtime clients. */
 export function createInMemorySessionStore(
   options: {
     maxSessions?: number;
-    /**
-     * Invoked for every session that leaves the store, whichever path removes it:
-     * explicit delete, idle reaping, capacity eviction, or dispose. Consumers that
-     * mirror session identity elsewhere use this to stay in step with the store,
-     * since eviction and reaping produce no ACP request a peer could observe.
-     */
     onSessionRemoved?: (sessionId: string) => void;
   } = {},
 ): AcpSessionStore & {
-  /** Releases every record when the registry's lifecycle owner shuts down. */
   dispose: () => void;
 } {
   const maxSessions = resolveIntegerOption(options.maxSessions, DEFAULT_MAX_SESSIONS, { min: 1 });
@@ -106,8 +96,6 @@ export function createInMemorySessionStore(
         return existingSession;
       }
       reapIdleSessions(nowMs);
-      // Active runs are never evicted to make cancellation ownership explicit; callers must
-      // clear/cancel them before the soft cap can make room.
       if (sessions.size >= maxSessions && !evictOldestIdleSession()) {
         throw new Error(
           `ACP session limit reached (max ${maxSessions}). Close idle ACP clients and retry.`,

@@ -26,7 +26,6 @@ export function maybeHandleQueueDirective(params: {
     directives.rawCap === undefined &&
     directives.rawDrop === undefined;
   if (wantsStatus) {
-    // Bare `/queue` is status, not mutation.
     const settings = resolveQueueSettingsCore({
       cfg: params.cfg,
       channel: params.channel,

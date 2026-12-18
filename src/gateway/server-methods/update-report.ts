@@ -1,4 +1,3 @@
-/** Consent-gated Gateway owner for one sanitized failed-update report. */
 import {
   ErrorCodes,
   validateUpdateReportParams,
@@ -50,8 +49,6 @@ export const updateReportHandler = defineValidatedGatewayHandler(
       });
       return;
     }
-    // Unlike ordinary admitted RPCs, report consent ends with its originating connection.
-    // A delegated caller must also retain its run claim through the final effect.
     const runtimeIdentity = client?.internal?.agentRuntimeIdentity;
     const hasCurrentReportAuthority = () =>
       !client?.connectionSignal?.aborted &&
@@ -90,7 +87,6 @@ export const updateReportHandler = defineValidatedGatewayHandler(
           title: prepared.title,
         };
       } else {
-        // An admitted publication settles even when the connection retires during transport.
         const submitted = await context.trackExecution(() =>
           submitUpdateFailureReport(prepared, params.previewDigest, {
             publicationMode,

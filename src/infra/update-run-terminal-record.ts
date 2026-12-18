@@ -7,8 +7,6 @@ import {
 import type { UpdateRunRecord } from "./update-run-record.js";
 import { updateRunLedgerSchema as schema } from "./update-run-write.js";
 
-/** Retain a completed outcome while its updater still owns the existing state.
- * Publication consumes this fact after release; it never grants recovery authority. */
 export function captureCompletedUpdateRun(
   runId: string,
   assertCurrent: () => void,
@@ -18,7 +16,6 @@ export function captureCompletedUpdateRun(
   return runExistingOpenClawStateWriteTransaction(
     ({ db }) => {
       assertCurrent();
-      // Only this operation's recovery retains its finalizer.
       if (hasStoredUpdateRecovery(db, runId)) {
         return undefined;
       }

@@ -51,8 +51,6 @@ function ensureDiscordGatewayLateErrorGuard(emitter: EventEmitter): void {
     return;
   }
   let logged = false;
-  // Keep the emitter safe after its supervisor is gone without retaining the disposed runtime.
-  // One diagnostic is enough for a retired socket; later errors must not grow retained state.
   const guard = (err: unknown) => {
     if (logged) {
       return;

@@ -51,8 +51,6 @@ export function projectDecisionToolPrefilter(
   const answers = outcome.status === "ok" ? outcome.result.answers : undefined;
   const missingContext = answers?.missing_request_context;
   const needsTools = answers?.next_response_needs_tools;
-  // Independent yes/no probabilities, not degrees or an extra confidence score.
-  // A strong no to both is required; absent, uncertain, or affirmative answers retain tools.
   if (!isStrongNo(missingContext, threshold)) {
     return {
       shouldPruneTools: false,

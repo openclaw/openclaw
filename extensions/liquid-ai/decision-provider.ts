@@ -17,8 +17,6 @@ function hasUnsupportedParams(context: DecisionProviderContextV2): boolean {
   const { config, agentId, model } = context;
   const agent = agentId ? resolveAgentConfig(config, agentId) : undefined;
   const modelRef = `liquid-ai/${model.id}`;
-  // The native endpoint defines no generation or routing parameters. Never silently
-  // discard an authored limit or privacy control inherited from another config layer.
   return [
     config.models?.providers?.["liquid-ai"]?.params,
     model.params,

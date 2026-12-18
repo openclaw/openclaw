@@ -26,7 +26,7 @@ function makeSessionsResult(rows: (Pick<GatewaySessionRow, "key"> & Partial<Gate
 }
 
 describe("hasAbortableSessionRun", () => {
-  it("reads the target once and visits each row once per abortability check", () => {
+  it("only resolves keys for rows with abortable work", () => {
     const target = vi.fn(() => "Agent:Main:Target");
     const keys = ["agent:main:other", "agent:main:target"].map((key) => vi.fn(() => key));
     const host = {
@@ -49,7 +49,10 @@ describe("hasAbortableSessionRun", () => {
       expect(hasAbortableSessionRun(host)).toBe(true);
     }
     expect(target).toHaveBeenCalledTimes(3);
-    keys.forEach((key) => expect(key).toHaveBeenCalledTimes(3));
+    expect(keys[0]).not.toHaveBeenCalled();
+    expect(keys[1]).toHaveBeenCalledTimes(3);
+    expect(hasDirectSessionRun(host)).toBe(false);
+    expect(keys[1]).toHaveBeenCalledTimes(3);
   });
 
   it("recognizes the canonical main row while chat uses its main alias", () => {
@@ -180,7 +183,6 @@ describe("handleAbortChat", () => {
           ...(mainSessionKey === "global" ? { agentId: "work" } : {}),
           runId: "finished-run",
         });
-        // Only route spelling changes; the captured Gateway defaults stay fixed.
         host.sessionKey = resolveSessionKey(host.sessionKey, host.hello);
         expect(host.sessionKey).toBe(mainSessionKey);
         if (outcome === "failure") {
@@ -204,32 +206,35 @@ describe("handleAbortChat", () => {
     },
   );
 
-  it("does not refresh a replacement agent after a session-only Stop", async () => {
-    const response = createDeferred<{ status: string }>();
-    const request = vi.fn(() => response.promise);
-    const refreshCurrentChat = vi.fn(async () => {});
-    const host = makeAbortHost({
-      client: createTestGatewayClient(request),
-      refreshCurrentChat,
-      chatMessage: "Keep this draft",
-      sessionKey: "global",
-      assistantAgentId: "main",
-      agentsList: { defaultId: "main", scope: "global" },
-    });
-    const stopped = handleAbortChat(host, { preserveDraft: true });
-    expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
-      userInitiated: true,
-      key: "global",
-      agentId: "main",
-    });
-    host.assistantAgentId = "work";
-    response.resolve({ status: "no-active-run" });
-    await stopped;
-    expect(refreshCurrentChat).not.toHaveBeenCalled();
-    expect(host.chatRunId).toBeNull();
-    expect(host.assistantAgentId).toBe("work");
-    expect(host.chatMessage).toBe("Keep this draft");
-  });
+  it.each(["no-active-run", "aborted"])(
+    "does not refresh a replacement agent after a session-only Stop returns %s",
+    async (status) => {
+      const response = createDeferred<{ status: string; abortedRunId: null }>();
+      const request = vi.fn(() => response.promise);
+      const refreshCurrentChat = vi.fn(async () => {});
+      const host = makeAbortHost({
+        client: createTestGatewayClient(request),
+        refreshCurrentChat,
+        chatMessage: "Keep this draft",
+        sessionKey: "global",
+        assistantAgentId: "main",
+        agentsList: { defaultId: "main", scope: "global" },
+      });
+      const stopped = handleAbortChat(host, { preserveDraft: true });
+      expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+        userInitiated: true,
+        key: "global",
+        agentId: "main",
+      });
+      host.assistantAgentId = "work";
+      response.resolve({ status, abortedRunId: null });
+      await stopped;
+      expect(refreshCurrentChat).not.toHaveBeenCalled();
+      expect(host.chatRunId).toBeNull();
+      expect(host.assistantAgentId).toBe("work");
+      expect(host.chatMessage).toBe("Keep this draft");
+    },
+  );
 
   it("shows reconnect guidance when an offline session run has no browser run identity", async () => {
     const request = vi.fn();

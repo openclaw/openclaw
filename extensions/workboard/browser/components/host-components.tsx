@@ -41,7 +41,6 @@ export function Dialog(
 ) {
   const content = document.createElement("div");
   content.style.display = "contents";
-  // Plugin rendering owns the content; the SDK owns the containing dialog and focus policy.
   const mount = hostMount(
     () => ({
       label: props.label,

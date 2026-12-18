@@ -22,7 +22,6 @@ import {
   readUserProfileAvatarCommand,
 } from "./user-profiles-internal.js";
 
-/** Nonregistered profile kernels share the admitted connection; registry reads dispatch separately. */
 export function readUserProfileCommand(
   db: EngineConnection,
   command: Exclude<

@@ -95,6 +95,53 @@
             }
           },
           {
+            "id": "gpt-6.3-astra",
+            "name": "GPT-6.3 Astra",
+            "reasoning": true,
+            "input": ["text", "image", "document"],
+            "contextWindow": 1050000,
+            "contextTokens": 272000,
+            "maxTokens": 128000,
+            "cost": {
+              "input": 8,
+              "output": 40,
+              "cacheRead": 0.4,
+              "cacheWrite": 10,
+              "tieredPricing": [
+                {
+                  "range": [0, 272001],
+                  "input": 8,
+                  "output": 40,
+                  "cacheRead": 0.4,
+                  "cacheWrite": 10
+                },
+                {
+                  "range": [272001],
+                  "input": 16,
+                  "output": 60,
+                  "cacheRead": 0.8,
+                  "cacheWrite": 20
+                }
+              ]
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "medium",
+              "thinkingLevels": ["low", "medium", "high", "xhigh", "max", "persistent"],
+              "supportsReasoningEffort": true,
+              "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "supportedServiceTiers": ["default", "priority"],
+              "supportsTopP": false,
+              "cachesInstructions": false,
+              "supportsTemperature": false
+            }
+          },
+          {
             "id": "gpt-6.2-astra",
             "name": "GPT-6.2 Astra",
             "reasoning": true,

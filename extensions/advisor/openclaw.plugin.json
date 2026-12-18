@@ -50,7 +50,7 @@
     },
     "everyMinutes": {
       "label": "Review every N minutes",
-      "help": "Review after this many minutes of agent work in a run, checked when a tool starts. 0 turns this trigger off."
+      "help": "Review after this many minutes of a task: the work since your last message, including waits for background commands or subagents. Reviews only run while the agent is working. 0 turns this trigger off."
     },
     "reviewInstructions": {
       "label": "Review instructions",

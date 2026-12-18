@@ -12,7 +12,6 @@ type ProviderOwnerManifest = {
   setup?: { providers?: readonly { id: string }[] };
 };
 
-/** Captures declared receivers independently from plugins triggered by a provider. */
 export function buildDeclaredProviderOwnerIndex(
   manifests: readonly ProviderOwnerManifest[],
 ): DeclaredProviderOwnerIndex {
@@ -58,8 +57,6 @@ type ProviderOwnerIndex = {
   refs: ReadonlyMap<string, readonly string[]>;
 };
 
-// Reloads and narrowed views publish new registries; retained generations keep
-// their own facts, and retiring a registry releases its index with it.
 const providerOwnerIndexes = new WeakMap<PluginManifestRegistry, ProviderOwnerIndex>();
 
 export function getProviderOwnerIndex(registry: PluginManifestRegistry): ProviderOwnerIndex {

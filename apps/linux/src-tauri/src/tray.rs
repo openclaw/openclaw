@@ -123,10 +123,19 @@ impl TrayHandles {
                 && current.is_some()
                 && snapshot.runtime_path != current;
             let item = self.runtime_action.clone();
+            let app = self._tray.app_handle().clone();
             let _ = self._tray.app_handle().run_on_main_thread(move || {
-                let _ = item.set_enabled(enabled);
+                if item.is_enabled().ok() != Some(enabled) {
+                    let _ = item.set_enabled(enabled);
+                    crate::gateway_windows::publish_profile_catalog(&app, "", None, None);
+                }
             });
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    pub(crate) fn runtime_action_enabled(&self) -> bool {
+        self.runtime_action.is_enabled().unwrap_or(false)
     }
 
     pub fn update_pending_count(&self, count: usize) {
@@ -475,7 +484,7 @@ pub(crate) fn show_runtime_error(app: &AppHandle, error: &str) {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-fn confirm_runtime_action(app: &AppHandle) {
+pub(crate) fn confirm_runtime_action(app: &AppHandle) {
     use tauri_plugin_dialog::MessageDialogButtons;
     let current_app = app.clone();
     std::thread::spawn(move || {

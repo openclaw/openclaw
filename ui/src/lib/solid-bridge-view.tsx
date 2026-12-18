@@ -10,7 +10,6 @@ export function renderSolidBridgeView(
   layout: ShellLayoutOwner | undefined,
   host: HTMLElement,
 ): JSX.Element {
-  // The component boundary keeps provider child memos out of content setup reads.
   const contentView = () =>
     layout ? (
       <ShellLayoutProvider value={{ owner: layout, host }}>

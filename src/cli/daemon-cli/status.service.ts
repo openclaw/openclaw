@@ -12,7 +12,6 @@ type DaemonServiceState = Pick<
   "command" | "env" | "loadState" | "runtime" | "inspectionReason" | "systemdInstallation"
 > & { inspectionFailed?: true };
 
-/** Status may report incomplete inspection, but it cannot override an observed owner. */
 export async function readDaemonServiceStatus(args: GatewayServiceEnvArgs) {
   const service = resolveGatewayService();
   const state: DaemonServiceState = await readGatewayServiceState(service, args).catch(
@@ -24,7 +23,6 @@ export async function readDaemonServiceStatus(args: GatewayServiceEnvArgs) {
       if (refusal) {
         throw refusal;
       }
-      // Discovery can require service files that this diagnostic CLI cannot read.
       const runtime = createServiceRuntimeInspectionFailure(sanitizeServiceInspectionError(error));
       return {
         inspectionFailed: true,

@@ -13,10 +13,11 @@ const enSkillWorkshop = {
       needsAdmin: "An admin can turn it on from Plugins.",
       pluginsDisabled:
         "Plugins are turned off on this Gateway. Ask an admin to turn them on to use Skill Workshop.",
-      missing: "Skill Workshop is not part of this OpenClaw install.",
-      failed: "Skill Workshop is turned on but did not load. Check Plugins for details.",
+      missing: "This Gateway doesn’t list the Skill Workshop plugin.",
+      failed: "Skill Workshop is on, but it isn’t available on this connection.",
+      openPlugins: "Open Plugins",
       reload: "Skill Workshop is on. Reload to open it.",
-      enableFailed: "Couldn’t turn on Skill Workshop. Try again.",
+      enableFailed: "Couldn’t confirm Skill Workshop is on.",
       checkFailed: "Couldn’t check whether Skill Workshop is on.",
     },
     retry: "Retry",
@@ -33,7 +34,7 @@ const enSkillWorkshop = {
       proposeTitle: "Saves proposed skill changes as drafts. Review with /learn drafts.",
       autoTitle:
         "Saves and improves skills while working. Every change is announced and can be undone.",
-      updateError: "Couldn’t update the learning mode. Try again.",
+      updateError: "Couldn’t confirm the learning mode changed.",
       offState: "Learning off",
       proposeState: "Learning from work, asks before saving",
       autoState: "Learning from work, saves on its own",
@@ -77,7 +78,8 @@ const enSkillWorkshop = {
       discardTitle: "Delete this draft without changing the skill.",
       diffLive: "Live skill",
       diffDraft: "Draft",
-      tooLarge: "This draft differs too much from the live skill to compare line by line.",
+      tooLarge:
+        "This comparison is too large to show line by line. You can still read the draft below.",
       filesLabel: "Files",
       open: "Open draft",
       preview: "Draft preview",
@@ -141,7 +143,8 @@ const enSkillWorkshop = {
       diffCurrent: "Today",
       diffVersion: "Before",
       noDiff: "This version matches today’s instructions.",
-      diffTooLarge: "This version is too different from today's to compare line by line.",
+      diffTooLarge:
+        "This comparison is too large to show line by line. You can still read the saved version below.",
       backToCurrent: "Back to current",
       archivedNotice: "Archived. The agent no longer sees this skill until you restore it.",
       archive: "Archive",
@@ -157,7 +160,7 @@ const enSkillWorkshop = {
       starting: "Opening learning session\u2026",
       title: "Learn from past conversations",
       description: "Open a session where the agent looks for lessons worth saving as skills.",
-      startFailed: "Couldn’t start learning. Check your sessions before trying again.",
+      startFailed: "Couldn’t confirm that the learning session opened.",
     },
   },
 } satisfies TranslationMap;

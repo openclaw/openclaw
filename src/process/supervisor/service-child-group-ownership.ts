@@ -16,14 +16,12 @@ export type ProcessCommand =
       argv: string[];
       executable?: string;
       serviceMarker?: string;
-      /** A JS runtime whose environment Darwin could not bound; argv still classifies. */
       serviceMarkerUnavailable?: true;
       uid?: number;
       owner?: "same" | "different" | "unknown";
     }
   | { argvUnavailable: true; uid: number; owner?: "same" | "different" | "unknown" }
   | { argvUnavailable: true; uid?: never; owner: "different" }
-  /** A sealed Apple binary whose argument image Darwin redacts (no-read-procargs). */
   | {
       argvUnavailable: true;
       executable: string;
@@ -31,7 +29,6 @@ export type ProcessCommand =
       owner?: "same" | "different" | "unknown";
     };
 
-/** Reject a known unsupported legacy contract before launching application work. */
 export function assertProcessGroupControl(): void {
   if (process.platform !== "linux") {
     return;
@@ -57,7 +54,6 @@ function readLinuxProcessUid(pid: number): number | undefined {
         : null;
     const ids = fields?.slice(1).map(Number);
     const inspectorUid = process.getuid?.();
-    // Any matching credential UID denotes our account; otherwise retain the real UID.
     return ids?.every((uid) => Number.isSafeInteger(uid) && uid <= 0xffff_ffff)
       ? (ids.find((uid) => uid === inspectorUid) ?? ids[0])
       : undefined;
@@ -66,10 +62,6 @@ function readLinuxProcessUid(pid: number): number | undefined {
   }
 }
 
-/**
- * For the relay's own anchor group: only kernel absence, observed outside the owned group, confirms extinction.
- * Unlike `isProcessGroupGone`, EPERM deliberately stays "not gone" here (kernel-only proof).
- */
 export function isOwnedProcessGroupGone(pgid: number): boolean {
   try {
     process.kill(-pgid, 0);
@@ -86,7 +78,6 @@ export function isOwnedProcessGroupGone(pgid: number): boolean {
   }
 }
 
-/** Stop in-group descendants without killing the anchor that observes their lineage. */
 export function killOwnedProcessGroupMembers(): void {
   for (const { pid, pgid } of readProcessGroupMembers(1_000)) {
     if (pid === process.pid || pgid !== process.pid) {
@@ -118,7 +109,6 @@ function parseLinuxProcessGroupMember(pid: number, stat: string) {
   return { pid, ppid: Number(match[3]), pgid: Number(match[4]), state: match[2]! };
 }
 
-/** Membership and birth come from one row, immediately before a caller's signal. */
 export async function readLinuxProcessGroupMemberAsync(pid: number) {
   const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8");
   return {
@@ -127,7 +117,6 @@ export async function readLinuxProcessGroupMemberAsync(pid: number) {
   };
 }
 
-/** The caller supplies command inspection; group cleanup only reads native topology. */
 export function* readProcessGroupMembers(
   timeoutMs: number,
   commandInspection?: {
@@ -171,7 +160,6 @@ export function* readProcessGroupMembers(
           }
         }
       } catch (error) {
-        // Foreign processes may disappear between enumeration and their stat read.
         if (pid !== process.pid && ["ENOENT", "ESRCH"].includes(extractErrorCode(error) ?? "")) {
           continue;
         }
@@ -180,16 +168,11 @@ export function* readProcessGroupMembers(
           { cause: error },
         );
       }
-      // comm can contain spaces, newlines and parentheses; pgrp follows PPID
-      // after its final closing parenthesis (Linux procfs stat fields 1..5).
-      // A task reaped during do_task_stat can retain the kernel's pgid=-1 sentinel.
       const member = parseLinuxProcessGroupMember(pid, stat);
       if (Date.now() >= deadline) {
         throw new Error("Process group census is unavailable");
       }
       if (argv?.length === 0) {
-        // Empty cmdline is normal for kernel threads, but cannot identify a live
-        // userspace process (including a zombie leader with surviving threads).
         const flags = Number(stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[6]);
         const kernelThread = Number.isInteger(flags) && (flags & 0x0020_0000) !== 0;
         if (!kernelThread && !isPidDefinitelyDead(pid)) {
@@ -231,14 +214,12 @@ export function* readProcessGroupMembers(
             : commandInspection?.readDarwinCommand(member.pid, member.owner)
           : undefined;
       } catch (error) {
-        // One unparseable argument image (Intel layout-mismatch) leaves only that PID unknown.
         if (
           !(error instanceof ProcSafeError) ||
           (error.code !== "incomplete" && error.code !== "layout-mismatch")
         ) {
           throw error;
         }
-        // Preserve unknown custody for this PID without dropping later observations.
         yield { ...row, ppid: member.ppid };
         continue;
       }
@@ -282,16 +263,10 @@ export function* readProcessGroupMembers(
   }
 }
 
-// A zombie leader may retain live Linux threads; share the existing check.
 function isLiveCensusMember({ pid, state }: { pid: number; state: string }): boolean {
   return !state.startsWith("Z") || (process.platform === "linux" && !isPidDefinitelyDead(pid));
 }
 
-/**
- * Whether the process table is this PID namespace's. A nested PID namespace with the parent's
- * /proc mounted still lists processes under the parent's numbers, so a pid row proves nothing;
- * only /proc/self naming this pid does. Other platforms read a host-wide table.
- */
 export function isOwnProcfs(): boolean {
   if (process.platform !== "linux") {
     return true;
@@ -303,12 +278,6 @@ export function isOwnProcfs(): boolean {
   }
 }
 
-/**
- * Denied-probe fallback for groups whose members we only observe; callers reach it through
- * `isProcessGroupGone`. A failed census, or a procfs that is not this PID namespace's, keeps the
- * group alive. Accepted edge case: hidepid or a restricted `/proc` can still hide a member, so an
- * otherwise empty census reads as gone.
- */
 export function isProcessGroupGoneByCensus(pgid: number): boolean {
   if (!isOwnProcfs()) {
     return false;
@@ -325,10 +294,6 @@ export function isProcessGroupGoneByCensus(pgid: number): boolean {
   }
 }
 
-/**
- * One census answering `isProcessGroupGoneByCensus` for many groups: the groups that still have
- * a live member, or undefined when that census cannot be trusted.
- */
 export function readLiveProcessGroups(): Set<number> | undefined {
   if (!isOwnProcfs()) {
     return undefined;
@@ -346,7 +311,6 @@ export function readLiveProcessGroups(): Set<number> | undefined {
   }
 }
 
-/** Runtime group cleanup needs topology; command inspection retains its synchronous contract. */
 export async function* readLinuxProcessGroupMembersAsync(
   timeoutMs: number,
 ): AsyncGenerator<ReturnType<typeof parseLinuxProcessGroupMember>> {
@@ -366,7 +330,6 @@ export async function* readLinuxProcessGroupMembersAsync(
     try {
       stat = await fs.readFile(`/proc/${name}/stat`, "utf8");
     } catch (error) {
-      // Foreign processes may disappear between enumeration and their stat read.
       if (pid !== process.pid && ["ENOENT", "ESRCH"].includes(extractErrorCode(error) ?? "")) {
         continue;
       }
@@ -393,7 +356,6 @@ export async function isOwnProcfsAsync(): Promise<boolean> {
   }
 }
 
-/** Runtime denied-probe observation; no synchronous procfs fallback. */
 export async function isProcessGroupGoneByCensusAsync(pgid: number): Promise<boolean> {
   if (!(await isOwnProcfsAsync())) {
     return false;
@@ -413,13 +375,43 @@ export async function isProcessGroupGoneByCensusAsync(pgid: number): Promise<boo
   }
 }
 
-/** Advisory retirement timing only; the host owns kernel group-disappearance proof. */
+function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number) {
+  if (timeout < 1) {
+    return undefined;
+  }
+  const result = spawnSync("/usr/bin/pgrep", ["-a", filter, ids.join(",")], {
+    encoding: "utf8",
+    timeout: Math.min(1_000, Math.floor(timeout)),
+  });
+  if (result.error || result.stderr?.trim()) {
+    return undefined;
+  }
+  if (result.status === 1 && !result.stdout) {
+    return [];
+  }
+  if (result.status !== 0 || !/^\d+(?:\n\d+)*$/.test(result.stdout.trim())) {
+    return undefined;
+  }
+  const pids = result.stdout.trim().split("\n").map(Number);
+  return pids.every((pid) => Number.isSafeInteger(pid) && pid > 0) ? pids : undefined;
+}
+
 export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | undefined {
+  let budget = Math.max(1, Math.min(1_000, timeoutMs));
   let observedOwner = false;
   try {
-    for (const { pid, pgid, state } of readProcessGroupMembers(
-      Math.max(1, Math.min(1_000, timeoutMs)),
-    )) {
+    if (process.platform === "darwin" && !process.versions.bun) {
+      const started = performance.now();
+      const group = darwinPids("-g", [process.pid], budget);
+      if (group?.length === 1 && group[0] === process.pid) {
+        return false;
+      }
+      budget -= Math.ceil(performance.now() - started);
+      if (budget <= 0) {
+        return undefined;
+      }
+    }
+    for (const { pid, pgid, state } of readProcessGroupMembers(budget)) {
       if (pid === process.pid) {
         if (pgid !== process.pid) {
           return undefined;
@@ -459,7 +451,7 @@ function readLinuxProcessRow(pid: number): ProcessRow | undefined {
   }
 }
 
-function readProcessRows(): ProcessRow[] {
+function readProcessRows(timeoutMs = 1_000): ProcessRow[] {
   if (process.platform === "linux") {
     return readdirSync("/proc")
       .filter((name) => /^\d+$/.test(name))
@@ -467,7 +459,7 @@ function readProcessRows(): ProcessRow[] {
   }
   const listing = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,pgid=,stat=,command="], {
     encoding: "utf8",
-    timeout: 1_000,
+    timeout: timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
   });
   if (listing.status !== 0 || listing.error) {
@@ -489,27 +481,11 @@ function readProcessRows(): ProcessRow[] {
   });
 }
 
-/**
- * Name every live process a command left behind: members of the owner's group,
- * caller-observed children (adopted orphans), and all of their descendants, even
- * those that started a new session. The owner's own helpers (its direct children
- * other than the command root) and their descendants are not the command's.
- * Undefined when the process table cannot be read: the caller must then stop the
- * tree instead of releasing processes it cannot account for.
- */
-export function describeReleasedProcesses(
+function selectReleasedProcesses(
+  rows: ProcessRow[],
   rootPid: number | undefined,
-  adoptedPids: readonly number[] = [],
-): ReleasedProcess[] | undefined {
-  let rows: ProcessRow[];
-  try {
-    rows = readProcessRows();
-  } catch {
-    return undefined;
-  }
-  if (rows.length === 0) {
-    return undefined;
-  }
+  adoptedPids: readonly number[],
+): ProcessRow[] {
   const children = new Map<number, ProcessRow[]>();
   for (const row of rows) {
     const siblings = children.get(row.ppid);
@@ -531,8 +507,6 @@ export function describeReleasedProcesses(
     }
     return found;
   };
-  // Only children the owner itself started are helpers (a source loader's compiler, for
-  // example). Orphans the Linux subreaper adopted are the command's, not the owner's.
   const helpers = closure(
     (children.get(process.pid) ?? [])
       .filter((row) => row.pid !== rootPid && !adoptedPids.includes(row.pid))
@@ -545,8 +519,88 @@ export function describeReleasedProcesses(
   const released = closure(seeds);
   return rows
     .filter((row) => row.live && released.has(row.pid) && !helpers.has(row.pid))
-    .toSorted((left, right) => left.pid - right.pid)
-    .map(describeRow);
+    .toSorted((left, right) => left.pid - right.pid);
+}
+
+export function describeReleasedProcesses(
+  rootPid: number | undefined,
+  adoptedPids: readonly number[] = [],
+): ReleasedProcess[] | undefined {
+  let rows: ProcessRow[];
+  try {
+    rows = readProcessRows();
+  } catch {
+    return undefined;
+  }
+  return rows.length
+    ? selectReleasedProcesses(rows, rootPid, adoptedPids).map(describeRow)
+    : undefined;
+}
+
+function darwinDescendantRows(deadline: number): ProcessRow[] | undefined {
+  const group = darwinPids("-g", [process.pid], deadline - performance.now());
+  if (!group?.includes(process.pid)) {
+    return undefined;
+  }
+  const seen = new Set(group);
+  let parents = group.filter((pid) => pid !== process.pid);
+  while (parents.length) {
+    const children = darwinPids("-P", parents, deadline - performance.now());
+    if (!children) {
+      return undefined;
+    }
+    parents = children.filter((pid) => !seen.has(pid));
+    for (const pid of parents) {
+      seen.add(pid);
+    }
+  }
+  if (seen.size === group.length) {
+    return [];
+  }
+  const remaining = Math.floor(deadline - performance.now());
+  if (remaining < 1) {
+    return undefined;
+  }
+  return Array.from(
+    readDarwinProcessCensus(remaining, [...seen]),
+    ({ pid, ppid, pgid, state }) => ({ pid, ppid, pgid, live: !state.startsWith("Z") }),
+  );
+}
+
+export function findEscapedDescendants(rootPid: number | undefined): ReleasedProcess[] | undefined {
+  if (process.platform === "darwin") {
+    const deadline = performance.now() + 2_000;
+    let rows: ProcessRow[] | undefined;
+    try {
+      rows = darwinDescendantRows(deadline);
+    } catch {}
+    // Targeted and fallback discovery share the budget before group signaling.
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining < 1) {
+      return undefined;
+    }
+    if (rows === undefined) {
+      try {
+        rows = readProcessRows(Math.min(1_000, remaining));
+      } catch {
+        return undefined;
+      }
+      if (rows.length === 0) {
+        return undefined;
+      }
+    }
+    if (performance.now() >= deadline) {
+      return undefined;
+    }
+    const escaped = selectReleasedProcesses(rows, rootPid, [])
+      .filter((row) => row.pgid !== process.pid)
+      .map(describeRow);
+    return performance.now() < deadline ? escaped : undefined;
+  }
+  const descendants = new Set(describeReleasedProcesses(rootPid)?.map(({ pid }) => pid));
+  return descendants.size
+    ? describeLiveProcesses(({ pid, pgid }) => pgid !== process.pid && descendants.has(pid))
+    : [];
 }
 
 function describeRow({ pid, command }: ProcessRow): ReleasedProcess {
@@ -561,10 +615,6 @@ function describeRow({ pid, command }: ProcessRow): ReleasedProcess {
       };
 }
 
-/**
- * Name the live processes `include` selects, such as a durable command's leftovers.
- * Undefined when the process table cannot be read.
- */
 export function describeLiveProcesses(
   include: (row: { pid: number; pgid: number }) => boolean,
 ): ReleasedProcess[] | undefined {

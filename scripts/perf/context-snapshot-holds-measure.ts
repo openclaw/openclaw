@@ -1,12 +1,3 @@
-/**
- * Synthetic snapshot hold probe; all state is under .local and removed on exit.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/context-snapshot-holds-measure.ts
- *   --iterations 2000 [--allocations] [--compaction] [--owner /absolute/base.ts]
- * Counterbalance base/candidate processes. Require identical message/store digests,
- * fewer statements, and lower CPU/allocation without retaining payload batches.
- * Diagnostics count native rows/text bytes separately from untraced warm timing.
- * shrink_memory drops SQLite pages only: this is NOT an OS-cold or Gateway claim.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";

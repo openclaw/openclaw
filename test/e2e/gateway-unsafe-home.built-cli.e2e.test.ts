@@ -1,5 +1,3 @@
-// A group-writable $HOME blocks only file logs: the Gateway still starts and runs a turn,
-// as `agent --local` does in the same HOME. Only model I/O is synthetic.
 import fs from "node:fs/promises";
 import { expect, it } from "vitest";
 import { readRequestText } from "../helpers/gateway-integration-fixtures.js";
@@ -47,11 +45,9 @@ it.skipIf(process.platform === "win32")(
       },
     });
     try {
-      // Shared container volumes mount HOME group-writable without a sticky bit.
       await fs.chmod(instance.homeDir, 0o775);
       await instance.startGateway();
       expect(instance.logs()).toContain("log file: unavailable");
-      // The transport's warning, not the startup line, names the cause and the fix.
       expect(instance.logs()).toContain("log directory unavailable; records dropped");
       expect(instance.logs()).toContain("chmod go-w");
 

@@ -54,7 +54,6 @@ beforeEach(() => {
   database.exec("PRAGMA journal_mode = WAL; PRAGMA user_version = 1;");
   database.close();
   original = fs.readFileSync(source);
-  // An incomplete WAL family takes ordinary admission through private recovery.
   prepared = makeSnapshot("snapshot", () => {});
   vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation(async (pathname) => {
     expect(pathname).toBe(fs.realpathSync(source));

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -24,7 +24,7 @@ fi
 boat_requested=false
 if [[ "$runner_profile" == "boat" ]]; then
   boat_requested=true
-  # Hybrid owns the logical plan; Boat is a final physical projection.
+
   runner_profile=hybrid
 fi
 runson_requested=false
@@ -39,8 +39,8 @@ grep -Fq "hosted-runner-profile-contract-v1" .github/workflows/ci.yml &&
 fork_pull_request=false
 [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]] &&
   fork_pull_request=true
-# Forks cannot mount the trusted sticky disks and caches that size the
-# all-in-one lint/type jobs, so their check jobs keep the hosted stripes.
+
+
 if [[
   "$hosted_runner_profile_contract" == "true" &&
   (
@@ -58,7 +58,7 @@ if [[ "$ci_qualification" == "true" && "${GITHUB_RUN_ATTEMPT:-1}" == "1" ]]; the
   node_runner_backend="$qualified_runner_profile"
   qualification_runner_backend="$qualified_runner_profile"
 fi
-# Ordinary pushes retain hybrid; only admitted qualification may opt in on a main shape.
+
 if [[ "$runson_requested" == "true" && "$GITHUB_REPOSITORY" == "openclaw/openclaw" && "${GITHUB_RUN_ATTEMPT:-1}" == "1" ]] &&
   grep -Fq "runson-runner-profile-contract-v1" .github/workflows/ci.yml &&
   [[ ( "$GITHUB_EVENT_NAME" == "pull_request" && "$HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" ) || "$ci_qualification" == "true" ]]; then
@@ -72,14 +72,13 @@ if [[ "$ci_qualification" == "true" ]]; then
   [[ "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]] || effective_runner_backend="$qualification_runner_backend"
 fi
 if [[ "$boat_requested" == "true" ]]; then
-  author="${SOURCE_AUTHOR:-}"
-  boat_users=" davemorin jalehman joshavant steipete vincentkoc "
-  if [[ "$GITHUB_REPOSITORY" == "openclaw/openclaw" && "$fork_pull_request" == "false" && "${GITHUB_RUN_ATTEMPT:-1}" == "1" && "$boat_users" == *" $author "* && "$boat_users" == *" ${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR} "* ]]; then
+  if [[ "$GITHUB_REPOSITORY" == "openclaw/openclaw" && "$fork_pull_request" == "false" && "${GITHUB_RUN_ATTEMPT:-1}" == "1" ]] &&
+    [[ "$GITHUB_EVENT_NAME" == "push" || "$GITHUB_EVENT_NAME" == "pull_request" || "$ci_qualification" == "true" ]]; then
     runner_profile=hybrid
     node_runner_backend=boat
     effective_runner_backend=boat
     if [[ "$ci_qualification" == "false" ]]; then
-      # Start from the hosted plan; only budgeted Node rows project to Boat.
+
       runner_profile=github
       node_runner_backend=github
       effective_runner_backend=github
@@ -101,7 +100,7 @@ try {
 } catch {
   console.error('::warning::Boat limits unavailable; using GitHub-hosted CI.');
 }
-console.log(budget);
+process.stdout.write(`${budget}\n`);
 JS
       )"
       echo "Boat admission: up to $boat_node_job_limit Node jobs; remaining jobs use $runner_profile CI."
@@ -112,7 +111,7 @@ JS
     effective_runner_backend=github
   fi
 fi
-# Forks cannot rely on repository variables or trusted provider credentials.
+
 if [[ "$fork_pull_request" == "true" && "$GITHUB_REPOSITORY" == "openclaw/openclaw" ]]; then
   runner_profile=github
   node_runner_backend=github

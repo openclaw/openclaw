@@ -34,7 +34,6 @@ export function readSessionMessageDisplayContent(message: unknown): {
   return { text: fallback ?? texts.join("\n"), hasNonText };
 }
 
-/** Status notices remain visible but do not define the terminal reply they accompany. */
 export function projectSessionTerminalReplyMessage(message: unknown): unknown {
   const record = readRecord(message);
   if (!record || !Array.isArray(record.content)) {
@@ -49,7 +48,6 @@ export function projectSessionTerminalReplyMessage(message: unknown): unknown {
   return { ...record, content, text: undefined };
 }
 
-/** Check whether a projected message has text or another displayable block. */
 export function hasDisplayableSessionMessage(message: unknown): boolean {
   const { text, hasNonText } = readSessionMessageDisplayContent(message);
   return Boolean(text) || hasNonText;
@@ -64,7 +62,6 @@ function normalizeChatErrorComparisonText(text: string): string {
     .trim();
 }
 
-/** Diagnostic-only error projections can be retired when their run resumes. */
 export function isSessionProjectionErrorMessage(message: unknown, errorMessage?: string): boolean {
   const role = readRecord(message)?.role;
   if (typeof role === "string" && role.trim().toLowerCase() !== "assistant") {

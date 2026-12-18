@@ -30,7 +30,6 @@ public enum DeviceAuthStore {
         try DeviceCredentialAccess.execute(root: DeviceIdentityPaths.stateDirURL(), operation: operation)
     }
 
-    /// Shipped profile labels remain source compatible; local token rows are keyed by device ID.
     public static func loadToken(
         deviceId: String,
         role: String,
@@ -243,8 +242,6 @@ public enum DeviceAuthStore {
 
     static func normalizedStore(_ decoded: DeviceAuthStoreFile) -> DeviceAuthStoreFile? {
         guard decoded.version == 1 else { return nil }
-        // Entries carry their owner, so migration compares one canonical role/scope/owner map
-        // instead of depending on raw JSON key order or obsolete dictionary keys.
         var tokens: [String: DeviceAuthEntry] = [:]
         for entry in decoded.tokens.values {
             let role = self.normalizeRole(entry.role)

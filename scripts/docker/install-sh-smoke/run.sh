@@ -42,7 +42,7 @@ UPDATE_BASELINE_TAG_URL="${OPENCLAW_INSTALL_UPDATE_BASELINE_TAG_URL:-}"
 UPDATE_EXPECT_VERSION="${OPENCLAW_INSTALL_UPDATE_EXPECT_VERSION:-}"
 UPDATE_TAG_URL="${OPENCLAW_INSTALL_UPDATE_TAG_URL:-}"
 FRESHNESS_VERSION="${OPENCLAW_INSTALL_FRESHNESS_VERSION:-latest}"
-# npm min-release-age is days; 10000 keeps the control failure independent of normal release cadence.
+
 FRESHNESS_MIN_RELEASE_AGE="${OPENCLAW_INSTALL_FRESHNESS_MIN_RELEASE_AGE:-10000}"
 FRESHNESS_NPM_VERSION="${OPENCLAW_INSTALL_FRESHNESS_NPM_VERSION:-11.19.0}"
 HEARTBEAT_INTERVAL="$(read_nonnegative_int_env OPENCLAW_INSTALL_SMOKE_HEARTBEAT_INTERVAL 60)"
@@ -121,7 +121,7 @@ run_with_heartbeat() {
   "$@" &
   command_pid=$!
   (
-    # Join the timer when the command finishes; killing only this shell orphans sleep.
+
     trap 'for timer_pid in $(jobs -pr); do kill "$timer_pid" >/dev/null 2>&1 || true; done; wait' EXIT
     trap 'exit 0' TERM INT
     while true; do
@@ -190,8 +190,8 @@ run_installer_pipeline() {
   local install_url="$1"
   shift
 
-  # Keep both pipeline processes under one timeout, and preserve download failures
-  # even when the installer shell consumes a partial response and exits cleanly.
+
+
   timeout --kill-after=30s "${INSTALL_COMMAND_TIMEOUT}s" \
     bash -o pipefail -c \
       'curl -fsSL --connect-timeout 30 --max-time 300 -- "$1" | bash -s -- "${@:2}"' \
@@ -214,8 +214,8 @@ run_install_smoke() {
 
     echo "==> Verify installed version"
     if [[ -n "${OPENCLAW_INSTALL_LATEST_OUT:-}" ]]; then
-      # Non-root installer smoke uses the public install script path, which
-      # resolves npm "latest" rather than this host-served candidate tarball.
+
+
       local latest_npm_version
       latest_npm_version="$(quiet_npm view "$PACKAGE_NAME" version 2>/dev/null || true)"
       if [[ -n "$latest_npm_version" ]]; then
@@ -350,8 +350,8 @@ run_update_smoke() {
   verify_installed_cli "$PACKAGE_NAME" "$UPDATE_BASELINE_VERSION"
 
   assert_update_smoke_offline
-  # The idle container owns no Gateway service; exercise the baseline updater
-  # before checking the candidate's already-current idle behavior independently.
+
+
   run_update_candidate "$UPDATE_BASELINE_VERSION" applied --no-restart
   echo "==> Verify candidate already-current no-op without a Gateway service"
   run_update_candidate "$UPDATE_EXPECT_VERSION" already-current
@@ -361,18 +361,20 @@ run_update_smoke() {
 }
 
 
-# Published 9.4 continues in its old process after a successful package swap.
-# Accept only the observed 9.4 -> 9.5 warning, after JSON and fresh CLI checks;
-# another executable on PATH or a fresh process warning is still real skew.
+
+
+
 verify_historical_self_update_warning() {
   local stderr="$1" outcome="$2" updater_status="$3"
-  [[ "$PACKAGE_NAME" == "openclaw" && "$UPDATE_BASELINE_VERSION" == "2026.9.4" &&
-     "$UPDATE_EXPECT_VERSION" == "2026.9.5" &&
-     "$outcome" == "applied" && "$updater_status" == "0" ]] || return 1
+  [[ "$PACKAGE_NAME" == "openclaw" && "$outcome" == "applied" && "$updater_status" == "0" ]] || return 1
+  case "$UPDATE_BASELINE_VERSION:$UPDATE_EXPECT_VERSION" in
+    2026.9.4:2026.9.5|2026.11.33:2026.11.34) ;;
+    *) return 1 ;;
+  esac
   local line warning_count=0
   while IFS= read -r line; do
     [[ "$line" == *"config was written by version"* ]] || continue
-    [[ "$line" == "Your OpenClaw config was written by version 2026.9.5, but this command is running 2026.9.4." ]] || return 1
+    [[ "$line" == "Your OpenClaw config was written by version ${UPDATE_EXPECT_VERSION}, but this command is running ${UPDATE_BASELINE_VERSION}." ]] || return 1
     warning_count=$((warning_count + 1))
   done <<<"$stderr"
   [[ "$warning_count" == "1" ]] || return 1
@@ -380,9 +382,9 @@ verify_historical_self_update_warning() {
   local cmd_path npm_root fresh_output fresh_version
   cmd_path="$(bash --noprofile --norc -c 'hash -r; command -v "$1"' _ "$PACKAGE_NAME")" || return 1
   npm_root="$(quiet_npm root -g)" || return 1
-  # Bind the fresh PATH entry to the global package actually updated, not a
-  # different installation that happens to print the expected version.
-  node - "$cmd_path" "$npm_root/$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION" <<'NODE' || return 1
+
+
+  UPDATE_JSON="$UPDATE_JSON" node - "$cmd_path" "$npm_root/$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION" <<'NODE' || return 1
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
@@ -390,6 +392,15 @@ const [command, root, expected] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.[manifest.name];
 assert.equal(manifest.version, expected);
+if (expected === "2026.11.34") {
+  // The published 11.33 updater reports the post-swap build on a completed apply.
+  const result = JSON.parse(process.env.UPDATE_JSON);
+  assert.equal(manifest.name, "openclaw");
+  assert.equal(result.status, "ok");
+  assert.ok(typeof result.after.buildId === "string" && result.after.buildId.length > 0);
+  const installed = JSON.parse(fs.readFileSync(path.join(root, "dist/build-info.json"), "utf8"));
+  assert.equal(installed.buildId, result.after.buildId);
+}
 assert.equal(typeof bin, "string");
 assert.equal(fs.realpathSync(command), fs.realpathSync(path.join(root, bin)));
 NODE
@@ -399,16 +410,18 @@ NODE
   [[ "$fresh_version" == "$UPDATE_EXPECT_VERSION" ]]
 }
 
-# Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
-# candidate; the next Gateway start activates it. Require the same update run
-# to settle, then check an ordinary restart before returning the container to idle.
+
+
+
 activate_prepared_update() {
-  local run_id="$1"
+  local run_id="$1" expected_build="$2"
+  local gateway_token
+  gateway_token="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
   local gateway_log gateway_pid gateway_port status_json settled=""
   gateway_log="$(mktemp)"
   gateway_port="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();})')"
   echo "==> Activate prepared release with one Gateway start (run $run_id)"
-  OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
+  OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
     >"$gateway_log" 2>&1 &
   gateway_pid=$!
   local attempt
@@ -418,15 +431,27 @@ activate_prepared_update() {
       cat "$gateway_log" >&2
       return 1
     fi
-    status_json="$(OPENCLAW_ALLOW_ROOT=1 openclaw update status --json 2>/dev/null || true)"
+    status_json="$(OPENCLAW_GATEWAY_PORT="$gateway_port" OPENCLAW_GATEWAY_TOKEN="$gateway_token" \
+      OPENCLAW_ALLOW_ROOT=1 openclaw update status --json 2>/dev/null || true)"
     settled="$(
-      RUN_ID="$run_id" STATUS_JSON="$status_json" node -e '
+      RUN_ID="$run_id" EXPECTED_BUILD="$expected_build" EXPECTED_VERSION="$UPDATE_EXPECT_VERSION" \
+        STATUS_JSON="$status_json" node -e '
 const fs = require("node:fs");
 const path = require("node:path");
-let lastRun;
-try { lastRun = JSON.parse(process.env.STATUS_JSON).lastRun; } catch {}
+let lastRun, releaseStatus;
+try { ({ lastRun, releaseStatus } = JSON.parse(process.env.STATUS_JSON)); } catch {}
 if (lastRun?.runId === process.env.RUN_ID && lastRun.phase === "finished") {
-  process.stdout.write(String(lastRun.status));
+  if (lastRun.status !== "succeeded") {
+    process.stdout.write(String(lastRun.status));
+  } else if (releaseStatus?.gateway?.kind === "responding") {
+    const { selectedRelease, gateway } = releaseStatus;
+    const { EXPECTED_BUILD, EXPECTED_VERSION } = process.env;
+    process.stdout.write(
+      selectedRelease?.build === EXPECTED_BUILD && selectedRelease.version === EXPECTED_VERSION &&
+      gateway.buildId === EXPECTED_BUILD && gateway.version === EXPECTED_VERSION
+        ? "succeeded" : "selected or serving build did not match prepared candidate",
+    );
+  }
   process.exit(0);
 }
 // The launcher restores the baseline before its Gateway records the failure.
@@ -496,6 +521,7 @@ run_update_candidate() {
   UPDATE_JSON="$(
     run_with_heartbeat "openclaw update" \
       env npm_config_omit=optional NPM_CONFIG_OMIT=optional OPENCLAW_ALLOW_ROOT=1 \
+      OPENCLAW_UPDATE_PACKAGE_SPEC="$UPDATE_TAG_URL" \
       openclaw update --channel stable --tag "$UPDATE_TAG_URL" --yes --json "$@" 2>"$update_stderr_file"
   )"
   update_status=$?
@@ -640,7 +666,12 @@ if (!noOp && typeof payload.runId === "string" && payload.phase === "activating"
       throw new Error(`prepared update did not complete ${name}`);
     }
   }
-  require("node:fs").writeFileSync(String(process.env.PREPARED_RUN_FILE || ""), payload.runId);
+  if (typeof payload.after.buildId !== "string" || !payload.after.buildId) {
+    throw new Error("prepared update omitted candidate build identity");
+  }
+  require("node:fs").writeFileSync(
+    String(process.env.PREPARED_RUN_FILE || ""), [payload.runId, payload.after.buildId].join("\t"),
+  );
   console.log("Verified prepared update: candidate staged and validated, activation pending");
   process.exit(0);
 }
@@ -714,11 +745,11 @@ if (!doctorSucceeded && !doctorWasAdvisory) {
 }
 NODE
 
-  local prepared_run_id
-  prepared_run_id="$(cat "$prepared_run_file")"
+  local prepared_run_id prepared_build_id
+  IFS=$'\t' read -r prepared_run_id prepared_build_id < "$prepared_run_file" || true
   rm -f "$prepared_run_file"
   if [[ -n "$prepared_run_id" ]]; then
-    activate_prepared_update "$prepared_run_id"
+    activate_prepared_update "$prepared_run_id" "$prepared_build_id"
   fi
 
   echo "==> Verify updated version"
@@ -727,7 +758,7 @@ NODE
 
   if [[ "$update_stderr" == *"config was written by version"* ]]; then
     if verify_historical_self_update_warning "$update_stderr" "$expected_outcome" "$update_status"; then
-      echo "WARN: published 2026.9.4 updater emitted its old-process warning; fresh PATH and global install verified as 2026.9.5" >&2
+      echo "WARN: published $UPDATE_BASELINE_VERSION updater emitted its old-process warning; fresh PATH and global install verified as $UPDATE_EXPECT_VERSION" >&2
     else
       echo "ERROR: openclaw update emitted a self-update version-skew warning" >&2
       return 1

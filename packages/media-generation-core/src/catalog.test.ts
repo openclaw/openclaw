@@ -29,7 +29,7 @@ describe("media-generation catalog", () => {
     ]);
   });
 
-  it("uses per-model capabilities and modes when provided", () => {
+  it("uses per-model labels, capabilities, and modes when provided", () => {
     type VideoCapabilities = {
       generate?: { maxVideos: number };
       imageToVideo?: { enabled: boolean; maxInputImages: number };
@@ -45,11 +45,13 @@ describe("media-generation catalog", () => {
       kind: "video_generation",
       provider: {
         id: "example",
+        label: "Example",
         defaultModel: "default-video",
         models: ["default-video", "image-video"],
         capabilities: providerCapabilities,
         catalogByModel: {
           "image-video": {
+            label: "Image Video",
             capabilities: alternateCapabilities,
             modes: ["imageToVideo"],
           },
@@ -61,14 +63,46 @@ describe("media-generation catalog", () => {
     expect(rows).toEqual([
       expect.objectContaining({
         model: "default-video",
+        label: "Example",
         capabilities: providerCapabilities,
         modes: ["generate"],
       }),
       expect.objectContaining({
         model: "image-video",
+        label: "Image Video",
         capabilities: alternateCapabilities,
         modes: ["imageToVideo"],
       }),
+    ]);
+  });
+
+  it("derives each row's modes from its own capabilities unless explicitly restricted", () => {
+    const rows = synthesizeMediaGenerationCatalogEntries({
+      kind: "image_generation",
+      provider: {
+        id: "example",
+        models: ["base", "editable", "restricted", "disabled"],
+        capabilities: { edit: false },
+        capabilitiesByModel: {
+          editable: { edit: true },
+          restricted: { edit: true },
+          disabled: { edit: true },
+        },
+        catalogByModel: {
+          restricted: { capabilities: { edit: false } },
+          disabled: { modes: [] },
+        },
+      },
+      modes: ["generate", "edit"],
+      modesFromCapabilities: (capabilities) =>
+        capabilities.edit ? ["generate", "edit"] : ["generate"],
+    });
+
+    expect(rows.map((entry) => entry.modes)).toEqual([
+      ["generate"],
+      ["generate", "edit"],
+      ["generate"],
+      [],
     ]);
   });
 

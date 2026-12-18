@@ -35,7 +35,6 @@ describe("node MCP errors over stdio", () => {
         tool: "pending",
         signal: controller.signal,
       });
-      // This round trip proves that the pending call reached the real server before cancellation.
       await manager.callMcpTool({ server: "docs", tool: "seen" });
       controller.abort(new Error("caller cancelled the tool"));
       await expect(pending).rejects.toMatchObject({

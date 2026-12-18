@@ -1,4 +1,3 @@
-// Tlon monitor module owns bounded and snapshot-scoped identifier tracking.
 import { createDedupeCache } from "../../runtime-api.js";
 
 export function createParticipatedThreadTracker() {
@@ -12,7 +11,6 @@ export function createParticipatedThreadTracker() {
       if (!cache.peek(parentId)) {
         return false;
       }
-      // Mention-free replies refresh recency before older participation is evicted.
       cache.check(parentId);
       return true;
     },

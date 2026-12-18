@@ -319,6 +319,53 @@ struct GatewayTLSPinningTests {
         #expect(state.acceptedFingerprint == nil)
     }
 
+    @Test func `canonical pin reads do not mutate storage`() {
+        let stableID = "test-canonical-read"
+        GatewayTLSStore.saveFingerprint("current", stableID: stableID)
+        let storage = GatewayTLSStore.keychainOperations
+        var copies = 0
+        var deletes = 0
+        let counting = GatewayTLSKeychainOperations(
+            copyMatching: { query, result in
+                copies += 1
+                return storage.copyMatching(query, result)
+            },
+            add: storage.add,
+            update: storage.update,
+            delete: { query in
+                deletes += 1
+                return storage.delete(query)
+            })
+        GatewayTLSStore.$keychainOperations.withValue(counting) {
+            #expect(GatewayTLSStore.loadFingerprint(stableID: stableID) == "current")
+        }
+        #expect(copies == 1)
+        #expect(deletes == 0)
+    }
+
+    @Test func `forget keeps the canonical pin until legacy cleanup succeeds`() throws {
+        let stableID = "test-interrupted-forget"
+        GatewayTLSStore.saveFingerprint("current", stableID: stableID)
+        try #require(GatewayTLSStoreFixture.current).seed(account: stableID, data: Data("previous".utf8))
+        let storage = GatewayTLSStore.keychainOperations
+        let interrupted = GatewayTLSKeychainOperations(
+            copyMatching: storage.copyMatching,
+            add: storage.add,
+            update: storage.update,
+            delete: { query in
+                if (query as NSDictionary)[kSecAttrAccount] as? String == stableID {
+                    return errSecInteractionNotAllowed
+                }
+                return storage.delete(query)
+            })
+        GatewayTLSStore.$keychainOperations.withValue(interrupted) {
+            #expect(!GatewayTLSStore.clearFingerprint(stableID: stableID))
+            #expect(GatewayTLSStore.loadFingerprint(stableID: stableID) == "current")
+        }
+        #expect(GatewayTLSStore.clearFingerprint(stableID: stableID))
+        #expect(GatewayTLSStore.loadFingerprint(stableID: stableID) == nil)
+    }
+
     @Test func `pin replacement compares the stored value atomically`() {
         let stableID = "test-pin-cas"
         GatewayTLSStore.saveFingerprint("old", stableID: stableID)

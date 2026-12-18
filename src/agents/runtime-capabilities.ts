@@ -1,9 +1,3 @@
-/**
- * Runtime channel capability collector.
- *
- * Agent startup uses this to merge configured channel capabilities with prompt
- * tools and thread-bound spawn features that depend on channel policy.
- */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntriesLower } from "@openclaw/normalization-core/string-normalization";
 import type { ChatType } from "../channels/chat-type.js";
@@ -47,7 +41,6 @@ function mergeRuntimeCapabilities(
   return merged.length > 0 ? merged : undefined;
 }
 
-/** Collects the effective runtime capabilities for a channel/account pair. */
 export function collectRuntimeChannelCapabilities(params: {
   cfg?: OpenClawConfig;
   channel?: string | null;
@@ -57,8 +50,6 @@ export function collectRuntimeChannelCapabilities(params: {
   if (!params.channel) {
     return undefined;
   }
-  // Control UI renders disclosures natively in its markdown pipeline.
-  // This capability is core-owned because webchat has no channel plugin.
   const internalChannelCapabilities =
     params.channel === INTERNAL_MESSAGE_CHANNEL ? ["markdownDetails"] : [];
   const threadSpawnCapabilities: string[] = [];
@@ -94,11 +85,6 @@ export function collectRuntimeChannelCapabilities(params: {
   ]);
 }
 
-/**
- * Channel inputs for a session's system prompt. Presentation follows the session's recorded
- * delivery, so every turn source renders the same prompt; the current turn's routing and
- * authority stay with the run.
- */
 export function resolveSessionPromptRoute(
   delivery: SessionDeliveryState | undefined,
   current: {
@@ -121,7 +107,6 @@ export function resolveSessionPromptRoute(
   return delivery ? { ...current, channel } : current;
 }
 
-/** Shared channel facts for ordinary and compaction system prompts. */
 export function resolveRuntimeChannelPromptContext(
   params: Parameters<typeof collectRuntimeChannelCapabilities>[0],
 ) {

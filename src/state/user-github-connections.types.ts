@@ -113,7 +113,6 @@ const connectionCommitSchema = z.strictObject({
 });
 export type UserGitHubConnectionCommit = z.infer<typeof connectionCommitSchema>;
 
-/** Source snapshots carry only the connection facts needed for publication authority. */
 export function projectUserGitHubConnectionAuthority(
   connection: UserGitHubConnection | undefined,
 ): UserGitHubConnectionAuthority | null {

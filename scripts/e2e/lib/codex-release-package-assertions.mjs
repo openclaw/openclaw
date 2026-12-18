@@ -1,4 +1,3 @@
-// Exact package assertions shared by Codex release install scenarios.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,7 +24,6 @@ export function assertCodexReleasePackageContract(params) {
     throw new Error(`unsupported Codex release platform: ${platform}/${arch}`);
   }
 
-  // The lane mounts candidate metadata separately from the trusted harness checkout.
   const candidate = readJson("/tmp/openclaw-candidate-codex-package.json");
   const expectedVersion = candidate.dependencies?.["@openai/codex"];
   const pluginPackage = readJson(params.pluginPackageJson);

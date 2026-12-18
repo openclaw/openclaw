@@ -1,4 +1,3 @@
-/** Process close owns every admitted model runtime and native catalog worker. */
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -13,7 +12,6 @@ export class PreparedModelRuntimeClosedError extends Error {
   }
 }
 
-/** Notifications supplement the owner's generation and registration checks. */
 export function capturePreparedModelRuntimeGeneration(
   owner: Pick<PreparedModelRuntimeOwner, "generationRetirement">,
 ): AbortSignal {
@@ -27,13 +25,10 @@ export function retirePreparedModelRuntimeGeneration(
   owner.generationRetirement = undefined;
   retirement?.abort();
   if (retirement?.signal.reason instanceof Error) {
-    // Retained signals must not keep the retiring caller's lazy stack frames alive.
     void retirement.signal.reason.stack;
   }
 }
 
-// A remote catalog commit may replace rows without revoking the request's authority.
-// Key by the captured generation predicate, which catalog projections preserve.
 const catalogReplacements = new WeakMap<() => boolean, () => boolean>();
 
 export function recordPreparedModelCatalogReplacement(
@@ -86,13 +81,11 @@ export function registerPreparedModelRuntimeClose(close: ModelRuntimeClose): () 
   return () => lifetimes.closeCallbacks.delete(close);
 }
 
-/** Install the shared plugin resource owner only when a real generation acquires it. */
 export function registerPreparedPluginRetirement(retire: () => Promise<void>): void {
   capturePreparedModelRuntimeLifetime();
   lifetimes.retirePlugins ??= retire;
 }
 
-/** Fence admission before abort callbacks run; old publications cannot enter the next lifetime. */
 export function closePreparedModelRuntimeSnapshots(): Promise<void> {
   if (lifetimes.closing) {
     return lifetimes.closing;
@@ -127,8 +120,6 @@ export function createPreparedModelRuntimeReplacement(
   agentIds?: ReadonlySet<string>,
 ): PreparedModelRuntimeReplacement {
   const { promise, resolve, reject } = createDeferredCore();
-  // Readers await the original promise. This handler only prevents an unobserved rejected gate
-  // when a reload fails before any request reaches the stale generation.
   void promise.catch(() => undefined);
   return {
     agentIds,
@@ -139,7 +130,6 @@ export function createPreparedModelRuntimeReplacement(
   };
 }
 
-/** Execution waits for plugin replacement while the active publication remains readable. */
 export function createPreparedModelRuntimePluginDrain(
   getCancellationSignal: () => AbortSignal,
   hasPendingPublication: () => boolean,
@@ -180,7 +170,6 @@ export function createPreparedModelRuntimePluginDrain(
       run: () => Promise<void>,
     ): Promise<void> {
       const assertCurrent = capturePreparedModelRuntimeLifetime();
-      // A reload starting after this wait is best effort; its own publication owns recovery.
       await pending?.promise;
       assertCurrent();
       await queue.enqueue(async () => {

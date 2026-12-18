@@ -52,7 +52,6 @@ export type ControlUiLayerAudit = {
   notes: string[];
 };
 
-/** Diagnostic collection only: metadata queries run outside the action window. */
 export async function createControlUiLayerAudit(page: Page) {
   if (page.context().browser()?.browserType().name() !== "chromium") {
     throw new Error("Layer audit requires Chromium's CDP LayerTree domain");
@@ -76,9 +75,7 @@ export async function createControlUiLayerAudit(page: Page) {
     await session.send("DOM.enable");
     await session.send("CSS.enable");
     await session.send("LayerTree.enable");
-    // LayerTree has no getLayers command. Wait for its initial asynchronous event.
     if (!latest) {
-      // Headless Chromium may not commit an idle document until a surface is requested.
       await page.screenshot({ animations: "allow", timeout: 5_000 });
     }
     if (!latest) {
@@ -103,7 +100,6 @@ export async function createControlUiLayerAudit(page: Page) {
     }
     const layers = latest;
     const capturedAt = new Date().toISOString();
-    // Establish frontend node ids for this document, including after navigation.
     await session.send("DOM.getDocument");
     const backendIds = [...new Set(layers.flatMap((layer) => layer.backendNodeId ?? []))];
     const { nodeIds } = await session.send("DOM.pushNodesByBackendIdsToFrontend", {
@@ -111,7 +107,6 @@ export async function createControlUiLayerAudit(page: Page) {
     });
     const frontendIds = new Map(backendIds.map((id, index) => [id, nodeIds[index]]));
     const audited: AuditedLayer[] = [];
-    // Keep CDP fan-out bounded on routes with many promoted elements.
     for (let start = 0; start < layers.length; start += 4) {
       const batch = await Promise.all(
         layers.slice(start, start + 4).map(async (layer): Promise<AuditedLayer> => {
@@ -131,7 +126,6 @@ export async function createControlUiLayerAudit(page: Page) {
             ) {
               throw error;
             }
-            // Preserve the inventory entry: animation/navigation can retire it while queried.
             row.reasonsUnavailable = "layer-removed-during-capture";
           }
           if (layer.backendNodeId === undefined) {

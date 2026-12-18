@@ -12,7 +12,7 @@ import { WorkerExecApprovalResponseFrameSchema } from "./schema/worker-exec-appr
 import {
   WorkerGatewayToolCancelResponseFrameSchema,
   WorkerGatewayToolResponseFrameSchema,
-} from "./schema/worker-gateway-tool.js";
+} from "./schema/worker-gateway-tool-schemas.js";
 import {
   WorkerInferenceCancelResponseFrameSchema,
   WorkerInferenceStartResponseFrameSchema,

@@ -20,7 +20,6 @@ for (const script of scripts) {
     repoRoot,
     `apps/macos/Sources/OpenClaw/${script.name}.generated.swift`,
   );
-  // Avoid both raw-string terminators and Swift interpolation in the page source.
   let delimiter = "#";
   while (script.source.includes(`"""${delimiter}`) || script.source.includes(`\\${delimiter}`)) {
     delimiter += "#";

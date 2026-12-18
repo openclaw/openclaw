@@ -183,7 +183,6 @@ it.for([
         ),
         signal,
       );
-      // Replaying pause may drain the old native owner; no file operation is admitted.
       expect(f.events.some((event) => /workspace-command|quiescence|upload/.test(event))).toBe(
         false,
       );

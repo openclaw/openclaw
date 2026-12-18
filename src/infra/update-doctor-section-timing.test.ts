@@ -52,8 +52,6 @@ describe("Doctor sections diagnostic", () => {
     },
   );
 
-  // Order and names follow a captured `doctor --fix` trace: every step is preceded by its
-  // `doctor.pending.<step>` decision, so decisions outnumber timed sections.
   const sections = [
     ["retained-runtimes", 200],
     ["maintenance.begin", 400],

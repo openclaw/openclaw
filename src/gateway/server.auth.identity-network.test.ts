@@ -149,7 +149,6 @@ test("keeps a session-only Access guest connected when no named role is configur
           setTimeout(resolve, 500);
         });
         expect(closes).toEqual([]);
-        // Hello already names the guest's own profile, so attaching it changes nothing.
         const helloAuth = (hello.payload as { auth?: { profileActivityViewerId?: unknown } }).auth;
         expect(helloAuth?.profileActivityViewerId).toEqual(expect.any(String));
         expect((await rpcReq(socket, "sessions.list", {})).ok).toBe(true);

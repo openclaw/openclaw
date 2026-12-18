@@ -58,7 +58,6 @@ describe("Codex collector availability", () => {
     const spawn = initial.availableTools.find((tool) => tool.name === "sessions_spawn")!;
     const schema = structuredClone(spawn.parameters);
     const description = spawn.description;
-    // A preparer can replace a mutable owner's contents without changing its identity.
     Object.defineProperties(spawn, {
       parameters: {
         get: () => schema,

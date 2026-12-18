@@ -31,7 +31,6 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())(
           return remote;
         });
         const controller = new AbortController();
-        // Keep native IPC live while withholding every Gateway timeout callback.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const args = ["-e", "process.stdout.write('running');setInterval(()=>{},1000)"];
         const options = { timeoutMs: 200, signal: controller.signal };

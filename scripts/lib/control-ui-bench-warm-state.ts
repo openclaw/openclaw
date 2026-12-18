@@ -1,6 +1,5 @@
 import type { CDPSession, Page } from "playwright";
 import type { ChatDetailsSnapshot } from "../../ui/src/pages/chat/session-details-snapshot-schema.ts";
-// Only these structural ports cross Playwright's serialized browser boundary.
 type ChatSessionSnapshot = {
   messages: unknown[];
   details?: Pick<ChatDetailsSnapshot, "subagents">;
@@ -42,7 +41,6 @@ type WarmThumbnail = {
   base64: string;
 };
 
-/** Read the real display receipt before either benchmark freezes its warm input. */
 export function qualifyDetailsSubagentsWarmState(input: {
   sessionKey: string;
   rows: Array<{ key: string; label: string }>;
@@ -95,7 +93,6 @@ export function qualifyDetailsSubagentsWarmState(input: {
   if (height <= 0) {
     return null;
   }
-  // Playwright treats a returned Promise as ready; poll synchronous readiness first.
   return (async () => {
     await store.flush();
     if (!(await indexedDB.databases()).some(({ name }) => name === "openclaw-chat-snapshots")) {
@@ -221,7 +218,6 @@ export async function persistColdLoadWarmState(input: {
             mime: blob.type,
             base64: btoa(binary),
           });
-          // Playwright's value boundary does not carry native Blob contents.
           delete image.thumbnail;
         }
       }
@@ -286,7 +282,6 @@ export async function restoreColdLoadWarmState(
   cdp?: CDPSession,
 ) {
   if (cdp) {
-    // Drain exit writers before replacing frozen inputs, retaining the real old-page DOM.
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
     await cdp.send("Page.setWebLifecycleState", { state: "frozen" });
   }
@@ -295,12 +290,10 @@ export async function restoreColdLoadWarmState(
     const resetUrl = new URL("/__control-ui-bench-warm-reset__", url).href;
     if (!cdp) {
       await page.route(resetUrl, (route) => route.fulfill({ body: "", contentType: "text/html" }));
-      // Unload pagehide writers first; Playwright setStorageState would also clear the HTTP cache.
       await page.mainFrame().goto(resetUrl);
       await page.unroute(resetUrl);
     }
     if (leavingStorage) {
-      // Priming captures the leaving variant's native exit writes; repeats keep frozen inputs.
       const exit = await page.evaluate(() => ({
         local: Object.entries(localStorage),
         session: Object.entries(sessionStorage),

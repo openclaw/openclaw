@@ -1,7 +1,6 @@
 import { registerSignalExitBarrier } from "../cli/signal-exit-barrier.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 
-// Application teardown can drain active capture without loading its storage graph.
 const finalizers = new Set<() => Promise<void>>();
 
 export function registerActiveDebugProxyCapture(finalize: () => Promise<void>): () => void {

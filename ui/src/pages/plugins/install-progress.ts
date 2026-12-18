@@ -15,7 +15,7 @@ import type { PluginInstallRequest, PluginMutationResult } from "../../lib/plugi
 import { t } from "../../lib/reactive/i18n.ts";
 import { readPluginInstallPolicyWarning } from "./install-policy-warning.ts";
 
-export type PluginInstallRetry =
+type PluginInstallRetry =
   | { kind: "install"; request: PluginInstallRequest }
   | { kind: "reload"; pluginId: string };
 
@@ -30,8 +30,6 @@ export type PluginInstallProgress = {
 };
 
 function freshInstallIntent(original: PluginInstallRequest): PluginInstallRetry {
-  // A new install obtains new policy/capability acknowledgements; don't retain old
-  // review tokens or the originating chat in an application-scoped retry receipt.
   const {
     sessionKey: _sessionKey,
     agentId: _agentId,
@@ -51,7 +49,6 @@ function isRetryableLeaseRefusal(error: unknown) {
     return false;
   }
   const details = asOptionalRecord(error.details);
-  // Pre-admission contention carries only this marker, never a persistence or runtime outcome.
   return details?.mutationAccepted === false && Object.keys(details).length === 1;
 }
 
@@ -61,8 +58,6 @@ function canRetryActivation(error: unknown) {
   }
   const details = asOptionalRecord(error.details);
   const runtime = asOptionalRecord(details?.runtime);
-  // Only the runtime owner can distinguish a drain timeout from other failures
-  // during the same phase. Never infer the action from the phase or error text.
   return (
     error.gatewayCode === "UNAVAILABLE" &&
     details?.retryActivation === true &&
@@ -87,8 +82,6 @@ export function describePluginInstallFailure(error: unknown, request: PluginInst
       ? persistence.pluginId
       : undefined;
   const rejected = details?.pluginInstallRejected === true;
-  // A correlated response is not itself a persistence fact. Only a refusal by the
-  // install owner (or a retryable lease refusal before admission) permits replay.
   const retryableInstall =
     isRetryableLeaseRefusal(error) ||
     (rejected &&
@@ -121,7 +114,6 @@ export function describePluginInstallFailure(error: unknown, request: PluginInst
 
 const owners = new WeakMap<ApplicationGateway, PluginInstallOperations>();
 
-/** One application-scoped receipt owner: navigation never retires an admitted installation. */
 export function pluginInstallOperations(gateway: ApplicationGateway) {
   let owner = owners.get(gateway);
   if (!owner) {
@@ -151,21 +143,17 @@ class PluginInstallOperations {
       if (clientChanged) {
         this.entries.clear();
       } else {
-        // Only policy reviews finish without a failure: reconnect retires their
-        // acknowledgement scope, not admitted writes or saved/uncertain outcomes.
         for (const [identity, progress] of this.entries) {
           if (progress.finishedAt !== undefined && !progress.failure) {
             this.entries.delete(identity);
           }
         }
       }
-      // Gateway subscribers already own the reconnect refresh.
       this.publish();
     });
   }
 
   reconcilePluginInventory(fact: "installed" | "removed", catalogId: string, pluginId?: string) {
-    // Installed inventory confirms persistence only; removal retires saved activation work too.
     for (const [identity, progress] of this.entries) {
       if (
         progress.finishedAt !== undefined &&
@@ -174,7 +162,6 @@ class PluginInstallOperations {
           (pluginId && (identity === "plugin:" + pluginId || progress.savedPluginId === pluginId)))
       ) {
         this.entries.delete(identity);
-        // The reader already has authoritative state; do not trigger another read.
         this.publish(identity);
       }
     }
@@ -208,8 +195,6 @@ class PluginInstallOperations {
       throw new Error(t("pluginsPage.installAvailabilityChanged"));
     }
     const { pluginId } = retry;
-    // Reload has no installer progress stream. Retain completed file work and show
-    // only the runtime action we are actually performing as in progress.
     const runtime = { activityId: "reload", stage: "runtime", status: "started" } as const;
     const previousSteps = receipt.activities.filter(
       (step) => step.stage !== "runtime" && step.status === "completed",
@@ -267,8 +252,6 @@ class PluginInstallOperations {
             ? previous.retry?.kind !== "install"
             : !request.acknowledgeInstallPolicyWarning)))
     ) {
-      // Other surfaces (including chat cards) share this owner and may queue before
-      // a newer attempt settles. Never replace a pending or uncertain saved receipt.
       throw new Error(t("pluginsPage.installAvailabilityChanged"));
     }
     let progress: PluginInstallProgress = { startedAt: Date.now(), activities: [] };

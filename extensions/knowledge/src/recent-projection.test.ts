@@ -3,8 +3,6 @@ import { expect, it } from "vitest";
 import { recentActivity } from "./recent-activity.js";
 import { afterTest } from "./test-support.js";
 
-// Recent reads a projection of published plans. It must follow publications
-// made after it was built, and repair removals it did not see.
 it("Recent projection follows later publications and removed requests", () => {
   const db = new DatabaseSync(":memory:");
   afterTest(() => db.close());
@@ -14,6 +12,31 @@ it("Recent projection follows later publications and removed requests", () => {
     CREATE TABLE recent_records_v1(scope TEXT,request TEXT,ordinal INTEGER,id TEXT,hash TEXT,revision,actor TEXT,kind TEXT,type TEXT,title TEXT, PRIMARY KEY(scope,request,ordinal));`);
   const at = "2026-10-01T00:00:00Z",
     active: any = [];
+  const readDb = new Proxy(db, {
+    get(target, property) {
+      if (property === "prepare") {
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("SELECT m.request, m.plan, m.receipt")) {
+            return statement;
+          }
+          return new Proxy(statement, {
+            get(query, member) {
+              if (member === "all") {
+                return () => {
+                  throw new Error("Recent projection repair must stream mutation rows");
+                };
+              }
+              const value = Reflect.get(query, member, query);
+              return typeof value === "function" ? value.bind(query) : value;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
   const publish = (request: any, id: any, state = "published") => {
     const record = {
       id,
@@ -43,7 +66,7 @@ it("Recent projection follows later publications and removed requests", () => {
     );
   };
   const ids = () =>
-    recentActivity(db, "private", active, { limit: 20 }).items.map((item) => [
+    recentActivity(readDb, "private", active, { limit: 20 }).items.map((item) => [
       item.id,
       item.change,
     ]);

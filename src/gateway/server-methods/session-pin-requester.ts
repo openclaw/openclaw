@@ -22,7 +22,6 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 export const PERSONAL_PIN_PROFILE_REQUIRED =
   "Personal session pins require the requesting person's signed-in profile.";
 
-// No RPC parameter can select this identity. A copied profile on a synthetic transport is not a grant.
 export function sessionPinRequester(options: GatewayRequestHandlerOptions) {
   const { client } = options;
   const synthetic = isSyntheticGatewayCaller(client);
@@ -35,7 +34,6 @@ export function sessionPinRequester(options: GatewayRequestHandlerOptions) {
         requireSingleParticipant: true,
       });
     } catch {
-      // An ambiguous participant set cannot provide personal pins, even for a named user.
       return undefined;
     }
   }
@@ -79,8 +77,6 @@ export function sessionPinRequester(options: GatewayRequestHandlerOptions) {
     return undefined;
   }
   const lifetime = readGatewayRequestMutationAuthority(options);
-  // Identity was admitted for this operation. Keep Stop/caller lifetime and target/CAS
-  // preconditions, not a second role or participant selection after an async read.
   lifetime.assertCurrent();
   return { profileId, assertCurrent: lifetime.assertCurrent };
 }
@@ -96,16 +92,12 @@ async function readRequesterSessionPins(
   return new Map(order.map((key, index) => [key, order.length - index]));
 }
 
-/** Capture negotiation once at admission. An empty personal view never imports shared metadata. */
 export function prepareSessionPinRead(
   options: GatewayRequestHandlerOptions,
   list?: Pick<SessionsListParams, "pinned" | "rowMode">,
 ) {
   const { client } = options;
   const legacy = usesLegacySessionPins(client);
-  // These browser views edit device-local navigation without profile write access.
-  // Select their ordinary window before pagination; explicit pin queries and tools
-  // still read the requester's layout. The diagnostic `source` is not a scope.
   const deviceLocalRoster =
     (list?.rowMode === "compact" || list?.rowMode === "sidebar") &&
     list.pinned === undefined &&

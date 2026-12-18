@@ -6,6 +6,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -93,6 +94,59 @@ function completion(
 }
 
 describe("cron outcome receipt finalization", () => {
+  it.each([
+    { target: "isolated", effects: false, classified: true },
+    { target: "isolated", effects: true, classified: true },
+    { target: "isolated", effects: true, classified: false },
+    { target: "session:synthetic-restart", effects: false, classified: true },
+    { target: "session:synthetic-restart", effects: true, classified: true },
+    { target: "session:synthetic-restart", effects: true, classified: false },
+  ] as const)(
+    "does not restart an effectful interrupted run or change its failure streak ($target, effects: $effects, classified: $classified)",
+    async ({ target, effects, classified }) => {
+      const { storePath } = fixtures.makeStorePath();
+      const startedAt = Date.now();
+      const job = dueJob("restart-write", startedAt);
+      job.sessionTarget = target;
+      job.state.consecutiveErrors = 2;
+      const priorSignature = `~${sha256Hex("synthetic previous failure")}@0`;
+      job.state.failureAlertIncident = { scope: "run", signature: priorSignature };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const receipt = claimReceipt(storePath, job, startedAt);
+      if (target === "isolated") {
+        job.state.runningAtMs = startedAt;
+        job.state.runningReceiptId = receipt.receiptId;
+        await saveCronStore(storePath, { version: 1, jobs: [job] });
+      }
+      const state = createState(storePath, startedAt + 10);
+      await finalizeCompletedCronRunOutcomes(state, [
+        completion(job, startedAt, startedAt + 10, receipt, {
+          status: "error",
+          error: "Gateway restarting.",
+          errorClassification: classified ? { kind: "aborted" } : undefined,
+          interruptedByRestart: true,
+          sessionId: "synthetic-restart-session",
+          remainingTimeoutMs: 8_000,
+          hadPotentialSideEffects: effects,
+        }),
+      ]);
+      const stored = (await loadCronStore(storePath)).jobs[0]!;
+      expect(stored.enabled).toBe(!effects);
+      expect(stored.state.consecutiveErrors).toBe(2);
+      expect(stored.state.failureAlertIncident?.signature).toBe(priorSignature);
+      if (effects) {
+        expect(stored.state.nextRunAtMs).toBeUndefined();
+        expect(stored.state.oneShotEnded).toBe(true);
+        expect(stored.state.restartResume).toBeUndefined();
+        expect(stored.state.restartRetryConsumed).toBeUndefined();
+      } else if (target === "isolated") {
+        expect(stored.state.restartResume?.phase).toBe("pending");
+      } else {
+        expect(stored.state.nextRunAtMs).toBeGreaterThan(startedAt);
+      }
+    },
+  );
+
   it.each([false, true])(
     "only acquires schedule maintenance for a stale sibling (%s)",
     async (repairSibling) => {
@@ -181,7 +235,6 @@ describe("cron outcome receipt finalization", () => {
       job.state.runningAtMs = startedAt;
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       if (shape === "legacy definition") {
-        // Runtime settlement preserves legacy definitions rather than inserting defaults.
         openOpenClawStateDatabase()
           .db.prepare(
             "UPDATE cron_jobs SET job_json = json_remove(job_json, '$.enabled') WHERE store_key = ? AND job_id = ?",
@@ -278,7 +331,7 @@ describe("cron outcome receipt finalization", () => {
     },
   );
 
-  it("refreshes the public job view after a committed terminal reply is lost", async () => {
+  it("settles once and refreshes the public job view after a committed terminal reply is lost", async () => {
     const { storePath } = fixtures.makeStorePath();
     const startedAt = Date.parse("2026-02-06T10:05:00.000Z");
     const job = dueJob("lost-terminal-reply", startedAt);
@@ -291,14 +344,16 @@ describe("cron outcome receipt finalization", () => {
     expect((await list(state))[0]?.state.runningAtMs).toBe(startedAt);
     const dropped = loseFirstCronMutationReply("cron.finalizeRuns");
     try {
-      await expect(
-        finalizeCompletedCronRunOutcomes(state, [
-          completion(job, startedAt, startedAt + 1, runReceipt),
-        ]),
-      ).rejects.toThrow();
+      await finalizeCompletedCronRunOutcomes(state, [
+        completion(job, startedAt, startedAt + 1, runReceipt),
+      ]);
       expect(dropped.wasDropped()).toBe(true);
       await dropped.waitForExit();
       expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
+      expect(
+        readCronRunHistoryPageForTests({ storeKey: cronStoreKey(storePath), jobId: job.id })
+          .entries,
+      ).toHaveLength(1);
       const visible = (await list(state))[0];
       expect(visible?.state.lastRunStatus).toBe("ok");
       expect(visible?.state.runningAtMs).toBeUndefined();

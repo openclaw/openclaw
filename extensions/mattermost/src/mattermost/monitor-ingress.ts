@@ -91,10 +91,6 @@ function inspectMattermostIngressEvent(rawEvent: string) {
   const post = parseRawPost(data?.post);
   const eventId = requiredString(post.id, "post.id");
   requiredString(post.user_id, "post.user_id");
-  // Mattermost can carry the channel id on the post, the event data, or the
-  // broadcast envelope (the monitor dispatch honors all three). Rejecting the
-  // envelope-level shapes as permanent would drop valid posts and tear the
-  // socket down for a storage failure that never happened.
   const broadcast = isRecord(envelope.broadcast) ? envelope.broadcast : null;
   const channelId =
     typeof post.channel_id === "string" && post.channel_id.trim()
@@ -162,8 +158,6 @@ export function createMattermostIngressMonitor(options: {
         );
       }
       const post = parseMattermostPost(payload.data?.post);
-      // Channel id may live on the post, the event data, or the broadcast — the
-      // durable inspector accepted all three, so the claim-side check must too.
       const claimedChannelId =
         post?.channel_id?.trim() ||
         payload.data?.channel_id?.trim() ||
@@ -197,8 +191,6 @@ export function createMattermostIngressMonitor(options: {
       try {
         await monitor.admit(rawEvent);
       } catch (error) {
-        // Permanent shape errors cannot recover through a reconnect; record the drop and keep
-        // reading. Storage failures still escape so the WebSocket exposes the outage.
         if (
           !(error instanceof MattermostIngressPermanentError) ||
           error.reason !== "invalid-event"

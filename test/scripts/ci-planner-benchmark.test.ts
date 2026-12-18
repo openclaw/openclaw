@@ -19,6 +19,7 @@ import {
 } from "../../scripts/bench-ci-planner.mts";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import {
+  evaluateWorkflow,
   readWorkflow,
   readWorkflowOutputs,
   requiredWorkflowStep,
@@ -103,6 +104,24 @@ describe("planner measurement dispatch", () => {
   ] as const;
   const workloadSha = workloadPins[0].sha;
   const workloadCheckouts = steps.filter((step) => step.with?.path === "workload");
+
+  it.each([
+    ["skipped", false],
+    ["success", true],
+    ["failure", true],
+    ["cancelled", true],
+  ] as const)("ties report checking to the %s measurement outcome", (outcome, expected) => {
+    const measurement = requiredWorkflowStep(steps, "Measure selected serial planner flows");
+    const report = requiredWorkflowStep(steps, "Check report size and completeness");
+    expect(report.if).toContain("always()");
+    expect(
+      evaluateWorkflow(`\${{ ${report.if} }}`, {
+        failed: outcome === "failure" || outcome === "skipped",
+        cancelled: outcome === "cancelled",
+        steps: { [measurement.id ?? ""]: { outcome, outputs: {} } },
+      }),
+    ).toBe(expected);
+  });
 
   function validateSelection(overrides: Record<string, string>) {
     const scratch = mkdtempSync(path.join(tmpdir(), "planner-selection-test-"));

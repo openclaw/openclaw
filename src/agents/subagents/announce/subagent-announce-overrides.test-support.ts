@@ -54,7 +54,6 @@ type Scope = "announce" | "output" | "delivery";
 const scopes = new Map<Scope, Overrides>();
 const restoreOverrides: Array<() => void> = [];
 
-/** Exercise reserved-source adoption when a test replaces the in-process Gateway adapter. */
 async function dispatchThroughTestGateway(
   callGateway: AnnounceTestDeps["callGateway"],
   method: string,
@@ -138,8 +137,6 @@ function replaceOverrides(scope: Scope, overrides?: Overrides) {
     }
     scopes.set(scope, entry);
   }
-  // Flow and output share imports. One spy owner restores a removed scope's
-  // defaults without erasing another scope's active overrides.
   const current: Overrides = {};
   for (const entry of scopes.values()) {
     Object.assign(current, entry);

@@ -31,12 +31,10 @@ import { workerRequestKind } from "./worker-request-kind.js";
 
 type HeapStatistics = Awaited<ReturnType<Worker["getHeapStatistics"]>>;
 export class NativeWorker extends EventEmitter<NativeWorkerEvents> implements RetainedNativeWorker {
-  // Match native Worker callbacks even when a different caller services this port.
   private readonly runInContext = AsyncLocalStorage.snapshot();
   private readonly diagnosticName: string;
   threadId = 0;
   started = false;
-  /** Where this worker's code lives; eval and non-file workers have no path. */
   get sourcePath(): string | undefined {
     if (this.evalSource) {
       return undefined;
@@ -165,7 +163,6 @@ export class NativeWorker extends EventEmitter<NativeWorkerEvents> implements Re
     return { workerDataKey: descriptor.workerDataKey, attachment: this.resourceBinding.attachment };
   }
 
-  /** Binds the host's original cleanup port to the same surviving spawn-owner claim. */
   private bindResource(descriptor: NativeWorkerResourceDescriptor) {
     const broker = this.runtime.resourceBroker();
     const connection = this.resourceConnection;
@@ -193,7 +190,6 @@ export class NativeWorker extends EventEmitter<NativeWorkerEvents> implements Re
         return;
       }
       try {
-        // The surviving claim retains the original reply even if the primary relay dies.
         const delivery = lease.ownerMessage(value);
         if (!this.runtime.failure) {
           this.runtime.post({
@@ -208,7 +204,6 @@ export class NativeWorker extends EventEmitter<NativeWorkerEvents> implements Re
       }
     };
     connection?.port.on("message", forward);
-    // The native handle's work/stop state, not its passive relay, owns liveness.
     connection?.port.unref();
     const dispose = () => {
       if (disposed) {
@@ -320,7 +315,6 @@ export class NativeWorker extends EventEmitter<NativeWorkerEvents> implements Re
     }
     this.taskPort?.assertAvailable();
     this.referenced = true;
-    // Host references own process liveness; the supervisor's control port stays referenced.
     this.refreshReference();
     return this;
   }
@@ -518,7 +512,6 @@ export class NativeWorker extends EventEmitter<NativeWorkerEvents> implements Re
       this.terminalFailure ??= error;
       this.emit(reply.type, error);
     } else if (reply.type === "create-error") {
-      // A constructor refusal has no native Worker to join and emits no fake exit.
       this.joined = true;
       this.threadId = -1;
       this.referenced = false;
@@ -560,8 +553,6 @@ export class NativeWorker extends EventEmitter<NativeWorkerEvents> implements Re
       }
       this.rejectStopCompletion(error);
       if (!requestedStop) {
-        // An unsolicited exit can fail resource cleanup before the pool has
-        // requested retirement. Its active task must still observe the failure.
         this.emit("error", error);
       }
     } else if (reply.type === "cpu") {

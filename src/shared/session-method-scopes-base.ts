@@ -19,6 +19,8 @@ const SESSION_READ_METHODS: ReadonlySet<string> = new Set([
   "mentions.list",
   "models.list",
   "openclawId.status",
+  "plugins.controlUi.list",
+  "plugins.controlUi.report",
   "progressCard.get",
   "projects.list",
   "projects.checkoutOptions",
@@ -96,13 +98,10 @@ const SESSION_WRITE_METHODS: ReadonlySet<string> = new Set([
   "worktrees.restore",
 ]);
 
-/** Admission only: reads retain sharing policy; mutation owners must bind the caller's own row. */
 export function resolveSessionMethodScope(
   method: string,
   params?: unknown,
 ): SessionOperatorScope | undefined {
-  // Discovery has no params; runtime admission and handlers still require a
-  // session-bound request without operator-only provider/model overrides.
   if (method === "talk.catalog") {
     return params === undefined ||
       (isRecord(params) &&
@@ -119,22 +118,28 @@ export function resolveSessionMethodScope(
         typeof params.sessionKey === "string" &&
         params.sessionKey.trim().length > 0 &&
         Object.keys(params).every((key) =>
-          ["sessionKey", "mode", "transport", "brain"].includes(key),
+          ["sessionKey", "mode", "transport", "brain", "recoverDraft"].includes(key),
         ))
+      ? "operator.sessions.write"
+      : undefined;
+  }
+  if (method === "talk.dictation.recovery") {
+    return params === undefined ||
+      (isRecord(params) &&
+        typeof params.sessionKey === "string" &&
+        params.sessionKey.trim().length > 0 &&
+        typeof params.recordingId === "string" &&
+        params.recordingId.trim().length > 0 &&
+        Object.keys(params).every((key) => key === "sessionKey" || key === "recordingId"))
       ? "operator.sessions.write"
       : undefined;
   }
   if (method === "talk.session.appendAudio" || method === "talk.session.close") {
     return "operator.sessions.write";
   }
-  // Selecting a device filesystem requires the broader operator capability. A
-  // projectGitUrl reaches the handler, which opens only registered projects for
-  // callers that may not clone with the Gateway's GitHub identity.
   if (method === "sessions.create" && isRecord(params) && params.deviceFolder !== undefined) {
     return undefined;
   }
-  // Session readers can invoke only stored named queries. The closed RPC schema
-  // rejects overrides; the Gateway checks the definition and live grant at delivery.
   if (
     SESSION_READ_METHODS.has(method) ||
     (method === "board.data.read" &&
@@ -164,6 +169,7 @@ const SESSIONS_PATCH_WRITE_SCOPE_MUTATIONS: ReadonlySet<string> = new Set([
   "boardPresentation",
   "pinned",
   "sidebarRoot",
+  "sidebarParentKey",
   "archived",
   "requestArchiveUndo",
   "snoozedUntil",
@@ -186,6 +192,7 @@ const SESSIONS_PATCH_WRITE_SCOPE_ENVELOPE_FIELDS: ReadonlySet<string> = new Set(
   "expectedMarkedUnreadAt",
   "archiveUndoToken",
   "expectedSidebarRoot",
+  "expectedSidebarParentKey",
   "expectedCategory",
   "expectedArchived",
   "expectedArchivedAt",
@@ -200,7 +207,6 @@ const SESSIONS_DELETE_WRITE_SCOPE_FIELDS: ReadonlySet<string> = new Set([
   "archivedOnly",
 ]);
 
-/** Browser-safe session mutation policy for methods without protocol validation. */
 export function resolveBaseSessionMutationRequiredScope(
   method: string,
   params?: unknown,

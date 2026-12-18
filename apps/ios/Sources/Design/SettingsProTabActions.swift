@@ -221,7 +221,7 @@ extension SettingsProTab {
     func applyGatewaySetupLink(_ link: GatewayConnectDeepLink) {
         // Only the root-selected Gateway destination may destructively claim a
         // setup link; other Settings views can remain mounted behind onboarding.
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         self.scannerResultHandoff.cancel()
         let lease = self.gatewayController.cancelPendingConnectionAttempts()
         self.pendingTargetSuppression.replace(owner: .setupLink, lease: lease)
@@ -310,14 +310,12 @@ extension SettingsProTab {
         scannerScanID = scannerResultHandoff.beginScan()
         connectingGateway = nil
         setupStatusText = String(localized: "Opening QR scanner…")
-        pairUsingCode = false
-        showQRScanner = true
     }
 
     func queueScannedResult(_ result: QRScannerResult, scanID: UInt64) {
         guard self.scannerResultHandoff.queue(result, scanID: scanID) else { return }
         self.setupStatusText = String(localized: "QR loaded. Closing scanner…")
-        self.showQRScanner = false
+        self.showGatewayPairing = false
     }
 
     func processQueuedScannerResult() {
@@ -337,7 +335,7 @@ extension SettingsProTab {
     }
 
     func handleScannedGatewayLink(_ link: GatewayConnectDeepLink) {
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         guard let attemptID = self.beginGatewaySetupAttempt() else { return }
         self.setupCode = ""
         Task { await self.connectAfterScannedGatewayLink(link, attemptID: attemptID) }
@@ -345,7 +343,7 @@ extension SettingsProTab {
 
     func handleScannedSetupCode(_ code: String) {
         guard AppleReviewDemoMode.isSetupCode(code) else { return }
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         self.setupCode = ""
         self.stagedGatewaySetupLink = nil
         self.setupStatusText = String(localized: "Apple Review demo mode enabled.")
@@ -635,10 +633,8 @@ extension SettingsProTab {
 
     func title(for route: SettingsRoute) -> String {
         switch route {
-        case .deviceSettings: String(localized: "Device Settings")
-        case .voiceAndTalk: String(localized: "Voice & Talk")
-        case .permissions: String(localized: "Permissions")
-        case .accessories: String(localized: "Accessories")
+        case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories:
+            Self.deviceTitle(for: route)
         case .chatPreferences: String(localized: "Chat")
         case .coding: String(localized: "Coding")
         case .storage: String(localized: "Storage")
@@ -655,12 +651,23 @@ extension SettingsProTab {
             }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
-        case .liveActivities: String(localized: "Live Activities")
         case .espSetup: String(localized: "ESP device setup")
         case .approvals: String(localized: "Approvals")
         case .diagnostics: String(localized: "Diagnostics")
         case .licenses: String(localized: "Licenses")
         case .about: String(localized: "About")
+        }
+    }
+
+    /// Pages about this iPhone, split out so each title switch stays readable.
+    private static func deviceTitle(for route: SettingsRoute) -> String {
+        switch route {
+        case .voiceAndTalk: String(localized: "Voice & Talk")
+        case .notifications: String(localized: "Notifications")
+        case .liveActivities: String(localized: "Live Activities")
+        case .permissions: String(localized: "Permissions")
+        case .accessories: String(localized: "Accessories")
+        default: String(localized: "Device Settings")
         }
     }
 

@@ -33,7 +33,7 @@ import { prepareTaskPublicationSessions } from "./control-ui-session-task-prs.js
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { insertRepositoryGitHubPublicationFixture } from "./github-publication-store.test-support.js";
 import { repositoryGitHubPublicationDigest } from "./github-repository-publication.kernel.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import * as records from "./session-row-projection-record.js";
 
@@ -143,15 +143,12 @@ it("retires watcher currency on owner publications", async () => {
   target.assertCurrent!();
   const captures = vi.spyOn(projection, "capture");
   try {
-    // A new lineage revision must recheck the audience, not reconstruct an unchanged source.
     await f.seed("agent:main:currency-unrelated", f.profile.id);
     await projection.ensureMaterialized();
     const selections = vi.spyOn(projection, "selectEntries");
     try {
       expect(await read()).toBe(target);
-      // The qualified leaf has no children; only the parent needs a selection.
       expect(selections).toHaveBeenCalledTimes(1);
-      // Unrelated display churn must not reacquire the retained task audience.
       await f.seed("agent:main:currency-unrelated", f.profile.id, { label: "Updated" });
       await projection.ensureMaterialized();
       captures.mockClear();
@@ -193,7 +190,6 @@ it("retires watcher currency on owner publications", async () => {
       sessionKey,
     ]);
 
-    // Publishing the same config object still advances the owner's revision.
     const cfg = f.context.getRuntimeConfig();
     cfg.gateway!.roles!.definitions.reader!.scopes = [];
     setRuntimeConfigSnapshot(cfg);
@@ -230,7 +226,6 @@ it("refreshes task audience authority after descendant visibility and profile me
   const narrowed = (await read())!;
   expect(narrowed.taskReceipts?.sessions).toHaveLength(4);
 
-  // A later validation must prepare fresh aliases, even when the viewer ID is unchanged.
   mergeProfiles(fixture.other.id, fixture.profile.id);
   prepareGatewayRecipientProfile(fixture.client);
   expect(() => narrowed.assertCurrent!()).toThrow("Task pull-request audience changed");
@@ -288,7 +283,6 @@ it("keeps task publication audiences isolated and refreshes descendant lineage",
   expect(() => restricted.assertCurrent()).toThrow("Task pull-request audience changed");
   retained.assertCurrent();
 
-  // Permissions consume the replacement row even when lineage itself is unchanged.
   await fixture.seed(hidden, fixture.profile.id, {
     parentSessionKey: sessionKey,
     visibility: "shared",
@@ -327,7 +321,6 @@ it("keeps task publication audiences isolated and refreshes descendant lineage",
   );
   try {
     publishSubagentRunChanges();
-    // No intervening describe/read may prepare the registry's deferred parent indexes.
     expect(
       prepareTaskPublicationSessions(projection, current, () => allowsShared).sessions,
     ).toEqual(expected([child, leaf, sessionKey]));
@@ -453,19 +446,13 @@ it("projects three descendant receipts without mixing the parent's current branc
 });
 
 async function passive(client = fixture.client) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: "passive",
-      method: "controlUi.sessionPullRequests.subscribe",
-      params: { sessionKeys: [], passiveSessionKeys: [sessionKey] },
-    },
-    client,
-    context: fixture.context,
-    isWebchatConnect: () => false,
-    respond,
-  });
+  const { request, respond } = startExactAuthorizationRequest(
+    "controlUi.sessionPullRequests.subscribe",
+    { sessionKeys: [], passiveSessionKeys: [sessionKey] },
+    { client, context: fixture.context },
+    "passive",
+  );
+  await request;
   expect(respond).toHaveBeenCalledWith(true, { subscribed: true }, undefined);
   await fixture.subscriptions.pollNow();
 }
@@ -480,7 +467,6 @@ it("does not recheck unrelated PR audiences for owner-certified metadata writes"
   await nextTurn();
   await nextTurn();
   expect(captures.mock.calls.filter(([query]) => query.key === sessionKey)).toEqual([]);
-  // The changed root still reconciles its own source, and a real receipt still delivers.
   await fixture.seed(sessionKey, fixture.profile.id, { updatedAt: 2 });
   await nextTurn();
   await nextTurn();
@@ -539,7 +525,6 @@ it.each([false, true])(
     const git = vi.spyOn(gitReads, "runGitReadOperation");
     const networkCalls = fetcher.mock.calls.length;
     if (watchPassively) {
-      // Another browser may already retain this profile's passive audience cell.
       await passive(fixture.addReader("passive-peer").client);
       await passive();
       expect(latest()).toMatchObject({
@@ -550,7 +535,6 @@ it.each([false, true])(
         pullRequestCount: 26,
       });
     }
-    // This overlap is outside the preview: counting only visible URLs is incorrect.
     receipt(sessionKey, 40, "passive-overlap", { updated_at_ms: 1 });
     await vi.waitFor(() =>
       expect(latest()).toMatchObject({
@@ -693,9 +677,7 @@ it("gives passive rows the PR state an active viewer already verified, without G
   await fixture.subscriptions.pollNow();
   expect(latest()?.taskPullRequests?.[0]?.pullRequest?.state).toBe("merged");
   const verifiedReads = fetcher.mock.calls.length;
-  // The retained passive audience learns the verified state without its own lookup.
   await vi.waitFor(() => expect(phoneLatest()?.state).toBe("merged"));
-  // Passive pushes carry the state chip only, not diff stats or CI rollups.
   expect(Object.keys(phoneLatest() ?? {}).toSorted()).toEqual([
     "branch",
     "number",
@@ -705,7 +687,6 @@ it("gives passive rows the PR state an active viewer already verified, without G
     "title",
     "url",
   ]);
-  // A reconnecting sidebar receives it too.
   const reconnected = fixture.addReader("phone-reconnected");
   await passive(reconnected.client);
   expect(snapshots(reconnected.socket).at(-1)?.taskPullRequests?.[0]?.pullRequest?.state).toBe(

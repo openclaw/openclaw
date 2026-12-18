@@ -227,9 +227,7 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
   try {
     nativeJson.prepare("SELECT jsonb_extract('{}', '$')").get();
     supportsBinaryJson = true;
-  } catch {
-    // The supported SQLite 3.44 line exercises the text fallback below.
-  }
+  } catch {}
   try {
     await withHistory("context-navigation-copies", async ({ scope, source, verifyRead }) => {
       const marker = "omitted-message-object:";
@@ -238,7 +236,6 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
       const expected = source.buildSessionContext().messages.slice(-1);
       const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
       const payload = transcriptEventJsonSql(database.db).compile(getNodeSqliteKysely(database.db));
-      // Exercise native identity projection on both JSONB and SQLite 3.44.
       expect(
         database.db
           .prepare(`UPDATE transcript_events SET event_json = ${payload.sql},
@@ -249,7 +246,6 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
           .run(scope.sessionId, scope.sessionId, omittedId).changes,
       ).toBe(1);
       let messageObjectCopies = 0;
-      // Preserve SQLite extraction while observing whole-message text intermediates.
       requireNativeSqliteDatabase(database.db).function(
         "json_extract",
         { deterministic: true },
@@ -613,7 +609,6 @@ it.each(["sync", "async"])(
               ? await SessionManager.openModelContextAsync(scope, options)
               : SessionManager.openModelContext(scope, options);
           if (mode === "sync") {
-            // One decode to size the omission, then one to hydrate the selected result.
             expect(decompress).toHaveBeenCalledTimes(2);
           }
         } finally {
@@ -794,7 +789,6 @@ it.each([false, true])(
 it("shows a fork a still-running tool call as pending without writing the source", async () => {
   await withHistory("fork-running-tool", async ({ source, workspaceDir, verifyRead }) => {
     await source.appendMessageAsync(makeUserMessage("Run the probe", 1));
-    // One call of the batch finished; the other is still running.
     await source.appendMessageAsync(
       makeAgentAssistantMessage({
         content: [toolCall("done"), toolCall("running")],
@@ -859,8 +853,6 @@ it("gives a fork the session's tool-result projection checkpoint", async () => {
     let checkpoint: CacheTtlCheckpoint | undefined;
     runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
       assert(sessionManager);
-      // The fork's prompt build restores already-sent results from this checkpoint; without
-      // it the fork trims results the session's own turns keep, so its prefix diverges.
       checkpoint = readCacheTtlCheckpoint(
         sessionManager[sessionManagerReadToolResultProjectionEntries](),
       );

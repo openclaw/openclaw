@@ -27,7 +27,6 @@ const unavailable: PublicationFact = { available: false };
 const PUBLICATION_FACT_MAX_AGE_MS = 60_000;
 let readPublished: ((session: PublicationSessionIdentity) => PublicationFact) | undefined;
 
-/** Discovery can lag a refresh; publication and process launch still validate at the effect. */
 export function readGitHubPublicationFact(session: PublicationSessionIdentity): PublicationFact {
   return readPublished?.(session) ?? unavailable;
 }
@@ -50,8 +49,6 @@ export function startGitHubPublicationDiscovery(params: {
     refreshAfterMs: number;
   };
   const sessions = new LruCache<SessionEntry>(256);
-  // Preparation reads share target discovery admission with foreground turns, and a config
-  // change refreshes every remembered session: prepare one session at a time.
   let queue: Promise<void> | undefined;
   let preparing: { key: string; entry: SessionEntry; release: () => void } | undefined;
   const isCurrent = (key: string, entry: SessionEntry) =>
@@ -62,7 +59,6 @@ export function startGitHubPublicationDiscovery(params: {
     } else {
       sessions.delete(key);
     }
-    // Replacement, removal and eviction free the queue; the stale result never publishes.
     if (preparing && !isCurrent(preparing.key, preparing.entry)) {
       preparing.release();
       preparing = undefined;
@@ -102,7 +98,6 @@ export function startGitHubPublicationDiscovery(params: {
           };
           if (previousTurn) {
             await previousTurn;
-            // Work superseded while queued skips its preparation.
             if (!isCurrent(key, current)) {
               return;
             }
@@ -115,7 +110,6 @@ export function startGitHubPublicationDiscovery(params: {
             });
           let fact: PublicationFact | undefined;
           if (current.incognito) {
-            // Discovery belongs to the Gateway, independently of the borrowing turn.
             const assertCurrent = () => scheduler.signal.throwIfAborted();
             try {
               const actor = await current.incognito.owner?.acquireExisting(
@@ -138,7 +132,6 @@ export function startGitHubPublicationDiscovery(params: {
                 }
               }
             } catch {
-              // Closed memory owners retire discovery without creating a replacement.
               fact = undefined;
             }
           } else {
@@ -168,14 +161,12 @@ export function startGitHubPublicationDiscovery(params: {
       store(key, current);
       refresh(key);
     } else if (current.refreshAfterMs <= scheduler.now()) {
-      // Idle sessions need no polling; an expired credential cannot authorize a new launch.
       current = refresh(key, true) ?? current;
     }
     return current.fact;
   };
   readPublished = read;
   const refreshAll = (retireCredentials = false) => {
-    // Refresh replaces LRU entries; the live iterator would revisit them.
     const keys = [...sessions.keys()];
     for (const key of keys) {
       refresh(key, retireCredentials);
@@ -194,13 +185,11 @@ export function startGitHubPublicationDiscovery(params: {
     }
     const session = { agentId: row.agentId, sessionKey: row.key, sessionId: row.entry.sessionId };
     const key = keyOf(session);
-    // Only demand creates discovery work; roster hydration must not warm the whole corpus.
     const previous = sessions.peek(key);
     if (!previous) {
       return;
     }
     if (!row.entry.repositoryWorkspaceId && !row.entry.worktree?.id) {
-      // Resident absence retires pending facts; explicit demand can still prepare an unknown target.
       store(key);
       return;
     }

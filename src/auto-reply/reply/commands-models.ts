@@ -110,7 +110,6 @@ function formatProviderLabel(params: ProviderLabelParams, authLabel: string | un
   return `${name} · 🔑 ${authLabel}`;
 }
 
-/** A provider list entry keeps the id people type in `/models <provider>` beside its name. */
 function formatProviderEntry(provider: string, name: string, count?: number): string {
   const details = [name === provider ? undefined : provider, count?.toString()].filter(Boolean);
   return details.length ? `${name} (${details.join(", ")})` : name;
@@ -321,7 +320,6 @@ async function buildModelsCommandReply(
   const interactivePage = Math.max(1, Math.min(page, interactiveTotalPages));
   const interactiveChannelData = commandPlugin?.commands?.buildModelsListChannelData?.({
     provider,
-    // Interactive callback offsets are interpreted against alphabetical rows.
     models: models.toSorted(),
     currentModel: params.currentModel,
     currentPage: interactivePage,

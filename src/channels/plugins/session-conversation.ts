@@ -54,8 +54,6 @@ function normalizeResolvedChannel(channel: string): string {
 
 function buildGenericConversationResolution(rawId: string): ResolvedSessionConversation | null {
   const parsed = parseThreadSessionSuffix(rawId);
-  // Generic parsing treats `:thread:*` suffixes as child thread metadata while
-  // preserving the base conversation id for parent lookups.
   const id = (parsed.baseSessionKey ?? rawId).trim();
   if (!id) {
     return null;
@@ -83,8 +81,6 @@ function normalizeSessionConversationResolution(
   return {
     id,
     threadId: normalizeOptionalString(resolved.threadId),
-    // When plugins omit an explicit base id, prefer the last declared parent
-    // candidate so nested topic/thread routes still collapse to their parent.
     baseConversationId:
       normalizeOptionalString(resolved.baseConversationId) ??
       parentConversationCandidates.at(-1) ??
@@ -113,8 +109,6 @@ function resolveBundledSessionConversationFallback(params: {
       artifactBasename: SESSION_KEY_API_ARTIFACT_BASENAME,
     });
   } catch {
-    // Missing or inactive bundled artifacts are optional; callers still have
-    // plugin hooks and generic `:thread:` parsing as fallbacks.
     return null;
   }
   const resolveSessionConversationLocal = loaded?.resolveSessionConversation;
@@ -163,8 +157,6 @@ export function resolveSessionConversation(params: {
   );
   const shouldTryBundledFallback =
     params.bundledFallback !== false && !channelPlugin && rawId.includes(":");
-  // Loaded plugins own their grammar even when they omit messaging. Only absent
-  // registrations may borrow a pre-bootstrap artifact before generic parsing.
   const resolved =
     pluginResolved ??
     (shouldTryBundledFallback
@@ -249,10 +241,6 @@ export function resolveSessionParentSessionKey(
   return baseSessionKey ?? null;
 }
 
-/**
- * The conversation an id belongs to without the channel's own topic or sender scope.
- * Callers that already resolved the channel plugin pass it to skip a registry lookup.
- */
 export function resolveBaseConversationId(
   channel: string | undefined,
   rawId: string,
@@ -271,13 +259,9 @@ export function resolveBaseConversationId(
       )?.baseConversationId || trimmed
     );
   }
-  // Deprecated numericTopicShorthand keeps its meaning for adapters that have not
-  // adopted resolveSessionConversation yet.
   if (adapter?.numericTopicShorthand) {
     return /^(-?\d+):\d+$/.exec(trimmed)?.[1] ?? trimmed;
   }
-  // A loaded channel without its own grammar keeps the id opaque; otherwise the
-  // bundled session-key artifact may still describe it before registration.
   return owner
     ? trimmed
     : resolveSessionConversation({ channel, kind: "group", rawId: trimmed })?.baseConversationId ||

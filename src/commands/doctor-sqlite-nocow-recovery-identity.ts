@@ -8,7 +8,6 @@ import {
 } from "../infra/session-sqlite-migration-manifest.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
-/** Transfer existing recovery evidence only across Doctor's verified offline rewrite. */
 export function reconcileNoCowRecoveryIdentities(params: {
   env: NodeJS.ProcessEnv;
   previousIdentities: ReadonlyMap<string, fs.BigIntStats>;
@@ -52,7 +51,6 @@ export function reconcileNoCowRecoveryIdentities(params: {
       if (!next.isFile() || next.nlink !== 1n) {
         throw new Error("rewritten file is not an unaliased regular file");
       }
-      // The destination may have migrated in place; bind its generation, not its old bytes.
       identity.dev = String(next.dev);
       identity.ino = String(next.ino);
       return true;

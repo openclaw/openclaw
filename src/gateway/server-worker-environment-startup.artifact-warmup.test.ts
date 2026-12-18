@@ -90,7 +90,6 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
     foregroundConstructions: number;
     totalConstructions: number;
   }> = [];
-  // Interleave five cold/prewarmed pairs with identical package bytes and fresh disk caches.
   for (let sample = 0; sample < 10; sample++) {
     await withGatewayWorkerEnvironmentStartupState(
       tempDirs.make("artifact-warmup-state-"),
@@ -108,7 +107,6 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
           const prepare = factory.mock.calls.at(-1)?.[0].prepareNodeArtifacts;
           assert(prepare);
           const initial = construction.kinds.length;
-          // The maintenance wake is outside startup's readiness promise.
           expect(initial).toBe(sample * 2);
           const mode = sample % 2 === 0 ? "cold" : "prewarmed";
           const cpu = process.cpuUsage();

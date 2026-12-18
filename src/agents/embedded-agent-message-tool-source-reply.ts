@@ -18,17 +18,10 @@ import { isToolResultError, readToolResultDetails } from "./tool-result-error.js
 
 const EXPLICIT_MESSAGE_ROUTE_KEYS = ["channel", "target", "to", "channelId", "provider"];
 type ToolCallSiblingScope = {
-  /** The assistant message that issued the send. */
   assistantMessage?: { content?: readonly unknown[] } | null;
-  /** The send's own tool call id within that message. */
   toolCallId?: string;
 };
 
-/**
- * True when the assistant message that issued `toolCallId` also called a tool other
- * than `message`. Such a send cannot be the completed reply: the model asked for work
- * whose results it has not seen yet.
- */
 function hasNonMessageSiblingToolCall(scope: ToolCallSiblingScope | undefined): boolean {
   const content = scope?.assistantMessage?.content;
   if (!content || !scope?.toolCallId) {
@@ -38,7 +31,6 @@ function hasNonMessageSiblingToolCall(scope: ToolCallSiblingScope | undefined): 
     .map((block) => asOptionalRecord(block))
     .filter((call) => call?.type === "toolCall");
   return (
-    // Nested sends inherit their outer exec context; only a direct message call owns this batch.
     calls.some((call) => call?.name === "message" && call.id === scope.toolCallId) &&
     calls.some(
       (call) =>
@@ -49,11 +41,6 @@ function hasNonMessageSiblingToolCall(scope: ToolCallSiblingScope | undefined): 
   );
 }
 
-/**
- * Resolves whether a delivered source send ends the turn. An omitted `final` takes the
- * run's default, except when the same assistant message also called another tool: then
- * the send is progress, so the turn continues and those results reach the model.
- */
 export function resolveMessageToolSourceReplyFinal(
   args: unknown,
   finalByDefault = true,
@@ -112,7 +99,6 @@ export function isDeliveredMessagingToolResult(params: {
   const normalizedToolName = normalizeToolPolicyName(params.toolName ?? "message");
   if (normalizedToolName === "conversations_send" || normalizedToolName === "conversations_turn") {
     const status = readToolResultDetails(params.result)?.status;
-    // Waiting for a peer reply can fail after the channel send has succeeded.
     return (
       status === "sent" ||
       (normalizedToolName === "conversations_turn" &&
@@ -156,8 +142,6 @@ export function isDeliveredMessagingToolResult(params: {
   );
 }
 
-// The exported name is retained for SDK consumers; confirmed source routes also
-// qualify in automatic delivery mode.
 export function isDeliveredMessageToolOnlySourceReplyResult(params: {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   toolName: string;

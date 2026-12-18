@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type { DevicePlacementRequirement } from "../../agents/harness/types.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { workerWorkspaceDurabilitySchema } from "../../plugins/worker-retention.js";
@@ -110,8 +111,6 @@ export function createWorkerPlacementDispatchStartup(options: {
     if (!eligibility.ok) {
       throw new DevicePlacementUnavailableError(deviceId, eligibility.error);
     }
-    // Workspace preparation consumes no worker slot. Keep identity and commands live;
-    // the node's launch owner admits the eventual turn against physical capacity.
     return {
       node: eligibility.node,
       requirement: { ...requirement, consumesWorkerSlot: false },
@@ -143,25 +142,40 @@ export function createWorkerPlacementDispatchStartup(options: {
       openclawVersion: preparation.artifacts.openclawVersion,
       protocolFeatures: preparation.artifacts.protocolFeatures,
     };
+    let skippedDiagnostics = 0;
+    const reportSkipped = (environmentId: string, reason: unknown) => {
+      if (skippedDiagnostics++ < 16) {
+        sessionLog.debug("Prepared worker skipped", {
+          environmentId,
+          reason: formatErrorMessage(reason).slice(0, 256),
+        });
+      }
+    };
     for (const environment of environments.getPreparedCandidates(params.intent)) {
       if (
-        (params.request.reusePreparedSetup &&
-          readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
-            params.intent.profileSnapshot.project?.baseCommit) ||
+        params.request.reusePreparedSetup &&
+        readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
+          params.intent.profileSnapshot.project?.baseCommit
+      ) {
+        reportSkipped(environment.environmentId, "prepared setup commit differs");
+        continue;
+      }
+      if (
         !environment.nodeDeviceId ||
         !environment.leaseId ||
         !environment.bootstrapReceipt ||
         !supportsCurrentWorkerLaunch(environment.bootstrapReceipt) ||
         !sameWorkerBuild(environment.bootstrapReceipt, expectedBuild)
       ) {
+        reportSkipped(environment.environmentId, "worker launch identity or build is incompatible");
         continue;
       }
       let admittedNode: Awaited<ReturnType<typeof requireNodePlacementEligibility>>;
       try {
         admittedNode = await requireNodePlacementEligibility(params.request, environment);
-      } catch {
-        // An unavailable spare is a capacity miss; cancellation or revoked request authority is not.
+      } catch (error) {
         assertCurrent();
+        reportSkipped(environment.environmentId, error);
         continue;
       }
       assertCurrent();
@@ -173,6 +187,7 @@ export function createWorkerPlacementDispatchStartup(options: {
           params.request.executionMode,
         )
       ) {
+        reportSkipped(environment.environmentId, "current node placement authority is unavailable");
         continue;
       }
       const { node, requirement } = admittedNode;
@@ -199,9 +214,7 @@ export function createWorkerPlacementDispatchStartup(options: {
       if (placement) {
         try {
           environments.schedulePreparedRefill(environment.environmentId, params.intent);
-        } catch {
-          // Refill cannot overturn a durable claim; activation schedules maintenance again.
-        }
+        } catch {}
         const startedAt = performance.now();
         const refreshed =
           readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
@@ -238,8 +251,6 @@ export function createWorkerPlacementDispatchStartup(options: {
           });
           return { placement, environment: ready, admittedNode };
         } catch (error) {
-          // The durable claim closes this spare before any refresh writes. Failed
-          // refreshes cannot return partially updated contents to the pool.
           params.assertCurrent();
           sessionLog.warn(
             `Prepared worker adoption failed; provisioning normally: ${boundedWorkerError(error)}`,
@@ -273,6 +284,8 @@ export function createWorkerPlacementDispatchStartup(options: {
           );
           return undefined;
         }
+      } else {
+        reportSkipped(environment.environmentId, "reserve binding was declined");
       }
     }
     return undefined;
@@ -314,7 +327,6 @@ export function createWorkerPlacementDispatchStartup(options: {
     );
     const admittedNode =
       params.admittedNode ?? (await requireNodePlacementEligibility(request, params.environment));
-    // Provisioning and transport setup yield; revoked callers must not attach or upload.
     params.signal?.throwIfAborted();
     params.authorize?.();
     const assertRequestCurrent = () => {
@@ -473,7 +485,6 @@ export function createWorkerPlacementDispatchStartup(options: {
           };
         }
       }
-      // Prepared source authority must survive checkpoint loading and every later worker command.
       const assertWorkspaceCurrent = () => {
         assertSyncOwner();
         assertPreparedBindingCurrent?.();
@@ -538,8 +549,6 @@ export function createWorkerPlacementDispatchStartup(options: {
             ? (command) =>
                 runProjectLifecycleCommand(provisioned.environmentId, ownerEpoch, command)
             : undefined,
-          // A completed activation is the existing durable witness. An interrupted
-          // first binding retries declared setup; commands should be idempotent.
           postCreate: params.environment.lastActivatedAtMs === null,
           assertCurrent: assertWorkspaceCurrent,
           signal: params.signal,
@@ -602,7 +611,6 @@ export function createWorkerPlacementDispatchStartup(options: {
         if (active.state !== "active") {
           throw new Error("Worker dispatch activation did not produce an active placement");
         }
-        // Activation transfers the tunnel to session reconciliation before observers can Stop.
         activated = true;
         params.signal?.removeEventListener("abort", stopAttemptTunnel);
         reportPlacementTransition(params.onTransition, active);
@@ -619,16 +627,12 @@ export function createWorkerPlacementDispatchStartup(options: {
       });
       try {
         options.onActivated?.(request, activePlacement);
-      } catch {
-        // Maintenance scheduling cannot overturn a durable placement activation.
-      }
+      } catch {}
       try {
         if (!params.environment.retention) {
           environments.schedulePreparedRefill(provisioned.environmentId);
         }
-      } catch {
-        // Capacity maintenance cannot overturn a durable activation.
-      }
+      } catch {}
       return activePlacement;
     } catch (error) {
       activationIndeterminate = error instanceof AcceptedWorkspacePublicationIndeterminateError;
@@ -637,8 +641,6 @@ export function createWorkerPlacementDispatchStartup(options: {
       params.markPhase?.("cleanup");
       params.signal?.removeEventListener("abort", stopAttemptTunnel);
       if (!activated && !activationIndeterminate && params.signal?.aborted) {
-        // Start may publish its owner after the first abort. Join that exact epoch as well
-        // as the original stop, including initialization, SSH children and scratch cleanup.
         await environments.stopTunnel(provisioned.environmentId, ownerEpoch);
       }
       await stoppingTunnel;

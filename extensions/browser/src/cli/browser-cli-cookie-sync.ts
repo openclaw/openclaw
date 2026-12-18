@@ -1,4 +1,3 @@
-/** Host-local macOS system-cookie sync into a managed Browser profile. */
 import fs from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";

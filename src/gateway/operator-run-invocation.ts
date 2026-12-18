@@ -10,7 +10,6 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { ExecPolicyCeiling } from "../infra/exec-policy.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 
-/** Retain a recovered source and its new exact invocation restriction as one producer. */
 export function retainGatewayOperatorInvocation(
   captured: { authority: AdmittedRunOperatorAuthority; release: () => void },
   invocation: AdmittedRunInvocationAuthority | undefined,
@@ -85,7 +84,6 @@ export function retainGatewayOperatorInvocation(
   return { authority, release: releaseHold() };
 }
 
-/** Child execution restrictions produce one live authority and matching durable source. */
 export function deriveGatewayOperatorAuthorityForDelegation(
   authority: AdmittedRunOperatorAuthority,
   restrictions: { permission?: SessionPermissionMode; execPolicy?: ExecPolicyCeiling },

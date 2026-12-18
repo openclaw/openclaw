@@ -20,7 +20,6 @@ function retainTail<K, V>(rows: Map<K, V>): Map<K, V> {
   return retained;
 }
 
-/** Receipts own appended bodies; older navigation and identities remain in their SQL indexes. */
 export function retainSessionActorTranscriptWindow(state: SessionActorStoredState): void {
   const transcript = state.transcript;
   if (
@@ -31,7 +30,6 @@ export function retainSessionActorTranscriptWindow(state: SessionActorStoredStat
   }
   transcript.complete = false;
   transcript.contextMetadata = undefined;
-  // Appends already detached their changed collections; keep that private storage.
   if (transcript.navigation.length > SESSION_ACTOR_TRANSCRIPT_WINDOW) {
     transcript.navigation = writableSessionActorNavigation(transcript.navigation);
     transcript.navigation.splice(0, transcript.navigation.length - SESSION_ACTOR_TRANSCRIPT_WINDOW);

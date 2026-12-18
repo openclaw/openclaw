@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// Built-Gateway regression for completed async contexts retaining model stores.
-// Run from a built checkout with a NEW root, e.g. .openclaw/tmp/catalog-retention.
-// Synthetic model, plugin, credentials, state, and loopback ports only; no live Gateway.
-// Acceptance: after eight catalog reloads and 36 completed tool captures, post-quiescence
-// ModelRegistry instances must not exceed the warm baseline by more than the live successor.
-// Native callbacks deliberately stay cached (bounded to 36); their closed model borrows must not.
-// Heap snapshots are private artifacts. Main-heap/RSS and lifetime watchdogs bound this fixture only.
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync, openSync, closeSync, readFileSync } from "node:fs";
@@ -57,7 +50,6 @@ cfg.agents.ownership = "explicit";
 cfg.agents.entries = { main: { workspace } };
 const PLUGIN_SOURCE =
   'import { AsyncLocalStorage } from "node:async_hooks";\nimport { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";\nconst frames = [];\nexport default definePluginEntry({id:"lease-retention-capture",name:"Synthetic bounded async-context cache",register(api){\n api.registerTool({name:"capture_context",label:"Capture synthetic context",description:"Retain a bounded native async callback for this synthetic test",parameters:{type:"object",properties:{},additionalProperties:false},async execute(){if(frames.length<36)frames.push(AsyncLocalStorage.snapshot());console.info("SYNTHETIC_CAPTURE_FRAME",frames.length);return {content:[{type:"text",text:"Synthetic context captured"}]};}});\n api.registerService({id:"lease-retention-capture",start(){},stop(){frames.length=0;}});\n}});\n';
-// A bounded plugin-owned callback cache models long-lived native async resources.
 const pluginDir = path.join(root, "plugins", "lease-retention-capture");
 mkdirSync(pluginDir, { recursive: true });
 writeFileSync(path.join(pluginDir, "index.mjs"), PLUGIN_SOURCE);

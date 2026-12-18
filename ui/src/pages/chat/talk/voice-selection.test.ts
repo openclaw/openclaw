@@ -140,6 +140,20 @@ describe("active Talk voice selection", () => {
     expect(f.listeners.size).toBe(0);
   });
 
+  it("stops the ready replacement when the Gateway rejects its confirmation", async () => {
+    const message = "OpenClaw couldn’t confirm the voice change. Restart the call.";
+    f.request.mockRejectedValueOnce(new Error("confirmation rejected"));
+    f.emit(change);
+    f.started.resolve(f.candidate);
+    f.controller.ready(f.candidate);
+
+    await vi.waitFor(() => expect(f.cancel).toHaveBeenCalledExactlyOnceWith(message));
+    expect(f.completions().map(([, params]) => params)).toEqual([
+      { changeId: change.changeId, voiceSessionId: "new-call", outcome: "ready" },
+      { changeId: change.changeId, voiceSessionId: "new-call", outcome: "failed", error: message },
+    ]);
+  });
+
   it("propagates replacement audio failure before readiness", async () => {
     f.emit(change);
     f.controller.failed(f.candidate);

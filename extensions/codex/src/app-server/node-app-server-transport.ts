@@ -1,4 +1,3 @@
-/** A caller-owned app-server client over the placement's authorized node duplex. */
 import { EventEmitter, once } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -15,6 +14,7 @@ import { trackIsolatedCodexAppServerClient } from "./shared-client-lifecycle.js"
 import type { CodexAppServerClientFactory } from "./shared-client.js";
 import type { CodexAppServerTransport } from "./transport.js";
 
+const LINE_FEED = Buffer.from("\n");
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
 export function createCodexWorkerClientFactory(params: {
@@ -155,8 +155,6 @@ export function createCodexWorkerClientFactory(params: {
       },
     };
     const client = CodexAppServerClient.fromTransport(transport);
-    // Thread custody belongs to this physical client, but credentials stay on
-    // the worker. Later attempt initialization must not adopt Gateway auth.
     ensureCodexAppServerClientRuntime(client, { config: options?.config });
     trackIsolatedCodexAppServerClient(client);
     const unsubscribe = channel.onMessage(async (frame) => {
@@ -183,7 +181,7 @@ export function createCodexWorkerClientFactory(params: {
         nativeExit = { code: value.code, signal: value.signal };
         return;
       }
-      if (!stdout.write(Buffer.concat([Buffer.from(frame), Buffer.from("\n")]))) {
+      if (!stdout.write(Buffer.concat([frame, LINE_FEED]))) {
         await Promise.race([once(stdout, "drain"), channel.closed]);
       }
     });
@@ -197,7 +195,6 @@ export function createCodexWorkerClientFactory(params: {
       assertCurrent();
       await client.initialize();
       assertCurrent();
-      // Verify the worker-owned account without resolving or transferring host credentials.
       await applyCodexAppServerAuthProfile({
         client,
         authProfileId: null,

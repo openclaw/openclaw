@@ -127,7 +127,6 @@ describe("provider artwork through authenticated Gateway HTTP", () => {
     );
     writeFileSync(path.join(dir, "broken.png"), PNG.subarray(0, 20));
     writeFileSync(path.join(dir, "large.png"), Buffer.concat([PNG, Buffer.alloc(2 * 1024 * 1024)]));
-    writeFileSync(path.join(dir, "valid.png"), PNG);
     const outside = dirs.make("provider-icon-outside-namespace-");
     writeFileSync(path.join(outside, "valid.png"), PNG);
     symlinkSync(path.join(outside, "valid.png"), path.join(dir, "linked.png"));
@@ -148,7 +147,6 @@ describe("provider artwork through authenticated Gateway HTTP", () => {
   });
 
   it("fetches public HTTPS artwork but blocks private targets before network I/O", async () => {
-    // Fixed network response only: real fetch guard, raster decoding, and HTTP response.
     const network = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(

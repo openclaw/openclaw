@@ -5,14 +5,20 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { expectNoRpc, findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
+import {
+  expectNoRpc,
+  findChatSendPayload,
+  makeChatHost,
+  requireRecord,
+} from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { admitHostQueueItems } from "./chat-outbox-recovery.test-support.ts";
+import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import {
   keepVolatileQueuedMessage,
   readQueuedMessageById,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { sendQueuedChatMessage } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
@@ -34,6 +40,66 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.doUnmock("./chat-send-delivery.runtime.ts"));
+
+it("sends once when a connected resume overlaps lazy delivery of a memory-only input", async () => {
+  const requested = createDeferred();
+  const transport = createDeferred();
+  const firstAck = createDeferred();
+  vi.doMock("./chat-send-delivery.runtime.ts", async (importOriginal) => {
+    requested.resolve();
+    await transport.promise;
+    return importOriginal<typeof import("./chat-send-delivery.runtime.ts")>();
+  });
+  const denied = vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+    throw new DOMException("quota exceeded", "QuotaExceededError");
+  });
+  const sessionId = "connected-session";
+  const history = idleChatHistory();
+  history.sessionInfo.sessionId = sessionId;
+  const keys: unknown[] = [];
+  const host = makeChatHost({
+    currentSessionId: sessionId,
+    chatMessage: "Send only once",
+    requestHandlers: {
+      "chat.history": history,
+      "chat.send": async (params: unknown) => {
+        const runId = requireRecord(params, "connected send").idempotencyKey;
+        keys.push(runId);
+        if (keys.length === 1) {
+          await firstAck.promise;
+        }
+        return { runId, status: "started", messageSeq: 1 };
+      },
+    },
+  });
+  const owner = chatOutboxOwner(host);
+  const stop = owner.subscribe(host);
+  const submitting = handleSendChat(host, undefined, undefined, new Event("submit"));
+  try {
+    await requested.promise;
+    expect(denied).toHaveBeenCalled();
+    expect(host.chatQueue).toMatchObject([{ text: "Send only once", sendAttempts: 0 }]);
+    const { id, sendRunId } = host.chatQueue[0]!;
+    expect(sendRunId).toBeTypeOf("string");
+    expect(owner.hasVolatile(host, id)).toBe(true);
+    expect(owner.durable(host, id)).toBeUndefined();
+    expectNoRpc(host.request, "chat.send");
+    const resuming = resumeStoredChatOutboxes(host);
+    transport.resolve();
+    await Promise.race([submitting, resuming]);
+    firstAck.resolve();
+    await Promise.all([submitting, resuming]);
+    expect(keys).toEqual([sendRunId]);
+    expect(findChatSendPayload(host)).toMatchObject({ sessionId, message: "Send only once" });
+    expect(host.chatQueue).toEqual([]);
+  } finally {
+    transport.resolve();
+    firstAck.resolve();
+    await submitting;
+    stop();
+    host.sessions.dispose();
+  }
+});
 
 it.each(
   (["durable", "memory"] as const).flatMap((storageMode) =>

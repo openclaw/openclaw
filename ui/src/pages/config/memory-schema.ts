@@ -1,6 +1,3 @@
-// Memory-only configuration and route facts, with no rendering imports.
-// Shared visible keys live in config-sections.ts so Settings search does not
-// initialize the Memory engine's plugin-slot selection.
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { defaultSlotIdForKey, resolveSlotSelection } from "../../../../src/plugins/slots.ts";
@@ -13,20 +10,15 @@ export type MemoryEngineSelection = ReturnType<typeof resolveSlotSelection>;
 
 export const DEFAULT_MEMORY_ENGINE_ID = defaultSlotIdForKey("memory");
 
-const MEMORY_TABS: readonly MemoryTab[] = ["overview", "memories", "dreams", "settings"];
+const MEMORY_TABS: readonly MemoryTab[] = ["overview", "memories", "settings"];
 
-/** Reads a `?tab=` value from a settings-search destination or a shared link. */
 function normalizeMemoryTab(value: string | null | undefined): MemoryTab | null {
   if (value === "search") {
     return "settings";
   }
-  if (value === "dreaming") {
-    return "dreams";
-  }
   return MEMORY_TABS.find((tab) => tab === value) ?? null;
 }
 
-/** Old settings-search URLs had a memory section/hash but no tab. */
 export function memoryTabForRoute(
   route: {
     pathname?: string;
@@ -81,7 +73,6 @@ export function canonicalMemoryRouteLocation(
     : null;
 }
 
-/** The plugin that currently owns the slot, or null when nothing does. */
 export function selectedEngineId(selection: MemoryEngineSelection): string | null {
   return selection.kind === "off" ? null : selection.pluginId;
 }
@@ -93,7 +84,6 @@ export function resolveMemoryEngineSelection(
   return resolveSlotSelection("memory", slots?.memory);
 }
 
-// Stable schema identity keeps the config view's analysis cached across renders.
 const memorySettingsSchemas = new WeakMap<Record<string, unknown>, unknown>();
 
 export function memorySettingsSchema(schema: unknown): unknown {

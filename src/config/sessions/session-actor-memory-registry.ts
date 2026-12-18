@@ -7,7 +7,6 @@ import type {
   MemorySessionActorOwner,
 } from "./session-actor-memory-owner-contract.js";
 
-// Source and bundled SDK graphs must address the same memory-only sessions.
 const owners = resolveGlobalMap<string, MemorySessionActorOwner>(
   Symbol.for("openclaw.memorySessionActorOwners"),
 );
@@ -16,7 +15,6 @@ const actorOwners = resolveGlobalSingleton(
   () => new WeakMap<SessionActor, MemorySessionActorOwner>(),
 );
 
-/** Selected handles keep their actual owner, even after a same-path replacement. */
 export function readMemorySessionActorOwner(actor: SessionActor) {
   return actorOwners.get(actor);
 }
@@ -29,7 +27,6 @@ export function registerMemorySessionActorHandle(
 }
 
 function ownerLocation(options: MemoryOwnerOptions) {
-  // Match the native incognito sentinel's lexical identity; there is no file to inspect.
   return { agentId: normalizeAgentId(options.agentId), path: path.resolve(options.path) };
 }
 
@@ -37,7 +34,6 @@ function ownerKey(options: MemoryOwnerOptions) {
   return JSON.stringify([options.agentId, options.path]);
 }
 
-/** Ownership reads and cleanup must not load the actor factory. */
 export const memorySessionActorRegistry = {
   list(): readonly MemorySessionActorOwner[] {
     return [...owners.values()];

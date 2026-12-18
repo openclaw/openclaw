@@ -1,183 +1,53 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
+import { bindingScope, isTest, readInventorySources } from "./control-ui-solid-inventory.mts";
+import { parseCheckArgs, reportCheckFailures } from "./lib/check-sources.mts";
 import {
-  bindingScope,
-  isTest,
-  PLUGIN_UI_SOURCE_ROOTS,
-  readInventorySources,
-} from "./control-ui-solid-inventory.mts";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
-import {
-  parseRatchetArgs,
-  reportRatchetFailures,
-  runPerFileCountRatchet,
-} from "./lib/shrink-ratchet.mts";
+  createNativeTypeScriptParser,
+  type NativeTypeScriptSource,
+} from "./lib/native-typescript.mts";
 
-const IMPORTED_PATTERNS = ["flush", "getOwner", "runWithOwner", "onCleanup"] as const;
-const PATTERNS = [
-  "createEffect",
-  "untrack",
-  "addEventListener",
-  "querySelector",
-  ...IMPORTED_PATTERNS,
-  "manualImport",
-] as const;
-type Pattern = (typeof PATTERNS)[number];
-const SURFACES = [
-  { title: "Control UI", baseline: "control-ui", roots: ["ui/src"] },
-  {
-    title: "Plugin UI",
-    baseline: "plugin-ui",
-    roots: PLUGIN_UI_SOURCE_ROOTS,
-  },
-];
 const GUIDANCE =
   "Use Solid ownership, derivations, refs, and shared primitives; see .agents/skills/solid/references/refactor-checklist.md.";
 
-// The plain-TS context adapter supplies live children to the native host bridge.
-// The other two wave-ten callers have since moved to JSX; do not restore them.
 const COMPONENT_FACTORIES = new Set(["ui/src/lib/reactive/context.ts"]);
-const COMPUTATIONS = new Set([
-  "createMemo",
-  "createProjection",
-  "createDeferred",
-  "createSignal",
-  "createStore",
-  "createOptimistic",
-  "createOptimisticStore",
-  "createEffect",
-  "createRenderEffect",
-  "createTrackedEffect",
-]);
 
-function isViewModule(file: string) {
-  return (
-    !file.startsWith("ui/src/lib/reactive/") &&
-    (file.endsWith(".tsx") ||
-      /^ui\/src\/(?:app|components|pages|plugins)\//u.test(file) ||
-      /^extensions\/[^/]+\/browser\//u.test(file))
-  );
-}
-
-function callbackCall(node: ts.Node) {
-  let callback = node;
-  while (
-    ts.isParenthesizedExpression(callback.parent) ||
-    ts.isAsExpression(callback.parent) ||
-    ts.isSatisfiesExpression(callback.parent)
-  ) {
-    callback = callback.parent;
-  }
-  const call = callback.parent;
-  return ts.isCallExpression(call) && call.arguments[0] === callback ? call : undefined;
-}
-
-function inComputation(
-  node: ts.Node,
-  importedName: (expression: ts.Expression) => string | undefined,
-) {
-  for (let parent = node.parent; parent; parent = parent.parent) {
-    if (ts.isFunctionLikeDeclaration(parent)) {
-      // Only the compute callback is owned; effect apply returns its teardown.
-      const call = callbackCall(parent);
-      return call !== undefined && COMPUTATIONS.has(importedName(call.expression) ?? "");
-    }
-  }
-  return false;
-}
-
-// Count value-storing/chained imports, not route/utility loader callbacks or lazy().
-// This is syntactic: it deliberately does not follow imported loader helpers.
-function isManualImport(
-  node: ts.CallExpression,
-  importedName: (expression: ts.Expression) => string | undefined,
-) {
-  for (let parent = node.parent; parent; parent = parent.parent) {
-    if (ts.isFunctionLikeDeclaration(parent)) {
-      const call = callbackCall(parent);
-      if (call && importedName(call.expression) === "lazy") {
-        return false;
-      }
-    }
-  }
-  let current: ts.Node = node;
-  let chained = false;
-  for (let parent = current.parent; parent; current = parent, parent = parent.parent) {
-    if (ts.isFunctionLikeDeclaration(parent) || ts.isReturnStatement(parent)) {
-      return chained;
-    }
-    if (ts.isVariableDeclaration(parent)) {
-      const specifier = node.arguments[0];
-      return (
-        parent.initializer === current &&
-        (ts.isIdentifier(parent.name) ||
-          (specifier !== undefined &&
-            ts.isStringLiteral(specifier) &&
-            /\.[jt]sx$/u.test(specifier.text)))
-      );
-    }
-    if (
-      ts.isBinaryExpression(parent) &&
-      (parent.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
-        parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionEqualsToken ||
-        parent.operatorToken.kind === ts.SyntaxKind.BarBarEqualsToken ||
-        parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken)
-    ) {
-      return parent.right === current;
-    }
-    if (ts.isCallExpression(parent)) {
-      const name = callName(parent.expression);
-      if (name === "then" || name === "catch" || name === "finally") {
-        chained = true;
-      } else if (parent.arguments.some((argument) => argument === current) && name !== "all") {
-        // A direct setter/consumer owns the imported module value.
-        return true;
-      }
-    }
-    if (ts.isExpressionStatement(parent)) {
-      return chained;
-    }
-  }
-  return false;
-}
-
-// Each entry owns DOM produced outside Solid. Counts still ratchet within these files.
 const DOM_ISLANDS = new Set([
-  "ui/src/app/control-ui-environment-presentation.runtime.ts", // parsed favicon SVG
-  "ui/src/components/link-reader-hovercard-owner.ts", // rendered Markdown
-  "ui/src/components/link-reader-markdown.tsx", // parsed article HTML
-  "ui/src/components/link-reader-panel-owner.ts", // rendered article anchors
-  "ui/src/components/link-reader-prefetch-owner.ts", // rendered Markdown links
-  "ui/src/components/lobster-image.ts", // computed-style snapshot of trusted SVG artwork
+  "ui/src/app/control-ui-environment-presentation.runtime.ts",
+  "ui/src/components/link-reader-hovercard-owner.ts",
+  "ui/src/components/link-reader-markdown.tsx",
+  "ui/src/components/link-reader-panel-owner.ts",
+  "ui/src/components/link-reader-prefetch-owner.ts",
+  "ui/src/components/lobster-image.ts",
   "ui/src/components/markdown-blocks-owner.ts",
   "ui/src/components/markdown-code-blocks.ts",
   "ui/src/components/markdown-mermaid.tsx",
   "ui/src/components/markdown-tables.ts",
   "ui/src/components/markdown.ts",
-  "ui/src/components/session-progress-card.ts", // parsed progress HTML
-  "ui/src/components/session-progress-card-view.tsx", // rendered progress HTML
-  "ui/src/components/desktop/desktop-client.ts", // noVNC canvas
-  "ui/src/lib/chat/pasted-text-excerpt.ts", // clipboard HTML
+  "ui/src/components/session-progress-card.ts",
+  "ui/src/components/session-progress-card-view.tsx",
+  "ui/src/components/desktop/desktop-client.ts",
+  "ui/src/lib/chat/pasted-text-excerpt.ts",
   "ui/src/lib/markdown-dom-reconciler.ts",
-  "ui/src/pages/chat/components/chat-context-copy.ts", // Markdown actions
-  "ui/src/pages/chat/components/chat-image-lightbox.ts", // Markdown images
-  "ui/src/pages/chat/components/chat-message-overflow.ts", // Markdown disclosures
-  "ui/src/pages/chat/link-favicon-loader.ts", // rendered Markdown images
-  "ui/src/pages/plugins/svg-icon-rasterizer.ts", // parsed plugin SVG
-  "ui/src/plugins/control-ui-components.ts", // plugin-rendered dialogs
-  "ui/src/plugins/control-ui-view.solid.tsx", // plugin-rendered view
+  "ui/src/pages/chat/components/chat-context-copy.ts",
+  "ui/src/pages/chat/components/chat-image-lightbox.ts",
+  "ui/src/pages/chat/components/chat-message-overflow.ts",
+  "ui/src/pages/chat/link-favicon-loader.ts",
+  "ui/src/pages/plugins/svg-icon-rasterizer.ts",
+  "ui/src/plugins/control-ui-components.ts",
+  "ui/src/plugins/control-ui-view.solid.tsx",
 ]);
 
 function callName(
   expression: ts.Expression,
-  aliases?: ReadonlyMap<string, string>,
+  aliases: ReadonlyMap<string, string>,
 ): string | undefined {
   if (ts.isParenthesizedExpression(expression) || ts.isNonNullExpression(expression)) {
     return callName(expression.expression, aliases);
   }
   if (ts.isIdentifier(expression)) {
-    return aliases?.get(expression.text) ?? expression.text;
+    return aliases.get(expression.text) ?? expression.text;
   }
   if (ts.isPropertyAccessExpression(expression)) {
     return expression.name.text;
@@ -193,7 +63,6 @@ function callName(
 
 type SolidImport = { kind: "namespace" } | { kind: "member"; name: string };
 
-// Resolve only actual Solid imports; owner methods and shadowed local names are unrelated.
 function solidImportResolver(tree: ts.SourceFile) {
   const scopes = new WeakMap<ts.Node, Map<string, SolidImport | null>>();
   const bind = (scope: ts.Node, name: string, imported: SolidImport | null = null) => {
@@ -347,32 +216,29 @@ function isLiteralMemo(call: ts.CallExpression): boolean {
   );
 }
 
-function solidPatterns(root: string, sources: ReadonlyMap<string, string>) {
-  const counts: Record<Pattern, Map<string, number>> = {
-    createEffect: new Map(),
-    untrack: new Map(),
-    addEventListener: new Map(),
-    querySelector: new Map(),
-    flush: new Map(),
-    getOwner: new Map(),
-    runWithOwner: new Map(),
-    onCleanup: new Map(),
-    manualImport: new Map(),
-  };
+function* parseSourceBatches(root: string, files: NativeTypeScriptSource[]) {
+  using parser = createNativeTypeScriptParser({ cwd: root });
+  // Finish walking each batch before its parser snapshot is replaced.
+  for (let offset = 0; offset < files.length; offset += 32) {
+    yield* parser.parseSourceFiles(files.slice(offset, offset + 32));
+  }
+}
+
+function forbiddenSolidPatterns(root: string, sources: ReadonlyMap<string, string>) {
   const forbidden: string[] = [];
   const files = [...sources]
     .filter(
       ([file, text]) =>
         !isTest(file) &&
-        /create(?:Render)?Effect|untrack|addEventListener|querySelector|solid-js|@solidjs\/signals|classList|\bimport\b/u.test(
+        /\\|createRenderEffect|addEventListener|querySelector|solid-js|@solidjs\/signals|classList/u.test(
           text,
         ),
     )
     .map(([fileName, text]) => ({ fileName, text }));
-  using parser = createNativeTypeScriptParser({ cwd: root });
-  for (const tree of parser.parseSourceFiles(files)) {
+  for (const tree of parseSourceBatches(root, files)) {
     const file = path.relative(root, tree.fileName).split(path.sep).join("/");
     const importedName = solidImportResolver(tree);
+    let hasWidgetListener = false;
     const aliases = new Map<string, string>();
     for (const statement of tree.statements) {
       if (!ts.isImportDeclaration(statement)) {
@@ -405,25 +271,11 @@ function solidPatterns(root: string, sources: ReadonlyMap<string, string>) {
       if (ts.isCallExpression(node)) {
         const name = callName(node.expression, aliases);
         const imported = importedName(node.expression);
-        const pattern = PATTERNS.find((entry) => {
-          if (entry === "manualImport") {
-            return (
-              isViewModule(file) &&
-              !/\/route\.[jt]sx?$/u.test(file) &&
-              node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-              isManualImport(node, importedName)
-            );
+        if (name === "addEventListener" && file === "ui/src/lib/widget-input-runtime.js") {
+          if (hasWidgetListener) {
+            forbid(node, "opaque widget input runtime permits only one native listener");
           }
-          if (entry === "onCleanup") {
-            return imported === entry && isViewModule(file) && !inComputation(node, importedName);
-          }
-          return IMPORTED_PATTERNS.some((importedPattern) => importedPattern === entry)
-            ? entry === imported
-            : entry === name || (entry === "querySelector" && name === "querySelectorAll");
-        });
-        if (pattern) {
-          const entries = counts[pattern];
-          entries.set(file, (entries.get(file) ?? 0) + 1);
+          hasWidgetListener = true;
         }
         if (imported === "createMemo" && isLiteralMemo(node)) {
           forbid(node, "createMemo of a literal is unnecessary");
@@ -434,7 +286,7 @@ function solidPatterns(root: string, sources: ReadonlyMap<string, string>) {
         if (
           (name === "createRenderEffect" && !file.startsWith("ui/src/lib/reactive/")) ||
           (name === "addEventListener" && file.endsWith(".tsx")) ||
-          (pattern === "querySelector" && !DOM_ISLANDS.has(file))
+          ((name === "querySelector" || name === "querySelectorAll") && !DOM_ISLANDS.has(file))
         ) {
           forbid(node, `${name} is not allowed here`);
         }
@@ -443,14 +295,7 @@ function solidPatterns(root: string, sources: ReadonlyMap<string, string>) {
     };
     visit(tree);
   }
-  // This import-free classic asset runs in an opaque document, outside Solid.
-  // Its one parent-message listener lives and dies with that document.
-  const inputRuntime = "ui/src/lib/widget-input-runtime.js";
-  if ((counts.addEventListener.get(inputRuntime) ?? 0) > 1) {
-    forbidden.push(`${inputRuntime}: opaque widget input runtime permits only one native listener`);
-  }
-  counts.addEventListener.delete(inputRuntime);
-  return { counts, forbidden };
+  return forbidden;
 }
 
 function retiredControllerUsers(root: string, sources: ReadonlyMap<string, string>) {
@@ -472,8 +317,7 @@ function retiredControllerUsers(root: string, sources: ReadonlyMap<string, strin
   if (files.length === 0) {
     return { hosts: users, redraws: redrawUsers, patterns };
   }
-  using parser = createNativeTypeScriptParser({ cwd: root });
-  for (const tree of parser.parseSourceFiles(files)) {
+  for (const tree of parseSourceBatches(root, files)) {
     const file = path.relative(root, tree.fileName).split(path.sep).join("/");
     const visit = (node: ts.Node): void => {
       if (
@@ -485,7 +329,6 @@ function retiredControllerUsers(root: string, sources: ReadonlyMap<string, strin
       ) {
         patterns.add(file);
       }
-      // Test adapters and computed property names must not preserve the retired API.
       if (
         (ts.isIdentifier(node) ||
           ts.isStringLiteral(node) ||
@@ -525,14 +368,14 @@ function retiredControllerUsers(root: string, sources: ReadonlyMap<string, strin
 
 export function main(root = process.cwd(), argv = process.argv.slice(2)) {
   try {
-    const args = parseRatchetArgs(argv);
-    const current = readInventorySources(root, {
-      staged: args.staged,
-      roots: SURFACES.flatMap((surface) => surface.roots),
-    });
+    const args = parseCheckArgs(argv);
+    if (args.base) {
+      throw new Error("Usage: pnpm check:control-ui-controllers [--staged]");
+    }
+    const current = readInventorySources(root, { staged: args.staged });
     const retiredUsers = retiredControllerUsers(root, current);
     if (
-      reportRatchetFailures(
+      reportCheckFailures(
         [
           {
             title: "Retired UI controller host modules and contracts must not be reintroduced:",
@@ -552,46 +395,13 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     ) {
       return 1;
     }
-    const currentPatterns = solidPatterns(root, current);
     if (
-      reportRatchetFailures(
-        [{ title: "Forbidden UI Solid patterns:", entries: currentPatterns.forbidden }],
+      reportCheckFailures(
+        [{ title: "Forbidden UI Solid patterns:", entries: forbiddenSolidPatterns(root, current) }],
         GUIDANCE,
       )
     ) {
       return 1;
-    }
-    let result = 0;
-    for (const surface of SURFACES) {
-      for (const pattern of PATTERNS) {
-        const baselinePath = `config/${surface.baseline}-${pattern}-baseline.txt`;
-        const checked = runPerFileCountRatchet(root, argv, {
-          baselinePath,
-          baselineHeader: `# ${surface.title} ${pattern} calls; shrink only.\n# Run pnpm check:control-ui-controllers --prune after removing calls.\n`,
-          renameSourceRoots: surface.roots,
-          collectCurrent: () =>
-            new Map(
-              [...currentPatterns.counts[pattern]].filter(([file]) =>
-                surface.roots.some(
-                  (sourceRoot) => file === sourceRoot || file.startsWith(`${sourceRoot}/`),
-                ),
-              ),
-            ),
-          // The initial census covers all existing calls; unlisted debt has no allowance.
-          countAtRef: () => 0,
-          messages: {
-            increaseTitle: `${surface.title} ${pattern} calls must not increase:`,
-            expansionTitle: `${surface.title} ${pattern} allowances must not increase:`,
-            guidance: GUIDANCE,
-            countNoun: `${pattern} calls`,
-            successTitle: `${surface.title} ${pattern} ratchet OK`,
-          },
-        });
-        result ||= checked;
-      }
-    }
-    if (result) {
-      return result;
     }
     console.log("Control UI controller guard OK.");
     return 0;

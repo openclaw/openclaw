@@ -90,7 +90,6 @@ describe("wrapToolWithAbortSignal", () => {
       runAbort.signal,
     );
     await expect(wrapped.execute("call", {})).rejects.toMatchObject(abortError);
-    // Vitest reports an unhandled late rejection if the losing promise is detached incorrectly.
     pending.reject(new Error("tool observed the abort"));
     await flushMicrotasks();
   });

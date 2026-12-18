@@ -138,6 +138,7 @@ describe("createWorkerLiveRuntime", () => {
             name: "host_wait",
             args: null,
             toolCallId: expect.stringMatching(/^tool_call:guest-call:[^:]+:host_wait:1$/),
+            parentToolCallId: "guest-call",
           },
         },
       ]);
@@ -156,6 +157,27 @@ describe("createWorkerLiveRuntime", () => {
       sessionTesting.resetSessionControllerForTest();
       await resetCodeModeTestState();
     }
+  });
+
+  it("runs a catalog tool when its parent call ID does not fit in the start frame", async () => {
+    const { emitted, runtime } = liveFixture();
+    const result = await runtime.executeTool({
+      tool: jsonTool("host_wait", { waited: true }),
+      toolId: "openclaw:core:host_wait",
+      toolName: "host_wait",
+      source: "openclaw",
+      toolCallId: "tool_call:parent:host_wait:1",
+      parentToolCallId: "p".repeat(32 * 1024),
+      input: {},
+      acceptResultBeforeProjection: async (accepted) => accepted,
+    });
+    expect(resultDetails(result)).toEqual({ waited: true });
+    const identity = { name: "host_wait", toolCallId: "tool_call:parent:host_wait:1" };
+    expect(emitted).toEqual([
+      { kind: "tool", payload: { ...identity, phase: "start", args: null } },
+      { kind: "tool", payload: { ...identity, phase: "result", isError: false, result: null } },
+    ]);
+    expect(emitted.every((event) => Value.Check(WorkerLiveEventSchema, event))).toBe(true);
   });
 
   it.each(["text", "thinking"] as const)(

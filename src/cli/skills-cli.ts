@@ -626,10 +626,6 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
   await registerSkillsPluginSubcommands(program, skills, argv);
 }
 
-/**
- * Plugins add subcommand groups under `skills` (manifest `activation.onCommands`). Built-ins
- * and completion never load the plugin runtime; bare `skills --help` lists plugin groups.
- */
 async function registerSkillsPluginSubcommands(
   program: Command,
   skills: Command,
@@ -647,7 +643,7 @@ async function registerSkillsPluginSubcommands(
   const parentHelp =
     commandPath.length === 1 && (hasFlag([...argv], "--help") || hasFlag([...argv], "-h"));
   if (commandPath.length === 1 && !parentHelp) {
-    return; // Bare skills runs the built-in inventory, just like skills list.
+    return;
   }
   const { withConsoleLogsRoutedToStderrForJson } = await import("./json-output-mode.js");
   const { registerPluginCliCommandsFromValidatedConfig } = await import("../plugins/cli.js");

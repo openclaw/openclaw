@@ -97,16 +97,22 @@ function readRowDefaultReasoning(compat: unknown): SimpleReasoningLevel | undefi
 }
 
 function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
-  // Direct completion wrappers are prepared once and reused across requests.
   return (model, context, options) => {
     const selectedReasoning =
       options?.reasoning ?? ctx.thinkingLevel ?? readRowDefaultReasoning(model.compat);
     const thinkingLevel =
       selectedReasoning ??
       resolveThinkingProfile({ provider: ctx.provider, modelId: model.id }).defaultLevel;
+    // The direct transport treats missing reasoning as disabled. A binary on default needs
+    // the same option as explicit on. Scalar levels are encoded by the wrapper instead.
+    const forwarded =
+      selectedReasoning ??
+      (thinkingLevel === "low" && !resolveZaiReasoningEffort(model.id, thinkingLevel)
+        ? thinkingLevel
+        : undefined);
     const nextOptions =
-      options?.reasoning === undefined && selectedReasoning && selectedReasoning !== "adaptive"
-        ? { ...options, reasoning: selectedReasoning }
+      options?.reasoning === undefined && forwarded && forwarded !== "adaptive"
+        ? { ...options, reasoning: forwarded }
         : options;
     return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(
       model,
@@ -257,8 +263,8 @@ export default defineSingleProviderPluginEntry({
     auth: [],
     extraAuth: manifest.providerAuthChoices.map(buildZaiApiKeyMethod),
     catalog: { allowExplicitBaseUrl: true, liveModelDiscovery: true, discoveryMode: "strict" },
-    resolveDynamicModel: (ctx) => {
-      const model = resolveFamilyForwardCompatModel({
+    resolveDynamicModel: (ctx) =>
+      resolveFamilyForwardCompatModel({
         providerId: PROVIDER_ID,
         ctx,
         cases: [
@@ -269,7 +275,6 @@ export default defineSingleProviderPluginEntry({
               const def = buildZaiModelDefinition({ id: modelId });
               return {
                 name: def.name,
-                // Native models must never fall through to the OpenAI SDK's default host.
                 baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? resolveZaiBaseUrl(),
                 api: "openai-completions",
                 provider: PROVIDER_ID,
@@ -284,12 +289,7 @@ export default defineSingleProviderPluginEntry({
         ],
         preserveExisting: true,
         synthesize: true,
-      });
-      // A retained general-API row cannot lend native Coding Plan route support.
-      // Keep its metadata, but bind the fallback to the connection selected during setup.
-      const baseUrl = ctx.providerConfig?.baseUrl;
-      return model && baseUrl && model.baseUrl !== baseUrl ? { ...model, baseUrl } : model;
-    },
+      }),
     matchesPrimaryResponseContextOverflow: (code) => code === "1261",
     matchesContextOverflowError: ({ code, status, errorMessage, provider }) => {
       const route = normalizeLowercaseStringOrEmpty(provider);
@@ -307,6 +307,7 @@ export default defineSingleProviderPluginEntry({
       dropReasoningFromHistory: false,
     }),
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapZaiStreamFn,
     wrapSimpleCompletionStreamFn: wrapZaiSimpleCompletionStreamFn,
     resolveThinkingProfile,

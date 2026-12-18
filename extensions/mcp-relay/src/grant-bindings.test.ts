@@ -96,7 +96,6 @@ it.each(["code", "approval", "legacy", "delegated-code", "delegated-approval"] a
     expect(unrelated.signal.aborted).toBe(false);
     expect(await owner.resume("continuation")).toBeUndefined();
     expect(recovered.assertCurrent).toThrow("revoked");
-    // A consent ID may be reused in the same millisecond; time is not issuance identity.
     await issue(reloaded, ["operator.read", "operator.write"]);
     const replacement = await owner.resume("continuation");
     expect(replacement?.recoveryId).not.toBe(issuedId);

@@ -11,12 +11,10 @@ import {
 } from "./dynamic-tool-catalog.js";
 import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
 
-/** A listed tool this turn refuses keeps its definition but enables no affordance. */
 export function isCodexDynamicToolCallable(tool: Pick<AnyAgentTool, "execute">): boolean {
   return readToolExecutionRefusal(tool.execute)?.pureGate !== true;
 }
 
-/** Prepare the actual executable set, then reproject only changed owner definitions. */
 export function finalizeCodexToolAvailability(
   entries: readonly ProjectedCodexDynamicTool<AnyAgentTool>[],
   acceptedSpecs?: readonly CodexDynamicToolSpec[],
@@ -64,8 +62,6 @@ export function finalizeCodexToolAvailability(
     if (matching.length === candidates.length || matching.length === 0) {
       return { tools: matching, quarantinedTools, preparedNames };
     }
-    // Removing an incompatible executor can change a dependent owner's contract.
-    // Reprepare only the surviving cohort; every retry removes at least one tool.
     candidates = matching;
   }
 }

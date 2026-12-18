@@ -1,4 +1,3 @@
-// Register the shared tool mocks before any runtime dependency is evaluated.
 import "./worker-session-tool-executor.test-support.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +8,7 @@ import { createOperationalRunInstanceRef } from "../../agents/admitted-run-conte
 import { createOpenClawCodingToolsInternal } from "../../agents/agent-tools.js";
 import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { prepareCoreToolPolicy } from "../../agents/prepared-tool-surface.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
@@ -117,13 +117,7 @@ describe("worker session tool topology", () => {
               githubPublicationAvailable: false,
               additionalInheritedToolNamesRef,
               wrapBeforeToolCallHook: false,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
+              toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
               conversationCapabilityProfile: resolveConversationCapabilityProfile({
                 config,
                 sessionKey: SOURCE.sessionKey,
@@ -470,7 +464,6 @@ describe("worker session tool topology", () => {
       expect(spawnArgs).toHaveBeenCalledWith(
         expect.objectContaining({ visible: true, worktree: true }),
       );
-      // The worker parent owns its children's completions, like a Gateway parent.
       expect(spawnArgs.mock.calls[0]?.[0]?.expectsCompletionMessage).not.toBe(false);
       expect(placements.get(CHILD.sessionId)?.state).toBe("active");
       expect(sessionEntries.get(spawnState.childSessionKey!)).toMatchObject({
@@ -527,6 +520,19 @@ describe("worker session tool topology", () => {
       expect(JSON.stringify(runtimeIdentity?.sessionSpawnContext)).not.toContain(SOURCE.sessionKey);
     },
   );
+
+  it("preserves the existing device folder when creating a worker child", async () => {
+    setEntry(SOURCE.sessionKey, SOURCE.sessionId);
+    const deviceFolder = { deviceId: "paired-device", path: "/projects/example" };
+    sessionEntries.get(SOURCE.sessionKey)!.deviceFolder = deviceFolder;
+
+    await spawn("spawn-device-folder-child", "Read the files in this folder");
+
+    const createParams = gatewayCreate.mock.calls[0]?.[0]?.params;
+    expect(createParams).toMatchObject({ deviceFolder });
+    expect(createParams).not.toHaveProperty("worktree");
+    expect(spawnState.order).toEqual(["create", "dispatch", "send"]);
+  });
 
   it.each(["create", "dispatch", "send"] as const)(
     "recovers a lost child %s response without repeating committed effects",
@@ -882,7 +888,6 @@ describe.each([false, true])(
         if (closed) {
           closeSourceRun();
           drained = placements.closeWorkerTurnToolState(sourceClaim);
-          // Parent teardown retains this claim until the admitted spawn settles.
           expect(placements.validateTurnClaim(sourceClaim)).toBe(true);
         }
         finishProvisioning.resolve();

@@ -71,7 +71,6 @@ function ReadAloudControl(props: { input: ReadAloudProps }) {
   createEffect(connection, () => {
     stopPlayback?.();
     const runtime = currentDisplaySpeechConfig(context.runtimeConfig.state);
-    // Missing keys identify older or unavailable bootstrap projections; null is authoritative.
     if (!runtime || !Object.hasOwn(runtime, "tts")) {
       void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
     }
@@ -82,7 +81,6 @@ function ReadAloudControl(props: { input: ReadAloudProps }) {
     return speechAvailable(context);
   });
   return (
-    // Unconfigured rows need no playback lifecycle. Once used, retain Stop through reconnects.
     <Show when={available() || activated()}>
       <ReadAloudPlayback
         input={props.input}
@@ -104,7 +102,6 @@ function ReadAloudPlayback(props: {
   const playback = new GatewaySpeechPlayback();
   const [playing, setPlaying] = createOptimistic(false);
   const [attempt, setAttempt] = createSignal<{ result: Promise<void> }>();
-  // Readiness never hides a usable Stop control; the optimistic flag presents playback.
   const outcome = createMemo(() => attempt()?.result.then(() => null), { loadingValue: undefined });
   let generation = 0;
   let resolving = false;
@@ -144,7 +141,6 @@ function ReadAloudPlayback(props: {
     const connectionGeneration = client.connectionGeneration;
     const isCurrent = () => current === generation && context.gateway.snapshot.client === client;
     resolving = true;
-    // Prepare audio during the native gesture, before the presentation action begins.
     const pending = (async () => {
       try {
         await playback.speak(
@@ -167,7 +163,6 @@ function ReadAloudPlayback(props: {
         }
       }
     })();
-    // Observe rejection even if this message retires before its error slot renders.
     void pending.catch(() => {});
     setAttempt({ result: pending });
     await Promise.resolve();

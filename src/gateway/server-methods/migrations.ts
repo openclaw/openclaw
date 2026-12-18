@@ -88,7 +88,6 @@ function fingerprintMemoryPlan(params: {
       workspace: params.workspace,
       providerId: params.providerId,
       overwrite: params.overwrite === true,
-      // Apply receives the full plan, so every provider-visible field must bind to the review.
       plan: params.plan,
     }),
   );
@@ -190,7 +189,6 @@ export const migrationsHandlers: GatewayRequestHandlers = {
         try {
           planned = await Promise.all(planning);
         } catch (error) {
-          // Preserve the first whole-request rejection, but keep resources until every issued plan settles.
           await Promise.allSettled(planning);
           throw error;
         }
@@ -242,7 +240,6 @@ export const migrationsHandlers: GatewayRequestHandlers = {
       }
       const inFlightMap = getOrCreateWeakOwnerMap(inFlightMemoryApplies, context.dedupe);
       const completion = createDeferredCore<MemoryApplyOutcome>();
-      // Reserve before acquisition. Once apply completes, even an unreadable result is terminal.
       inFlightMap.set(dedupeKey, { requestFingerprint, completion: completion.promise });
       let applyCompleted = false;
       let producedOutcome: MemoryApplyOutcome | undefined;
@@ -339,7 +336,6 @@ export const migrationsHandlers: GatewayRequestHandlers = {
             ...(applied.backupPath ? { backupPath: applied.backupPath } : {}),
             ...(applied.reportDir ? { reportDir: applied.reportDir } : {}),
           };
-          // Only the projected JSON transport result crosses the registration lifetime.
           return { ok: true, resultJson: JSON.stringify(result) };
         } finally {
           activeApplies.delete(applyKey);

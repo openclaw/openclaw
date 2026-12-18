@@ -125,6 +125,7 @@ it.each([false, true])("filters only the policy-owned unknown key (typo=%s)", (t
   const parentIssues = issues.filter((issue) => issue.path === "channels.discord.threadBindings");
   expect(parentIssues).toHaveLength(Number(typo));
   if (typo) {
+    expect(parentIssues[0]?.unknownSettings?.keys).toEqual(["webhookTokne"]);
     const message = parentIssues[0]?.message;
     expect(message).toContain("webhookTokne");
     expect(message).not.toContain("webhookToken");

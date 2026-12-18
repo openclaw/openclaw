@@ -40,8 +40,6 @@ vi.mock("../../agents/admitted-run-context.js", () => ({
 vi.mock("../../agents/embedded-agent.js", () => ({
   runEmbeddedAgent: mocks.runEmbeddedAgentCore,
 }));
-// Gateway consults enter the typed-turn command owner; model its admission
-// and run contract so this suite keeps exercising Talk's own custody and completion claims.
 // mock-isolation: command-owner stand-in; the suite exercises Talk's own custody and completion claims.
 vi.mock("../../agents/agent-command.js", async () => {
   const { createTalkCommandOwnerStandIn } =
@@ -342,11 +340,9 @@ describe("Talk client agent consult admission", () => {
           }
           expect(mocks.prepareAgentRunAdmission).toHaveBeenCalledBefore(mocks.runEmbeddedAgentCore);
           expect(mocks.runEmbeddedAgentCore).toHaveBeenCalledBefore(mocks.controlTalkAgentRun);
-          // Pure authority is rechecked at each boundary; delivery remains singular.
           expect(expectedOverlay).toBeDefined();
           expect(project).toHaveBeenCalled();
           for (const [overlay] of project.mock.calls) {
-            // Direct controller turns intentionally suppress trace authority.
             expect(overlay).toEqual({ ...expectedOverlay, traceAuthorized: false });
           }
           expect(queueMessage).toHaveBeenCalledOnce();
@@ -508,12 +504,9 @@ describe("Talk client agent consult admission", () => {
       } else {
         await expect(steering).resolves.toEqual({ text: "" });
         expect(queueMessage).toHaveBeenCalledOnce();
-        // The real controller rechecks pure authority at each admission boundary.
-        // Only the backend effect is once; every projection uses current request policy.
         expect(expectedOverlay).toBeDefined();
         expect(nextProject).toHaveBeenCalled();
         for (const [overlay] of nextProject.mock.calls) {
-          // Direct controller turns intentionally suppress trace authority.
           expect(overlay).toEqual({ ...expectedOverlay, traceAuthorized: false });
         }
         expect(outbound).toHaveBeenCalledOnce();
@@ -583,7 +576,6 @@ describe("Talk client agent consult admission", () => {
         expect(expectedOverlay).toBeDefined();
         expect(project).toHaveBeenCalled();
         for (const [overlay] of project.mock.calls) {
-          // Direct controller turns intentionally suppress trace authority.
           expect(overlay).toEqual({ ...expectedOverlay, traceAuthorized: false });
         }
         expect(queueMessage).toHaveBeenCalledOnce();

@@ -1,9 +1,11 @@
 import { createSignal, flush } from "solid-js";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
+import { getRenderedModalDialog, installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { showPluginMcpPreview } from "./mcp-preview.tsx";
 import { queryWithin } from "./plugins-page.lifecycle-test-support.ts";
 import {
   createDiscoveryDetail,
@@ -53,7 +55,6 @@ function mount(overrides: Partial<DetailProps>, setup?: (props: DetailProps) => 
 }
 
 async function selectSettingAction(row: Element, value: "ask" | "reset") {
-  // JSDOM has no layout; browser suites own menu scrolling and focus.
   for (const item of row.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
     item.scrollIntoView = vi.fn();
   }
@@ -65,37 +66,80 @@ async function selectSettingAction(row: Element, value: "ask" | "reset") {
   flush();
 }
 
-it.each(["multiple-servers", "mixed-capabilities", "missing-description", "disabled"] as const)(
-  "retains server-specific setup for %s instead of misattributing the plugin summary",
-  (scenario) => {
-    const plugin = createPlugin({
-      enabled: scenario !== "disabled",
-      state: scenario === "disabled" ? "disabled" : "enabled",
-      description: scenario === "missing-description" ? "" : "Manage workspace records.",
-    });
-    const catalog = createDiscoveryDetail(plugin);
-    catalog.plugin.catalog.family = "bundle-plugin";
-    catalog.plugin.catalog.summary = plugin.description;
-    catalog.detail.mcpServers = ["workspace"];
-    catalog.detail.mcpServerDetails = [
-      { name: "workspace", setup: "Connect the workspace account." },
-    ];
-    const inspection = createInspectResult();
-    inspection.components.mapped = ["mcpServers"];
-    inspection.components.mcpServers = ["workspace"];
-    inspection.declared.mcpServers = ["workspace"];
-    if (scenario === "multiple-servers") {
-      inspection.components.mcpServers.push("other");
-      inspection.declared.mcpServers.push("other");
-    } else if (scenario === "mixed-capabilities") {
-      inspection.declared.tools = ["workspace_sync"];
-    }
-    const { container } = mount({ result: createResult(plugin), catalog, inspection });
-    const details = container.querySelector(".plugin-capability__details")!;
-    expect(details.textContent).toContain("Connect the workspace account.");
-    expect(details.textContent).not.toContain("What this server does");
-  },
-);
+it("keeps the missing connection notice when a single app has a separate ID", async () => {
+  const restoreDialog = installDialogPolyfill();
+  const abort = new AbortController();
+  onTestFinished(() => {
+    abort.abort();
+    restoreDialog();
+  });
+  void showPluginMcpPreview({ name: "workspace", app: { name: "Workboard" } }, abort.signal);
+  const { dialog } = await getRenderedModalDialog(document.body);
+  expect(dialog.textContent).toContain("workspace");
+  expect(dialog.textContent).toContain("Connection details are not included");
+});
+
+it.each([
+  "multiple-servers",
+  "unavailable-server",
+  "mixed-capabilities",
+  "missing-description",
+  "disabled",
+] as const)("keeps app setup for %s and uses plugin details only for one app", async (scenario) => {
+  const plugin = createPlugin({
+    enabled: scenario !== "disabled",
+    state: scenario === "disabled" ? "disabled" : "enabled",
+    description: scenario === "missing-description" ? "" : "Manage workspace records.",
+  });
+  const catalog = createDiscoveryDetail(plugin);
+  catalog.plugin.catalog.family = "bundle-plugin";
+  catalog.plugin.catalog.summary = plugin.description;
+  catalog.detail.mcpServers = ["workspace"];
+  catalog.detail.mcpServerDetails = [
+    { name: "workspace", setup: "Connect the workspace account." },
+  ];
+  const inspection = createInspectResult();
+  inspection.components.mapped = ["mcpServers"];
+  inspection.components.mcpServers = ["workspace"];
+  inspection.declared.mcpServers = ["workspace"];
+  if (scenario === "multiple-servers") {
+    inspection.components.mcpServers.push("other");
+    inspection.declared.mcpServers.push("other");
+  } else if (scenario === "unavailable-server") {
+    inspection.declared.mcpServers.push("other");
+    inspection.components.unavailable.mcpServers.push("other");
+  } else if (scenario === "mixed-capabilities") {
+    inspection.declared.tools = ["workspace_sync"];
+  }
+  const restoreDialog = installDialogPolyfill();
+  const abort = new AbortController();
+  onTestFinished(() => {
+    abort.abort();
+    restoreDialog();
+  });
+  const { container } = mount({
+    result: createResult(plugin),
+    catalog,
+    inspection,
+    onOpenMcpServer: (server) => void showPluginMcpPreview(server, abort.signal),
+  });
+  expect(container.querySelector(".plugin-capabilities details")).toBeNull();
+  expect(container.textContent).not.toContain("Connect the workspace account.");
+  const single = scenario !== "multiple-servers" && scenario !== "unavailable-server";
+  const title = single ? plugin.name : "workspace";
+  const row = container.querySelector<HTMLButtonElement>(".plugin-capabilities button")!;
+  expect(row.textContent).toContain(title);
+  row.click();
+  const { dialog } = await getRenderedModalDialog(document.body);
+  expect(dialog.getAttribute("aria-label")).toBe(title);
+  expect(dialog.textContent).toContain("Connect the workspace account.");
+  expect(dialog.textContent).toContain("workspace");
+  for (const element of [row, dialog]) {
+    expect(element.textContent?.includes("Manage workspace records.")).toBe(
+      single && Boolean(plugin.description),
+    );
+  }
+});
 
 it("omits SDK notices from plugin details while retaining actionable errors and warnings", () => {
   const plugin = createPlugin({

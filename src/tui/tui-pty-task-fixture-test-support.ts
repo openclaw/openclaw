@@ -1,4 +1,3 @@
-// Keeps pending task actions controllable through the real terminal input loop.
 export const TUI_PTY_TASK_FIXTURE = {
   variables: `
       let pendingTaskSuggestion: {

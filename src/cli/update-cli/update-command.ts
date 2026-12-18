@@ -82,11 +82,9 @@ async function updateCommandWithRuntime(
   const recoveryState: UpdateCommandRecoveryState = {
     triageTarget: { env: resolveServiceRefreshEnv(process.env, invocationCwd) },
   };
-  // Rejected arguments and handoffs must not open or recover persistent state.
   const prepared = await withUpdateAdmissionReporting(inputOpts, () =>
     withUpdateInProgressEnv(invocationCwd, () => prepareUpdateCommand(inputOpts)),
   );
-  // Post-core children report phase results; the outer updater owns the run ledger.
   if (prepared.postCoreUpdateResume) {
     return await withUpdateAdmissionReporting(inputOpts, () =>
       withUpdateDatabaseEngine(recoveryState.triageTarget.env, () =>
@@ -127,7 +125,6 @@ async function updateCommandWithRuntime(
           const { updateStateNeedsInitialization } =
             await import("./update-command-initialization.js");
           assertUpdatePackageActivationAdmission(root, { serviceRoot, dryRun: inputOpts.dryRun });
-          // Unreadable previews reach diagnostics before any writable state inspection.
           const needsInitialization =
             !configReadable || (await updateStateNeedsInitialization(env));
           const captureOriginal =
@@ -320,7 +317,6 @@ async function updateCommandInternal(
       });
     }
 
-    // Every Git install runs from releases behind the release link.
     const gitRelease = updateInstallKind === "git";
     const releaseLayoutWarning = gitRelease ? prepareGitReleaseLayout() : undefined;
     if (releaseLayoutWarning) {
@@ -418,7 +414,6 @@ async function updateCommandInternal(
       recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
     }
 
-    // Preload execution and recovery before the package swap can remove these chunks.
     const {
       executeMutableUpdate,
       finishUpdate,
@@ -450,8 +445,6 @@ async function updateCommandInternal(
       }
       const fence = await executor.enter(root, {
         serviceRoot: managedServiceRoot,
-        // Preparation can time out without revoking the owner that must record
-        // its joined failure. Only the activation caller starts this clock.
         activationTimeoutMs,
       });
       admitExecutor(fence);
@@ -466,13 +459,10 @@ async function updateCommandInternal(
       const installKey = captureUpdateCommandExecutorAuthority(fence).installKey;
       assertUpdatePackageActivationAdmission(installKey, { serviceRoot: managedServiceRoot });
       preUpdatePluginInstallRecords = await prepareMutableUpdateRuntime(env, fence);
-      // A Git release update never rewrites the tree this updater runs from.
       if (gitRelease) {
         mutableUpdatePrepared = true;
         return;
       }
-      // Retention can walk the full dependency tree before the first staging step.
-      // Record that work so the completed capacity check does not look stalled.
       const retentionStep = {
         name: "updater-runtime-retention",
         command: "retain running updater runtime",
@@ -582,8 +572,6 @@ async function updateCommandInternal(
         ownedManagedUpdateContext?.pluginInstallRecords ?? preUpdatePluginInstallRecords,
       packageUpdateNodeRunner,
     };
-    // Before update mutation, the restored predecessor may already be writing state again.
-    // A post-activation scan would replace the original failure without a mutation to inspect.
     const failedBeforeMutation =
       result.status === "error" &&
       !execution.mutationStarted &&
@@ -607,7 +595,6 @@ async function updateCommandInternal(
           );
     run.executorFence?.assertCurrent();
     if (opts.recovery || rollbackBlockedReason) {
-      // Only candidate code may reopen migrated state, including during reporting and cleanup.
       recoveryState.ledgerHandoffOwned = true;
       const assertRollbackCurrent = createUpdateCommandFinalizationFence(finalization);
       const continued = await runMutableUpdateRecovery(() =>

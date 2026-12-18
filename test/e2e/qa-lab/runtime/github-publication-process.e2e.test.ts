@@ -82,8 +82,6 @@ for (const scenario of ["allowed", "revoked"] as const) {
           NODE_EXTRA_CA_CERTS: github.cert,
           NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost"].filter(Boolean).join(","),
           no_proxy: [process.env.no_proxy, "127.0.0.1", "localhost"].filter(Boolean).join(","),
-          // This fixture owns command selection; CLI PATH bootstrap would otherwise
-          // prefer system gh over the isolated GitHub transport on a clean CI host.
           OPENCLAW_PATH_BOOTSTRAPPED: "1",
           PATH: path.dirname(git) + path.delimiter + process.env.PATH,
           TMPDIR: root,
@@ -269,7 +267,6 @@ for (const scenario of ["allowed", "revoked"] as const) {
           await settlement.wait(operator, key, signal);
           await node.waitForWorkersIdle();
           expect(provider.requests).toBeGreaterThan(0);
-          // Public managed setup selects a synthetic per-agent publisher, not host gh credentials.
           const secretName = "github-setup-" + randomUUID().replaceAll("-", "");
           await operator.request("secrets.store.set", {
             name: secretName,
@@ -289,8 +286,6 @@ for (const scenario of ["allowed", "revoked"] as const) {
               account: { login: "setup-fixture" },
             },
           });
-          // Configure returns the persisted selection; publication consumes the live
-          // runtime selection after its normal asynchronous config application.
           await vi.waitFor(async () => {
             expect(
               await operator!.request("tools.github.status", {
@@ -343,7 +338,6 @@ for (const scenario of ["allowed", "revoked"] as const) {
           await closeGatewayTestWebSocket(writer!);
           writer = undefined;
           await node.disconnect();
-          // Retain node supervisor, workspace and device owners while only Gateway PID1 ends.
           await gracefulStop();
           expect(() => process.kill(first.pid!, 0)).toThrow();
           console.log("PUBLICATION_PROCESS_EXTINCTION", first.pid);
@@ -380,10 +374,27 @@ for (const scenario of ["allowed", "revoked"] as const) {
             );
             expect(reopened.requestId).toBe(requestId);
             await vi.waitFor(
-              async () =>
-                expect(await observe()).toMatchObject({
+              async () => {
+                const observed = await observe();
+                const receipt =
+                  observed.request.kind === "observed" ? observed.request.receipt : undefined;
+                expect(
+                  observed,
+                  JSON.stringify({
+                    status: receipt?.status,
+                    ...(receipt?.status === "failed"
+                      ? {
+                          code: receipt.code,
+                          nextAction: (await publicationProcessReceipt(instance.env, requestId))
+                            ?.next_action,
+                        }
+                      : {}),
+                    effects: github.effects,
+                  }),
+                ).toMatchObject({
                   request: { receipt: { requestId, status: "published" } },
-                }),
+                });
+              },
               { timeout: 60_000, interval: 100 },
             );
             const final = await publicationProcessReceipt(instance.env, requestId);

@@ -157,7 +157,6 @@ export function resolveGoogleThinkingProfile({
     return undefined;
   }
 
-  // Gemini 3.1 Pro has no MINIMAL thinking level.
   const levels: ProviderThinkingProfile["levels"] = [
     { id: "off" },
     ...(isGoogleGemini3ProModel(normalizedModelId) ? [] : [{ id: "minimal" as const }]),
@@ -165,10 +164,9 @@ export function resolveGoogleThinkingProfile({
     { id: "medium" },
     { id: "adaptive" },
     { id: "high" },
+    ...(typeof thinkingLevelMap?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
   ];
 
-  // Only adopt the implicit Medium when the row offers it. Declining keeps the
-  // reply and standalone fallback rules when metadata disables reasoning or Medium.
   const requestedDefaultLevel =
     reasoning === true &&
     modelProfileDefaultThinkingLevel === "medium" &&
@@ -217,7 +215,6 @@ export function resolveGoogleFastModeSupport(
   if (normalizeLowercaseStringOrEmpty(ctx.provider) !== "google") {
     return false;
   }
-  // Plan (OAuth) requests drop service_tier (provider-hooks.ts), so Fast would do nothing there.
   if (ctx.authMode === "oauth") {
     return false;
   }

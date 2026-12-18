@@ -1,4 +1,3 @@
-// Exercise the real guard: its timeout owns DNS/proxy preflight as well as fetch.
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { probeMattermost } from "./probe.js";

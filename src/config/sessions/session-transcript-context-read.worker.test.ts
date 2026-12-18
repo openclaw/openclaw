@@ -150,7 +150,6 @@ it("loads bounded model context across large transcript sequence gaps", async ()
       content: [{ type: "text", text: "after the gap" }],
     });
     const options = { agentId: target.agentId, path: target.storePath };
-    // Retain a sparse persisted sequence as an imported transcript can.
     await runOpenClawAgentWriteAdmission(options, () => {
       const { db } = openOpenClawAgentDatabase(options);
       createTranscriptEventInserter(
@@ -623,7 +622,6 @@ it("rejects a read owner closed after scanning instead of accepting the detached
       .spyOn(contextWorker, "readSessionTranscriptModelContextInWorker")
       .mockImplementationOnce(async (...args) => {
         const context = await original(...args);
-        // Start close without joining this very read; the owner must refuse disclosure and then settle.
         closing = closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
         return context;
       });

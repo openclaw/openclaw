@@ -4,7 +4,6 @@ import { pathToFileURL } from "node:url";
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 
-/** Resolve a declared entry in the selected host package, including source checkouts. */
 export function resolvePackageRuntimeProcessEntrypointUrl(
   name: keyof typeof runtimeProcessEntrypoints,
   packageRoot: string,

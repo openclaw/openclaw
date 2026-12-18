@@ -1,18 +1,8 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import {
-  limitsAreAdvisory,
-  releaseBranchForChecks,
-  reportLimitViolations,
-} from "./lib/check-limits.mts";
+import { limitsAreAdvisory, reportLimitViolations } from "./lib/check-limits.mts";
 
-const LIMIT_RULES = new Set([
-  "cyclomatic_complexity",
-  "function_parameter_count",
-  "large_tuple",
-  "line_length",
-  "nesting",
-]);
+const LIMIT_RULES = new Set(["cyclomatic_complexity", "nesting"]);
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 type SwiftLintViolation = {
@@ -25,7 +15,6 @@ type SwiftLintViolation = {
 };
 
 function isLimitViolation(violation: SwiftLintViolation): boolean {
-  // Type naming rules also reject invalid characters and lowercase names; those remain blocking.
   return (
     LIMIT_RULES.has(violation.rule_id) ||
     ((violation.rule_id === "type_name" || violation.rule_id === "generic_type_name") &&
@@ -72,16 +61,7 @@ function parseReport(output: string): SwiftLintViolation[] {
 
 function run(): number {
   const args = ["lint", ...process.argv.slice(2)];
-  const release = Boolean(releaseBranchForChecks());
   const advisory = limitsAreAdvisory();
-  if (!advisory && !release) {
-    const result = spawnSync("swiftlint", args, { stdio: "inherit" });
-    if (result.error) {
-      throw result.error;
-    }
-    return result.status ?? 1;
-  }
-
   const result = spawnSync("swiftlint", [...args, "--reporter", "json"], {
     encoding: "utf8",
     stdio: ["inherit", "pipe", "inherit"],
@@ -90,17 +70,15 @@ function run(): number {
   if (result.error) {
     throw result.error;
   }
-  // SwiftLint 0.65.1 reserves exit 2 for reported lint errors. Tool failures stay fatal.
   if (result.status !== 0 && result.status !== 2) {
     process.stdout.write(result.stdout);
     return result.status ?? 1;
   }
 
-  const reported = parseReport(result.stdout);
-  const violations = reported.filter(
-    (violation) => !(release && violation.rule_id === "line_length"),
+  const violations = parseReport(result.stdout);
+  const limits = violations.filter(
+    (violation) => isLimitViolation(violation) && (advisory || !LIMIT_RULES.has(violation.rule_id)),
   );
-  const limits = violations.filter((violation) => advisory && isLimitViolation(violation));
   reportLimitViolations(
     limits.map((violation) => ({
       file: violation.file ? path.relative(REPO_ROOT, violation.file) : "config/swiftlint.yml",
@@ -115,11 +93,10 @@ function run(): number {
       `${violation.file ?? "SwiftLint"}:${violation.line ?? 0}:${violation.character ?? 0}: ${violation.severity.toLowerCase()}: ${violation.reason} (${violation.rule_id})`,
     );
   }
-  // --strict upgrades every warning before reporting, including correctness warnings.
   if (otherViolations.some((violation) => violation.severity === "Error")) {
     return 2;
   }
-  return limits.length > 0 || reported.length !== violations.length ? 0 : (result.status ?? 1);
+  return limits.length > 0 ? 0 : (result.status ?? 1);
 }
 
 try {

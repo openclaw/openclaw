@@ -68,7 +68,6 @@ vi.mock("../../agents/embedded-agent-runner/run.js", () => ({
   runEmbeddedAgent: vi.fn(),
 }));
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
-// Match Gateway startup: activate the real reply runtimes before timing turn authority.
 await Promise.all([
   import("../dispatch.js"),
   import("./get-reply-from-config.runtime.js").then((runtime) =>
@@ -76,7 +75,6 @@ await Promise.all([
   ),
 ]);
 
-/** Uses the real managed write tool; the model decision alone is mocked. */
 async function attemptRealWrite(
   params: RunEmbeddedAgentParams,
   filePath: string,
@@ -207,7 +205,6 @@ it("executes a recovery event after its producer's plugin scope closes", async (
         using routed = vi
           .spyOn(routedReplies, "routePreparedReply")
           .mockImplementation(plugin.wrap(async () => ({ ok: true, delivered: true }) as const));
-        // A reply drains after its turn's scope closed, like a cron or wake turn's lease.
         const reply = invocations.run(() =>
           createSessionEventReplyDelivery({
             ...target,
@@ -235,7 +232,6 @@ it("executes a recovery event after its producer's plugin scope closes", async (
         expect(() => oldCallback()).toThrow("Plugin event-source consumer is closed");
         await expect(reply).resolves.toBeUndefined();
         expect(routed).toHaveBeenCalledOnce();
-        // Publication before admission forces the rejection handler to re-admit the occurrence.
         setRuntimeConfigSnapshot({ ...config, tools: { deny: ["exec"] } });
         const outcome = await withinTest(receipt.settled, signal);
         expect(outcome, outcome.error).toMatchObject({
@@ -359,6 +355,7 @@ it.for([
         const config = completionConfig(state.workspaceDir);
         const scheduled = scenario.startsWith("scheduled-");
         const failure = scenario.startsWith("scheduled-failure-");
+        const onPotentialSideEffects = vi.fn();
         const transport = scenario === "scheduled-failure-transport";
         const overflow = scenario === "scheduled-failure-context-overflow";
         using routePreparedReply = failure
@@ -468,6 +465,7 @@ it.for([
                 payloads: overflow ? [] : [{ text: "The report is complete." }],
                 meta: {
                   durationMs: 1,
+                  hadPotentialSideEffects: true,
                   error: overflow
                     ? {
                         kind: "context_overflow",
@@ -540,16 +538,15 @@ it.for([
             ...scope,
             source: failure ? "cron" : "exec",
             deliver: failure ? transport : undefined,
-            // The real exec producer's durable source identity.
             sourceTurnId: failure ? undefined : "exec:readmission-process",
             deliveryContext: failure ? route : undefined,
-            // The producing turn's tool ceiling travels with the captured target.
             expectedTarget:
               scenario === "retained-ceiling" ? { ...target, toolsAllow: ["read"] } : target,
             abortSignal: signal,
             scheduledAutomation: scheduled
               ? {
                   ...TEST_SCHEDULED_TURN,
+                  onPotentialSideEffects,
                   job: {
                     ...makeCronJob({
                       id: "scheduled-readmission",
@@ -571,7 +568,6 @@ it.for([
                 throw new Error("Background producer retired");
               }
               if (storming) {
-                // Identical values are a no-op publication; each storm step changes policy.
                 setRuntimeConfigSnapshot({
                   ...config,
                   tools: { deny: ["write", `storm-${++publications}`] },
@@ -580,7 +576,6 @@ it.for([
             },
           });
           sourceReferences--;
-          // Invalid explicit models fail before even becoming a deferred follow-up.
           if (scenario === "scheduled-model-malformed") {
             await expect(completion.accepted).resolves.toMatchObject({ ok: false });
           } else {
@@ -608,7 +603,6 @@ it.for([
                     },
                   }
                 : {}),
-              // Ceiling and control publish a change that still permits write.
               tools: { deny: scenario === "published-deny" ? ["write"] : ["exec"] },
             });
           }
@@ -641,16 +635,22 @@ it.for([
             } else {
               expect(completedOutcome.error).toEqual(
                 overflow
-                  ? expect.stringContaining("Auto-compaction could not recover this turn")
+                  ? expect.stringContaining(
+                      "OpenClaw couldn’t shorten this chat enough to continue",
+                    )
                   : "Provider retry limit reached",
               );
               expect(routePreparedReply).not.toHaveBeenCalled();
             }
             if (overflow) {
-              expect(completedOutcome.error).toContain("use /compact");
-              expect(completedOutcome.error).toContain("use /new");
+              expect(completedOutcome.error).toContain(
+                "Switch to a model that can handle more chat history",
+              );
+              expect(completedOutcome.error).not.toMatch(/\/(?:compact|new)/);
             } else {
+              expect(onPotentialSideEffects).toHaveBeenCalledOnce();
               expect(completedOutcome.automationResult).toMatchObject({
+                hadPotentialSideEffects: true,
                 provider: "openai",
                 model: "gpt-5.6-sol",
                 usage: {
@@ -713,7 +713,6 @@ it.for([
               authProfileOverrideCompactionCount: 2,
             });
           }
-          // Final effect: only the unrestricted control reaches the filesystem.
           expect(await fs.readFile(filePath, "utf8").catch(() => undefined)).toBe(
             scenario === "allow-control" ||
               scenario === "scheduled-control" ||
@@ -744,7 +743,6 @@ it.for([
             expect(await fs.readFile(filePath, "utf8")).toBe("retained after completion\n");
             expect(replay.cancel()).toBe(false);
           }
-          // Settled either way: nothing is left for a later ordinary turn to drain.
           expect(completion.cancel()).toBe(false);
           expect(sourceReferences).toBe(0);
           expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);

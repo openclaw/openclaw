@@ -1,4 +1,3 @@
-// Codex tests cover mirrored session-history branch selection.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -40,9 +39,6 @@ const { tempDirs, writeSession, writeSqliteSession } = setupSessionHistoryFixtur
 beforeEach(() => setRuntimeConfigSnapshot({}));
 afterEach(() => clearRuntimeConfigSnapshot());
 
-// Fixtures keep legacy string content on purpose: session ingest normalizes
-// assistant strings into [{ type: "text" }] blocks, so expectations below
-// assert the canonical block-array shape for assistant rows.
 function messageEntry(params: {
   id: string;
   parentId: string | null;
@@ -457,8 +453,6 @@ describe("readCodexMirroredSessionHistoryMessages", () => {
   });
 
   it("returns [] for transcripts that do not open with a Codex session marker", async () => {
-    // A non-Codex-shaped transcript (e.g. a non-Codex model run reusing this
-    // hook) is an empty mirror, not a read failure, so callers must not warn.
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-session-history-"));
     tempDirs.push(dir);
     const sessionFile = path.join(dir, "session.jsonl");
@@ -470,8 +464,6 @@ describe("readCodexMirroredSessionHistoryMessages", () => {
   });
 
   it("returns undefined for a session header without a string id", async () => {
-    // A `session` header with corrupt metadata is a Codex transcript gone bad,
-    // not a foreign transcript — it must stay on the warn path.
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-session-history-"));
     tempDirs.push(dir);
     const sessionFile = path.join(dir, "session.jsonl");
@@ -824,7 +816,6 @@ it.each([false, true])(
       ...(incognito ? { sessionKey: "agent:main:dashboard:incognito-Bounded-MiXeD" } : {}),
     });
     const source = await SessionManager.openAsync(fixture.sessionTarget);
-    // 1.3 MB: past eight bytes per token of the default 128k budget, far below compaction.
     for (let index = 0; index < 40; index += 1) {
       await source.appendMessageAsync(
         makeUserMessage(`old-${index}:` + "x".repeat(32_768), index + 3),
@@ -840,7 +831,6 @@ it.each([false, true])(
     const first = await readCodexMirroredSessionHistoryMessages(target);
     expect(first).toHaveLength(43);
     expect(first?.[2]).toMatchObject({ content: "old-0:" + "x".repeat(32_768) });
-    // The next attempt rereads the same history plus its new turn: the prefix does not move.
     await source.appendMessageAsync({ role: "user", content: "next question", timestamp: 51 });
     const second = await readCodexMirroredSessionHistoryMessages(target);
     expect(second?.slice(0, first!.length)).toEqual(first);

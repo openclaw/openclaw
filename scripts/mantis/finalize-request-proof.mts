@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Fresh trusted job only; never import or execute anything from the evidence ZIP.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -86,7 +85,6 @@ if (
   run.run_attempt !== identity.run.attempt ||
   run.event !== "workflow_dispatch" ||
   run.head_sha !== identity.workflow.sha ||
-  // Only the current trusted workflow branch may qualify GitHub's run path.
   (run.path !== identity.workflow.path &&
     (!workflowBranch || run.path !== `${identity.workflow.path}@${workflowBranch}`)) ||
   run.display_title !== `${definition.runName} [${identity.request_id}]` ||
@@ -204,7 +202,6 @@ try {
     ) {
       throw new Error("Unexpected artifact storage");
     }
-    // Never forward GitHub authorization to artifact storage or redirects.
     response = await fetch(location, {
       redirect: "error",
       credentials: "omit",
