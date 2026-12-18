@@ -567,3 +567,30 @@ it("refreshes a cross-agent owner's count on worker promotion when the gateway o
   const unrelated = sessionRow("agent:research:dashboard:ordinary", { sidebarRoot: false });
   expect(sessionListEventMatcher({ ...event, session: unrelated })(query, result)).toBe(false);
 });
+
+it("refreshes only the destination sidebar window when an independent chat moves in", () => {
+  const parent = row("parent"),
+    moved = row("incoming", { sidebarParentKey: parent.key, childOwnerSessionKeys: [] });
+  const event = { reason: "patch", sessionKey: moved.key, session: moved, ancestorSessions: [] };
+  const result = { ...sessionsResult([row("held")]), hasMore: false, totalCount: 1 };
+  const match = sessionListEventMatcher(event);
+  const query = { spawnedBy: parent.key };
+  const sidebar = { ...query, source: "sidebar" as const };
+  expect(match(query, result)).toBe(false);
+  expect(match(sidebar, result)).toBe(true);
+  expect(canApplySessionListSnapshot(result, event, sidebar)).toBe(false);
+});
+
+it("refreshes a held placement parent omitted from a worker completion", () => {
+  const parent = row("dashboard:parent", { hasActiveSubagentRun: true }),
+    chat = row("dashboard:chat", { sidebarParentKey: parent.key, hasActiveSubagentRun: true }),
+    worker = row("subagent:worker", { spawnedBy: chat.key });
+  const result = { ...sessionsResult([parent, chat]), hasMore: false, totalCount: 2 };
+  const event = {
+    reason: "patch",
+    sessionKey: worker.key,
+    session: worker,
+    ancestorSessions: [{ ...chat, hasActiveSubagentRun: false }],
+  };
+  expect(canApplySessionListSnapshot(result, event, { excludeSubagents: true })).toBe(false);
+});

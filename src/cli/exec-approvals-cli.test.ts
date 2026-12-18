@@ -18,6 +18,8 @@ import {
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
+import { formatCliJsonFailure } from "./failure-output.js";
 import { closeActiveGatewayServers, startGateway } from "./gateway-backed-exit.test-helpers.js";
 
 const {
@@ -143,6 +145,36 @@ describe("exec approvals CLI", () => {
       expect(loggedOutput()).toContain(`allowAlways=${label}`);
     },
   );
+
+  it.each(["busybox", "/usr/bin/toybox"])(
+    "warns about broad %s grants in human output only",
+    async (pattern) => {
+      localSnapshot.file = { version: 1, agents: { "*": { allowlist: [{ pattern }] } } };
+      await runApprovalsCommand(["approvals", "get"]);
+      expect(loggedOutput()).toContain("shell applets");
+      expect(loggedOutput()).toContain("argPattern");
+      await runApprovalsCommand(["approvals", "get", "--json"]);
+      expect(writtenJson().file).toMatchObject(localSnapshot.file);
+      expect(runtimeErrors).toHaveLength(0);
+    },
+  );
+
+  it("does not warn for scoped, inactive or unrelated grants", async () => {
+    localSnapshot.file = {
+      version: 1,
+      agents: {
+        "*": {
+          allowlist: [
+            { pattern: "busybox", argPattern: "^date$" },
+            { pattern: "toybox", source: "allow-always" },
+            { pattern: "mybusybox" },
+          ],
+        },
+      },
+    };
+    await runApprovalsCommand(["approvals", "get"]);
+    expect(loggedOutput()).not.toContain("shell applets");
+  });
 
   it("sanitizes stored allowlist patterns in human output without changing JSON", async () => {
     const pattern = "/tmp/safe\u001b[31mred\u001b[0m\u001b]0;pwned\u0007\nnext\trow\rback\bspace🦞";
@@ -529,6 +561,59 @@ describe("exec approvals CLI", () => {
     expect(runtimeErrors).toStrictEqual(["--agent must not be blank"]);
     expect(updateExecApprovals).not.toHaveBeenCalled();
     expect(localSnapshot.file.agents).toEqual({});
+
+    runtimeErrors.length = 0;
+    const failure = await runApprovalsCommand([
+      "approvals",
+      "allowlist",
+      "remove",
+      "/usr/bin/uname",
+      "--agent",
+      "",
+      "--json",
+    ]).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ExpectedCliError);
+    expect((failure as ExpectedCliError).machineOutput).toBe("--agent must not be blank");
+    expect((failure as ExpectedCliError).humanOutput).toBe("--agent must not be blank");
+    expect((failure as ExpectedCliError).humanOutputWritten).toBe(true);
+    expect(runtimeErrors).toStrictEqual(["--agent must not be blank"]);
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+
+    const missingDir = tempDirs.make("openclaw-approvals-json-edge-");
+    runtimeErrors.length = 0;
+    const edgeFailure = await runApprovalsCommand([
+      "approvals",
+      "set",
+      "--file",
+      `${missingDir}/na me \nx.json`,
+      "--json",
+    ]).catch((error: unknown) => error);
+
+    expect(edgeFailure).toBeInstanceOf(ExpectedCliError);
+    expect((edgeFailure as ExpectedCliError).machineOutput.endsWith("/na me ")).toBe(true);
+    expect(formatCliJsonFailure(edgeFailure).error.message.endsWith("/na me ")).toBe(true);
+    expect(runtimeErrors).toStrictEqual([(edgeFailure as ExpectedCliError).machineOutput]);
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+
+    runtimeErrors.length = 0;
+    vi.stubEnv("OPENCLAW_DEBUG", "1");
+    const debugFailure = await runApprovalsCommand([
+      "approvals",
+      "allowlist",
+      "remove",
+      "/usr/bin/uname",
+      "--agent",
+      "",
+      "--json",
+    ]).catch((error: unknown) => error);
+    vi.unstubAllEnvs();
+
+    expect(debugFailure).not.toBeInstanceOf(ExpectedCliError);
+    expect((debugFailure as Error).message).toBe("--agent must not be blank");
+    expect((debugFailure as Error).cause).toBeUndefined();
+    expect(runtimeErrors).toStrictEqual([]);
+    expect(updateExecApprovals).not.toHaveBeenCalled();
   });
 
   it("removes wildcard allowlist entry and prunes empty agent", async () => {
@@ -699,7 +784,7 @@ describe("exec approvals CLI", () => {
     }
 
     expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
-    expect(runtimeErrors).toHaveLength(0);
+    expect(runtimeErrors).toEqual([expect.stringContaining("File exceeds 1048576 bytes")]);
     expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
   });
 });

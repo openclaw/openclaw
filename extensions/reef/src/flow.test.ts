@@ -19,6 +19,7 @@ import {
   envelope,
   inbox,
   peerTrust,
+  reefKeys,
   resetFlowStoresForTests,
 } from "./flow.test-helpers.js";
 import { createConfiguredGuard } from "./guard.js";
@@ -206,6 +207,42 @@ describe("ReefMessageFlow inbound", () => {
       expect(verifyReceipt(receipt, bob.signing.publicKey)).toBe(true);
       expect(receipt).toMatchObject({ id, status: "accepted" });
     }
+  });
+
+  it("answers an envelope that can never open with an undeliverable receipt and keeps delivering", async () => {
+    const {
+      peerKeys: alice,
+      keys: bob,
+      audit,
+      classifier,
+      onIngress,
+      relay,
+      flow,
+    } = await createFlow();
+    const unopenable = await envelope(alice, reefKeys(), "01JZ0000000000000000000120", "lost");
+    const later = await envelope(alice, bob, "01JZ0000000000000000000121", "still flowing");
+
+    await flow.processEntries([inbox(unopenable, 1)]);
+    await flow.processEntries([inbox(later, 2)]);
+
+    expect(classifier.classify).toHaveBeenCalledOnce();
+    expect(onIngress).toHaveBeenCalledOnce();
+    expect(onIngress.mock.calls[0]![0]).toMatchObject({ id: later.id, text: "still flowing" });
+    const [peer, id, receipt] = relay.acknowledge.mock.calls[0]!;
+    expect([peer, id]).toEqual(["alice", unopenable.id]);
+    expect(verifyReceipt(receipt, bob.signing.publicKey)).toBe(true);
+    expect(receipt).toMatchObject({
+      status: "rejected",
+      category: "undeliverable",
+      bodyHash: sha256Hex(canonicalBytes(unopenable)),
+    });
+    const events = (await audit.entries()).map((entry) => entry.event);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "inbox_undeliverable",
+        payload: expect.objectContaining({ id: unopenable.id, peer: "alice", code: "malformed" }),
+      }),
+    );
   });
 
   it("parks a review-pending inbound message until the owner decides, without re-classifying", async () => {

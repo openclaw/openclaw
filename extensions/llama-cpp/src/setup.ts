@@ -20,7 +20,7 @@ import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
-  DEFAULT_LLAMA_CPP_MODEL_ID,
+  DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID,
   buildLlamaCppProviderConfig,
   resolveCachedLlamaCppModelPath,
@@ -158,7 +158,9 @@ async function resolveCachedCandidate(
   if (resolved && (await safeStat(resolved))?.isFile()) {
     return resolved;
   }
-  if (candidate.model.id === DEFAULT_LLAMA_CPP_MODEL_ID) {
+  // A configured model can retain the default ID while selecting a different
+  // artifact. Only the default source owns the legacy cache file.
+  if (source === DEFAULT_LLAMA_CPP_MODEL_URI) {
     const legacy = path.join(
       resolveLegacyLlamaCppModelCacheDir(),
       DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,

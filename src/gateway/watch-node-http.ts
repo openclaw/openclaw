@@ -789,6 +789,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         }
         try {
           await restoreGenericDeviceBootstrapToken({
+            recoveryGeneration: bootstrapHandoff.recoveryGeneration,
             record: bootstrapHandoff.record,
           });
         } catch (error) {

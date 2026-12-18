@@ -405,9 +405,11 @@ export const usersHandlers: GatewayRequestHandlers = {
         return;
       }
       const identity = availability.identities.get(profileId);
+      const ssoEmail = client.authPolicy?.delegation?.accountProfile?.email;
       respond(true, {
         profile: {
           ...profile.listItem,
+          ...(ssoEmail ? { ssoEmail } : {}),
           gitCoauthorAvailable: Boolean(identity),
           ...(host === "github.com" && identity && "login" in identity
             ? {

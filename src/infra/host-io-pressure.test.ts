@@ -21,8 +21,12 @@ async function kernelFixture(removalRoot?: string) {
   vi.spyOn(fs, "open").mockImplementation((target, flags, mode) =>
     open(path.join(root, String(target)), flags, mode),
   );
-  vi.spyOn(fs, "readdir").mockImplementation((_target, options) => readdir(btrfs, options));
+  vi.spyOn(fs, "readdir").mockImplementation((target, options) =>
+    readdir(path.join(root, String(target)), options),
+  );
   return {
+    root,
+    volumeDir: path.dirname(stats),
     probe: createHostIoPressureProbe(removalRoot),
     psi: (some: number, full: number, sustained = 0) =>
       fs.writeFile(
@@ -101,6 +105,35 @@ it("keeps paced cleanup available without Linux counters", async () => {
   expect(await fixture.probe()).toBe(false);
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   expect(await fixture.probe()).toBe(false);
+});
+
+it("defers idle work until metadata reservations on the state volume recover", async () => {
+  const fixture = await kernelFixture();
+  const device = path.join(fixture.volumeDir, "devices", "disk", "dev");
+  const counter = path.join(fixture.volumeDir, "allocation", "metadata", "bytes_may_use");
+  await fs.mkdir(path.dirname(device), { recursive: true });
+  await fs.mkdir(path.dirname(counter), { recursive: true });
+  await fs.writeFile(device, "0:0\n");
+  await fs.writeFile(path.join(fixture.root, "state"), "");
+  await fixture.psi(20, 0, 30);
+  await fixture.stats(1, 1_500, 1_500);
+  vi.spyOn(fs, "readFile")
+    .mockResolvedValueOnce("mnt_id: 42\n")
+    .mockResolvedValueOnce("42 1 0:99 / /state rw - btrfs . rw\n");
+  const reservationRoot = vi.fn(() => "/state");
+  const probe = createHostIoPressureProbe({ reservationRoot });
+  expect(reservationRoot).not.toHaveBeenCalled();
+  const sample = async (gib: number) => {
+    await fs.writeFile(counter, String(gib * 1024 ** 3));
+    return probe();
+  };
+  expect(await sample(1)).toBe(true);
+  await fixture.stats(2, 2_100, 600);
+  expect(await sample(1)).toBe(false);
+  expect(await sample(40)).toBe(true);
+  expect(await sample(30)).toBe(true);
+  expect(await sample(19)).toBe(false);
+  expect(reservationRoot).toHaveBeenCalledOnce();
 });
 
 it("brakes retirement on a fresh 600 ms commit below the reservation watermark", async () => {

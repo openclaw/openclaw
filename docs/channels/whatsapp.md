@@ -269,14 +269,7 @@ Scope the opt-in to one account under `channels.whatsapp.accounts.<id>.pluginHoo
 
 <Tabs>
   <Tab title="DM policy">
-    `channels.whatsapp.dmPolicy`:
-
-    | Value | Behavior |
-    | --- | --- |
-    | `pairing` (default) | Unknown senders request pairing; owner approves |
-    | `allowlist` | Only `allowFrom` senders admitted |
-    | `open` | Requires `allowFrom` to include `"*"` |
-    | `disabled` | Block all DMs |
+    `channels.whatsapp.dmPolicy` (default `pairing`) and `channels.whatsapp.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies).
 
     `allowFrom` accepts E.164-style numbers (normalized internally). It is a DM sender access-control list only — it does not gate explicit outbound sends to group JIDs or `@newsletter` channel JIDs.
 
@@ -319,16 +312,11 @@ Scope the opt-in to one account under `channels.whatsapp.accounts.<id>.pluginHoo
 
     To process all allowed messages in a group, set `groups["<group-id>"].requireMention: false` in the map already supplying the account's group policy: `channels.whatsapp.groups` or the effective `channels.whatsapp.accounts.<id>.groups` map, including inherited `accounts.default.groups`. Preserve every existing wildcard and per-group setting. If you intentionally create an account-specific map instead of editing an inherited map, copy the complete inherited map first, then change only the target group's `requireMention`. When no map previously applied, include `"*": {}` to keep other chats admitted; retain existing restrictions otherwise. A saved session activation mode takes precedence over this config default; use `/activation always` for that session.
 
-    Security: quote/reply only satisfies mention gating — it does **not** grant sender authorization. With `groupPolicy: "allowlist"`, non-allowlisted senders stay blocked even replying to an allowlisted user's message.
+    Quote/reply only satisfies mention gating. It does **not** grant sender authorization: with `groupPolicy: "allowlist"`, non-allowlisted senders stay blocked even when replying to an allowlisted user's message.
 
-    Session-level activation command: `/activation mention` or `/activation always`. This updates session state (not global config) and is owner-gated.
+    [`/activation mention` or `/activation always`](/channels/groups#activation-owner-only) updates session state, not config.
 
-    Named accounts use only their own account-scoped activation. They no longer
-    inherit an older unscoped group's preference. If that was your only saved
-    preference, the configured mention policy applies until you run `/activation`
-    again in the intended account's group. Existing scoped and default-account
-    preferences, session history, and stored rows remain unchanged; no automatic
-    migration copies the older setting.
+    Named accounts use only their own account-scoped activation.
 
   </Tab>
 </Tabs>

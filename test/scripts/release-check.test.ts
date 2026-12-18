@@ -103,7 +103,7 @@ function runReleaseCheck(
   command: CommandFixture,
   root: string,
   toolingRoot: string,
-  args: string[] = [],
+  args: string[],
 ) {
   return command.run(process.execPath, [...nodeArgs(toolingRoot), ...args], {
     cwd: root,
