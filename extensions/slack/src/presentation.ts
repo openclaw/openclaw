@@ -1,4 +1,3 @@
-// Slack presentation limits shared by the hot channel facade and lazy renderer.
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 
 export const SLACK_ACTION_BLOCK_ELEMENTS_MAX = 25;

@@ -23,13 +23,14 @@ import {
 import { HISTORICAL_WEBHOOK_CHANNELS } from "./legacy-webhook-pins.js";
 import { inspectPluginMigrationAvailability } from "./plugin-migration-availability.js";
 
-/** Complete selected config repairs within the package owner's publication and compensation. */
 export async function preparePluginUpdateConfigMigration(params: {
   config: OpenClawConfig;
   snapshot: ConfigFileSnapshot;
   installRecords: Record<string, PluginInstallRecord>;
   installOwners: readonly string[];
   assertCurrent: () => void;
+  /** Keep the plugins that migrated and return the others' warnings instead of throwing. */
+  keepMigratedOnWarning?: boolean;
 }) {
   params.assertCurrent();
   const pending = await readDeferredPluginMigrationsAsync();
@@ -72,8 +73,6 @@ export async function preparePluginUpdateConfigMigration(params: {
         }),
       );
       params.assertCurrent();
-      // A package with no Doctor contract or artifact has no config repair to inspect.
-      // A failed artifact load never reports, so it still refuses below.
       const inspected = new Map(
         metadata.plugins
           .filter(
@@ -87,7 +86,7 @@ export async function preparePluginUpdateConfigMigration(params: {
       const migrated = contracts.applyCompatibilityMigrations(params.config, {
         onInspectedPlugin: (pluginId, hasConfigRepair) => inspected.set(pluginId, hasConfigRepair),
       });
-      if (migrated.warnings?.length) {
+      if (migrated.warnings?.length && !params.keepMigratedOnWarning) {
         throw new Error(migrated.warnings.join("\n"));
       }
       const unavailable = metadata.plugins.filter(
@@ -96,26 +95,34 @@ export async function preparePluginUpdateConfigMigration(params: {
           plugin.doctorContract?.configRepair === true &&
           inspected.get(plugin.id) !== true,
       );
-      if (unavailable.length > 0) {
+      if (unavailable.length > 0 && !params.keepMigratedOnWarning) {
         throw new Error(
           `Plugin config repair could not be inspected: ${unavailable.map((plugin) => plugin.id).join(", ")}. Repair the plugin's Doctor artifact, then retry the update.`,
         );
       }
+      const warnings = [
+        ...(migrated.warnings ?? []),
+        ...unavailable.map(
+          (plugin) =>
+            `Plugin "${plugin.id}" config repair could not be loaded. Its config was preserved; run \`openclaw doctor --fix\` after repairing the plugin.`,
+        ),
+      ];
       if (migrated.changes.length === 0 && selectedPending.length === 0) {
-        return { config: params.config, selectedIds, selectedPending, inspected };
+        return { config: params.config, selectedIds, selectedPending, inspected, warnings };
       }
       const config = restoreDoctorConfigReferences(
         contracts,
         migrated.config,
         prepareDoctorConfigReferenceSource(params.snapshot),
       );
-      return { config, selectedIds, selectedPending, inspected };
+      return { config, selectedIds, selectedPending, inspected, warnings };
     });
     params.assertCurrent();
-    const { config, selectedIds, selectedPending, inspected } = prepared;
+    const { config, selectedIds, selectedPending, inspected, warnings } = prepared;
     let activationWarning: string | undefined;
     return {
       config,
+      warnings,
       deferredPluginMigrations: pending,
       changed: selectedPending.length > 0 || !isDeepStrictEqual(config, params.config),
       get activationWarning() {
@@ -137,8 +144,6 @@ export async function preparePluginUpdateConfigMigration(params: {
               })
             : undefined;
         params.assertCurrent();
-        // Install owns enablement after normalization. Inspect state obligations against
-        // that final policy; inactive owners retain their inputs without running state work.
         const resolvedPluginIds = await inspect(activationConfig, async (metadata) => {
           const contracts = await readPluginDoctorContracts({
             config: activationConfig,
@@ -151,7 +156,9 @@ export async function preparePluginUpdateConfigMigration(params: {
           });
           params.assertCurrent();
           const rules = contracts.legacyConfigRules();
-          const legacyIssues = findLegacyConfigRuleIssues(activationConfig, rules);
+          const legacyIssues = findLegacyConfigRuleIssues(activationConfig, rules).filter(
+            (issue) => !issue.reviewOnly,
+          );
           if (legacyIssues.length > 0) {
             throw new Error(
               `Plugin config repair is incomplete: ${legacyIssues.map((issue) => `${issue.path}: ${issue.message}`).join("\n")}`,
@@ -195,7 +202,6 @@ export async function preparePluginUpdateConfigMigration(params: {
                 (entry.requiresStateMigration || !stateless.has(entry.pluginId))),
           );
           if (unresolved.length > 0) {
-            // Doctor needs the repaired package before it can finish its retained state work.
             activationWarning = `Plugin packages are saved; activation is deferred for ${unresolved.map((entry) => entry.pluginId).join(", ")}. Existing data and settings are kept. Run openclaw doctor --fix to complete their data migrations, then reload the plugins.`;
           }
           const unresolvedIds = new Set(unresolved.map((entry) => entry.pluginId));

@@ -11,7 +11,6 @@ export type ExecRealpathInput = {
 };
 type ExecRealpathPool = WorkerTaskPool<ExecRealpathInput, string | undefined>;
 
-/** Bun's native canonicalizer is synchronous; only this worker performs that lookup. */
 export async function resolveExecRealpathInWorker(
   filePath: string,
   mode: FsSafeNativeMode,
@@ -23,7 +22,6 @@ export async function resolveExecRealpathInWorker(
   return resolved;
 }
 
-/** Preserve ordinary symlink expansion without synchronous filesystem work on the caller. */
 export function resolveOrdinaryRealpathInWorker(
   filePath: string,
   mode: FsSafeNativeMode,

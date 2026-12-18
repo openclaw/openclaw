@@ -9,9 +9,6 @@ import type {
 
 const MAX_STOP_HOOK_LOOKAHEAD_BYTES = 1024 * 1024;
 
-// Claude stores one assistant message as multiple block rows. Hold its text and reasoning
-// until the native Stop hook has had a chance to reject it. A failed hook by
-// itself is not a rejection: private feedback must belong to this reply's chain.
 export function bufferClaudeStopHookDraft(
   visit: ClaudeHistoryEntryVisitor,
   replay: (from: number, through: number) => Promise<void>,
@@ -27,7 +24,6 @@ export function bufferClaudeStopHookDraft(
     stage: "partial" | "end" | "feedback";
   };
   let group: Group | undefined;
-  // Spilled groups retain neither raw entries nor slices of their input strings.
   const key = (value: unknown, compact: boolean) =>
     typeof value !== "string"
       ? undefined
@@ -52,8 +48,6 @@ export function bufferClaudeStopHookDraft(
     lineChars: number,
     lineBytes: number,
   ) {
-    // Claude interleaves bookkeeping with the linked conversation rows. It has
-    // no place in chat history and must not settle the pending assistant reply.
     if (
       entry.isSidechain === true ||
       (entry.uuid === undefined &&
@@ -95,8 +89,6 @@ export function bufferClaudeStopHookDraft(
       message?.role === "user" &&
       typeof message.content === "string" &&
       message.content.startsWith("Stop hook feedback:\n");
-    // An interrupted chain can resume without a summary. The next linked turn
-    // continues from the hook's private feedback, not from the refused answer.
     if (
       linked &&
       group?.stage === "feedback" &&
@@ -124,8 +116,6 @@ export function bufferClaudeStopHookDraft(
       };
     }
     if (group && (replyRow || stopFeedback || chainAttachment)) {
-      // Charge the complete source row, including diagnostics. On overflow keep
-      // just the line range and its link evidence; reread only if it survives.
       if (group.rows && group.bytes + lineBytes > MAX_STOP_HOOK_LOOKAHEAD_BYTES) {
         group.rows = undefined;
         group.id = key(group.id, true);
@@ -161,8 +151,6 @@ export function bufferClaudeStopHookDraft(
     accept,
     flush,
     async finish() {
-      // Stop can close Claude while another hook is still running. At the live
-      // file's end the linked feedback is the tip; no summary need ever arrive.
       if (group?.stage !== "feedback") {
         await flush();
       }

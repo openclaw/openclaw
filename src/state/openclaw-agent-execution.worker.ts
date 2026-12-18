@@ -4,7 +4,6 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { sqlPublicationAnchor } from "../infra/sql-connection.js";
-import { recordSqliteDatabaseIntegrity } from "../infra/sqlite-database-admission.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
   assertTransactionUsable,
@@ -43,7 +42,6 @@ import { prepareOpenClawAgentDatabaseWorkerLease } from "./openclaw-agent-db-lea
 import { refreshOpenClawAgentDatabaseSchema } from "./openclaw-agent-db-schema-refresh.js";
 import {
   getOpenClawAgentDatabaseValidation,
-  publishOpenClawAgentDatabaseSchema,
   type OpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-cache.js";
 import {
@@ -99,7 +97,6 @@ export function createSqliteWorkerBackend(
   return prepareCreatedAgentDatabaseBackend(openAgentDatabaseBackend(input, opening, true));
 }
 
-/** The broker supplies a private admission channel before invoking this native factory. */
 export const openExistingSqliteWorkerBackend: (
   input: AgentDatabaseFileExecutionOpen,
   opening: { databasePath: string; existingIdentity?: string },
@@ -168,7 +165,6 @@ function openAgentDatabaseBackend(
         );
       }
     } catch (error) {
-      // Only factory preparation can certify that no agent handle was opened.
       if (preparingCreation && !database) {
         throw new SqliteWorkerOpenRefusedError(error);
       }
@@ -233,7 +229,6 @@ function openAgentDatabaseBackend(
   > {
     let validation: OpenClawAgentDatabaseValidation | undefined;
     if (!database) {
-      // Promotion needs the current command's source authority before any durable open work.
       admitOpen();
       const sharedDatabase = openShared();
       const lease = prepareOpenClawAgentDatabaseWorkerLease(options, sharedDatabase, input.leaseId);
@@ -247,15 +242,10 @@ function openAgentDatabaseBackend(
         };
       }
       prepareAgentDatabaseSharedOwner(sharedDatabase, lease);
-      lease.startupIntegrityRequired = startup?.startupIntegrityRequired;
-      lease.startupRepair = startup?.startupJournal
-        ? maintenance.repairStartupIntegrity.bind(undefined, lease.receipt)
-        : undefined;
       assertFileIdentity();
       let registration: OpenClawAgentDatabaseRegistrationCommit | undefined;
       let openingResult: Result<OpenClawAgentDatabase, unknown>;
       try {
-        // Admission callbacks inside the opener may run after its native handle exists.
         nativeOpenStarted = true;
         const opened = yield {
           lease,
@@ -274,7 +264,6 @@ function openAgentDatabaseBackend(
         releaseBorrow = retainAgentDatabase(opened.db);
         openingResult = { ok: true, value: opened };
       } catch (error) {
-        // An explicit pre-open refusal cannot retain a native handle.
         if (!(error instanceof SqliteWorkerOpenRefusedError)) {
           materializeErrorStack(error);
           openingFailure = { error };
@@ -315,13 +304,8 @@ function openAgentDatabaseBackend(
     if (!database || !database.db.isOpen || getOpenClawAgentDatabaseIfOpen(options) !== database) {
       throw new Error("Agent execution lost its retained native database");
     }
-    // A fresh open already admitted the schema; publication below still checks its live receipt.
     if (refreshSchema && !validation) {
-      validation = refreshOpenClawAgentDatabaseSchema(
-        database,
-        admitOpen,
-        !startup?.startupIntegrityRequired,
-      );
+      validation = refreshOpenClawAgentDatabaseSchema(database, admitOpen);
     }
     requestSqliteWorkerOperationAdmission({
       stage: "prepare",
@@ -385,7 +369,6 @@ function openAgentDatabaseBackend(
     transferList?: Transferable[],
     requestAdmission?: AgentDatabaseAdmissionRestriction,
   ) => {
-    // Admitted reads finish on their retained file; mutations must still own the pathname.
     if (stage !== "prepare") {
       const operation = currentSqliteWorkerOperationAdmission.getStore();
       if (operation) {
@@ -512,19 +495,6 @@ function openAgentDatabaseBackend(
       openWriter(true);
       return undefined;
     }
-    if (command.type === "database.integrityVerified") {
-      const opened = openWriter();
-      admit("commit");
-      recordSqliteDatabaseIntegrity(sqlPublicationAnchor(opened.db), command.input.verifiedAt);
-      const validation = getOpenClawAgentDatabaseValidation(opened);
-      if (validation) {
-        validation.integrityVerifiedAt = command.input.verifiedAt;
-      }
-      // Publish the completed receipt through the same native admission owner.
-      publishOpenClawAgentDatabaseSchema(opened);
-      requestSqliteWorkerOperationAdmission({ stage: "prepare", facts: { identity, validation } });
-      return undefined;
-    }
     if (command.type === "database.walMaintenance") {
       return maintenance.maintainPeriodic(command.input);
     }
@@ -572,7 +542,6 @@ function openAgentDatabaseBackend(
       if (command.type === "session.turn.prepare" || command.type === "session.turn.commit") {
         const voice =
           command.type === "session.turn.commit" && command.input.options.voiceTranscript;
-        // Command preparation also runs after the registry is warm and before BEGIN.
         return Promise.all([
           preparing,
           voice
@@ -618,7 +587,6 @@ function openAgentDatabaseBackend(
       if (command.type === "database.prepareWrite") {
         const preparation = readAgentDatabaseRequestPreparation();
         if (preparation.startupCancellation) {
-          // This accepted preparation retains its port and revalidates with the host after every read.
           const scope = expectDefined(
             currentSqliteWorkerOperationAdmission.getStore(),
             "Startup preparation admission",
@@ -659,7 +627,6 @@ function openAgentDatabaseBackend(
         return undefined;
       }
       if (command.type === "database.walMaintenance") {
-        // Its explicit result is adopted by the delegated WAL owner before publication.
         relayedCheckpointAtNs = observedAtNs;
         return undefined;
       }
@@ -680,7 +647,6 @@ function openAgentDatabaseBackend(
     },
     assertSettled() {
       if (openingFailure) {
-        // A failed promotion requires native retirement, including custody retained by the opener.
         throw openingFailure.error;
       }
       domain.assertSettled();

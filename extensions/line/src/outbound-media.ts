@@ -50,9 +50,6 @@ const LINE_MEDIA_KIND_BY_MIME: Readonly<Record<string, LineOutboundMediaKind | u
   "audio/x-m4a": "audio",
 };
 
-// LINE's native message families accept narrower formats than the shared MIME
-// families. A known but unsupported suffix must remain visible as text instead
-// of becoming a native bubble the provider accepts but the client cannot render.
 function detectLineMediaKindFromUrl(
   url: string,
 ): LineOutboundMediaKind | "unsupported" | undefined {
@@ -94,10 +91,6 @@ function isLineUserTarget(target: string): boolean {
   return /^U/i.test(normalized);
 }
 
-// An image bubble LINE cannot fill renders as blank space the sender never sees,
-// so media the platform will not carry degrades to the URL it was made of — the
-// same shape createLocationMessage uses for a pin LINE will not draw.
-// Reply-token and push delivery share media validation and provider payload construction.
 export async function buildLineMediaMessage(
   mediaUrl: string,
   opts: ResolveLineOutboundMediaOpts,
@@ -156,12 +149,9 @@ export async function buildLineMediaMessage(
           type: "video",
           originalContentUrl: trimmedUrl,
           previewImageUrl,
-          // LINE accepts tracking ids for users although its SDK omits the field.
           ...(isLineUserTarget(target) && opts.trackingId ? { trackingId: opts.trackingId } : {}),
         };
       }
-      // LINE always needs a poster for a video. Explicit kind or video-only
-      // metadata keeps the missing field visible; only URL inference degrades.
       if (kindSource !== "url") {
         throw new Error("LINE video messages require previewImageUrl to reference an image URL");
       }

@@ -11,7 +11,6 @@ import { files } from "./docs-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const workflow = parse(fs.readFileSync(".github/workflows/docs-agent.yml", "utf8"));
-// Codex runs in the read-only review job; only its patch reaches the write job.
 const reviewJob = workflow.jobs["update-docs"];
 const writerJob = workflow.jobs["commit-docs"];
 type WorkflowStep = { name?: string; run?: string; uses?: string };
@@ -103,7 +102,6 @@ async function runGate(runs: WorkflowRun[], signal: AbortSignal) {
             },
           ],
         },
-        // The write job exists once the review job settles, and runs only for a patch.
         ...(run.status === "completed" && run.write !== "legacy" && run.write !== "not listed"
           ? [
               {
@@ -123,7 +121,7 @@ async function runGate(runs: WorkflowRun[], signal: AbortSignal) {
     })),
   });
   expect(report.code, report.output).toBe(0);
-  return { stdout: report.output, output: report.githubOutput };
+  return { output: report.githubOutput };
 }
 function admittedOutput(reviewBase: string) {
   return [
@@ -143,7 +141,6 @@ describe.skipIf(process.platform === "win32")("Docs Agent gate", () => {
   const record = "CHANGELOG/records/2026.9.4.md";
   const source = "src/example.js";
   const planted = "node_modules/.bin/pnpm";
-  // Main as both jobs check it out, with pnpm's git-ignored install directory.
   function checkoutMain() {
     const root = tempDirs.make("docs-agent-main-");
     const { write } = files(root);
@@ -184,7 +181,6 @@ describe.skipIf(process.platform === "win32")("Docs Agent gate", () => {
       patch: join(temp, "docs-agent.patch"),
     };
   }
-  // The write job sees a fresh checkout of main and the downloaded patch, nothing else.
   function enforcePatch(main: string, patch: string) {
     const root = tempDirs.make("docs-agent-write-");
     git(main, "clone", "-q", main, root);
@@ -283,7 +279,6 @@ describe.skipIf(process.platform === "win32")("Docs Agent gate", () => {
       if (change !== "symlink" && change !== "mode") {
         fs.appendFileSync(join(root, page), "\nPlausible docs edit.\n");
       }
-      // A compromised review job is not bound to its capture step.
       git(root, "add", "--all", "--force");
       const patch = join(tempDirs.make("docs-agent-forged-"), "docs-agent.patch");
       fs.writeFileSync(patch, git(root, "diff", "--cached", "HEAD", "--binary"));
@@ -542,7 +537,6 @@ describe("Docs Agent full-CI admission", () => {
   it("issues the write token only on a runner that never hosted Codex", () => {
     const codex = (job: { steps: WorkflowStep[] }) =>
       (job.steps ?? []).filter((step) => step.uses?.startsWith("openai/codex-action@"));
-    // This assertion also fails on the original single-job workflow.
     const modelJobs = Object.values(workflow.jobs).filter(
       (job) => codex(job as { steps: WorkflowStep[] }).length > 0,
     ) as { permissions: { contents: string } }[];

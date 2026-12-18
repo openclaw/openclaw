@@ -6,11 +6,9 @@ import { CopyButton } from "./solid/copy-button.tsx";
 import { DialogHeader } from "./solid/dialog-header.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 
-/** Keep one-time secrets visible until acknowledged, announcing refused dismissal. */
 export function showSecretRevealDialog(options: {
   title: string;
   message: string;
-  /** No secret means normal dismissal: there is nothing for the operator to lose. */
   secret?: string;
   acknowledgeLabel: string;
   dismissHint?: string;

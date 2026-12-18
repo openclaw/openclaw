@@ -115,8 +115,6 @@ it("retains command admission through Code Mode disposal, not detached external 
                 "retained Code Mode owner",
               );
               const dispose = owner.continuation.dispose.bind(owner.continuation);
-              // Hold the actual worker cleanup, not an unrelated command callback.
-              // runWait must join this disposal before command admission can release.
               vi.spyOn(owner.continuation, "dispose").mockImplementation(async () => {
                 events.push("cleanup:start");
                 cleanupStarted.resolve();
@@ -131,7 +129,6 @@ it("retains command admission through Code Mode disposal, not detached external 
                 undefined,
                 updates,
               );
-              // Cancel in this stack before wait can resume the retained guest.
               events.push("command:cancel");
               harness.runAbortController.abort(new Error("Stop this command"));
               waiting.resolve();

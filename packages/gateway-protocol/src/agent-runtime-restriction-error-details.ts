@@ -5,7 +5,6 @@ import { closedObject } from "./schema/closed-object.js";
 import { NonEmptyString } from "./schema/primitives.js";
 import { SessionPermissionModeSchema } from "./schema/sessions-row.js";
 
-/** A selection refusal, not permission to change the session's execution policy. */
 export const AgentRuntimeRestrictionErrorDetailsSchema = closedObject({
   code: Type.Literal("AGENT_RUNTIME_RESTRICTED"),
   runtimeId: NonEmptyString,

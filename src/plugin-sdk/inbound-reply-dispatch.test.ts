@@ -8,6 +8,7 @@ import {
   dispatchChannelInboundTurn,
   runPreparedInboundReply,
 } from "./channel-inbound.js";
+import { deliverInboundReplyWithMessageSendContext } from "./channel-outbound.js";
 import * as legacy from "./inbound-reply-dispatch.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -19,6 +20,14 @@ it("keeps public channel-inbound entry points drop-capable", () => {
   >();
   expectTypeOf(dispatchChannelInboundReply).returns.toEqualTypeOf<Promise<ChannelTurnResult>>();
   expectTypeOf(dispatchChannelInboundTurn).returns.toEqualTypeOf<Promise<ChannelTurnResult>>();
+});
+
+it("keeps the legacy dispatch and delivery exports bound to their public replacements", () => {
+  expect(legacy.dispatchChannelInboundReply).toBe(dispatchChannelInboundReply);
+  expect(legacy.runPreparedInboundReply).toBe(runPreparedInboundReply);
+  expect(legacy.deliverInboundReplyWithMessageSendContext).toBe(
+    deliverInboundReplyWithMessageSendContext,
+  );
 });
 
 it("records and dispatches through dispatchInboundReplyWithBase", async () => {

@@ -27,7 +27,6 @@ export type MSTeamsPendingApprovalCard = {
 
 type MSTeamsApprovalBodyItem = Record<string, unknown>;
 
-// View-model cards use different system-agent wording from canonical terminal cards.
 function formatMSTeamsApprovalKind(kind: ChannelApprovalKind): string {
   return kind === "plugin" ? "Plugin" : kind === "system-agent" ? "OpenClaw Change" : "Exec";
 }

@@ -21,6 +21,7 @@ import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionGroupCatalogSnapshot
@@ -53,9 +54,9 @@ import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
 import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkFailureNotice
 import ai.openclaw.app.voice.VoiceWakePreferences
-import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -602,7 +603,6 @@ class MainViewModel internal constructor(
   val devicePairingMutation: StateFlow<GatewayDevicePairingMutation?> =
     runtimeState(initial = null) { it.devicePairingMutation }
   internal val channelsState = runtimeState(initial = GatewaySummaryState<GatewayChannelsSummary>()) { it.channelsState }
-  internal val dreamingState = runtimeState(initial = GatewaySummaryState<GatewayDreamingSummary>()) { it.dreamingState }
   internal val healthLogsState = runtimeState(initial = GatewaySummaryState<GatewayHealthLogsSummary>()) { it.healthLogsState }
   val pendingGatewayTrust: StateFlow<NodeRuntime.GatewayTrustPrompt?> = runtimeState(initial = null) { it.pendingGatewayTrust }
   val gatewayAccentArgb: StateFlow<Long?> = runtimeState(initial = null) { it.gatewayAccentArgb }
@@ -635,6 +635,14 @@ class MainViewModel internal constructor(
   val onboardingCompleted: StateFlow<Boolean> = prefs.onboardingCompleted
   val installedAppsSharingEnabled: StateFlow<Boolean> = prefs.installedAppsSharingEnabled
   val accessibilityControlEnabled: StateFlow<Boolean> = prefs.accessibilityControlEnabled
+
+  internal fun talkChimeEnabled(cue: TalkChime): StateFlow<Boolean> = prefs.talkChimeEnabled(cue)
+
+  internal fun setTalkChimeEnabled(
+    cue: TalkChime,
+    enabled: Boolean,
+  ) = prefs.setTalkChimeEnabled(cue, enabled)
+
   val speakerEnabled: StateFlow<Boolean> = prefs.speakerEnabled
   val preferredAudioInputDevice: StateFlow<String?> = prefs.preferredAudioInputDevice
   val voiceWakeEnabled: StateFlow<Boolean> = prefs.voiceWakeEnabled
@@ -692,6 +700,8 @@ class MainViewModel internal constructor(
 
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
   val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }
+  val chatErrorOffersRefresh: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.errorOffersRefresh }
+  val chatModelDiscoveryRetrying: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.modelDiscoveryRetrying }
   val chatHealthOk: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.healthOk }
   val chatThinkingLevel: StateFlow<String> = runtimeState(initial = "off") { it.chat.thinkingLevel }
   val chatThinkingLevelSelection: StateFlow<ChatThinkingLevelSelection> =
@@ -922,6 +932,7 @@ class MainViewModel internal constructor(
             token = config.token,
             bootstrapToken = config.bootstrapToken,
             password = config.password,
+            setupTlsFingerprint = config.tlsFingerprintSha256,
           )
         }
         prefs.gatewayRegistry.upsert(
@@ -1244,6 +1255,10 @@ class MainViewModel internal constructor(
     pendingTalkSetupMessageMutable.update { if (it === message) null else it }
   }
 
+  internal fun selectedTalkTarget(): SelectedTalkTarget = ensureRuntime().chat.selectedTalkTarget()
+
+  internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = ensureRuntime().startTalkAfterPermission(target)
+
   fun setTalkModeEnabled(enabled: Boolean): Unit = ensureRuntime().setTalkModeEnabled(enabled)
 
   fun setTalkMicrophoneMuted(muted: Boolean): Unit = ensureRuntime().setTalkMicrophoneMuted(muted)
@@ -1251,7 +1266,7 @@ class MainViewModel internal constructor(
   internal suspend fun requestRecordAudioPermission(): Boolean {
     val requester = permissionRequester ?: return false
     return runCatchingCancellable {
-      requester.requestIfMissing(listOf(Manifest.permission.RECORD_AUDIO))[Manifest.permission.RECORD_AUDIO] == true
+      requester.requestRecordAudioFromComposer()
     }.getOrDefault(false)
   }
 
@@ -1583,8 +1598,6 @@ class MainViewModel internal constructor(
   fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice): Unit = ensureRuntime().dismissExecApprovalsNotice(expected)
 
   fun refreshChannels(): Unit = ensureRuntime().refreshChannels()
-
-  fun refreshDreaming(): Unit = ensureRuntime().refreshDreaming()
 
   fun refreshHealthLogs(): Unit = ensureRuntime().refreshHealthLogs()
 

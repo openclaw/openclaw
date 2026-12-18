@@ -45,7 +45,6 @@ it.each([
       host,
       agentEvent(toolCallId, 1, "tool", { phase: "start", toolCallId, name, args: input }),
     );
-    // A capture without outer text must still honor the dispatcher's inner details.
     handleAgentEvent(
       host,
       agentEvent(toolCallId, 2, "tool", {
@@ -55,7 +54,6 @@ it.each([
         result: dispatch ? { text: "", details } : result,
       }),
     );
-    // A completed catalog call can retain just the serialized result, without native details.
     const history = projectCatalogItemForDisplay({
       type: "toolResult",
       toolName: name,
@@ -135,6 +133,17 @@ it.each([
   expect(text(container, ".chat-tool-row__title")).toBe(label);
 });
 
+const disclosure = (container: ParentNode) => text(container, ".chat-tool-disclosure__content");
+
+function knowledgeCard(name: string, args: unknown) {
+  return {
+    id: "knowledge",
+    name: "tool_call",
+    args: { id: `openclaw:knowledge:${name}`, args },
+    completed: true,
+  };
+}
+
 it.each([
   [
     "knowledge_verify",
@@ -174,20 +183,13 @@ it.each([
 ] as const)(
   "reports the recorded Knowledge operation: %s %j",
   async (name, args, result, label) => {
-    const container = await mountCard(
-      {
-        id: "knowledge",
-        name: "tool_call",
-        args: { id: `openclaw:knowledge:${name}`, args },
-        completed: true,
-        outputText: JSON.stringify({
-          tool: { name },
-          result: { content: [{ type: "text", text: JSON.stringify(result) }] },
-        }),
-      },
-      { expanded: false },
-    );
-    expect(text(container, ".chat-tool-disclosure__content")).toBe(label);
+    const outputText = JSON.stringify({
+      tool: { name },
+      result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+    });
+    const card = { ...knowledgeCard(name, args), outputText };
+    const container = await mountCard(card, { expanded: false });
+    expect(disclosure(container)).toBe(label);
   },
 );
 
@@ -202,17 +204,10 @@ it.each([
 ] as const)(
   "reads the retained dispatcher result for %s when the text is omitted",
   async (name, args, result, label) => {
-    const container = await mountCard(
-      {
-        id: "knowledge",
-        name: "tool_call",
-        args: { id: `openclaw:knowledge:${name}`, args },
-        completed: true,
-        details: { tool: { name }, result: { details: result } },
-      },
-      { expanded: false },
-    );
-    expect(text(container, ".chat-tool-disclosure__content")).toBe(label);
+    const details = { tool: { name }, result: { details: result } };
+    const card = { ...knowledgeCard(name, args), details };
+    const container = await mountCard(card, { expanded: false });
+    expect(disclosure(container)).toBe(label);
   },
 );
 
@@ -254,7 +249,6 @@ function recordedCard(name: string, args: unknown, output?: string, details?: un
   })[0]!;
 }
 
-// Core UI tests cannot import the Knowledge plugin contract; these are its receipt-returning tools.
 it.each([
   "knowledge_annotate",
   "knowledge_correct",
@@ -307,9 +301,7 @@ it("distinguishes a page edit's outcome from inspecting its receipt", async () =
         result: { details: result },
       }),
     ]) {
-      expect(
-        text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"),
-      ).toBe(label);
+      expect(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
 });
@@ -352,12 +344,9 @@ it("uses remember's nested publication receipt rather than its planned item stat
       recordedCard("dispatch_action", dispatched, undefined, wrapped),
       recordedCard("dispatch_action", dispatched, JSON.stringify(wrapped)),
     ]) {
-      expect(
-        text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"),
-      ).toBe(label);
+      expect(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
-  // Other receipt-contract states and incomplete history, not observed tool returns.
   for (const [details, label] of [
     [{ items, receipt: { ...lean, state: "published" } }, done],
     [
@@ -416,7 +405,6 @@ it.each([
     message: "Published and available to exact reads.",
     indexed: false,
   };
-  // Accepted and rejected are receipt-contract cases, not normal returns of these metadata-only writes.
   const pending = `${action} · pending publication`;
   const notApplied = `${action} · not applied`;
   const unknown = `${action} · outcome unknown`;
@@ -454,7 +442,7 @@ it.each([
     ]) {
       const inspect = typeof result === "object" && "message" in result;
       const container = await mountCard(card, { expanded: inspect });
-      expect.soft(text(container, ".chat-tool-disclosure__content"), output).toBe(label);
+      expect.soft(disclosure(container), output).toBe(label);
       if (inspect) {
         expect(text(container, ".chat-tool-msg-body")).toContain(request.reason);
         expect(text(container, ".chat-tool-msg-body")).toContain(result.message);
@@ -495,14 +483,12 @@ it("uses the retained dispatcher receipt when the text is omitted, without treat
       recordedCard(name, args, undefined, receipt),
       recordedCard("dispatch_action", { id: tool.id, args }, undefined, { tool, result: inner }),
     ]) {
-      expect
-        .soft(text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"))
-        .toBe(label);
+      expect.soft(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
   const missing = recordedCard(name, { ...reconcile, dryRun: true });
   expect
-    .soft(text(await mountCard(missing, { expanded: false }), ".chat-tool-disclosure__content"))
+    .soft(disclosure(await mountCard(missing, { expanded: false })))
     .toBe("Preview knowledge evidence changes · outcome unknown");
 });
 
@@ -702,7 +688,6 @@ it.each([
   },
 );
 
-// Captured from createMediaGenerateDuplicateGuardResult for an already queued music task.
 const queuedMusic = {
   action: "status",
   duplicateGuard: true,

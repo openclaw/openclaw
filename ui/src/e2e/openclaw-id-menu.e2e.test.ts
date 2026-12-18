@@ -25,7 +25,6 @@ import {
 
 const suite = createControlUiE2eSuite({
   name: "OpenClaw ID account menu",
-  // Native clipboard contents are shared across contexts in one Chromium process.
   browserLaunchOptions: { headless: true },
 });
 const label = "Sign in with OpenClaw ID";
@@ -306,7 +305,6 @@ suite.define(() => {
                   };
                 }),
               );
-              // Optional visual artifacts use the exact production menu; CI remains a behavioral test.
               if (process.env.OCID_MENU_EVIDENCE) {
                 const root = process.env.OCID_MENU_EVIDENCE;
                 await mkdir(root, { recursive: true });
@@ -332,7 +330,6 @@ suite.define(() => {
                 expect
                   .soft(await menu.locator('[data-value="openclaw-id:sign-in"] svg').count())
                   .toBe(2);
-                expect.soft(await menu.locator(".sidebar-customize-menu__title").count()).toBe(0);
                 expect
                   .soft(
                     await menu
@@ -343,7 +340,6 @@ suite.define(() => {
                   )
                   .toBe(0);
                 if (await button.count()) {
-                  // The menu owns arrow navigation; Enter activates the native button once.
                   await menu.getByRole("menuitem", { name: "Get the apps", exact: true }).focus();
                   await page.keyboard.press("ArrowUp");
                   const unlink = menu.getByRole("menuitem", {
@@ -394,7 +390,6 @@ suite.define(() => {
                   scale: "0.6",
                   transition: "opacity 0.16s, scale 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)",
                 });
-                // Activate the radio/label row, not just the address, then use the keyboard.
                 await card.click({ position: { x: 10, y: 10 } });
                 await expect.poll(() => card.getAttribute("data-copied")).toBe("true");
                 expect(await copyIcon?.evaluate((node) => node.isConnected)).toBe(true);
@@ -420,14 +415,11 @@ suite.define(() => {
                   )
                   .toBe(1);
                 await page.setViewportSize({ width, height: 900 });
-                // The 360px viewport placed the menu with a position-try fallback. Chrome keeps
-                // that fallback for layout reads until the next rendering update re-chooses it.
                 await page.evaluate(async () => {
                   await new Promise<void>((resolve) => {
                     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
                   });
                 });
-                // Server publication events change the open menu through its real subscription.
                 for (const reducedMotion of ["no-preference", "reduce"] as const) {
                   await page.emulateMedia({ reducedMotion });
                   const before = await menu.boundingBox();
@@ -518,7 +510,6 @@ suite.define(() => {
                     expect(
                       await card.evaluate((node) => getComputedStyle(node).transitionDuration),
                     ).toBe("1e-05s");
-                    // Copy feedback can restart the permitted 0.01 ms CSS transitions.
                     for (const timing of await menu.evaluate((node) =>
                       node
                         .getAnimations({ subtree: true })

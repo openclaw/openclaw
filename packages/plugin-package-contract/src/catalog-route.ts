@@ -1,7 +1,6 @@
 const CATALOG_ID = /^[A-Za-z0-9_-]+$/u;
 const OWNER_AND_NAME = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/u;
 
-/** Translate document URLs without changing the Gateway's opaque catalog identity. */
 export function pluginCatalogRouteSuffix(id: string): string {
   if (id.startsWith("ch_")) {
     try {
@@ -10,9 +9,7 @@ export function pluginCatalogRouteSuffix(id: string): string {
       if (OWNER_AND_NAME.test(suffix) && pluginCatalogIdFromRouteSuffix(suffix) === id) {
         return suffix;
       }
-    } catch {
-      // Local, unscoped, or noncanonical IDs keep their existing document URL.
-    }
+    } catch {}
   }
   return id;
 }

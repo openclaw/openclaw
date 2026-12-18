@@ -3,8 +3,9 @@ import type { ImageSanitizationLimits } from "../image-sanitization.js";
 import type { TranscriptPolicy } from "../transcript-policy.types.js";
 
 export type GenericReplayHistoryParams = {
-  /** Inter-session provenance has already been annotated by the caller. */
   messages: AgentMessage[];
+  /** The admitted user message of the turn being prepared, when history is read without it. */
+  currentTurn?: AgentMessage;
   allowedToolNames?: Iterable<string>;
   policy: TranscriptPolicy;
   imageLimits: ImageSanitizationLimits;

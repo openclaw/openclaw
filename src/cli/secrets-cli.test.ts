@@ -377,8 +377,8 @@ describe("secrets CLI", () => {
     runSecretsConfigureInteractive.mockResolvedValue(
       createConfigureInteractiveResult({ changed: true }),
     );
-    confirm.mockResolvedValueOnce(true); // Apply this plan now?
-    confirm.mockResolvedValueOnce(false); // decline the irreversibility warning
+    confirm.mockResolvedValueOnce(true);
+    confirm.mockResolvedValueOnce(false);
 
     await runSecrets(["secrets", "configure"]);
 

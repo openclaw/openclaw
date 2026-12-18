@@ -89,7 +89,6 @@ export function buildSessionListRowMetadataContext(params: {
   };
 }
 
-/** Prepare follow-up ancestor membership with the indexes, outside per-row presentation. */
 export function buildProjectedSubagentActivity(
   subagentRuns: SessionListRowContext["subagentRuns"],
   projectedAgentRuns: ProjectedAgentRunIndex,
@@ -110,7 +109,6 @@ export function buildProjectedSubagentActivity(
   return active;
 }
 
-/** Child presentation needs live ownership and sharing facts, never the child's stored payload. */
 export function projectSessionRowChildLinks(
   links: readonly SessionChildLink[] | undefined,
   previous?: readonly ProjectedSessionRowChildLink[],
@@ -143,6 +141,7 @@ function projectChildLinkEntry(entry: SessionEntry) {
     spawnedBy: entry.spawnedBy,
     parentSessionKey: entry.parentSessionKey,
     sidebarRoot: entry.sidebarRoot,
+    $sidebarParentKey: entry.$sidebarParentKey,
     createdActor: entry.createdActor,
     visibility: entry.visibility,
     incognito: entry.incognito,
@@ -185,7 +184,6 @@ function sameSessionRowChildLink(link: SessionChildLink, previous: ProjectedSess
   );
 }
 
-/** The compact producer includes absent fields; compare its whole shape without retaining child entries. */
 export function reuseSessionRowChildLinks(
   links: readonly SessionChildLink[],
   previous: readonly ProjectedSessionRowChildLink[] | undefined,
@@ -266,7 +264,6 @@ export function resolveTranscriptUsageFallbacks(params: {
   return fallbacks;
 }
 
-/** Runtime ownership is independent of whether the model itself can change. */
 export function resolveGatewaySessionRuntimeSelectionLocked(
   entry: Pick<SessionEntry, "modelSelectionLocked"> | undefined,
   acpMeta: SessionEntry["acp"],

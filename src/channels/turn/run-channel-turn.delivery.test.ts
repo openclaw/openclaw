@@ -1,4 +1,3 @@
-// Preserve mock setup before modules that consume it.
 // oxfmt-ignore
 import { channelTurnMocks } from "./run-channel-turn.test-support.js";
 import { createServer } from "node:http";
@@ -501,8 +500,6 @@ describe("channel turn delivery", () => {
         { channel: "discord" },
       );
       const custody = { kind: "pending-final", ...completion };
-      // Unknown is not terminal. Deferred channel settlement follows the dispatcher drain;
-      // immediate channel settlement finishes inside deliver, before that drain.
       const channelSettlement = [custody, "unknown", undefined, undefined];
       const dispatcherSettlement = [custody, "unknown", ["queued"], undefined];
       expect(settlePendingFinalDelivery.mock.calls).toEqual([
@@ -793,7 +790,6 @@ describe("channel turn delivery", () => {
     };
     const finalization = createDeferred<typeof finalized>();
     const dispatch = vi.fn<DispatchReplyWithBufferedBlockDispatcher>(async (params) => {
-      // Prepared-model leases with a generationOverlap plugin exit the channel's instance.
       const started = pluginInstanceInvocation.exit(() =>
         params.replyOptions?.onAgentRunStart?.("run-finalized", undefined, dispatchRun),
       );

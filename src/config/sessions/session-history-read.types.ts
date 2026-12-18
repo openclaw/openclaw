@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@openclaw/agent-core";
+import type { SessionForkTurn } from "../../agents/session-fork-requester.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { ConversationRecord } from "./conversation-registry.types.js";
 import type {
@@ -39,11 +40,9 @@ export type SessionBranchSummaryReadResult =
 export type SessionModelContextLimits = {
   maxBytes: number;
   maxEvents: number;
-  /** Model views may omit result bodies to retain earlier requests; evidence and forks stay strict. */
   toolResultOverflow?: "omit";
 };
 
-/** Compaction keeps the complete semantic window, independent of replay byte limits. */
 export type SessionTranscriptContextSelection =
   | { maxBytes: number; maxEvents: number }
   | { compaction: true };
@@ -51,6 +50,20 @@ export type SessionTranscriptContextSelection =
 export type SessionTranscriptModelContext = {
   events: TranscriptEvent[];
   version?: SessionTranscriptContextVersion;
+  forkFacts?: SessionModelContextForkFacts;
+};
+
+export type SessionModelContextForkRead = "latest-message" | "turn" | "token-pressure";
+
+export type SessionModelContextForkFacts = {
+  latestMessageId?: string;
+  turn?: SessionForkTurn;
+  tokenPressure?: SessionModelContextTokenPressure;
+};
+
+export type SessionModelContextTokenPressure = {
+  tokens: number;
+  nonToolMessages: number;
 };
 
 export type SessionTranscriptReadSnapshot = {
@@ -73,7 +86,6 @@ export type SessionTranscriptContextSnapshot = {
   };
 };
 
-/** Internal native-seed view; full-fidelity context reads remain unbounded. */
 export type SessionContextSeedRequest = {
   maxBytes: number;
   tokenBudget: number;
@@ -83,7 +95,6 @@ export type SessionContextSeedRequest = {
 
 export type SessionCompactionPreparation = {
   sessionTarget: SessionTranscriptRuntimeTarget;
-  /** Gateway lifecycle and accounting retain the originally selected key. */
   entry: InternalSessionEntry | undefined;
   runtimeEntry: InternalSessionEntry | undefined;
   primaryConversation: ConversationRecord | undefined;
@@ -98,9 +109,7 @@ export type PreparedSessionTranscriptHydration =
       kind: "bounded";
       snapshot: SessionTranscriptBoundedActiveContext;
       transcript?: SessionTranscriptAnchorFacts;
-      /** Byte and sequence facts for the actor's bounded context residency. */
-      residentRows?: Array<{ rawSeq: number; serializedBytes: number }>;
-      /** Compaction reads its session facts in the same snapshot as its bounded view. */
+      residentRows?: readonly Readonly<{ rawSeq: number; serializedBytes: number }>[];
       compaction?: SessionCompactionPreparation;
     };
 
@@ -130,7 +139,6 @@ export type SessionTranscriptMatchCaller =
   | "canvas-widget"
   | "public-session-widget";
 
-/** Fixed-size attribution emitted only with an existing slow transaction hold. */
 export type SessionTranscriptMatchDiagnostics = {
   caller?: SessionTranscriptMatchCaller;
   selector: SessionTranscriptEventMatch["kind"];

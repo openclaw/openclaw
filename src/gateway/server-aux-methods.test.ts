@@ -13,8 +13,6 @@ describe("core and auxiliary method handler parity", () => {
       createGatewayAuxHandlerTestParams({ logChannels: { info: vi.fn() } }),
     );
     try {
-      // Check the real construction maps, not an auxiliary exemption list.
-      // Assistant media is served by the separate Control UI handler.
       const handlers: GatewayRequestHandlers = { ...coreGatewayHandlers, ...aux.extraHandlers };
       const missing = listCoreGatewayMethodNames()
         .filter((method) => method !== "assistant.media.get")

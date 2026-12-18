@@ -24,7 +24,6 @@ import type { DoctorMaintenanceParams } from "./doctor-maintenance-types.js";
 import { captureFreshDoctorMigrationTables } from "./doctor-migration-backup.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 
-/** Database custody can change paths while stopped-service custody remains with Doctor. */
 export async function createDoctorMaintenanceState(options: {
   params: DoctorMaintenanceParams;
   env: NodeJS.ProcessEnv;
@@ -42,15 +41,12 @@ export async function createDoctorMaintenanceState(options: {
   let resourcesParent: OpenClawDatabaseMaintenanceScope | undefined;
   let inspections: ReturnType<typeof createSqliteReadOnlyWorkerScope> | undefined;
   let owner: Awaited<ReturnType<typeof acquireDoctorGatewayMaintenanceOwner>> | undefined;
-  // Post-repair work runs outside the checks callback. Its policy reads must
-  // retain the repair scope's cached handles until that scope has drained.
   const runOwnerCheck = (check: () => void) =>
     resources ? resources.run(check) : owner!.run(check);
   const setOwner = (next: typeof owner) => {
     owner = next;
     params.lendPolicyCustody?.(
       next && {
-        // A check nested in an owner check already holds its storage lease.
         assertCurrent: (policy) =>
           getStateDatabaseSchemaLease(resolveOpenClawStateSqlitePath(selectedEnv))
             ? policy()
@@ -89,8 +85,6 @@ export async function createDoctorMaintenanceState(options: {
         await close();
         clear();
       } catch (error) {
-        // A disposer can fail after retiring only part of its owned batch. Retry that same
-        // sealed scope once so a transient close cannot strand the stopped Gateway.
         try {
           await close();
           clear();
@@ -134,7 +128,6 @@ export async function createDoctorMaintenanceState(options: {
     }
     await closeScope(
       async () => {
-        // Auth inspection readers are pooled separately from canonical agent handles.
         const { closeAuthProfileReadPool } =
           await import("../agents/auth-profiles/sqlite-read-pool.js");
         closeAuthProfileReadPool({ kind: "root", rootPath: resolveStateDir(selectedEnv) });
@@ -154,7 +147,6 @@ export async function createDoctorMaintenanceState(options: {
   };
   const settleCapture = async () => {
     if (owner && capture && captureAdmitted) {
-      // Settle the original receipt keys before their canonical path can change.
       await settle(async () => {
         owner!.assertCurrent(options.assertCurrent);
         await capture.settle();
@@ -167,7 +159,6 @@ export async function createDoctorMaintenanceState(options: {
     acquired: NonNullable<typeof owner>,
     assertAdmission?: () => void,
   ) => {
-    // Transfer can retire the source owner before caller revalidation runs.
     setOwner(acquired);
     try {
       acquired.assertCurrent(options.assertCurrent);
@@ -175,7 +166,7 @@ export async function createDoctorMaintenanceState(options: {
       resourcesParent = getOpenClawDatabaseMaintenanceScope();
       resources = createOpenClawDatabaseMaintenanceScope({
         schemaMaintenance: true,
-        sqliteIntegrityCheck: params.options.fullIntegrityCheck ? "full" : "quick",
+        sqliteIntegrityCheck: params.integrityCheck,
         assertDatabaseAccess: acquired.assertDatabaseAccess,
         assertOwnerCurrent: (access) => {
           acquired.assertCurrent(() => {
@@ -228,7 +219,6 @@ export async function createDoctorMaintenanceState(options: {
       return owner ? undefined : capture?.receipt;
     },
     run<T>(operation: () => T): T {
-      // Cancellation stops read-only inspections; admitted writers retain their resource scope.
       return resources!.run(() =>
         inspections!.run(() =>
           runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, () =>
@@ -270,8 +260,6 @@ export async function createDoctorMaintenanceState(options: {
         assertAdmission?.();
         resources!.assertAdmission();
       }
-      // An idle captured WAL must retain its commit header until native migration
-      // custody. Current authority stays on fresh private snapshots before then.
       if (!capture || isStatePostgres()) {
         resources!.run(() =>
           admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(selectedEnv)),
@@ -295,12 +283,9 @@ export async function createDoctorMaintenanceState(options: {
       }
       owner!.assertCurrent(options.assertCurrent);
       const sourceDatabase = resolveOpenClawStateSqlitePath(selectedEnv);
-      // This runs before the long-lived Doctor callback. Include CLI/bootstrap
-      // resources predating this scope before moving the owned state root.
       await closeResources(sourceDir);
       await owner!.run(() => closeOpenClawStateDatabaseByPathAsync(sourceDatabase));
       await settleCapture();
-      // In-tree locks cannot survive a path rename. Service stop custody remains held.
       await owner!.release();
       setOwner(undefined);
       options.assertCurrent?.();
@@ -334,8 +319,6 @@ export async function createDoctorMaintenanceState(options: {
       assertOwnerCurrent();
       await closeResources(stateDir);
       try {
-        // Worker pools (memory search) retain idle readers that fuser reports as Doctor's own PID.
-        // A reader that stays open is refused by the repair's holder check like any other.
         const readerWarnings = await closeAgentDatabaseReaders(paths).then(
           () => [],
           (error: unknown) => [
@@ -343,7 +326,6 @@ export async function createDoctorMaintenanceState(options: {
           ],
         );
         const result = await owner!.run(async () => {
-          // Agent admission writes through shared state; retain that owner after drainage.
           await closeOpenClawStateDatabaseByPathAsync(databasePath);
           await assertDoctorAgentLeaseAdmission(selectedEnv, options.signal);
           return repairDoctorSqliteNoCow({
@@ -356,7 +338,6 @@ export async function createDoctorMaintenanceState(options: {
         });
         return { ...result, warnings: [...readerWarnings, ...result.warnings] };
       } finally {
-        // Restoration and update receipts use a fresh scope for the new file identity.
         await enterResources(owner!);
       }
     },
@@ -390,7 +371,6 @@ export async function createDoctorMaintenanceState(options: {
       } catch (error) {
         operationError = toErrorObject(error, "SQLite reclamation failed.");
       }
-      // Keep the original write-capture baseline until final maintenance release.
       try {
         await enterResources(owner!);
       } catch (error) {
@@ -408,14 +388,11 @@ export async function createDoctorMaintenanceState(options: {
       }
       return result!;
     },
-    /** Returns a settled cleanup failure; throws only while Doctor must retain custody. */
     async release(): Promise<Error | undefined> {
       const failures: unknown[] = [];
       try {
         await closeResources();
       } catch (error) {
-        // Uncertain command cleanup or a still-open scope can keep writing: retain
-        // process ownership and publish no receipt.
         if (hasCommandProcessCleanupError(error) || resources || inspections) {
           throw error;
         }

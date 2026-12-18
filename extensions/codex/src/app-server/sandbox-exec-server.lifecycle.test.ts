@@ -159,7 +159,6 @@ async function createPendingRemoteSignalFixture(holdFirstScan = false) {
           await releaseFirstScan.promise;
         }
       }
-      // Run the real helper against a controlled Linux procfs view on either POSIX host.
       const helper = spawnReal(
         "/bin/sh",
         ["-c", script.replaceAll("/proc/", `${procRoot}/`), "remote-signal-test", ...(args ?? [])],
@@ -358,8 +357,6 @@ it.each([
     spawnMock.mockReturnValue(createSandboxChild());
     try {
       if (via === "symlink") {
-        // A state root that lexically sits inside the home but physically points outside.
-        // Register each path before the next fallible call so a failed setup still cleans up.
         foreignRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-foreign-state-"));
         cleanup.push(foreignRoot);
         target = path.join(testHome, "linked-state");
@@ -503,7 +500,6 @@ it("preserves the nonstreaming HTTP byte limit and settles overflow cleanup", as
   const response = request.catch((error: unknown) => error);
   await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledOnce());
   const output = child[stream];
-  // Reuse backing memory while exercising the real per-stream byte threshold.
   const chunk = Buffer.alloc(1024 * 1024, "x");
   for (let remaining = SANDBOX_COMMAND_MAX_BUFFER_BYTES; remaining > 0; remaining -= chunk.length) {
     output.write(chunk.subarray(0, Math.min(remaining, chunk.length)));

@@ -25,7 +25,6 @@ const Preparation = z
   .object({
     key: Digest,
     cacheKey: Digest,
-    // Persisted v1 allocations remain readable for replay and cleanup.
     contractVersion: z.union([z.literal(1), z.literal(2)]),
     setupRecipe: z
       .string()
@@ -50,7 +49,6 @@ export type WorkerPreparationArtifacts = z.infer<typeof WorkerPreparationArtifac
 export type WorkerProjectPreparationIdentity = z.infer<typeof Preparation>;
 export type WorkerRuntimePreparationIdentity = z.infer<typeof RuntimePreparation>;
 
-/** Immutable artifact facts are separate from the reserve's demand/expiry/consumption tuple. */
 export function readWorkerProjectPreparation(
   project: unknown,
 ): WorkerProjectPreparationIdentity | undefined {
@@ -80,8 +78,6 @@ export function readWorkerPreparation(
 export function workerPreparationSourceKey(profile: Readonly<Record<string, unknown>>) {
   if (profile.runtimePreparation !== undefined) {
     const preparation = readWorkerPreparation(profile);
-    // Capacity spans runtime generations; the preparation key separately fences
-    // claims by namespace, settings, execution mode, and exact artifacts.
     return preparation && "source" in preparation ? preparation.source : undefined;
   }
   return isRecord(profile.project) ? Digest.parse(profile.project.key) : undefined;

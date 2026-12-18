@@ -1,4 +1,3 @@
-// Precomputed help preserves field selection, physical-file snapshots, and stdout bytes.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

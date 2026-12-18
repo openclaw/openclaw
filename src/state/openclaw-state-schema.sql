@@ -36,7 +36,6 @@ CREATE TABLE IF NOT EXISTS skill_usage (
   last_agent_id TEXT
 ) STRICT;
 
--- Profile-owned skill library: additive, absent until first publication/import.
 CREATE TABLE IF NOT EXISTS skill_library_entries (
   skill_id TEXT NOT NULL PRIMARY KEY,
   owner_profile_id TEXT,
@@ -75,7 +74,6 @@ CREATE TABLE IF NOT EXISTS skill_library_uploads (
   expires_at INT NOT NULL,
   published_skill_id TEXT
 ) STRICT;
--- End profile-owned skill library.
 
 CREATE TABLE IF NOT EXISTS skill_workshop_changes (
   cursor_id INTEGER NOT NULL,
@@ -280,8 +278,6 @@ CREATE INDEX IF NOT EXISTS execution_decision_facts_context_occurred_idx
 CREATE INDEX IF NOT EXISTS execution_decision_facts_run_occurred_idx
   ON execution_decision_facts (run_id, occurred_at, receipt_id);
 
--- Exact admission identity stays separate from owner-native lifecycle rows so
--- older readers retain byte-compatible cron/task/flow table definitions.
 CREATE TABLE IF NOT EXISTS execution_owner_lifecycle_bindings (
   owner_kind TEXT NOT NULL,
   owner_id TEXT NOT NULL,
@@ -320,11 +316,6 @@ CREATE TABLE IF NOT EXISTS session_state_heads (
   PRIMARY KEY (session_key, agent_id)
 ) STRICT, WITHOUT ROWID;
 
--- Notifiable watcher identity is the bare session key, matching the process-local
--- system-event queue it feeds. Provenance distinguishes explicit immediate-wake
--- watches from ambient queue-only group watches. Other bare keys
--- (session.scope="global") are ambiguous across agents and excluded until watcher
--- identity is agent-scoped end-to-end.
 CREATE TABLE IF NOT EXISTS session_watch_cursors (
   watcher_session_key TEXT NOT NULL,
   watcher_store_path TEXT,
@@ -352,8 +343,6 @@ CREATE TABLE IF NOT EXISTS session_upstream_links (
   last_scanned_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  -- (session_key, agent_id) composite identity: under session.scope="global" agents
-  -- share bare keys; a key-only row would let one agent overwrite another's upstream.
   PRIMARY KEY (session_key, agent_id)
 ) STRICT;
 
@@ -645,12 +634,6 @@ CREATE TABLE IF NOT EXISTS device_bootstrap_tokens (
 CREATE INDEX IF NOT EXISTS idx_device_bootstrap_tokens_ts
   ON device_bootstrap_tokens(ts);
 
--- Terminal outcome of a redeemed setup credential. The bootstrap row is deleted
--- on redemption, so this is the only durable proof a setup code succeeded; the
--- presenting client reconciles it when the completion broadcast is missed.
--- Non-secret only: never the bootstrap token or anything derived from it.
--- Bounded by retention to a handful of live rows, so the primary key is the
--- only access path worth having.
 CREATE TABLE IF NOT EXISTS device_pair_setup_completions (
   setup_id TEXT NOT NULL PRIMARY KEY,
   device_id TEXT NOT NULL,
@@ -695,11 +678,7 @@ CREATE INDEX IF NOT EXISTS idx_macos_port_guardian_records_port
 
 CREATE TABLE IF NOT EXISTS workspace_setup_state (
   workspace_key TEXT NOT NULL PRIMARY KEY,
-  -- NULL only for attestation-only rows whose legacy source never recorded a
-  -- path (orphan hashed-key attestations); setup rows always carry one.
   workspace_path TEXT,
-  -- NULL setup columns mean an attestation-only row: replaceWorkspaceAttestation
-  -- may record hashes before any setup milestone exists for the workspace.
   version INTEGER,
   bootstrap_seeded_at TEXT,
   setup_completed_at TEXT,
@@ -864,8 +843,6 @@ CREATE TABLE IF NOT EXISTS apns_registration_tombstones (
   deleted_at_ms INTEGER NOT NULL
 ) STRICT;
 
--- Node-host-owned launch journal. The descriptor and its credential remain
--- process memory only; this table records bounded supervision facts.
 CREATE TABLE IF NOT EXISTS node_worker_launches (
   launch_id TEXT NOT NULL PRIMARY KEY
     CHECK (length(launch_id) BETWEEN 1 AND 256 AND instr(launch_id, char(0)) = 0),
@@ -961,7 +938,6 @@ CREATE TABLE IF NOT EXISTS node_worker_launch_cleanup (
   lineage_settled INTEGER CHECK (lineage_settled IS NULL OR lineage_settled = 1)
 ) STRICT;
 
--- Older readers retain owned-anchor custody: lineage EOF is not this certificate.
 CREATE TABLE IF NOT EXISTS node_worker_launch_process_scopes (
   launch_id TEXT NOT NULL PRIMARY KEY
     REFERENCES node_worker_launches(launch_id) ON DELETE CASCADE,
@@ -969,8 +945,6 @@ CREATE TABLE IF NOT EXISTS node_worker_launch_process_scopes (
   descendants_reaped INTEGER CHECK (descendants_reaped IS NULL OR descendants_reaped = 1)
 ) STRICT;
 
--- Turn receipts have a shorter lifetime than their physical worker owner.
--- Keeping the launch running preserves capacity and predecessor cleanup semantics.
 CREATE TABLE IF NOT EXISTS node_worker_turns (
   turn_id TEXT NOT NULL PRIMARY KEY
     CHECK (length(turn_id) BETWEEN 1 AND 256 AND instr(turn_id, char(0)) = 0),
@@ -1197,9 +1171,6 @@ CREATE TABLE IF NOT EXISTS acp_replay_sessions (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   next_seq INTEGER NOT NULL,
-  -- Running estimate of this session's ledger footprint (row overhead plus
-  -- all event rows), maintained at insert/trim so budget checks never scan
-  -- acp_replay_events (#100622).
   estimated_bytes INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
@@ -1503,8 +1474,6 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
 CREATE INDEX IF NOT EXISTS idx_cron_jobs_store_order
   ON cron_jobs(store_key, sort_order ASC, updated_at ASC, job_id);
 
--- One owner-native receipt is also the durable execution fence. Receipts
--- survive job deletion so operators can distinguish a run from log inference.
 CREATE TABLE IF NOT EXISTS cron_run_receipts (
   cursor_id INTEGER NOT NULL,
   receipt_id TEXT PRIMARY KEY,
@@ -1538,14 +1507,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_cron_run_receipts_active_job
 CREATE INDEX IF NOT EXISTS idx_cron_run_receipts_job_history
   ON cron_run_receipts(store_key, job_id, started_at_ms DESC, receipt_id DESC);
 
--- Retirement follows the receipt's retention without changing its released shape.
 CREATE TABLE IF NOT EXISTS cron_run_trigger_state_retirements (
   receipt_id TEXT PRIMARY KEY
     REFERENCES cron_run_receipts(receipt_id) ON DELETE CASCADE
 ) STRICT;
 
--- Runtime-private authority is independent of job_json so downgraded writers
--- can rewrite recognized job config without erasing or silently widening it.
 CREATE TABLE IF NOT EXISTS cron_job_runtime_authorities (
   store_key TEXT NOT NULL,
   job_id TEXT NOT NULL,
@@ -1563,10 +1529,6 @@ CREATE TABLE IF NOT EXISTS cron_job_runtime_authorities (
   )
 ) STRICT;
 
--- Scratch is separate from cron_jobs so scheduler state writes and downgraded
--- full-row replacement preserve it. New builds prune rows explicitly on job removal.
--- content NULL is a tombstone: it keeps the revision lineage monotonic across
--- unset/recreate so stale compare-and-swap writes cannot resurrect old content.
 CREATE TABLE IF NOT EXISTS cron_job_scratch (
   store_key TEXT NOT NULL,
   job_id TEXT NOT NULL,
@@ -1675,6 +1637,7 @@ CREATE TABLE IF NOT EXISTS subagent_runs (
   controller_store_path TEXT,
   requester_session_key TEXT NOT NULL,
   requester_store_path TEXT,
+  maintenance_protected INTEGER,
   created_at INTEGER NOT NULL,
   payload_json TEXT NOT NULL DEFAULT '{}'
 ) STRICT;
@@ -1685,6 +1648,9 @@ CREATE INDEX IF NOT EXISTS idx_subagent_runs_requester_session_key
   ON subagent_runs(requester_session_key, created_at DESC, run_id);
 CREATE INDEX IF NOT EXISTS idx_subagent_runs_controller_session_key
   ON subagent_runs(controller_session_key, created_at DESC, run_id);
+CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected
+  ON subagent_runs(created_at, run_id)
+  WHERE maintenance_protected IS NULL OR maintenance_protected != 0;
 
 CREATE TABLE IF NOT EXISTS current_conversation_bindings (
   binding_key TEXT NOT NULL PRIMARY KEY,
@@ -1757,8 +1723,6 @@ CREATE INDEX IF NOT EXISTS idx_flow_runs_status ON flow_runs(status);
 CREATE INDEX IF NOT EXISTS idx_flow_runs_owner_key ON flow_runs(owner_key);
 CREATE INDEX IF NOT EXISTS idx_flow_runs_updated_at ON flow_runs(updated_at);
 
--- Durable meeting-capture sessions are gateway-global rather than agent-session
--- transcripts. JSON/JSONL files are doctor import inputs or explicit CLI exports.
 CREATE TABLE IF NOT EXISTS meeting_transcript_sessions (
   started_at_ms INTEGER,
   session_id TEXT NOT NULL,
@@ -1950,7 +1914,6 @@ CREATE TABLE IF NOT EXISTS projects (
   updated_at_ms INT NOT NULL
 ) STRICT;
 
--- One explicitly retained, normalized private background per durable profile.
 CREATE TABLE IF NOT EXISTS user_background_images (
   profile_id TEXT NOT NULL PRIMARY KEY REFERENCES user_profiles(id) ON DELETE CASCADE,
   asset_id TEXT NOT NULL UNIQUE,
@@ -1967,9 +1930,6 @@ CREATE TABLE IF NOT EXISTS user_preferences (
   PRIMARY KEY (profile_id, pref_key)
 ) STRICT;
 
--- Gateway-owned custom session group catalog (names + display order).
--- Membership stays on each session entry's category field; this table only
--- owns which groups exist and how operator UIs order them.
 CREATE TABLE IF NOT EXISTS session_groups (
   name TEXT NOT NULL PRIMARY KEY,
   position INTEGER NOT NULL,
@@ -1978,8 +1938,6 @@ CREATE TABLE IF NOT EXISTS session_groups (
   worktree INTEGER
 ) STRICT;
 
--- Gateway-owned durable cloud worker lifecycle. Provider-specific execution
--- stays in plugins; this table records only core reconciliation facts.
 CREATE TABLE IF NOT EXISTS worker_environments (
   environment_id TEXT NOT NULL PRIMARY KEY,
   provider_id TEXT NOT NULL,
@@ -2056,8 +2014,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_worker_environments_provider_lease
 CREATE INDEX IF NOT EXISTS idx_worker_environments_terminal_changed
   ON worker_environments(state_changed_at_ms, environment_id);
 
--- A dedicated node registers its fixed build paths before ready, then binds
--- them once. The environment belongs to the Gateway's separate database.
 CREATE TABLE IF NOT EXISTS node_worker_prepared_workspaces (
   preparation_key TEXT NOT NULL PRIMARY KEY CHECK (
     length(preparation_key) = 64 AND preparation_key NOT GLOB '*[^0-9a-f]*'
@@ -2101,8 +2057,6 @@ CREATE TABLE IF NOT EXISTS node_worker_prepared_workspaces (
   )
 ) STRICT;
 
--- Provider-advertised fallback ports preserve stable retry order separately
--- from the downgrade-sensitive canonical worker environment row.
 CREATE TABLE IF NOT EXISTS worker_environment_ssh_fallback_ports (
   environment_id TEXT NOT NULL,
   position INTEGER NOT NULL CHECK (position >= 0 AND position <= 9),
@@ -2112,8 +2066,6 @@ CREATE TABLE IF NOT EXISTS worker_environment_ssh_fallback_ports (
   FOREIGN KEY (environment_id) REFERENCES worker_environments(environment_id) ON DELETE CASCADE
 ) STRICT;
 
--- Logical sessions own repository intent and accepted artifact references,
--- independently of the worker or rotating transcript session id.
 CREATE TABLE IF NOT EXISTS session_repository_workspaces (
   workspace_id TEXT NOT NULL PRIMARY KEY CHECK (length(workspace_id) = 36),
   agent_id TEXT NOT NULL CHECK (length(agent_id) BETWEEN 1 AND 128),
@@ -2193,8 +2145,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_github_repository_publication_shared_reque
 CREATE UNIQUE INDEX IF NOT EXISTS idx_github_repository_publication_personal_request
   ON github_repository_publication_requests(owner_profile_id, session_id, idempotency_key) WHERE owner_profile_id IS NOT NULL;
 
--- Session placement lives in the shared state database so local admission,
--- worker admission, and environment attachment use one durable authority.
 CREATE TABLE IF NOT EXISTS worker_session_placements (
   session_id TEXT NOT NULL PRIMARY KEY,
   agent_id TEXT NOT NULL,
@@ -2321,9 +2271,6 @@ CREATE INDEX IF NOT EXISTS idx_worker_session_placements_environment
   ON worker_session_placements(environment_id)
   WHERE environment_id IS NOT NULL;
 
--- Planned placement moves retain their exact source CAS and bounded target
--- without widening the stable placement-state vocabulary. The opaque operation
--- id fences stale asynchronous completion; it is correlation, never authority.
 CREATE TABLE IF NOT EXISTS worker_session_placement_moves (
   operation_id TEXT NOT NULL PRIMARY KEY,
   session_id TEXT NOT NULL UNIQUE
@@ -2336,12 +2283,8 @@ CREATE TABLE IF NOT EXISTS worker_session_placement_moves (
   source_owner_epoch INTEGER NOT NULL CHECK (source_owner_epoch >= 1),
   target_kind TEXT NOT NULL CHECK (target_kind IN ('gateway', 'profile', 'device')),
   target_id TEXT,
-  -- Keep these nullable columns constraint-free so lazy ALTER TABLE produces the
-  -- same shape as fresh databases; placement-move code validates their values.
   target_machine_class TEXT,
   target_os TEXT,
-  -- Explicit source abandonment is a durable operator decision. Keep the bit
-  -- bare and nullable so same-version older readers can safely omit it.
   abandon_source INTEGER,
   last_error TEXT,
   created_at_ms INTEGER NOT NULL,
@@ -2356,9 +2299,6 @@ CREATE TABLE IF NOT EXISTS worker_session_placement_moves (
   )
 ) STRICT;
 
--- Worker-visible session RPC authority is persisted against the exact turn
--- claim. The launch descriptor is informative only; Gateway dispatch always
--- revalidates this record and the live placement claim before executing.
 CREATE TABLE IF NOT EXISTS worker_turn_tool_authorities (
   session_id TEXT NOT NULL PRIMARY KEY,
   environment_id TEXT NOT NULL,
@@ -2371,10 +2311,6 @@ CREATE TABLE IF NOT EXISTS worker_turn_tool_authorities (
   FOREIGN KEY (session_id) REFERENCES worker_session_placements(session_id) ON DELETE CASCADE
 ) STRICT;
 
--- Tool-call ids are idempotency keys only within one exact source turn claim.
--- A running operation from another Gateway instance is ambiguous and is never
--- replayed. A persisted random seed separates durable downstream identities
--- from Gateway authentication keys and survives ordinary process restarts.
 CREATE TABLE IF NOT EXISTS worker_session_tool_operations (
   source_session_id TEXT NOT NULL,
   source_claim_id TEXT NOT NULL,
@@ -2393,8 +2329,6 @@ CREATE TABLE IF NOT EXISTS worker_session_tool_operations (
     REFERENCES worker_session_placements(session_id) ON DELETE CASCADE
 ) STRICT;
 
--- Local sandbox execution is a projection of a session-owned managed worktree.
--- No cascade: an older binary must not discard pending edits with a session row.
 CREATE TABLE IF NOT EXISTS local_workspace_projections (
   worktree_id TEXT NOT NULL PRIMARY KEY,
   agent_id TEXT NOT NULL,
@@ -2422,8 +2356,6 @@ CREATE TABLE IF NOT EXISTS local_workspace_projections (
   CHECK ((journal_json IS NULL) = (journal_pack IS NULL))
 ) STRICT;
 
--- The projection owner advances changed nodes and its root in one acceptance.
--- Legacy baseline_json remains only until that owner's resumable conversion.
 CREATE TABLE IF NOT EXISTS local_workspace_manifest_nodes (
   worktree_id TEXT NOT NULL,
   path TEXT NOT NULL,
@@ -2433,8 +2365,6 @@ CREATE TABLE IF NOT EXISTS local_workspace_manifest_nodes (
     REFERENCES local_workspace_projections(worktree_id) ON DELETE CASCADE
 ) STRICT;
 
--- Immutable subtrees and source inventories are shared across projections and revisions.
--- Large JSON packs measured 410k VFS reads/load WITHOUT ROWID versus 10k with rowid.
 CREATE TABLE IF NOT EXISTS local_workspace_tree_packs (
   tree_digest BLOB NOT NULL PRIMARY KEY CHECK (length(tree_digest) = 32),
   records_json TEXT NOT NULL,
@@ -2448,8 +2378,6 @@ CREATE TABLE IF NOT EXISTS local_workspace_source_path_sets (
   sweep_epoch INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 
--- A reconciliation journal is written before managed-worktree mutation. The
--- bounded Git base snapshot repairs any subset left by an interrupted apply.
 CREATE TABLE IF NOT EXISTS worker_workspace_reconciliations (
   session_id TEXT NOT NULL PRIMARY KEY,
   environment_id TEXT NOT NULL,
@@ -2463,8 +2391,6 @@ CREATE TABLE IF NOT EXISTS worker_workspace_reconciliations (
   FOREIGN KEY (session_id) REFERENCES worker_session_placements(session_id) ON DELETE CASCADE
 ) STRICT;
 
--- A completed remote turn is fenced from stale-claim teardown until its
--- workspace result is durably reconciled into the managed worktree.
 CREATE TABLE IF NOT EXISTS worker_workspace_pending_results (
   session_id TEXT NOT NULL PRIMARY KEY,
   environment_id TEXT NOT NULL,
@@ -2482,10 +2408,6 @@ CREATE TABLE IF NOT EXISTS worker_workspace_pending_results (
   FOREIGN KEY (session_id) REFERENCES worker_session_placements(session_id) ON DELETE CASCADE
 ) STRICT;
 
--- GitHub publication intent records the authoritative session worktree. Cloud
--- requests execute only after the exact turn claim's result is accepted locally.
--- Secrets stay in the effective Gateway-owned GitHub profile and never enter
--- this row or the worker protocol.
 CREATE TABLE IF NOT EXISTS github_publication_requests (
   request_id TEXT NOT NULL PRIMARY KEY,
   idempotency_key TEXT NOT NULL,
@@ -2563,7 +2485,6 @@ CREATE TABLE IF NOT EXISTS github_publication_requests (
 CREATE INDEX IF NOT EXISTS idx_github_publication_requests_pending
   ON github_publication_requests(status, updated_at_ms, request_id);
 
--- Personal requests cannot be interpreted or resumed by older shared publishers.
 CREATE TABLE IF NOT EXISTS github_personal_publication_requests (
   request_id TEXT NOT NULL PRIMARY KEY CHECK (length(request_id) = 36),
   owner_profile_id TEXT NOT NULL CHECK (length(owner_profile_id) BETWEEN 1 AND 128),
@@ -2613,8 +2534,6 @@ CREATE INDEX IF NOT EXISTS idx_github_personal_publication_owner_session
 CREATE INDEX IF NOT EXISTS idx_github_personal_publication_pending
   ON github_personal_publication_requests(status, updated_at_ms, request_id);
 
--- Older readers validate both local receipt tables exactly. Their immutable
--- lifecycle binding stays in a first-use companion so those schemas remain readable.
 CREATE TABLE IF NOT EXISTS github_publication_session_lifecycles (
   publication_kind TEXT NOT NULL CHECK (publication_kind IN ('shared', 'personal')),
   request_id TEXT NOT NULL,
@@ -2623,8 +2542,6 @@ CREATE TABLE IF NOT EXISTS github_publication_session_lifecycles (
   PRIMARY KEY (publication_kind, request_id)
 ) STRICT;
 
--- One active, opaque admission credential per worker environment. Plaintext
--- may be retried until delivery acknowledgement but never enters durable state.
 CREATE TABLE IF NOT EXISTS worker_environment_credentials (
   environment_id TEXT NOT NULL PRIMARY KEY,
   credential_hash TEXT NOT NULL UNIQUE,
@@ -2637,8 +2554,6 @@ CREATE TABLE IF NOT EXISTS worker_environment_credentials (
   FOREIGN KEY (environment_id) REFERENCES worker_environments(environment_id) ON DELETE CASCADE
 ) STRICT;
 
--- One durable sequence cursor per attached session owner epoch. The environment
--- binding prevents independent workers with coincident epochs from sharing replay state.
 CREATE TABLE IF NOT EXISTS worker_transcript_commit_heads (
   session_id TEXT NOT NULL,
   run_epoch INTEGER NOT NULL CHECK (run_epoch >= 0),
@@ -2648,8 +2563,6 @@ CREATE TABLE IF NOT EXISTS worker_transcript_commit_heads (
   PRIMARY KEY (session_id, run_epoch)
 ) STRICT;
 
--- Pending rows preserve a claimed request across gateway restarts. Terminal rows
--- cache the exact result returned for deterministic at-least-once replay.
 CREATE TABLE IF NOT EXISTS worker_transcript_commits (
   session_id TEXT NOT NULL,
   run_epoch INTEGER NOT NULL CHECK (run_epoch >= 0),
@@ -2669,8 +2582,6 @@ CREATE TABLE IF NOT EXISTS worker_transcript_commits (
   )
 ) STRICT;
 
--- Pending rows preserve a claimed inference turn across gateway restarts.
--- Terminal rows cache the exact outcome returned for deterministic replay.
 CREATE TABLE IF NOT EXISTS worker_inference_turns (
   session_id TEXT NOT NULL,
   run_epoch INTEGER NOT NULL CHECK (run_epoch >= 0),
@@ -2790,7 +2701,6 @@ CREATE TABLE IF NOT EXISTS user_profile_identities (
   subject TEXT NOT NULL,
   profile_id TEXT NOT NULL,
   canonical_login TEXT,
-  -- Host-scoped verified credit evidence; current profile bindings govern attribution.
   verified_email_json TEXT,
   created_at INTEGER NOT NULL,
   authorization_id TEXT,
@@ -2811,8 +2721,6 @@ CREATE TABLE IF NOT EXISTS outbound_media_provenance (
   created_at_ms INTEGER NOT NULL
 ) STRICT;
 
--- scope_id is non-null because SQLite treats NULLs as distinct in unique indexes/PKs,
--- which would allow duplicate team rows. This PK also avoids a rebuild for identity scope.
 CREATE TABLE IF NOT EXISTS secret_store_entries (
   scope_kind TEXT NOT NULL CHECK (scope_kind IN ('team', 'identity')),
   scope_id TEXT NOT NULL,

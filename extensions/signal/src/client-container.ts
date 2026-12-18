@@ -29,13 +29,9 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_ATTACHMENT_RESPONSE_MAX_BYTES = 1_048_576;
 const SIGNAL_REST_ERROR_RESPONSE_MAX_BYTES = 16 * 1024;
 const SIGNAL_REST_SUCCESS_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
-// Receive envelopes contain metadata only; cap frames, and do not let upgrades block reconnect.
 const WS_MAX_PAYLOAD = 1024 * 1024;
 const WS_HANDSHAKE_MS = 30_000;
 const WS_SHUTDOWN_DRAIN_TIMEOUT_MS = 1_500;
-// Outbound file paths are converted to base64 before posting to the container. Cap
-// reads to the same default the native signal send path uses (8 MiB) so a path to a
-// huge or symlinked file cannot OOM the gateway before encoding.
 const DEFAULT_SIGNAL_CONTAINER_MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const CONTAINER_TEXT_STYLE_MARKERS: Record<string, string> = {
   BOLD: "**",
@@ -78,7 +74,6 @@ type SignalRestDeadline = {
   timeoutMs: () => number;
 };
 
-/** Keep one absolute deadline across headers and every bounded body reader. */
 async function withSignalRestDeadline<T>(
   timeoutMs: number,
   run: (deadline: SignalRestDeadline) => Promise<T>,
@@ -250,8 +245,6 @@ async function containerRestRequest<T = unknown>(
     }
 
     if (!res.ok) {
-      // Bound the error body: signal-cli-rest-api is an untrusted external container,
-      // and a hostile/buggy response must not let an error path buffer an unbounded body.
       let errorText = "";
       try {
         errorText = (
@@ -270,11 +263,6 @@ async function containerRestRequest<T = unknown>(
       throw new Error(`Signal REST ${res.status}: ${errorText || res.statusText}`);
     }
 
-    // Bound the success body under the shared 16 MiB provider cap before JSON.parse so a
-    // malicious/runaway container response cannot OOM the runtime (send/typing/version all
-    // funnel through here). timeoutMs stays a total request+body deadline (localhost
-    // container, 10s default), so a slow-drip body cannot outlive it even while the idle
-    // chunk guard keeps resetting.
     const bytes = await readResponseWithLimit(res, SIGNAL_REST_SUCCESS_RESPONSE_MAX_BYTES, {
       chunkTimeoutMs: bodyIdleTimeoutMs,
       onIdleTimeout: signalRestIdleTimeoutError,
@@ -340,11 +328,6 @@ async function containerFetchAttachment(
   });
 }
 
-/**
- * Stream messages using WebSocket from bbernhard container.
- * The Promise resolves when the connection closes (for any reason).
- * The caller (runSignalLoopAdapter) is responsible for reconnection.
- */
 export async function streamContainerEvents(params: {
   baseUrl: string;
   account?: string;
@@ -409,11 +392,7 @@ export async function streamContainerEvents(params: {
 
     ws.on("open", () => {
       log("[signal-ws] connected");
-      // A network path that dies without a FIN never emits close; the missed pong
-      // ends this stream so the outer loop reconnects. The helper stops on close.
       startWebSocketKeepalive(ws, () => {
-        // Local receive backpressure can leave the peer's pong unread. The
-        // keepalive keeps checking, and resumes enforcement when reads resume.
         if (ws.isPaused) {
           return;
         }
@@ -431,8 +410,6 @@ export async function streamContainerEvents(params: {
         const text = data.toString();
         const envelope = JSON.parse(text) as SignalReceivePayload;
         if (envelope) {
-          // WebSocket callbacks are synchronous. Chain async durable appends so
-          // transport delivery order and receive-handler failures are preserved.
           eventChain = eventChain.then(async () => {
             await params.onEvent(envelope);
           });
@@ -449,13 +426,12 @@ export async function streamContainerEvents(params: {
 
     ws.on("error", (err) => {
       logError(`[signal-ws] error: ${coerceErrorMessage(err)}`);
-      // Don't resolve here - the close event will fire next
     });
 
     ws.on("close", (code, reason) => {
       const reasonStr = reason?.toString() || "no reason";
       log(`[signal-ws] closed (code=${code}, reason=${reasonStr})`);
-      void eventChain.then(resolveOnce, rejectOnce); // Let the outer loop handle reconnection.
+      void eventChain.then(resolveOnce, rejectOnce);
     });
 
     ws.on("ping", () => {
@@ -465,8 +441,6 @@ export async function streamContainerEvents(params: {
     if (params.abortSignal) {
       abortHandler = () => {
         log("[signal-ws] aborted, closing connection");
-        // Arm before close: ws can synchronously flush buffered messages and emit
-        // close, whose final eventChain owns every accepted durable admission.
         shutdownDrainTimer = setTimeout(() => {
           logError(
             "[signal-ws] shutdown timed out draining accepted receive events; messages may be lost",
@@ -484,10 +458,6 @@ export async function streamContainerEvents(params: {
   });
 }
 
-/**
- * Convert local file paths to base64 data URIs for the container REST API.
- * The bbernhard container /v2/send only accepts `base64_attachments` (not file paths).
- */
 async function filesToBase64DataUris(
   filePaths: string[],
   maxAttachmentBytes: number,
@@ -495,15 +465,12 @@ async function filesToBase64DataUris(
   const results: string[] = [];
   let remainingBytes = maxAttachmentBytes;
   for (const filePath of filePaths) {
-    // One send owns one raw-byte budget. A per-file cap would let attachment
-    // count multiply the memory consumed before the container request starts.
     const { buffer } = await readRegularFile({
       filePath,
       maxBytes: remainingBytes,
     });
     remainingBytes -= buffer.byteLength;
     const mime = (await detectMime({ buffer, filePath })) ?? "application/octet-stream";
-    // Signal splits on semicolons; commas and fragments break RFC 2397 attachment data.
     const filename = extractOriginalFilename(filePath).replace(/[,;#]/g, "_");
     const b64 = buffer.toString("base64");
     results.push(`data:${mime};filename=${filename};base64,${b64}`);
@@ -572,17 +539,10 @@ function parseContainerSendTimestamp(raw: unknown): number | undefined {
   return timestamp;
 }
 
-/**
- * Strip the "uuid:" prefix that native signal-cli accepts but the container API rejects.
- */
 function stripUuidPrefix(id: string): string {
   return id.startsWith("uuid:") ? id.slice(5) : id;
 }
 
-/**
- * Convert a group internal_id to the container-expected format.
- * The bbernhard container expects groups as "group.{base64(internal_id)}".
- */
 function formatGroupIdForContainer(groupId: string): string {
   if (groupId.startsWith("group.")) {
     return groupId;
@@ -590,12 +550,6 @@ function formatGroupIdForContainer(groupId: string): string {
   return `group.${Buffer.from(groupId).toString("base64")}`;
 }
 
-/**
- * Drop-in replacement for native signalRpcRequest that translates
- * JSON-RPC method + params into the equivalent container REST API calls.
- * This keeps all container protocol details (uuid: stripping, group ID
- * formatting, base64 attachments, text-style conversion) isolated here.
- */
 export async function containerRpcRequest<T = unknown>(
   method: string,
   params: Record<string, unknown> | undefined,
@@ -638,7 +592,6 @@ export async function containerRpcRequest<T = unknown>(
       }
       const attachments = p.attachments as string[] | undefined;
       if (attachments?.length) {
-        // Container API only accepts base64-encoded attachments, not file paths.
         const maxAttachmentBytes = Math.floor(
           asNonNegativeFiniteNumber(opts.maxAttachmentBytes) ??
             DEFAULT_SIGNAL_CONTAINER_MAX_ATTACHMENT_BYTES,
@@ -707,7 +660,6 @@ export async function containerRpcRequest<T = unknown>(
         opts,
         p.remove ? "DELETE" : "POST",
         {
-          // Container API uses recipient for both DMs and groups.
           recipient: formattedGroupId || recipient || "",
           reaction: (p.emoji as string) ?? "",
           target_author: stripUuidPrefix((p.targetAuthor as string) ?? recipient),

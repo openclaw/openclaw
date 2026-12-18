@@ -93,6 +93,7 @@ export function createHotTailPlan(overrides: Partial<GatewayReloadPlan> = {}): G
     reloadPlugins: false,
     restartChannels: new Set(),
     disposeMcpRuntimes: false,
+    reconcileTailscaleSandbox: false,
     noopPaths: [],
     ...overrides,
   };
@@ -182,7 +183,6 @@ export function createDirectConfigWriteFixture(initialConfig: OpenClawConfig) {
   const ref = createConfigWriteListenerRef();
   const subscribeToWrites: ManagedGatewayConfigReloaderParams["subscribeToWrites"] = (listener) =>
     captureConfigWriteListener(ref)((event) => {
-      // Persist this write before notifying consumers; later writes replace the snapshot.
       snapshot = event.snapshot;
       listener(event);
     });
@@ -324,7 +324,6 @@ export function createManagedReloadAuthFixture(params: {
 }
 
 export function createManagedRestartSequenceConfigs() {
-  // This fixture owns auth inputs throughout asynchronous restart checks.
   vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
   vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", undefined);
   const secret = (id: string) => ({ source: "env" as const, provider: "default", id });

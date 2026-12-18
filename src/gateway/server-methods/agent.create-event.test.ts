@@ -53,14 +53,14 @@ vi.mock("../../agents/prepared-model-runtime.js", async (importOriginal) => {
     ...actual,
     acquireAgentRunPreparedModelRuntime: vi.fn(async (input, options) => {
       preparedRuntimeMocks.acquired(
-        getPreparedModelRuntimeBorrowedSnapshot(options.pluginGeneration),
+        getPreparedModelRuntimeBorrowedSnapshot(options.selectedPluginGeneration),
         preparedRuntimeMocks.releaseDispatch.mock.calls.length,
       );
       return {
         run: <T>(run: () => T): T => run(),
         [Symbol.asyncDispose]: preparedRuntimeMocks.releaseSelected,
         snapshot: input,
-        pluginGeneration: options.pluginGeneration,
+        pluginGeneration: options.selectedPluginGeneration,
       };
     }),
     async loadPublishedGatewayReplyDispatchRuntime({

@@ -57,7 +57,6 @@ export type DiscordE2eNativeMessage = {
 
 type RecordedMessage = DiscordE2eNativeMessage & { deleted?: boolean };
 
-/** A fail-closed observation session, not an owner of the QA lease or SUT Gateway. */
 export function createDiscordE2eRecorder(params: {
   token: string;
   guildId: string;
@@ -109,7 +108,6 @@ export function createDiscordE2eRecorder(params: {
         : isDelete
           ? previous?.author?.id
           : data.user_id;
-      // Do not retain unrelated authors' message content from a shared guild channel.
       if (isMessage && actor(authorId) === "other") {
         continue;
       }
@@ -212,7 +210,6 @@ export function createDiscordE2eRecorder(params: {
                   .parse(packet.d);
                 clearInterval(heartbeat);
                 heartbeat = setInterval(beat, hello.heartbeat_interval);
-                // GUILDS, GUILD_MESSAGES, REACTIONS, TYPING, MESSAGE_CONTENT.
                 send({
                   op: 2,
                   d: {

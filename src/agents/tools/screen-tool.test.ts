@@ -89,31 +89,22 @@ describe("screen tool", () => {
     ).toBe(true);
   });
 
-  it("omits unsupported actions and requires the base UI capability", () => {
+  it("lists GitHub identity settings independent of the requesting Control UI", () => {
     const tool = createScreenTool();
     expect(tool.requiredClientCaps).toEqual([GATEWAY_CLIENT_CAPS.UI_COMMANDS]);
+    expect(createScreenTool({ githubIdentitySettingsAvailable: true }).parameters).toBe(
+      tool.parameters,
+    );
+    expect(createScreenTool({ githubIdentitySettingsAvailable: true }).description).toBe(
+      tool.description,
+    );
     expect(tool.parameters).toMatchObject({
       properties: {
         action: {
           type: "string",
-          enum: expect.arrayContaining(["split_right", "terminal_show", "navigate"]),
+          enum: expect.arrayContaining(["split_right", "navigate", "github_identity_settings"]),
         },
       },
-    });
-    expect(tool.parameters).not.toMatchObject({
-      properties: { action: { enum: expect.arrayContaining(["github_identity_settings"]) } },
-    });
-  });
-
-  it("exposes GitHub identity settings only for a capable Control UI", () => {
-    const tool = createScreenTool({ githubIdentitySettingsAvailable: true });
-    expect(
-      createScreenTool({ agentSessionKey: "other-session", githubIdentitySettingsAvailable: true })
-        .parameters,
-    ).toBe(tool.parameters);
-
-    expect(tool.parameters).toMatchObject({
-      properties: { action: { enum: expect.arrayContaining(["github_identity_settings"]) } },
     });
     expect(tool.description).toContain("github_identity_settings");
   });

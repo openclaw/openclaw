@@ -4,14 +4,11 @@ import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { reclaimDefinitelyStaleFileLock } from "openclaw/plugin-sdk/file-lock";
 import { resolveUserPath } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
-// Doctor enumeration cold-loads this closure; the host engine schema pulls the
-// runtime-sqlite/kysely graph, so its helpers load lazily in the async migration.
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
   legacyStateFileExists,
   type PluginDoctorStateMigration,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-// This doctor closure must stay dependency-light while accepting legacy array-backed objects.
 import { asOptionalObjectRecord as readLegacyObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readDoctorAgentEntries } from "../doctor-agent-config.js";
 import {
@@ -75,7 +72,6 @@ function readMemorySearchLayers(config: unknown, agentId: string): Record<string
   return [
     readAgentMemorySearch(config, agentId),
     readLegacyObjectRecord(readLegacyObjectRecord(cfg?.memory)?.search),
-    // Doctor still inspects the retired root shape to migrate its persisted sidecar path.
     readLegacyObjectRecord(cfg?.memorySearch),
   ].filter((value): value is Record<string, unknown> => value !== undefined);
 }
@@ -152,8 +148,6 @@ async function isCanonicalAgentDatabaseSymlink(params: {
     ]);
     return legacyTarget === canonicalTarget;
   } catch {
-    // Only the exact compatibility alias is known non-legacy state. Any unresolved
-    // target remains visible so Doctor cannot hide data it failed to classify.
     return false;
   }
 }
@@ -181,7 +175,6 @@ async function collectLegacyMemorySidecarSources(params: {
       }
     }
   } catch (error) {
-    // A missing directory means no legacy retry sidecars have been written.
     if (readLegacyObjectRecord(error)?.code !== "ENOENT") {
       throw error;
     }
@@ -197,8 +190,6 @@ async function collectLegacyMemorySidecarSources(params: {
       return;
     }
     seen.add(key);
-    // Most startups have no legacy sidecars. Load the SQLite graph only after
-    // finding a source that needs its canonical database path checked.
     const { resolveOpenClawAgentSqlitePath } = await import("openclaw/plugin-sdk/sqlite-runtime");
     const agentDatabasePath = resolveOpenClawAgentSqlitePath({
       agentId,
@@ -295,7 +286,6 @@ async function preserveLegacyMemorySidecarRetryPath(params: {
   }
   const resolvedSourcePath = path.resolve(params.source.legacyPath);
   const sourceName = path.basename(resolvedSourcePath);
-  // Avoid creating retry-of-retry files on every doctor run.
   if (
     path.dirname(resolvedSourcePath) === path.resolve(params.source.stateDir, "memory") &&
     sourceName.startsWith(`${params.source.agentId}.retry-`) &&
@@ -355,11 +345,6 @@ async function preserveLegacyMemorySidecarRetryPath(params: {
   );
 }
 
-/**
- * List the sidecar files when every persisted byte is absent: the main file is
- * zero bytes and no WAL/journal sidecar holds content. Returns null when any
- * file carries bytes, because WAL frames alone can contain legacy rows.
- */
 async function listEmptyLegacySidecarFiles(legacyPath: string): Promise<string[] | null> {
   const emptyFiles: string[] = [];
   for (const suffix of LEGACY_MEMORY_SIDECAR_SUFFIXES) {
@@ -374,10 +359,6 @@ async function listEmptyLegacySidecarFiles(legacyPath: string): Promise<string[]
       }
       emptyFiles.push(candidate);
     } catch (err: unknown) {
-      // Only ENOENT means the sidecar is genuinely absent (never written or
-      // cleaned up by SQLite).  Other errors (EACCES, EIO, ELOOP, EMFILE)
-      // mean we cannot determine the state — fail closed by treating the
-      // sidecar as non-empty so no legacy data is silently dropped.
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
         return null;
       }
@@ -393,10 +374,6 @@ async function migrateLegacyMemorySidecarSource(params: {
   changes: string[];
   warnings: string[];
 }): Promise<boolean> {
-  // OpenClaw itself can leave a zero-byte placeholder at the legacy sidecar
-  // path while the live index is the per-agent SQLite database. An empty file
-  // holds no legacy rows, so remove it quietly instead of emitting a permanent
-  // self-inflicted "not a legacy memory index" warning.
   const emptySidecarFiles = await listEmptyLegacySidecarFiles(params.source.legacyPath);
   if (emptySidecarFiles) {
     let removedAll = true;
@@ -413,8 +390,6 @@ async function migrateLegacyMemorySidecarSource(params: {
       );
       return false;
     }
-    // Fall through to the regular import path when cleanup fails so the file
-    // is still diagnosed instead of silently ignored.
   }
   const { importLegacyMemorySidecarIndex, LegacyMemoryDerivedRowsConflictError } =
     await import("./doctor-memory-sidecar-import.js");
@@ -458,8 +433,6 @@ async function migrateLegacyMemorySidecarSource(params: {
       });
     } catch (err) {
       if (err instanceof LegacyMemoryDerivedRowsConflictError) {
-        // Every imported table is a derived search index. A same-identity mismatch means the
-        // current per-agent row wins; normal sync rebuilds any rows skipped with the sidecar.
         params.changes.push(
           `Resolved Memory Core legacy memory index conflict for agent ${params.source.agentId} by keeping existing per-agent SQLite rows`,
         );
@@ -532,14 +505,11 @@ export const memorySidecarStateMigration: PluginDoctorStateMigration = {
     for (const source of sources) {
       resources.push({ path: source.agentDatabasePath, kind: "sqlite" });
       for (const sourcePath of await existingLegacySidecarPaths(source.legacyPath)) {
-        // Header-based capture recognizes real SQLite files without opening empty
-        // or malformed legacy placeholders as databases.
         resources.push(
           { path: sourcePath, kind: "file" },
           { path: `${sourcePath}.migrated`, kind: "file" },
         );
       }
-      // Failed imports can preserve a deterministic retry copy in core memory storage.
       for (const name of [
         `${source.agentId}.sqlite`,
         `${source.agentId}.retry-${crypto.createHash("sha256").update(path.resolve(source.legacyPath)).digest("hex").slice(0, 12)}.sqlite`,
@@ -573,9 +543,6 @@ export const memorySidecarStateMigration: PluginDoctorStateMigration = {
   async migrateLegacyState(params) {
     const changes: string[] = [];
     const warnings: string[] = [];
-    // Doctor owns exclusive maintenance; automatic paths still report before removal.
-    // Only already archived sources are eligible; fresh imports wait for the next
-    // invocation so their shadows are included in its pre-migration backup.
     for (const file of await collectArchivedLegacyReindexFilesForDoctor(params)) {
       try {
         console.warn("Removing retired Memory Core legacy reindex shadow:", file);
@@ -621,7 +588,6 @@ export const memorySidecarStateMigration: PluginDoctorStateMigration = {
         });
       }
     }
-    // These indexes are derived; failed imports retain their sources for a later repair.
     return {
       changes,
       warnings,
@@ -661,8 +627,6 @@ async function collectRetiredQmdWorkspaceHomes(stateDir: string): Promise<string
   });
   const homes: string[] = [];
   for (const entry of entries) {
-    // OpenClaw and standalone QMD wrote the same layout without an ownership
-    // marker. Only an empty directory is safe to retire; unreadable homes stay.
     const children = await fs.readdir(entry.path).catch(() => undefined);
     if (children?.length === 0) {
       homes.push(entry.path);
@@ -680,7 +644,6 @@ function createQmdRetirementMigration(kind: "workspace" | "locks"): PluginDoctor
       : "memory-core-qmd-file-locks-to-sqlite-leases",
     label: workspace ? "Memory Core retired QMD workspaces" : "Memory Core retired QMD file locks",
     ...(workspace ? { doctorOnly: true } : {}),
-    // Retirement removes only empty directories or disposable stale coordination locks.
     collectBackupResources: () => [],
     async detectLegacyState(params) {
       const paths = await collect(params.stateDir);
@@ -700,7 +663,6 @@ function createQmdRetirementMigration(kind: "workspace" | "locks"): PluginDoctor
       for (const filePath of await collect(params.stateDir)) {
         try {
           if (workspace) {
-            // Do not remove files added after detection by a standalone QMD process.
             await fs.rmdir(filePath);
             changes.push(`Removed empty retired Memory Core QMD workspace: ${filePath}`);
           } else {

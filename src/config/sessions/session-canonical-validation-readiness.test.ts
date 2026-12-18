@@ -168,7 +168,6 @@ it.each(["unchanged", "pending edit", "replacement", "revoked", "unregistered"] 
         { env: { ...process.env, ...state.env }, encoding: "utf8", timeout: 30_000 },
       );
       expect(result.status, result.stderr).toBe(0);
-      // Pending canonical rows retain integrity proof; replacement or revocation loses only main's.
       expect(JSON.parse(result.stdout)).toEqual({
         workers: change === "unchanged" ? 0 : 1,
         integrityReceipts:
@@ -288,7 +287,6 @@ it.each([false, true])(
       database.db.prepare("VACUUM INTO ?").run(copiedPath);
       if (invalid) {
         using imported = new DatabaseSync(copiedPath);
-        // Untrusted copied derived state cannot certify its own source contents.
         imported.exec(
           "UPDATE session_nodes SET parent_session_key = 'agent:main:changed' WHERE session_key = 'agent:main:pending-0'",
         );
@@ -382,7 +380,6 @@ it("shares active runtime certification without retaining success or failure", a
       resume = undefined;
       await Promise.all(pending);
       expect(hasPendingCanonicalSessionValidation(database)).toBe(false);
-      // One shared drain seeds revoked admission, then certifies its rows.
       expect(jobs).toHaveBeenCalledTimes(2);
       dirty();
       await certifySessionCanonicalValidationPending(options);
