@@ -36,7 +36,7 @@ on:
         default: ""
         type: string
       profile:
-        description: QA Lab profile to run
+        description: Runtime-pack profile (not used by source or tooling lanes)
         required: false
         default: diagnostic
         type: choice
@@ -46,7 +46,7 @@ on:
           - soak
           - release
       repeat:
-        description: Repeat count for non-profiled QA Lab runs
+        description: Repeat count for runtime and source lanes
         required: false
         default: "3"
         type: string
@@ -61,7 +61,7 @@ on:
         default: false
         type: boolean
       fail_on_regression:
-        description: Fail the workflow when QA Lab exits non-zero
+        description: Gate runtime-pack regressions; source comparisons remain advisory
         required: false
         default: false
         type: boolean
@@ -109,6 +109,8 @@ jobs:
         env:
           SELECTED_LANE: ${{ inputs.lane }}
           PUBLISH_REPORTS: ${{ inputs.publish_reports }}
+          LIVE_REQUESTED: ${{ inputs.live_openai_candidate }}
+          DEEP_PROFILE: ${{ inputs.deep_profile }}
         shell: bash
         run: |
           set -euo pipefail
@@ -116,6 +118,14 @@ jobs:
             mock-provider|mock-deep-profile|live-openai-candidate|source)
               if [[ "$PUBLISH_REPORTS" == true ]]; then
                 echo "::error::QA subset lanes are artifact-only; set publish_reports=false or select lane=runtime to publish reports."
+                exit 1
+              fi
+              if [[ "${LIVE_REQUESTED:-false}" == true && "$SELECTED_LANE" != live-openai-candidate ]]; then
+                echo "::error::This subset does not run live turns; select lane=runtime or lane=live-openai-candidate."
+                exit 1
+              fi
+              if [[ "${DEEP_PROFILE:-false}" == true && "$SELECTED_LANE" != mock-deep-profile ]]; then
+                echo "::error::This subset does not run deep profiling; select lane=runtime or lane=mock-deep-profile."
                 exit 1
               fi
               ;;

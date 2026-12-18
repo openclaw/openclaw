@@ -13,7 +13,7 @@ const { values, tokens } = parseArgs({
     "target-root": { type: "string" },
     "output-dir": { type: "string" },
     profile: { type: "string", default: "smoke" },
-    repeat: { type: "string", default: "1" },
+    repeat: { type: "string" },
     lane: { type: "string", default: "mock-provider" },
     gate: { type: "boolean", default: false },
     model: { type: "string" },
@@ -39,18 +39,23 @@ if (values.help) {
   }
   await runQaPerformanceBenchmark(benchmarkLane, nativeArgs);
 } else {
+  if (values.lane === "source") {
+    const unsupported = tokens.find(
+      (token) => token.kind === "option" && (token.name === "profile" || token.name === "gate"),
+    );
+    if (unsupported?.kind === "option") {
+      throw new Error(
+        `source lane does not accept --${unsupported.name}; source comparisons remain advisory`,
+      );
+    }
+  }
   if (nativeArgs.length > 0) {
     throw new Error("arguments after -- require a benchmark lane");
   }
   if (!values["target-root"] || !values["output-dir"]) {
     throw new Error("--target-root and --output-dir are required");
   }
-  const { QA_PERFORMANCE_PROFILES } = await import("./performance-contract.js");
-  const profile = QA_PERFORMANCE_PROFILES.find((candidate) => candidate === values.profile);
-  if (!profile) {
-    throw new Error("unknown performance profile");
-  }
-  const repeat = Number(values.repeat);
+  const repeat = Number(values.repeat ?? (values.lane === "source" ? "3" : "1"));
   if (!Number.isSafeInteger(repeat) || repeat < 1 || repeat > 100) {
     throw new Error("--repeat must be an integer from 1 to 100");
   }
@@ -70,6 +75,11 @@ if (values.help) {
     });
     process.exitCode = report.status === "pass" ? 0 : 1;
   } else if (runtimeLane) {
+    const { QA_PERFORMANCE_PROFILES } = await import("./performance-contract.js");
+    const profile = QA_PERFORMANCE_PROFILES.find((candidate) => candidate === values.profile);
+    if (!profile) {
+      throw new Error("unknown performance profile");
+    }
     const { runQaPerformance } = await import("./performance-runner.js");
     const report = await runQaPerformance({
       targetRoot: path.resolve(values["target-root"]),

@@ -286,7 +286,7 @@ for (const hangup of [false, true]) {
           ? `export async function runQaGatewayBenchmark() {
           await new Promise(resolve => {
             const timer = setTimeout(() => { process.exitCode = 1; resolve(); }, 1000);
-            process.once("SIGHUP", () => { clearTimeout(timer); console.log("QA_NATIVE_PRIMITIVE_OK"); resolve(); });
+            process.once("SIGTERM", () => { clearTimeout(timer); console.log("QA_NATIVE_PRIMITIVE_OK"); resolve(); });
             process.kill(process.ppid, "SIGHUP");
           });
         }`
@@ -345,3 +345,55 @@ it.each(["target-root", "output-dir"])(
     expect(result.stderr).toContain(`--${name} applies only to runtime/source lanes`);
   },
 );
+
+it.each(["profile", "gate"])("rejects unsupported source-lane configuration --%s", (name) => {
+  const root = tempDirs.make("qa-source-cli-contract-");
+  const output = path.join(root, "output");
+  const result = spawnSync(
+    testNodeExecPath,
+    [
+      "--import",
+      path.resolve("scripts/tsx.mjs"),
+      path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+      "--lane",
+      "source",
+      "--target-root",
+      root,
+      "--output-dir",
+      output,
+      "--model",
+      "fixture-model",
+      `--${name}`,
+      ...(name === "profile" ? ["smoke"] : []),
+    ],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`source lane does not accept --${name}`);
+  expect(existsSync(output)).toBe(false);
+});
+
+it("preserves three samples when the source CLI omits repeat", () => {
+  const root = tempDirs.make("qa-source-repeat-");
+  const output = path.join(root, "output");
+  const result = spawnSync(
+    testNodeExecPath,
+    [
+      "--import",
+      path.resolve("scripts/tsx.mjs"),
+      path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+      "--lane",
+      "source",
+      "--target-root",
+      root,
+      "--output-dir",
+      output,
+      "--model",
+      "fixture-model",
+    ],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  expect(result.status, result.stderr).toBe(1);
+  const report = JSON.parse(readFileSync(path.join(output, "qa-performance.json"), "utf8"));
+  expect(report).toMatchObject({ repeat: 3, status: "fail" });
+});

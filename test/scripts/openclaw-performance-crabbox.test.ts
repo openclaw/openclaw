@@ -501,9 +501,13 @@ collect_diagnostics "$SOURCE" "$DESTINATION" "$SUBTREE"
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Crabbox timing did not bind the expected lease");
   });
-  it.each([false, true])(
-    "runs the trusted native CLI with candidate-only transport (gate=%s)",
-    (gate) => {
+  it.each([
+    { lane: "mock-provider", gate: false },
+    { lane: "mock-provider", gate: true },
+    { lane: "source", gate: true },
+  ])(
+    "runs the trusted native CLI with candidate-only transport ($lane/$gate)",
+    ({ lane, gate }) => {
       const root = tempDirs.make("qa-performance-runner-");
       const bin = join(root, "bin"),
         output = join(root, "output");
@@ -520,13 +524,14 @@ fs.writeFileSync(process.env.CAPTURE,JSON.stringify({args:process.argv.slice(2),
       const result = shell(
         `
 candidate_transport() { printf '{"binary":"candidate-node","prefix":["sudo","-u","openclaw-sut"]}'; }
-run_qa mock-provider "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$GATE" fixture-model
+run_qa "$LANE" "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$GATE" fixture-model
 `,
         {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
           ROOT: root,
           GATE: String(gate),
+          LANE: lane,
           CAPTURE: join(root, "capture.json"),
         },
       );
@@ -544,11 +549,9 @@ run_qa mock-provider "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$G
           "3",
           "--model",
           "fixture-model",
-          "--profile",
-          "release",
-          "--lane",
-          "mock-provider",
-          ...(gate ? ["--gate"] : []),
+          ...(lane === "source"
+            ? ["--lane", "source"]
+            : ["--profile", "release", "--lane", "mock-provider", ...(gate ? ["--gate"] : [])]),
         ],
         transport: { binary: "candidate-node", prefix: ["sudo", "-u", "openclaw-sut"] },
         cwd: join(root, "harness"),

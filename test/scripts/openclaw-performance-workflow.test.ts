@@ -1261,6 +1261,26 @@ printf '%s\\n' \
     },
   );
 
+  posixIt.each([
+    { lane: "mock-provider", live: "true", deep: "false" },
+    { lane: "mock-provider", live: "false", deep: "true" },
+    { lane: "source", live: "true", deep: "false" },
+    { lane: "live-openai-candidate", live: "false", deep: "true" },
+  ])("rejects incompatible subset toggles ($lane/$live/$deep)", ({ lane, live, deep }) => {
+    const run = findStep("Admit selected QA subset", "resolve_target").run!;
+    const result = runWorkflowCommand("bash", ["-c", run], {
+      env: {
+        ...process.env,
+        SELECTED_LANE: lane,
+        PUBLISH_REPORTS: "false",
+        LIVE_REQUESTED: live,
+        DEEP_PROFILE: deep,
+      },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("select lane=runtime");
+  });
+
   it("selects co-versioned QA lanes without evaluator overrides", () => {
     const workflow = readWorkflow();
     const inputs = workflow.on?.workflow_dispatch?.inputs ?? {};

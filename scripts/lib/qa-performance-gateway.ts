@@ -3622,6 +3622,7 @@ async function runBenchmarkSamples(params: {
   onProgress?: (message: string) => void;
   options: CliOptions;
   runSample?: typeof runGatewaySample;
+  signal?: AbortSignal;
 }): Promise<{
   runs: BenchmarkRun[];
   warmupRuns: BenchmarkRun[];
@@ -3634,7 +3635,7 @@ async function runBenchmarkSamples(params: {
   const total = params.options.runs + params.options.warmup;
   for (let index = 0; index < total; index += 1) {
     const deadlineAt = now() + params.options.timeoutMs;
-    const attempt = await runSample({ ...params.options, deadlineAt });
+    const attempt = await runSample({ ...params.options, deadlineAt, signal: params.signal });
     if (attempt.status === "control-ui") {
       throw new Error("Control UI runs use their fixed-duration report");
     }
@@ -3676,132 +3677,145 @@ async function runGatewayBenchmark(argv: string[], memoryCaps: boolean): Promise
       "gateway-memory-caps requires a Control UI workload with --gateway-memory-gib",
     );
   }
-  if (options.controlUiLoad) {
-    if (process.versions.bun) {
-      throw new CliArgumentError(
-        "Control UI load requires a Node controller; select Bun with --gateway-runtime",
-      );
+  const controller = new AbortController();
+  const cancel = () =>
+    controller.abort(
+      new Error(
+        options.controlUiLoad
+          ? "Control UI benchmark interrupted"
+          : "Gateway benchmark interrupted",
+      ),
+    );
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
+  try {
+    if (options.controlUiLoad) {
+      if (process.versions.bun) {
+        throw new CliArgumentError(
+          "Control UI load requires a Node controller; select Bun with --gateway-runtime",
+        );
+      }
+      const attempt = await runGatewaySample({
+        ...options,
+        deadlineAt: performance.now() + options.timeoutMs,
+        signal: controller.signal,
+      });
+      const payload = {
+        schemaVersion: 1,
+        generatedAt: new Date().toISOString(),
+        gatewayRuntime: options.gatewayRuntime,
+        gatewayCpus: options.gatewayCpus,
+        cache: {
+          policy: "explicit-retained-directory",
+          transpilerCache: options.controlUiLoad.transpilerCache,
+        },
+        ...attempt,
+      };
+      const json = `${JSON.stringify(payload, null, 2)}\n`;
+      if (options.output) {
+        mkdirSync(path.dirname(options.output), { recursive: true });
+        writeFileSync(options.output, json);
+      }
+      if (options.json || !options.output) {
+        console.log(json);
+      }
+      if (attempt.status !== "control-ui" || !attempt.run.valid || attempt.errors.length > 0) {
+        throw new Error("Control UI load failed; inspect retained report");
+      }
+      return;
     }
-    const controller = new AbortController();
-    const cancel = () => controller.abort(new Error("Control UI benchmark interrupted"));
-    process.on("SIGINT", cancel);
-    process.on("SIGTERM", cancel);
-    const attempt = await runGatewaySample({
-      ...options,
-      deadlineAt: performance.now() + options.timeoutMs,
+    const { runs, warmupRuns, failedAttempt } = await runBenchmarkSamples({
+      onProgress: console.error,
+      options,
       signal: controller.signal,
-    }).finally(() => {
-      process.off("SIGINT", cancel);
-      process.off("SIGTERM", cancel);
     });
     const payload = {
-      schemaVersion: 1,
+      agentCount: options.agentCount,
+      databaseEngine: options.postgres ? "postgres" : "sqlite",
+      browserHistoryMessages: options.browserHistoryMessages,
+      browserSessionClicks: options.browserSessionClicks,
+      cadenceMs: options.cadenceMs,
+      concurrency: options.concurrency,
+      durationMs: options.durationMs,
+      startBarrier: options.startBarrier,
+      controlPlane: options.controlPlane,
+      historyMessages: options.historyMessages,
+      historyMessageChars: options.historyMessageChars,
+      diagnosticsTimeline: options.diagnosticsTimeline,
+      entry:
+        failedAttempt && options.activitySummaryDiagnostics
+          ? "[omitted in activity-summary diagnostics mode]"
+          : options.entry,
       generatedAt: new Date().toISOString(),
-      gatewayRuntime: options.gatewayRuntime,
-      gatewayCpus: options.gatewayCpus,
-      cache: {
-        policy: "explicit-retained-directory",
-        transpilerCache: options.controlUiLoad.transpilerCache,
+      historyBurst: options.historyBurst,
+      historyClients: options.historyClients,
+      mode:
+        options.provider === "openai"
+          ? "live-openai-agent"
+          : options.activitySummaryDiagnostics
+            ? "mock-activity-summary-diagnostics"
+            : "mock-streaming-agent",
+      provider: options.provider,
+      pluginCount: options.pluginCount,
+      probeWorkload: {
+        mode: options.probeRounds === undefined ? "adaptive" : "fixed-rounds",
+        samplerRoundsPerRun: options.probeRounds ?? null,
+        historyRequestsPerRun:
+          options.probeRounds === undefined
+            ? null
+            : options.probeRounds * options.historyClients * options.historyBurst,
+        peakRssSampling: "sampler-rounds-and-final-memory",
       },
-      ...attempt,
+      runs,
+      warmupRuns,
+      ...(failedAttempt ? { failedAttempt } : {}),
+      sessionCount: Math.max(options.sessionCount, options.concurrency),
+      sessionUpdateClients: options.sessionUpdates > 0 ? options.sessionUpdateClients : 0,
+      sessionUpdates: options.sessionUpdates,
+      ...(options.provider === "mock" ? { streamChunkDelayMs: options.streamChunkDelayMs } : {}),
+      effectivePacing:
+        options.provider === "openai"
+          ? { kind: "live-provider" }
+          : options.toolEvents
+            ? { kind: "shell-delay", toolDelayMs: 2000, streamChunkDelayMs: 0 }
+            : { kind: "text-stream", streamChunkDelayMs: options.streamChunkDelayMs },
+      subscribers: options.subscribers,
+      summary: summarizeRuns(runs, options),
+      toolEvents: options.toolEvents,
+      turnsPerSession: options.turnsPerSession,
+      agentWarmupTurns: options.agentWarmupTurns,
+      gatewayCpus: options.gatewayCpus,
+      gatewayRuntime:
+        failedAttempt && options.activitySummaryDiagnostics
+          ? "[omitted in activity-summary diagnostics mode]"
+          : options.gatewayRuntime,
+      visibleObserver: options.visibleObserver,
+      workspaceFanout: options.workspaceFanout,
     };
-    const json = `${JSON.stringify(payload, null, 2)}\n`;
     if (options.output) {
       mkdirSync(path.dirname(options.output), { recursive: true });
-      writeFileSync(options.output, json);
+      writeFileSync(
+        options.output,
+        `${redactLiveBenchmarkText(JSON.stringify(payload, null, 2))}\n`,
+      );
     }
     if (options.json || !options.output) {
-      console.log(json);
+      console.log(redactLiveBenchmarkText(JSON.stringify(payload, null, 2)));
     }
-    if (attempt.status !== "control-ui" || !attempt.run.valid || attempt.errors.length > 0) {
-      throw new Error("Control UI load failed; inspect retained report");
+    if (failedAttempt) {
+      throw new Error(
+        `Benchmark ${failedAttempt.phase} attempt ${failedAttempt.index} failed: ${failedAttempt.errors.map((failure) => `${failure.phase}: ${failure.error}`).join("\n")}`,
+      );
     }
-    return;
-  }
-  const { runs, warmupRuns, failedAttempt } = await runBenchmarkSamples({
-    onProgress: console.error,
-    options,
-  });
-  const payload = {
-    agentCount: options.agentCount,
-    databaseEngine: options.postgres ? "postgres" : "sqlite",
-    browserHistoryMessages: options.browserHistoryMessages,
-    browserSessionClicks: options.browserSessionClicks,
-    cadenceMs: options.cadenceMs,
-    concurrency: options.concurrency,
-    durationMs: options.durationMs,
-    startBarrier: options.startBarrier,
-    controlPlane: options.controlPlane,
-    historyMessages: options.historyMessages,
-    historyMessageChars: options.historyMessageChars,
-    diagnosticsTimeline: options.diagnosticsTimeline,
-    entry:
-      failedAttempt && options.activitySummaryDiagnostics
-        ? "[omitted in activity-summary diagnostics mode]"
-        : options.entry,
-    generatedAt: new Date().toISOString(),
-    historyBurst: options.historyBurst,
-    historyClients: options.historyClients,
-    mode:
-      options.provider === "openai"
-        ? "live-openai-agent"
-        : options.activitySummaryDiagnostics
-          ? "mock-activity-summary-diagnostics"
-          : "mock-streaming-agent",
-    provider: options.provider,
-    pluginCount: options.pluginCount,
-    probeWorkload: {
-      mode: options.probeRounds === undefined ? "adaptive" : "fixed-rounds",
-      samplerRoundsPerRun: options.probeRounds ?? null,
-      historyRequestsPerRun:
-        options.probeRounds === undefined
-          ? null
-          : options.probeRounds * options.historyClients * options.historyBurst,
-      peakRssSampling: "sampler-rounds-and-final-memory",
-    },
-    runs,
-    warmupRuns,
-    ...(failedAttempt ? { failedAttempt } : {}),
-    sessionCount: Math.max(options.sessionCount, options.concurrency),
-    sessionUpdateClients: options.sessionUpdates > 0 ? options.sessionUpdateClients : 0,
-    sessionUpdates: options.sessionUpdates,
-    ...(options.provider === "mock" ? { streamChunkDelayMs: options.streamChunkDelayMs } : {}),
-    effectivePacing:
-      options.provider === "openai"
-        ? { kind: "live-provider" }
-        : options.toolEvents
-          ? { kind: "shell-delay", toolDelayMs: 2000, streamChunkDelayMs: 0 }
-          : { kind: "text-stream", streamChunkDelayMs: options.streamChunkDelayMs },
-    subscribers: options.subscribers,
-    summary: summarizeRuns(runs, options),
-    toolEvents: options.toolEvents,
-    turnsPerSession: options.turnsPerSession,
-    agentWarmupTurns: options.agentWarmupTurns,
-    gatewayCpus: options.gatewayCpus,
-    gatewayRuntime:
-      failedAttempt && options.activitySummaryDiagnostics
-        ? "[omitted in activity-summary diagnostics mode]"
-        : options.gatewayRuntime,
-    visibleObserver: options.visibleObserver,
-    workspaceFanout: options.workspaceFanout,
-  };
-  if (options.output) {
-    mkdirSync(path.dirname(options.output), { recursive: true });
-    writeFileSync(options.output, `${redactLiveBenchmarkText(JSON.stringify(payload, null, 2))}\n`);
-  }
-  if (options.json || !options.output) {
-    console.log(redactLiveBenchmarkText(JSON.stringify(payload, null, 2)));
-  }
-  if (failedAttempt) {
-    throw new Error(
-      `Benchmark ${failedAttempt.phase} attempt ${failedAttempt.index} failed: ${failedAttempt.errors.map((failure) => `${failure.phase}: ${failure.error}`).join("\n")}`,
-    );
-  }
-  if (options.provider === "openai" && runs.some((run) => !liveRunPassed(run, options))) {
-    throw new Error("Live benchmark functional verification failed; inspect the retained result");
-  }
-  if (payload.summary.budgetViolations.length > 0) {
-    throw new Error(payload.summary.budgetViolations.join("\n"));
+    if (options.provider === "openai" && runs.some((run) => !liveRunPassed(run, options))) {
+      throw new Error("Live benchmark functional verification failed; inspect the retained result");
+    }
+    if (payload.summary.budgetViolations.length > 0) {
+      throw new Error(payload.summary.budgetViolations.join("\n"));
+    }
+  } finally {
+    process.off("SIGINT", cancel);
+    process.off("SIGTERM", cancel);
   }
 }
 

@@ -22,7 +22,7 @@ pnpm perf:qa --lane gateway-concurrency -- --entry dist/entry.js --runs 1
 pnpm perf:qa --lane node-cache-diagnostics -- --output .artifacts/cache-diagnostics --run-attempt 1
 ```
 
-The workflow uses `lane=runtime` for the default product pack, or an explicit QA lane for a subset. There is no backend selector. Use `--gate` to make measured threshold regressions blocking. Correctness, missing selected measurements, failed setup, and unconfirmed cleanup always fail.
+The workflow uses `lane=runtime` for the default product pack, or an explicit QA lane for a subset. There is no backend selector. Profiles and `--gate` apply only to runtime lanes. Source probes remain advisory and default to three repeats; they reject `--profile` and `--gate`. Use `--gate` on runtime lanes to make measured threshold regressions blocking. Correctness, missing selected measurements, failed setup, and unconfirmed cleanup always fail.
 
 Gateway workloads use QA Lab's existing owned foreground lifecycle with isolated config, state, ports, process-tree cleanup, and real HTTP/WebSocket readiness. GitHub and Crabbox mock/source runs share the existing separate-user build and execution owner; only workflow-owned controller code runs with GitHub runner privileges. Cold startup measures Gateway launch-to-ready after fixture preparation; warm startup measures stop/relaunch-to-ready. These are not native service-manager timings. No OCM service is installed or changed.
 
