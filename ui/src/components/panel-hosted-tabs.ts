@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import type { PanelTabStripTab } from "./panel-tab-strip-types.ts";
 
 export const PANEL_HOSTED_TABS_CHANGE_EVENT = "openclaw:panel-hosted-tabs-change";
 
@@ -24,6 +25,7 @@ export type PanelHostedTab = {
   favicon?: string | null;
   icon?: JSX.Element;
   title?: string | null;
+  audio?: PanelTabStripTab["audio"];
   statusLabel?: string | null;
   badge?: string | null;
   className?: string;
