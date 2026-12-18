@@ -1,4 +1,3 @@
-/** Captured mailbox batch cleanup and summary bookkeeping. */
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { defaultRuntime } from "../runtime.js";
@@ -13,14 +12,12 @@ import {
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
 
-/** Snapshots aggregate summary sources shared by selection and captured cleanup. */
 export function captureSessionControllerMailboxSummarySources(
   mailbox: SessionControllerMailbox,
 ): FollowupRun[] {
   return [...mailbox.summarySources];
 }
 
-/** Removes only authorized captured sources; reentrant successors keep their summaries. */
 export function detachSessionControllerSummarySources(
   mailbox: Pick<SessionControllerMailbox, "summarySources" | "droppedCount">,
   selectedSource: (source: FollowupRun) => boolean,
@@ -32,10 +29,6 @@ export function detachSessionControllerSummarySources(
   return removed;
 }
 
-/**
- * Applies each captured input before proceeding to the next cancellation effect.
- * A clear requested from inside a turn never selects that turn's own input.
- */
 export function clearSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
   settleSource: (source: FollowupRun) => void,
@@ -93,13 +86,10 @@ export function clearSessionControllerMailbox(
   try {
     if (nextAbort) {
       assertCurrent();
-      // Reentrant enqueues belong to the next generation; the captured one stays live
-      // until this clear has permission to cancel every selected input.
       mailbox.abortController = nextAbort;
     }
     for (const input of inputs) {
       assertCurrent();
-      // Detach only this authorized input. A callback can revoke the rest of the capture.
       removedSummaries += detachSessionControllerSummarySources(
         mailbox,
         (source) => source.controllerInput === input,
@@ -128,7 +118,6 @@ export function clearSessionControllerMailbox(
           }
         }
       } finally {
-        // Cleanup of a committed cancellation keeps its original source custody.
         retireSessionControllerInput(input);
       }
     }

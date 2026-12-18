@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import os from "node:os";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import { ensureCliLiveSessionMemory } from "../agents/cli-runner/cli-live-session-registry.js";
 import {
@@ -14,7 +14,6 @@ import { resolveUpdateHashWorkerCount } from "./worker-pool-sizing.js";
 const PAGE_BYTES = 16 * 1024;
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
-// vm_statistics_data_t counters reported by the simulated macOS kernel.
 const mach = vi.hoisted(() => ({ free: 0, inactive: 0, purgeable: 0 }));
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -75,22 +74,24 @@ const bunVersion = Object.getOwnPropertyDescriptor(process.versions, "bun");
 
 let isMemoryPressureHigh: typeof import("./host-memory.js").isMemoryPressureHigh;
 let readProcessMemory: typeof import("./host-memory.js").readProcessMemory;
+let readProcessMemoryLimitBytes: typeof import("./host-memory.js").readProcessMemoryLimitBytes;
+let processAvailableMemorySpy: MockInstance<() => number>;
+let osFreeMemorySpy: MockInstance<() => number>;
 
-// A fresh module forgets the cgroup view it mapped for an earlier membership.
 async function loadMemoryPressureCheck() {
   vi.resetModules();
   const hostMemory = await import("./host-memory.js");
   readProcessMemory = hostMemory.readProcessMemory;
+  readProcessMemoryLimitBytes = hostMemory.readProcessMemoryLimitBytes;
   return hostMemory.isMemoryPressureHigh;
 }
 
 beforeEach(async () => {
   isMemoryPressureHigh = await loadMemoryPressureCheck();
-  // Bun on macOS: availableMemory() equals freemem() and constrainedMemory() is physical RAM.
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   Object.defineProperty(process.versions, "bun", { configurable: true, value: "1.4.4" });
-  vi.spyOn(process, "availableMemory").mockReturnValue(512 * MiB);
-  vi.spyOn(os, "freemem").mockReturnValue(512 * MiB);
+  processAvailableMemorySpy = vi.spyOn(process, "availableMemory").mockReturnValue(512 * MiB);
+  osFreeMemorySpy = vi.spyOn(os, "freemem").mockReturnValue(512 * MiB);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(48 * GiB);
 });
 
@@ -193,7 +194,6 @@ it.each([
   Object.defineProperty(process.versions, "bun", { configurable: true, value: sample.bun });
   vi.spyOn(process, "constrainedMemory").mockReturnValue(sample.limit);
   vi.spyOn(process, "availableMemory").mockReturnValue(sample.available ?? GiB);
-  // Node/Linux os.freemem() exposes MemAvailable, including reclaimable pages, not MemFree.
   vi.spyOn(os, "freemem").mockReturnValue(sample.free ?? 200 * MiB);
   vi.spyOn(os, "totalmem").mockReturnValue(sample.total ?? 353 * MiB);
 
@@ -218,7 +218,6 @@ it.each([0, 1000])("tracks sibling pressure with native leaf limit %i", (leafLim
     [`${parent}/memory.stat`, "inactive_file 200"],
   ]);
   mockCgroupFiles(files);
-  // The intermediate service controller is unreadable. The next visible ancestor still counts.
   expect(isMemoryPressureHigh()).toBe(false);
   files.set(`${parent}/memory.current`, "1799");
   expect(isMemoryPressureHigh()).toBe(false);
@@ -233,6 +232,33 @@ it.each([0, 1000])("tracks sibling pressure with native leaf limit %i", (leafLim
   files.set(`${parent}/memory.current`, "1800");
   files.set("/proc/self/cgroup", "0::/");
   expect(isMemoryPressureHigh()).toBe(false);
+});
+
+it.each(["/", "/pod"])("reads inherited limits without sampling working sets under %s", (root) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(8192);
+  const parent = "/sys/fs/cgroup/slice";
+  const leaf = `${parent}/service`;
+  const files = new Map([
+    ["/proc/self/cgroup", `0::${root === "/" ? "" : root}/slice/service`],
+    ["/proc/self/mountinfo", `30 1 0:27 ${root} /sys/fs/cgroup rw - cgroup2 cgroup rw`],
+    [`${leaf}/memory.max`, "4096"],
+    [`${parent}/memory.max`, "2048"],
+    [`${parent}/memory.high`, "max"],
+  ]);
+  const reads = mockCgroupFiles(files);
+
+  expect(readProcessMemoryLimitBytes()).toBe(2048);
+  files.set(`${parent}/memory.high`, "1024");
+  expect(readProcessMemoryLimitBytes()).toBe(1024);
+  files.set(`${leaf}/memory.max`, "512");
+  expect(readProcessMemoryLimitBytes()).toBe(512);
+  expect(processAvailableMemorySpy).not.toHaveBeenCalled();
+  expect(osFreeMemorySpy).not.toHaveBeenCalled();
+  expect(reads.mock.calls.some(([file]) => /\/memory\.(?:current|stat)$/u.test(String(file)))).toBe(
+    false,
+  );
 });
 
 it.each(["/", "/pod"])(
@@ -258,7 +284,6 @@ it.each(["/", "/pod"])(
     mockCgroupFiles(files);
     expect(readProcessMemory()).toEqual({ limitBytes: 2000, availableBytes: 600 });
 
-    // The leaf has the lower cap, but siblings leave less headroom in the parent.
     files.set(`${leaf}/memory.max`, "1000");
     expect(readProcessMemory()).toEqual({ limitBytes: 1000, availableBytes: 600 });
     files.set(`${parent}/memory.stat`, "inactive_file 200");
@@ -521,7 +546,6 @@ it.each(["/", "/pod"])(
     delete (process.versions as { bun?: string }).bun;
     vi.spyOn(os, "freemem").mockReturnValue(8 * GiB);
     vi.spyOn(os, "totalmem").mockReturnValue(16 * GiB);
-    // libuv's raw reading of the same leaf: the limit minus a charge that includes page cache.
     vi.spyOn(process, "constrainedMemory").mockReturnValue(GiB);
     vi.spyOn(process, "availableMemory").mockReturnValue(4 * MiB);
     const leaf = "/sys/fs/cgroup/service";
@@ -538,12 +562,10 @@ it.each(["/", "/pod"])(
     expect(readProcessMemory()).toEqual({ limitBytes: GiB, availableBytes: 984 * MiB });
     expect(isMemoryPressureHigh()).toBe(false);
 
-    // Anonymous memory holds the same charge.
     files.set(stat, `anon ${1000 * MiB}\nfile ${20 * MiB}\ninactive_file ${10 * MiB}\n`);
     expect(readProcessMemory().availableBytes).toBe(14 * MiB);
     expect(isMemoryPressureHigh()).toBe(true);
 
-    // Above memory.high the working set still exceeds the limit; no cache credit is added to 0.
     files.set(`${leaf}/memory.high`, String(512 * MiB));
     files.set(`${leaf}/memory.current`, String(768 * MiB));
     files.set(stat, `anon ${640 * MiB}\nfile ${128 * MiB}\ninactive_file ${128 * MiB}\n`);

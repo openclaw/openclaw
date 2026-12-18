@@ -1,7 +1,6 @@
-// Cookie-sync edits the native app has not confirmed yet, kept across page visits.
 import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
 
-export type CookieSyncEdits = {
+type CookieSyncEdits = {
   domains: string[] | null;
   targetProfile: { value: string; sent: boolean } | null;
 };
@@ -29,8 +28,6 @@ export function settleCookieSyncEdit(
   if (!edits || edits[key] !== edit) {
     return;
   }
-  // Completion belongs to this exact edit, including Cancel and native normalization.
-  // A newer edit can have the same value and must survive the older reply.
   edits[key] = null;
   if (edits.domains === null && edits.targetProfile === null) {
     pendingCookieSyncEdits.delete(capability);

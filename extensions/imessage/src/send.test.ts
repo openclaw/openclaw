@@ -122,8 +122,6 @@ describe("sendMessageIMessage receipts", () => {
     return run;
   }
 
-  // Separate independent contracts so 81 RPC sends and the rejection corpus do not
-  // share one deadline. Each case owns its executable logs and keeps the 30s limit.
   it("scrubs private markers before delivering fenced YAML over real iMessage RPC", async () => {
     const { cfg, deliver, readRequests } = createIMessageOutboundRpcFixture(
       openClawState,
@@ -2040,8 +2038,6 @@ describe("sendMessageIMessage receipts", () => {
       client,
     });
 
-    // Fake timers are intentionally not advanced: entering the polling loop
-    // would leave this awaited send pending and fail the test by timeout.
     expect(result.messageId).toBe("ok");
     expect(result.guid).toBeUndefined();
   });

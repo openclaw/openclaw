@@ -22,6 +22,7 @@ import { defaultRuntime } from "../../runtime.js";
 import * as snapshotBackup from "../../snapshot/database-backup.js";
 import { completeDeletion } from "../../state/agent-deletion-journal.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
+import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../../state/openclaw-agent-db-lease.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { unregisterOpenClawAgentDatabase } from "../../state/openclaw-agent-db-registry.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -137,7 +138,6 @@ it("retires verified migration originals only after a later native update is acc
     expect((await fs.stat(backup)).size).toBeGreaterThan(0);
     const second = state.path("second-update", "native");
     await updateMigrateCommand(second);
-    // Migration alone must not release originals while the supervisor can roll back.
     expect((await fs.stat(backup)).size).toBeGreaterThan(0);
     await updateFinishCommand(second);
     await expect(fs.stat(backup)).rejects.toMatchObject({ code: "ENOENT" });
@@ -194,7 +194,6 @@ it.each(["sqlite", "postgres"] as const)(
           warning: expect.stringContaining("Configure a resolvable PostgreSQL DSN"),
         });
 
-        // Read the physical SQLite ledger, not the same selector that performed the write.
         using db = new DatabaseSync(sqlitePath, { readOnly: true });
         const hasHistory = db
           .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'update_runs'")
@@ -352,7 +351,6 @@ it("migrates retired heartbeat config with its backed-up state only once", async
     await closeOpenClawStateDatabaseAsync();
     {
       using db = new DatabaseSync(databasePath);
-      // Schema 30 changed the scheduler contract, not the schema 29 table layout.
       db.exec(`
           PRAGMA user_version=29;
           UPDATE schema_meta SET schema_version=29 WHERE meta_key='primary';
@@ -511,7 +509,6 @@ it.each(["restored", "failed", "finished", "retried", "absent", "symlink", "unch
       expect(runDoctor).toHaveBeenCalledOnce();
       expect((await readReceipt()).status).toBe(fail ? "failed" : "migrated");
       if (outcome === "finished") {
-        // A receipt from an earlier candidate has no start time: it retires unrecorded.
         const { startedAtMs, deferredInspectionCheckIds, ...legacy } = await readReceipt();
         await fs.writeFile(receiptPath, JSON.stringify(legacy));
         await updateFinishCommand(backupRoot);
@@ -519,7 +516,6 @@ it.each(["restored", "failed", "finished", "retried", "absent", "symlink", "unch
         expect(receipt).toMatchObject({ status: "finished", configFiles: [] });
         await expect(fs.stat(receipt.backup.directory)).rejects.toMatchObject({ code: "ENOENT" });
         expect(listUpdateRuns({}, { env: state.env })).toEqual([]);
-        // With it, the run starts at migration, and a retried finish keeps the one record.
         await fs.writeFile(
           receiptPath,
           JSON.stringify({ ...receipt, startedAtMs, deferredInspectionCheckIds }),
@@ -672,6 +668,29 @@ it("refuses a future database before capture or Doctor mutation", async () => {
   });
 });
 
+it.each(["main", "beta"])(
+  "refuses a corrupt %s agent with its recover hint before capture or Doctor mutation",
+  async (agentId) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentPath =
+        agentId === "main"
+          ? path.join(state.agentDir(), "openclaw-agent.sqlite")
+          : openOpenClawAgentDatabase({ agentId, env: state.env }).path;
+      openOpenClawAgentDatabase({ agentId, path: agentPath, env: state.env });
+      await closeOpenClawAgentDatabasesAsync(state.stateDir);
+      invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(agentPath);
+      await fs.writeFile(agentPath, Buffer.alloc(4096, "X"));
+      const doctorRun = vi.spyOn(doctor, "runDoctorHealthFlow");
+      const backupRoot = state.path("corrupt-recovery");
+      await expect(updateMigrateCommand(backupRoot)).rejects.toThrow(
+        `--session-sqlite-agent ${agentId}`,
+      );
+      expect(doctorRun).not.toHaveBeenCalled();
+      await expect(fs.stat(`${backupRoot}.receipt.json`)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+  },
+);
+
 it.each([false, true])(
   "retires server captures before removing supervised backups (cleanup fails: %s)",
   async (failCleanup) => {
@@ -685,7 +704,6 @@ it.each([false, true])(
       );
       const manifest =
         '{"carrier":"postgres-schema","schema":"restore_11111111111111111111111111111111"}';
-      // The backup owner supplies server-capture entries; migrate persists the real receipt.
       vi.spyOn(databaseBackup, "createUpdateDatabaseBackup").mockImplementation(async () => {
         for (const exported of exportDirectories) {
           await fs.mkdir(exported, { recursive: true });
@@ -743,7 +761,6 @@ it.each([false, true])(
         expect.objectContaining({ status: "finished", receipt: `${backupRoot}.receipt.json` }),
       );
       expect(output.mock.lastCall?.[0]).not.toHaveProperty("warning");
-      // Finished receipts also retry after their manifests have already been removed.
       await updateFinishCommand(backupRoot);
       expect(discard).toHaveBeenCalledTimes(failCleanup ? 2 : 1);
       expect(output.mock.lastCall?.[0]).not.toHaveProperty("warning");

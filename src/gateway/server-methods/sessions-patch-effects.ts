@@ -14,7 +14,6 @@ import type { GroupAdmissionResult } from "./sessions-patch-types.js";
 import { sessionLog } from "./sessions-shared.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/** Publish committed patch effects even when active-runtime application later reports an error. */
 export async function publishSessionPatchEffects(params: {
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
@@ -59,11 +58,18 @@ export async function publishSessionPatchEffects(params: {
         sessionKey: target.canonicalKey,
         ...(target.requestedAgentId ? { agentId: target.requestedAgentId } : {}),
         reason: "patch",
-        ...(target.fullPatch.model !== undefined || target.fullPatch.agentRuntime !== undefined
+        ...(target.fullPatch.model !== undefined ||
+        target.fullPatch.agentRuntime !== undefined ||
+        target.fullPatch.sidebarParentKey !== undefined ||
+        target.fullPatch.sidebarRoot !== undefined ||
+        (entry.$sidebarParentKey && target.fullPatch.archived !== undefined)
           ? { catalogChanged: true }
           : {}),
       },
-      { accessChanged },
+      {
+        accessChanged,
+        ...(target.fullPatch.archived === true ? { rowAlreadyPublished: true } : {}),
+      },
     );
     if (target.accessProgramChange) {
       const { publishSessionPatchAccessProgramNotice } =
@@ -133,7 +139,6 @@ export async function publishSessionPatchEffects(params: {
       timing?.finish();
     }
   }
-  // Repeated archives and sessions without a checkout create no worktree cleanup work.
   return params.targets.some(
     ({ target, entry }) =>
       target.fullPatch.archived === true &&
@@ -142,7 +147,6 @@ export async function publishSessionPatchEffects(params: {
   );
 }
 
-/** Only applied assignments may repair the catalog; detached and status-model no-ops cannot. */
 export function createSessionPatchCategoryRegistration(params: {
   patch: { category?: SessionsPatchParams["category"] };
   context: GatewayRequestContext;

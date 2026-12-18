@@ -21,7 +21,6 @@ const {
 } = cli;
 
 describe("update-cli", () => {
-  // Reuse native reader imports; each request still captures fresh state and admission.
   const inspectionWorkers = createSqliteReadOnlyWorkerScope();
   aroundEach((runTest) => inspectionWorkers.run(runTest));
   afterAll(() => inspectionWorkers.close());
@@ -229,5 +228,24 @@ describe("update-cli", () => {
       expect.objectContaining({ channel: "beta", acceptCapabilities: true }),
     );
     expect(runtime.exit).not.toHaveBeenCalledWith(1);
+  });
+
+  it("does not describe the in-place updater in help", () => {
+    const program = new Command();
+    cli.registerUpdateCli(program);
+    const update = check.requireValue(
+      program.commands.find((command) => command.name() === "update"),
+      "update command",
+    );
+    let help = "";
+    update.configureOutput({
+      writeOut: (str) => {
+        help += str;
+      },
+    });
+    update.outputHelp();
+
+    expect(help).not.toContain("fetches, rebases");
+    expect(help).not.toContain("Skips update if the working directory has uncommitted changes");
   });
 });

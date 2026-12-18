@@ -20,7 +20,6 @@ function ensureAccountCache(accountId?: string | null): Map<string, string | nul
 function setCacheEntry(cache: Map<string, string | null>, key: string, userId: string): void {
   const previous = cache.get(key);
   cache.delete(key);
-  // Keep observed collisions unresolved until eviction; configured aliases still take precedence.
   cache.set(key, previous === undefined || previous === userId ? userId : null);
   pruneMapToMaxSize(cache, DISCORD_DIRECTORY_CACHE_MAX_ENTRIES);
 }

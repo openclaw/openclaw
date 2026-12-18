@@ -1,9 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-/** Manager deadlines exclude only synchronous caller custody/admission checks.
- * The context carries accounting, never authority: every guard still runs, and
- * native I/O, async waits, cleanup, and unrelated inspections keep their clocks.
- */
 export type ServiceInspectionBudget = {
   now: () => number;
   run: <T>(operation: () => T) => T;
@@ -37,7 +33,6 @@ function createServiceInspectionBudget(): ServiceInspectionBudget {
   return budget;
 }
 
-/** Nested inspectors share accounting; independent calls have independent clocks. */
 export function withServiceInspectionBudget<T>(
   operation: (budget: ServiceInspectionBudget) => T,
 ): T {
@@ -45,7 +40,6 @@ export function withServiceInspectionBudget<T>(
   return budget.run(() => operation(budget));
 }
 
-/** Capture at submission, not at connection admission: peers outlive one read. */
 export function getServiceInspectionClock(
   fallback: () => number = () => performance.now(),
 ): () => number {

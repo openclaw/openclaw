@@ -1,16 +1,9 @@
-/**
- * Channel-owned agent tool and prompt helpers.
- * Discovers channel tools, message actions, prompt capabilities, reaction
- * guidance, and weakly-attached channel metadata for wrapped tools.
- */
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { getChannelPlugin, listChannelPlugins } from "../channels/plugins/index.js";
 import {
   type ChannelMessageActionDiscoveryInput,
-  createMessageActionDiscoveryContext,
   type MessageActionDiscoverySteps,
-  resolveMessageActionDiscoveryChannelId,
-  resolveCurrentChannelMessageToolDiscoveryAdapter,
+  resolveCurrentMessageActionDiscoverySteps,
   type PreparedMessageToolCatalog,
 } from "../channels/plugins/message-action-discovery.js";
 import {
@@ -23,6 +16,7 @@ import type {
 } from "../channels/plugins/types.public.js";
 import { normalizeAnyChannelId } from "../channels/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isAccountEnabled } from "../shared/account-enabled.js";
 import { setChannelAgentToolMeta } from "./channel-tool-metadata.js";
 
 export { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
@@ -34,36 +28,22 @@ type ChannelMessageActionDiscoveryParams = Omit<
   preparedMessageToolCatalog?: PreparedMessageToolCatalog;
 };
 
-/**
- * Get the list of supported message actions for a specific channel.
- * Returns an empty array if channel is not found or has no actions configured.
- */
 export function* listChannelSupportedActionsSteps(
   params: ChannelMessageActionDiscoveryParams & { channel?: string },
 ): MessageActionDiscoverySteps<ChannelMessageActionName[]> {
-  const channelId = resolveMessageActionDiscoveryChannelId(params.channel);
-  if (!channelId) {
-    return [];
-  }
-  const pluginActions = resolveCurrentChannelMessageToolDiscoveryAdapter(
-    channelId,
-    params.preparedMessageToolCatalog,
+  const discovered = yield* resolveCurrentMessageActionDiscoverySteps(
+    { ...params, cfg: params.cfg ?? {} },
+    { includeActions: true },
   );
-  if (!pluginActions?.actions) {
-    return [];
-  }
-  const discovered = yield {
-    pluginId: pluginActions.pluginId,
-    actions: pluginActions.actions,
-    context: createMessageActionDiscoveryContext(params),
-    includeActions: true,
-  };
-  return discovered.actions;
+  return discovered?.actions ?? [];
 }
 
 export function listChannelAgentTools(params: { cfg?: OpenClawConfig }): ChannelAgentTool[] {
   const tools: ChannelAgentTool[] = [];
   for (const plugin of listChannelPlugins()) {
+    if (!isAccountEnabled(params.cfg?.channels?.[plugin.id])) {
+      continue;
+    }
     const entry = plugin.agentTools;
     if (!entry) {
       continue;
@@ -79,13 +59,19 @@ export function listChannelAgentTools(params: { cfg?: OpenClawConfig }): Channel
   return tools;
 }
 
-/** Resolve channel-specific message tool hints for system prompt assembly. */
-export function resolveChannelMessageToolHints(params: {
+type ChannelPromptParams = {
   cfg?: OpenClawConfig;
   channel?: string | null;
   accountId?: string | null;
-}): string[] {
+};
+
+function resolveEnabledPromptChannelId(params: ChannelPromptParams) {
   const channelId = normalizeAnyChannelId(params.channel);
+  return channelId && isAccountEnabled(params.cfg?.channels?.[channelId]) ? channelId : undefined;
+}
+
+export function resolveChannelMessageToolHints(params: ChannelPromptParams): string[] {
+  const channelId = resolveEnabledPromptChannelId(params);
   if (!channelId) {
     return [];
   }
@@ -97,13 +83,8 @@ export function resolveChannelMessageToolHints(params: {
   return normalizeStringEntries(resolve({ cfg, accountId: params.accountId }));
 }
 
-/** Resolve channel prompt capabilities, including native approval UI support. */
-export function resolveChannelPromptCapabilities(params: {
-  cfg?: OpenClawConfig;
-  channel?: string | null;
-  accountId?: string | null;
-}): string[] {
-  const channelId = normalizeAnyChannelId(params.channel);
+export function resolveChannelPromptCapabilities(params: ChannelPromptParams): string[] {
+  const channelId = resolveEnabledPromptChannelId(params);
   if (!channelId) {
     return [];
   }
@@ -118,13 +99,10 @@ export function resolveChannelPromptCapabilities(params: {
   return capabilities;
 }
 
-/** Resolve optional channel reaction guidance for assistant replies. */
-export function resolveChannelReactionGuidance(params: {
-  cfg?: OpenClawConfig;
-  channel?: string | null;
-  accountId?: string | null;
-}): { level: "minimal" | "extensive"; channel: string } | undefined {
-  const channelId = normalizeAnyChannelId(params.channel);
+export function resolveChannelReactionGuidance(
+  params: ChannelPromptParams,
+): { level: "minimal" | "extensive"; channel: string } | undefined {
+  const channelId = resolveEnabledPromptChannelId(params);
   if (!channelId) {
     return undefined;
   }

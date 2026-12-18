@@ -1,14 +1,3 @@
-/**
- * Summary-input owner benchmark, with no provider/network or transcript writes.
- * Run from a prepared checkout: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/compaction-serialization-measure.mjs [--module <owner-module>]
- * [--mode timing|allocation] [--turns 64] [--argument-chars 2048]
- * [--result-chars 32768] [--iterations 2000]. Use identical args for base/head.
- * For a >128 MiB history use --turns 2048 --argument-chars 32768
- * --result-chars 32768 --iterations 30. Compare outputHash before timings.
- * Timing runs are untraced; allocation runs include collected objects. GC tails
- * with <1,000 samples are context only. This does not measure Gateway latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -17,6 +6,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -94,12 +84,7 @@ const observer = new PerformanceObserver((list) => {
 observer.observe({ entryTypes: ["gc"] });
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const hostLoadBefore = loadavg();
 const durations = [];
@@ -121,9 +106,7 @@ await nextTurn();
 let allocatedBytes;
 if (values.mode === "allocation") {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const bytes = (node) =>
-    node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-  allocatedBytes = bytes(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 observer.disconnect();

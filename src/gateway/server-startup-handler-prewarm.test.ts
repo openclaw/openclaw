@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as resourceProfile from "../infra/gateway-resource-profile.js";
 import * as hostIo from "../infra/host-io-pressure.js";
 import * as hostMemory from "../infra/host-memory.js";
 import {
@@ -99,7 +100,6 @@ function schedule(options: Partial<PrewarmOptions> = {}) {
 }
 
 async function drainPrewarm() {
-  // Dynamic imports can enqueue another idle timer after the current timer drain.
   do {
     await vi.runAllTimersAsync();
     await vi.dynamicImportSettled();
@@ -238,6 +238,24 @@ function scheduleDependencyPreparation(options: Partial<PrewarmOptions> = {}) {
   return sidecar;
 }
 
+it("leaves optional services cold in lean mode while preserving template preparation", async () => {
+  vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+  mocks.getMemoryCapabilityRegistration.mockReturnValue({ pluginId: "memory-core" });
+
+  const handles = scheduleGatewayPrewarm(prewarmOptions());
+  sidecars.push(...handles);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.dynamicImportSettled();
+
+  expect(handles).toHaveLength(1);
+  expect(mocks.events).toEqual([]);
+  expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+  expect(mocks.prewarmMemorySearchWorker).not.toHaveBeenCalled();
+  expect(mocks.prewarmContextWindowCacheAfterReady).not.toHaveBeenCalled();
+  expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
+  expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
+});
+
 it("retries dependency preparation after startup pressure and a failed idle pass", async () => {
   const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
   mocks.prewarmLocalWorkspaceTemplates.mockRejectedValueOnce(new Error("fixture failure"));
@@ -331,7 +349,6 @@ it("checks memory between dependency template preparations", async () => {
   });
   const handles = scheduleGatewayPrewarm(prewarmOptions());
   sidecars.push(...handles);
-  // A concurrent handler warmup also defers templates, masking the pressure transition.
   await expectDefined(
     handles.find((handle) => handle.name === "handler-prewarm"),
     "handler warmup",

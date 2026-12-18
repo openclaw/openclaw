@@ -1,4 +1,3 @@
-// Public memory host contracts shared by runtime, builtin search, and package consumers.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 export type MemorySource = "memory" | "sessions";
 
@@ -6,13 +5,11 @@ export type MemoryOriginClass = "owner" | "agent" | "untrusted" | "system";
 
 export type MemorySessionKind = "interactive" | "cron" | "heartbeat" | "subagent" | "unknown";
 
-/** Additional memory root, optionally narrowed by a root-relative glob. */
 export type MemoryExtraPath =
   | string
   | {
       path: string;
       pattern?: string;
-      /** Keep matching reference files out of mtime-based temporal decay. */
       evergreen?: boolean;
     };
 
@@ -34,7 +31,6 @@ export type MemorySearchResult = {
   source: MemorySource;
   importance?: number;
   triggers?: string;
-  /** Semicolon-separated stable repository identities lifted from inline annotations. */
   projectKey?: string;
   /** @deprecated Use provenance.originClass. This field is not authoritative for automatic injection. */
   originClass?: string;
@@ -49,7 +45,6 @@ export type MemoryCliSearchResult = {
   action?: string;
 };
 
-/** Indexed-memory search response shared by the Gateway and browser presentation. */
 export type MemorySearchResponse = MemoryCliSearchResult & {
   agentId: string;
   provider: string;
@@ -61,8 +56,7 @@ export type MemoryCliSearchOutcome =
   | { agentId: string; status: "disabled" }
   | { agentId: string; status: "failed"; error: string };
 
-/** Automatic prompt injection is reserved for content with authoritative trusted provenance. */
-export function isMemoryOriginEligibleForAutomaticInjection(
+function isMemoryOriginEligibleForAutomaticInjection(
   originClass: unknown,
 ): originClass is "owner" | "agent" {
   return originClass === "owner" || originClass === "agent";
@@ -90,20 +84,15 @@ export type MemorySyncProgressUpdate = {
 };
 
 export type MemorySessionSyncTarget = {
-  /** Owning OpenClaw agent. Omit only when the active manager scope already supplies it. */
   agentId?: string;
-  /** Storage-neutral transcript/session identity. */
   sessionId: string;
-  /** Optional visible session-store key for callers that already carry it. */
   sessionKey?: string;
 };
 
 export type MemorySyncParams = {
   reason?: string;
   force?: boolean;
-  /** Storage-neutral session transcript targets to refresh. */
   sessions?: MemorySessionSyncTarget[];
-  /** Archive/support transcript files to refresh without treating paths as active session identity. */
   archiveFiles?: string[];
   progress?: (update: MemorySyncProgressUpdate) => void;
 };
@@ -131,7 +120,6 @@ type MemoryReadSuccessResult = {
   nextFrom?: number;
 };
 
-/** An allowed memory path that does not exist. */
 type MemoryReadNotFoundResult = {
   status: "not_found";
   text: "";
@@ -144,7 +132,6 @@ type MemoryReadNotFoundResult = {
 
 export type MemoryReadResult = MemoryReadSuccessResult | MemoryReadNotFoundResult;
 
-/** Pre-status result accepted only from registered memory managers during migration. */
 export type LegacyMemoryReadResult = Omit<MemoryReadSuccessResult, "status"> & {
   status?: never;
 };
@@ -163,11 +150,9 @@ export type MemoryProviderStatus = {
   files?: number;
   chunks?: number;
   dirty?: boolean;
-  /** Process-local failure from the newest admitted sync without a newer successful sync. */
   lastSyncError?: string;
   workspaceDir?: string;
   dbPath?: string;
-  /** Explicit diagnostics for the whole shared agent database; payload sizes are not additive. */
   storage?: {
     databaseBytes: number;
     walBytes: number;
@@ -181,7 +166,6 @@ export type MemoryProviderStatus = {
     source: MemorySource;
     files: number;
     chunks: number;
-    /** Stored chunk text and JSON embedding bytes, excluding cache and index overhead. */
     chunkBytes?: number;
     eligible?: number | null;
     issues?: string[];
@@ -229,15 +213,7 @@ export type MemoryIndexIdentityState =
             | "embedding_input_format"
             | "embedding_weights";
           owner: "openclaw";
-          // Older-chunking corpus marker: set only when every configuration-owned
-          // constraint (sources, scope hash, chunk settings, FTS tokenizer) still
-          // matches, so a pending OpenClaw chunking upgrade cannot mask a narrowed
-          // scope. It excludes embedding identity — provider, model, provider
-          // settings, and vector dims may differ — and does not establish keyword
-          // retrieval availability; consumers must still check usable FTS before
-          // treating the index as servable.
           chunkingVersionOnly?: boolean;
-          /** Older embedding format with the same corpus; requires usable FTS for retrieval. */
           lexicalCompatible?: boolean;
         }
       | {
@@ -413,7 +389,6 @@ export function resolveMemorySearchStaleness(
   };
 }
 
-/** Preserve synchronous third-party managers while built-in status reads run in their worker. */
 export async function readMemorySearchManagerStatus<Status>(
   manager: {
     status(): Status;

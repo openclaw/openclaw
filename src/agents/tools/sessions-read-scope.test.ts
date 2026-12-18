@@ -1,9 +1,20 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
+import {
+  createSessionHistoryVisibilityGuard,
+  createSessionVisibilityChecker,
+} from "../../plugin-sdk/session-visibility.js";
+import { finalizeOpenClawTools } from "../openclaw-tools.finalize.js";
+import type { OpenClawToolsOptions } from "../openclaw-tools.types.js";
+import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
+import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
+import { jsonResult } from "./common.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import { createSessionsSearchTool } from "./sessions-search-tool.js";
@@ -45,8 +56,139 @@ function createReadGateway(listedKeys?: string[]) {
   });
 }
 
+async function readPluginHistoryRow(
+  key: string,
+  options: Pick<
+    OpenClawToolsOptions,
+    "sessionReadScopeKey" | "toolBindings" | "scheduledToolTargets" | "runId"
+  >,
+) {
+  const tools = finalizeOpenClawTools({
+    tools: [
+      {
+        name: "workboard_sessions_board_read",
+        label: "Read board",
+        description: "Read the selected session row",
+        parameters: Type.Object({}),
+        execute: async () => {
+          const guard = await createSessionHistoryVisibilityGuard({
+            config,
+            requesterAgentId: "main",
+            requesterSessionKey: internal,
+          });
+          return jsonResult(
+            await guard.checkRow({
+              key,
+              agentId: key.startsWith("agent:work:") ? "work" : "main",
+              sessionId: "selected-transcript",
+              archived: false,
+            }),
+          );
+        },
+      },
+    ],
+    options: { ...options, config, agentSessionKey: internal, wrapBeforeToolCallHook: false },
+    config,
+    hookAgentId: "main",
+    gatewayCallerAccountId: undefined,
+  });
+  return (await expectDefined(tools[0], "finalized plugin tool").execute("read", {})).details;
+}
+
+async function runToolWithObservedScope(run: () => Promise<void>) {
+  const tool = wrapToolWithSessionReadInvocationPolicy(
+    {
+      name: "read_session_tool",
+      label: "Read session",
+      description: "Read a session within the admitted scope",
+      parameters: Type.Object({}),
+      execute: async () => {
+        await run();
+        return jsonResult(null);
+      },
+    },
+    { sessionReadScopeKey: observed },
+  );
+  await tool.execute("read", {});
+}
+
 describe("host-bound session read scope", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  it("carries the admitted session cap through finalized plugin tools before scoped grants", async () => {
+    const grant = vi.fn(() => ({ expectedSessionId: "selected-transcript" }));
+    const unregister = createSessionVisibilityChecker.registerScopedAccessProvider(grant);
+    try {
+      expect(await readPluginHistoryRow(observed, { sessionReadScopeKey: observed })).toEqual({
+        allowed: true,
+      });
+      grant.mockClear();
+      for (const key of [internal, sibling]) {
+        expect(await readPluginHistoryRow(key, { sessionReadScopeKey: observed })).toMatchObject({
+          allowed: false,
+        });
+      }
+      expect(grant).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it.each([
+    { toolBindings: { knowledge_scribe: "conversations" } },
+    { runId: `knowledge:scribe:conversations:${internal}:attempt` },
+    {
+      scheduledToolTargets: {
+        boardSessionKey: observed,
+        assertCurrent: () => {},
+        sessionReadAgentOnly: true as const,
+      },
+    },
+  ])("carries the admitted agent-only cap through finalized plugin tools: %j", async (options) => {
+    const grant = vi.fn(() => ({ expectedSessionId: "selected-transcript" }));
+    const unregister = createSessionVisibilityChecker.registerScopedAccessProvider(grant);
+    try {
+      expect(await readPluginHistoryRow(sibling, options)).toEqual({ allowed: true });
+      grant.mockClear();
+      expect(await readPluginHistoryRow("agent:work:unrelated", options)).toMatchObject({
+        allowed: false,
+      });
+      expect(grant).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("retains an inherited invocation cap through a nested plugin wrapper", async () => {
+    await runToolWithObservedScope(async () => {
+      expect(await readPluginHistoryRow(observed, {})).toEqual({ allowed: true });
+      expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
+    });
+  });
+
+  it("does not retain another admitted run's invocation cap", async () => {
+    await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: internal,
+        operationalRunInstance: createOperationalRunInstanceRef("outer-run"),
+      },
+      () =>
+        runToolWithObservedScope(async () => {
+          expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
+          await withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: internal,
+              operationalRunInstance: createOperationalRunInstanceRef("new-run"),
+            },
+            async () => {
+              expect(await readPluginHistoryRow(sibling, {})).toEqual({ allowed: true });
+            },
+          );
+          expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
+        }),
+    );
+  });
   it.each(["history", "search"] as const)(
     "reads only the observed session through %s",
     async (kind) => {
@@ -55,7 +197,6 @@ describe("host-bound session read scope", () => {
         config,
         agentSessionKey: internal,
         sessionReadScopeKey: observed,
-        // The transport mock is generic, just like the Gateway caller contract.
         callGateway: callGateway as NonNullable<
           Parameters<typeof createSessionsHistoryTool>[0]
         >["callGateway"],
@@ -88,8 +229,6 @@ describe("host-bound session read scope", () => {
           results: [{ sessionKey: observed }],
         });
         expect(unscoped.details).not.toHaveProperty("warning");
-        // A bound read scope already identifies the only searchable session.
-        // Listing every active/archived session can exhaust Side chat’s deadline.
         expect(callGateway.mock.calls.map(([request]) => request.method)).not.toContain(
           "sessions.list",
         );
@@ -157,7 +296,6 @@ describe("host-bound session read scope", () => {
           : undefined,
       );
       try {
-        // The grant is valid for the discussion itself, even under self visibility.
         expect(
           (await create(false).execute("ordinary-grant", { ...args, sessionKey: attached }))
             .details,

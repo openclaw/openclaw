@@ -34,6 +34,7 @@ import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { PlaceBrowser } from "../new-session/place-browser.tsx";
 import { sessionHubTabs, type SessionHubTab } from "../sessions/session-hub-tabs.ts";
 import { SessionSkeletonRows } from "../sessions/session-skeleton-rows.tsx";
+import { SessionsSearch } from "../sessions/sessions-search.tsx";
 import "../../styles/settings.css";
 import "../../styles/hub-tabs.css";
 import "../../styles/new-session.css";
@@ -122,7 +123,6 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
   const scope = createMemo(() => model.gateway.epoch);
   const canAdmin = () => view().operatorAccess.canAdmin;
   const busy = () => view().operation !== null;
-  /** `undefined` until the configuration is readable; `null` when named roles aren't configured. */
   const roles = createMemo<ConfiguredRole[] | null | undefined>(() => {
     const snapshot = runtimeConfig.read().state.configSnapshot;
     return snapshot ? readConfiguredRoles(resolveEditableSnapshotConfig(snapshot)) : undefined;
@@ -364,19 +364,11 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
           </Show>
           <section class="sessions-hub" aria-label={titleForRoute("projects")}>
             <div class="sessions-controls">
-              <div class="sessions-search">
-                <span class="sessions-search__icon" aria-hidden="true">
-                  <Icon name="search" />
-                </span>
-                <input
-                  type="search"
-                  class="sessions-search__input"
-                  aria-label={t("projectsPage.search")}
-                  placeholder={t("projectsPage.search")}
-                  value={search()}
-                  onInput={(event) => setSearch(event.currentTarget.value)}
-                />
-              </div>
+              <SessionsSearch
+                label={t("projectsPage.search")}
+                value={search()}
+                onInput={setSearch}
+              />
               <span class="sessions-controls__fill" />
               <Show when={canAdmin()}>
                 <RegisterMenu />
@@ -450,7 +442,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
           }}
         >
           <div class="oc-dialog projects-browse">
-            {/* The folder browser carries its own close control. */}
+            {}
             <DialogHeader title={t("projectsPage.browseTitle")} />
             <div class="oc-dialog__body">
               <PlaceBrowser

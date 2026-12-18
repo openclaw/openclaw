@@ -106,8 +106,6 @@ export function createAttemptTranscriptJournal(params: {
       }
     }
   };
-  // The host recorder owns prompt construction. Missing recorders fail closed
-  // before dispatch below; the journal never reconstructs a prompt string.
   const currentUser = params.attempt.userTurnTranscriptRecorder?.message;
   if (currentUser) {
     replaceTailUser(currentUser, projectDisplay(currentUser));
@@ -115,8 +113,6 @@ export function createAttemptTranscriptJournal(params: {
   let turnTainted =
     params.attempt.isTurnTainted?.() === true || isActiveTurnTainted(messagesSnapshot);
   const manager = params.attempt.sessionManager;
-  // Ephemeral callers own their transcript. A durable manager is not a substitute
-  // for the exact runtime target required by ordinary persistent attempts.
   const owner =
     manager && !manager.getSessionTarget()
       ? { kind: "memory" as const, manager, sessionId: manager.getSessionId() }
@@ -163,7 +159,6 @@ export function createAttemptTranscriptJournal(params: {
     let receipt = sdkUserPersistenceReceipts.get(eventId);
     if (!receipt) {
       receipt = createDeferred<void>();
-      // Unclaimed SDK events still need observable failures without unhandled rejections.
       void receipt.promise.catch(() => undefined);
       sdkUserPersistenceReceipts.set(eventId, receipt);
       if (firstFailure) {
@@ -179,8 +174,6 @@ export function createAttemptTranscriptJournal(params: {
     if (firstFailure) {
       return;
     }
-    // The SDK checkpoint can advance before this queue. SQLite closes the window inside a
-    // complete group; a crash between groups leaves a structurally valid prefix.
     queue = queue.then(() => (firstFailure ? undefined : task())).catch(captureFailure);
   };
 
@@ -195,7 +188,6 @@ export function createAttemptTranscriptJournal(params: {
       message: structuredClone(message) as TranscriptMessage,
       agentId: owner.kind === "durable" ? owner.target.agentId : params.attempt.agentId,
       sessionKey: owner.kind === "durable" ? owner.target.sessionKey : params.attempt.sessionKey,
-      // Tool-group narrative is replay state, not the dispatcher's terminal attachment reply.
       prepareAssistantTranscriptMessage:
         options.singleton && !hiddenTurn
           ? params.attempt.prepareAssistantTranscriptMessage
@@ -306,18 +298,12 @@ export function createAttemptTranscriptJournal(params: {
           ).existingIdempotencyKeys;
     const persistedCount = keys.filter((key) => key && persistedKeys.has(key)).length;
     if (persistedCount > 0 && persistedCount < writes.length) {
-      // The pre-atomic journal was never shipped. Partial identity is corruption,
-      // not a runtime compatibility shape; recovery stays fail-closed.
       throw new Error("Copilot transcript found a partial persisted tool group");
     }
-    // Hooks must finish before BEGIN. This skips steady-state replay hooks; the
-    // transaction still revalidates all identities against cross-process races.
     const messages =
       persistedCount === writes.length
         ? writes.map((write) => write.message)
         : writes.map((write) => prepare(write));
-    // Hook omission belongs to policy, but the journal owns structure: one block or
-    // structurally destructive rewrite suppresses the complete assistant/result group.
     if (
       messages.some((message) => !message) ||
       !isCompleteToolGroup(messages as TranscriptMessage[], group.order)
@@ -326,7 +312,6 @@ export function createAttemptTranscriptJournal(params: {
     }
     let results: Array<NonNullable<AppendResult>>;
     if (owner.kind === "memory") {
-      // Stage the complete group so a failed append cannot publish a partial group.
       assertMemoryOwnerCurrent();
       const staged = await owner.manager.prepareTranscriptRewriteAsync();
       results = [];
@@ -400,8 +385,6 @@ export function createAttemptTranscriptJournal(params: {
   };
 
   const drainQueue = async () => {
-    // SDK events can append work while an earlier write is pending. Drain until
-    // the observed tail stays stable so finalization cannot outrun persistence.
     while (true) {
       const tail = queue;
       await tail;
@@ -414,8 +397,6 @@ export function createAttemptTranscriptJournal(params: {
   const barrier = async (boundary: string) => {
     await drainQueue();
     if (!firstFailure) {
-      // Give an already-delivered SDK event one microtask turn to reach the
-      // bridge, then re-drain without another yield before returning.
       await Promise.resolve();
       await drainQueue();
     }
@@ -445,8 +426,6 @@ export function createAttemptTranscriptJournal(params: {
         return await send();
       }
       const registration = createDeferred<void>();
-      // SDK events can precede the send response. Queue the gate before dispatch,
-      // then bind the returned id before releasing it; concurrent sends need no FIFO guessing.
       schedule(() => registration.promise);
       try {
         const messageId = await send();
@@ -702,8 +681,6 @@ function isCurrentJournalIdentity(
   key: string,
   params: { attempt: AttemptParamsLike; sdkSessionId: string },
 ): boolean {
-  // Old mirror keys can be content fingerprints and are not turn identity.
-  // Current journal keys use a run id or the SDK's unique event id.
   return (
     key === `${params.attempt.runId}:user` || key.startsWith(`copilot-sdk:${params.sdkSessionId}:`)
   );

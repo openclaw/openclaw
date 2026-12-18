@@ -1,6 +1,3 @@
-// A client-selected publisher must reach the outbound ClawHub request unchanged.
-// Search, the Gateway handlers, and the detail client are real.
-
 import { createServer } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
@@ -51,7 +48,6 @@ function searchPayload() {
         source: "clawhub",
         install: { kind: "clawhub", reference: `${ownerHandle}/${SLUG}` },
       })),
-      // An external source that names its own reference instead of a registry publisher.
       {
         score: 6100,
         slug: SLUG,
@@ -103,7 +99,6 @@ function fakeClawHub(input: string): Response {
   if (url.pathname === `/api/v1/skills/${SLUG}`) {
     const ownerHandle = url.searchParams.get("ownerHandle");
     if (!ownerHandle) {
-      // Real ClawHub refuses to guess a publisher instead of returning an arbitrary match.
       return Response.json(
         { code: "AMBIGUOUS_SKILL_SLUG", message: `Found multiple skills with the slug "${SLUG}"` },
         { status: 409 },
@@ -199,35 +194,32 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
     vi.unstubAllEnvs();
   });
 
-  it.each([{ configured: "https://registry.example/", registry: "https://registry.example" }])(
-    "preserves publisher and registry identity from $registry",
-    async ({ configured, registry }) => {
-      vi.stubEnv("OPENCLAW_CLAWHUB_URL", configured);
-      vi.stubEnv("CLAWHUB_URL", undefined);
-      const { ok, response } = await callSkillsHandler("skills.search", { query: SLUG, limit: 10 });
+  it("preserves publisher and registry identity from https://registry.example", async () => {
+    const registry = "https://registry.example";
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://registry.example/");
+    vi.stubEnv("CLAWHUB_URL", undefined);
+    const { ok, response } = await callSkillsHandler("skills.search", { query: SLUG, limit: 10 });
 
-      expect(ok).toBe(true);
-      const results = (
-        response as {
-          results: { registry: string; installRef?: string; installOnly?: true }[];
-        }
-      ).results;
-      expect(requestedUrls).toHaveLength(1);
-      expect(
-        new URL(expectDefined(requestedUrls[0], "search request")).searchParams.get("limit"),
-      ).toBe("10");
-      expect(resolveClawHubCatalogIconUrl(SEARCH_ICON_URL)).toBe(SEARCH_ICON_URL);
-      expect(new URL(expectDefined(requestedUrls[0], "search request")).origin).toBe(registry);
-      expect(results.map((r) => r.registry)).toEqual([registry, registry, registry]);
-      expect(results.map((r) => r.installRef)).toEqual([
-        `@gzlicanyi/${SLUG}`,
-        `@wangchenyu8/${SLUG}`,
-        `skills-sh:acme/tools/${SLUG}`,
-      ]);
-      // Only the external row is install-only; the registry rows keep the review flow.
-      expect(results.map((r) => r.installOnly)).toEqual([undefined, undefined, true]);
-    },
-  );
+    expect(ok).toBe(true);
+    const results = (
+      response as {
+        results: { registry: string; installRef?: string; installOnly?: true }[];
+      }
+    ).results;
+    expect(requestedUrls).toHaveLength(1);
+    expect(
+      new URL(expectDefined(requestedUrls[0], "search request")).searchParams.get("limit"),
+    ).toBe("10");
+    expect(resolveClawHubCatalogIconUrl(SEARCH_ICON_URL)).toBe(SEARCH_ICON_URL);
+    expect(new URL(expectDefined(requestedUrls[0], "search request")).origin).toBe(registry);
+    expect(results.map((r) => r.registry)).toEqual([registry, registry, registry]);
+    expect(results.map((r) => r.installRef)).toEqual([
+      `@gzlicanyi/${SLUG}`,
+      `@wangchenyu8/${SLUG}`,
+      `skills-sh:acme/tools/${SLUG}`,
+    ]);
+    expect(results.map((r) => r.installOnly)).toEqual([undefined, undefined, true]);
+  });
 
   it("browses a category by cursor and searches within the same registry category", async () => {
     const category = {
@@ -419,8 +411,6 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
   });
 
   it("refuses external-source detail instead of reading a same-slug registry skill", async () => {
-    // Install keeps the external source, so a bare-slug read here would let an operator review
-    // one skill and install another. ClawHub has no source-qualified read endpoint yet.
     const { ok, error } = await callSkillsHandler("skills.detail", {
       slug: `skills-sh:openclaw/skills/${SLUG}`,
     });
@@ -442,7 +432,6 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
     );
     try {
       const pending = callSkillsHandler("skills.search", { query: "test" });
-      // Credential lookup can await filesystem I/O before any retry timer exists.
       await awaitGateBeforeSettlement(
         fetchStarted.promise,
         pending,

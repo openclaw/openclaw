@@ -1,4 +1,3 @@
-// Register loopback transport mocks before loading proxy consumers.
 // oxfmt-ignore
 import {
   child,
@@ -136,7 +135,7 @@ it.each(["/responses", "/responses/compact", "/images/generations"])(
     expectBinding({
       path,
       transport: "http",
-      body,
+      body: { model: "forbidden" },
       metadata: image
         ? { nativeImageTurnId: "image-turn" }
         : { threadId: "child", parentThreadId: "parent", requestKind },

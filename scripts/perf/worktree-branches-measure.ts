@@ -1,26 +1,15 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/worktree-branches-measure.ts
-// --base-file <saved-branches.runtime.ts> selects a pinned owner in the current graph.
-// --iterations 2000 (default), --allocation for a separate sampled-allocation pass,
-// --cold to refresh on every call (default 10 iterations). Alternate baseline and
-// candidate runs. Acceptance: identical response bytes, one metadata walk instead
-// of two for status requests, lower warm CPU/allocation, unchanged Git command count.
-// Creates a synthetic Git repository with 10k indexed files, 1,200 local + 1,200
-// remote refs and three linked worktrees. Calls the real owner with native Git
-// through its worker channel; excludes transport/queue cost and Git child CPU.
-// Warm samples use a nested linked checkout; cold samples alternate checkouts.
-// Fixture setup and initial inventories are excluded. No operator state is read.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -171,9 +160,7 @@ try {
   let allocationBytes: number | undefined;
   if (values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocationBytes = sum(profile.head) / iterations;
+    allocationBytes = sumSampledHeapBytes(profile.head) / iterations;
   }
   samples.sort((a, b) => a - b);
   console.log(

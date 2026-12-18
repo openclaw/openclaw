@@ -1,4 +1,3 @@
-// Gateway Protocol tests cover strict Gateway host system information payloads.
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { SystemInfoResultSchema } from "./system-info.js";

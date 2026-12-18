@@ -220,7 +220,7 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
         agents: {
           defaults: {
             model: "openai/gpt-6.1-sol",
-            utilityModel: "", // Keep background utility calls out of chat dispatch receipts.
+            utilityModel: "",
             models: {
               "openai/gpt-6.1-sol": {
                 agentRuntime: { id: "openclaw" },
@@ -537,7 +537,6 @@ suite.define(() => {
   }, 90_000);
 
   it("persists visible selections and refreshes queued requests on desktop", async () => {
-    // The subscription scenario owns its original route, independently of the configured-key case.
     const config = await call<{ hash: string }>("config.get", {});
     await call("config.patch", {
       baseHash: config.hash,
@@ -744,7 +743,6 @@ suite.define(() => {
             } else if (value) {
               await toggle.check();
             } else {
-              // Automatic is an owner-level reset; the picker now offers an explicit on/off choice.
               await evaluateControlUiContext(
                 page,
                 (context, sessionKey) =>
@@ -823,15 +821,19 @@ suite.define(() => {
           sha256: createHash("sha256").update(bytes).digest("hex"),
         };
         const slider = picker.locator("[data-chat-thinking-slider]");
-        await expect.poll(() => slider.inputValue()).toBe("0");
-        expect(await slider.getAttribute("data-chat-thinking-values")).toBe("medium,ultra");
-        await expect.poll(() => slider.getAttribute("aria-valuetext")).toMatch(/^Default \(.+\)$/);
-        proof[name + "-narrowed-effort"] = await slider.evaluate((input: HTMLInputElement) => ({
-          values: input.dataset.chatThinkingValues,
-          value: input.value,
-          fill: input.parentElement!.style.getPropertyValue("--reasoning-fill"),
-          valueText: input.getAttribute("aria-valuetext"),
-        }));
+        const ultra = picker.locator('[data-chat-thinking-option="ultra"]');
+        const effortChoices = () =>
+          picker
+            .locator("[data-chat-thinking-option]")
+            .evaluateAll((buttons) =>
+              buttons.map(
+                (button) =>
+                  `${button.getAttribute("data-chat-thinking-option")}:${button.getAttribute("aria-pressed")}`,
+              ),
+            );
+        await expect.poll(effortChoices).toEqual(["medium:true", "ultra:false"]);
+        expect(await slider.count()).toBe(0);
+        proof[name + "-narrowed-effort"] = await effortChoices();
         await snapshot("both");
         await toggle.focus();
         await toggle.press("Space");
@@ -863,7 +865,6 @@ suite.define(() => {
           held.delete(first);
           reply(response, first);
           await expect.poll(() => receipts.length).toBe(first + 2);
-          // An automatic preference inherits the same Standard baseline as an explicit off.
           expect(receipts[first + 1]?.access).toEqual({ cyber: "standard" });
           expect((await row()).cyberAccessProgram).toBe(target || undefined);
           await expect.poll(async () => Boolean((await row()).hasActiveRun)).toBe(false);
@@ -876,7 +877,7 @@ suite.define(() => {
         await open();
         await expect
           .poll(() => slider.getAttribute("data-chat-thinking-values"))
-          .toBe("low,medium,high,ultra");
+          .toBe("low,medium,high");
         await slider.press("Home");
         await expect.poll(async () => (await row()).thinkingLevel).toBe("low");
         await slider.press("ArrowRight");
@@ -886,12 +887,12 @@ suite.define(() => {
         await snapshot("multilevel-medium");
         const bounds = await slider.boundingBox();
         expect(bounds).not.toBeNull();
-        await slider.click({ position: { x: (bounds!.width * 2) / 3, y: bounds!.height / 2 } });
+        await slider.click({ position: { x: bounds!.width - 2, y: bounds!.height / 2 } });
         await expect.poll(async () => (await row()).thinkingLevel).toBe("high");
-        await slider.press("End");
+        await expect.poll(() => slider.inputValue()).toBe("2");
+        await ultra.click();
         await expect.poll(async () => (await row()).thinkingLevel).toBe("ultra");
-        await expect.poll(() => slider.inputValue()).toBe("3");
-        await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("Ultra");
+        await expect.poll(() => ultra.getAttribute("aria-pressed")).toBe("true");
         await call("sessions.patch", { key, thinkingLevel: "medium" });
         reasoningEfforts = ["medium"];
         await choose("daybreak_blue");
@@ -920,7 +921,10 @@ suite.define(() => {
         }
         await picker.locator("summary").click();
         const before = receipts.length;
-        const notice = page.getByText(/Access level.*blue.*not available on this model.*standard/);
+        const notice = page.getByText(
+          "This model doesn’t support the previous access level. OpenClaw switched to standard.",
+          { exact: true },
+        );
         const previousNotices = await notice.count();
         const transcriptReply = (index: number) =>
           page

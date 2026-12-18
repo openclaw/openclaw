@@ -35,7 +35,7 @@ import {
 } from "../infra/diagnostic-events.js";
 import type {
   CliBackendConfig,
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendLiveSessionHandle,
 } from "../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -77,6 +77,7 @@ import { persistCliSessionBindingResult } from "./cli-session-store.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "./harness/hook-history.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "./reply-completion.js";
 import { SessionManager } from "./sessions/session-manager.js";
 
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
@@ -184,7 +185,7 @@ async function admitPreparedContext(
   return admission;
 }
 
-async function usePluginLiveBackend(context: PreparedCliRunContext, execute: CliBackendExecute) {
+async function usePluginLiveBackend(context: PreparedCliRunContext, execute: CliBackendExecuteV2) {
   const backend: CliBackendConfig = {
     command: "/bin/sh",
     args: [],
@@ -206,9 +207,9 @@ async function usePluginLiveBackend(context: PreparedCliRunContext, execute: Cli
 async function warmedPluginContext(
   overrides: PreparedContextOverrides,
   execute: (
-    execution: Parameters<CliBackendExecute>[0],
+    execution: Parameters<CliBackendExecuteV2>[0],
     attempt: number,
-  ) => ReturnType<CliBackendExecute>,
+  ) => ReturnType<CliBackendExecuteV2>,
 ) {
   let attempts = 0;
   let liveHandle: CliBackendLiveSessionHandle | undefined;
@@ -244,7 +245,6 @@ async function warmedPluginContext(
   try {
     await executePreparedCliRun({ ...context, openClawHistoryPrompt: undefined }, undefined);
     context.requiredClaudeLiveSessionGeneration = liveHandle?.generation;
-    // The warmup is a separate turn and must not consume this run's recovery budget.
     return {
       context: { ...context, ...captureCliRunStartTime() },
       close,
@@ -287,13 +287,13 @@ const syntheticNoResponse = [
   .map((frame) => JSON.stringify(frame))
   .join("\n");
 
-function blockBeforeAgentRun(message = "The agent cannot read this message.") {
+function blockBeforeAgentRun() {
   return vi.fn(async () => ({
     pluginId: "policy-plugin",
     decision: {
       outcome: "block" as const,
       reason: "matched secret prompt: secret prompt",
-      message,
+      message: "The agent cannot read this message.",
     },
   }));
 }
@@ -420,10 +420,7 @@ const CLI_RESEED_PROMPT =
 
 describe("runCliAgent reliability", () => {
   beforeEach(() => {
-    // Failed attempts must not leave queued spawn results for the next case.
     supervisorSpawnMock.mockReset();
-    // Binding-flush retry timing has dedicated coverage. Reliability cases only
-    // need its stable not-yet-flushed outcome, without filesystem polling/sleeps.
     vi.spyOn(cliTranscript, "claudeCliSessionTranscriptHasContent").mockResolvedValue(false);
     vi.spyOn(sleepModule, "sleep").mockResolvedValue(undefined);
   });
@@ -581,7 +578,6 @@ describe("runCliAgent reliability", () => {
   });
 
   it("preserves fresh retry for direct CLI callers without a pre-clear hook", async () => {
-    // Image preparation must not consume this retry-policy fixture's budget.
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
     queueRuns(
       { exitCode: 1, durationMs: 150, stderr: "session expired" },
@@ -624,8 +620,6 @@ describe("runCliAgent reliability", () => {
         },
       ],
       imageOrder: ["offloaded", "inline"],
-      // Offloaded attachments are carried as structured facts; the trailing
-      // marker text is presentation only and is never parsed for hydration.
       media: [{ url: `media://inbound/${mediaId}`, contentType: "image/png" }],
     };
 
@@ -1109,7 +1103,6 @@ describe("runCliAgent reliability", () => {
         return true;
       });
 
-      // This scenario proves recovery ordering; the recovery owner tests budget expiry.
       const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
       try {
         const context = makeClaudePreparedContext({
@@ -1752,12 +1745,22 @@ describe("runCliAgent reliability", () => {
   it.each([
     { text: "   ", expectation: "optional", disposition: "empty" },
     { text: SILENT_REPLY_TOKEN, expectation: "optional", disposition: "silent" },
-    { text: "   ", expectation: "required", disposition: undefined },
-    { text: "   ", expectation: "result-required", disposition: undefined },
-    { text: SILENT_REPLY_TOKEN, expectation: "result-required", disposition: undefined },
+    { text: "   ", expectation: "required", disposition: undefined, emptyResponse: true },
+    {
+      text: "   ",
+      expectation: "result-required",
+      disposition: undefined,
+      emptyResponse: true,
+    },
+    {
+      text: SILENT_REPLY_TOKEN,
+      expectation: "result-required",
+      disposition: undefined,
+      incompleteTurn: true,
+    },
   ] as const)(
     "settles $expectation CLI output $text according to its reply obligation",
-    async ({ text, expectation, disposition }) => {
+    async ({ text, expectation, disposition, emptyResponse, incompleteTurn }) => {
       const hookRunner = createLifecycleHooks(["llm_output"]);
       supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: text }));
 
@@ -1773,7 +1776,17 @@ describe("runCliAgent reliability", () => {
         expect(result.meta.terminalReply).toEqual({ disposition });
         expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
         expect(hookRunner.runLlmOutput).toHaveBeenCalledOnce();
-      } else {
+      } else if (incompleteTurn) {
+        const result = await operation;
+        expect(result.meta.error).toEqual({
+          kind: "incomplete_turn",
+          message: MISSING_REPLY_NOTICE_TEXT,
+          fallbackSafe: false,
+        });
+        expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+        expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
+        expect(hookRunner.runLlmOutput).toHaveBeenCalledOnce();
+      } else if (emptyResponse) {
         await expect(operation).rejects.toMatchObject({ reason: "empty_response" });
         expect(hookRunner.runLlmOutput).not.toHaveBeenCalled();
       }
@@ -1981,13 +1994,12 @@ describe("runCliAgent reliability", () => {
       },
     ];
 
-    async function* warmRefusal(execution: Parameters<CliBackendExecute>[0], before?: unknown) {
+    async function* warmRefusal(execution: Parameters<CliBackendExecuteV2>[0], before?: unknown) {
       const capability = execution.liveSession;
       const warm = capability?.current();
       if (!capability || !warm) {
         throw new Error("Expected the warm live process.");
       }
-      // As the Claude runtime does: adopt the warm process, then retire it after a failed result.
       capability.activate(warm);
       if (before) {
         yield before;
@@ -1997,7 +2009,7 @@ describe("runCliAgent reliability", () => {
     }
 
     async function* freshProcess(
-      execution: Parameters<CliBackendExecute>[0],
+      execution: Parameters<CliBackendExecuteV2>[0],
       fail: boolean,
       fork = true,
     ) {
@@ -2018,7 +2030,6 @@ describe("runCliAgent reliability", () => {
       expect(execution.useResume).toBe(true);
       expect(execution.args).toEqual(expect.arrayContaining(["--resume", "warm-session"]));
       if (fork) {
-        // Reruns from the last answer, so the refused prompt is not replayed after itself.
         expect(execution.args).toEqual(
           expect.arrayContaining([
             "--fork-session",
@@ -2046,7 +2057,7 @@ describe("runCliAgent reliability", () => {
     async function warmAuthFixture(
       name: string,
       attempt: (
-        execution: Parameters<CliBackendExecute>[0],
+        execution: Parameters<CliBackendExecuteV2>[0],
         attempt: number,
       ) => AsyncIterable<unknown>,
     ) {
@@ -2060,7 +2071,6 @@ describe("runCliAgent reliability", () => {
           yield* attempt(execution, attemptNumber) as AsyncIterable<Record<string, unknown>>;
         },
       );
-      // The native transcript exists, so the conversation is not pinned to the warm generation.
       fixture.context.requiredClaudeLiveSessionGeneration = undefined;
       Object.assign(fixture.context.preparedBackend.backend, {
         forkArg: "--fork-session",

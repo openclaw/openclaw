@@ -54,7 +54,6 @@ afterAll(() => seedDirs.cleanup());
 
 function runBasePreparation(repo: string, base: string, eventName: string) {
   const bin = createTempDir("openclaw-testbox-tools-");
-  // System-wide Node links are unrelated to Git preparation and must stay fixture-local.
   fs.writeFileSync(
     path.join(bin, "sudo"),
     '#!/bin/sh\nif [ "$1" = tee ]; then cat >/dev/null; fi\n',

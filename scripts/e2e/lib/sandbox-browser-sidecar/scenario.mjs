@@ -40,8 +40,6 @@ const ownedContainerNames = new Set();
 process.env.HOME = path.join(root, "home");
 process.env.OPENCLAW_STATE_DIR = stateDir;
 process.env.OPENCLAW_CONFIG_PATH = configPath;
-// Sandbox state roots are process-stable; initialize them from the fixture's
-// environment before loading the packaged runtime.
 const { resolveSandboxContext } = await import("openclaw/plugin-sdk/agent-harness-runtime");
 
 const config = {
@@ -113,7 +111,6 @@ async function fileOwnership(filePath) {
 }
 
 async function listTaskContainers() {
-  // Container names can shorten the configured prefix; the scope label stays exact.
   const { stdout } = await docker([
     "ps",
     "-a",
@@ -407,6 +404,4 @@ try {
   await cleanupTaskResources();
 }
 
-// resolveSandboxContext owns an in-process bridge server that intentionally
-// stays live for agent reuse. This standalone scenario has finished its cleanup.
 process.exit(0);

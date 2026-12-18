@@ -67,8 +67,6 @@ export function resolveProviderTransportSsrFPolicy(params: {
     !isRfc8215LocalUseNat64Ipv6Address(hostname)
       ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl)
       : undefined;
-  // Fake-IP trust is hostname-scoped and orthogonal to exact-origin private-IP trust.
-  // It is for DNS hostnames only and does not allow literal private IPs by itself.
   const fakeIpPolicy =
     requestMatchesBaseOrigin && eligibleHostname && !parseCanonicalIpAddress(hostname)
       ? ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist(baseUrl)

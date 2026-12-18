@@ -19,7 +19,6 @@ import type { WorkerTunnelManager } from "./tunnel.js";
 export type WorkerEnvironmentCreateRequest = {
   profileId: string;
   idempotencyKey: string;
-  /** Immutable admitted acquisition policy; unselected profiles and reserves stay fixed-lease. */
   retainedPolicy?: import("../../plugins/worker-retention.types.js").WorkerRetentionPolicy;
   machineClass?: string;
   executionMode?: WorkerExecutionMode;
@@ -29,9 +28,7 @@ export type WorkerEnvironmentCreateRequest = {
   runSetupScript?: boolean;
   inheritedProfile?: { providerId: string; profileSnapshot: WorkerProfile };
   admittedIntent?: WorkerProviderPreparedIntent;
-  /** Revalidate caller authority after preparation, immediately before provider effects. */
   beforeProvision?: () => void;
-  /** Original requesting source, immutable across retries and Gateway restarts. */
   provisionSource?: QueuedOperatorRecoverySource;
 };
 

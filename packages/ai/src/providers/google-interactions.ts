@@ -1,9 +1,5 @@
-/**
- * Gemini Interactions API adapter and lifecycle for OpenClaw.
- * POST /v1beta/interactions
- */
-
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
+import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
   asRecord,
@@ -78,6 +74,26 @@ function joinTextParts(value: unknown): string {
     : "";
 }
 
+function readInteractionModelObservation(wireEvent: string) {
+  let interaction: Record<string, unknown> | undefined;
+  try {
+    interaction = asOptionalRecord(asOptionalRecord(JSON.parse(wireEvent))?.interaction);
+  } catch {
+    return undefined;
+  }
+  if (!interaction) {
+    return undefined;
+  }
+  const { id, model } = interaction;
+  if (
+    (id !== undefined && typeof id !== "string") ||
+    (model !== undefined && typeof model !== "string")
+  ) {
+    return undefined;
+  }
+  return { id: id?.trim() ? id : undefined, model: model?.trim() || undefined };
+}
+
 function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInteractionsRequestBody {
   const record = asOptionalRecord(value);
   if (!record) {
@@ -91,8 +107,6 @@ function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInterac
   );
 }
 
-// Google prices Priority at 1.8x and Flex at 0.5x the Standard rate in its per-model
-// tables. Priority can be downgraded to Standard, which x-gemini-service-tier reports.
 function applyGoogleServiceTierPricing(
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number },
   tier: string | undefined,
@@ -405,7 +419,31 @@ export const streamGoogleInteractions: StreamFunction<
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
       let currentBlockIndex = -1;
       let latestThoughtSignature: string | undefined;
-      let latestUsage: Record<string, unknown> | undefined;
+      const usage: Record<string, number | undefined> = {};
+      // Step and completion usage are cumulative. Replace only the fields the
+      // provider reports, and discard an older total when its components change.
+      const updateUsage = (next: Record<string, unknown> | undefined) => {
+        if (!next) {
+          return;
+        }
+        for (const key of [
+          "total_input_tokens",
+          "total_output_tokens",
+          "total_thought_tokens",
+          "total_tool_use_tokens",
+          "total_cached_tokens",
+          "total_tokens",
+        ]) {
+          const value = asNonNegativeInteger(next[key]);
+          if (value === undefined || usage[key] === value) {
+            continue;
+          }
+          if (key !== "total_cached_tokens" && key !== "total_tokens") {
+            usage.total_tokens = undefined;
+          }
+          usage[key] = value;
+        }
+      };
 
       const endCurrentBlock = () => {
         if (!currentBlock) {
@@ -515,9 +553,12 @@ export const streamGoogleInteractions: StreamFunction<
         return toolCall;
       };
 
+      let sawCreation = false;
       let sawCompletion = false;
+      let ambiguousInteraction = false;
+      let creationModel: ReturnType<typeof readInteractionModelObservation>;
+      let completionModel: ReturnType<typeof readInteractionModelObservation>;
       for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
-        // Preserve the existing newline-terminated final event at EOF.
         if (!terminated && !/[\r\n]$/.test(frame)) {
           continue;
         }
@@ -555,6 +596,10 @@ export const streamGoogleInteractions: StreamFunction<
             type: "google_interactions_stream_error",
           });
           throw error;
+        } else if (eventType === "interaction.created") {
+          ambiguousInteraction ||= sawCreation || sawCompletion;
+          sawCreation = true;
+          creationModel = readInteractionModelObservation(dataStr);
         } else if (eventType === "step.delta") {
           const delta = asOptionalRecord(event.delta);
           const deltaType = delta?.type;
@@ -640,28 +685,26 @@ export const streamGoogleInteractions: StreamFunction<
             currentBlock = startToolCallBlock(step, asRecord(step.arguments));
           }
         } else if (eventType === "step.stop") {
-          latestUsage = asOptionalRecord(event.usage) ?? latestUsage;
+          updateUsage(asOptionalRecord(event.usage));
           endCurrentBlock();
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
+          ambiguousInteraction ||= sawCompletion;
           sawCompletion = true;
+          completionModel = readInteractionModelObservation(dataStr);
           const interaction = asOptionalRecord(event.interaction) ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
-          const usage = interactionUsage ?? latestUsage ?? {};
-          const promptTokens = Number(usage.total_input_tokens ?? 0);
-          const cacheRead = Number(usage.total_cached_tokens ?? 0);
-          const candidatesTokens = Number(usage.total_output_tokens ?? 0);
-          const thoughtTokens = Number(usage.total_thought_tokens ?? 0);
-          const toolUseTokens = Number(usage.total_tool_use_tokens ?? 0);
+          updateUsage(interactionUsage);
+          const promptTokens = usage.total_input_tokens ?? 0;
+          const cacheRead = usage.total_cached_tokens ?? 0;
+          const candidatesTokens = usage.total_output_tokens ?? 0;
+          const thoughtTokens = usage.total_thought_tokens ?? 0;
+          const toolUseTokens = usage.total_tool_use_tokens ?? 0;
           const outputTokens = candidatesTokens + thoughtTokens;
-          const totalTokens = Number(
-            usage.total_tokens ?? promptTokens + outputTokens + toolUseTokens,
-          );
+          const totalTokens = usage.total_tokens ?? promptTokens + outputTokens + toolUseTokens;
 
           const measured =
             typeof usage.total_input_tokens === "number" &&
             typeof usage.total_output_tokens === "number";
-          // `total_input_tokens` is the measured prompt, cached tokens included; tool-use
-          // prompt tokens are prompt too.
           const contextPromptTokens = promptTokens + toolUseTokens;
           output.usage = {
             usageReport: { state: measured ? "available" : "unavailable" },
@@ -669,11 +712,13 @@ export const streamGoogleInteractions: StreamFunction<
             output: outputTokens,
             cacheRead,
             cacheWrite: 0,
-            cacheTelemetry: { state: "available" },
-            // Only the completed interaction's own usage measures the whole request; a step's
-            // usage carried forward does not.
+            cacheTelemetry: {
+              state: usage.total_cached_tokens === undefined ? "unavailable" : "available",
+            },
             contextUsage:
-              interactionUsage && measured && promptTokens > 0
+              asNonNegativeInteger(interactionUsage?.total_input_tokens) !== undefined &&
+              asNonNegativeInteger(interactionUsage?.total_output_tokens) !== undefined &&
+              promptTokens > 0
                 ? {
                     state: "available",
                     promptTokens: contextPromptTokens,
@@ -702,7 +747,6 @@ export const streamGoogleInteractions: StreamFunction<
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
-            // failed, cancelled, budget_exceeded, and any status Google adds later.
             throw new Error(`Google Interactions API completed with status: ${status}`);
           }
         }
@@ -715,6 +759,22 @@ export const streamGoogleInteractions: StreamFunction<
           code: "STREAM_INCOMPLETE",
           type: "google_incomplete_stream",
         });
+      }
+
+      if (
+        !ambiguousInteraction &&
+        completionModel &&
+        (!sawCreation || (creationModel && creationModel.id === completionModel.id))
+      ) {
+        const created = creationModel?.model;
+        const completed = completionModel.model;
+        const reported = completed ?? created;
+        if (
+          reported &&
+          (created === completed || (completionModel.id && (!created || !completed)))
+        ) {
+          output.responseModel = reported;
+        }
       }
 
       if (latestThoughtSignature) {
@@ -745,7 +805,6 @@ export const streamGoogleInteractions: StreamFunction<
       failTransportStream({ stream, output, signal: options?.signal, error: failure });
     } finally {
       if (reader) {
-        // Track cleanup without delaying terminal delivery or replacing the original failure.
         const cancellation = reader.cancel().catch(() => undefined);
         reader.releaseLock();
         getAiTransportHost().observePendingProviderWork?.(cancellation);
@@ -766,7 +825,6 @@ export const streamSimpleGoogleInteractions: StreamFunction<
   }
 
   const base = buildBaseOptions(model, options, apiKey);
-  // Google-specific call options are not part of the shared base projection.
   const record = asRecord(options);
   const toolChoice = normalizeGoogleInteractionsToolChoice(record.toolChoice);
   const videoMetadata = record.videoMetadata ?? record.video_metadata;

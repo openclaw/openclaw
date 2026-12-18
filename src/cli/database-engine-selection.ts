@@ -5,20 +5,15 @@ import { formatCliCommand } from "./command-format.js";
 import { resolveCliDatabaseProcessRole } from "./database-process-role.js";
 
 const OWNED_DATABASE_SELECTION = new Set([
-  // Bare-root routing selects under its existing onboarding/TUI owner.
   "",
-  // Gateway processes own their final-target admission and engine selection.
   "gateway",
-  // These commands use no operator database.
   "help",
   "completion *",
   "docs *",
   "logs *",
   "channels logs",
   "config file",
-  // Source validation owns its parse report before selecting installed-plugin state.
   "config validate",
-  // RPC owners defer local state until device auth or config fallback needs it.
   "gateway call",
   "gateway health",
   "gateway suspend",
@@ -47,19 +42,13 @@ const OWNED_DATABASE_SELECTION = new Set([
   "secrets reload",
   "approvals pending",
   "exec-approvals pending",
-  // Bundled memory commands select under their configured offline/Gateway owner.
   "memory",
   "memory status",
   "memory index",
   "memory reset",
   "memory search",
-  "memory forget",
-  "memory promote",
-  "memory promote-explain",
-  "memory rem-harness",
-  "memory rem-backfill",
   "memory session-backfill",
-  // Installed-service control retains its lifecycle owner's invalid-config recovery.
+  "memory forget",
   "gateway restart",
   "daemon restart",
   "node restart",
@@ -70,16 +59,12 @@ const OWNED_DATABASE_SELECTION = new Set([
   "node stop",
   "node uninstall",
   "node status",
-  // Discovery and runtime-intent status inspect configuration/services without state.
   "gateway discover",
   "gateway runtime-intent",
   "daemon runtime-intent",
-  // QA and database tooling select explicit fixtures or storage paths.
   "qa *",
   "database *",
-  // Exec selects configured retained storage under its lock, or SQLite for temporary/isolated runs.
   "agent exec",
-  // Package authoring selects a target package.
   "plugins build",
   "plugins validate",
   "plugins lint",
@@ -88,26 +73,19 @@ const OWNED_DATABASE_SELECTION = new Set([
   "templates validate",
   "templates build",
   "templates dev",
-  // Mutation parsing preserves DSN-only repair; other edits select under offline custody.
   "config set",
   "config patch",
   "config unset",
-  // Explicit config-free cleanup leaves destructive scope selection with its owner.
   "reset config",
   "uninstall service",
-  // Doctor's explicit store and updater receipt own their target; post-upgrade probes use no DB.
   "doctor explicit-store",
   "doctor update",
   "doctor post-upgrade",
-  // Updater contexts, receipts and explicit paths own admission; cleanup reads no config.
   "update *",
 ]);
 
-/** Select storage before stateful startup; true means Doctor completed a no-database report. */
 export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean> {
   const invocation = resolveCliArgvInvocation(argv);
-  // Recommendations accepts only --json before its subcommand. Other setup
-  // options can carry values that the early generic command path cannot classify.
   const onboardSubcommand =
     invocation.primary === "onboard"
       ? getCommandPositionalsWithRootOptions(argv, {
@@ -170,7 +148,6 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
   const readSnapshot = () =>
     readConfigSnapshotBeforeEngineSelection(process.env, { isolateEnv: false });
   let snapshot = await readSnapshot();
-  // Reset owns the old engine only through cleanup, then selects its fresh config.
   if (isSetupInvocation && hasFlag(argv, "--reset")) {
     return false;
   }
@@ -179,7 +156,6 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID") &&
     (await import("../config/paths.js")).resolveIsConfigReadOnly()
   ) {
-    // Setup may check its TTY before the config guard; report the owner's immutable-file error.
     const { createConfigMutationError } = await import("../config/config-write-guard.js");
     throw createConfigMutationError({ configPath: snapshot.path });
   }
@@ -209,7 +185,6 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     const recovered = await offerInvalidConfigRecovery({
       runtime: defaultRuntime,
       runDoctor: async () => {
-        // No database is authoritative until file-only Doctor recovery resolves the target.
         snapshot = await prepareDoctorEngineSelection({
           argv: ["node", "openclaw", "doctor", "--fix"],
           snapshot,
@@ -270,10 +245,8 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
   }
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
     if (command === "config schema") {
-      // Schema inspection can fall back to bundled metadata without a selected engine.
       return false;
     }
-    // Keep malformed source classified so the root CLI prints its unreported diagnostics.
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
   }
   const [{ resolveDatabaseEngineSelection }, { installDatabaseEngineSelection }] =

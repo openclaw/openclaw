@@ -96,7 +96,6 @@ export function createChatComposerContext(
     : props.runStatus;
   const draftKey = composerDraftKey(props);
   if (state.composerDraftScope !== null && state.composerDraftScope.key !== draftKey) {
-    // A new draft owns a new input; late IME events from the retired node cannot commit into it.
     state.restoreComposerFocus ||= composerInput.composerInputHasFocus(state.composerTextarea);
     state.textareaRef?.();
     state.composerComposing = false;
@@ -134,8 +133,6 @@ export function createChatComposerContext(
       }
     }
   };
-  // The stable ref only measures on attach, so programmatic draft swaps (send
-  // clear, session switch, history restore) must re-measure explicitly.
   if (state.composerTextarea?.isConnected && state.composerTextarea.value !== visibleDraft) {
     scheduleTextareaHeightAdjustment(state.composerTextarea);
   }
@@ -153,7 +150,6 @@ export function createChatComposerContext(
     composerRunStatus?.phase === "interrupted" && composerRunStatus.localModelMayStillBeFinishing
       ? t("chat.composer.localCancellationCaveat")
       : null;
-  // The visible caveat owns its announcement; keep other run phases accessible.
   const runStatusAnnouncement =
     composerRunStatus == null || cancellationCaveat
       ? ""
@@ -223,7 +219,6 @@ export function createChatComposerContext(
     commitDraft: commitMenuDraft,
   };
   const sendShortcut = normalizeChatSendShortcut(props.sendShortcut);
-  // Keyboard and tooltip share the opposite action, including inherited queue modes.
   const alternateFollowUpMode: ChatFollowUpMode | undefined =
     props.connected &&
     sendShortcut === "enter" &&
@@ -235,15 +230,13 @@ export function createChatComposerContext(
         ? "queue"
         : "steer"
       : undefined;
-  // Expanded questions keep routine progress quiet without replacing the writing surface.
   const showComposerProgress =
     !questionPanelProps ||
     questionPanelProps.model.nonBlocking === true ||
     questionPanelProps.model.requestedBySession !== undefined ||
     questionPanelProps.model.collapsed;
 
-  // Offline slash commands need live state, except /stop: its send owner captures
-  // an exact-run intent and revalidates authority after reconnect.
+  const recalling = () => state.pendingRecallRevision === state.editRevision;
   const canSubmitDraft = (draft: string) =>
     props.canSend &&
     (!props.modelRequiredReason ||
@@ -268,7 +261,6 @@ export function createChatComposerContext(
     const clearedSubmittedDraft =
       hostDraft === "" && submittedDraft !== "" && target?.value === submittedDraft;
     if (clearedSubmittedDraft) {
-      // A no-op edit can fire beforeinput without input. Its intent ends with this draft.
       consumeComposerInputIntent(state, draftKey);
       state.pendingClearedSubmittedDraft = {
         key: draftKey,
@@ -296,7 +288,7 @@ export function createChatComposerContext(
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
   ): boolean => {
-    if (state.composerDraftScope !== draftScope || !canSubmitDraft(draft)) {
+    if (state.composerDraftScope !== draftScope || recalling() || !canSubmitDraft(draft)) {
       return false;
     }
     state.composerComposing = false;
@@ -480,12 +472,8 @@ export function createChatComposerContext(
     state.emojiMenu.close();
     // SAFETY: The identity check above requires the current composer textarea.
     const target = event.target as HTMLTextAreaElement;
-    // A dropped compositionend (detach/blur mid-IME) must not wedge the
-    // composing flag: it persists across renders and kills Enter-send,
-    // history keys, and command menus until the Send button resets it.
     state.composerComposing = false;
     interaction.setComposition(null);
-    // Dictation owns the read-only preview; blur must not commit discarded speech.
     if (!state.dictation?.locksComposer) {
       const normalizedDraft = normalizeChatComposerDraft(target.value);
       if (target.value !== normalizedDraft) {
@@ -559,7 +547,9 @@ export function createChatComposerContext(
     mobileComposer: props.mobileComposer,
     canAbort: showAbortableUi,
     canStop: showAbortableUi || Boolean(onStop),
+    waitingForState: props.startupStatus?.phase === "waiting_for_state",
     canSend: canSubmitDraft(visibleDraft),
+    recalling: recalling(),
     submitDisabledReason: props.submitDisabledReason,
     submitPending: props.submitPending,
     connected: props.connected,

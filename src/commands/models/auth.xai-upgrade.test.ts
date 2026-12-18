@@ -232,7 +232,6 @@ it.each([
           openUrl: async () => {},
         });
       const initial = await login();
-      // The legacy device-code request now resolves to the canonical OAuth method.
       expect(initial.methodId).toBe("oauth");
       const profile = initial.profiles[0];
       if (!profile) {

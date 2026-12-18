@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 // @vitest-environment node
-// Control UI tests cover localized update and recovery status copy.
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import type { UpdateScheduleState } from "../api/types.ts";
 import { i18n } from "../i18n/index.ts";
@@ -164,8 +163,6 @@ describe("update schedule hydration", () => {
     expect(label({ holdUntilMs: 762_000 })).toBe("Update held · resumes in 12:41");
     expect(label({ state: "applying", holdUntilMs: 762_000 })).toBe("Applying update…");
 
-    // Without a target, the campaign restarts the running version to finish owed plugin updates.
-    // The lazy update views that format it register this copy.
     registerUpdateActionsEnglish();
     const { target: _target, ...untargeted } = schedule;
     const finishing = (campaign: Partial<NonNullable<UpdateScheduleState["campaign"]>> = {}) =>
@@ -279,7 +276,31 @@ describe("update status localization", () => {
   });
 
   it.each([
-    { reason: "dirty", key: "dirty", guidance: "Commit or stash changes, then retry." },
+    { reason: "dirty", key: "dirty", guidance: "Git couldn’t confirm a clean checkout." },
+    {
+      reason: "no-upstream",
+      key: "noUpstream",
+      guidance:
+        "Check this branch’s update source. OpenClaw skipped the update because it couldn’t use a Git source.",
+    },
+    {
+      reason: "global-install-failed",
+      key: "globalInstallFailed",
+      guidance:
+        "Check the update details. OpenClaw couldn’t complete the package update. If no failed step is shown, ask whoever maintains this installation to investigate.",
+    },
+    {
+      reason: "managed-service-handoff-parent-timeout",
+      key: "managedServiceHandoffParentTimeout",
+      guidance:
+        "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
+    },
+    {
+      reason: "restart-unavailable",
+      key: "restartUnavailable",
+      guidance:
+        "Ask whoever runs this Gateway for help. OpenClaw skipped this update because automatic restart wasn’t available.",
+    },
     {
       reason: "not-git-install",
       key: "notGitInstall",
@@ -303,6 +324,22 @@ describe("update status localization", () => {
       status: "skipped",
       reason,
       guidance,
+    });
+  });
+
+  it("describes the retained post-build Git check without claiming the cause", () => {
+    expect(
+      projectUpdateSentinel({
+        kind: "update",
+        status: "error",
+        ts: 123,
+        stats: { mode: "git", reason: "build-dirty", steps: [] },
+      })?.banner,
+    ).toMatchObject({
+      tone: "danger",
+      text: expect.stringContaining(
+        "Couldn’t update OpenClaw. build-dirty. Git reported changes after the build.",
+      ),
     });
   });
 

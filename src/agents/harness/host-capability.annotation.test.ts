@@ -106,7 +106,7 @@ async function withAdmission(
 
 async function prepareAdmission(
   storePath: string,
-  options: Parameters<typeof withAdmission>[1] = {},
+  options: NonNullable<Parameters<typeof withAdmission>[1]>,
 ) {
   const runId = randomUUID();
   const target = {
@@ -246,7 +246,6 @@ describe("host-owned current admission annotation", () => {
         const unsubscribe = onInternalSessionTranscriptUpdate(updates);
         const pending = f.annotate();
         try {
-          // Publish only after the real selector captured authority, before the real SQLite rewrite.
           await Promise.race([entered.promise, pending]);
           expect(rewriteCall).toHaveBeenCalledOnce();
           await upsertSessionEntryCore(base, {

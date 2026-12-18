@@ -17,7 +17,6 @@ type PluginLifecycleProps = {
   settingsHref: string;
   onUninstall: (pluginId: string, rowKey: string) => void;
   onAskPlugin?: () => void;
-  /** First account the operator can still sign in to; it owns the primary action. */
   signInServer?: string;
   mcpLoginBusy?: boolean;
   onMcpLogin?: (serverName: string) => void;
@@ -27,7 +26,6 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
   const pending = () => props.busy[key()];
   const busy = () => Boolean(pending());
   const toggling = () => pending() === "enable" || pending() === "disable";
-  // Inventory can refresh before the action settles. Keep the pre-action position meanwhile.
   const checked = () => (toggling() ? pending() === "disable" : props.plugin.enabled);
   const toggleLabel = () => {
     switch (pending()) {
@@ -73,11 +71,10 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
     (props.plugin.state === "needs-setup" ? t("pluginsPage.setupRequiredNotice") : null);
   const canToggle = () => props.canMutate && props.plugin.state !== "needs-setup";
   const leading = () => Boolean(props.signInServer || props.onAskPlugin || props.plugin.removable);
-  // An enabled plugin that still needs its account is not ready: Sign in stands in for Enabled.
   const awaitingSignIn = () => Boolean(props.signInServer) && props.plugin.enabled;
   return (
     <>
-      {/* After installation, sign-in takes the slot the Install action used. */}
+      {}
       <Show when={props.signInServer}>
         {(serverName) => (
           <button
@@ -120,7 +117,6 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
                 if (canToggle() && !busy()) {
                   props.onSetEnabled(props.plugin.id, !props.plugin.enabled, key());
                 }
-                // Cancel the native checkbox change; only confirmed state moves the switch.
                 return false;
               }}
             />

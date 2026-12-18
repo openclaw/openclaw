@@ -11,7 +11,7 @@ import {
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { loadPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
+import { clearRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import * as backoff from "../infra/backoff.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -108,7 +108,6 @@ it(
     timeout: 180_000,
   },
   async ({ signal }) => {
-    // Retry timing is covered by the retry owner; keep Gateway I/O timers real.
     vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (_, sig) => sig?.throwIfAborted());
     const root = tempDirs.make("openclaw-xai-fallback-");
     const state = path.join(root, "state");
@@ -274,7 +273,6 @@ it(
                 baseUrl,
                 apiKey: "test",
                 api: "openai-responses",
-                // The fixture's full prompt/tool surface estimates 18k tokens.
                 models: [buildOpenAiResponsesTestModel(primaryModel, 128_000, 256)],
               },
               openai: {
@@ -328,7 +326,6 @@ it(
       );
       expect(installed?.pluginId).toBe("xai");
       expect(typeof installed?.provider.classifyFailoverReason).toBe("function");
-      // Settle catalog persistence before chat retains the initially absent session store.
       const cfg = loadConfig();
       for (const agentId of scenarios) {
         const owner = await loadPreparedModelRuntimeSnapshot({
@@ -361,7 +358,6 @@ it(
           }
         };
         terminalEvents.set(started.runId, receiveTerminal);
-        // The expected terminal may arrive before chat.send acknowledges its run ID.
         for (const event of events) {
           if (event.runId === started.runId) {
             receiveTerminal(event);
@@ -380,7 +376,6 @@ it(
           { timeoutMs: 65_000 },
         );
         expect(completed.status, scenario).not.toBe("timeout");
-        // Status-notice finals do not settle the transcript-gated successful reply.
         await withinTest(terminalReceived.promise, signal);
         terminalEvents.delete(started.runId);
         const history = await gateway.client.request<{
@@ -460,7 +455,6 @@ it(
         await closeProvider(provider);
         snapshot.restore();
         clearRuntimeConfigSnapshot();
-        clearConfigCache();
         clearSessionStoreCacheForTest();
       }
     }

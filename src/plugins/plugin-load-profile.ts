@@ -1,4 +1,3 @@
-// Scrapers require phase, plugin, elapsedMs, ordered extras, then source.
 import { isDiagnosticFlagEnabled } from "../infra/diagnostic-flags.js";
 
 export function shouldProfilePluginLoader(): boolean {
@@ -31,7 +30,6 @@ export function formatPluginLoadProfileLine(params: {
   );
 }
 
-/** Profile only when enabled, including failed calls. */
 export function withProfile<T>(
   scope: PluginLoadProfileScope,
   phase: string,

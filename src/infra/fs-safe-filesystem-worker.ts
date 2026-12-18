@@ -19,6 +19,8 @@ import type {
   FsSafeStoreCommand,
   FsSafeStoreOperation,
   FsSafeStoreReply,
+  FsSafeWorkspaceObservationCommand,
+  FsSafeWorkspaceObservationReply,
 } from "./fs-safe-copy-worker-contract.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
@@ -30,7 +32,10 @@ type Runtime = {
   pool?: WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply>;
   closing?: Promise<void>;
 };
-type Options = Pick<WorkerTaskOptions<FsSafeFilesystemCommand>, "onNotification" | "inputBytes">;
+type Options = Pick<
+  WorkerTaskOptions<FsSafeFilesystemCommand>,
+  "onNotification" | "inputBytes" | "signal"
+>;
 
 export function runFsSafeFilesystemTask(
   command: FsSafeCanonicalPathsCommand,
@@ -43,12 +48,17 @@ export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemCommand,
   options?: Options,
 ): Promise<WorkspaceFilesystemReply>;
-export function runFsSafeFilesystemTask<T extends FsSafeExecCommand | FsSafeBundledIdentityCommand>(
+export function runFsSafeFilesystemTask<
+  T extends FsSafeExecCommand | FsSafeBundledIdentityCommand | FsSafeWorkspaceObservationCommand,
+>(
   command: T,
   options?: Options,
 ): Promise<
   Extract<
-    FsSafeExecReply | FsSafeBundledIdentityReply | FsSafeStoreReply,
+    | FsSafeExecReply
+    | FsSafeBundledIdentityReply
+    | FsSafeStoreReply
+    | FsSafeWorkspaceObservationReply,
     { type: T["type"] | "failed" }
   >
 >;
@@ -84,7 +94,6 @@ export function runFsSafeFilesystemTask(
   return pool.run(command, options);
 }
 
-/** Keep store mutation checks and native policy inside the existing filesystem owner. */
 export async function runFsSafeStoreOperation(command: FsSafeStoreOperation): Promise<void> {
   const reply = await runFsSafeFilesystemTask({
     ...command,
@@ -116,6 +125,6 @@ export function assertFsSafeFilesystemSuccess<T extends FsSafeFilesystemReply>(
   const options =
     reply.cause === undefined ? undefined : { cause: decodeNativeWorkerFailure(reply.cause) };
   throw reply.fsSafeCode
-    ? new FsSafeError(reply.fsSafeCode, reply.message, options)
+    ? new FsSafeError(reply.fsSafeCode, reply.message, { ...options, details: reply.details })
     : Object.assign(new Error(reply.message, options), { code: reply.code });
 }

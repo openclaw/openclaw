@@ -1,9 +1,8 @@
-/** Reads the selected Gateway catalog or an explicitly identified local published view. */
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { requestExitAfterOneShotOutput } from "../../cli/one-shot-exit.js";
@@ -20,7 +19,6 @@ import type { ModelRow } from "./list.types.js";
 import { loadModelsConfig } from "./load-config.js";
 import { ensureFlagCompatibility, resolveModelsTargetAgent } from "./shared.js";
 
-// The catalog worker permits three minutes; leave room for connection and result projection.
 const MODEL_CATALOG_REFRESH_TIMEOUT_MS = 210_000;
 
 const MODEL_PAD = 42;
@@ -49,7 +47,6 @@ async function runModelsListCommand(
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
   }
   const provider = rawProvider ? normalizeProviderId(rawProvider) : undefined;
-  // Gateway selection needs connection config, not local provider credentials or plugins.
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const params: ModelsListParams = {
     ...(opts.agent?.trim() ? { agentId: opts.agent.trim() } : {}),
@@ -107,7 +104,6 @@ async function runModelsListCommand(
           import("../../agents/auth-profiles/sqlite.js"),
           import("../../cli/capability-cli/local-account-secrets.js"),
         ]);
-        // Prepare the catalog's writable store before secrets observe its initial file identity.
         await prepareOpenClawAgentDatabaseExecution(
           { agentId, path: resolveAuthProfileDatabasePath(agentDir), env: refreshOwner.env },
           refreshOwner.assertCurrent,
@@ -124,11 +120,11 @@ async function runModelsListCommand(
             agentDir,
             config: localConfig,
             readOnly: opts.refresh !== true,
+            ...(opts.refresh && provider ? { providerDiscoveryProviderIds: [provider] } : {}),
             ...(opts.refresh ? { refreshFullCatalog: true, persistOfflineRefresh: true } : {}),
           },
           async (snapshot) => {
             const owner = resolvePublishedModelCatalogOwner(snapshot);
-            // Complete row projection and its final readiness reads before releasing a temporary owner.
             const localResult = await buildModelsListResult({
               source: {
                 kind: "published",
@@ -163,7 +159,6 @@ async function runModelsListCommand(
           })
         : await readLocal();
     } catch (error) {
-      // The Gateway answers an unknown provider filter with its message; the local read must too.
       if (error instanceof UnknownModelCatalogProviderError) {
         const message = error.message;
         throw new ExpectedCliError({
@@ -188,7 +183,7 @@ async function runModelsListCommand(
   const rows = result.models
     .filter((model) => !opts.local || model.local === true)
     .map((model): ModelRow => ({
-      key: modelKey(model.provider, model.id),
+      key: buildModelCatalogRef(model.provider, model.id),
       name: model.name,
       input: model.input?.join("+") || "-",
       contextWindow: model.contextWindow ?? null,

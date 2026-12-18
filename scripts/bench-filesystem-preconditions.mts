@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-// Pair with an external filesystem-call observer; fixture setup is not a warm action.
 const root = await mkdtemp(path.join(tmpdir(), "openclaw-fs-preconditions-"));
 const workspace = path.join(root, "workspace");
 const state = path.join(root, "state");

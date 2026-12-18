@@ -11,8 +11,6 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const { createTempDir } = createScriptTestHarness();
 const execFileAsync = promisify(execFile);
 
-// Execute the real relocated launcher on POSIX; only the Windows OS helper is
-// emulated. Its identity comes from the helper response, not USERNAME/USERSID.
 it.skipIf(process.platform === "win32")(
   "reads private Windows credentials without a package tree or identity environment",
   async () => {

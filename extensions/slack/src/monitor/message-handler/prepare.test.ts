@@ -73,6 +73,19 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => {
   return { ...actual, upsertChannelPairingRequest: upsertChannelPairingRequestMock };
 });
 
+const readStoreAllowFromMock = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/channel-ingress-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/channel-ingress-runtime")>();
+  readStoreAllowFromMock.mockImplementation(actual.readChannelIngressStoreAllowFromForDmPolicy);
+  return {
+    ...actual,
+    readChannelIngressStoreAllowFromForDmPolicy: (
+      ...args: Parameters<typeof actual.readChannelIngressStoreAllowFromForDmPolicy>
+    ) => readStoreAllowFromMock(...args),
+  };
+});
+
 vi.mock("openclaw/plugin-sdk/media-understanding-runtime", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/media-understanding-runtime")>();
@@ -377,6 +390,21 @@ describe("slack prepareSlackMessage inbound contract", () => {
     } finally {
       installationState.release();
     }
+  });
+
+  it("keeps the main DM route pinned to the configured owner when a paired user writes", async () => {
+    const ctx = createDefaultSlackCtx();
+    ctx.allowFrom = ["U1OWNER"];
+    ctx.dmPolicy = "pairing";
+    readStoreAllowFromMock.mockResolvedValueOnce(["U2PAIRED"]);
+
+    const prepared = await prepareInbound(ctx, { channel: "D2", user: "U2PAIRED", text: "hi" });
+
+    assert(prepared, "pairing-approved sender is admitted");
+    expect(prepared.turn.record.updateLastRoute).toMatchObject({
+      sessionKey: prepared.route.mainSessionKey,
+      mainDmOwnerPin: { ownerRecipient: "u1owner", senderRecipient: "u2paired" },
+    });
   });
 
   it("applies workspace-qualified channel users during message ingress", async () => {
@@ -1136,7 +1164,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
   ])("$name", async ({ options, cached, channel, message, expected }) => {
     const { account, conversationsInfo, ctx } = createMissingChannelInfoBotCtx(options);
     if (cached) {
-      // The real message ingress boundary records this before preparation starts.
       ctx.rememberSlackChannelType(channel, "mpim");
     }
     const prepared = await prepareInbound(
@@ -2069,7 +2096,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           },
         ),
       });
-      ctx.mediaMaxBytes = 4096;
+      ctx.mediaLimit = { ...ctx.mediaLimit, maxBytes: 4096 };
       ctx.resolveChannelName = async () => ({ name: "voice chat", type: channelType });
       ctx.resolveUserName = async () => ({ name: "Sender" });
 
@@ -2153,7 +2180,12 @@ describe("prepareSlackMessage sender prefix", () => {
     ctx.useAccessGroups = false;
     ctx.threadHistoryScope = "channel";
     ctx.textLimit = 2000;
-    ctx.mediaMaxBytes = 1000;
+    ctx.mediaLimit = {
+      maxBytes: 1000,
+      source: "channel" as const,
+      channel: "slack",
+      configKey: "channels.slack.mediaMaxMb",
+    };
     ctx.resolveChannelName = async () => ({ name: "general", type: "channel" });
     return ctx;
   }
@@ -2244,7 +2276,12 @@ describe("prepareSlackMessage sender prefix", () => {
       threadStarter: null,
       isBotMessage: false,
       botToken: "xoxb-test",
-      mediaMaxBytes: 1000,
+      mediaLimit: {
+        maxBytes: 1000,
+        source: "channel" as const,
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+      },
       resolveUserName,
     });
 

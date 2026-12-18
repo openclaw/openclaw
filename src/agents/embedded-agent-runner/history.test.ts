@@ -213,3 +213,32 @@ it("account-scoped limits change the retained transcript without affecting other
   expect(rootTurns).toBeGreaterThan(accountTurns);
   expect(rootTurns).toBeLessThanOrEqual(30);
 });
+
+it("keeps a late-resolved attachment with the admission it belongs to", () => {
+  const user = (key: string, content = key) => ({ role: "user", content, idempotencyKey: key });
+  const assistant = (content: string) => ({ role: "assistant", content });
+  const lateMedia = (key: string, content = "") => ({
+    role: "user",
+    content,
+    idempotencyKey: `${key}:late-media`,
+    __openclaw: { lateMedia: true },
+  });
+  const earlier = [user("q0"), assistant("a0"), user("q1"), assistant("a1")];
+  const recent = [user("q2"), assistant("a2"), user("q3", "describe this photo")];
+  for (const tail of [
+    [lateMedia("q3"), assistant("a3")],
+    [assistant("a3"), lateMedia("q3")],
+  ]) {
+    expect(limitHistoryTurns([...earlier, ...recent, ...tail], 1)).toEqual([...recent, ...tail]);
+  }
+  // A late attachment after a reply never absorbs the next admission into its turn.
+  const next = [user("q2"), assistant("a2")];
+  expect(
+    limitHistoryTurns([...earlier, lateMedia("q1"), ...next], 1, {
+      groupConsecutiveUserTurns: true,
+    }),
+  ).toEqual(next);
+  // Replay that merges the attachment into its admission keeps that admission a turn.
+  const merged = [lateMedia("q2", "q2"), assistant("a2")];
+  expect(limitHistoryTurns([...earlier, ...merged], 1)).toEqual(merged);
+});
