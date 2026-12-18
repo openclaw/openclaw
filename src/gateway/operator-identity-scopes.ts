@@ -9,7 +9,6 @@ export function matchesVerifiedIdentity(identity: string, verifiedIdentity: stri
   );
 }
 
-/** Shared lookup for verified login grants; role policy still caps the result. */
 export function resolveIdentityOperatorScopes(
   verifiedIdentity: string,
   identityScopes: Record<string, OperatorScope[]> | undefined,

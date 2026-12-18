@@ -1,11 +1,3 @@
-/**
- * Measure the exact worktree reservation owner on a Git revision and working tree.
- * node scripts/perf/worktree-reservation-read-measure.mjs --base origin/main \
- *   --output .local/worktree-reservation-read
- * Four AB/BA pairs use fresh processes: untraced CPU, then inclusive allocation.
- * Each arm warms once, then scans 1,000 synthetic worktrees (4,000 missing reads).
- * Source capsules and raw results stay in --output; temporary fixtures are removed.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
@@ -21,6 +13,7 @@ import { parseArgs } from "node:util";
 import { compileFunction } from "node:vm";
 import { hasNodeErrorCode as hasErrnoCode } from "@openclaw/fs-safe/path";
 import pMap from "p-map";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -71,12 +64,7 @@ if (values.worker) {
   global.gc();
   const inspector = values.mode === "allocation" ? new Session() : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   const hostLoad = loadavg();
   const started = performance.now();
@@ -87,9 +75,7 @@ if (values.worker) {
   let allocationBytes;
   if (inspector) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node) =>
-      node.selfSize + node.children.reduce((bytes, child) => bytes + sum(child), 0);
-    allocationBytes = sum(profile.head);
+    allocationBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   console.log(

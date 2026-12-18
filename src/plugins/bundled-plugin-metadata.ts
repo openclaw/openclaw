@@ -46,7 +46,6 @@ type BundledPluginMetadata = {
   manifest: PluginManifest;
 };
 
-/** Lists bundled plugin metadata from source or built package layouts. */
 export function listBundledPluginMetadata(params?: {
   rootDir?: string;
   scanDir?: string;
@@ -146,7 +145,6 @@ export function listBundledPluginMetadata(params?: {
   return entries;
 }
 
-/** Finds bundled plugin metadata by manifest id. */
 export function findBundledPluginMetadataById(
   pluginId: string,
   params?: Parameters<typeof listBundledPluginMetadata>[0],

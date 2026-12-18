@@ -14,7 +14,6 @@ import { automationCreationToolEvents } from "./chat-created-automation-receipts
 type MessageItem = Extract<ChatItem, { kind: "message" }>;
 type Declared = { plan: AutomationCreationPlan; source: unknown; runId?: string };
 
-/** The installer uses display-only assistant injections; never accept a plan from user/model text. */
 function installerEvent(message: unknown) {
   const m = asOptionalRecord(message);
   return m?.role === "assistant" &&
@@ -26,7 +25,6 @@ function installerEvent(message: unknown) {
     : undefined;
 }
 
-/** Show saved jobs at their declaration's original position in the assistant's work. */
 export function projectAutomationCreationCards(
   history: readonly unknown[],
   live: readonly unknown[],
@@ -37,8 +35,6 @@ export function projectAutomationCreationCards(
   const consumed = new Set<unknown>();
   const add = (scope: string, source: unknown, event: AutomationCreationEvent, runId?: string) => {
     const key = "automation-creation:" + JSON.stringify([scope, event.planId]);
-    // A newly loaded page can contain the missing declaration for a retained result.
-    // Register both ends with the transcript's existing prepend collision guard.
     if (firstSources && !firstSources.has(key)) {
       firstSources.set(key, source);
     }
@@ -56,7 +52,6 @@ export function projectAutomationCreationCards(
       slots = new Map();
       savedSlots.set(key, slots);
     }
-    // A retry can fill a failed slot; a duplicate cannot replace a saved ID.
     if (!slots.has(event.slotId)) {
       slots.set(event.slotId, event.jobId);
     }

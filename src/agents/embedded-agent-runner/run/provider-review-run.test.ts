@@ -8,7 +8,6 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 const recordSessionProviderReview = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../../../sessions/provider-review.js", () => ({ recordSessionProviderReview }));
-// This boundary settles queued work; admission, continuation and drain execution stay idle.
 vi.mock("../../../config/sessions/lifecycle.js", () => ({
   resolveSessionWorkStartError: vi.fn(),
 }));

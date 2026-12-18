@@ -48,7 +48,6 @@ const storedSnapshot = {
   parsed: storedConfig,
   raw: JSON.stringify(storedConfig),
 };
-// What the Gateway sends when the file holds "Bearer ${TOKEN}": redacted like plaintext, no text.
 const templateSnapshot = { ...storedSnapshot, raw: null };
 const include = { logging: { $include: "./logging.json5" } };
 const includeSnapshot = { ...storedSnapshot, parsed: include, raw: JSON.stringify(include) };
@@ -85,7 +84,6 @@ suite.define(() => {
       await token.fill(PARTIAL);
       await save.waitFor();
       expect(await token.getAttribute("type")).toBe("password");
-      // Save and Cancel sit beside the field: the row keeps its height and the field its left edge.
       expect(await row.boundingBox()).toEqual(rowBefore);
       const field = (await token.boundingBox())!;
       expect(field.x).toBe(fieldBefore!.x);
@@ -118,7 +116,6 @@ suite.define(() => {
       expect(JSON.parse((request.params as { raw: string }).raw)).toEqual({
         logging: { apiToken: PARTIAL },
       });
-      // "Saving…" keeps the button's footprint, so the field doesn't move while it waits.
       expect(await save.getAttribute("aria-busy")).toBe("true");
       expect(await save.boundingBox()).toEqual(idleSave);
       const savingField = await token.boundingBox();

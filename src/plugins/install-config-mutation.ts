@@ -1,4 +1,3 @@
-// Config admission shared by plugin policy changes and source installs.
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -110,9 +109,7 @@ function resolveConfigMutationPreflight(params: {
       includePath,
       allowedRoots: [],
     });
-  } catch {
-    // The persistence path rejects includes that are no longer root-bound too.
-  }
+  } catch {}
   if (
     expectedTarget &&
     resolvedTarget &&
@@ -228,8 +225,6 @@ export function selectInstallMutationWriteOptions(
   writeOptions: ConfigWriteOptions,
   beforePersistentApply?: () => void,
 ): ConfigSnapshotForInstallPersist["writeOptions"] {
-  // Install work may outlive its config read. Keep only mutation-start ownership
-  // and conflict facts; plugin metadata must come from the commit-time read.
   const assertConfigPathForWrite = beforePersistentApply
     ? composeConfigWriteAssertions(writeOptions.assertConfigPathForWrite, beforePersistentApply)
     : writeOptions.assertConfigPathForWrite;

@@ -1,4 +1,6 @@
 import { getGatewayProcessInstanceId } from "../gateway/process-instance.js";
+import { collectAgentCleanupMetrics } from "../infra/agent-cleanup-metrics.js";
+import { collectAgentRunRegistryMetrics } from "../infra/agent-run-registry-state.js";
 import {
   emitTrustedDiagnosticEventWithPrivateData,
   onTrustedInternalDiagnosticEvent,
@@ -11,6 +13,7 @@ import {
   getOutboundHttpBodyMetrics,
   observeOutboundHttpBodies,
 } from "../infra/net/outbound-http-body-metrics.js";
+import { readTurnObjectCensus } from "../infra/turn-object-census.js";
 import { onWorkerRequestMetrics } from "../infra/worker-request-diagnostics.js";
 import {
   recordDiagnosticExporterHealth,
@@ -44,6 +47,20 @@ export function createPluginServiceDiagnostics(
   const isOtelExporter = entry.id === "diagnostics-otel";
   return {
     ...(!isOtelExporter && {
+      collectAgentCleanupMetrics: () => {
+        lease.assertActive("agent cleanup metrics");
+        const { read, stop } = collectAgentCleanupMetrics();
+        return { read, stop: lease.retain(stop) };
+      },
+      collectAgentRunRegistryMetrics: () => {
+        lease.assertActive("agent run registry metrics");
+        const { read, stop } = collectAgentRunRegistryMetrics();
+        return { read, stop: lease.retain(stop) };
+      },
+      readTurnObjectCensus: () => {
+        lease.assertActive("turn object census");
+        return readTurnObjectCensus();
+      },
       collectOutboundHttpBodyMetrics: () => {
         lease.assertActive("outbound HTTP body metrics");
         const stop = lease.retain(observeOutboundHttpBodies());

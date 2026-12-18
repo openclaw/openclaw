@@ -21,6 +21,7 @@ import { t } from "../lib/reactive/i18n.ts";
 import { observeResize } from "../lib/reactive/observers.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
+import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { resolveUiSelectedSessionAgentId } from "../lib/sessions/session-key.ts";
 import { registerToastContainer } from "../lib/toast.ts";
 import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
@@ -50,7 +51,6 @@ export type { ShellViewHost } from "./app-shell-view-state.ts";
 
 const NavigationSidebar = lazy(async () => {
   await import("../components/app-sidebar.tsx");
-  // Keep the native host that callers assign before registration and move between layouts.
   return {
     default: (props: { host: ShellViewHost }) => {
       onSettled(() => props.host.shellComponentMounted(props.host.navigationSidebar));
@@ -96,6 +96,7 @@ export function ApplicationShell(props: {
     return () => {
       stops.forEach((stop) => stop?.());
       releaseNavDrawer?.();
+      setShellSidebarWidth(0);
     };
   });
   onSettled(() => {
@@ -112,7 +113,6 @@ export function ApplicationShell(props: {
     );
   });
   const [navResizing, setNavResizing] = createSignal(false);
-  // Plugin pages decide their sidebar from plugin navigation, which arrives after the route.
   const [pluginRevision, setPluginRevision] = createSignal(0);
   onSettled(() =>
     props.host.context?.plugins.subscribe(() => setPluginRevision((value) => value + 1)),
@@ -123,8 +123,6 @@ export function ApplicationShell(props: {
     pluginRevision();
     return readShellView(props.host);
   });
-  // A page with a sidebar opens it at once after a page without one. Its next collapse
-  // change clears this, so the explicit toggle keeps its motion.
   const navPageShown = createMemo<{ hidden: boolean; collapsed: boolean; instant: boolean }>(
     (previous) => {
       const { navPageHidden: hidden, navCollapsed: collapsed } = view();
@@ -136,7 +134,6 @@ export function ApplicationShell(props: {
       };
     },
   );
-  // Single-attribute bindings lack an equality guard; resize-only updates keep inert unchanged.
   const sidebarAlongsidePage = createMemo(() => view().sidebarProperties.sidebarAlongsidePage);
   const navBackdropInert = createMemo(() => !view().navDrawerOpen);
   const settingsSaveStatusInert = createMemo(() => view().mobileNavLayout && view().navDrawerOpen);
@@ -199,8 +196,6 @@ export function ApplicationShell(props: {
         ? t("nav.gateway.connected")
         : "";
   });
-  // Legacy Mac hosts stamp this immutable host class before mounting the shell.
-  // The web-chrome flag remains a reactive view read for the current host path.
   const legacyMacChrome = () =>
     !view().nativeWebChrome && document.documentElement.classList.contains("openclaw-native-macos");
   const workspace = (
@@ -292,11 +287,8 @@ export function ApplicationShell(props: {
                 when={
                   view().mobileNavLayout &&
                   !view().mergedChatChrome &&
-                  // New Session is already the destination of this action.
                   view().activeRoute !== "new-session" &&
-                  // Settings starts no session; the phone pill keeps its shape on every page.
                   (view().floatingHeader || !view().settingsTakeover) &&
-                  // The floating pill keeps its shape behind the drawer's backdrop.
                   (view().floatingHeader || !view().navDrawerOpen) &&
                   !view().onboarding &&
                   !view().nativeWebChrome &&
@@ -317,7 +309,7 @@ export function ApplicationShell(props: {
         </Show>
         <Show when={view().collapsedControls}>
           <div class="shell-chrome-controls" onMouseDown={beginNativeWindowDrag}>
-            {/* Native hosts retain their window-control expand action; web uses the rail. */}
+            {}
             <Show when={view().nativeWebChrome || legacyMacChrome()}>
               <openclaw-tooltip>
                 <span slot="content">
@@ -426,16 +418,7 @@ export function ApplicationShell(props: {
         <Show when={sidebarAlongsidePage()}>
           <SidebarDivider />
         </Show>
-        <Show
-          when={
-            view().runtime.readOnlyConfig &&
-            view().uiSettings.dismissedReadOnlyConfigNotice !==
-              JSON.stringify(view().runtime.readOnlyConfig)
-              ? view().runtime.readOnlyConfig
-              : undefined
-          }
-          keyed
-        >
+        <Show when={view().readOnlyConfigNotice} keyed>
           {(notice) => (
             <InlineAlert
               tone="info"
@@ -466,6 +449,7 @@ export function ApplicationShell(props: {
         </Show>
         <main
           id="control-ui-main"
+          style={view().contentStyle}
           class={[
             "content",
             {
@@ -568,6 +552,7 @@ export function ApplicationShell(props: {
         </ShellRequestedComponent>
         <Show when={!view().sessionRoute}>
           <ShellDocks
+            onBrowserError={props.host.finishBrowserRestore}
             host={props.host}
             elements={props.host.elements}
             context={view().context}
@@ -621,7 +606,8 @@ export function ApplicationShell(props: {
                 decision: Parameters<
                   NonNullable<ShellViewHost["context"]>["overlays"]["decideApproval"]
                 >[0],
-              ) => view().context.overlays.decideApproval(decision, approvalId),
+                note?: string,
+              ) => view().context.overlays.decideApproval(decision, approvalId, undefined, note),
             }}
           />
         </ShellRequestedComponent>
@@ -653,7 +639,18 @@ export function ApplicationShell(props: {
     <>
       <Show when={(props.host.navigationRevision(), view(), {})} keyed>
         {(_view) => {
-          onSettled(() => props.host.commitRenderedPresentation(view()));
+          onSettled(() => {
+            const shell = view();
+            setShellSidebarWidth(
+              shell.mobileNavLayout || shell.nativeEmbed || shell.onboarding
+                ? 0
+                : shell.navCollapsed
+                  ? shell.railWidth
+                  : shell.expandedNavWidth,
+              shell.browserRestoreWidth,
+            );
+            props.host.commitRenderedPresentation(shell);
+          });
           return null;
         }}
       </Show>

@@ -98,7 +98,6 @@ function provider(): MemoryProviderHandle & { health: ReturnType<typeof vi.fn> }
   };
 }
 
-// Binds a provider to the run's audience the way the host hands it to memory tools.
 function bindToRun(raw: MemoryProviderHandle, audience: MemoryAudience) {
   return bindMemoryProvider(raw, "test", {
     authority: { kind: "session", sessionKey: RUN_KEY, sandboxed: false, audience },
@@ -106,8 +105,6 @@ function bindToRun(raw: MemoryProviderHandle, audience: MemoryAudience) {
   });
 }
 
-// Resolve both runtimes from the same admitted occurrence. Admission and the run each read
-// `config` when they start, as the Gateway reads its published config for each.
 async function runOccurrence(
   job: CronStoredJob,
   beforeRun?: () => void,
@@ -122,7 +119,6 @@ async function runOccurrence(
     job,
     trigger: "cron",
   });
-  // Between admission and the run, as while a fired condition waits for a run slot.
   beforeRun?.();
   const owner = { cfg: config(), agentId: "main" };
   const admission = prepareCronRunAdmission({
@@ -172,8 +168,6 @@ function setParent(chatType: "direct" | "group") {
 }
 
 it("gives a v2026.10.6 operator-linked trusted job owner-private memory", async () => {
-  // An operator's `cron.add --session-key` on v2026.10.6 stored a trusted policy and
-  // no requester; the job keeps operator authority (resolved decision 2, refined).
   setParent("direct");
   const run = await runOccurrence(
     storedJob({
@@ -259,7 +253,6 @@ it("drops owner-private memory on the next run after the requester loses owner s
 it("drops owner-private memory when the requester loses owner status while the run waits", async () => {
   setParent("direct");
   const run = await runOccurrence(storedJob(), () => setUserProfileRole(OWNER_PROFILE, "member"));
-  // Both the embedded and the CLI runtime resolve only the conversation's memory.
   expect(run.audiences).toEqual([
     expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
     expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
@@ -289,7 +282,6 @@ it("drops owner-private memory when a published config removes the channel reque
     () => setRuntimeConfigSnapshot(owners("100000000000000002")),
     () => getRuntimeConfigSnapshot() ?? {},
   );
-  // Both the embedded and the CLI runtime resolve only the conversation's memory.
   expect(run.audiences).toEqual([
     expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
     expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
@@ -306,7 +298,6 @@ it("keeps a bound job with no recorded requester off the parent's private memory
   run.settle();
 });
 
-// Older jobs name their conversation only by key and record no requester.
 const keyOnly = (overrides: Partial<CronStoredJob> = {}) =>
   storedJob({ sourceConversation: undefined, createdActor: undefined, ...overrides });
 
@@ -351,7 +342,6 @@ it("runs a key-only job without memory when its conversation is gone", async () 
   run.settle();
 });
 
-// Jobs created before `owner` existed record their conversation only as top-level `sessionKey`.
 const legacyKey = (overrides: Partial<CronStoredJob> = {}) =>
   storedJob({
     owner: undefined,

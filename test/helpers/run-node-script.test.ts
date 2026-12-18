@@ -13,7 +13,6 @@ import { useAutoCleanupTempDirTracker } from "./temp-dir.js";
 let cleanupFixture: (() => Promise<void>) | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Timeout hooks can run before the suspended body finishes its finally block.
     await cleanupFixture?.();
     cleanupFixture = undefined;
     cleanup();
@@ -46,7 +45,6 @@ process.on("disconnect", () => {
 process.send("ready");
 `,
     tempDirs.make("openclaw-node-script-output-"),
-    // Windows kills non-detached children at parent exit; this writer must outlive it.
     process.platform === "win32",
     17,
   );
@@ -148,7 +146,6 @@ process.send('ready');process.disconnect();
     const cleanup = () =>
       (cleanupPromise ??= (async () => {
         await command;
-        // Join the escaped leaf before disposing deliberately retained inputs.
         if (existsSync(pidFile)) {
           writeFileSync(release, "release");
           const pid = await waitForPidFile(pidFile, AbortSignal.timeout(2_000));
@@ -168,7 +165,6 @@ process.send('ready');process.disconnect();
       expect(() => owner.assertReleased()).toThrow("Unreleased Vitest resource claim");
       expect(existsSync(directory)).toBe(true);
       writeFileSync(release, "release");
-      // The leaf writes its PID before ready; only that IPC lets the parent exit.
       const pid = Number.parseInt(readFileSync(pidFile, "utf8"), 10);
       expect(Number.isInteger(pid) && pid > 0).toBe(true);
       await withinTest(waitForDead(pid, signal), signal);

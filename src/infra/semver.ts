@@ -16,16 +16,13 @@ function toOpenClawComparableVersion(version: SemVer): string {
   if (isOpenClawCorrectionSemver(version)) {
     return `${version.major}.${version.minor}.${version.patch}+${version.prerelease[0]}`;
   }
-  // SemVer.version excludes build metadata, which remains precedence-neutral.
   return version.version;
 }
 
-/** Compares prereleases, stable releases, then OpenClaw numeric corrections. */
 export function compareOpenClawSemver(left: SemVer, right: SemVer): number {
   return compareBuild(toOpenClawComparableVersion(left), toOpenClawComparableVersion(right));
 }
 
-/** Parses OpenClaw's monthly patch stable/alpha/beta/correction version format. */
 export function parseOpenClawReleaseVersion(value: string): SemVer | null {
   const trimmed = value.trim();
   const parsed = RELEASE_PREFIX_RE.test(trimmed) ? parse(trimmed) : null;
@@ -50,27 +47,21 @@ export function parseOpenClawReleaseVersion(value: string): SemVer | null {
   return parsed;
 }
 
-/** Compares OpenClaw monthly patch release versions across alpha, beta, stable, and corrections. */
 export function compareOpenClawReleaseVersions(left: string, right: string): number | null {
   const parsedLeft = parseOpenClawReleaseVersion(left);
   const parsedRight = parseOpenClawReleaseVersion(right);
   return parsedLeft && parsedRight ? compareOpenClawSemver(parsedLeft, parsedRight) : null;
 }
 
-/** Null leaves unknown-version handling to the caller. */
 export function isRuntimeAdmissibleForFloor(
   runtimeVersion: string,
   hostVersion: string,
   minimum: string,
 ): boolean | null {
   const comparison = compareOpenClawReleaseVersions(runtimeVersion, minimum);
-  // Exact pairs are compatible by construction, even below a later SDK floor.
-  // Accepted dev-only mix: main still carrying the last stable version string
-  // with a separately installed published runtime of that version can fail at import.
   return comparison === null ? null : runtimeVersion === hostVersion || comparison >= 0;
 }
 
-/** Converts legacy OpenClaw `1.2.3.beta.N` tags into valid SemVer prereleases. */
 export function normalizeLegacyDotBetaVersion(version: string): string {
   const trimmed = version.trim();
   const dotBetaMatch = /^([vV]?[0-9]+\.[0-9]+\.[0-9]+)\.beta(?:\.([0-9A-Za-z.-]+))?$/.exec(trimmed);

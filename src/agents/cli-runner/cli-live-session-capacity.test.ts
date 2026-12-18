@@ -35,7 +35,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-/** Registers one more busy warm process for a new conversation; returns the refusal, if any. */
 function registerBusyLiveSession(sessionId: string): unknown {
   const context = buildPreparedCliRunContext({ provider: "claude-cli", sessionId });
   const capability = createCliLiveSessionCapability({
@@ -82,7 +81,6 @@ async function settleWithSavedLogin(error: unknown): Promise<string[]> {
   return authProfiles.markAuthProfileFailure.mock.calls.map(([params]) => params.reason);
 }
 
-/** The reply runner's failure owner: the chat message and the card's failure notice. */
 async function presentFailure(error: unknown, controlUi: boolean) {
   let notice: unknown;
   const result = await handleAgentExecutionError({

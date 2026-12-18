@@ -36,6 +36,7 @@ type PersistedSessionCapabilityEntry = Pick<
   | "subagentRole"
   | "subagentControlScope"
   | "spawnedBy"
+  | "forkSource"
   | "completionOwnerSessionKey"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
@@ -47,11 +48,8 @@ export type SessionCapabilityEntry = {
   [Key in keyof PersistedSessionCapabilityEntry]?: unknown;
 } & { clientCapabilities?: string[] };
 
-/** A complete store view; reads are memoized only for the current synchronous resolution. */
 export type SessionCapabilityLookup = {
-  /** Cross-agent owner projection: missing rows are authoritative, never a database fallback. */
   authoritative?: true;
-  /** Reuse this memo when depth fallback revisits the same logical store. */
   scope?: { storePath: string; agentId: string };
   get: (sessionKey: string) => SessionCapabilityEntry | undefined;
   getById: (sessionId: string) => SessionCapabilityEntry | undefined;
@@ -61,7 +59,6 @@ export type SessionCapabilityStore =
   | Record<string, SessionCapabilityEntry>
   | SessionCapabilityLookup;
 
-/** Capture the memory namespace while reading its current policy at each effect. */
 export function createMemorySessionCapabilityStore(
   memory:
     | CapturedSessionActorStorageOwner
@@ -134,7 +131,6 @@ export function createMemorySessionCapabilityStore(
   };
 }
 
-/** Facts from an owning read in the same synchronous policy resolution. */
 export type PreparedSessionCapabilityEntry = {
   sessionKey: string;
   entry: SessionCapabilityEntry;
@@ -168,7 +164,6 @@ export type SessionCapabilityRead = { storePath: string; agentId: string } & (
   | { sessionId: string; sessionKey?: never }
 );
 
-/** Data-only inputs consumed by a prepared requester policy, including absent rows. */
 export type SessionCapabilitySnapshot = {
   query: SessionCapabilityRead;
   facts: Array<{ field: keyof PersistedSessionCapabilityEntry; value: unknown }> | undefined;
@@ -182,6 +177,7 @@ const capabilityFields = [
   "subagentRole",
   "subagentControlScope",
   "spawnedBy",
+  "forkSource",
   "completionOwnerSessionKey",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
@@ -200,6 +196,15 @@ function recordCapabilityRead(
       entry && capabilityFields.map((field) => ({ field, value: structuredClone(entry[field]) })),
   });
   return entry;
+}
+
+/** True for a read that needs worker preparation while no prepared read is active to supply it. */
+export function isUnpreparedSessionCapabilityRead(error: unknown): boolean {
+  return (
+    error instanceof SessionCapabilityReadRequired &&
+    !preparedReads.getStore() &&
+    !legacyReader.getStore()
+  );
 }
 
 class SessionCapabilityReadRequired extends Error {
@@ -234,7 +239,6 @@ const legacyReader = new AsyncContext<
 >(Symbol("legacySessionCapabilityReader"));
 const readKey = (query: SessionCapabilityRead) => JSON.stringify(query);
 
-/** Only deprecated synchronous SDK adapters may install their compatibility reader. */
 export function withLegacySessionCapabilityReader<T>(
   reader: (query: SessionCapabilityRead) => SessionCapabilityEntry | undefined,
   read: () => T,
@@ -242,7 +246,6 @@ export function withLegacySessionCapabilityReader<T>(
   return legacyReader.run(reader, read);
 }
 
-/** Prepare only the metadata a synchronous capability policy actually consumes. */
 export async function withPreparedSessionCapabilityRead<T>(
   read: () => T,
   options?: { retain?: boolean; onRead?: (snapshot: SessionCapabilitySnapshot) => void },
@@ -255,7 +258,6 @@ export async function withPreparedSessionCapabilityRead<T>(
   }
 }
 
-/** Retain worker-prepared policy until its existing writer receipt invalidates the facts. */
 export async function prepareSessionCapabilityRead<T>(read: () => T) {
   const prepared = await prepareCapabilityReads(read, true);
   return { read: prepared.read, release: prepared.release };
@@ -312,8 +314,6 @@ async function prepareCapabilityReads<T>(
           if (refreshed.has(key)) {
             throw error;
           }
-          // Only async preparation can replace inherited facts. Synchronous
-          // retained replays remain fenced, and a busy writer gets one refresh.
           refreshed.add(key);
         }
         let missingCurrent = true;
@@ -413,7 +413,6 @@ async function prepareCapabilityReads<T>(
   }
 }
 
-/** Read the existing owner projection; standalone policy resolution prepares worker facts first. */
 export function createSubagentSessionStore(
   storePath: string,
   agentId: string,

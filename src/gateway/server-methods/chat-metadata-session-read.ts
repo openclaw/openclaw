@@ -144,7 +144,6 @@ export async function prepareChatMetadataSessionRead(params: {
         const revision = retained?.captureRevision();
         let preparation: Promise<Awaited<T>> | undefined;
         let failure: { error: unknown } | undefined;
-        // Resolve again to preserve precedence if another canonical/legacy candidate appeared.
         const reading = withGatewaySessionEntry(
           params.sessionKey,
           options,
@@ -157,7 +156,6 @@ export async function prepareChatMetadataSessionRead(params: {
               throw changed();
             }
             assertCurrent();
-            // Start synchronously; capture thrown failures before cleanup can replace them.
             preparation = (async (): Promise<Awaited<T>> => await consume())();
             const pending = preparation;
             preparations.add(pending);

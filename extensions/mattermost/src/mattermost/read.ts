@@ -33,8 +33,6 @@ function isCurrentMattermostReadTarget(params: {
   const toolContext = params.context.toolContext;
   const nativeChannelId = toolContext?.currentChannelId;
   if (nativeChannelId?.trim()) {
-    // Mattermost DMs route outbound messages via `user:<peerId>`, while the
-    // trusted native channel ID remains the exact conversation identity.
     return parseMattermostChannelTarget(nativeChannelId) === params.channelId;
   }
   const messagingTarget = toolContext?.currentMessagingTarget;
@@ -50,8 +48,6 @@ function isConfiguredMattermostReadTarget(params: {
   account: ReturnType<typeof resolveMattermostAccount>;
   channelId: string;
 }): boolean {
-  // `account.config` already merges provider-level defaults with the selected
-  // named account, so omitted account fields inherit groupPolicy and groups.
   const { groupPolicy } = resolveAllowlistProviderRuntimeGroupPolicy({
     providerConfigPresent: params.cfg.channels?.mattermost !== undefined,
     groupPolicy: params.account.config.groupPolicy,

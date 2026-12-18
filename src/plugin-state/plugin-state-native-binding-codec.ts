@@ -14,7 +14,6 @@ function codecKey({ codec, codecSource }: CodecPlan): string {
   return [codec, codecSource?.origin, codecSource?.rootDir, codecSource?.source].join("\0");
 }
 
-/** Load the plugin's canonical codec before the executor takes either database write lock. */
 export async function preparePluginStateNativeBindingCodec(
   plan: CodecPlan,
   env?: NodeJS.ProcessEnv,

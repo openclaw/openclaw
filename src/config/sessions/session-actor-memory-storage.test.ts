@@ -196,7 +196,6 @@ describe("actor-owned memory storage", () => {
             cwd: "/synthetic",
           }),
         );
-        // Appends leave the entry unchanged; cleanup must inspect the current transcript.
         expect(await entry(store)).toEqual(expected);
       }
       await expectCommitted(

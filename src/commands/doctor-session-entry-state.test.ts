@@ -153,17 +153,7 @@ it("backs up and retires terminal unmatched restart custody only in Doctor", asy
     activeWriterRunId: "live-writer",
   });
   const nonterminal = seedEntry("nonterminal-unmatched", { ...custody, status: "interrupted" });
-  const notice = {
-    createdAt: 1,
-    context: { channel: "telegram", to: "synthetic-recipient" },
-    intentId: "retained",
-    state: "acknowledged",
-  };
-  const terminal = seedEntry("done-unmatched", {
-    ...custody,
-    status: "done",
-    pendingDeliveryNotice: notice,
-  });
+  const terminal = seedEntry("done-unmatched", { ...custody, status: "done" });
   const matched = seedEntry("matched", {
     mainRestartRecovery: {
       cycleId: "matched-cycle",
@@ -205,13 +195,26 @@ it("backs up and retires terminal unmatched restart custody only in Doctor", asy
     updatedAt: 42,
     delivery: { kind: "none" },
     status: "done",
-    pendingDeliveryNotice: notice,
     activeWriterRunId: "different-writer",
     lifecycleRunId: "different-lifecycle",
   });
   expect(nonterminal.readRaw()).toBe(nonterminal.raw);
   using backup = readBackup(archived.databasePath);
   expect(archived.readStored(backup)).toBe(archived.raw);
+});
+
+it("reads each valid startup entry once and keeps repair and ACP identity checks separate", async () => {
+  const running = seedEntry("active", { status: "running" });
+  const stale = seedEntry("stale", {});
+  stale.writeRaw(JSON.stringify({ sessionId: "other", updatedAt: 42, status: "queued", acp: {} }));
+  const parse = vi.spyOn(JSON, "parse");
+  const plan = await entryRepairs.startupSessionReadOperations["startupSessions.repairs"](
+    { agentId: "main", expectedIdentity: readDatabasePathIdentitySync(running.databasePath) },
+    { env: state.env, path: running.databasePath, assertCurrent: () => {} },
+  );
+  expect(plan.runKeys).toEqual(new Set([running.sessionKey, stale.sessionKey]));
+  expect(plan.embeddedAcpSessionKey).toBeUndefined();
+  expect(parse.mock.calls.filter(([input]) => input === running.raw)).toHaveLength(1);
 });
 
 it("aggregates startup guidance for terminal unmatched custody without retiring it", async () => {

@@ -158,13 +158,10 @@ export async function prepareCodexAttemptTurnRequest(
   let cyberAccessProgramFallback: EmbeddedRunAttemptResult["cyberAccessProgramFallback"];
   const startCodexTurn = async (): Promise<CodexStartedTurn> => {
     const activeTurnRoute = await ensureCurrentThreadRoute();
-    // Resume may observe a newer native tuple after host auth was prepared. Keep
-    // that truthful binding, but never infer with credentials selected for the old tuple.
     assertCodexSessionRuntimeOwnership(
       resourceState.thread,
       params.expectedSessionRuntimeOwnership,
     );
-    // Each retry selects anew, but an accepted write must settle its original thread.
     const selectedThread = resourceState.thread;
     const { threadId, liveThreadOwnership, model, modelProvider } = selectedThread;
     const turnClient = resourceState.client;
@@ -225,6 +222,7 @@ export async function prepareCodexAttemptTurnRequest(
           }),
       preserveNativeTurnSettings: usesSupervisionConnection,
       parentLocalEgress: inferenceRoute !== undefined,
+      taskSuggestionTools: toolBridge,
       messageToolAvailable: toolBridge.callableTools.some((tool) => tool.name === "message"),
       requireExplicitMessageTarget: attemptTools.requireExplicitMessageTarget,
       sessionStatusAvailable: toolBridge.callableTools.some(
@@ -344,8 +342,6 @@ export async function prepareCodexAttemptTurnRequest(
     assertTurnCurrent();
     turnStartParams.serviceTier = serviceTier;
     connection.mutable.pluginAppServer = { ...turnAppServer, serviceTier };
-    // Prepared runtime mappings retain catalog authorization; a retry must
-    // authorize the model actually encoded for the substituted turn.
     const authorizedModel = nativeModel
       ? { provider: nativeModel.modelProvider, model: nativeModel.model }
       : effectiveRuntimeModelId === readCodexRuntimeModelId(params.model, params.modelId)
@@ -467,15 +463,12 @@ export async function prepareCodexAttemptTurnRequest(
         !params.skipPreparedUserTurnMessage &&
         !recorder?.isBlocked() &&
         recorder?.captureModelPromptProjection &&
-        // An earlier fallback candidate may already have frozen this turn's projection.
         recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection === undefined
       ) {
         const { prompt: builtPrompt, promptInputRange } = turnState.promptBuild;
         if (!promptInputRange) {
           throw new Error("Codex prompt input range is missing before provider dispatch");
         }
-        // Freeze current user and hook context, not native history or workspace policy.
-        // Embedded fallback must replay this same projection after native acceptance.
         const currentInput = prependCurrentInboundContext(
           params.prompt,
           params.currentInboundContext,
@@ -495,7 +488,6 @@ export async function prepareCodexAttemptTurnRequest(
           assertCurrent: () => {
             assertTurnCurrent();
             runtime.nativeExecutionPolicy.source?.();
-            // Only the route used to register this turn can carry its continuation.
             if (
               turnContext &&
               (!inferenceRoute || getCodexInferenceThread(turnClient, threadId) !== inferenceRoute)
@@ -512,7 +504,6 @@ export async function prepareCodexAttemptTurnRequest(
       resources.nativeProcessAuthority?.bindTurn(turnClient, threadId, acceptedTurnId);
       assertTurnCurrent();
       resourceState.nativeSubagentMonitor?.bindTurn(acceptedTurnId, modelMapping);
-      // Fitting may drop or truncate references; only acknowledge the complete block.
       if (upstreamUserText.includes(workspaceBootstrapContext.promptContext ?? "")) {
         references.accepted();
       }
@@ -555,8 +546,6 @@ export async function prepareCodexAttemptTurnRequest(
       return { turn: startedTurn, upstreamUserText };
     } catch (error) {
       if (acceptedTurnId || isCodexAppServerIndeterminateRequestCancellationError(error)) {
-        // Codex serializes start/interrupt per thread; an empty id interrupts
-        // the accepted native turn even when local cancellation hid its response.
         try {
           resourceState.startupClientUnsafe = !(await interruptCodexTurnAndWaitBestEffort(
             turnClient,

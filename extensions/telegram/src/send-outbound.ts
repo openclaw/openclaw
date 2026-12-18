@@ -79,7 +79,6 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
   });
 }
 
-/** Forward effects only when the resolved target is a private chat. */
 export function resolveTelegramMessageEffectParams(
   chatId: string,
   messageEffectId: string | undefined,
@@ -100,7 +99,6 @@ export function buildTelegramProviderDeliveryResult(params: {
   requestedTo?: string;
   requestedThreadId?: number;
   successfulSendThread?: TelegramThreadSpec;
-  /** Null when the accepted request had no native reply, omitted when it was not observed. */
   acceptedReplyToMessageId?: number | null;
   kind?: MessageReceiptPartKind;
   meta?: TelegramSendResult["meta"];

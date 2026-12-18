@@ -36,7 +36,6 @@ import type {
   RuntimeParityUsagePolicy,
 } from "./runtime-parity.types.js";
 
-// Historical summaries may omit run provenance. Validate labels only when it is present.
 type QaParityRunBlock = {
   primaryProvider?: string;
   primaryModel?: string;
@@ -100,7 +99,6 @@ const UNINTENDED_STOP_PATTERNS = [
   /did not continue/i,
 ] as const;
 
-// Passing prose can still disclose a runtime failure.
 const SUSPICIOUS_PASS_FAILURE_TONE_PATTERNS = [
   /incomplete turn/i,
   /\btimed out\b/i,
@@ -163,7 +161,6 @@ function computeQaAgenticParityMetrics(
       scenarioHasPattern(scenario, SUSPICIOUS_PASS_FAILURE_TONE_PATTERNS),
   ).length;
 
-  // Text-only scenarios must not inflate verified tool-call rates.
   const toolBackedScenarioCount = scenarios.filter((scenario) =>
     toolBackedTitleSet.has(scenario.name),
   ).length;
@@ -198,7 +195,6 @@ function requiredCoverageStatus(
   return scenario ? normalizeScenarioStatus(scenario.status) : "missing";
 }
 
-// Reject swapped candidate/baseline artifacts while accepting historical missing provenance.
 function verifySummaryLabelMatch(params: {
   summary: QaParitySuiteSummary;
   label: string;
@@ -210,7 +206,6 @@ function verifySummaryLabelMatch(params: {
   if (!runProvider || !runModel) {
     return;
   }
-  // Display labels are not provider/model provenance identifiers.
   const trimmed = params.label.trim();
   const separatorMatch = /^([a-z0-9][a-z0-9-]*)[/:]([a-z0-9][a-z0-9._-]*)$/.exec(trimmed);
   if (!separatorMatch) {
@@ -263,7 +258,6 @@ export function buildQaAgenticParityComparison(params: {
     role: "baseline",
   });
   const parityTitleSet: ReadonlySet<string> = new Set<string>(QA_AGENTIC_PARITY_SCENARIO_TITLES);
-  // Full-suite summaries may include unrelated scenarios; only the parity pack gates metrics.
   const candidateMetrics = computeQaAgenticParityMetrics(params.candidateSummary, parityTitleSet);
   const baselineMetrics = computeQaAgenticParityMetrics(params.baselineSummary, parityTitleSet);
 
@@ -310,7 +304,6 @@ export function buildQaAgenticParityComparison(params: {
       `Missing required parity scenario coverage for ${scenario.name}: ${params.candidateLabel}=${scenario.candidateStatus}, ${params.baselineLabel}=${scenario.baselineStatus}.`,
     );
   }
-  // Shared failures still fail the gate; missing/skipped cells were reported above.
   const requiredScenarioFailures = requiredScenarioStatuses.filter(
     (scenario) =>
       !hasCoverageGap(scenario) &&
@@ -321,7 +314,6 @@ export function buildQaAgenticParityComparison(params: {
       `Required parity scenario ${scenario.name} failed: ${params.candidateLabel}=${scenario.candidateStatus}, ${params.baselineLabel}=${scenario.baselineStatus}.`,
     );
   }
-  // Required coverage already has a diagnostic above.
   const coverageMismatch = scenarioComparisons.filter(
     (scenario) =>
       !parityTitleSet.has(scenario.name) &&
@@ -421,7 +413,6 @@ function restartTrace(cell?: RuntimeParityResult["cells"]["codex"]): QaRestartTr
   if (cell?.restartTrace) {
     return cell.restartTrace;
   }
-  // Earlier captures have the checkpoint observer and tool calls, but no Gateway boot witness.
   const checkpoint = cell?.status === "fail" && readQaRestartCheckpoint(cell.details);
   return checkpoint
     ? {

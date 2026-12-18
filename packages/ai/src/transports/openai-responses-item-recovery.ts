@@ -8,14 +8,11 @@ import {
   providerReplayContextMatches,
 } from "./provider-replay-context.js";
 
-// Stored receipts already carry this type name; it predates item-conflict recovery.
 const ITEM_RECOVERY_REPLAY_TYPE = "openai-responses-compaction-suppression";
 const ITEM_RECOVERY_REPLAY_DATA = "rejected";
 
-/** Normal replay, or a rebuild that re-anchors the items a provider rejected. */
 export type OpenAIResponsesReplayMode = { itemRecovery: string } | undefined;
 
-/** Record the durable receipt that re-anchors earlier items on the next request. */
 export function recordOpenAIResponsesItemRecovery(
   output: Pick<AssistantMessage, "providerReplay">,
   model: Model,
@@ -49,7 +46,6 @@ export function readOpenAIResponsesItemRecoveryAnchor(replay: unknown): string |
     : undefined;
 }
 
-/** Resolve the active item-recovery anchor; copied history (forks) keeps its receipts. */
 export function resolveOpenAIResponsesItemRecovery(
   messages: Context["messages"],
   model: Model,
@@ -74,7 +70,6 @@ export function resolveOpenAIResponsesItemRecovery(
   if (resolveFailedAssistantReplay(owner, { pairingAware: false }) !== "drop") {
     return { messages, anchor };
   }
-  // Keep a content-free boundary while normal transforms discard the failed output.
   const boundary: AssistantHistoryMessage = {
     role: "assistant",
     content: [],

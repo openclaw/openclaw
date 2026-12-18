@@ -6,20 +6,14 @@ import {
   PLUGIN_NOTICE_KIND,
 } from "./transcript-only-openclaw-assistant.js";
 
-/**
- * Transcript-only notice a plugin posts into a session. The row's text serves every client; the
- * plugin id, notice type and JSON data let a client render a richer row for notices it knows.
- */
 export type PluginNotice = {
   kind: typeof PLUGIN_NOTICE_KIND;
   pluginId: string;
   type: string;
   data: Record<string, unknown>;
-  /** Opt in to an exact native notice renderer version. */
   viewVersion?: number;
 };
 
-/** Rich notice views require the host's transcript artifact, not text or tool output. */
 export function readPluginNoticeView(message: unknown) {
   const row = asOptionalRecord(message);
   const marker = asOptionalRecord(row?.openclawDeliveryMirror);
@@ -38,7 +32,6 @@ export function readPluginNoticeView(message: unknown) {
   return undefined;
 }
 
-/** Returns the notice's data when the message carries a notice of this plugin and type. */
 export function readPluginNoticeData(
   message: unknown,
   pluginId: string,

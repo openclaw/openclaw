@@ -1,5 +1,3 @@
-// Gateway maintenance tests cover periodic cleanup for media, dedupe records,
-// stale chat buffers, expired runs, health summaries, and timer disposal.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -81,7 +79,6 @@ function createMaintenanceTimerDeps(
 type MaintenanceTimerDeps = ReturnType<typeof createMaintenanceTimerDeps>;
 
 async function createThawScenario() {
-  // Thaw timing assertions exclude unrelated root work and admission waiters.
   vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance").mockReturnValue({
     request: vi.fn(),
     notifyArchive: vi.fn(),
@@ -246,7 +243,6 @@ describe("startGatewayMaintenanceTimers", () => {
         }
         expect(harness.stops).toEqual(["first"]);
         expect(harness.starts).toEqual(["first", "second", "first"]);
-        // Settle the startup cleanup queued by the first wake before testing idle recovery.
         await harness.advance(0);
         harness.state.busy = false;
         await harness.advance(TICK_INTERVAL_MS);
@@ -578,6 +574,24 @@ describe("startGatewayMaintenanceTimers", () => {
     expect(cleanupManagedOutgoingMediaRecordsMock).not.toHaveBeenCalled();
     expect(pruneOutboundMediaMock).not.toHaveBeenCalled();
     await stopMaintenanceTimers(timers);
+  });
+
+  it("distinguishes active worktree pressure waits from failed cleanup", async () => {
+    vi.useFakeTimers();
+    const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
+    const deps = createMaintenanceTimerDeps();
+    const timers = startGatewayMaintenanceTimers(deps);
+    try {
+      const { onPressureWait, onError } = start.mock.calls[0]![0];
+      onPressureWait?.("still waiting for host IO");
+      expect(deps.logHealth.error).toHaveBeenCalledWith("still waiting for host IO");
+      onError("cleanup error");
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        "managed worktree cleanup failed: cleanup error",
+      );
+    } finally {
+      await stopMaintenanceTimers(timers);
+    }
   });
 
   it("records partial managed worktree cleanup in health logs", async () => {

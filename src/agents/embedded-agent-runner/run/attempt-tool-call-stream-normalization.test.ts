@@ -53,7 +53,10 @@ describe.each(["result", "stream"])("unavailable-tool loop guard via %s", (mode)
 
     const blocked = await readResponse(wrapped);
     expect(blocked.role).toBe("assistant");
-    expect(blocked.content).toEqual([{ type: "text", text: expect.stringContaining('"exec"') }]);
+    expect(blocked.stopReason).toBe("toolUse");
+    expect(blocked.content).toEqual([
+      { type: "text", text: "The tool “exec” isn’t available in this session." },
+    ]);
   });
 
   it.each([

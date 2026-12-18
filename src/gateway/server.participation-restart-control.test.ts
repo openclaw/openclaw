@@ -99,7 +99,6 @@ it("replays ordinary owner-only queued input through the same restart lifecycle"
       const rootOutcome = await withinTest(rootReceipt.settled, signal);
       console.info("ROOT_RESTART_OUTCOME", JSON.stringify({ id: rootReceipt.id, rootOutcome }));
       expect(rootOutcome).toMatchObject({ status: "completed", executionStarted: true });
-      // Queued agent.wait returns pending immediately; wait for execution before its publication.
       await withinTest(queuedSettled.promise, signal);
       const completed = await fixture.sender.request(
         "agent.wait",

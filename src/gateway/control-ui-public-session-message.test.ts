@@ -28,7 +28,6 @@ it.each([
     expected: "",
   },
   {
-    // The rule is the displayed content, not the words: a row without it is published as stored.
     name: "a row without display content is unchanged",
     row: { content: [{ type: "text", text: `reply ${STOPPED_PARTIAL_MODEL_TAG}` }] },
     expected: `reply ${STOPPED_PARTIAL_MODEL_TAG}`,

@@ -362,7 +362,6 @@ describe("parallel web search provider", () => {
     expect(error.message).not.toContain(apiKey);
   });
   it("applies configured logging.redactPatterns to reflected Parallel error bodies", async () => {
-    // Custom patterns must mask the secret without breaking header-value redaction.
     const orgSecret = "acme-internal-bluefin-042";
     const apiKey = "par-live-4c9d2e7ab1f0c9d2e7ab1f0c9d2e7";
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "parallel-redact-config-"));

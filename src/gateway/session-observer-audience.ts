@@ -60,7 +60,6 @@ export function createSessionObserverAudience(params: {
     critical = false,
   ): ReadonlySet<string> => {
     const result = messageRecipients(sessionKey, agentId);
-    // Critical fanout drops only visibility, preserving the operator.read subscription boundary.
     for (const connId of params.sessionEventSubscribers?.getAll() ?? []) {
       if (critical || params.isVisible(connId)) {
         result.add(connId);
@@ -108,7 +107,6 @@ export function createSessionObserverAudienceLifecycle(params: {
   };
 
   const reconcileAll = (): void => {
-    // Suspension deletes the current entry; Map iteration keeps later states reachable.
     for (const state of params.states.values()) {
       reconcileState(state);
     }
@@ -119,7 +117,6 @@ export function createSessionObserverAudienceLifecycle(params: {
     if (state) {
       reconcileState(state);
     } else if (sessionKey.toLowerCase() === "global") {
-      // Only the legacy bare alias can affect an agent-qualified state indirectly.
       reconcileAll();
     }
   });

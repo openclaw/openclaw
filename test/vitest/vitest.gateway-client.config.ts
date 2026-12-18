@@ -1,4 +1,3 @@
-// Vitest gateway client config wires the gateway client test shard.
 import {
   gatewayClientTestInclude,
   gatewayClientTestExclude,
@@ -9,7 +8,6 @@ export function createGatewayClientVitestConfig(env?: Record<string, string | un
   return createScopedVitestConfig(gatewayClientTestInclude, {
     env,
     exclude: gatewayClientTestExclude,
-    // Gateway child projects share one include file; preserve this project's ownership.
     intersectIncludeFile: true,
     isolate: true,
     name: "gateway-client",

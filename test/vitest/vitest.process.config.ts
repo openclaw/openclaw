@@ -1,4 +1,3 @@
-// Vitest process config wires the process test shard.
 import type { ViteUserConfig } from "vitest/config";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";

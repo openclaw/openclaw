@@ -72,7 +72,6 @@ export async function replaceNodeWorkerDirectory(
     }
   }
   try {
-    // Cancellation after the first rename uses the same rollback as a failed publication.
     signal?.throwIfAborted();
     await fsp.rename(staging, destination);
   } catch (error) {
@@ -92,7 +91,6 @@ export async function replaceNodeWorkerDirectory(
     throw error;
   }
   if (movedOld) {
-    // The second rename is the commit point; cleanup failure cannot roll back the new directory.
     await (
       kind === "workspace"
         ? removeTransferArtifact(backup)

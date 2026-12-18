@@ -1,4 +1,3 @@
-// Regresses allowlist config requiring explicit allowFrom entries.
 import { describe, expect, it } from "vitest";
 import { WhatsAppConfigSchema } from "./zod-schema.providers-whatsapp.js";
 

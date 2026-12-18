@@ -1,4 +1,3 @@
-import AVFoundation
 import Commander
 import Foundation
 import Swabble
@@ -10,17 +9,13 @@ struct MicList: CLICommand {
     }
 
     mutating func run() async throws {
-        let session = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.microphone, .external],
-            mediaType: .audio,
-            position: .unspecified)
-        let devices = session.devices
+        let devices = AudioInputDevices.list()
         if devices.isEmpty {
             print("no audio inputs found")
             return
         }
         for (idx, device) in devices.enumerated() {
-            print("[\(idx)] \(device.localizedName)")
+            print("[\(idx)] \(device.name)")
         }
     }
 }

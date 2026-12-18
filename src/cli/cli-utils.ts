@@ -43,7 +43,6 @@ export async function runCommandWithRuntime(
   try {
     await action();
   } catch (err) {
-    // Keep help imports lazy while completed commands reach the cleanup and output-drain owner.
     const { ExitError } = await import("../runtime.js");
     if (err instanceof ExitError || isExpectedCliError(err)) {
       throw err;

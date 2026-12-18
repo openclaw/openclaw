@@ -26,8 +26,6 @@ type CallDeliveryMessage = {
 type LiveCallDelivery = {
   call: CallRecord;
   cursor: number;
-  // Entries handed to a batch. A late caller final is sorted in before replies already
-  // delivered, so a transcript index cannot tell which entries are new.
   sent: WeakSet<TranscriptEntry>;
   start: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -43,7 +41,6 @@ function requesterSession(call: CallRecord, config: VoiceCallConfig): string | u
       : undefined;
 }
 
-/** Transcript index already handed to a live batch by an earlier process, if any. */
 function persistedLiveCursor(call: CallRecord): number {
   const delivery = call.metadata?.liveTranscriptDelivery;
   const cursor =
@@ -119,7 +116,6 @@ const REPORT_SUMMARY_INSTRUCTIONS = [
   "Include agreed date, time, price, reference, and person spoken to when recorded. State uncertainty clearly.",
 ].join("\n");
 
-/** Async Gateway route lookup and sends retain the service's existing plugin runtime authority. */
 export function createCallDeliveryRuntime(params: {
   config: VoiceCallConfig;
   coreConfig: OpenClawConfig;
@@ -142,7 +138,6 @@ export function createCallDeliveryRuntime(params: {
   };
   const deliver = async (message: CallDeliveryMessage) => {
     assertActive();
-    // The Gateway owns route lookup; the SDK owns worker-backed transcript writes.
     const session = await describeRequester(message.sessionKey);
     if (!session) {
       throw new Error("Requester session is unavailable");
@@ -154,8 +149,6 @@ export function createCallDeliveryRuntime(params: {
       if (!session.sessionId) {
         throw new Error("Requester session has no active transcript");
       }
-      // Local transcripts have no channel text limit. Append the full text through
-      // the guarded SDK writer; mirror helpers trim chunk-boundary whitespace.
       const result = await appendSessionTranscriptMessageByIdentityStrict({
         config: params.coreConfig,
         sessionKey: session.key,
@@ -308,8 +301,6 @@ export function createCallDeliveryRuntime(params: {
       state.work.then(async () => {
         try {
           assertDeliveryActive();
-          // Persist the batch end before sending: after a restart the restored call resumes
-          // from this cursor, so a delivered or uncertain batch is never sent twice.
           await saveStatus(snapshot, "liveTranscriptDelivery", {
             status: "pending",
             cursor,
@@ -349,7 +340,6 @@ export function createCallDeliveryRuntime(params: {
     }
     try {
       assertDeliveryActive();
-      // Persist before inference or sending so a restart records the interrupted attempt.
       await saveStatus(call, "callReport", { status: "pending", at: Date.now() });
       assertDeliveryActive();
       let summary = "Outcome: needs follow-up. Summary unavailable; review the transcript.";

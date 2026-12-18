@@ -152,7 +152,7 @@ function renderApprovedDependencyComment(approval, changes) {
     "",
     approval.kind === "author"
       ? approval.role === "maintain"
-        ? "The dependency-sensitive changes in this PR are limited to updates or removals of existing dependency declarations, their companion lockfiles, or release-version alignment.\n\n**This comment is informational because the PR author has repository Maintain access.**"
+        ? "The dependency-sensitive changes in this PR are limited to updates, removals, or reuse of existing direct dependencies, existing override version updates, patch removals, their companion lockfiles, or release-version alignment.\n\n**This comment is informational because the PR author has repository Maintain access.**"
         : "This PR changes the dependency graph.\n\n**This comment is informational because the PR author is a repository admin or an active member of `@openclaw/openclaw-secops`.**"
       : "A repository admin or SecOps member approved this revision with an explicit dependency approval comment.",
     "",
@@ -163,6 +163,15 @@ function renderApprovedDependencyComment(approval, changes) {
     "",
     ...(approval.kind === "author"
       ? ["These dependency graph changes were made:", ...renderDependencyChangeLines(changes), ""]
+      : []),
+    ...(changes.dependencyPatchRemovals?.length > 0
+      ? [
+          "These dependency patches were removed:",
+          ...changes.dependencyPatchRemovals.map(
+            ({ specifier, path }) => `- ${markdownCode(specifier)}: ${markdownCode(path)}`,
+          ),
+          "",
+        ]
       : []),
     approval.kind === "author"
       ? "Carefully review these changes before merging."
@@ -660,6 +669,7 @@ export async function reviewDependencyChanges(
               lockfileChanges,
               dependencyFiles,
               dependencyManifestChanges,
+              dependencyPatchRemovals: guard.dependencyWorkspaceChanges?.patchRemovals,
             }),
           );
       await upsertComment(existingGuardComment, body);

@@ -5,18 +5,14 @@ const routePreloadTemplate = new RegExp(
   "g",
 );
 
-/** Activate only the requested route's build-emitted preload hints. */
 export function selectControlUiRoutePreloads(html: string, route: "chat" | "new" | null): string {
   return html.replace(routePreloadTemplate, (_template, templateRoute: string, preloads: string) =>
     templateRoute === route ? preloads : "",
   );
 }
 
-/** Reuse build-emitted hints; optional interactions must not compete with first paint. */
 export function controlUiPreloadLinks(html: string): string[] {
   const links: string[] = [];
-  // HTTP modulepreloads run before import maps, while classic-script preloads
-  // disable streaming module compilation. Let the document preload after its map.
   const hasImportMap = /<script\b[^>]*\btype="importmap"/.test(html);
   for (const match of html.matchAll(/<(?:link|script)\b[^>]*>/g)) {
     const tag = match[0];

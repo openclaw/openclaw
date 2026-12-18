@@ -63,7 +63,6 @@ const adminClient = () => ({
   connect: gatewayConnect(["operator.admin"], { id: "test", mode: "test" }, 3),
 });
 
-// Real instances retain host work; no plugin module needs to be evaluated.
 function retainedPlugin(registry = createEmptyPluginRegistry(), id = inspection.plugin.id) {
   const record = createPluginRecord({ id });
   registry.plugins.push(record);
@@ -244,7 +243,6 @@ describe("plugins.inspect runtime retention disclosure", () => {
       const pending = inspect(request.registry);
       try {
         await awaitGateBeforeSettlement(entered.promise, pending, "inspection skipped inventory");
-        // A colliding ID in the process projection cannot replace this request's owner.
         setActivePluginRegistry(unrelated.registry);
         unrelated.release();
         catalog.resolve(inspection);

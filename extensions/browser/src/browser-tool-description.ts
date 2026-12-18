@@ -10,7 +10,6 @@ import {
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 
-/** Lazy registration and execution expose exactly the same configured tool. */
 export function createBrowserToolDefinition(
   opts:
     | {

@@ -245,7 +245,6 @@ function repairRedundantCodexServiceTiers(cfg: OpenClawConfig, env?: NodeJS.Proc
   return { config, changes };
 }
 
-/** Collect non-executing Codex runtime compatibility diagnostics for Doctor and lint. */
 export function collectCodexRuntimeCompatibilityWarnings(
   cfg: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -297,7 +296,6 @@ function collectCodexComputerUseWarnings(cfg: OpenClawConfig): string[] {
   ];
 }
 
-/** Collect doctor warnings for legacy Codex model refs. */
 export function collectCodexRouteWarnings(params: {
   cfg: OpenClawConfigWithLegacyRoster;
   env?: NodeJS.ProcessEnv;
@@ -335,7 +333,6 @@ export function collectCodexRouteWarnings(params: {
   return warnings;
 }
 
-/** Rewrite legacy Codex config routes to OpenAI refs and explicit runtime policy when allowed. */
 export function maybeRepairCodexRoutes(params: {
   cfg: OpenClawConfigWithLegacyRoster;
   env?: NodeJS.ProcessEnv;
@@ -347,7 +344,6 @@ export function maybeRepairCodexRoutes(params: {
   changes: string[];
 } {
   const env = params.env ?? process.env;
-  // These diagnostics describe configuration that Doctor neither repairs nor depends on.
   const advisories: string[] = [];
   const blockedProviderPlan =
     params.blockedProviderPlan ?? collectBlockedLegacyOpenAICodexProviderPlan(params.cfg);

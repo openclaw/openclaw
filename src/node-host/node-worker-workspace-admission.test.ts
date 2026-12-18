@@ -100,7 +100,6 @@ it.skipIf(process.platform === "win32")(
     await fs.chmod(nested, 0o770);
     try {
       const options = JSON.stringify({ rootDir, prefix: "probe-" });
-      // Fresh processes prove the opt-in boundary without a module-cache reset or mock.
       await expect(
         runAdmissionProcess(undefined, `await createNodeWorkerTempWorkspace(${options});`),
       ).rejects.toThrow("group-writable");
@@ -161,7 +160,6 @@ it.skipIf(process.platform === "win32")(
     await fs.symlink(ancestor, alias, "dir");
     await fs.chmod(ancestor, 0o770);
     try {
-      // Both preferred and state fallback roots sit below the volume, as in the node bootstrap.
       const strictCheck = `
         process.env.TMPDIR = ${JSON.stringify(tempRoot)};
         process.env.OPENCLAW_STATE_DIR = ${JSON.stringify(path.join(ancestor, "state"))};
@@ -178,7 +176,6 @@ it.skipIf(process.platform === "win32")(
         await assert.rejects(stageTerminalUpload(upload), /is writable by group or others and has no sticky bit/);
       `;
       await runAdmissionProcess(undefined, strictCheck);
-      // Merely importing shared consumers with the env setting present cannot activate it.
       await runAdmissionProcess(
         JSON.stringify([ancestor]),
         `

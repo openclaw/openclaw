@@ -364,7 +364,6 @@ describe("session-scoped method admission", () => {
 
   it.each([
     ["chat.send", { ...ownSession, message: "hello" }, WRITE],
-    // The handler opens only registered projects by URL without operator.write.
     ["sessions.create", { projectGitUrl: "https://github.com/openclaw/openclaworg.git" }, WRITE],
     ["question.resolve", {}, QUESTIONS],
   ] as const)("requires the narrow write grant for %s", (method, params, broad) => {

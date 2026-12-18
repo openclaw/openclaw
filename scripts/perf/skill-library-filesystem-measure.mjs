@@ -1,6 +1,3 @@
-// Node 26 --expose-gc --import ./scripts/tsx.mjs scripts/perf/skill-library-filesystem-measure.mjs
-// --baseline <saved selection.ts, bundle.ts, resources.ts> [--worker <compiled discovery.worker.js>]
-// Six synthetic three-file pins; six delivery turns and 33 cache-churning selections.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";

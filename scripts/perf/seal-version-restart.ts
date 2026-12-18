@@ -1,4 +1,3 @@
-// Offline storage admission benchmark; run only on the authorized benchmark host.
 import { createCipheriv, createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -85,7 +84,6 @@ async function main() {
     writeFileSync(configPath, JSON.stringify({ plugins: { enabled: false } }));
   }
 
-  // Environment must be isolated before loading the real storage owners.
   const { VERSION } = await import("../../src/version.js");
   if (values["expect-version"] !== undefined && VERSION !== values["expect-version"]) {
     throw new Error(`Expected app version ${values["expect-version"]}; loaded ${VERSION}`);
@@ -144,7 +142,6 @@ async function main() {
       const started = performance.now();
       for (let first = 0; first < rows; first += 32) {
         await paceWrites();
-        // Offline fixture primitive, inside the real owner's transaction and write invalidation.
         agent.runOpenClawAgentWriteTransaction(({ db }) => {
           const insert = db.prepare(
             "INSERT INTO cache_entries(scope, key, value_json, updated_at) VALUES (?, ?, ?, ?)",
@@ -229,7 +226,6 @@ async function main() {
     await state.closeOpenClawStateDatabaseAsync();
   }
   if (command === "seed") {
-    // Require a fresh process to verify the newly populated bytes before measuring reuse.
     admission.invalidateSqliteDatabaseCleanClose(databasePath);
     writeFileSync(markerPath, marker);
   }

@@ -20,6 +20,7 @@ sidebarTitle: "Client UI"
 ## iOS UI
 
 - An empty, idle Chat composer shows **Start voice conversation** in the same slot as **Send** and **Stop response**. While Talk is live, **End voice conversation** sits with the call controls and stops listening and playback without canceling accepted agent work. **Stop response** stays reachable during and after the call while there is a reply to stop; if a sendable follow-up takes its place, clear the draft to show Stop again.
+- On iPhone, Talk has no camera controls. To attach a photo, end Talk and tap **+** → **Camera** in Chat.
 - Realtime relay closes send `disposition: "detach"` when the Gateway advertises `talk-session-close-disposition` (older Gateways keep their legacy aborting close); direct WebRTC stops preserve accepted consult runs by default.
 - Ending Talk does not retarget chat focus if the active Talk call belongs to a different session than the displayed chat.
 
@@ -34,7 +35,7 @@ iOS and macOS play three device-local cues during Talk:
 Live calls are always listening, so they don't play **Ready for reply**.
 Use **Status chimes** in the device controls on **Settings → Talk** to change each cue.
 The cues default to on. An existing macOS **Phase sounds** opt-out keeps unset chime preferences off.
-On macOS, the new cues replace Submarine and Bottle. Pop no longer plays, and **Phase sounds** retains Tink.
+On macOS, **Phase sounds** keeps the Tink cue.
 
 ## Apple Watch UI
 

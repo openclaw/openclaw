@@ -241,7 +241,6 @@ describe("assertSqliteIntegrity", () => {
     } else {
       expect(migrate).not.toThrow();
     }
-    // The next Gateway start owes this whole-file check.
     expect(() => assertSqliteIntegrity(database, "owed", { check: "full" })).toThrow(
       expect.objectContaining({ name: "SqliteIntegrityError" }),
     );
@@ -546,7 +545,6 @@ describe("captured maintenance integrity", () => {
         );
       }
     }
-    // Doctor's header preflight leaves an empty WAL behind after a read-only open.
     {
       using source = openNodeSqliteDatabase(sourcePath, { readOnly: true });
       source.prepare("PRAGMA user_version").get();

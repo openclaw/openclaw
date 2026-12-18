@@ -110,8 +110,6 @@ function migrateLegacyCodexSupervisorEntry(
     Object.keys(entries).find((key) => normalizePluginIdForMigration(key) === CODEX_PLUGIN_ID) ??
     CODEX_PLUGIN_ID;
   const codexEntry = ensureRecord(entries, codexEntryKey);
-  // Top-level false disables the Codex harness too; inactive supervision must
-  // stay nested while active migrated supervision explicitly activates Codex.
   if (migratedEnabled && codexEntry.enabled === undefined) {
     codexEntry.enabled = true;
   }
@@ -166,8 +164,6 @@ function migrateLegacyCodexSupervisorPlugin(raw: Record<string, unknown>): strin
     changes.push("Rewrote plugins.allow codex-supervisor references to codex.");
   }
 
-  // A Supervisor deny must not become a Codex deny because that would disable
-  // the whole harness. The nested enabled flag now owns supervision policy.
   const rewrittenDeny = rewritePluginIdList(plugins.deny, LEGACY_CODEX_SUPERVISOR_PLUGIN_ID);
   if (rewrittenDeny.changed) {
     plugins.deny = rewrittenDeny.next;
@@ -177,8 +173,6 @@ function migrateLegacyCodexSupervisorPlugin(raw: Record<string, unknown>): strin
   return changes;
 }
 
-// 2026.12.1 shipped the Access page as this bundled plugin, and turning on OpenClaw ID added
-// it to plugins.allow. The page is now part of the Control UI, so its policy names nothing.
 function removeRetiredOpenClawIdAccessPolicy(raw: Record<string, unknown>): string[] {
   const plugins = isRecord(raw.plugins) ? raw.plugins : undefined;
   if (!plugins) {
@@ -242,12 +236,13 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_PROVIDERS: LegacyConfigMigrationSp
     rewriteLegacyOpenAICodexPluginPolicy,
   ),
   {
-    id: "tools.web.x_search.apiKey->plugins.entries.xai.config.webSearch.apiKey",
+    id: "tools.web.x_search->plugins.entries.xai.config",
     legacyRules: [
       {
-        path: ["tools", "web", "x_search", "apiKey"],
+        path: ["tools", "web", "x_search"],
+        match: isRecord,
         message:
-          'tools.web.x_search.apiKey moved to the xAI plugin; use plugins.entries.xai.config.webSearch.apiKey instead. Run "openclaw doctor --fix".',
+          'Use plugins.entries.xai.config.xSearch for tools.web.x_search settings and plugins.entries.xai.config.webSearch.apiKey for the API key. Run "openclaw doctor --fix".',
       },
     ],
     apply: (raw, changes) => {

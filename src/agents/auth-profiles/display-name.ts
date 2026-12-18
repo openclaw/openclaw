@@ -44,8 +44,6 @@ export function resolveAuthProfileDisplayNameTarget(params: {
   if (store.runtimeLocalProfileIds?.includes(profileId)) {
     return "local";
   }
-  // The canonical main agent owns shared accounts even when their rows are in the
-  // state database. An inheriting agent may not write through to that store.
   if (
     store.runtimePersistedProfileIds?.includes(profileId) &&
     isSharedAuthProfileWrite({
@@ -59,7 +57,6 @@ export function resolveAuthProfileDisplayNameTarget(params: {
   return undefined;
 }
 
-/** Update only the metadata on an existing credential; never enroll or copy a credential. */
 export async function setAuthProfileDisplayName(params: {
   agentDir?: string;
   profileId: string;

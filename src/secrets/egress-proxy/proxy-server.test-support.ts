@@ -41,8 +41,6 @@ export async function readProxyResponse(
   return output;
 }
 
-// Raw upstream bytes: Node's own server cannot emit a Content-Length before a
-// UTF-8 Content-Disposition, which is the order real upstreams commonly send.
 export const RAW_UPSTREAM_RESPONSES = new Map<string, Buffer>([
   [
     "/cjk-attachment",

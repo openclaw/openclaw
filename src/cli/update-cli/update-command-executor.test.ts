@@ -46,7 +46,6 @@ beforeEach(() => {
   ({ root, control: temporary } = fixture());
 });
 
-// The installed parent prepares the database before a sealed actor can acquire a lease.
 function prepareStagedLeaseFixture() {
   const databasePath = path.join(temporary, "managed-update-handoffs.sqlite");
   const existingIdentity = createManagedHandoffLeaseDatabase(databasePath)(true, () =>
@@ -419,7 +418,6 @@ describe("candidate executor delegation", () => {
       const databasePath = path.join(temporary, "managed-update-handoffs.sqlite");
       {
         using db = new DatabaseSync(databasePath);
-        // Reproduce the rows already bound by the parent before releasing private stdin.
         const update = db.prepare(
           "UPDATE managed_update_handoffs SET payload_json = ? WHERE install_root = ?",
         );
@@ -603,7 +601,6 @@ describe("candidate executor delegation", () => {
             beforeInput,
             timeoutMs: 15_000,
             killProcessTree: true,
-            // Match production candidate transport: join source-loader helpers too.
             requireProcessTreeExtinction: true,
             onOutputChunk: (chunk) => {
               if (chunk.toString().includes("admitted")) {
@@ -643,8 +640,6 @@ describe("candidate executor delegation", () => {
       });
       if (revoked) {
         await expect(work).rejects.toThrow(/ownership|release/);
-        // The current receiver also retains the original recovery owner after
-        // activation: changing either owner must refuse the child effect.
         expect(fs.existsSync(output)).toBe(false);
         expect(createManagedHandoffLeaseStore().read(revokedRoot)).toMatchObject({
           kind: "current",
@@ -814,7 +809,6 @@ describe("candidate executor delegation", () => {
         await expect(recover()).rejects.toThrow("Another update executor");
       } finally {
         process.kill(pid, "SIGTERM");
-        // A Linux zombie retains the original group until it is reaped.
         await vi.waitFor(
           () => expect(isChildProcessTreeAlive(candidate.lease.executor)).toBe(false),
           { timeout: 2_000, interval: 25 },

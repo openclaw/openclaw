@@ -177,6 +177,60 @@ it.each([
   ).toThrow("Cannot trace surface-abcdefgh.mjs export external to its release source");
 });
 
+it("preserves the published path guard through minified re-exports and rejects lookalikes", async () => {
+  const f = fixtureFiles(createTempDir("update-compat-path-guard-"));
+  const version = "2026.12.13";
+  f.json("package.json", { name: "openclaw", version });
+  f.json("dist/build-info.json", { version, buildId: "fixture", commit: "0".repeat(40) });
+  f.write(
+    "dist/command.mjs",
+    '//!src/daemon/launchd-service-files.ts\nexport async function run() { return await import("./path-guards-abcdefgh.mjs"); }',
+  );
+  const target = "dist/path-guards-abcdefgh.mjs";
+  f.write(target, 'import { r as isPathInside } from "./owner.mjs"; export { isPathInside };');
+  f.write(
+    "dist/owner.mjs",
+    'import { isPathInside as isPathInside$1 } from "@openclaw/fs-safe/path"; export { isPathInside$1 as r };',
+  );
+  const record = () =>
+    recordUpdateCompatibilityRelease({
+      packageDir: f.root,
+      integrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
+    });
+  const release = record();
+  expect(release.chunks[0]?.exports).toEqual([
+    {
+      exported: "isPathInside",
+      origin: { module: "@openclaw/fs-safe/path", symbol: "isPathInside" },
+    },
+  ]);
+  const emit = () =>
+    writeUpdateCompatibilityChunks({
+      distDir: f.file("dist"),
+      sourceDir: f.root,
+      inventory: { schemaVersion: 1, releases: [release] },
+    });
+  expect(emit()).toEqual([]);
+  for (const source of [
+    'export { isPathInside } from "other";',
+    'export { other as isPathInside } from "@openclaw/fs-safe/path";',
+  ]) {
+    f.write(target, source);
+    expect(record).toThrow("Cannot trace");
+    expect(emit).toThrow("no equivalent source origin");
+  }
+  fs.unlinkSync(f.file(target));
+  emit();
+  f.json("node_modules/@openclaw/fs-safe/package.json", {
+    type: "module",
+    exports: { "./path": "./path.mjs" },
+  });
+  f.write("node_modules/@openclaw/fs-safe/path.mjs", "export function isPathInside() {} ");
+  expect((await f.load(target)).isPathInside).toBe(
+    (await f.load("node_modules/@openclaw/fs-safe/path.mjs")).isPathInside,
+  );
+});
+
 it.each(["// ", "//!"])(
   "bridges %s module labels without confusing an unrelated same-named export",
   async (label) => {

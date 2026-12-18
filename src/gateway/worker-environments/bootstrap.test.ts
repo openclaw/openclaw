@@ -139,7 +139,6 @@ function runBootstrapScript(
   options: Parameters<WorkerBootstrapCommandRunner>[1],
   baseEnv: typeof options.baseEnv = {},
 ) {
-  // Execute the exact shell command sent to SSH, with only the remote environment substituted.
   return runCommandWithTimeout(["sh", "-c", argv.at(-1)!], {
     ...options,
     baseEnv: { ...options.baseEnv, HOME: remoteHome, ...baseEnv },
@@ -531,7 +530,6 @@ describe("bootstrapWorker", () => {
         await fs.writeFile(path.join(staleStaging, "partial"), "abandoned install");
         const staleLock = path.join(bootstrapRoot, ".locks", artifact.bundleHash);
         await fs.mkdir(path.dirname(staleLock), { recursive: true });
-        // A reused live PID must not keep a crashed install locked forever.
         await fs.symlink(`${process.pid}:1`, staleLock);
         let remoteTarball = "";
         let transfers = 0;

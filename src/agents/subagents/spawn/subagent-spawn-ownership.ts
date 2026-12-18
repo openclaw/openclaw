@@ -18,7 +18,6 @@ export function resolveSubagentSpawnOwnership(params: {
   const completionRequesterSessionKey = completionOwnerKey
     ? resolveInternalSessionKey({ key: completionOwnerKey, alias })
     : controllerSessionKey;
-  // Completion ownership can differ from control ownership when a parent proxies the spawn.
   const completionRequesterDisplayKey = resolveDisplaySessionKey({
     key: completionRequesterSessionKey,
     alias,

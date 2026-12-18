@@ -1,4 +1,3 @@
-// Only inference is synthetic; the Gateway prepares and serves both videos.
 import { execFile } from "node:child_process";
 import { copyFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -18,7 +17,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { connectChatGateway, runGatewayCli } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture, runGatewayCli } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:video-original-proof";
@@ -26,18 +25,11 @@ const prompt = "Show the two review clips.";
 const caption = "Two clips from the field review.";
 const firstName = "orchard.mov";
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 const suite = createControlUiE2eSuite({
   name: "Selected video link with a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     let reply: string;
     const provider = await reserveTestPortListener({
@@ -113,7 +105,6 @@ const suite = createControlUiE2eSuite({
       instance.env.OPENCLAW_WORKSPACE_DIR = instance.state.workspaceDir;
       const first = path.join(instance.state.workspaceDir, firstName);
       const second = path.join(instance.state.workspaceDir, "harbor.mp4");
-      // A QuickTime clip uses asynchronous playback preparation even with a warm rendition.
       await promisify(execFile)("ffmpeg", [
         "-hide_banner",
         "-loglevel",
@@ -150,7 +141,7 @@ suite.define(() => {
     await suite.runScenario(test, {
       retainedState: () => instance.stateDir,
       run: async () => {
-        await client.request("sessions.create", {
+        await getClient().request("sessions.create", {
           key: sessionKey,
           agentId: "main",
           label: "Video gallery",

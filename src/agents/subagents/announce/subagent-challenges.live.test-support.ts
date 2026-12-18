@@ -322,7 +322,6 @@ export async function runWithLiveSubagentGateway(
         },
         plugins: { enabled: false },
         tools: {
-          // These scenarios inspect direct tool calls in the transcript.
           codeMode: false,
           toolSearch: false,
           ...(options.peerSessions
@@ -471,7 +470,6 @@ export async function runWithLiveSubagentGateway(
         const inspect = () => {
           try {
             const runs = getSubagentRunsSnapshotForRead(subagentRuns);
-            // Cleanup precedes the requester's durable delivery acknowledgement.
             if (
               buildSubagentRunReadIndexFromRuns({ runs }).countPendingDescendantRuns(sessionKey) ===
                 0 &&
@@ -498,7 +496,6 @@ export async function runWithLiveSubagentGateway(
         }
       };
       const waitForFinal = async (sessionKey: string, marker: string, expected: string) => {
-        // A parent woken with partial results may stay silent until the rest arrive.
         const taskFinals = (messages: Record<string, unknown>[]) =>
           finalReplies(messages, "").filter(
             (reply) => !statusOnlyReplies.get(sessionKey)?.has(reply) && !isSilentReplyText(reply),
@@ -553,7 +550,6 @@ export async function runWithLiveSubagentGateway(
       });
     },
     async () => {
-      // Capture evidence before cleanup can terminalize or release pending work.
       evidence.push({ phase: "external-gates", gates: gateServer?.snapshot() });
       for (const sessionKey of observedParents) {
         const runs = listDescendantRunsForRequesterFromRuns(

@@ -112,7 +112,6 @@ it("keeps default-mode participant authority when publishing after a native chil
         reply(held, childResult);
         const result = await withinTest(publication.promise, signal);
         expect(result).not.toContain("changed between default and explicit permissions");
-        // Reach the publication handler without provisioning a workspace or credentials.
         expect(result).toContain("GitHub publication result:");
         expect(result).toContain("This conversation has no publication workspace");
         expect((await readSessionEntryReadOnlyInWorker(target))?.permissionMode).toBeUndefined();

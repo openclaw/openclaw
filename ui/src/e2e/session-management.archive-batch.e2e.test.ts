@@ -70,14 +70,12 @@ suite.define(() => {
         });
         const failRefresh = async (message: string) => {
           const error = { code: "UNAVAILABLE", message };
-          // Keep every roster reader unavailable, including the active chat's child roster.
           await gateway.setMethodResponse("sessions.list", { __mockError: error });
           await gateway.rejectDeferred("sessions.list", error);
         };
         await ui.visible(rowFor(batchKeys[0]), 10_000);
         await eachRow((row) => ui.visible(row), 1);
         expect(await readPinnedSessionState()).toEqual(pinState(false, true));
-        // A legacy shared pin is not a personal navigation preference.
         expect(await ui.button(rowFor(batchKeys[0]), "Pin session").count()).toBe(1);
         const initialLists = await ui.requestCount(gateway, "sessions.list", rosterMatch);
 
@@ -107,7 +105,6 @@ suite.define(() => {
         }
         await ui.button(confirm, "Archive 3").click();
 
-        // The rows hide at once, but nothing is written while Undo is offered.
         await eachRow((row) => row.waitFor({ state: "detached" }));
         const toast = page.locator(".app-toast", { hasText: "Archived 3 sessions" });
         await ui.expectText(toast, "Archived 3 sessions");

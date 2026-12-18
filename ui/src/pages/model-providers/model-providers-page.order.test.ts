@@ -282,8 +282,6 @@ describe("ModelProvidersPage profile actions", () => {
     );
     expect(savedOrder).toEqual(["openai:one", "openai:two", "openai:three"]);
 
-    // The first write already reached the server; only its response is delayed.
-    // Let its continuation finish before checking for an obsolete queued write.
     firstSave.resolve({});
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
@@ -335,7 +333,6 @@ describe("ModelProvidersPage profile actions", () => {
     const page = appendPage(context);
     try {
       const openConfirmation = async () => {
-        // Separate user clicks so the previous confirmation can settle.
         await nextFrame();
         await waitForProviders(page);
         await expandProvider(page, "anthropic");
@@ -398,7 +395,6 @@ describe("ModelProvidersPage profile actions", () => {
       );
 
       ({ modal } = await openConfirmation());
-      // A live shared toast can follow the active dialog; it is not a new form error.
       expectAbsent(modal, '[role="alert"]:not(openclaw-toast-host *)');
       click(modal, "button.danger");
       await waitForSolid(() => expect(requestCount(request, "models.authLogout")).toBe(2));

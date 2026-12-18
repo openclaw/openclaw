@@ -10,7 +10,6 @@ export type CodexThreadFingerprintInference = {
   inferenceProviderRoutes?: ReadonlyMap<string, InferenceRouteIdentity>;
 };
 
-/** Hash owned route configuration, not the process-local relay address and capability token. */
 export function resolveCodexThreadFingerprintConfig(
   config: JsonObject,
   inference?: CodexThreadFingerprintInference,
@@ -109,7 +108,6 @@ export function withProviderBaseUrl(
   const providerKey = `model_providers.${provider}`;
   const baseUrlKey = `${providerKey}.base_url`;
   const flat = config?.[providerKey];
-  // A sparse native table overlay changes only this URL; native still owns auth and headers.
   return {
     ...config,
     model_providers: {

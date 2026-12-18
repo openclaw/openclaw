@@ -6,13 +6,15 @@ type ClientOptions = {
   defaultHeaders?: Record<string, string>;
 };
 
+type SdkRequestOptions = { signal?: AbortSignal; body?: Uint8Array<ArrayBuffer> };
+
 type MockClient = {
   apiKey: string;
   baseURL: string;
   responses: {
     create: (
       request: Record<string, unknown>,
-      options?: { signal?: AbortSignal },
+      options?: SdkRequestOptions,
     ) => { withResponse: () => Promise<SdkResponse | undefined> };
   };
   withOptions: (options: { apiKey?: string }) => MockClient;
@@ -20,11 +22,14 @@ type MockClient = {
 type MockClientConstructor = new (options?: ClientOptions) => MockClient;
 
 export function createResponsesSdkMock(
-  state: { outcomes: Array<Error | SdkResponse>; requests?: Array<Record<string, unknown>> },
+  state: {
+    outcomes: Array<Error | SdkResponse>;
+    requests?: Array<Record<string, unknown>>;
+    requestBodies?: Uint8Array<ArrayBuffer>[];
+  },
   hooks: {
     onConstruct?: (options: ClientOptions) => void;
     onCreate?: (provider: "openai" | "azure", signal?: AbortSignal) => void;
-    // Preserve suites that consume the queue only when withResponse is awaited.
     dequeueOnResponse?: boolean;
     unexpectedRequest?: string;
   } = {},
@@ -36,7 +41,10 @@ export function createResponsesSdkMock(
       apiKey: string;
       baseURL: string;
       responses = {
-        create: (request: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
+        create: (request: Record<string, unknown>, options?: SdkRequestOptions) => {
+          if (options?.body) {
+            state.requestBodies?.push(options.body);
+          }
           hooks.onCreate?.(provider, options?.signal);
           state.requests?.push(request);
           const outcome = hooks.dequeueOnResponse ? undefined : takeOutcome();

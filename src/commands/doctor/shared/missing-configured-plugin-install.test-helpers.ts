@@ -17,7 +17,6 @@ export async function setupPluginInstallTestState() {
   const testHome = await withIsolatedTestHome({ mode: "hermetic" });
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterAll(async () => {
-      // Reuse lease storage between cases and drain it before removing its files.
       await closeOpenClawStateDatabaseAsync();
       cleanup();
       testHome.cleanup();

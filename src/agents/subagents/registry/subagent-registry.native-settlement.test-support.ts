@@ -170,7 +170,6 @@ export function registerForcedCollectorCompletionSettlementTests({
       });
       await terminalPersisted.promise;
     } finally {
-      // Run the zero-delay wait continuation before draining owned root work.
       await vi.advanceTimersByTimeAsync(0);
       await settleRootWork();
     }
@@ -191,14 +190,11 @@ export function registerForcedCollectorCompletionSettlementTests({
         },
       });
     });
-    // Finished resident rows evict payloads; the persisted result owns the reply text.
     expect(loadSubagentRegistryFromSqlite().get(runId)?.completion).toMatchObject({
       terminalReply: { disposition: "visible", text: "Collector result." },
       resultText: "Collector result.",
       capturedAt: 200,
     });
-    // A yield terminal can also look aborted; settling it must never
-    // turn the collector yield into a cancellation notice.
     expect(findRequesterRun(runId)?.pauseReason).toBeUndefined();
   });
 
@@ -286,8 +282,6 @@ export function registerForcedCollectorCompletionSettlementTests({
         swarmRequesterSessionKey: "agent:main:main",
       });
       if (observation === "wait") {
-        // The Gateway agent-job owner normalizes lifecycle facts before exposing
-        // agent.wait. Its response is not the raw lifecycle event.
         const normalized = buildAgentRunTerminalOutcomeFromLifecycleEvent({
           phase: "end",
           data: terminal,

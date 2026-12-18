@@ -112,7 +112,6 @@ export function renderActivationFeedback(
   activation: ModelSetupActivationState,
   ref?: (element: HTMLDivElement) => void,
 ) {
-  // Feedback follows the activation attempt, including prepared models absent from discovery.
   if (activation.phase === "testing") {
     return (
       <div ref={ref} class="model-setup__testing" role="status">

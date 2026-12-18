@@ -42,7 +42,6 @@ export function resolveCliSourceReplyMirror(params: {
   });
   const delivered =
     payloads.length > 0 ||
-    // External source sends have receipts but no internal-UI mirror body.
     (evidence.didDeliverSourceReplyViaMessageTool === true &&
       (runParams.sourceReplyDeliveryMode === "message_tool_only" ||
         hasCompletedSourceReplyDeliveryEvidence(evidence)));
@@ -60,9 +59,6 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
       ? { text: "", terminalReply: { disposition: "silent" as const } }
       : prepareAgentRunTerminalReply({ rawText });
-  // Input injected mid-turn runs as its own result after the answer; its silent
-  // reply ends the run but does not withdraw answers earlier results completed.
-  // Each held answer is prepared alone, like its completed block, and keeps its index.
   const earlierParts =
     prepared.terminalReply.disposition === "silent" && output.answerTextParts
       ? (output.textParts ?? []).map((part, index) => {
@@ -90,14 +86,12 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   const replyExpectation = resolveReplyExpectation(context.params);
   if (
     (replyExpectation === "result-required" && !completedFinalSource) ||
-    // Progress completes an optional turn; a required turn still needs its visible final.
     (replyExpectation === "required" &&
       explicitFinalSource === false &&
       terminalReply.disposition === "visible")
   ) {
     sourceReplyMirror = { payloads: [], delivered: false };
   }
-  // A delivery receipt without a mirrored body must not replace authored silence with empty output.
   if (sourceReplyMirror.visibleText !== undefined) {
     const text = sourceReplyMirror.visibleText;
     return {
@@ -108,7 +102,6 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     };
   }
   if (earlierText) {
-    // Other parts stay as empty slots so the answers keep their block indices.
     return {
       sourceReplyMirror,
       completedFinalSource,
@@ -137,12 +130,8 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     sourceReplyMirror,
     completedFinalSource,
     text,
-    // Completed result boundaries, delivered as separate answers.
     textParts: text === output.text ? output.textParts : undefined,
-    // The final model message alone, transformed; `text` keeps earlier narration for delivery.
     finalMessageText,
-    // Silence is not deliverable, but its existing transcript row can identify the native final.
-    // A separate raw final means the stored text includes earlier messages, not just that row.
     nativeFinalText:
       finalMessageText ??
       (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
@@ -155,7 +144,6 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   };
 }
 
-/** A final source send completes the reply; later work and private results still need an outcome. */
 export function shouldSuppressCliAutomaticFinal(
   output: CliOutput,
   runParams: RunCliAgentParams,

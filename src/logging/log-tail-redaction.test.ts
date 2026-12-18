@@ -142,7 +142,6 @@ it.each(["rotation", "truncation", "empty poll"] as const)(
       await fs.truncate(file, 0);
       expect(await tail([], { cursor: initial.cursor })).toMatchObject({ cursor: 0, reset: true });
     }
-    // Rotation/regrowth exceeds the old offset; truncation stays below it.
     await fs.writeFile(
       file,
       pemBegin + "new body line\n".repeat(change === "truncation" ? 100 : 2000),

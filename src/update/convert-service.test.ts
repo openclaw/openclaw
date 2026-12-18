@@ -4,15 +4,25 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as native from "../daemon/exec-file.js";
 import type * as RuntimePinState from "../daemon/runtime-pin-state.js";
+import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
 import type * as ServiceLayout from "../daemon/service-layout.js";
 import type * as ServiceReconciliation from "../daemon/service-reconciliation.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import type * as Service from "../daemon/service.js";
 import { resolveGatewayService } from "../daemon/service.js";
+import * as systemd from "../daemon/systemd-scope.js";
+import { writePackageRoot } from "../infra/package-update-steps.test-support.js";
+import * as globalInstall from "../infra/update-global.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
 const mocks = vi.hoisted(() => ({
-  readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
+  readCommand:
+    vi.fn<
+      (
+        env: unknown,
+        opts?: { requireHostLauncher?: boolean },
+      ) => Promise<GatewayServiceCommandConfig | null>
+    >(),
   stage: vi.fn(),
   matches: vi.fn(),
   reconcile: vi.fn(),
@@ -40,10 +50,16 @@ vi.mock("../daemon/service-reconciliation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof ServiceReconciliation>()),
   reconcileGatewayServiceDefinition: mocks.reconcile,
 }));
+import { attachLauncher } from "./attach-launcher.js";
 import { stageReleaseService } from "./convert-service.js";
+import { resolveInstalledPackageFrontend } from "./installation-identity.js";
+import { resolvePrefix, switchLink } from "./store.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 const command: GatewayServiceCommandConfig = {
   programArguments: [
@@ -98,6 +114,38 @@ it("stages the launcher through the backup owner without restarting, preserving 
   );
 });
 
+it.each(["npm", "pnpm"] as const)(
+  "keeps the named service on its selected release with %s",
+  async (manager) => {
+    mockProcessPlatform("linux");
+    const home = dirs.make("openclaw-profile-forwarding-");
+    vi.stubEnv("OPENCLAW_PROFILE", "x");
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, ".openclaw-x"));
+    const prefix = resolvePrefix();
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    const root = path.join(home, "node_modules/openclaw");
+    await writePackageRoot(root, "2026.11.8");
+    vi.spyOn(systemd, "readSystemdUserGatewayCommand").mockResolvedValue({
+      unitName: "openclaw-x.service",
+      command: { programArguments: ["/runtime/node", launcher, "gateway"] },
+    });
+    await attachLauncher({ runningRoot: root, prefix, env: process.env, convertService: false });
+    await expect(fs.stat(path.join(root, ".openclaw-launcher"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const selected = path.join(prefix, "releases", "selected", "openclaw");
+    const version = manager === "npm" ? "2026.11.7" : "2026.11.9";
+    await writePackageRoot(selected, version);
+    await switchLink(selected, prefix);
+    vi.spyOn(globalInstall, "detectGlobalInstallManagerForRoot").mockResolvedValue(manager);
+    await expect(resolveInstalledPackageFrontend(root)).resolves.toMatchObject({
+      selectedVersion: version,
+      installedTarget: undefined,
+    });
+  },
+);
+
 it("replaces an older per-build Bun with the given service runtime and pins it", async () => {
   mocks.readCommand.mockResolvedValue({
     ...command,
@@ -136,6 +184,107 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
   expect(mocks.reconcile).not.toHaveBeenCalled();
   expect(mocks.stage).not.toHaveBeenCalled();
 });
+
+const foreignMismatch = {
+  unitName: "openclaw-gateway.service",
+  unitPath: "/etc/systemd/system/openclaw-gateway.service",
+  serviceUser: "otheraccount",
+  programArguments: ["/runtime/node", "/other/openclaw/dist/index.js", "gateway"],
+  workingDirectory: "/other/openclaw",
+};
+
+it("leaves another account's system unit for a different installation alone", async () => {
+  mockProcessPlatform("linux");
+  mocks.readCommand.mockImplementation(async () => {
+    throw new SystemdServiceAccountRefusalError(foreignMismatch);
+  });
+  mocks.matches.mockResolvedValue(false);
+  await expect(stageReleaseService(params)).resolves.toBeUndefined();
+  expect(mocks.readCommand).toHaveBeenCalledWith(
+    params.env,
+    expect.objectContaining({ requireHostLauncher: true, requireEffective: true }),
+  );
+  expect(mocks.matches).toHaveBeenCalledWith(
+    params.runningRoot,
+    expect.objectContaining({ workingDirectory: foreignMismatch.workingDirectory }),
+  );
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.stage).not.toHaveBeenCalled();
+});
+
+it.each([true, null])(
+  "keeps refusing another account's system unit when it may serve this installation (%s)",
+  async (matches) => {
+    mockProcessPlatform("linux");
+    mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(foreignMismatch));
+    mocks.matches.mockResolvedValue(matches);
+    await expect(stageReleaseService(params)).rejects.toMatchObject({
+      reason: "systemd-account-refused",
+    });
+    expect(mocks.stage).not.toHaveBeenCalled();
+  },
+);
+
+it("still fails on other service read errors", async () => {
+  mockProcessPlatform("linux");
+  mocks.readCommand.mockRejectedValue(new Error("unit unreadable"));
+  await expect(stageReleaseService(params)).rejects.toThrow("unit unreadable");
+});
+
+it("keeps the ownership refusal when the foreign unit uses a mapped filesystem", async () => {
+  mockProcessPlatform("linux");
+  mocks.readCommand.mockImplementation(async (_env, opts) => {
+    if (opts?.requireHostLauncher) {
+      // A filesystem mapping makes the host-view read fail without the typed
+      // account mismatch, so separation is unproven and the refusal stands.
+      throw new Error("Effective systemd service command could not be inspected.");
+    }
+    throw new SystemdServiceAccountRefusalError(foreignMismatch);
+  });
+  mocks.matches.mockResolvedValue(false);
+  await expect(stageReleaseService(params)).rejects.toMatchObject({
+    reason: "systemd-account-refused",
+  });
+  expect(mocks.matches).not.toHaveBeenCalled();
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.stage).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "keeps the ownership refusal when the foreign unit's raw tree is the running root (relative=%s)",
+  async (relative) => {
+    mockProcessPlatform("linux");
+    const shared = dirs.make("openclaw-convert-shared-");
+    await fs.mkdir(path.join(shared, "dist"), { recursive: true });
+    await fs.writeFile(path.join(shared, "dist/index.js"), "// forwarding tree\n");
+    await fs.writeFile(
+      path.join(shared, ".openclaw-launcher"),
+      "/srv/openclaw/git-install/openclaw-launcher.mjs\n",
+    );
+    mocks.readCommand.mockImplementation(async () => {
+      throw new SystemdServiceAccountRefusalError({
+        ...foreignMismatch,
+        programArguments: [
+          "/runtime/node",
+          relative ? "dist/index.js" : path.join(shared, "dist/index.js"),
+          "gateway",
+        ],
+        workingDirectory: shared,
+      });
+    });
+    // Following the marker would report a different release root; the raw
+    // entrypoint still consumes the forwarding tree being updated.
+    mocks.matches.mockResolvedValue(false);
+    await expect(stageReleaseService({ ...params, runningRoot: shared })).rejects.toMatchObject({
+      reason: "systemd-account-refused",
+    });
+    expect(mocks.reconcile).not.toHaveBeenCalled();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(shared, ".openclaw-launcher"), "utf8")).toBe(
+      "/srv/openclaw/git-install/openclaw-launcher.mjs\n",
+    );
+  },
+);
 
 it("leaves a Windows login item without a Scheduled Task on its forwarding entry", async () => {
   mockProcessPlatform("win32");

@@ -20,7 +20,6 @@ import type {
   WorkspaceSkillSources,
 } from "./workspace-skill-sources.types.js";
 
-/** Run on the workspace host using an admitted source plan and native discovery limits. */
 export async function readWorkspaceSkillSources(
   request: WorkspaceSkillSourceRequest,
   batch?: SkillSourceReadBatch,
@@ -72,7 +71,6 @@ export async function readWorkspaceSkillSources(
   };
 }
 
-/** Read a single bundle with the same boundary and file limits as local discovery. */
 function readBundledSkillEntries(
   skillName: string,
   opts?: { config?: OpenClawConfig; bundledSkillsDir?: string },

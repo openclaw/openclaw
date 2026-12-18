@@ -68,6 +68,7 @@ function createFilteredSessionController(
       hasMore,
     };
   });
+  const chipRows = vi.fn(() => sessionsResult([]));
   const client = {
     request: <T>(method: string, params?: unknown): Promise<T> => {
       if (method === "sessions.groups.list") {
@@ -75,6 +76,9 @@ function createFilteredSessionController(
       }
       if (method === "sessions.subscribe") {
         return Promise.resolve({ subscribed: true } as T);
+      }
+      if ((params as { source?: string } | undefined)?.source === "agent-roster") {
+        return Promise.resolve(chipRows() as T);
       }
       const { archived, ...options } = (params ?? {}) as NonNullable<
         Parameters<SessionCapability["list"]>[0]
@@ -114,6 +118,7 @@ function createFilteredSessionController(
     client,
     agentsList: {
       defaultId: "main",
+      mainKey: "main",
       agents: [{ id: "main" }, { id: "research" }],
     } as ApplicationContext["agents"]["state"]["agentsList"],
   };
@@ -124,12 +129,14 @@ function createFilteredSessionController(
     sessions,
     agents: {
       state: agentsState,
+      ensureList: async () => agentsState.agentsList,
       subscribe(listener: (state: ApplicationContext["agents"]["state"]) => void) {
         agentListeners.add(listener);
         return () => agentListeners.delete(listener);
       },
     },
     agentSelection,
+    agentIdentity: { get: () => null, subscribe: () => () => undefined, ensure: async () => {} },
   } as unknown as ApplicationContext;
   const host = createSessionDataHost(context, {
     connected: true,
@@ -144,6 +151,7 @@ function createFilteredSessionController(
 
   return {
     notify,
+    chipRows,
     client,
     context,
     host,
@@ -222,6 +230,28 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
+  it("only wakes unread chips when their inputs change", async () => {
+    const { controller, context, chipRows, notify } = createFilteredSessionController("active");
+    let unread = false;
+    chipRows.mockImplementation(() => ({
+      ...sessionsResult([]),
+      unreadAgentIds: unread ? ["research"] : [],
+    }));
+    const listen = vi.spyOn(context.sessions, "subscribeList");
+    controller.connect();
+    await controller.refreshSidebarSessions();
+    const query = listen.mock.calls.find(([scope]) => scope.source === "agent-roster")![0];
+    const refresh = () => context.sessions.refreshList({ ...query, force: true });
+    await refresh();
+    notify.mockClear();
+    await refresh();
+    expect(notify).not.toHaveBeenCalled();
+    unread = true;
+    await refresh();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(controller.chipUnreadAgentIds).toEqual(["research"]);
+  });
+
   it.each(["active", "all"] as const)(
     "coalesces %s session and presence publications while preserving immediate state",
     async (statusFilter) => {
@@ -421,7 +451,6 @@ describe("filtered sidebar session event refresh", () => {
       expectQuery({ agentId: "research", involvingMe: true });
       expectRows(pageSize);
 
-      // A mutation of the previous agent can settle after this selection.
       const outcome = await context.sessions.reconcileMutation("main");
       expect(outcome.status).toBe("refreshed");
       expectQuery({ agentId: "main" });

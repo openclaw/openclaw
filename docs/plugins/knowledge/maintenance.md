@@ -118,15 +118,16 @@ the `knowledge-claim-consolidation` skill over every private claim with no linke
 page and no source page, whichever tool saved it. It runs weekly by default
 (Sundays at 3:45 AM) or, if you choose, nightly at 3:45 AM, after the default
 3:30 AM maintenance pass. Each run is one agent reply over every unlinked claim,
-so nightly costs more; a run that finds nothing left stops right away. The
+so nightly costs more. It reviews pages even when no claims need linking. The
 retired `maintenance.reviewJobId` setting fails validation; run
 `openclaw doctor --fix` to remove it.
 
 The review edits private knowledge, so its automation must run in a session
-with the owner's private access. As a Gateway administrator, turn on
-**Knowledge Consolidation** from the [Scribes](/plugins/knowledge/scribes) tab
-of the Knowledge page. The page creates the automation with your administrator
-access and requests its first run. Each run starts in a fresh session under
+with the owner's private access. When an administrator connects to the Control
+UI, Knowledge schedules **Knowledge Consolidation** for the default agent.
+The first run waits for Sunday. To run it sooner or set it up for another
+agent, open [Knowledge → Scribes](/plugins/knowledge/scribes).
+Each run starts in a fresh session under
 the scribe's session and receives the
 [example run message](/plugins/knowledge/scribes#example-run-message).
 

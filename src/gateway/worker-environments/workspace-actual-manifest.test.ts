@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { observeSettlement } from "../../agents/promise-settlement.test-support.js";
 import {
   readActualWorkspaceManifestImpl,
@@ -19,8 +20,6 @@ import { MAX_WORKSPACE_INVENTORY_TOTAL_BYTES } from "./workspace-inventory-limit
 import { sha256, workspaceFile } from "./workspace-manifest-fixtures.test-support.js";
 import { writeWorkspaceFiles } from "./workspace-sync-scripts.test-support.js";
 
-// These fault injections exercise asynchronous Gateway I/O. Real worker metadata
-// batching and cancellation are covered by workspace-manifest-worker.test.ts.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -87,8 +86,7 @@ it.each(["before traversal", "during traversal", "root resolution", "safe-root s
     const { root, capture } = await inventoryFixture();
     const controller = new AbortController();
     const reason = new Error("empty inventory aborted");
-    const entered = createDeferred();
-    const gate = createDeferred();
+    const enteredGate = createEnteredGate();
     const setupFailure = phase === "root resolution" || phase === "safe-root setup";
     if (setupFailure) {
       const realpath = fs.realpath.bind(fs);
@@ -97,21 +95,19 @@ it.each(["before traversal", "during traversal", "root resolution", "safe-root s
           return await realpath(...args);
         }
         const resolved = phase === "safe-root setup" ? await realpath(...args) : undefined;
-        entered.resolve();
-        await gate.promise;
+        await enteredGate.hold();
         return resolved ?? (await realpath(...args));
       });
     }
     const opendir = fs.opendir.bind(fs);
     const opened = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
       const directory = await opendir(...args);
-      entered.resolve();
-      await gate.promise;
+      await enteredGate.hold();
       return directory;
     });
     if (phase === "before traversal") {
       controller.abort(reason);
-      gate.resolve();
+      enteredGate.release();
     }
     const scan = capture({
       signal: controller.signal,
@@ -120,17 +116,17 @@ it.each(["before traversal", "during traversal", "root resolution", "safe-root s
     const rejected = expect(scan).rejects.toBe(reason);
     try {
       if (phase !== "before traversal") {
-        await entered.promise;
+        await enteredGate.entered;
         controller.abort(reason);
         if (setupFailure) {
           await fs.rmdir(root);
         }
-        gate.resolve();
+        enteredGate.release();
       }
       await rejected;
       expect(opened).toHaveBeenCalledTimes(phase === "during traversal" ? 1 : 0);
     } finally {
-      gate.resolve();
+      enteredGate.release();
       await Promise.allSettled([scan, rejected]);
     }
   },
@@ -297,7 +293,6 @@ it.each(metadataFailures)("settles metadata after %s", async (failure) => {
     expect(settled()).toBe(false);
     expect(started).toBe(4);
     if (metadataError) {
-      // Let the rejected operation reach the scan owner before the later cancellation.
       await setImmediate();
       controller.abort(abortError);
     }
@@ -322,8 +317,7 @@ it("stops an admitted directory enumeration on caller cancellation", async () =>
   );
   const controller = new AbortController();
   const reason = new Error("directory scan aborted");
-  const entered = createDeferred();
-  const gate = createDeferred();
+  const enteredGate = createEnteredGate();
   const opendir = fs.opendir.bind(fs);
   let visited = 0;
   let closed = false;
@@ -335,8 +329,7 @@ it("stops an admitted directory enumeration on caller cancellation", async () =>
         try {
           for await (const entry of iterate()) {
             visited++;
-            entered.resolve();
-            await gate.promise;
+            await enteredGate.hold();
             yield entry;
           }
         } finally {
@@ -353,14 +346,14 @@ it("stops an admitted directory enumeration on caller cancellation", async () =>
   });
   const rejected = expect(scan).rejects.toBe(reason);
   try {
-    await entered.promise;
+    await enteredGate.entered;
     controller.abort(reason);
-    gate.resolve();
+    enteredGate.release();
     await rejected;
     expect(visited).toBe(1);
     expect(closed).toBe(true);
   } finally {
-    gate.resolve();
+    enteredGate.release();
     await Promise.allSettled([scan, rejected]);
   }
 });
@@ -439,7 +432,6 @@ it("opens only changed file content while retaining fresh edits and deletions", 
   const changed = path.join(root, files[1]!);
   const before = await fs.stat(changed);
   await fs.writeFile(changed, "edited");
-  // Size and mtime alone cannot identify a file's contents.
   await fs.utimes(changed, before.atime, before.mtime);
   await fs.unlink(path.join(root, files[2]!));
   const next = await read();

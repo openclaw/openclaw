@@ -9,7 +9,6 @@ const v21 = readFileSync(
 const windows = "CREATE TABLE IF NOT EXISTS session_windows (";
 const conversations = "CREATE TABLE IF NOT EXISTS conversations (";
 
-// Restore the released v24 trigger definitions, including the original queue comment.
 export const OPENCLAW_AGENT_SCHEMA_V24_SQL = checkedFrozenText(
   OPENCLAW_AGENT_SCHEMA_V25_SQL.replace(
     windows,

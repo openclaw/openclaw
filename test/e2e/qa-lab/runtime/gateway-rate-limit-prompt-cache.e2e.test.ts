@@ -20,7 +20,6 @@ const inputSchema = z.object({
   input: z.array(z.record(z.string(), z.unknown())),
 });
 
-// The turn-scoped runtime context rides after the newest prompt and is not replayed later.
 function isRuntimeContextCarrier(item: Record<string, unknown>): boolean {
   const content = item.content;
   return (
@@ -72,7 +71,6 @@ it(
         ).toHaveLength(1);
         expect(requests.at(-1)?.raw).toContain("RATE_LIMIT_CACHE_TURN_TWO_OK");
 
-        // The SSE mock route is stateless, so every request carries its full input.
         const inputs = requests.map((entry) => {
           const body = inputSchema.parse(JSON.parse(entry.raw));
           expect(body.previous_response_id).toBeUndefined();
@@ -80,7 +78,6 @@ it(
             .filter((item) => !isRuntimeContextCarrier(item))
             .map((item) => JSON.stringify(item));
         });
-        // Compare serialized items: prompt caching requires byte-stable prefixes, not object equality.
         for (const [offset, current] of inputs.slice(1).entries()) {
           const previous = inputs[offset]!;
           expect(

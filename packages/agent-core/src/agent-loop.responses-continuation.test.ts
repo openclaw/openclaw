@@ -22,8 +22,6 @@ import { setInternalBeforeRequest } from "./internal-hooks.js";
 import type { Message, Model } from "./llm.js";
 import type { AgentEvent, AgentMessage } from "./types.js";
 
-// Closing snapshots hide aliased text-delta doubling; inspect live updates through real SSE.
-
 const WIRE_TEXT = "夜班巡检记录：雾笛、备用灯与无线电均正常。";
 const DELTAS = ["夜班巡检记录：", "雾笛、备用灯与无", "线电均正常。"];
 

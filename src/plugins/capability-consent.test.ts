@@ -23,14 +23,13 @@ import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-inde
 import { loadInstalledPluginIndexWithDiscovery } from "./installed-plugin-index.js";
 import { recordPluginInstall } from "./installs.js";
 import { writeArtifacts } from "./public-surface.test-support.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { preparePluginUpdateCapabilityConsent } from "./update-capability-consent.js";
 
-const tempDirs: string[] = [];
-afterEach(() => cleanupTrackedTempDirs(tempDirs));
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-plugin-capability-consent");
 
 function createArtifactFixture(files: Record<string, object | string>): string {
-  const rootDir = makeTrackedTempDir("openclaw-plugin-capability-consent", tempDirs);
+  const rootDir = makePluginDir();
   writeArtifacts(rootDir, files);
   return rootDir;
 }
@@ -368,7 +367,6 @@ it.each<[string, string, object, Record<string, object>]>([
       ...files,
     });
     const options = { previousRecords: { bundle: acceptedRecord(previousDir, "sha512-previous") } };
-    // An unchanged bundle keeps its acceptance; only the added server needs review.
     await createConsent(options).onBeforePluginArtifactCommit(
       makeArtifact(previousDir, "bundle", "update"),
     );

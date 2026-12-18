@@ -3,7 +3,11 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import {
+  listAgentEntries,
+  resolveAgentWorkspaceDir,
+  resolveEffectiveAgentDir,
+} from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
 import {
   isLocalSandboxWorkspaceBackend,
@@ -18,6 +22,7 @@ import {
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
+import { isProbablyCloudSyncedPath } from "../commands/doctor-state-storage-platform.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
@@ -47,17 +52,6 @@ type GatewayAuthSharedSecretReuse = {
   label: GatewayAuthSharedSecretLabel;
   source: "config" | "override";
 };
-
-function isProbablySyncedPath(p: string): boolean {
-  const s = p.toLowerCase();
-  return (
-    s.includes("icloud") ||
-    s.includes("dropbox") ||
-    s.includes("google drive") ||
-    s.includes("googledrive") ||
-    s.includes("onedrive")
-  );
-}
 
 function findHooksTokenGatewayAuthReuse(params: {
   hooksToken: string;
@@ -165,7 +159,6 @@ function looksLikeNodeCommandPattern(value: string): boolean {
 }
 
 function suggestKnownNodeCommands(needle: string, known: Set<string>): string[] {
-  // Fast path: prefix-ish suggestions.
   const prefix = needle.includes(".") ? needle.split(".").slice(0, 2).join(".") : needle;
   const prefixHits = Array.from(known)
     .filter((cmd) => cmd.startsWith(prefix))
@@ -174,7 +167,6 @@ function suggestKnownNodeCommands(needle: string, known: Set<string>): string[] 
     return prefixHits;
   }
 
-  // Fuzzy: Levenshtein over a small-ish known set.
   const ranked = Array.from(known)
     .map((cmd) => ({ cmd, d: levenshteinDistance(needle, cmd) }))
     .toSorted((a, b) => a.d - b.d || a.cmd.localeCompare(b.cmd));
@@ -199,7 +191,11 @@ export function listPotentialMultiUserSignals(
   cfg: OpenClawConfig,
   openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
 ): string[] {
-  const out = new Set(openInboundPolicies.map((policy) => `${policy}="open"`));
+  const out = new Set(
+    openInboundPolicies.map(({ path, resolved }) =>
+      resolved ? `${path} admits any group sender` : `${path}="open"`,
+    ),
+  );
   const channels = cfg.channels as Record<string, unknown> | undefined;
   if (!channels || typeof channels !== "object") {
     return [];
@@ -330,18 +326,37 @@ function collectToolExposureContexts(cfg: OpenClawConfig): {
 }
 
 export function collectSyncedFolderFindings(params: {
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
   stateDir: string;
   configPath: string;
 }): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
-  if (isProbablySyncedPath(params.stateDir) || isProbablySyncedPath(params.configPath)) {
+  const { stateDir, configPath, env } = params;
+  if (isProbablyCloudSyncedPath(stateDir, env) || isProbablyCloudSyncedPath(configPath, env)) {
     findings.push({
       checkId: "fs.synced_dir",
       severity: "warn",
       title: "State/config path looks like a synced folder",
       detail: `stateDir=${params.stateDir}, configPath=${params.configPath}. Synced folders (iCloud/Dropbox/OneDrive/Google Drive) can leak tokens and chat history onto other devices.`,
-      remediation: `Keep OPENCLAW_STATE_DIR on a local-only volume and re-run "${formatCliCommand("openclaw security audit --fix")}".`,
+      remediation:
+        "Move any synced paths to a local-only volume and update OPENCLAW_STATE_DIR or OPENCLAW_CONFIG_PATH as needed.",
     });
+  }
+  for (const agent of listAgentEntries(params.cfg)) {
+    if (!normalizeOptionalString(agent.agentDir)) {
+      continue;
+    }
+    const agentDir = resolveEffectiveAgentDir(params.cfg, agent.id, params);
+    if (isProbablyCloudSyncedPath(agentDir, env)) {
+      findings.push({
+        checkId: "fs.synced_dir",
+        severity: "warn",
+        title: "Agent directory looks like a synced folder",
+        detail: `agents.entries.${agent.id}.agentDir=${agentDir}. Synced folders (iCloud/Dropbox/OneDrive/Google Drive) can leak tokens and chat history onto other devices.`,
+        remediation: "Move the agent directory to a local-only volume and update its agentDir.",
+      });
+    }
   }
   return findings;
 }
@@ -891,6 +906,11 @@ export function collectExposureMatrixFindings(
     return findings;
   }
 
+  const hasResolvedAccess = openInboundPolicies.some(({ resolved }) => resolved);
+  const openAccessDetail =
+    (hasResolvedAccess ? "Found open inbound access at:\n" : 'Found inbound policy="open" at:\n') +
+    openInboundPolicies.map(({ path }) => `- ${path}`).join("\n") +
+    "\n";
   const elevatedEnabled = cfg.tools?.elevated?.enabled !== false;
   if (elevatedEnabled) {
     findings.push({
@@ -898,10 +918,11 @@ export function collectExposureMatrixFindings(
       severity: "critical",
       title: "Open group/DM policy with elevated tools enabled",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         "With tools.elevated enabled, a prompt injection in those conversations can become a high-impact incident.",
-      remediation:
-        'Set each listed group/DM policy to "allowlist" and keep elevated allowlists extremely tight.',
+      remediation: hasResolvedAccess
+        ? "Restrict inbound senders on the listed channels and keep elevated allowlists extremely tight."
+        : 'Set each listed group/DM policy to "allowlist" and keep elevated allowlists extremely tight.',
     });
   }
 
@@ -913,7 +934,7 @@ export function collectExposureMatrixFindings(
       severity: hasRuntimeRisk ? "critical" : "warn",
       title: "Open group/DM policy with runtime/filesystem tools exposed",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         `Risky tool exposure contexts:\n${riskyContexts.map((line) => `- ${line}`).join("\n")}\n` +
         "Prompt injection in open conversations can trigger command/file actions in these contexts.",
       remediation:
@@ -927,7 +948,7 @@ export function collectExposureMatrixFindings(
       severity: "critical",
       title: "Open group/DM policy with control-plane tools exposed",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         `Control-plane tool exposure contexts:\n${controlPlaneContexts.map((line) => `- ${line}`).join("\n")}\n` +
         "Prompt injection in open conversations can trigger OpenClaw updates, plugin changes, or scheduled automation.",
       remediation: `For open groups or DMs, deny control-plane tools (${GATEWAY_CONTROL_PLANE_TOOLS.map((tool) => `\`${tool}\``).join(", ")}) and prefer tools.profile="messaging". Tighten dmPolicy/groupPolicy to pairing or allowlist when possible.`,

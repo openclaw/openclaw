@@ -16,7 +16,6 @@ import {
 } from "./model-catalog-store.ts";
 import { listen } from "./reactive/listener.ts";
 
-/** A view's subscription and request lifetime; display rows remain owned by the catalog cache. */
 export class ModelCatalogReader {
   private binding?: {
     gateway: ApplicationGateway;
@@ -34,7 +33,6 @@ export class ModelCatalogReader {
     private readonly options: {
       timeoutMs?: GatewayProtocolRequestOptions["timeoutMs"];
       onResult?: (result: ModelCatalogResult) => void;
-      /** Observes admitted reads, including event refreshes; current failures reject. */
       onRead?: (read: Promise<ModelCatalogResult | undefined>) => void;
       onError?: (error: unknown) => void;
       isPresented?: () => boolean;
@@ -167,8 +165,6 @@ export class ModelCatalogReader {
         this.controller = undefined;
         this.options.onResult?.(result);
         this.notify();
-        // Show healthy rows before the optional follow-up. Another status notice
-        // during that follow-up leaves the partial available for the next demand.
         if (recheck && this.owns(binding) && !this.controller) {
           void this.readCurrent(false);
         }
@@ -190,7 +186,6 @@ export class ModelCatalogReader {
     );
     this.options.onRead?.(read);
     this.notify();
-    // Existing callers consume errors through onError; observers also receive the rejection.
     return this.options.onRead ? read.catch(() => undefined) : read;
   }
 

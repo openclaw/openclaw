@@ -11,7 +11,6 @@ import { repositoryWorkspacePublication } from "./session-repository-workspaces.
 
 export type RepositoryWorkspaceRecovery = Selectable<DB["session_repository_workspaces"]>;
 
-/** Artifacts must be published first; the offline caller holds exclusive database custody. */
 export function restoreRepositoryWorkspaceInDatabase(
   db: EngineConnection,
   source: RepositoryWorkspaceRecovery,

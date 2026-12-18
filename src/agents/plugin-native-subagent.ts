@@ -45,7 +45,6 @@ import {
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 
-/** Resolve only in the admitted request's registry; no global or cross-plugin fallback. */
 function captureNativeSubagentProfile(pluginId: string, id: string) {
   const registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const record = registry?.plugins.find((entry) => entry.id === pluginId);
@@ -65,7 +64,6 @@ function captureNativeSubagentProfile(pluginId: string, id: string) {
   return { profile, assertCurrent };
 }
 
-/** Adapt the existing authorized native tool surface; do not create a second spawn owner. */
 export function createRequestNativeSubagentRuntime(
   source: NativeSubagentRequestSource,
   guard: { pluginId: string; assertCurrent: () => void },
@@ -99,7 +97,6 @@ export function createRequestNativeSubagentRuntime(
         await yieldToEventLoop();
       }
     } catch {
-      // Unavailable metadata cannot revoke an acceptance or completion.
       return new Map<string, SubagentRunRecord>();
     }
   };
@@ -119,8 +116,6 @@ export function createRequestNativeSubagentRuntime(
       ) {
         return { requested };
       }
-      // Optional descriptive reads cannot undo a native acceptance or completion.
-      // In particular, neither tool-result hooks nor request echoes establish resolution.
       const child = await loadSubagentSessionEntry({
         childSessionKey,
         childAgentId: record.childAgentId,
@@ -144,16 +139,13 @@ export function createRequestNativeSubagentRuntime(
         cyberAccessProgram: child.cyberAccessProgram,
         fastMode: child.fastMode,
       });
-      // Session controls are not provider telemetry: do not infer observed facts.
       return { requested, ...(Object.keys(resolved).length > 0 ? { resolved } : {}) };
     } catch {
-      // Descriptive metadata cannot revoke IDs already transferred to native custody.
       return { requested };
     }
   };
   let admitted: AdmittedRunContext | undefined;
   let preparedAdmission: Promise<AdmittedRunContext> | undefined;
-  // Request/plugin-local joins leave durable replay and accepted children with the native owner.
   const inFlightSpawns = new Map<
     string,
     {
@@ -214,7 +206,6 @@ export function createRequestNativeSubagentRuntime(
           undefined,
           { assertCurrent },
         );
-        // Every facade reader acts on the tools this turn may call, not on every listed definition.
         return surface.filter(isAgentToolExecutionAvailable);
       });
     const result = await (currentConfig ? prepare() : (preparedTools ??= prepare()));
@@ -271,13 +262,11 @@ export function createRequestNativeSubagentRuntime(
       if (!spawn) {
         throw new Error("sessions_spawn is not available to the current requester.");
       }
-      // The provenance join must not grant collector access absent from the native surface.
       if (!isCallableCollectorReader(surface.find((tool) => tool.name === "agents_wait"))) {
         throw new Error("agents_wait is not available to the current requester.");
       }
       admitted = await (preparedAdmission ??= source.prepareSpawn(assertSpawnCurrent));
       assertSpawnCurrent();
-      // Explicit projection prevents undeclared JavaScript fields from supplying parent/authority.
       const args = {
         task: params.task,
         taskName: params.taskName,
@@ -289,7 +278,6 @@ export function createRequestNativeSubagentRuntime(
           : {}),
         fastMode: params.fastMode,
         context: params.context,
-        // Present only when requested, so existing replay fingerprints stay unchanged.
         ...(params.blind === true ? { blind: true } : {}),
         runTimeoutSeconds: params.runTimeoutSeconds,
         outputSchema: profile?.outputSchema ?? params.outputSchema,
@@ -321,8 +309,6 @@ export function createRequestNativeSubagentRuntime(
         throw new Error("Native subagent replay does not match the admitted request.");
       }
       if (inFlight) {
-        // The shared result still checks authority before acceptance. Once accepted,
-        // descriptive-read cancellation cannot hide native IDs from joining callers.
         return await inFlight.result;
       }
       const result = (async (): Promise<NativeSubagentAccepted> => {
@@ -359,7 +345,6 @@ export function createRequestNativeSubagentRuntime(
                 (finalParams) => {
                   assertSpawnCurrent();
                   const final = asOptionalRecord(finalParams);
-                  // Hooks may rewrite the task, but not the native collector's completion contract.
                   if (
                     !final ||
                     final.runtime !== "subagent" ||
@@ -406,7 +391,6 @@ export function createRequestNativeSubagentRuntime(
             typeof error === "string" ? error : "Native subagent spawn was not accepted.",
           );
         }
-        // Acceptance has transferred execution to the native collector; do not revoke it at hook exit.
         return {
           runId: accepted.runId,
           childSessionKey: accepted.childSessionKey,
@@ -422,8 +406,6 @@ export function createRequestNativeSubagentRuntime(
       }
     },
     async list(params) {
-      // Listing does not execute agents_wait, so prepare the current native policy
-      // rather than trusting the invocation's cached tool surface.
       assertCurrent();
       if (
         params?.status !== undefined &&

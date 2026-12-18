@@ -1,4 +1,3 @@
-/** The list stays the combobox's popup while the search field lives in the header. */
 export function pickerSearchInputProps(state: {
   controls: string;
   invalid?: boolean;

@@ -39,7 +39,6 @@ export let reloadSecrets: ReturnType<typeof vi.fn<SecretStoreReload>>;
 export function installQuestionTestHooks() {
   beforeEach(() => {
     setRuntimeConfigSnapshot({});
-    // Keep projection metadata alive independently of the exact admitted authority.
     registerAgentRunContext(requestParams.runId, {
       sessionKey: requestParams.sessionKey,
       agentId: requestParams.agentId,

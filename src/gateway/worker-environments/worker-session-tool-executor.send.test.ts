@@ -1,4 +1,3 @@
-// Register the shared tool mocks before any runtime dependency is evaluated.
 import "./worker-session-tool-executor.test-support.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -267,8 +266,6 @@ describe("worker session tool send delivery", () => {
     finishDispatch();
     const result = await pending;
 
-    // The send already entered the tool, which can queue directly without a Gateway RPC.
-    // Later authority loss must preserve that attempt's uncertainty and prevent replay.
     expect(result.resultJson).toContain("outcome is unknown");
     expect((await send("authority-closes-after-policy")).resultJson).toContain(
       "outcome is unknown",

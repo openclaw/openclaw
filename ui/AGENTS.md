@@ -52,7 +52,12 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 - Foreign adapters stay lazy. `src/i18n/.i18n/*.tm.jsonl` owns translations. `src/shared/control-ui-locale.ts` owns supported locales, browser preference order and direction for both clients. UI registry owns imports only.
 - `publicReader` English lives in `src/shared/public-session-copy.ts`. `scripts/lib/public-session-locales.mts` builds reader dictionaries from shared memory. Source runs and missing keys use English. No separate catalogs or runtime file reads.
 - Source PRs: update English, adapters and wiring (`scripts/control-ui-i18n.ts`, `scripts/lib/control-ui-i18n-sync-plan.ts`, `ui/config/control-ui-locales.ts`, `ui/src/i18n/lib/{types,registry}.ts`). Run keyless `pnpm ui:i18n:baseline` and commit raw-copy changes. `pnpm ui:i18n:verify` checks shape, wiring and drift without keys.
-- Leave foreign parity to daily `control-ui-locale-refresh`, strict generated checks or release prep. Never translate manually or merge generated output. Only requested generated fixes may edit memory or locale/fallback metadata. CI allows mixed diffs only on canonical `release/YYYY.M.PATCH` or detected complete memory migrations.
+- Leave foreign parity to daily `control-ui-locale-refresh`, strict generated checks, or release prep. Never translate manually or merge generated output. Only requested generated fixes may edit memory or locale/fallback metadata. Keep generated files out of source PRs, even for complete translation memory migrations.
+
+## Tests and Exports
+
+- Export a symbol only when another module imports it. `pnpm deadcode:exports` counts a type that an exported signature references as used, so it does not flag file-local types.
+- `pnpm check:control-ui-test-selectors` fails absence assertions on `block__element` classes and `data-*` attributes that no production source renders. It skips plain block classes, which may come from props or third-party DOM. When UI is removed, grep its block classes too and delete their absence checks, or point the checks at the replacement. E2E rules: [e2e guide](src/e2e/AGENTS.md).
 
 ## CSS / Template Linting
 
@@ -60,7 +65,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 
 ## Stylesheet Policy
 
-- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing. Selector allowances only shrink.
+- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing.
 - Use `src/styles/base.css` tokens. New tabs get pointer cursors, mutations the default arrow. Justify new Stylelint breakpoints in the PR.
 - `main.runtime.ts` alone loads `components/kbd.css`. Never reload `styles.css` content from lazy JS. Resolve ties by specificity. Nest only in sections being rewritten. No `@layer` without computed-style parity on every mocked dev route.
 - `node --import ./scripts/tsx.mjs scripts/audit-control-ui-dead-css.mts` is advisory. Verify before deletion. Extend dynamic-stem detection, not the allowlist.

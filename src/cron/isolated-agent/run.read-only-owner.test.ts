@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
@@ -105,7 +106,6 @@ it.each([
       payload: { kind: "agentTurn", message: "touch proof" },
       delivery: { mode: "none" },
     } satisfies CronJobCreate;
-    // The model schedules the job itself through the automations tool, as in the report.
     await inRun("read-only-creator", undefined, async (_identity, admitted) => {
       bindGatewayContextResolver(admitted, () => fixture.context);
       try {
@@ -143,9 +143,8 @@ it.each([
       execution.stop();
     }
     expect(seen?.sessionKey).toContain(`agent:${agentId}:cron:`);
-    expect(seen?.permissionMode).toBe(expected);
+    expect(readRunExecutionGrant(seen ?? {})?.permissionMode).toBe(expected);
     if (expected === "read-only") {
-      // The tool surface the run builds from that mode has no managed mutation tools.
       const tools = createOpenClawCodingTools({
         config,
         agentId,

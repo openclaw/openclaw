@@ -28,7 +28,6 @@ import { resolveVisibleRepliesPolicy } from "./dispatch-from-config.harness-defa
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { resolveSourceReplyDeliveryMode } from "./source-reply-delivery-mode.js";
 
-/** Synthetic and chat turns must share messageToolPolicyHash to reuse CLI sessions. */
 export async function resolveSessionStableReplyMode(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
@@ -41,8 +40,6 @@ export async function resolveSessionStableReplyMode(params: {
 }): Promise<SourceReplyDeliveryMode> {
   const { cfg, ctx, sessionEntry } = params;
   const chatType = normalizeChatType(ctx.ChatType) ?? normalizeChatType(sessionEntry?.chatType);
-  // A targetless internal turn uses the session's established reply policy;
-  // changing that policy on a wake would invalidate its reusable CLI binding.
   const stableReplyContext = {
     CommandAuthorized: false,
     ChatType: chatType,
@@ -72,8 +69,6 @@ export async function resolveSessionStableReplyMode(params: {
   if (candidateMode !== "message_tool_only") {
     return candidateMode;
   }
-  // Match dispatch's availability downgrade without letting sender-specific
-  // permissions change the policy shared by all turns in this session.
   return (await withPreparedSessionCapabilityRead(() =>
     resolveStableMessageToolAvailability(params),
   ))
@@ -81,7 +76,6 @@ export async function resolveSessionStableReplyMode(params: {
     : "automatic";
 }
 
-/** Shared by dispatch and synthetic turns; sender denials apply only to the individual turn. */
 export function resolveStableMessageToolAvailability(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
@@ -114,7 +108,6 @@ export function resolveStableMessageToolAvailability(params: {
   });
 }
 
-/** Applies the same profile, account, group, and delegation layers to every reply turn. */
 export function resolveReplyMessageToolAvailability(params: {
   cfg: OpenClawConfig;
   sessionAgentId: string;

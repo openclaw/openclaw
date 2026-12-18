@@ -502,8 +502,6 @@ describe("gateway node pairing authorization", () => {
     );
 
     test("withholds plugin surface URLs until the node capability is approved", async () => {
-      // The shared Gateway harness disables Canvas startup; expose its descriptor
-      // so this handshake test exercises production capability issuance.
       const previousSkipCanvasHost = process.env.OPENCLAW_SKIP_CANVAS_HOST;
       delete process.env.OPENCLAW_SKIP_CANVAS_HOST;
       try {

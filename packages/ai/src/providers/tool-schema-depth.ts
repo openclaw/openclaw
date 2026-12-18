@@ -2,8 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAiTransportHost } from "../host.js";
 import { SCHEMA_ARRAY_KEYS, SCHEMA_MAP_KEYS, SCHEMA_OBJECT_KEYS } from "./schema-walk.js";
 
-/** Schema nodes and expanded references share this budget; containers are transparent. */
-// Leave stack headroom for TypeBox's generated validators and native grammar compilers.
 export const MAX_TOOL_SCHEMA_DEPTH = 128;
 
 export type ToolSchemaPosition = {
@@ -11,7 +9,6 @@ export type ToolSchemaPosition = {
   depth: number;
 };
 
-/** Classify children after toJSON when serializing, or directly when normalizing. */
 export function toolSchemaChildPosition(
   position: ToolSchemaPosition | undefined,
   parent: object,
@@ -46,7 +43,6 @@ export function wasToolSchemaTruncated(schema: unknown): boolean {
   return schema !== null && typeof schema === "object" && truncatedSchemaResults.has(schema);
 }
 
-/** Preserve reduced-validation provenance across schema copies without repeating diagnostics. */
 export function inheritToolSchemaTruncation<T>(source: unknown, result: T, truncated = false): T {
   if (result && typeof result === "object") {
     if (truncated || wasToolSchemaTruncated(source)) {
@@ -76,7 +72,6 @@ export function reportToolSchemaTruncation(schema: unknown, toolName?: string): 
   );
 }
 
-/** Bound schema structure without changing literal data or caching mutable provider inputs. */
 export function truncateToolSchemaDepth(schema: unknown, toolName?: string): unknown {
   const ancestors = new Set<object>();
   let truncated = false;

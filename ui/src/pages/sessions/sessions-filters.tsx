@@ -33,7 +33,7 @@ registerSessionMenuEnglish();
 registerSessionOrganizationEnglish();
 registerEnglishCatalog(registerCronEnglish);
 
-export type SessionFilterValues = {
+type SessionFilterValues = {
   activeMinutes: string;
   limit: string;
   includeGlobal: boolean;
@@ -60,7 +60,6 @@ export type SessionsAdvancedFiltersProps = SessionFilterValues & {
   categoryCatalog: readonly string[];
   ownerOptions: readonly SessionOwnerOption[];
   deleteArchivedDisabledReason?: string;
-  /** Multi-identity gateways only; hides the Person mode elsewhere. */
   personGroupingAvailable: boolean;
   groupWriteDisabledReason?: string;
   groupCreateDisabledReason?: string;
@@ -134,7 +133,6 @@ function SessionsAgentFilter(props: {
 export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JSX.Element {
   let popover: PopoverHandle | undefined;
   const phone = () => Boolean(props.phoneLayout);
-  // Archived timestamps are intentionally stale, so recency only applies to the active view.
   const filterInputs = [
     ["activeMinutes", "minutes", "sessionsView.active"],
     ["limit", "limit", "sessionsView.limit"],
@@ -441,8 +439,6 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
   );
 }
 
-// Drag-over highlighting toggles a class directly on the target row instead of
-// re-rendering per dragover event; replacing rows mid-drag would cancel the drag.
 function setDropTargetActive(event: DragEvent, active: boolean) {
   // SAFETY: These handlers are bound to the session row receiving the drag event.
   (event.currentTarget as HTMLElement | null)?.classList.toggle(

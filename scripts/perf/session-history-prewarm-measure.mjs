@@ -1,9 +1,3 @@
-// Warm history-prewarm owner cost on an existing offline synthetic fixture:
-// node --import ./scripts/tsx.mjs scripts/perf/session-history-prewarm-measure.mjs \
-//   --state-dir .local/team-shape [--source-file .local/baseline-prewarm.ts] [--iterations 3000]
-// Each iteration calls the real Gateway prewarm owner once with history already warm.
-// This measures redundant owner work, not boot frequency, recovery latency, or RSS savings.
-// Run separate processes in alternating order; no forced GC or allocation profiler.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";

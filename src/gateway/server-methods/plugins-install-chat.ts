@@ -9,9 +9,7 @@ export async function continueChatAfterPluginInstall(
   target: NonNullable<SessionMutationAuthorization["admittedTarget"]>,
   plugin: { name: string; id: string },
 ): Promise<void> {
-  // The install RPC selected the old registry. Keep the Gateway caller, not that generation.
   await runOutsidePluginRuntimeGenerationScope(async () => {
-    // Use the same stored sign-in state as the card, without fetching its catalog listing.
     const config = invocation.context.getRuntimeConfig();
     const accounts = await readPluginMcpAuthStatus({
       config,
@@ -25,7 +23,7 @@ export async function continueChatAfterPluginInstall(
       method: "plugins.install",
       attemptId: invocation.req.id,
       resource: plugin.id,
-      message: `The plugin ${plugin.name} (${plugin.id}) was just installed from the card in this chat and is now enabled. Its tools and skills are available on this turn. Continue the user's most recent request with it. If the plugin offers a tool for what the user asked, call it now. Do not ask the user to repeat the request.`,
+      outcome: `The plugin ${plugin.name} (${plugin.id}) was just installed from the card in this chat and is now enabled.`,
     });
   });
 }

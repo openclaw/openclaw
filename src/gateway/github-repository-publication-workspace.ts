@@ -142,7 +142,6 @@ export async function captureCheckpoint<T>(
           "GitHub publication requires a fresh snapshot from the repository disk; a stored mirror cannot be used.",
         );
       }
-      // Every recovery path can recover this identity from the durable request alone.
       const requestRef = (requestId: string) =>
         workerWorkspaceResultRef(
           "publication-" +

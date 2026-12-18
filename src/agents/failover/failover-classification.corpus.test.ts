@@ -22,7 +22,6 @@ function expectRequest(message: string, facet: string | null, code: string, stat
   expect(classifyReplyRequest(signal)).toMatchObject({ code });
 }
 
-// The shared corpus also feeds retry tests; select only distinct classification paths here.
 const representativeCorpusIds = new Set([
   "patterns-context-tgi-input",
   "patterns-context-tgi-total",

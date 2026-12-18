@@ -34,7 +34,6 @@ export function payloadMediaSources(payload: unknown): string[] {
   return [record.mediaUrl, ...mediaUrls].filter(isNonEmptyMediaSource);
 }
 
-/** Absolute spool paths a queue entry still needs in order to replay. */
 export function collectEntrySpoolPaths(
   payloads: readonly ReplyPayload[],
   stateDir?: string,

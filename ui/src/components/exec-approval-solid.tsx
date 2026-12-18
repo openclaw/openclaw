@@ -1,4 +1,3 @@
-// Control UI modal presents approvals after an explicit operator action.
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
@@ -24,6 +23,7 @@ import {
 import {
   approvalTitle,
   ExecApprovalCard,
+  type ExecApprovalCardProps,
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
 import { activeElement } from "./focus-navigation.ts";
@@ -38,7 +38,7 @@ export type ExecApprovalProps = {
   nodeNames?: ReadonlyMap<string, string>;
   sessions?: readonly GatewaySessionRow[];
   currentSessionKey?: string;
-  onDecision: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
+  onDecision: ExecApprovalCardProps["onDecision"];
 };
 
 function renderApprovalQueueList(params: {
@@ -105,9 +105,6 @@ function keyEventComesFromTextEntry(event: KeyboardEvent): boolean {
     );
 }
 
-// Authorization shortcuts require a Ctrl/Cmd chord: the modal steals focus
-// when it opens, so a bare letter typed mid-sentence into the composer could
-// otherwise approve a command the user never read.
 function shortcutDecision(event: KeyboardEvent): ExecApprovalDecision | null {
   if (keyEventComesFromTextEntry(event)) {
     return null;
@@ -136,7 +133,6 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
   (bridgeProps, host) => {
     host.style.display = "contents";
     const queue = () => bridgeProps.props?.queue ?? [];
-    // A writable derivation pins the chosen request through queue reordering.
     const [selectedApprovalId, selectApproval] = createSignal<string | null>((previous) =>
       queue().some((entry) => entry.id === previous) ? previous! : (queue()[0]?.id ?? null),
     );

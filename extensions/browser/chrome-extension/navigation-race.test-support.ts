@@ -24,7 +24,6 @@ declare const chrome: {
 };
 declare const self: { navigationProbe?: NavigationProbe };
 
-/** Hold Chrome's real access lookup until its real load event, without delaying navigation. */
 export async function holdNavigationAccessCheck(worker: Worker, url: string) {
   await worker.evaluate((destination) => {
     const originalGet = chrome.tabs.get.bind(chrome.tabs);

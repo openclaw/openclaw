@@ -1,4 +1,3 @@
-// Subagent delivery-state tests cover current registry record normalization.
 import { describe, expect, it } from "vitest";
 import {
   completeRequesterSettleWakeState,

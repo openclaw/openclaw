@@ -21,28 +21,41 @@ delivery, and live preview behavior.
 
 ## Core helpers
 
+Use `runtime.channel.inbound.buildContext` from the host that registered the
+channel. After selecting the final agent and session, call the
+[channel ingress resolver](/plugins/sdk-channel-ingress#runtime-resolver)
+with the matching `contextBinding`. For an admitted event, pass its exact result
+alongside your normalized facts.
+
+```ts
+const ctx = await runtime.channel.inbound.buildContext({
+  ...facts,
+  channelIngress: result,
+});
+```
+
+For an active, registered channel bundled with OpenClaw or installed as a
+trusted official plugin, the host uses the admitted binding for routing.
+The first build attempt consumes the result, even if the build fails.
+Other plugins can use the resolver for policy decisions, but building the
+context cannot establish trusted participant identity. Never reconstruct
+that identity from context fields. Use `channelIngress: "unsupported"` only
+on a receive path known to lack ingress support.
+
+Pass sender and chat metadata through `facts.channelContext`. Plugin hooks
+receive it as `ctx.channelContext`. For channel-specific fields, augment
+`PluginHookChannelSenderContext` or `PluginHookChannelChatContext` from
+`openclaw/plugin-sdk/channel-inbound`. The deprecated standalone
+`buildChannelInboundEventContext` still builds a context, but it cannot
+establish participant identity.
+
 ```ts
 import {
-  buildChannelInboundEventContext,
   runChannelInboundEvent,
   dispatchChannelInboundReply,
 } from "openclaw/plugin-sdk/channel-inbound";
 ```
 
-- `buildChannelInboundEventContext(...)`: projects normalized channel facts
-  into the prompt/session context. Pass channel-owned sender/chat metadata
-  through `channelContext`, which plugin hooks see as `ctx.channelContext`.
-  Augment `PluginHookChannelSenderContext` or `PluginHookChannelChatContext`
-  from this subpath for channel-specific fields. This public standalone builder
-  is non-authoritative and cannot mint participant evidence. Bundled production
-  receive paths use the host-injected registered
-  `runtime.channel.inbound.buildContext` and pass the exact
-  [channel ingress](/plugins/sdk-channel-ingress) resolver result as
-  `channelIngress`. Resolve that result with `contextBinding` after final route
-  selection. Core accepts it once only when the same active plugin record,
-  lifecycle epoch, agent, session, message, event, and admission scope still
-  match; receive paths must not rebuild participant provenance from context fields. Only a named,
-  source-proven unsupported path passes `channelIngress: "unsupported"`.
 - `runChannelInboundEvent(...)`: runs ingest, classify, preflight, resolve,
   record, dispatch, and finalize for one inbound platform event.
 - `dispatchChannelInboundReply(...)`: records and dispatches an already
@@ -185,6 +198,33 @@ For plaintext context, `buildHistoryContext(...)` and
 `buildHistoryContextFromEntries(...)` from `openclaw/plugin-sdk/reply-history`
 also accept `historyKind: "recent"`. Their default `"pending"` framing is
 unchanged; use these helpers instead of inventing command-sensitive markers.
+
+For pending channel history, call `createChannelHistoryWindow(...).capture(...)`
+when assembling context, before asynchronous work. The factory return type
+guarantees `capture`; the existing `ChannelHistoryWindow` type still accepts
+implementations of the original five methods. Capture returns a snapshot of
+recording handles, each exposing its current row as `entry`. Filter those handles
+alongside any channel-specific context selection, then pass them as
+`history.capturedEntries` to the turn finalizer, or as `capturedEntries` to the
+window's `clear(...)` at the channel's existing settlement boundary. A handle
+keeps its recording identity when deferred media replaces its row; recording the
+same caller object again creates a separate identity. Only captured recordings
+are removed, so later messages remain available to the next turn. Do not recreate
+handles from copied `InboundHistory` projections or read the live map again at
+settlement. Calling `capture(...)` enables recording-aware handling for the
+whole current window, including pending media. That handling stays attached to
+its pending callbacks after a full clear or a new window. Callers that never
+capture retain the legacy media-recording behavior. Use captured handles with
+`clear(...)` to remove particular recordings. Within a capture-managed window,
+a raw array edit cannot distinguish occurrences that contain the same caller
+object. If a helper observes fewer identical occurrences, old captures and
+deferred media callbacks are not applied to those ambiguous survivors. Raw
+edits that restore the same sequence cannot be detected; use the recording
+helpers when reusing caller objects.
+An empty capture consumes nothing;
+omitting the field retains the legacy whole-window clear for older plugins and
+intentional window replacement. This does not change when success, failure, or
+delivery causes a channel to consume history.
 
 ## Agent group dispatch
 

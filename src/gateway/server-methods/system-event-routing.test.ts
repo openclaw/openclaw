@@ -1,4 +1,3 @@
-/** System events retain their target and requester across asynchronous admission. */
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";

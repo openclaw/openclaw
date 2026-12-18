@@ -46,7 +46,6 @@ async function startProviderServer(observations: RequestObservation[]) {
 }
 
 async function startForwardProxy(observations: ProxyRequest[], upstreamLocalPorts: Set<number>) {
-  // This proof requires CONNECT tunneling; reject accidental direct HTTP forwarding.
   const server = createServer((_request, response) => {
     response.writeHead(400, { connection: "close" });
     response.end("CONNECT required");

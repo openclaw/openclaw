@@ -13,7 +13,6 @@ export function acpxRuntimeIsConfigured(cfg: OpenClawConfig): boolean {
     : acp?.enabled === true || asOptionalRecord(acp?.dispatch)?.enabled === true;
 }
 
-/** Collect runtime ids without loading plugin metadata during startup planning. */
 export function collectConfiguredRuntimeIds(
   cfg: OpenClawConfig,
   options?: ConfiguredAgentHarnessRuntimeOptions,

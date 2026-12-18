@@ -12,7 +12,6 @@ import {
 } from "./templates-add.js";
 import type { GatewayRequestHandler } from "./types.js";
 
-/** Keep Template effects on the requesting administrator, including after approval. */
 export function withSystemAgentTemplateRequests(
   handler: GatewayRequestHandler,
 ): GatewayRequestHandler {

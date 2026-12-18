@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Full-message reads run a few at a time so long sessions do not flood the backend. */
 const TUI_FULL_MESSAGE_READ_CONCURRENCY = 4;
 
 const DISPLAY_CAP_MARKER = "\n...(truncated)...";
@@ -8,10 +7,6 @@ const RETRY_MARKER =
   "\n...(truncated; couldn't load the full reply. Reopen the session to try again)...";
 const TOO_LARGE_MARKER = "\n...(truncated; the full reply is too large to show here)...";
 
-/**
- * Reads one stored message; resolves to a `chat.message.get`-shaped result.
- * `preview` is the capped history row the result replaces.
- */
 export type TuiFullMessageReader = (messageId: string, preview: unknown) => Promise<unknown>;
 
 function displayCappedAssistantId(message: unknown): string | undefined {
@@ -29,7 +24,6 @@ function replaceMarker(text: string, marker: string): string | undefined {
     : undefined;
 }
 
-/** Keep the capped preview, but say why the rest is missing. */
 function markUnavailable(message: unknown, marker: string): unknown {
   const row = asOptionalRecord(message);
   if (!row) {
@@ -75,10 +69,6 @@ async function readFullMessage(
   }
 }
 
-/**
- * History rows are capped for transport. Replace capped assistant replies with the
- * stored message so a reopened session shows what the live stream showed.
- */
 export async function loadFullTextForCappedHistory(
   history: unknown,
   read: TuiFullMessageReader,
@@ -93,7 +83,6 @@ export async function loadFullTextForCappedHistory(
   return next === messages ? history : { ...record, messages: next };
 }
 
-/** Returns the same array when no row is display-capped. */
 export async function loadFullTextForCappedMessages(
   messages: readonly unknown[],
   read: TuiFullMessageReader,

@@ -5,6 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -33,15 +34,10 @@ function createGateway(request: (method: string, params?: Params) => Promise<unk
   return createGatewayHarness({ request } as unknown as GatewayBrowserClient).gateway;
 }
 
-function observerRequest(reply: (params?: Params) => unknown) {
-  return vi.fn(async (method: string, params?: Params) => {
-    if (method === "sessions.messages.subscribe") {
-      return reply(params);
-    }
-    if (method === "sessions.messages.unsubscribe") {
-      return {};
-    }
-    throw new Error(`Unexpected request: ${method}`);
+function observerRequest<P = Params>(reply: (params?: P) => unknown) {
+  return sessionRequest<P>({
+    "sessions.messages.subscribe": reply,
+    "sessions.messages.unsubscribe": () => ({}),
   });
 }
 
@@ -167,15 +163,9 @@ describe("createSessionCapability message subscriptions", () => {
       const sent = createDeferred();
       const initialHistory = { ok: true as const, payload: { messages: [] } };
       const response = createDeferred<{ key: string; initialHistory: typeof initialHistory }>();
-      const request = vi.fn(async (method: string) => {
-        if (method === "sessions.messages.subscribe") {
-          sent.resolve();
-          return response.promise;
-        }
-        if (method === "sessions.messages.unsubscribe") {
-          return {};
-        }
-        throw new Error(`Unexpected request: ${method}`);
+      const request = observerRequest<unknown>(() => {
+        sent.resolve();
+        return response.promise;
       });
       const client = createTestGatewayClient(request);
       Object.defineProperty(client, "connectSent", { get: () => connectSent });

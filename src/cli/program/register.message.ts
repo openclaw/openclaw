@@ -5,6 +5,8 @@ import {
 import { Option, type Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { channelDisabledReason } from "../../channels/account-config-enabled.js";
+import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
@@ -29,6 +31,7 @@ import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-re
 import { defaultRuntime } from "../../runtime.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../../shared/monotonic-time.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../../utils/absolute-deadline.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
@@ -53,6 +56,16 @@ const requiredOptions = {
 
 const GATEWAY_STOP_TIMEOUT_MS = 2500;
 type OfflineSendOwner = Extract<MessageSendOwner, { assertCurrent: () => void }>;
+type SendRoute = "local" | "gateway-with-local-account" | { allowedChannels: readonly string[] };
+
+async function requestExplicitGateway<R>(
+  method: string,
+  params: Record<string, unknown>,
+): Promise<R> {
+  const { callMessageGateway } = await import("../../infra/outbound/message.js");
+  return callMessageGateway<R>({ method, params });
+}
+
 const STRICT_POSITIVE_INTEGER_OPTIONS = new Map([
   ["pollDurationHours", "--poll-duration-hours"],
   ["pollDurationSeconds", "--poll-duration-seconds"],
@@ -88,7 +101,6 @@ async function runPluginStopHooks(
       runner.runGatewayStop({ reason: "cli message action complete" }, {}),
     );
   if (holdsLocalState) {
-    // The state owner must settle plugin shutdown before it closes databases or releases custody.
     await stop();
     return;
   }
@@ -249,34 +261,64 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             };
           };
           let explicitConfig: Awaited<ReturnType<typeof readCommandConfig>> | undefined;
-          let delegateToExplicitGateway = false;
+          let sendRoute: SendRoute = "local";
           if (explicitGateway) {
             await ensureReady(true);
             explicitConfig = await readCommandConfig();
             const config = explicitConfig;
-            const [{ acquirePluginRegistryForInspection }, { resolveMessageChannelSelection }] =
-              await Promise.all([
-                import("../../plugins/loader.js"),
-                import("../../infra/outbound/channel-selection.js"),
-              ]);
-            // Inspection never activates the command registry. Retire it before selecting custody.
+            const [
+              { acquirePluginRegistryForInspection },
+              { resolveMessageChannelSelection, NoConfiguredMessageChannelError },
+            ] = await Promise.all([
+              import("../../plugins/loader.js"),
+              import("../../infra/outbound/channel-selection.js"),
+            ]);
             const inspection = await acquirePluginRegistryForInspection(registryOptions(config));
             try {
-              delegateToExplicitGateway = await withPluginRuntimeRegistryScope(
+              sendRoute = await withPluginRuntimeRegistryScope(
                 inspection.registry,
-                async () => {
-                  const { plugin } = await resolveMessageChannelSelection({
-                    cfg: config,
-                    channel: typeof opts.channel === "string" ? opts.channel : scopedChannel,
-                    accountResolution: "read_only",
-                    allowBootstrap: false,
-                  });
-                  return (
-                    plugin.actions?.resolveExecutionMode?.({
+                async (): Promise<SendRoute> => {
+                  const channel = typeof opts.channel === "string" ? opts.channel : scopedChannel;
+                  const named = normalizeMessageChannel(channel);
+                  const delegates = (plugin: ReturnType<typeof getChannelPlugin>) =>
+                    plugin?.actions?.resolveExecutionMode?.({
                       action: "send",
                       args: commandOptions,
-                    }) === "gateway" || plugin.outbound?.deliveryMode === "gateway"
-                  );
+                    }) === "gateway" || plugin?.outbound?.deliveryMode === "gateway";
+                  const disabled = named && channelDisabledReason(config, named);
+                  const hasSelectedGateway = async () => {
+                    const { hasExplicitMessageGateway } =
+                      await import("../../infra/outbound/message-gateway-options.js");
+                    return hasExplicitMessageGateway({ config });
+                  };
+                  if (named && disabled) {
+                    if (!delegates(getChannelPlugin(named)) || !(await hasSelectedGateway())) {
+                      throw new Error(disabled);
+                    }
+                    return { allowedChannels: [named] };
+                  }
+                  try {
+                    const selection = await resolveMessageChannelSelection({
+                      cfg: config,
+                      channel,
+                      accountResolution: "read_only",
+                      allowBootstrap: false,
+                    });
+                    return delegates(selection.plugin) ? "gateway-with-local-account" : "local";
+                  } catch (error) {
+                    if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
+                      throw error;
+                    }
+                    const candidates = listExplicitlyDisabledChannelIdsForConfig(config);
+                    if (
+                      !candidates.length ||
+                      !candidates.every((id) => delegates(getChannelPlugin(id))) ||
+                      !(await hasSelectedGateway())
+                    ) {
+                      throw error;
+                    }
+                    return { allowedChannels: candidates };
+                  }
                 },
               );
             } finally {
@@ -284,7 +326,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             }
           }
           const run = async (offlineOwner?: OfflineSendOwner, requestOwner?: OwnerRequest) => {
-            // Gateway-owned actions need no local plugin runtime; previews and broadcasts do.
             const preloadPlugins =
               !requestOwner &&
               (opts.dryRun === true ||
@@ -294,7 +335,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               await ensureReady(!preloadPlugins);
             }
             const owner = requestOwner
-              ? { config: explicitConfig ?? (await readCommandConfig()), requestOwner }
+              ? {
+                  config: explicitConfig ?? (await readCommandConfig()),
+                  requestOwner,
+                  ...(typeof sendRoute === "object" ? sendRoute : {}),
+                }
               : offlineOwner;
             let pluginRegistry: PluginRegistry | undefined;
             try {
@@ -314,13 +359,12 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                   : await messageCommand(commandOptions, deps, defaultRuntime);
               });
             } finally {
-              // Offline custody includes plugin shutdown and any final publication.
               if (pluginRegistry && action !== "read") {
                 await runPluginStopHooks(pluginRegistry, offlineOwner !== undefined);
               }
             }
           };
-          if (sending && !delegateToExplicitGateway) {
+          if (sending && sendRoute === "local") {
             const { runWithLocalStateOwner } = await import("../local-state-owner.js");
             result = await runWithLocalStateOwner({
               method: "message send",
@@ -331,6 +375,8 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               onForeignOwner: ({ requestOwner }) => run(undefined, requestOwner),
               runLocal: (scope) => run(scope),
             });
+          } else if (typeof sendRoute === "object") {
+            result = await run(undefined, requestExplicitGateway);
           } else {
             result = await run();
           }
@@ -552,7 +598,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     required: readonly (keyof typeof requiredOptions)[],
   ) {
     const command = parent.command(name).description(description);
-    // Required identifiers precede shared flags; leaf-specific options follow them.
     for (const key of required) {
       const [flags, optionDescription] = requiredOptions[key];
       command.requiredOption(flags, optionDescription);

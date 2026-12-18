@@ -1,8 +1,6 @@
 const SECRET_EGRESS_USAGE_PROMPT =
   "Gateway-host commands: use auto-injected opaque env sentinel under stored name. No secret templates; never override/print that variable. Native shell/sandbox/node: no protected injection. First command snapshots store for run; late saves need next turn.";
 
-// Compact built-in summaries shown in tool inventories and model-facing tool
-// descriptions when a longer contextual description is assembled elsewhere.
 export const EXEC_TOOL_DISPLAY_SUMMARY = "Run shell now.";
 export const PROCESS_TOOL_DISPLAY_SUMMARY = "Inspect/control exec sessions.";
 export const CRON_TOOL_DISPLAY_SUMMARY =
@@ -38,14 +36,8 @@ export function describeAgentsWaitTool(sessionsSpawnAvailable: boolean): string 
   return `Wait for ${targets}. Pass their runId values in ids. Returns once any completes (completed results incl. structured output, plus pending ids) or on timeoutSeconds; with awaitResults=true, once all complete or on timeoutSeconds when given.`;
 }
 
-// Mirrors plugin-sdk SessionToolsVisibility; kept local because importing that
-// module here would close an agents<->plugin-sdk madge cycle. Call sites pass
-// the policy union, so a new mode fails compilation at every consumer.
 type SessionVisibilityScope = "self" | "tree" | "agent" | "all";
 
-// Single source for model-facing session-visibility scope wording; every tool
-// description or warning that explains visibility renders through this so the
-// prose cannot drift from the session-visibility checker.
 const SESSION_VISIBILITY_SCOPE_COPY = {
   self: "current session only",
   tree: "current session + own spawn subtree; the main session sees all sessions of its agent",
@@ -57,7 +49,6 @@ export function describeSessionVisibilityScope(
   visibility: SessionVisibilityScope,
   options?: { spawnRestricted?: boolean },
 ): string {
-  // Sandboxed sessions under the "spawned" clamp list/read only spawned rows.
   if (options?.spawnRestricted && visibility === "tree") {
     return "current session + own spawn subtree (sandbox: spawned sessions only)";
   }
@@ -73,7 +64,6 @@ export function describeSessionLinkRule(base: string): string {
   return `When pointing the user at a session, cite its Control UI URL: main session -> \`${base}/chat/<agentId>\`; any other display session key -> \`${base}/chat/<agentId>/~key/\` + key minus \`agent:<agentId>:\`, with \`:\` replaced by \`/\`.`;
 }
 
-/** Describes the sessions_list tool for model-facing instructions. */
 export function describeSessionsListTool(
   options?: SessionLinkDescriptionOptions & { gatewayBacked?: boolean },
 ): string {
@@ -90,7 +80,6 @@ export function describeSessionsListTool(
   ].join(" ");
 }
 
-/** Describes the sessions_history tool for model-facing instructions. */
 export function describeSessionsHistoryTool(options?: SessionLinkDescriptionOptions): string {
   return [
     "Read visible history; messageId anchors, limit sets page size.",
@@ -102,7 +91,6 @@ export function describeSessionsHistoryTool(options?: SessionLinkDescriptionOpti
   ].join(" ");
 }
 
-/** Describes the sessions_search tool for model-facing instructions. */
 export function describeSessionsSearchTool(options?: SessionLinkDescriptionOptions): string {
   return [
     "Search visible past sessions for matching user and assistant text.",
@@ -111,7 +99,6 @@ export function describeSessionsSearchTool(options?: SessionLinkDescriptionOptio
   ].join(" ");
 }
 
-/** Describes the sessions_send tool for model-facing instructions. */
 export function describeSessionsSendTool(options?: { allowThreadTargets?: boolean }): string {
   return [
     "Send a message to a permitted session on this Gateway by sessionKey/label, or a configured local agent by agentId; sessionKey wins redundant label. Explicit per-agent send destinations can permit messaging without transcript access.",
@@ -135,7 +122,6 @@ export function describeSubagentSpawnContext(threadAvailable: boolean): string {
 export const SESSIONS_SPAWN_COLLECTOR_GUIDANCE =
   "Default to ordinary spawn for one or a few children unless you need in-turn result collection. Use `collect=true` (swarm) for that or large parallel fan-out (several similar children, about five or more). Collectors send no completion notification and cannot be steered; explicitly collect their results; structured result per `outputSchema`; `groupId` groups a batch.";
 
-/** Describes the sessions_spawn tool for model-facing instructions. */
 export function describeSessionsSpawnTool(options?: {
   independent?: boolean;
   delegateToolAllowlist?: boolean;
@@ -145,7 +131,6 @@ export function describeSessionsSpawnTool(options?: {
   swarmEnabled?: boolean;
   sessionToolsVisibility?: SessionVisibilityScope;
   spawnRestricted?: boolean;
-  /** Requester-specific target guidance; tool descriptions survive Codex schema compaction. */
   agentIdGuidance?: string;
 }): string {
   const delegation = options?.delegateToolAllowlist;
@@ -154,11 +139,9 @@ export function describeSessionsSpawnTool(options?: {
   if (options?.independent) {
     const limits = delegation
       ? `Inherits this conversation's sandbox and permission limits. ${grant}`
-      : "Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork.";
+      : "Inherits this conversation's sandbox and permission mode. Normal delegation rules apply to tools. This is not a supervised child or transcript fork.";
     return `Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. ${limits} Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.`;
   }
-  // Callers that resolve the effective visibility get it rendered as fact;
-  // without it the copy must keep the "default" hedge instead of asserting the effective scope.
   const visibilityLine = options?.sessionToolsVisibility
     ? `Session listing/addressing obeys \`tools.sessions.visibility\` (${options.sessionToolsVisibility}: ${describeSessionVisibilityScope(options.sessionToolsVisibility, { spawnRestricted: options.spawnRestricted })}).`
     : `Session listing/addressing obeys \`tools.sessions.visibility\` (\`all\` default: ${describeSessionVisibilityScope("all")}).`;
@@ -166,7 +149,6 @@ export function describeSessionsSpawnTool(options?: {
     options?.acpAvailable === false
       ? 'Spawn child session; default `runtime="subagent"`.'
       : 'Spawn child session; default `runtime="subagent"`; ACP needs explicit `runtime="acp"`.';
-  // Keep the base sentence verbatim: the agents_list availability rewrite matches it.
   const agentIdTargets = options?.agentIdGuidance
     ? ` \`agentId\` targets: ${options.agentIdGuidance}`
     : "";
@@ -177,7 +159,7 @@ export function describeSessionsSpawnTool(options?: {
       : '`mode="run"` one-shot background.',
     `\`agentId\` targets a configured agent; \`model\` overrides its model; \`cleanup\` delete|keep hidden child session; \`sandbox\` inherit|require.${agentIdTargets}`,
     ...(delegation ? [grant] : []),
-    "Execute work directly by default. Delegate a bounded, independent task only when parallel execution or an independent review provides a concrete benefit. Keep dependent steps with the same owner. Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work. This includes substantial, bounded API/service investigations that can be handed off with the needed context and capabilities. For hidden subagents, omit `visible` or set it false, and report results through the parent.",
+    "Execute work directly by default. Delegate a bounded task only when you lack the tool or when parallel execution or an independent review clearly helps. Keep dependent steps you can run yourself. Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work. This includes substantial, bounded API/service investigations that can be handed off with the needed context and capabilities. For hidden subagents, omit `visible` or set it false, and report results through the parent.",
     "Native hidden or visible children support `worktree=true` with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Hidden `projectId` requires `worktree=true`; name/base always require it. Preparation is asynchronous; the first turn waits for the managed checkout. Hidden `cleanup=delete` uses session snapshot/removal; `keep` retains it. ACP does not support managed-worktree parameters. `group`, `projectGitUrl`, cloud profiles, and paired devices require `visible=true`.",
     '`visible=true`: durable visible supervised child session. Use when the user needs to revisit or steer delegated child work; an explicit request for a new independent session is not child delegation. Shows in web UI sidebar; works without UI: announcing runs report back, progress checkable. `group` places it in a custom sidebar group (a new name creates the group); omission or an empty string leaves it ungrouped. Subagent only; omit `mode` (`mode="run"` is also accepted), `thread`, `thinking`, and `lightContext`; `attachments=[]` and omitted/blank `attachAs.mountPath` are accepted, but nonempty attachment staging is unsupported; ' +
       (delegation
@@ -198,7 +180,6 @@ export function describeSessionsSpawnTool(options?: {
   ].join(" ");
 }
 
-/** Describes the session_status tool for model-facing instructions. */
 export function describeSessionStatusTool(): string {
   return [
     "Show visible-session model/usage/time/cost/tasks.",
@@ -209,30 +190,17 @@ export function describeSessionStatusTool(): string {
 }
 
 export function describeRequiredHumanActionTool(callableName: string): string {
-  return [
-    `Use ${callableName} with requiredAction for an observed external prerequisite only the human can meet while this run waits, such as sign-in. For setup failures, try supported recovery within current permissions before asking. Finish independent work first.`,
-    "Do not invent approval or manual prerequisites for already authorized work. An inactive Goal stops automatic pursuit, not the current user-requested turn; continue executable work within its actual permissions without requiring Goal Resume. Never wait in ask_user for a native session control that requires this run to end; if that control is genuinely needed, explain it and finish the turn first.",
-    "Give the specific observed blocker and supported instructions; an optional verified URL opens separately from the completion answer. Reuse existing approval or native permission cards when available; never add another approval prompt, invent a remediation, request credentials in chat, or hide an incorrect denial.",
-    "ready_to_verify grants no authority: verify the original prerequisite before resuming from recorded progress. For action_unresolved follow nextAction; never bypass the step or repeat the handoff.",
-  ].join(" ");
+  return `Use ${callableName} with \`requiredAction\` for a necessary step only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.`;
 }
 
-/** Decisions and required manual steps share the attributed human wait. */
 export function describeAskUserTool(): string {
   return [
-    "Ask the human user 1-3 structured questions and wait for their answer; `multiSelect` allows picking several options and `timeoutSeconds` bounds the wait.",
-    "For questions, ask only about decisions genuinely theirs that cannot be resolved from the request, code, or sensible defaults; never ask whether to proceed or confirm a plan.",
-    'Put only the actual question or human-action request in the question arguments; Markdown is supported. Send preamble, progress, context, commands, and explanatory prose in a regular assistant message BEFORE calling this tool. For requiredAction, keep reason to the brief observed blocker and instructions to the actual action request. Never turn a blocked-status notice into a question with an "I did that" option; explain it in chat when no supported human action can resolve it.',
-    describeRequiredHumanActionTool("ask_user"),
-    "Ask exactly one question per call unless several answers must be submitted together; one single-select question uses native controls on supported messaging channels.",
-    "Put every selectable choice in `options`, never only in the question text. Put the recommended option first and suffix its label with ` (Recommended)`.",
-    "Use `multiSelect` only when the user may choose several options at once; otherwise omit it.",
-    "Do not include an Other option; free text is added automatically.",
-    "For ordinary questions only, no_answer means continue with best judgment.",
+    "Use this tool whenever you need an answer from the user to continue or complete their request, or when progress requires an action only they can perform.",
+    "Use your judgment and sensible defaults for decisions you can make independently.",
+    "The run waits for the user's response before continuing.",
   ].join(" ");
 }
 
-/** Describes the secrets tool and the store semantics the model cannot observe. */
 export function describeSecretsTool(): string {
   return [
     "Protected credentials: `list` metadata first; `request` missing task-needed name + reason via human masked entry; `delete` removes an entry.",

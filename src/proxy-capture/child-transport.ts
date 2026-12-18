@@ -7,7 +7,6 @@ import type { AsyncDebugProxyCaptureWriter } from "./store.types.js";
 
 export const DEBUG_PROXY_CHILD_CAPTURE_PATH = "/.openclaw/debug-proxy-capture";
 
-/** A child forwards only its capture writes to the parent's already-selected state owner. */
 export function createDebugProxyChildCaptureStore(settings: DebugProxySettings) {
   const credentials = readDebugProxyChildEndpoint();
   if (!credentials) {

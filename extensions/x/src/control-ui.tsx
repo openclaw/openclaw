@@ -46,7 +46,6 @@ class RequestFailure extends Error {
   }
 }
 
-/** Places inline elements at `{name}` placeholders in translated copy. */
 function withSlots(text: string, slots: Record<string, JSX.Element>): JSX.Element[] {
   return text
     .split(/\{(\w+)\}/)
@@ -71,7 +70,6 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
   let disposed = false;
   let available = false;
   const [completion, setCompletion] = createSignal<Promise<void>>();
-  // Request authority stays synchronous; the store only publishes presentation.
   const [view, setView] = createStore<RepliesState>({
     accountId,
     snapshot,
@@ -139,7 +137,6 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
       }
     })();
     void setCompletion(pending);
-    // Errored consumes current failures; retired or disposed requests still need a consumer.
     void pending.catch(() => {});
   }
 
@@ -580,7 +577,6 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
     if (!disposed) {
       setView((draft) => {
         if (snapshot && draft.snapshot?.accountId === snapshot.accountId) {
-          // These are the identities of account, manual, and GitHub rows in this snapshot.
           reconcile(
             snapshot,
             (row: SnapshotIdentityFields) => row.accountId ?? row.userId ?? row.xUserId,

@@ -37,7 +37,6 @@ async function createFixture(
 ) {
   const sessionKey = "agent:main:subagent:test-meeting:meeting-1";
   let entry: SessionEntry = { sessionId: "synthetic-consult", updatedAt: 1 };
-  // Meeting consults run as agent turns of the consult session.
   const runAgentTurn = vi.fn(async (_params: AgentTurnParams) => ({
     payloads: [{ text: "The synthetic answer." }],
     meta: {},
@@ -113,7 +112,6 @@ async function createFixture(
     runtime,
     ...bindings,
     meetingSessionId: "meeting-1",
-    // A different requester agent naturally uses the existing isolated consult branch.
     requesterSessionKey: "agent:requester:main",
     logger,
     transport,

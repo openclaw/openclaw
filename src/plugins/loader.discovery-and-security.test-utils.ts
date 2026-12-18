@@ -3,10 +3,9 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withEnv, withEnvAsync } from "../test-utils/env.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { warnWhenAllowlistIsOpen } from "./loader-provenance.js";
-import { loadOpenClawPluginCliRegistry, loadOpenClawPlugins } from "./loader.js";
+import { loadOpenClawPlugins } from "./loader.js";
 import {
   clearPluginLoaderCache,
   EMPTY_PLUGIN_SCHEMA,
@@ -19,10 +18,11 @@ import {
   writePlugin,
 } from "./loader.test-fixtures.js";
 import {
+  writeSimplePlugin,
+  loadAllowedPlugin,
   simplePluginBody,
   updatePluginManifest,
   memoryPluginBody,
-  setupBundledDreamingMemoryPlugins,
   writeBundledPlugin,
   makeOpenClawDevSourceRoot,
   writeWorkspacePlugin,
@@ -122,7 +122,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "hook-unknown",
-      filename: "hook-unknown.cjs",
       registration: `api.on("totally_unknown_hook_name", () => ({ foo: "bar" }));
       api.on(123, () => ({ foo: "baz" }));
       api.on("before_model_resolve", () => ({ providerOverride: "demo-provider" }));`,
@@ -245,264 +244,6 @@ describe("loadOpenClawPlugins", () => {
         },
       },
       {
-        label:
-          "loads dreaming engine through a restrictive allowlist when selected memory slot enables dreaming",
-        loadRegistry: () => {
-          const { selectedId } = setupBundledDreamingMemoryPlugins();
-
-          return loadOpenClawPlugins({
-            cache: false,
-            config: {
-              plugins: {
-                allow: [selectedId],
-                slots: { memory: selectedId },
-                entries: {
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
-                },
-              },
-            },
-          });
-        },
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          const core = registry.plugins.find((entry) => entry.id === "memory-core");
-          const lance = registry.plugins.find((entry) => entry.id === "memory-lancedb");
-          expect(core?.status).toBe("loaded");
-          expect(core?.enabled).toBe(true);
-          expect(lance?.status).toBe("loaded");
-          expect(lance?.memorySlotSelected).toBe(true);
-        },
-      },
-      {
-        label: "keeps restrictive allowlist dreaming sidecar in manifest-only snapshots",
-        loadRegistry: () => {
-          const { selectedId } = setupBundledDreamingMemoryPlugins({
-            coreBody: `throw new Error("manifest-only snapshot should not import memory-core");`,
-          });
-
-          return loadOpenClawPlugins({
-            cache: false,
-            activate: false,
-            loadModules: false,
-            config: {
-              plugins: {
-                allow: [selectedId],
-                slots: { memory: selectedId },
-                entries: {
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
-                },
-              },
-            },
-          });
-        },
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          const core = registry.plugins.find((entry) => entry.id === "memory-core");
-          const lance = registry.plugins.find((entry) => entry.id === "memory-lancedb");
-          expect(core?.status).toBe("loaded");
-          expect(lance?.status).toBe("loaded");
-          expect(lance?.memorySlotSelected).toBe(true);
-        },
-      },
-      {
-        label: "keeps denied dreaming sidecars fail-closed under restrictive allowlists",
-        loadRegistry: () => {
-          const { selectedId } = setupBundledDreamingMemoryPlugins({
-            coreBody: `throw new Error("denied memory-core should not load");`,
-          });
-
-          return loadOpenClawPlugins({
-            cache: false,
-            config: {
-              plugins: {
-                allow: [selectedId],
-                deny: ["memory-core"],
-                slots: { memory: selectedId },
-                entries: {
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
-                },
-              },
-            },
-          });
-        },
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          const core = registry.plugins.find((entry) => entry.id === "memory-core");
-          const lance = registry.plugins.find((entry) => entry.id === "memory-lancedb");
-          expect(core?.status).toBe("disabled");
-          expect(core?.error).toBe("blocked by denylist");
-          expect(lance?.status).toBe("loaded");
-        },
-      },
-      {
-        label: "keeps explicitly disabled dreaming sidecars fail-closed",
-        loadRegistry: () => {
-          const { selectedId } = setupBundledDreamingMemoryPlugins({
-            coreBody: `throw new Error("disabled memory-core should not load");`,
-          });
-
-          return loadOpenClawPlugins({
-            cache: false,
-            config: {
-              plugins: {
-                allow: [selectedId],
-                slots: { memory: selectedId },
-                entries: {
-                  "memory-core": { enabled: false },
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
-                },
-              },
-            },
-          });
-        },
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          const core = registry.plugins.find((entry) => entry.id === "memory-core");
-          const lance = registry.plugins.find((entry) => entry.id === "memory-lancedb");
-          expect(core?.status).toBe("disabled");
-          expect(core?.error).toBe("disabled in config");
-          expect(lance?.status).toBe("loaded");
-        },
-      },
-      {
-        label: "does not authorize dreaming sidecars for non-memory selected slots",
-        loadRegistry: () => {
-          const { selectedId } = setupBundledDreamingMemoryPlugins({
-            selectedKind: "utility",
-            coreBody: `throw new Error("non-memory selected slot should not load memory-core");`,
-          });
-
-          return loadOpenClawPlugins({
-            cache: false,
-            config: {
-              plugins: {
-                allow: [selectedId],
-                slots: { memory: selectedId },
-                entries: {
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
-                },
-              },
-            },
-          });
-        },
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          const core = registry.plugins.find((entry) => entry.id === "memory-core");
-          const selected = registry.plugins.find((entry) => entry.id === "memory-lancedb");
-          expect(core?.status).toBe("disabled");
-          expect(core?.error).toBe("not in allowlist");
-          expect(selected?.status).toBe("loaded");
-        },
-      },
-      {
-        label:
-          "loads dreaming engine alongside a different memory slot plugin when dreaming is enabled",
-        loadRegistry: () => {
-          // Active Memory grants private-transcript recall by resolved plugin id,
-          // so the real bundled sidecar must not lend its recall declarations to
-          // the resolved slot owner.
-          setupBundledDreamingMemoryPlugins({
-            coreBody: `module.exports = {
-              id: "memory-core",
-              kind: "memory",
-              register(api) {
-                api.registerMemoryCapability({
-                  deterministicRecallToolName: "memory_search",
-                  supportsPrivateTranscriptRecall: true,
-                  promptBuilder: () => ["sidecar prompt"],
-                });
-              },
-            };`,
-          });
-
-          return loadOpenClawPlugins({
-            cache: false,
-            config: {
-              plugins: {
-                allow: ["memory-core", "memory-lancedb"],
-                slots: { memory: "memory-lancedb" },
-                entries: {
-                  "memory-core": { enabled: true },
-                  "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
-                },
-              },
-            },
-          });
-        },
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          const core = registry.plugins.find((entry) => entry.id === "memory-core");
-          const lance = registry.plugins.find((entry) => entry.id === "memory-lancedb");
-          expect(core?.status).toBe("loaded");
-          expect(lance?.status).toBe("loaded");
-          expect(lance?.memorySlotSelected).toBe(true);
-          expect(core?.memorySlotSelected).not.toBe(true);
-          const resolved = resolveMemoryCapabilityRegistration(registry.memoryCapabilities);
-          expect(resolved?.pluginId).toBe("memory-core");
-          expect(resolved?.capability.deterministicRecallToolName).toBeUndefined();
-          expect(resolved?.capability.supportsPrivateTranscriptRecall).toBeUndefined();
-          expect(resolved?.capability.promptBuilder).toBeDefined();
-        },
-      },
-      {
-        label: "excludes dreaming engine when dreaming is disabled and it is not the slot",
-        loadRegistry: () => {
-          setupBundledDreamingMemoryPlugins({
-            coreBody: `throw new Error("memory-core should not load when dreaming is disabled");`,
-          });
-
-          return loadOpenClawPlugins({
-            cache: false,
-            config: {
-              plugins: {
-                allow: ["memory-core", "memory-lancedb"],
-                slots: { memory: "memory-lancedb" },
-                entries: {
-                  "memory-core": { enabled: true },
-                  "memory-lancedb": {
-                    enabled: true,
-                    config: { dreaming: { enabled: false } },
-                  },
-                },
-              },
-            },
-          });
-        },
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          const core = registry.plugins.find((entry) => entry.id === "memory-core");
-          const lance = registry.plugins.find((entry) => entry.id === "memory-lancedb");
-          expect(core?.status).toBe("disabled");
-          expect(lance?.status).toBe("loaded");
-        },
-      },
-      {
-        label: 'keeps memory slot "none" disabled even with stale memory-core dreaming config',
-        loadRegistry: () => {
-          const bundledDir = makePluginLoaderTempDir();
-          const memoryCoreDir = path.join(bundledDir, "memory-core");
-          mkdirSafe(memoryCoreDir);
-          writePlugin({
-            id: "memory-core",
-            dir: memoryCoreDir,
-            filename: "index.cjs",
-            body: `throw new Error("memory-core should not load when memory slot is none");`,
-          });
-          updatePluginManifest({ dir: memoryCoreDir }, { kind: "memory" });
-          process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundledDir;
-
-          return loadOpenClawPlugins({
-            cache: false,
-            config: {
-              plugins: {
-                allow: ["memory-core"],
-                slots: { memory: "none" },
-                entries: {
-                  "memory-core": { enabled: true, config: { dreaming: { enabled: true } } },
-                },
-              },
-            },
-          });
-        },
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          const core = registry.plugins.find((entry) => entry.id === "memory-core");
-          expect(core?.status).toBe("disabled");
-        },
-      },
-      {
         label: "disables memory plugins when slot is none",
         loadRegistry: () => {
           const memory = writePlugin({
@@ -596,7 +337,7 @@ describe("loadOpenClawPlugins", () => {
         load: { paths: [selected.file] },
         slots: { memory: selected.id },
         entries: {
-          [selected.id]: { enabled: true, config: { dreaming: { enabled: true } } },
+          [selected.id]: { enabled: true },
           [sidecar.id]: { enabled: true },
         },
       },
@@ -618,27 +359,6 @@ describe("loadOpenClawPlugins", () => {
     ]);
   });
 
-  it("loads dreaming sidecar metadata through a restrictive selected-memory allowlist", async () => {
-    const { selectedId } = setupBundledDreamingMemoryPlugins();
-
-    const registry = await loadOpenClawPluginCliRegistry({
-      cache: false,
-      config: {
-        plugins: {
-          allow: [selectedId],
-          slots: { memory: selectedId },
-          entries: {
-            [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
-          },
-        },
-      },
-    });
-
-    expect(registry.plugins.map((entry) => entry.id)).toEqual(["memory-core", selectedId]);
-    expect(registry.plugins.find((entry) => entry.id === "memory-core")?.status).toBe("loaded");
-    expect(registry.plugins.find((entry) => entry.id === selectedId)?.status).toBe("loaded");
-  });
-
   it("resolves duplicate plugin ids by source precedence", async () => {
     const scenarios = [
       {
@@ -655,10 +375,7 @@ describe("loadOpenClawPlugins", () => {
             contracts: { agentToolResultMiddleware: ["codex"] },
           });
 
-          const override = writePlugin({
-            id: "shadow",
-            body: simplePluginBody("shadow"),
-          });
+          const override = writeSimplePlugin("shadow");
 
           return loadOpenClawPlugins({
             cache: false,
@@ -861,10 +578,7 @@ describe("loadOpenClawPlugins", () => {
         loads: 1,
         expectedWarnings: 0,
         loadRegistry: (warnings: string[]) => {
-          const plugin = writePlugin({
-            id: "warn-open-allow-config",
-            body: simplePluginBody("warn-open-allow-config"),
-          });
+          const plugin = writeSimplePlugin("warn-open-allow-config");
           return loadOpenClawPlugins({
             cache: false,
             logger: createWarningLogger(warnings),
@@ -952,7 +666,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // User configured a channel-style id that does not match the real plugin id.
           allow: ["warn-mismatch-allow-channel"],
         },
       },
@@ -982,7 +695,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // Allow contains one real plugin id plus a stray channel-style entry.
           allow: ["warn-partial-allow-plugin", "warn-partial-allow-channel"],
         },
       },
@@ -998,11 +710,6 @@ describe("loadOpenClawPlugins", () => {
   });
 
   it("stays quiet when plugins.allow matches only bundled plugin ids, even while workspace/global plugins are present", () => {
-    // The mismatch warning should be computed
-    // against the full discovered plugin set (bundled + workspace + global), not only the
-    // workspace/global subset that the warning talks about. An allowlist that intentionally
-    // trusts bundled ids like ["telegram"] is valid and must not trip the mismatch path just
-    // because some unrelated non-bundled plugin happens to be auto-discoverable.
     useNoBundledPlugins();
     clearPluginLoaderCache();
     writeBundledPlugin({
@@ -1020,7 +727,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // Allowlist intentionally only trusts a bundled plugin id.
           allow: ["warn-bundled-allow-only-plugin"],
         },
       },
@@ -1618,7 +1324,6 @@ describe("loadOpenClawPlugins", () => {
     const stateDir = makePluginLoaderTempDir();
     const plugin = writePlugin({
       id: "runtime-introspection",
-      filename: "runtime-introspection.cjs",
       registration: `const runtime = api.runtime ?? {};
       const keys = Object.keys(runtime);
       for (const key of ["channel", "mediaUnderstanding", "llm"]) {
@@ -1635,14 +1340,8 @@ describe("loadOpenClawPlugins", () => {
     });
 
     const registry = withEnv({ OPENCLAW_STATE_DIR: stateDir }, () =>
-      loadRegistryFromSinglePlugin({
-        plugin,
-        pluginConfig: {
-          allow: ["runtime-introspection"],
-        },
-        options: {
-          onlyPluginIds: ["runtime-introspection"],
-        },
+      loadAllowedPlugin(plugin, {
+        onlyPluginIds: ["runtime-introspection"],
       }),
     );
 

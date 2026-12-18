@@ -169,7 +169,6 @@ it("sends recent user turns and only the final reply, past tool activity", () =>
     });
     expect(await f.predict()).toMatchObject([true, { text: "What should I try next?" }]);
     const turns = JSON.parse(complete.mock.calls[0]?.[0].conversation);
-    // The oldest user turn falls outside the 16-turn window; narration never reaches the model.
     expect(turns.slice(0, -1)).toEqual(
       Array.from({ length: 16 }, (_, index) => ({ role: "user", text: `ask ${index}` })),
     );
@@ -210,7 +209,6 @@ it.each(["suggestion", "disabled", "cancelled"] as const)(
         entry.adapter.projectSessionTerminalPersistence = undefined;
         entry.adapter.projectSessionTerminalPersisted = true;
       });
-      // Event-to-source publication has owner proof in server-runtime-subscriptions.test.ts.
       setRpcSourceProjectSessionActive(entry, false);
       entry.adapter.projectSessionTerminalPending = true;
       entry.adapter.projectSessionTerminalPersistence = terminalWrite;

@@ -9,7 +9,6 @@ import { createWorkerProviderIntent } from "./provider-intent.js";
 import { nodeArtifacts } from "./provider-lifecycle.test-support.js";
 import * as support from "./service.test-support.js";
 
-// Keep native credential discovery deterministic; identity selection/admission stays real.
 vi.mock("../../agents/github-read-identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/github-read-identity.js")>()),
   readCachedNativeGitHubToken: async () => undefined,
@@ -90,7 +89,6 @@ it("reuses READY presence source admission when dispatch explicitly selects the 
     url,
     assertCurrent: () => {},
   });
-  // Provider/node I/O is fixed; the real presence admission supplies READY's intent.
   const f = await preparedHarness({
     intent,
     project,

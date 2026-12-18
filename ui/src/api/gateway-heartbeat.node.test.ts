@@ -91,7 +91,6 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(onReconnectScheduled).toHaveBeenCalledExactlyOnceWith(0);
     await vi.advanceTimersByTimeAsync(0);
     expect(wsInstances).toHaveLength(2);
-    // The immediate replacement spends no backoff attempt; a failing one backs off as usual.
     wsInstances[1]!.emitClose(1006, "lost connection");
     await vi.advanceTimersByTimeAsync(799);
     expect(wsInstances).toHaveLength(2);
@@ -176,6 +175,47 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(probes(ws)).toHaveLength(2);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
     expect(wsInstances).toHaveLength(2);
+  });
+
+  it("retires a probe on a fresh round trip, not a delayed reply to the original send", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    const send = client.request("chat.send", {
+      sessionKey: "main",
+      message: "hello",
+      idempotencyKey: "once",
+    });
+    const sendId = JSON.parse(ws.sent.at(-1)!).id;
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(probes(ws)).toHaveLength(1);
+    ws.emitMessage({ type: "res", id: sendId, ok: true, payload: {} });
+    await send;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(probes(ws)).toHaveLength(2);
+
+    const list = client.request("sessions.list", {});
+    ws.emitMessage({ type: "res", id: JSON.parse(ws.sent.at(-1)!).id, ok: true, payload: {} });
+    await list;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(ws.lastClose).toBeNull();
+    expect(wsInstances).toHaveLength(1);
+  });
+
+  it("keeps probing when a post-probe reply leaves a newer send unanswered", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    client.checkInboundSilence(true);
+    const list = client.request("sessions.list", {});
+    const listId = JSON.parse(ws.sent.at(-1)!).id;
+    const send = client
+      .request("chat.send", { sessionKey: "main", message: "hello", idempotencyKey: "once" })
+      .catch((error: unknown) => error);
+    ws.emitMessage({ type: "res", id: listId, ok: true, payload: {} });
+    await list;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(probes(ws)).toHaveLength(2);
+    expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
+    await send;
   });
 
   it("does not probe early after a sent request is answered quickly", async () => {
@@ -274,12 +314,10 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     const client = createClient();
     client.start();
     const ws = getLatestWebSocket();
-    // A stalled Gateway main thread has not answered the HTTP upgrade yet.
     await vi.advanceTimersByTimeAsync(5_000);
     expect(client.needsWakeReconnect).toBe(false);
 
     ws.emitClose(1006, "");
-    // Waiting out reconnect backoff is a valid wake reason.
     expect(client.needsWakeReconnect).toBe(true);
   });
 

@@ -6,11 +6,10 @@ import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
 import { digest, MAX_ENTRIES, stampedScanEntry, type ScanDirectories } from "./scan-primitives.js";
 import { SOURCE_DESCRIPTOR_MAX_BYTES } from "./source-descriptors.js";
 
-// Backslash or any C0 control character.
+const realpath = process.platform === "win32" ? fs.realpathSync : fs.realpathSync.native;
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
 export type PublicationRole = "record" | "auxiliary" | "source-descriptor" | "artifact";
-/** Classify only canonical destinations; retained names inherit their destination role. */
 export function publicationRole(relative: string): PublicationRole {
   if (/\/artifacts\/sources\/[^/]+\.json$/.test(relative)) {
     return "source-descriptor";
@@ -30,13 +29,11 @@ const byteLimit = (role: PublicationRole) =>
       ? SOURCE_DESCRIPTOR_MAX_BYTES
       : AUXILIARY_MAX_BYTES;
 
-/** The storage worker serializes publication; file boundaries preserve editor changes.
- * No user path is accepted by the mutation API. */
 export class PublicationFiles {
   readonly root: string;
   private readonly stamp: string;
   constructor(root: string) {
-    this.root = fs.realpathSync(root);
+    this.root = realpath(root);
     if (fs.lstatSync(root).isSymbolicLink()) {
       throw new Error("Unsafe vault root");
     }
@@ -47,7 +44,7 @@ export class PublicationFiles {
     return `${s.dev}:${s.ino}`;
   }
   guard(relative: string, mkdir = false): string {
-    if (this.identity() !== this.stamp || fs.realpathSync(this.root) !== this.root) {
+    if (this.identity() !== this.stamp || realpath(this.root) !== this.root) {
       throw new Error("Vault root changed");
     }
     const parts = relative.split("/");
@@ -73,7 +70,7 @@ export class PublicationFiles {
         }
       }
       const s = fs.lstatSync(current);
-      if (!s.isDirectory() || s.isSymbolicLink() || fs.realpathSync(current) !== current) {
+      if (!s.isDirectory() || s.isSymbolicLink() || realpath(current) !== current) {
         throw new Error("Unsafe publication directory");
       }
     }
@@ -128,7 +125,6 @@ export class PublicationFiles {
       ) {
         throw new Error("Publication file changed");
       }
-      // Read the observed size plus one growth sentinel, not the maximum for every file.
       const bytes = Buffer.alloc(opened.size + 1);
       let used = 0;
       while (used < bytes.length) {
@@ -174,11 +170,7 @@ export class PublicationFiles {
     } finally {
       fs.closeSync(fd);
     }
-    // The journal can recreate a lost stage; publish syncs the installed names.
   }
-  /** Move old inode aside, compare *after* displacement, install with no-clobber
-   * link. Editor writes through an open old fd remain on the retained inode.
-   * Never rename over an author's concurrently-created replacement. */
   repairStageLink(change: FileChange) {
     let staged: fs.Stats, current: fs.Stats;
     try {
@@ -237,13 +229,14 @@ export class PublicationFiles {
     }
   }
 
-  /** Exercise each planned destination before a mount boundary can strand the journal. */
   checkBulkInstall(scope: string, changes: FileChange[]) {
-    const parents = new Set(changes.map((change) => path.dirname(this.guard(change.path, true))));
+    const parents = new Set(changes.map((change) => path.posix.dirname(change.path)));
     const staging = fs.mkdtempSync(this.guard(`${scope}/.knowledge-history/probe-`, true));
     try {
       const source = path.join(staging, "stage");
-      for (const parent of parents) {
+      for (const relative of parents) {
+        const parent =
+          relative === "." ? this.root : path.dirname(this.guard(relative + "/.probe", true));
         const target = fs.mkdtempSync(path.join(parent, ".knowledge-probe-"));
         try {
           fs.writeFileSync(source, "", { flag: "wx", mode: 0o600 });
@@ -257,11 +250,73 @@ export class PublicationFiles {
     }
   }
 
-  private syncInstall(change: FileChange) {
-    this.sync(path.dirname(this.guard(change.path)));
-    this.sync(path.dirname(this.guard(change.stage)));
+  publishGroup(
+    changes: FileChange[],
+    grouped: boolean,
+    current: () => void,
+    checkpoint: (stage: string, change: FileChange) => void,
+  ) {
+    const pending: FileChange[] = [];
+    const markers = new Set<FileChange>();
+    const stages = new Set<string>();
+    const destinations = new Set<string>();
+    for (const change of changes) {
+      current();
+      const state = this.stage(change, (stage) => checkpoint(stage, change), grouped);
+      if (state !== "installed") {
+        pending.push(change);
+        if (state === "staged") {
+          markers.add(change);
+        }
+      }
+      if (grouped) {
+        stages.add(path.dirname(this.guard(change.stage)));
+      }
+    }
+    if (markers.size) {
+      for (const dir of stages) {
+        this.sync(dir);
+      }
+    }
+    for (const change of pending) {
+      current();
+      checkpoint("before-install", change);
+      if (markers.has(change)) {
+        this.exclusive(change.stage + ".ready", "");
+      }
+    }
+    if (pending.length) {
+      for (const dir of stages) {
+        this.sync(dir);
+      }
+    }
+    for (const change of pending) {
+      current();
+      this.install(change, (stage) => checkpoint(stage, change), grouped);
+    }
+    for (const change of changes) {
+      destinations.add(path.dirname(this.guard(change.path)));
+      stages.add(path.dirname(this.guard(change.stage, !grouped && pending.length === 0)));
+    }
+    for (const dir of destinations) {
+      this.sync(dir);
+    }
+    for (const dir of stages) {
+      this.sync(dir);
+    }
+    for (const change of pending) {
+      checkpoint("after-install", change);
+      if (
+        this.read(change.path) !== change.after ||
+        (change.before !== null &&
+          this.read(change.backup, false, publicationRole(change.path)) !== change.before)
+      ) {
+        throw new Error("conflict");
+      }
+    }
   }
-  publish(change: FileChange, checkpoint: (stage: string) => void, grouped = false) {
+
+  private stage(change: FileChange, checkpoint: (stage: string) => void, grouped: boolean) {
     if (!grouped) {
       this.repairStageLink(change);
     }
@@ -270,16 +325,11 @@ export class PublicationFiles {
     const ready = grouped ? this.read(`${change.stage}.ready`) : null;
     if (current === change.after && (change.before === null || retained === change.before)) {
       if (grouped) {
-        // A grouped install consumes its stage. Matching destination bytes alone
-        // cannot distinguish our install from a racing editor's file.
         if (ready !== "" || this.read(change.stage, false, publicationRole(change.path)) !== null) {
           throw new Error("conflict");
         }
-        // The move can be visible after a failed directory sync. Finish the
-        // durability fence on resume before any member can report publication.
-        this.syncInstall(change);
       }
-      return;
+      return "installed";
     }
     if (retained !== null && retained !== change.before) {
       throw new Error("conflict");
@@ -295,7 +345,6 @@ export class PublicationFiles {
       checkpoint("after-displace");
       retained = this.read(change.backup, false, publicationRole(change.path));
       if (retained !== change.before) {
-        // Restore the displaced editor version only if the slot is still empty.
         try {
           fs.linkSync(this.guard(change.backup), this.guard(change.path));
           this.sync(path.dirname(this.guard(change.path)));
@@ -313,26 +362,20 @@ export class PublicationFiles {
       throw new Error("conflict");
     }
     if (grouped && ready === null) {
-      // Without a ready witness no move has started. A crash or ENOSPC can
-      // leave a partial private stage; rebuild it from the immutable plan.
       fs.rmSync(this.guard(change.stage, true), { force: true });
       this.exclusive(change.stage, change.after, publicationRole(change.path));
-      this.sync(path.dirname(this.guard(change.stage)));
-      checkpoint("before-install");
-      this.exclusive(`${change.stage}.ready`, "");
-    } else {
-      const staged = this.read(change.stage, !grouped, publicationRole(change.path));
-      if (staged === null && !grouped) {
-        this.exclusive(change.stage, change.after, publicationRole(change.path));
-      } else if (staged !== change.after || (grouped && ready !== "")) {
-        throw new Error("conflict");
-      }
-      checkpoint("before-install");
+      return "staged";
     }
+    const staged = this.read(change.stage, !grouped, publicationRole(change.path));
+    if (staged === null && !grouped) {
+      this.exclusive(change.stage, change.after, publicationRole(change.path));
+    } else if (staged !== change.after || (grouped && ready !== "")) {
+      throw new Error("conflict");
+    }
+    return "ready";
+  }
+  private install(change: FileChange, checkpoint: (stage: string) => void, grouped: boolean) {
     if (grouped) {
-      this.sync(path.dirname(this.guard(change.stage)));
-      // A failed no-replace move leaves its source. A completed move consumes
-      // it, even if the user subsequently removes the destination.
       this.installStage(this.guard(change.stage), this.guard(change.path, true));
     } else {
       try {
@@ -347,20 +390,7 @@ export class PublicationFiles {
       checkpoint("after-link");
       fs.unlinkSync(this.guard(change.stage));
     }
-    this.syncInstall(change);
-    checkpoint("after-install");
-    if (
-      this.read(change.path) !== change.after ||
-      (change.before !== null &&
-        this.read(change.backup, false, publicationRole(change.path)) !== change.before)
-    ) {
-      throw new Error("conflict");
-    }
   }
-  /** Change stamps of every authored file in a scope (not contents). Equal
-   * snapshots mean no file was added, removed or rewritten: any rewrite
-   * changes ctime. Reading stamps keeps each publication independent of how
-   * much knowledge the scope holds. */
   snapshot(scope: string, tolerateUnsafe = false, captured?: ScanDirectories): string {
     const entries: [string, string][] = [];
     let count = 0;
@@ -408,16 +438,13 @@ export class PublicationFiles {
         if (observedEntry.isSymbolicLink || observedEntry.hardlinked) {
           if (tolerateUnsafe) {
             continue;
-          } // Read-side Git observation never follows unsafe entries.
+          }
           throw new Error("Unsafe publication directory entry");
         }
         if (observedEntry.isDirectory) {
           entries.push([target, "directory"]);
           walk(target, depth + 1);
-        }
-        // Stamps only: two snapshots of an unchanged file must compare equal
-        // whenever they are taken. accept() re-verifies record contents.
-        else if (observedEntry.isFile && /\.(md|ya?ml)$/.test(name)) {
+        } else if (observedEntry.isFile && /\.(md|ya?ml)$/.test(name)) {
           entries.push([target, observedEntry.stamp]);
         }
       }

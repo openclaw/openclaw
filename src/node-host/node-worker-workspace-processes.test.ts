@@ -282,7 +282,6 @@ it("revokes a queued reset command but reopens fresh execution at the retained e
     nativeProcessOwner: true,
     resetWorkspace: true,
   });
-  // Keep a sentinel in the retained workspace so a late reset cannot silently delete it.
   const initial = await workspace.exec(
     nodeCommand("process.exit(0)", { nativeProcessOwner: true }),
   );

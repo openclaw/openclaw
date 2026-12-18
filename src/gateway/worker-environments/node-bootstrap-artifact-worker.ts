@@ -19,7 +19,6 @@ export async function prepareNodeArtifactInWorker<
   try {
     return await pool.run({ kind, input }, {});
   } finally {
-    // The provider may remove staging only after the builder has stopped writing.
     await pool.close();
   }
 }

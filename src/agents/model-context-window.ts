@@ -1,10 +1,5 @@
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 
-/**
- * Resolves a session's selectable context-window choice against the model's
- * catalog-declared options: explicit selection, else the declared default,
- * else the model's scalar window.
- */
 export function resolveModelContextWindowProfile(params: {
   catalogEntry?: Pick<
     ModelCatalogEntry,
@@ -25,8 +20,6 @@ export function resolveModelContextWindowProfile(params: {
   const limit = params.catalogEntry?.contextWindowSource === "synthetic" ? undefined : window;
   return {
     contextWindow: effective?.id,
-    // Omit when the model declares no options so projections stay byte-stable for
-    // the (majority) models without a selectable window.
     contextWindows: contextWindows.length > 0 ? contextWindows : undefined,
     contextWindowDefault,
     contextTokens: effective ? Math.min(effective.contextWindow, limit ?? Infinity) : window,

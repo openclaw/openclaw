@@ -22,7 +22,6 @@ import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-tu
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
-// A memory actor must not allocate either persistence or database-worker capacity.
 vi.mock("node:sqlite", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:sqlite")>()),
   DatabaseSync: vi.fn(function () {

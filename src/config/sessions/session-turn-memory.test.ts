@@ -12,7 +12,6 @@ import { appendPreparedTranscriptEvent } from "./session-transcript-event.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 
-// The public turn path must neither open SQLite nor allocate worker capacity for memory sessions.
 vi.mock("node:sqlite", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:sqlite")>()),
   DatabaseSync: vi.fn(function () {
@@ -231,7 +230,6 @@ describe("memory actor transcript turn binding", () => {
             message,
             preparation: {
               async prepareMessage() {
-                // The real owner settles the preceding turn after this input was prepared.
                 await expect(
                   actor.completeTurn(
                     {

@@ -43,14 +43,14 @@ vi.mock("../infra/sqlite-readonly-worker.js", async (importOriginal) => ({
   reclaimAbandonedSqliteSnapshots: async () => ({ removed: 0, bytes: 0, skipped: 0 }),
 }));
 
-// mock-isolation: Worker-free timers accept pool subscription but reject storage operations.
+// mock-isolation: Worker-free timers accept template-use subscription but reject storage operations.
 vi.mock("../agents/worktrees/service.js", () => ({
   WORKTREE_GC_INTERVAL_MS: 60 * 60_000,
   managedWorktrees: {
+    collectArtifacts: () => forbiddenDefaultAdapter("worktree artifact cleanup"),
     gc: () => forbiddenDefaultAdapter("worktree GC"),
     maintainGit: () => forbiddenDefaultAdapter("worktree Git maintenance"),
-    onWarmPoolNeeded: () => () => {},
-    prewarm: () => forbiddenDefaultAdapter("worktree warm pool"),
+    onTemplateUsed: () => () => {},
   },
 }));
 
@@ -272,7 +272,6 @@ describe("gateway telemetry maintenance", () => {
         },
       });
       try {
-        // Finish startup cleanup before the simulated late wake holds channel admission.
         await vi.advanceTimersByTimeAsync(2);
         vi.setSystemTime(Date.now() + 75_000);
         await vi.advanceTimersByTimeAsync(30_000);

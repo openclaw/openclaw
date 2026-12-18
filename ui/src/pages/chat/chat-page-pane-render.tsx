@@ -25,7 +25,6 @@ import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, splitRatio } from "./split-layout.ts";
 
-// The overlay is optional: an unavailable chunk must not interrupt the draft or the drop.
 const ChatDropPreview = lazy(() =>
   import("./chat-drop-preview.tsx").catch(() => ({ default: () => null })),
 );
@@ -168,11 +167,9 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
     areUiSessionKeysEquivalent(props.sessionKey, props.options.data.sessionKey)
       ? props.options.data
       : undefined;
-  // Hidden retained panes keep the last route presentation.
   const retainedRoute = createMemo<SessionChatRouteData | undefined>(
     (previous) => routeData() ?? previous,
   );
-  // Canonicalization can omit the initial loading flag before this pane's startup settles.
   const routeLoadingSkeleton = createMemo<boolean>(
     (previous) => routeData()?.routeLoadingSkeleton ?? previous ?? false,
   );

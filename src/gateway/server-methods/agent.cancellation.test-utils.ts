@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to share its established Gateway mock graph.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAgentRunDirectAbortError,

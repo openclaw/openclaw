@@ -10,8 +10,6 @@ import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Runtime tier: only the built candidate, real Node IPC and real Gateway readiness
-// can prove that process replacement has not disconnected the resident launcher.
 it(
   "sends the launcher ready frame with an inherited compile cache",
   { timeout: 90_000 },

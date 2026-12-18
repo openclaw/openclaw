@@ -23,7 +23,6 @@ function sortedPaths(results: Array<{ path?: string }>): string[] {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Page opens on this thread; the reader pool's workers open pages without this hook. */
 function recordPageOpens() {
   const opened: string[] = [];
   __setFsSafeTestHooksForTest({
@@ -180,9 +179,6 @@ describe("wiki query page reads", () => {
     });
   });
 
-  // Exact reads open the lookup path directly and compiled candidates are read by
-  // path, so a page replaced by a symlink is reached and must be refused. Directory
-  // walks skip symlinks, which is why the whole-vault routes cannot reach one here.
   it.each(["exact", "search"] as const)(
     "rejects a compiled or exact page swapped outside the vault during %s reads",
     async (route) => {
@@ -212,8 +208,6 @@ describe("wiki query page reads", () => {
     );
     const opened = recordPageOpens();
 
-    // Without a compiled digest the search reads every page, and an id lookup or a miss
-    // resolves against every page; only the lookup's matched page is read here again.
     const results = await search("readable line");
     expect(opened).toEqual([]);
     await expect(get("source.alpha")).resolves.toMatchObject({
@@ -246,8 +240,6 @@ describe("wiki query page reads", () => {
       const liveResults = await search(query, 1);
       expect(liveResults[0]?.path).toBe(relativePath);
       await compileMemoryWikiVault(config);
-      // A whole-vault read would fail on this page, so the search must stay on the
-      // candidates the digest admits for the distributed tokens.
       await fs.chmod(unrelatedPath, 0o000);
 
       try {
@@ -272,7 +264,6 @@ describe("wiki query page reads", () => {
     );
     await compileMemoryWikiVault(config);
 
-    // Only the alias is in the digest; the keeper matches in its body alone.
     const results = await search("keeps", 10);
 
     expect(sortedPaths(results)).toEqual(["entities/keeper.md", "sources/watch.md"]);

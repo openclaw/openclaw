@@ -9,7 +9,6 @@ import type {
   MemorySessionTarget,
 } from "./session-memory-targets.types.js";
 
-/** Replaced as a unit; readers retain the immutable envelope and body together. */
 export type SessionActorMemoryUsageRollup = {
   valueJson: string;
   blob: Uint8Array;

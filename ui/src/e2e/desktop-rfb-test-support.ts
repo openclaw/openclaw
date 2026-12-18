@@ -5,17 +5,15 @@ export function createRfbRawFrame(): number[] {
   const width = 96;
   const height = 64;
   const message = Buffer.alloc(16 + width * height * 4);
-  message.writeUInt16BE(1, 2); // FramebufferUpdate with one Raw rectangle at (0, 0).
+  message.writeUInt16BE(1, 2);
   message.writeUInt16BE(width, 8);
   message.writeUInt16BE(height, 10);
   for (let offset = 16; offset < message.length; offset += 4) {
-    // noVNC requests little-endian RGBX32, independent of ServerInit's pixel format.
     message.set([24, 180, 160, 0], offset);
   }
   return [...message];
 }
 
-/** Count Desktop transport lifecycle calls without opening a real RFB socket. */
 export async function installDesktopClientFake(panel: Locator): Promise<void> {
   await panel.evaluate((element) => {
     (
@@ -46,7 +44,6 @@ export async function installDesktopClientFake(panel: Locator): Promise<void> {
   });
 }
 
-/** Install the scripted RFB 3.8 endpoint used by Desktop's canonical noVNC E2E. */
 export async function installScriptedRfbServer(
   page: Page,
   options: { disconnectAfterLastPeer?: boolean } = {},
@@ -72,7 +69,6 @@ export async function installScriptedRfbServer(
         return this.closeHandler;
       }
       set onclose(handler: ((event: CloseEvent) => void) | null) {
-        // Native event-handler properties occupy their original registration position.
         if (!this.closeHandler && handler) {
           this.addEventListener("close", this.dispatchClose);
         } else if (this.closeHandler && !handler) {
@@ -107,7 +103,6 @@ export async function installScriptedRfbServer(
       send(data: Uint8Array): void {
         if (this.authenticated) {
           if (data[0] === 4) {
-            // noVNC flushes each KeyEvent and reuses its send buffer immediately.
             const bytes = data.slice();
             if (
               bytes.length !== 8 ||
@@ -127,8 +122,6 @@ export async function installScriptedRfbServer(
           }
           return;
         }
-        // Handshake replies are fixed-size, so respond by stage instead of
-        // parsing: version -> security types, choice -> ok, init -> ServerInit.
         this.handshake += 1;
         if (this.handshake === 1) {
           this.deliver(new Uint8Array([1, 1]));
@@ -161,7 +154,6 @@ export async function installScriptedRfbServer(
           return;
         }
         this.readyState = 2;
-        // close() starts a handshake; native sockets deliver its event in a later task.
         setTimeout(() => {
           this.readyState = 3;
           sockets.delete(this);
@@ -171,7 +163,6 @@ export async function installScriptedRfbServer(
             this.authenticated &&
             ![...sockets].some((socket) => socket.authenticated)
           ) {
-            // Model an old native desktop teardown crossing the replacement handshake.
             desktopTeardown = true;
           }
           this.dispatchEvent(new CloseEvent("close", { code, reason }));

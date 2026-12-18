@@ -33,7 +33,6 @@ function setup() {
     },
     evaluate: async () => {
       pane.evaluateHistoryEdge();
-      // Join the production load rather than waiting on timers.
       if (pane.history.loadingOlder) {
         await pane.loadOlderMessages();
       }
@@ -64,7 +63,6 @@ it("reuses the observed scroll offset until a resized viewport reaches the start
   expect(request).not.toHaveBeenCalled();
   expect(geometry).not.toHaveBeenCalled();
 
-  // Layout can publish a native clamp without a new scroll event.
   setHeight(400);
   observedScrollTop = 0;
   thread.scrollTop = 0;
@@ -91,6 +89,16 @@ it("fills one page until reopened, without filling the prefetch margin", async (
   setHeight(400);
   await evaluate();
   expect(request.mock.calls.map(([, params]) => params.cursor)).toEqual(["older-2", "older-3"]);
+});
+
+it("checks the fill after a pane commit in the layout frame", async () => {
+  const { pane, request } = setup();
+  pane.reconcileHistoryAfterRender();
+  // Reading the transcript size during the commit would force a layout.
+  expect(request).not.toHaveBeenCalled();
+  await new Promise(requestAnimationFrame);
+  expect(request).toHaveBeenCalledOnce();
+  await pane.loadOlderMessages();
 });
 
 it.each(["isPositionSettled", "visuallyPresented", "presented", "visibilityState"] as const)(

@@ -40,6 +40,7 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import {
   createChannelTestPluginBase,
@@ -207,7 +208,6 @@ it.each([
         };
         if (refusesHandoff) {
           await expect(execute()).rejects.toThrow(expectedText || callerRequired);
-          // Refused before anything yields, fences or reloads; the turn keeps running.
           expect(order).toEqual([]);
           expectNoHandoff();
           expect(runAbort.signal.aborted).toBe(false);
@@ -271,7 +271,6 @@ it.each([
       if (refusesHandoff) {
         return;
       }
-      // A queued turn arriving during cleanup must not enter the retiring generation.
       const queued = queueReloadSuccessor(sessionKey, sessionId, storePath, () => {
         successorAdmitted = true;
       });
@@ -493,12 +492,12 @@ it.for([
               sessionId: params.sessionId,
               sessionKey: params.sessionKey,
               sessionTarget: params.sessionTarget,
-              permissionMode: params.permissionMode,
+              permissionMode: admittedRunContext.executionGrant?.permissionMode,
               workspaceDir: params.workspaceDir,
               bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
               cwd: params.cwd,
               toolExecutionAllow: params.toolExecutionAllow,
-              toolsAllow: params.toolsAllow,
+              ...projectToolGrant(params.toolsAllow),
               runtimePluginToolGrant: params.runtimePluginToolGrant,
               trigger: params.trigger,
             },
@@ -509,7 +508,7 @@ it.for([
               host.capabilities.createToolSurfaceAsync,
               "tool surface",
             )({
-              ...buildEventToolRunContext(params),
+              ...buildEventToolRunContext(params).surface,
               config: params.config,
               agentId: params.agentId,
               sessionId: params.sessionId,
@@ -570,7 +569,6 @@ it.for([
             expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
               client?.authenticatedUserProfile?.profileId,
             );
-            // The live operator source's admitted grant decides owner tools.
             const tool = createPluginsTool({
               sessionId,
               runId: "reload-source",
@@ -659,11 +657,8 @@ it.for([
 );
 
 it.for([
-  // The yielding turn is the task's execution: its resumed result continues that task.
   { scenario: "task", adopts: true },
-  // A kill between yield and resume leaves the stopped task alone.
   { scenario: "killed", adopts: false },
-  // The chat owns the paused task: a handoff from a later turn in the same child continues it.
   { scenario: "follow-up", adopts: true },
 ] as const)(
   "resumes a yielded subagent task through its reload handoff: $scenario",
@@ -699,7 +694,6 @@ it.for([
         value: undefined,
         postimages: new Map([[taskRunId, task]]),
       }));
-      // Stands in for the registry's yielded-terminal observation of the task run.
       const pauseTask = () =>
         mutateSubagentRuns([taskRunId], (rows) => {
           const draft = structuredClone(expectDefined(rows.get(taskRunId), "task row"));

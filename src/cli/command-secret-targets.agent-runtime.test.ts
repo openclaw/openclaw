@@ -1,4 +1,3 @@
-// Agent runtime target tests cover optional tool credentials without broad command-target fixtures.
 import { describe, expect, it, vi } from "vitest";
 
 const firecrawlPath = "plugins.entries.firecrawl.config.webFetch.apiKey";

@@ -17,7 +17,6 @@ import { acpSessionActorKey } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";
 import type { SessionActorQueue } from "./session-actor-queue.js";
 
-/** Cached runtime handle bound to the backend instance that admitted it. */
 export type CachedRuntimeState = {
   runtime: AcpRuntime;
   handle: AcpRuntimeHandle;
@@ -30,7 +29,6 @@ export type CachedRuntimeState = {
   eviction?: Pick<AcpRuntimeHandle, "lastRequestId">;
 };
 
-/** Process-local cache of live ACP runtime handles keyed by canonical session actor. */
 export class ManagerRuntimeHandleCache {
   private readonly runtimeCache = new Map<string, CachedRuntimeState>();
 
@@ -80,7 +78,6 @@ export class ManagerRuntimeHandleCache {
     await this.closeCached(key, cached, params.reason, Boolean(params.expectedHandle));
   }
 
-  /** Drains every cached handle behind its session actor before process shutdown. */
   async closeAll(params: { actorQueue: SessionActorQueue; reason: string }): Promise<void> {
     await Promise.all(
       [...this.runtimeCache.keys()].map((actorKey) =>
@@ -118,7 +115,6 @@ export class ManagerRuntimeHandleCache {
     }
   }
 
-  /** Clears a cached handle only when the caller still owns the same runtime identifiers. */
   clearIfHandleMatches(params: AcpSessionTarget & { handle: AcpRuntimeHandle }): void {
     const cached = this.get(params);
     if (cached && this.handlesMatch(cached.handle, params.handle)) {
@@ -126,7 +122,6 @@ export class ManagerRuntimeHandleCache {
     }
   }
 
-  /** Removes the captured cache entry synchronously before backend cleanup. */
   take(target: AcpSessionTarget): CachedRuntimeState | null {
     const cached = this.get(target);
     this.clear(target);

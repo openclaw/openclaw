@@ -22,7 +22,7 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 });
 // mock-isolation: Exercise the real guarded transport with deterministic external HTTP responses.
 vi.mock("../infra/net/undici-runtime.js", () => ({
-  createHttp1Agent: () => ({ close: async () => {}, destroy: async () => {} }),
+  createHttp1Agent: () => ({ close: async () => {}, destroy: async () => {}, dispatch: vi.fn() }),
   createHttp1EnvHttpProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
   createHttp1ProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
   loadUndiciRuntimeDeps: () => ({ fetch: mocks.fetch }),
@@ -72,7 +72,6 @@ function reply(
   });
 }
 beforeEach(() => {
-  // Select direct DNS; ambient proxy coverage belongs to mcp-http-fetch.test.ts.
   for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
     vi.stubEnv(key, "");
     vi.stubEnv(key.toLowerCase(), "");

@@ -12,7 +12,6 @@ import { runPostPersistCronNotifications } from "./store.js";
 
 type MaintenanceOutcome = CronRuntimeMutationContracts["cron.scheduleUnowned"]["outcome"];
 
-/** Schedules authoritative rows in the worker without clearing live process ownership. */
 export async function recomputeUnownedCronSchedules(
   state: CronServiceState,
   opts?: CronScheduleMaintenanceOptions,

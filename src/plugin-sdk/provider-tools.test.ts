@@ -375,7 +375,6 @@ it.each([
     const hooks = buildProviderToolCompatFamilyHooks(family);
 
     expect(hooks.inspectToolSchemas(context)).toEqual([]);
-    // One depth-bound walk and one diagnostic walk, with no intermediate revalidation.
     expect(enumerations).toBe(2);
     schema[keyword] = value;
     enumerations = 0;
@@ -465,7 +464,6 @@ it("keeps every object variant of a union expressible for the deepseek family", 
     required?: string[];
   };
 
-  // Other variants accept undeclared keys, so those keys must stay unconstrained.
   expect(parameters.properties.parent).toEqual({
     description: "The parent under which the new pages will be created.",
     type: "object",
@@ -481,7 +479,6 @@ it("keeps every object variant of a union expressible for the deepseek family", 
 });
 
 it("does not narrow a key a variant accepts through patternProperties", () => {
-  // patternProperties may accept a key another variant constrains.
   const normalized = normalizeDeepSeek(
     objectSchema({
       parent: {
@@ -511,8 +508,6 @@ it("does not narrow a key a variant accepts through patternProperties", () => {
 
 it("keeps an own __proto__ property with a normalized sibling", () => {
   const mode = { anyOf: [{ type: "string" }, { type: "integer" }] };
-  // A changing child forces the recursive walker to return its copied record,
-  // so own-key preservation must hold before object-union accumulation too.
   const branch = (description: string) =>
     objectVariant(
       Object.fromEntries<unknown>([

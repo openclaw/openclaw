@@ -259,7 +259,6 @@ it.for(["aborted-publish", "aborted-clear", "closed-clear"])(
         },
       },
     );
-    // The row is unchanged; revocation happens after async patch planning starts.
     if (operation.startsWith("closed")) {
       open = false;
     }
@@ -308,7 +307,6 @@ it("leaves a crashed fork recoverable until its successor is durable", async ({ 
   expect(await f.fork().claimCliSessionFork()).toBe(true);
   expect(readLiveCliForkRequester(physical, "claude-cli", "opener")?.runId).toBe("requester");
 
-  // Restart from the durable row, with no cleanup from the process that claimed the fork.
   const restarted = createStoreFixture(f.target.storePath);
   restarted.sessionStore[f.target.sessionKey] = f.read()!;
   expect(getCliSessionBinding(restarted.sessionStore[f.target.sessionKey], "claude-cli")).toEqual(

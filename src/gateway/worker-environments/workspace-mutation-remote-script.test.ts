@@ -199,7 +199,6 @@ process.kill = function(pid, signal) {
       } else if (!gateReleased && receiver.pid !== undefined) {
         process.kill(receiver.pid, "SIGKILL");
       }
-      // Cleanup hang guard after release or SIGKILL, not a readiness race.
       await withinTest(receiver.exited, AbortSignal.timeout(RECEIVER_CLEANUP_MS)).catch(
         () => undefined,
       );
@@ -263,7 +262,6 @@ process.kill = function(pid, signal) {
       const [ownerName] = await fs.readdir(lock);
       const owner = parseReceiverOwner(ownerName!);
       expect(owner.controllerPid).toBe(receiver.pid);
-      // Release starts only after the controller joins receiver close and drains its group.
       expect(() => process.kill(owner.receiverPid, 0)).toThrow();
 
       let resetSettled = false;
@@ -298,7 +296,6 @@ process.kill = function(pid, signal) {
       if (!releaseGateOpened) {
         try {
           await fs.access(releaseMarker);
-          // Cleanup cannot wait for a FIFO reader after an early controller exit.
           await writeGate(releaseGate, "release\n", true);
         } catch {
           receiver.child.kill("SIGKILL");

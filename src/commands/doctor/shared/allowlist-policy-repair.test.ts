@@ -11,7 +11,6 @@ vi.mock("../../../pairing/pairing-store.js", () => ({
   readChannelAllowFromStore: readChannelAllowFromStoreMock,
 }));
 
-// Mirror declared capabilities without loading bundled plugins for every repair.
 vi.mock("../channel-capabilities.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../channel-capabilities.js")>();
   return {
