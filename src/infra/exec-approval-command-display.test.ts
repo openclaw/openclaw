@@ -151,6 +151,10 @@ it.each([
     const command = `python3 -c 'import math; TOKEN=math.sqrt${space}(16)'`;
     return [command, command];
   }),
+  [
+    `node -e '({jwt:globalThis.fetch("https://example.test")})'`,
+    `node -e '({jwt:globalThis.fetch("https://example.test")})'`,
+  ],
   ["PGPASSWORD=x;id", "PGPASSWORD=***;id"],
   ["PGPASSWORD=x&&echo ok", "PGPASSWORD=***&&echo ok"],
   ["PGPASSWORD=$(id) psql", "PGPASSWORD=$(id) psql"],

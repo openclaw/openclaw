@@ -575,6 +575,10 @@ describe("exec approval forwarder", () => {
       expectedText: "Command: `send 123456…WXYZ&&echo done`",
     },
     {
+      request: { command: `node -e '({jwt:globalThis.fetch("https://example.test")})'` },
+      expectedText: "jwt:globalThis.fetch",
+    },
+    {
       request: { command: "PGPASSWORD=x;id" },
       expectedText: "Command: `PGPASSWORD=***;id`",
     },

@@ -1,5 +1,4 @@
-import { couldMatchVendorRedactPatterns } from "../logging/redact-prefilter.js";
-import { isSensitiveFieldKey, redactSensitiveText } from "../logging/redact.js";
+import { isSensitiveFieldKey, redactVendorTokens } from "../logging/redact.js";
 import {
   EXEC_APPROVAL_MAX_INPUT,
   sanitizeExecApprovalDisplayText,
@@ -58,9 +57,7 @@ export function maskExecApprovalCommand(text: string, nodeArgv?: string[]): stri
   }
   // Keep webhook URLs, bot tokens and JWTs whole without consuming shell operators.
   const display = nodeArgv ? maskNodeShellDisplay(text, nodeArgv) : text;
-  return maskEnvironmentPrefix(display).replace(/[A-Za-z0-9_.:/+-]{10,}/gu, (word) =>
-    couldMatchVendorRedactPatterns(word) ? redactSensitiveText(word, { mode: "tools" }) : word,
-  );
+  return maskEnvironmentPrefix(display).replace(/[A-Za-z0-9_.:/+-]{10,}/gu, redactVendorTokens);
 }
 
 function formatCommand(text: string, nodeArgv?: string[]): string {
