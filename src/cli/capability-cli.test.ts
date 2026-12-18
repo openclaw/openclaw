@@ -21,6 +21,7 @@ import {
   runCapabilityWithParentAgent,
   runModelAuthWithAgent,
 } from "./capability-cli.test-harness.js";
+import { registerTtsOutputCapabilityCliTests } from "./capability-cli.tts-output.test-support.js";
 import { registerVideoOutputCapabilityCliTests } from "./capability-cli.video-output.test-support.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 
@@ -1650,79 +1651,16 @@ describe("capability cli", () => {
     expect(mocks.callGateway).not.toHaveBeenCalled();
   });
 
-  it.each(["normal", "copy-failure", "interrupted-existing", "interrupted-absent"])(
-    "keeps TTS publication and source custody for %s",
-    async (mode) => {
-      const fixture = await outputFixture(".wav", "existing-speech");
-      const sourcePath = path.join(tempDirs.make("tts-source-"), "source.wav");
-      const wav = Buffer.alloc(64);
-      wav.write("RIFF", 0, "ascii");
-      wav.writeUInt32LE(56, 4);
-      wav.write("WAVEfmt ", 8, "ascii");
-      await fs.writeFile(sourcePath, wav);
-      if (mode === "interrupted-absent") {
-        await fs.rm(fixture.outputPath);
-      }
-      mocks.callGateway.mockResolvedValueOnce({
-        audioPath: sourcePath,
-        provider: "google",
-        outputFormat: "wav",
-        voiceCompatible: false,
-      });
-      const scope = new AsyncWorkScope();
-      const readFile = fs.readFile.bind(fs);
-      vi.spyOn(fs, "readFile").mockImplementationOnce(async () => {
-        const buffer = await readFile(sourcePath);
-        if (mode.startsWith("interrupted")) {
-          scope.beginClose(new Error("command interrupted"));
-        }
-        return buffer;
-      });
-      const writeFile = fs.writeFile.bind(fs);
-      vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
-        const [destination, data] = args;
-        if (
-          mode === "copy-failure" &&
-          typeof destination === "string" &&
-          destination.startsWith(fixture.dir) &&
-          Buffer.isBuffer(data)
-        ) {
-          await writeFile(destination, data.subarray(0, 17));
-          throw new Error("injected TTS copy failure");
-        }
-        await writeFile(...args);
-      });
-      const requested = `${fixture.outputBase}.mp3`;
-      const running = scope.track(() =>
-        convertTts("--gateway", "--voice", "alloy", "--output", requested),
-      );
-      if (mode === "copy-failure") {
-        await expect(running).rejects.toThrow("exit 1");
-        expectRuntimeErrorContains("injected TTS copy failure");
-      } else {
-        await running;
-      }
-      expect(firstGatewayCall()?.method).toBe("tts.convert");
-      expect(firstGatewayCall()?.params?.provider).toBeUndefined();
-      expect(firstGatewayCall()?.params?.voiceId).toBe("alloy");
-      if (mode === "normal") {
-        expect(firstJsonOutput()).toMatchObject({
-          outputs: [{ path: fixture.outputPath, format: "wav" }],
-        });
-        expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
-      } else {
-        expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
-        if (mode === "interrupted-absent") {
-          expect(await fs.readdir(fixture.dir)).toEqual([]);
-        } else {
-          await expectOutputFile(fixture, "existing-speech");
-        }
-      }
-      await expect(fs.access(requested)).rejects.toThrow();
-      expect(await fs.readFile(sourcePath)).toEqual(wav);
-      await scope.drain();
-    },
-  );
+  registerTtsOutputCapabilityCliTests({
+    mocks,
+    tempDirs,
+    convertTts,
+    outputFixture,
+    expectOutputFile,
+    expectRuntimeErrorContains,
+    firstGatewayCall,
+    firstJsonOutput,
+  });
 
   registerEmbeddingCapabilityCliTests({
     embedBatch: mocks.embedBatch,

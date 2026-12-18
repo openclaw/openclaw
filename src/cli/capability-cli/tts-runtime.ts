@@ -121,6 +121,7 @@ export async function runTtsConvert(params: {
       outputIndex: 0,
       outputCount: 1,
       subdir: "tts",
+      noClobberDerived: true,
     });
     outputPath = written.path;
   }
