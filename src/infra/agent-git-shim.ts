@@ -81,7 +81,7 @@ is_probe() {
           if [ -n "$fetch_remote" ]; then
             case $arg in
               -*) ;;
-              ?*:?*) fetch_ref_update=1 ;;
+              tag|*:?*) fetch_ref_update=1 ;;
             esac
           fi
           if [ -n "$fetch_separator" ]; then
