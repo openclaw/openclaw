@@ -17,7 +17,6 @@ import {
 } from "./chat-display-projection.core.js";
 import {
   dropPreSessionStartAnnouncePairs,
-  projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
 import { chatTurnRunId, ChatTurnVisibility, isChatTurnActivity } from "./chat-turn-visibility.js";
@@ -451,7 +450,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
         ...(resolveProfileDisplay && !params.deferProfileDisplay
           ? { resolveCurrentUserProfileDisplay }
           : {}),
-        turnBoundaryPending: projectedHistoryTurnBoundary(contextMessage),
+        precedingMessage: contextMessage,
       },
     );
     if (newerContext.length > 0) {

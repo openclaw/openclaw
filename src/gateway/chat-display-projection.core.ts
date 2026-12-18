@@ -52,6 +52,7 @@ import {
   createSubagentCoordinationHistoryProjection,
   filterVisibleProjectedHistoryMessages,
   mergeTtsSupplementMessages,
+  projectedHistoryTurnBoundary,
   projectForwardedMessages,
   projectPluginSteeringMessage,
   toProjectedMessages,
@@ -88,6 +89,7 @@ export type ChatDisplayProjectionOptions = {
   activity?: false;
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   stripEnvelope?: boolean;
+  precedingMessage?: unknown;
   turnBoundaryPending?: PendingTurnBoundary;
   assistantErrorPending?: boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -646,7 +648,7 @@ export function projectChatDisplayMessagesWithState(
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
-  recovery.append(markSilentTurnActivity(catalogDisplay));
+  recovery.append(markSilentTurnActivity(catalogDisplay, options?.precedingMessage));
   const recoveredErrors = recovery.result();
   const activity =
     options?.activity === false
@@ -709,7 +711,9 @@ export function projectRecoveredChatMessages(
         : sanitizedMessages,
       options?.resolveCronJobName,
     ),
-    options?.turnBoundaryPending,
+    options?.precedingMessage === undefined
+      ? options?.turnBoundaryPending
+      : projectedHistoryTurnBoundary(options.precedingMessage),
   );
   const displayMessages = sanitizeChatHistoryMessages(
     mapChatDisplayMessages(

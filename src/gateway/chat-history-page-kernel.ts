@@ -10,10 +10,7 @@ import {
   createChatHistoryRecoveryProjection,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
-import {
-  dropPreSessionStartAnnouncePairs,
-  projectedHistoryTurnBoundary,
-} from "./chat-display-projection.history.js";
+import { dropPreSessionStartAnnouncePairs } from "./chat-display-projection.history.js";
 import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
 import { isChatHistoryResponsePageByteLimited } from "./chat-history-response-page.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
@@ -162,7 +159,7 @@ export async function readChatHistoryPageKernel(
         ...(options.deferProfileDisplay
           ? {}
           : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
-        turnBoundaryPending: projectedHistoryTurnBoundary(overreadContextMessage),
+        precedingMessage: overreadContextMessage,
       });
     const projection = project(localMessages);
     let projected = projection.messages;

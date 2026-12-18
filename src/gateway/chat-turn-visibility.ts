@@ -176,11 +176,12 @@ export function isSilentChatTurnEnd(message: unknown): boolean {
   );
 }
 
-export function markSilentTurnActivity(messages: unknown[]): unknown[] {
+export function markSilentTurnActivity(messages: unknown[], precedingMessage: unknown): unknown[] {
   if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
     return messages;
   }
   const turns = new ChatTurnVisibility();
+  turns.observeRun(precedingMessage);
   for (const message of messages) {
     turns.observeRun(message);
   }
