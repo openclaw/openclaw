@@ -265,9 +265,9 @@ function withNativeAgentDatabasePaths(
   targets: SessionStoreTarget[],
 ): SessionStoreTarget[] {
   const owned = new Set(listGatewayOwnedAgentIds(cfg));
-  return targets.map((target) => {
+  return targets.flatMap((target) => {
     if (!owned.has(target.agentId)) {
-      return target;
+      return [target];
     }
     const derived = resolveTargetSqlitePath(target, env);
     const sqlitePath = path.join(
@@ -279,7 +279,9 @@ function withNativeAgentDatabasePaths(
       "agent",
       "openclaw-agent.sqlite",
     );
-    return derived === layoutDefault && derived !== sqlitePath ? { ...target, sqlitePath } : target;
+    return derived === layoutDefault && derived !== sqlitePath
+      ? [target, { ...target, sqlitePath }]
+      : [target];
   });
 }
 

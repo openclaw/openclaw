@@ -38,3 +38,26 @@ it.each([{ agent: "main" }, { allAgents: true }])(
     });
   },
 );
+
+it("still recovers the default-layout store of an agent with a custom agentDir", async () => {
+  await withOpenClawTestState({ label: "doctor-native-recover-default" }, async (state) => {
+    const env = state.env;
+    const agentDir = path.join(env.OPENCLAW_STATE_DIR!, "custom-main");
+    fs.mkdirSync(agentDir, { recursive: true });
+    const cfg = { agents: { entries: { main: { agentDir } } } };
+    const defaultPath = path.join(
+      env.OPENCLAW_STATE_DIR!,
+      "agents",
+      "main",
+      "agent",
+      "openclaw-agent.sqlite",
+    );
+    openOpenClawAgentDatabase({ agentId: "main", path: defaultPath, env });
+    await closeOpenClawAgentDatabasesAsync();
+    malform(defaultPath);
+
+    const report = await runDoctorSessionSqlite({ cfg, env, mode: "recover", agent: "main" });
+
+    expect(report.targets.map((target) => target.sqlitePath)).toContain(defaultPath);
+  });
+});
