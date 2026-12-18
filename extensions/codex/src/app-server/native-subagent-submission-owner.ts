@@ -271,18 +271,23 @@ export class CodexNativeSubagentSubmissionOwner {
     return false;
   }
 
-  hasEarlierReceipt(known: KnownChild, turnId: string): boolean {
-    let earlier = false;
+  private pendingReceiptOrder(known: KnownChild) {
+    const order = new Map<string, number>();
     for (const { receipt, phase } of this.pending.get(known.parent)?.values() ?? []) {
-      if (receipt.childThreadId !== known.assignment.childThreadId) {
-        continue;
+      if (
+        receipt.childThreadId === known.assignment.childThreadId &&
+        (phase === "captured" || phase === "detached")
+      ) {
+        order.set(receipt.submissionId, order.size);
       }
-      if (receipt.submissionId === turnId) {
-        return earlier;
-      }
-      earlier ||= phase === "captured" || phase === "detached";
     }
-    return false;
+    return order;
+  }
+
+  hasEarlierReceipt(known: KnownChild, turnId: string, earlierTurnId?: string): boolean {
+    const order = this.pendingReceiptOrder(known);
+    const earlier = earlierTurnId ? order.get(earlierTurnId) : 0;
+    return earlier !== undefined && earlier < (order.get(turnId) ?? 0);
   }
 
   private *childSubmissions(state: ParentState, child: ChildState) {
@@ -565,7 +570,9 @@ export class CodexNativeSubagentSubmissionOwner {
     const missedStart =
       completion &&
       typeof wait === "function" &&
-      !(queued?.current && queued.byTurn.has(queued.current));
+      (!queued?.current ||
+        !queued.byTurn.has(queued.current) ||
+        this.hasEarlierReceipt(known, custody.receipt.submissionId, queued.current));
     if (turnId && ((newStart && wait !== false) || missedStart)) {
       const starts = queued ?? { byTurn: new Map<string, DeferredActivity>(), current: turnId };
       if (starts.byTurn.get(turnId)?.custody !== custody) {
@@ -1173,6 +1180,7 @@ export class CodexNativeSubagentSubmissionOwner {
         (candidate) => candidate.turnId === receipt.submissionId,
       );
       const index = pending ? known.pendingTurns.indexOf(pending) : known.pendingTurns.length;
+      let position = index;
       if (history && index > 0) {
         const later = new Set(
           history.slice(history.indexOf(turn) + 1).map((entry) => readString(entry, "id")),
@@ -1180,14 +1188,26 @@ export class CodexNativeSubagentSubmissionOwner {
         if (!known.pendingTurns.slice(0, index).every((other) => later.has(other.turnId))) {
           return false;
         }
+        position = 0;
+      } else if (index > 0) {
+        const order = this.pendingReceiptOrder(known);
+        const current = order.get(receipt.submissionId);
+        if (current !== undefined) {
+          const next = known.pendingTurns.findIndex(
+            (other) => (order.get(other.turnId) ?? -1) > current,
+          );
+          if (next >= 0 && next < index) {
+            position = next;
+          }
+        }
       }
       if (!pending) {
         pending = { turnId: receipt.submissionId, state: nativeState };
-        known.pendingTurns.splice(history ? 0 : index, 0, pending);
+        known.pendingTurns.splice(position, 0, pending);
         known.observedTurns.set(receipt.submissionId, {});
-      } else if (history && index > 0) {
+      } else if (position !== index) {
         known.pendingTurns.splice(index, 1);
-        known.pendingTurns.unshift(pending);
+        known.pendingTurns.splice(position, 0, pending);
       }
       if (!pending.completion) {
         pending.state = nativeState;

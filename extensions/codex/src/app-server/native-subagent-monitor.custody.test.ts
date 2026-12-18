@@ -800,7 +800,7 @@ it.each([
     const open = createDeferred<void>();
     let closed = false;
     const custody = createCustody(() => (closed ? () => open.promise : true));
-    const { client, runtime, submissionStore, consume } = await queueFollowups(custody.root);
+    const { client, runtime, expectBothDelivered } = await queueFollowups(custody.root);
     const emit = vi.fn();
     runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
     const status = (type: string, activeFlags: string[] = []) =>
@@ -836,17 +836,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(0);
     await completeTurn(client, "turn-b", "result B");
     await vi.advanceTimersByTimeAsync(7_000);
-    expect(
-      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
-        event.childSessionKey,
-        event.result,
-      ]),
-    ).toEqual([
-      [followupRunId, "result B"],
-      ["codex-thread:child-thread:turn:turn-c", "result C"],
-    ]);
-    expect(consume).toHaveBeenCalledTimes(2);
-    expect(await submissionStore.read()).toEqual([]);
+    await expectBothDelivered();
     expect(custody.live()).toEqual([]);
   },
 );
@@ -1125,7 +1115,21 @@ async function queueFollowups(custody: AgentHarnessCompletionCustody, ...laterTu
     expect(consume).toHaveBeenCalledTimes(2);
     expect(await submissionStore.read()).toEqual([]);
   };
-  return { ...fixture, capture, expectDelivered };
+  const expectBothDelivered = async () => {
+    const { runtime, consume, submissionStore } = fixture;
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.result,
+      ]),
+    ).toEqual([
+      [followupRunId, "result B"],
+      ["codex-thread:child-thread:turn:turn-c", "result C"],
+    ]);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(await submissionStore.read()).toEqual([]);
+  };
+  return { ...fixture, capture, expectDelivered, expectBothDelivered };
 }
 
 it.each([
@@ -1491,7 +1495,7 @@ it.each(["before", "after"] as const)(
   async (when) => {
     vi.useFakeTimers();
     const custody = createCustody(() => true);
-    const { client, runtime, submissionStore, consume } = await queueFollowups(custody.root);
+    const { client, runtime, expectBothDelivered } = await queueFollowups(custody.root);
     const history = completedFollowupHistory("B", "C");
     const hold = createDeferred<typeof history>();
     const read = vi.fn(() => hold.promise);
@@ -1516,17 +1520,7 @@ it.each(["before", "after"] as const)(
       await Promise.all([first, later]);
     }
     await vi.advanceTimersByTimeAsync(0);
-    expect(
-      runtime.deliverAgentHarnessCompletion.mock.calls.map(([reply]) => [
-        reply.childSessionKey,
-        reply.result,
-      ]),
-    ).toEqual([
-      [followupRunId, "result B"],
-      ["codex-thread:child-thread:turn:turn-c", "result C"],
-    ]);
-    expect(consume).toHaveBeenCalledTimes(2);
-    expect(await submissionStore.read()).toEqual([]);
+    await expectBothDelivered();
     expect(custody.live()).toEqual([]);
   },
 );
@@ -1636,10 +1630,112 @@ async function startQueuedWorker() {
   return { ...fixture, custody, a, b, c, history, read };
 }
 
+it.each(["missing", "delayed", "deferred"] as const)(
+  "orders exact replies without history when the first start is %s",
+  async (start) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    let paused = false;
+    const custody = createCustody(() => (paused ? () => open.promise : true));
+    const { client, runtime, expectBothDelivered } = await queueFollowups(custody.root);
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    if (start === "deferred") {
+      paused = true;
+      await startTurn(client, "turn-b");
+      paused = false;
+    }
+    await completeTurn(client, "turn-c", "result C");
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    if (start === "delayed") {
+      await startTurn(client, "turn-b");
+    }
+    open.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(0);
+    await expectBothDelivered();
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it("keeps the earlier deferred approval when the next completion has no start", async () => {
+  vi.useFakeTimers();
+  const open = createDeferred<void>();
+  let paused = false;
+  const custody = createCustody(() => (paused ? () => open.promise : true));
+  const { client, runtime, expectBothDelivered } = await queueFollowups(custody.root);
+  const emit = vi.fn();
+  runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+  const status = (type: string, activeFlags: string[] = []) =>
+    client.notify({
+      method: "thread/status/changed",
+      params: { threadId: "child-thread", status: { type, activeFlags } },
+    });
+  paused = true;
+  await startTurn(client, "turn-b");
+  await status("active", ["waitingOnApproval"]);
+  await completeTurn(client, "turn-c", "result C");
+  await completeTurn(client, "turn-c", "duplicate");
+  await status("systemError");
+  paused = false;
+  open.resolve();
+  await vi.advanceTimersByTimeAsync(7_000);
+  expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+  expect(emit).toHaveBeenLastCalledWith({
+    stream: "execution",
+    data: expect.objectContaining({
+      executionId: "turn-b",
+      state: "waiting",
+      wait: { kind: "approval" },
+    }),
+  });
+  await completeTurn(client, "turn-b", "result B");
+  await vi.advanceTimersByTimeAsync(0);
+  await expectBothDelivered();
+  expect(custody.live()).toEqual([]);
+});
+
+it.each(["notification", "history"] as const)(
+  "accepts the final answer during recovery of an empty queued %s",
+  async (source) => {
+    const { client, read, history, custody, expectBothDelivered } = await startQueuedWorker();
+    await startTurn(client, "turn-c");
+    if (source === "history") {
+      const first = completedFollowupHistory("B");
+      first.thread.turns?.push(
+        ...(threadRead({ turnId: "turn-c", status: "completed" }).thread.turns ?? []),
+      );
+      read.mockReturnValueOnce(first);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(read.mock.calls.length).toBeGreaterThan(1);
+    } else {
+      await client.finishTurn("turn-c");
+    }
+    const hold = createDeferred<typeof history>();
+    const pendingRead = vi.fn(() => hold.promise);
+    client.setThreadReadFactory("child-thread", pendingRead);
+    const firstReply = completeTurn(client, "turn-b", "result B");
+    let answer: Promise<void> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingRead).toHaveBeenCalled();
+      answer = completeTurn(client, "turn-c", "result C");
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      hold.resolve(history);
+      await Promise.all([firstReply, answer]);
+    }
+    await vi.advanceTimersByTimeAsync(17_000);
+    await expectBothDelivered();
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it.each(["unavailable", "duplicate"] as const)(
   "retains the only queued answer after an older predecessor read (%s)",
   async (later) => {
-    const { client, read, runtime, consume, custody, submissionStore } = await startQueuedWorker();
+    const { client, read, runtime, expectBothDelivered, custody, submissionStore } =
+      await startQueuedWorker();
     await startTurn(client, "turn-c");
     read.mockClear();
     read.mockReturnValueOnce(completedFollowupHistory("B", "C"));
@@ -1653,17 +1749,7 @@ it.each(["unavailable", "duplicate"] as const)(
       await completeTurn(client, "turn-c", "duplicate C");
     }
     await vi.advanceTimersByTimeAsync(7_000);
-    expect(
-      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
-        event.childSessionKey,
-        event.result,
-      ]),
-    ).toEqual([
-      [followupRunId, "result B"],
-      ["codex-thread:child-thread:turn:turn-c", "result C"],
-    ]);
-    expect(consume).toHaveBeenCalledTimes(2);
-    expect(await submissionStore.read()).toEqual([]);
+    await expectBothDelivered();
     expect(custody.live()).toEqual([]);
   },
 );

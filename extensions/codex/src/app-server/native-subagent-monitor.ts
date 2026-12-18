@@ -1542,7 +1542,14 @@ class Monitor {
       return Promise.resolve();
     }
     if (childState.terminalHandling) {
-      return childState.terminalHandling;
+      const fallback = childState.fallbackCompletion;
+      const incoming =
+        turnId && turnId === childState.nativeTurnId && fallback && isNoFinalCompletion(fallback)
+          ? readTurnCompletion(turn, childThreadId, "notification")
+          : undefined;
+      if (!incoming || isNoFinalCompletion(incoming) || childState.cancellationRequested) {
+        return childState.terminalHandling;
+      }
     }
     const handling = this.completeChildTurn(state, childState, turn);
     childState.terminalHandling = handling;
