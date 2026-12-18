@@ -415,11 +415,7 @@ it.each([true, false])(
   },
 );
 
-it.each([
-  ["vision", "resolved", true],
-  ["vision", "raw", false],
-  ["openai/vision", "resolved", false],
-] as const)("checks the %s route against a %s stored ID", async (configured, resolution, stale) => {
+function visionConfig(configured = "vision") {
   const cfg = modelConfig(`openai/${configured}`);
   cfg.models = {
     providers: {
@@ -429,6 +425,49 @@ it.each([
       },
     },
   };
+  return cfg;
+}
+
+it("repairs only stale automatic literal IDs in a mixed SQLite store", async () => {
+  const cfg = visionConfig();
+  const literal = entry({
+    providerOverride: "openai",
+    modelOverride: "openai/vision",
+    modelOverrideSource: "auto",
+    modelOverrideRouteResolution: "resolved",
+  });
+  const raw = entry({ ...literal, sessionId: "raw", modelOverrideRouteResolution: "raw" });
+  const pinned = entry({ ...literal, sessionId: "pinned", modelOverrideSource: "user" });
+  const result = await runDoctor({
+    cfg,
+    sqliteAgentId: "main",
+    store: {
+      "agent:main:direct:stale": literal,
+      "agent:main:direct:raw": raw,
+      "agent:main:direct:pinned": pinned,
+    },
+  });
+  expect(result.confirmRuntimeRepair).toHaveBeenCalledOnce();
+  const repaired = result.store["agent:main:direct:stale"];
+  expect(repaired?.sessionId).toBe(literal.sessionId);
+  expect(repaired?.modelOverride).toBeUndefined();
+  expect(repaired?.modelOverrideRouteResolution).toBeUndefined();
+  expect(result.store["agent:main:direct:raw"]).toMatchObject({
+    ...raw,
+    updatedAt: expect.any(Number),
+  });
+  expect(result.store["agent:main:direct:pinned"]).toMatchObject({
+    ...pinned,
+    updatedAt: expect.any(Number),
+  });
+});
+
+it.each([
+  ["vision", "resolved", true],
+  ["vision", "raw", false],
+  ["openai/vision", "resolved", false],
+] as const)("checks the %s route against a %s stored ID", async (configured, resolution, stale) => {
+  const cfg = visionConfig(configured);
   const row = entry({
     providerOverride: "openai",
     modelOverride: "openai/vision",
