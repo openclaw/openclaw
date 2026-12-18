@@ -85,6 +85,14 @@ it.each(["U0ABC1234", "u0abc1234", "user:U0ABC1234"])(
   },
 );
 
+it.each(["user:uslackbot", "slack:uslackbot"])(
+  "preserves the explicit lowercase ID in %j even when it is absent from the directory",
+  async (input) => {
+    list.mockResolvedValue({ members: [] });
+    expect(await resolve([input])).toMatchObject([{ input, resolved: true, id: "USLACKBOT" }]);
+  },
+);
+
 it.each([
   { input: "TEAM:%5411111111:USER:%5501234567", resolved: true },
   { input: "team:T11111111:channel:C01234567", resolved: false },
