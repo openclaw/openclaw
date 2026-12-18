@@ -6,8 +6,12 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
-import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
+import {
+  resolveStoredUiConversationIdentity,
+  resolveUiSelectedSessionAgentId,
+} from "../../lib/sessions/session-key.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import {
   applyChatPendingInputs,
@@ -118,15 +122,18 @@ export async function executePendingInputAction(
     }
     return;
   }
+  // The RPC keeps the live route; cleanup keeps its captured durable address across navigation.
+  const storedScope = resolveStoredUiConversationIdentity(state, scope.sessionKey, scope.agentId);
+  const ownerKey = outboxOwnerKey(state);
   const result = await client.request<ChatPendingInputsDismissResult>(
     "chat.pendingInputs.dismiss",
     { ...scope, sessionId, inputIds: [action.inputId] },
   );
-  if (connectionIsCurrent()) {
+  if (connectionIsCurrent() && outboxOwnerKey(state) === ownerKey) {
     for (const runId of result.runIds) {
-      const copy = readDeliveredQueuedChatSendForRun(state, runId, scope);
+      const copy = readDeliveredQueuedChatSendForRun(state, runId, storedScope);
       if (copy && (!copy.sessionId || copy.sessionId === sessionId)) {
-        removeDeliveredQueuedChatSendForRun(state, runId, scope);
+        removeDeliveredQueuedChatSendForRun(state, runId, storedScope);
       }
     }
   }

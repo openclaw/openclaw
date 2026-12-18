@@ -15,7 +15,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
-import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
+import { applyChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { createTestTranscript, renderChatInto, renderChatView } from "./chat-view.test-helpers.ts";
 import type { ChatProps } from "./chat-view.tsx";
@@ -302,3 +302,64 @@ describe("cancelled pending input dismissal", () => {
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
   });
 });
+
+it.each(
+  [false, true].flatMap((navigate) =>
+    [false, true].map((replacement) => ({ navigate, replacement })),
+  ),
+)(
+  "retires a dismissed Matrix copy by its captured stored address (navigation: $navigate, replacement: $replacement)",
+  async ({ navigate, replacement }) => {
+    const route = "agent:main:matrix:direct:alice:thread:$Ab";
+    const requested = createDeferred();
+    const reply = createDeferred<ChatPendingInputsDismissResult>();
+    const host = makeChatHost({
+      sessionKey: route,
+      currentSessionId: sessionId,
+      requestHandlers: {
+        "chat.pendingInputs.dismiss": () => {
+          requested.resolve();
+          return reply.promise;
+        },
+        "chat.history": { sessionId, pendingInputs: { total: 0, items: [] } },
+      },
+    });
+    applyChatPendingInputs(host, page);
+    expect(
+      admitQueuedMessageForSession(host, captureChatOutboxAdmission(host, route, "main"), {
+        id: "dismissed-copy",
+        text: "Retained copy",
+        createdAt: 1,
+        sendRunId: "first-input-run",
+        sessionKey: route,
+        routingSessionKey: route,
+        sessionId: replacement ? "replacement-physical" : sessionId,
+        sendState: "waiting-reconnect",
+        sendAttempts: 1,
+      }),
+    ).toBe(true);
+    expect(listStoredChatOutboxes(host)[0]?.sessionKey).toBe(route.toLowerCase());
+    const action = mutateChatPendingInput(host, { kind: "dismiss", inputId: "first-input" });
+    try {
+      await requested.promise;
+      expect(host.request).toHaveBeenCalledWith("chat.pendingInputs.dismiss", {
+        sessionKey: route,
+        agentId: "main",
+        sessionId,
+        inputIds: ["first-input"],
+      });
+      if (navigate) {
+        host.sessionKey = "agent:main:matrix:direct:alice:thread:$ab";
+        host.currentSessionId = "selected-other-physical";
+      }
+      reply.resolve(dismissed(["first-input"]));
+      await action;
+      expect(
+        listStoredChatOutboxes(host).flatMap((outbox) => outbox.queue.map(({ id }) => id)),
+      ).toEqual(replacement ? ["dismissed-copy"] : []);
+    } finally {
+      reply.resolve(dismissed(["first-input"]));
+      await action;
+    }
+  },
+);
