@@ -2336,7 +2336,7 @@ describe("Telegram registered action authority and input contracts", () => {
     expect((await prepareTelegramThreadListing(input)).entries).toEqual([]);
   });
 
-  it("distinguishes imported names from configured and bound topics on the first page", async () => {
+  it("distinguishes imported names from configured and bound topics across pages", async () => {
     const accountId = "default";
     const scope = resolveTelegramAccountTopicCacheScope(
       resolveStorePath(cfg.session?.store, { agentId: "main" }),
@@ -2349,7 +2349,7 @@ describe("Telegram registered action authority and input contracts", () => {
         match: { channel: "telegram", accountId, peer: { kind: "direct", id: "456:topic:79" } },
       },
     ];
-    for (const id of [77, 78, 79]) {
+    for (const id of [76, 77, 78, 79]) {
       await updateTopicMetadata("456", id, { name: "Saved " + id }, scope);
     }
     const list = () =>
@@ -2361,19 +2361,32 @@ describe("Telegram registered action authority and input contracts", () => {
         ...directoryContext,
       });
     const first = await list();
-    for (const [id, source] of [
+    expect(first.entries.map(({ id }) => id).toSorted()).toEqual([
+      "456:topic:76",
+      "456:topic:77",
+      "456:topic:78",
+      "456:topic:79",
+    ]);
+    const expected = [
+      [76, "imported"],
       [77, "imported"],
       [78, "configured"],
       [79, "binding"],
-    ] as const) {
-      expect(first.resolve({ target: "456:topic:" + id })).toMatchObject({
-        name: "Saved " + id,
-        source,
-        observedAt: undefined,
-      });
-    }
+    ] as const;
+    const checkSources = (page: typeof first) => {
+      for (const [id, source] of expected) {
+        expect(page.resolve({ target: "456:topic:" + id })).toMatchObject({
+          name: "Saved " + id,
+          source,
+          observedAt: undefined,
+        });
+      }
+    };
+    checkSources(first);
     await first.onRegistered?.();
+    resetTelegramTopicNameCacheForTest();
     const second = await list();
+    checkSources(second);
     expect(second.entries.map(({ id }) => id).toSorted()).toEqual(["456:topic:78", "456:topic:79"]);
     expect(second.onRegistered).toBeUndefined();
   });
@@ -2644,6 +2657,23 @@ describe("Telegram registered action authority and input contracts", () => {
     }
   });
 
+  it("names the requested action when the Telegram account is unavailable", async () => {
+    cfg.channels!.telegram!.enabled = false;
+    const current = {
+      ...trusted,
+      requesterSenderId: "456",
+      sessionKey: "agent:main:telegram:group:-1001:topic:77",
+      toolContext: { ...trusted.toolContext, currentChatType: "group" as const },
+    };
+    await expect(invoke("thread-list", {}, current)).rejects.toThrow(
+      /thread listing is unavailable.*enabled and configured/,
+    );
+    await expect(invoke("read", {}, current)).rejects.toThrow(
+      "Telegram history is unavailable for the current account.",
+    );
+    expect(requests).toEqual([]);
+  });
+
   it("lists only the authenticated inbox topic without exposing forum history or metadata", async () => {
     cfg.channels!.telegram!.groups = { "-1001": { allowFrom: ["456"] } };
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
@@ -2704,7 +2734,7 @@ describe("Telegram registered action authority and input contracts", () => {
     ).rejects.toThrow(/exact topic/);
     await expect(
       invoke("thread-list", {}, { ...current, requesterSenderId: "999" }),
-    ).rejects.toThrow(/group policy/);
+    ).rejects.toThrow(/thread listing.*group policy.*allowed chat or topic/);
     await expect(invoke("read", {}, current)).rejects.toThrow(
       /authenticated current group session.*exact topic/,
     );
