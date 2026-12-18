@@ -95,13 +95,13 @@ type PersistedUiSettings = Omit<
 
 type PersistedSettingsSource = {
   gatewayUrl: string;
-  parsed: PersistedUiSettings;
+  parsed: Partial<PersistedUiSettings>;
   available: boolean;
 };
 
 type SettingsStorageFallback = {
   key: string;
-  record: PersistedUiSettings;
+  record: Partial<PersistedUiSettings> & { gatewayUrl: string };
   pendingNavigation: Record<string, ProfileNavigation> | null;
 };
 
@@ -173,12 +173,12 @@ export function readSettingsForGateway(
 ): PersistedSettingsSource | null {
   const key = settingsKeyForGateway(targetUrl);
   const cached = settingsFallback?.key === key ? settingsFallback : null;
-  let scoped: PersistedUiSettings | null | undefined;
+  let scoped: Partial<PersistedUiSettings> | undefined;
   try {
     if (!storage && cached) {
       return { gatewayUrl: targetUrl, parsed: cached.record, available: false };
     }
-    scoped = safeParseJson(storage?.getItem(key) ?? "") as PersistedUiSettings | null | undefined;
+    scoped = asOptionalRecord(safeParseJson(storage?.getItem(key) ?? ""));
   } catch (error) {
     if (!cached) {
       throw error;
@@ -187,7 +187,7 @@ export function readSettingsForGateway(
   }
   const storedUrl = normalizeOptionalString(scoped?.gatewayUrl);
   if (storedUrl && gatewayOriginScope(storedUrl) !== gatewayOriginScope(targetUrl)) {
-    scoped = null;
+    scoped = undefined;
   }
   if (cached?.pendingNavigation) {
     scoped = {
@@ -222,7 +222,7 @@ export function readSettingsForGateway(
 }
 
 export function profileNavigation(
-  parsed: PersistedUiSettings | undefined,
+  parsed: Partial<PersistedUiSettings> | undefined,
   profileId: string,
 ): ProfileNavigation | null {
   const entry = asOptionalRecord(parsed?.navigationByProfile?.[profileId]);
@@ -236,7 +236,7 @@ function tokenSessionKeyForGateway(gatewayUrl: string): string {
 
 function resolveScopedSessionSelection(
   gatewayUrl: string,
-  parsed: PersistedUiSettings,
+  parsed: Partial<PersistedUiSettings>,
   fallback: ScopedSessionSelection,
 ): ScopedSessionSelection {
   const scoped = parsed.sessionsByGateway?.[gatewayOriginScope(gatewayUrl)];
@@ -512,7 +512,7 @@ export function loadLocalUserIdentity(): LocalUserIdentity {
     if (!raw) {
       return normalizeLocalUserIdentity();
     }
-    return normalizeLocalUserIdentity(JSON.parse(raw) as Partial<LocalUserIdentity>);
+    return normalizeLocalUserIdentity(asOptionalRecord(safeParseJson(raw)));
   } catch {
     return normalizeLocalUserIdentity();
   }

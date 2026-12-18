@@ -36,12 +36,10 @@ export function createAcpxAgentRegistry(rawConfig: unknown) {
       return createAgentRegistry({
         resolveExecutable: (command) =>
           command === "pi" && cli?.kind === "installed" ? cli.argv[0] : undefined,
-        resolvePackageRoot: () =>
-          path.dirname(
-            createRequire(path.join(resolveAcpxPluginRoot(), "package.json")).resolve(
-              "pi-acp/package.json",
-            ),
-          ),
+        resolvePackageRoot: () => {
+          const require = createRequire(path.join(resolveAcpxPluginRoot(), "package.json"));
+          return path.dirname(require.resolve("pi-acp/package.json"));
+        },
       }).inspect("pi");
     },
   };
