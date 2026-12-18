@@ -385,6 +385,10 @@ const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mi
 
 `;
 
+function publicItemFingerprint(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 24);
+}
+
 export function renderPublicSessionDocument(params: {
   messages: unknown[];
   mediaBaseUrl?: string;
@@ -396,7 +400,6 @@ export function renderPublicSessionDocument(params: {
   cardUrl: string;
   player?: {
     playerUrl: string;
-    revision: string;
     videoUrl: string;
     posterUrl: string;
     width: number;
@@ -489,10 +492,7 @@ export function renderPublicSessionDocument(params: {
     });
   }
   const rows = entries.toReversed().map((entry, index, ordered) => {
-    const key = createHash("sha256")
-      .update(entry.key ?? `${entry.role}:${entry.html}`)
-      .digest("hex")
-      .slice(0, 24);
+    const key = publicItemFingerprint(entry.key ?? `${entry.role}:${entry.html}`);
     const continued = ordered[index - 1]?.role === entry.role;
     const html =
       entry.role === "tools"
@@ -501,7 +501,7 @@ export function renderPublicSessionDocument(params: {
             `<details class="tools" data-public-item="${key}"`,
           )
         : `<article class="message ${entry.role}${continued ? " continued" : ""}" data-public-item="${key}" ${copyLabel(entry.role === "user" ? "userMessage" : "assistantMessage")}><h2 class="speaker">${entry.role === "user" ? copyMarkup("user") : "OpenClaw"}</h2>${entry.role === "assistant" && !continued ? `<span class="avatar" aria-hidden="true">${LOBSTER_MARK}</span>` : ""}<div class="content" dir="auto">${entry.html}</div></article>`;
-    const revision = createHash("sha256").update(html).digest("hex").slice(0, 24);
+    const revision = publicItemFingerprint(html);
     return html.replace(
       `data-public-item="${key}"`,
       `data-public-item="${key}" data-public-revision="${revision}"`,
@@ -512,8 +512,10 @@ export function renderPublicSessionDocument(params: {
     : "A public, read-only OpenClaw conversation. No login required.";
   const player = params.player;
   const cardUrl = escapeHtml(player?.posterUrl ?? params.cardUrl);
+  // A new publication may reuse the same clip. Its pinned asset path includes both the grant and the media revision.
+  const previewPath = player ? publicSessionPreviewPath(player.videoUrl) : "";
   const preview = player
-    ? `<video controls playsinline muted preload="none" data-public-preview data-public-item="preview" data-public-revision="${escapeHtml(player.revision)}" aria-labelledby="public-session-heading" width="${player.width}" height="${player.height}" poster="${publicSessionPreviewPath(player.posterUrl)}" src="${publicSessionPreviewPath(player.videoUrl)}"></video>`
+    ? `<video controls playsinline muted preload="none" data-public-preview data-public-item="preview" data-public-revision="${publicItemFingerprint(previewPath)}" aria-labelledby="public-session-heading" width="${player.width}" height="${player.height}" poster="${publicSessionPreviewPath(player.posterUrl)}" src="${previewPath}"></video>`
     : "";
   const videoMetadata = player
     ? `<meta property="og:video" content="${escapeHtml(player.videoUrl)}">

@@ -31,7 +31,6 @@ function render(overrides: Partial<Parameters<typeof renderPublicSessionDocument
   });
 }
 const preview = {
-  revision: "a".repeat(64),
   title: "Shared clip",
   videoUrl: "https://example.test/share/session/clip.mp4?revision=a",
   posterUrl: "https://example.test/share/session/poster.png?revision=a",
@@ -168,7 +167,6 @@ it.each([
     expect(f.document.querySelector(".transcript")!.textContent).toContain("updated");
     const next = {
       ...preview,
-      revision: "b".repeat(64),
       videoUrl: "https://example.test/share/session/clip.mp4?revision=b",
     };
     f.fetch.mockResolvedValue(new Response(render({ player: next })));
@@ -177,6 +175,17 @@ it.each([
     const replacement = f.document.querySelector("video")!;
     expect(replacement).not.toBe(video);
     expect(replacement.src).toBe(next.videoUrl);
+    const republished = {
+      ...next,
+      videoUrl: next.videoUrl + "&token=new-publication",
+      posterUrl: next.posterUrl + "&token=new-publication",
+    };
+    f.fetch.mockResolvedValue(new Response(render({ player: republished })));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    const renewed = f.document.querySelector("video")!;
+    expect(renewed).not.toBe(replacement);
+    expect([renewed.src, renewed.poster]).toEqual([republished.videoUrl, republished.posterUrl]);
     expect(f.play).toHaveBeenCalledTimes(prefs.starts);
     f.fetch.mockResolvedValue(f.response(404, "revoked"));
     f.event("online");

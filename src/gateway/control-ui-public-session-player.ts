@@ -163,7 +163,6 @@ export function publicSessionPlayerUrls(
     buildPublicSessionPlayerAssetPath({ basePath, token, revision: media.revision, asset });
   return {
     playerUrl: url("player.html"),
-    revision: media.revision,
     videoUrl: url("clip.mp4"),
     posterUrl: url("poster.png"),
     width: media.width,
