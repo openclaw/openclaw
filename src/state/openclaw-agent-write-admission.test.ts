@@ -308,6 +308,45 @@ it("overlaps Board reads with transcript writes while retaining exclusive mutati
   }
 });
 
+it("orders Board reads after a reserved terminal write without serializing independent writes or snapshots", async ({
+  signal,
+}) => {
+  const { root, options, entered, release, order, record } = makeFixture();
+  const terminal = (key: string, run: () => Promise<void>) =>
+    workerWrite(options, run, undefined, signal, undefined, undefined, undefined, {
+      kind: "terminal-cancellation",
+      sessionId: key,
+      sessionKey: `agent:main:${key}`,
+      lane: { canUsePeer: true, index: undefined, acquire() {}, assertCurrent() {}, release() {} },
+    });
+  const first = terminal("first", async () => {
+    entered.resolve();
+    await release.promise;
+    order.push("terminal");
+  });
+  let ordered: Promise<void> | undefined;
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, first, "terminal write did not enter"),
+      signal,
+    );
+    await withinTest(terminal("independent", record("peer")), signal);
+    ordered = boardRead(options, record("ordered"));
+    await withinTest(boardRead(options, record("snapshot"), true), signal);
+    await withinTest(
+      write({ ...options, path: path.join(root, "other.sqlite") }, async () => {}),
+      signal,
+    );
+    expect(order).toEqual(["peer", "snapshot"]);
+    release.resolve();
+    await Promise.all([first, ordered]);
+    expect(order).toEqual(["peer", "snapshot", "terminal", "ordered"]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, ordered]);
+  }
+});
+
 it.each(["single", "batch"] as const)(
   "lets a cold native task finish its background write before a %s foreground reservation",
   async (kind) =>

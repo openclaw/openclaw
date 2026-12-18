@@ -423,13 +423,25 @@ async function maintainLogs(
         return legacy.log.importedDigest!;
       });
       if (digest !== undefined) {
-        await execute((worker) => {
-          session.assertCurrent();
-          return worker.execute({
-            type: "trajectory.log.retire",
-            input: { sessionId: id, digest },
-          });
-        });
+        await execute((worker) =>
+          trajectoryLogQueue.enqueue(file, async () => {
+            session.assertCurrent();
+            const current = await visitTrajectoryLog(file, () => {});
+            if (current?.sessionId !== id || current.importedDigest !== digest) {
+              throw new Error("Existing trajectory log does not cover the database history");
+            }
+            await syncTrajectoryLog(file);
+            requireDirectorySync(
+              await syncDirectory(path.dirname(file)),
+              "Trajectory log directory",
+            );
+            session.assertCurrent();
+            return worker.execute({
+              type: "trajectory.log.retire",
+              input: { sessionId: id, digest },
+            });
+          }),
+        );
       }
     }
     if (source.sessions.length <= MIGRATION_SESSION_BATCH) {

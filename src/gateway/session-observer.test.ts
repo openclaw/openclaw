@@ -1766,3 +1766,119 @@ it("rechecks the retained writer before broadcasting a reused Stop digest", asyn
     save.resolve();
   }
 });
+
+it.for(["before-save", "after-persist"] as const)(
+  "fences a first-event stored Stop digest through delivery: %s",
+  async (handoff) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const row: SessionEntry = {
+      sessionId: "session-id",
+      lifecycleRevision: "rev-a",
+      updatedAt: 0,
+      lastRunId: terminal.runId,
+      status: "killed",
+      observerDigest: persistedLiveDigest({ sessionId: "session-id", lifecycleRevision: "rev-a" }),
+    };
+    terminal.sessionId = row.sessionId;
+    const h = createHarness({
+      observedCancellationSave,
+      readSession: vi.fn(() => row),
+      persistDigest: vi.fn(async ({ digest }: PersistDigestParams) => {
+        row.observerDigest = digest;
+        row.activeWriterRunId = "next-run";
+        return true;
+      }),
+    });
+    try {
+      await h.observer.handleEventAsync(terminal);
+      if (handoff === "before-save") {
+        row.activeWriterRunId = "next-run";
+      }
+      save.resolve();
+      await advance(0);
+      expect(h.completeModel).not.toHaveBeenCalled();
+      expect(h.persistDigest).toHaveBeenCalledTimes(handoff === "before-save" ? 0 : 1);
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+    } finally {
+      save.resolve();
+    }
+  },
+);
+
+it.for(["hidden", "failed-final", "newer-save"] as const)(
+  "retires a confirmed Stop above both stored and live revisions: %s",
+  async (mode) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const final = createDeferred<ReturnType<typeof message>>();
+    const row: SessionEntry = {
+      sessionId: "session-id",
+      lifecycleRevision: "rev-a",
+      updatedAt: 0,
+      activeWriterRunId: terminal.runId,
+    };
+    terminal.sessionId = row.sessionId;
+    const config = { agents: { defaults: { utilityModel: "openai/gpt-test" } } };
+    const h = createHarness({
+      config,
+      observedCancellationSave,
+      readSession: vi.fn(() => row),
+      completeModel: vi
+        .fn()
+        .mockResolvedValueOnce(message("Durable"))
+        .mockResolvedValueOnce(message("Live only"))
+        .mockReturnValue(final.promise),
+      persistDigest: vi.fn(async ({ digest }: PersistDigestParams) => {
+        row.observerDigest = digest;
+        return true;
+      }),
+    });
+    try {
+      await startAndAddToolNotes(h.observer);
+      await advance(12_000);
+      await addToolNotes(h);
+      await advance(12_000);
+      expectBroadcast(h, { revision: 2, headline: "Live only" });
+      expect(row.observerDigest).toMatchObject({ revision: 1, headline: "Durable" });
+      await emitEvent(h, "tool", { phase: "start", name: "read" });
+      await h.observer.handleEventAsync(terminal);
+      row.lastRunId = terminal.runId;
+      row.status = "killed";
+      save.resolve();
+      await advance(0);
+      expect(h.completeModel).toHaveBeenCalledTimes(3);
+      h.broadcastToConnIds.mockClear();
+      h.persistDigest.mockClear();
+      if (mode === "newer-save") {
+        row.observerDigest = persistedLiveDigest({
+          sessionId: row.sessionId,
+          lifecycleRevision: row.lifecycleRevision,
+          headline: "Newer save",
+        });
+      }
+      if (mode === "failed-final") {
+        config.agents.defaults.utilityModel = "";
+        final.reject(new Error("Final assessment unavailable"));
+      } else {
+        h.observer.setConnectionVisibility("conn-1", false);
+        final.resolve(message("Abandoned assessment"));
+      }
+      await advance(0);
+      const expected = {
+        health: "failed" as const,
+        headline: mode === "newer-save" ? "Newer save" : "Durable",
+        revision: mode === "newer-save" ? 8 : 3,
+      };
+      expect(h.completeModel).toHaveBeenCalledTimes(3);
+      expect(h.persistDigest).toHaveBeenCalledOnce();
+      expect(row.observerDigest).toMatchObject(expected);
+      if (mode === "failed-final") {
+        expectBroadcast(h, expected);
+      } else {
+        expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+      }
+    } finally {
+      save.resolve();
+      final.resolve(message("Cleanup"));
+    }
+  },
+);

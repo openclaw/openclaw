@@ -268,7 +268,12 @@ export async function withSessionEntryWorker<T>(
       preparation = opened.prepared;
       await preparation.prepare();
     }
-    if (sessionWrite && !hasOpenClawAgentExclusiveWriteAdmission(options.path)) {
+    if (
+      sessionWrite &&
+      !hasOpenClawAgentExclusiveWriteAdmission(
+        retainedExecution?.fileIdentity?.nativeLocation ?? options.path,
+      )
+    ) {
       sessionWrite.lane = retainedExecution?.reserveSessionLane?.();
     }
     const value =

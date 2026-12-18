@@ -28,6 +28,7 @@ export function createSessionObserverTerminalPublisher(params: {
   return async (source: {
     event?: SessionObserverEvent;
     state?: SessionObserverState;
+    revisionFloor?: number;
     reader?: SessionObserverRead;
     retained?: DormantSessionObserverRun;
     stillCurrent?: () => boolean;

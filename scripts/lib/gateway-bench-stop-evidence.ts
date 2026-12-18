@@ -146,6 +146,7 @@ export function stopReadCoverage<T>(
   issue: number,
   release: number,
   maximumGapMs = 100,
+  deadlineAt = Infinity,
 ) {
   assert(Number.isFinite(issue) && release >= issue && maximumGapMs > 0);
   let previous = issue;
@@ -159,7 +160,9 @@ export function stopReadCoverage<T>(
     previous = read.completedAt;
     previousIssue = read.issuedAt;
   }
-  const positive = reads.find((read) => read.matched && !read.error);
+  const positive = reads.find(
+    (read) => read.matched && !read.error && read.completedAt <= deadlineAt,
+  );
   const negative = reads.findLast(
     (read) => !read.matched && !read.error && read.completedAt <= release,
   );

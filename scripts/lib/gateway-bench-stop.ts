@@ -10,7 +10,10 @@ import { buildMockOpenAiResponsesProvider } from "../../src/gateway/test-openai-
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
 import { bindInheritedNativeProcessOwner } from "../../src/process/supervisor/inherited-process-lineage.js";
-import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.js";
+import {
+  createOpenClawTestInstance,
+  type GatewayReadinessDiagnostic,
+} from "../../test/helpers/openclaw-test-instance.js";
 import {
   readMockUserText,
   summarizeMockInferenceRequest,
@@ -269,6 +272,16 @@ type StopSample = {
   final?: StopRow;
 };
 
+function stopReadinessBrackets(readiness: readonly GatewayReadinessDiagnostic[]) {
+  return readiness.map(({ child, outcome, startedAtMs, deadlineMs, elapsedMs }) => ({
+    pid: child.pid,
+    outcome,
+    startedAtMs,
+    deadlineMs,
+    elapsedMs,
+  }));
+}
+
 export async function runGatewayStopBenchmark(
   options: GatewayBenchRuntimeOptions & {
     entry: string;
@@ -335,7 +348,8 @@ export async function runGatewayStopBenchmark(
   const hostBefore = readGatewayBenchHostCounters();
   const observationDirectory = path.join(root, "observations");
   const monotonicMicros = () => Number(process.hrtime.bigint() / 1_000n);
-  let gatewayPid: number | undefined;
+  let gatewayReadiness: ReturnType<typeof stopReadinessBrackets> = [];
+  let gatewayGeneration: { pid: number; attempt: number } | undefined;
   let databaseVersion: string | undefined;
   let active: StopSample | undefined;
   let activeProvider: ReturnType<typeof createStopProviderWitness> | undefined;
@@ -556,11 +570,41 @@ export async function runGatewayStopBenchmark(
     );
     delete fixture.env.VITEST;
     delete fixture.env.NODE_ENV;
-    await timedSetup("gatewayStartup", () => fixture.startGateway());
+    try {
+      await timedSetup("gatewayStartup", () => fixture.startGateway());
+    } finally {
+      gatewayReadiness = stopReadinessBrackets(fixture.readiness);
+    }
     phases.push("gateway-started");
     owned.child = fixture.child;
-    gatewayPid = owned.child?.pid;
-    assert(gatewayPid !== undefined, "Gateway process identity unavailable");
+    const gatewayPid = owned.child?.pid;
+    const ready = fixture.readiness.at(-1);
+    assert(
+      gatewayPid !== undefined &&
+        Number.isSafeInteger(gatewayPid) &&
+        gatewayPid > 0 &&
+        owned.child?.exitCode === null &&
+        owned.child.signalCode === null &&
+        ready?.outcome === "ready" &&
+        ready.child.pid === gatewayPid &&
+        ready.child.exitCode === null &&
+        ready.child.signalCode === null &&
+        gatewayReadiness.every(({ pid, outcome, startedAtMs, deadlineMs, elapsedMs }, i) => {
+          const next = gatewayReadiness[i + 1];
+          return (
+            pid !== null &&
+            Number.isSafeInteger(pid) &&
+            pid > 0 &&
+            [startedAtMs, deadlineMs, elapsedMs].every(
+              (ms) => Number.isSafeInteger(ms) && ms >= 0,
+            ) &&
+            deadlineMs >= startedAtMs &&
+            (!next || (outcome === "child-exit" && startedAtMs + elapsedMs <= next.startedAtMs))
+          );
+        }),
+      "Gateway process generation is missing or ambiguous",
+    );
+    gatewayGeneration = { pid: gatewayPid, attempt: gatewayReadiness.length };
     const client = await timedSetup("authenticatedConnection", () =>
       options.connect({
         port: Number(new URL(fixture.url).port),
@@ -1101,7 +1145,7 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
               );
               sample.host = selectStopHostWindow(
                 checkpoint!.observations,
-                gatewayPid!,
+                gatewayPid,
                 sample.window.begin,
                 sample.window.end,
               );
@@ -1178,6 +1222,8 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
                 sample.durableReads,
                 sample.timestamps.issue,
                 sample.timestamps.releaseIssued,
+                undefined,
+                deadlineAt,
               );
             }
           }
@@ -1211,7 +1257,8 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
   }
-  if (gatewayPid !== undefined && cleanup.gatewayJoined) {
+  if (gatewayGeneration && cleanup.gatewayJoined) {
+    const gatewayPid = gatewayGeneration.pid;
     try {
       const observations: unknown = JSON.parse(
         await fs.readFile(path.join(observationDirectory, `${gatewayPid}-0.json`), "utf8"),
@@ -1255,6 +1302,8 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
     samples,
     cleanup,
     gatewayExit,
+    gatewayGeneration,
+    gatewayReadiness,
     nativeOwner,
     stopSucceeded:
       samples.some((sample) => sample.phase === "sample") &&

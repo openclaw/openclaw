@@ -358,6 +358,11 @@ async function runAgentDatabasePathWriteAdmission<T>(
       ? retainSqliteDatabaseAdmissionForPath(pathname)
       : undefined;
   const lane = sessionWrite?.lane;
+  const sharedKeys = targetReadKeys
+    ? targetReadBarriers
+    : lane && sessionWrite?.kind === "terminal-cancellation"
+      ? ["board"]
+      : undefined;
   const keys =
     targetReadKeys ??
     (lane && sessionWrite
@@ -392,12 +397,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
         throw new Error("Agent database target changed before write admission");
       }
     };
-    observeBlockingWriter(
-      storePath,
-      observed,
-      keys,
-      targetReadKeys ? targetReadBarriers : undefined,
-    );
+    observeBlockingWriter(storePath, observed, keys, sharedKeys);
     return runWithSqliteDatabaseAdmissionTurn(
       [pathname],
       () =>
@@ -407,7 +407,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
           label: "agent database write admission",
           batchOwner,
           keys,
-          sharedKeys: targetReadKeys ? targetReadBarriers : undefined,
+          sharedKeys,
           resource: lane
             ? {
                 alternatives: lane.canUsePeer
@@ -493,12 +493,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
       "direct",
       timing,
       (observed) => {
-        observeBlockingWriter(
-          pathname,
-          observed,
-          keys,
-          targetReadKeys ? targetReadBarriers : undefined,
-        );
+        observeBlockingWriter(pathname, observed, keys, sharedKeys);
         const reentrantIdentity =
           reentrant &&
           retained &&

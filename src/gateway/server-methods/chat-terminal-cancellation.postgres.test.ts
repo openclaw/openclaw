@@ -68,6 +68,9 @@ it
     "initial-read-other-incarnation",
     "initial-read-legacy-revision",
     "initial-read-projection-off",
+    "initial-read-selected-error",
+    "initial-read-primary-error",
+    "initial-read-projection-off-matching",
     "selection-current",
     "selection-other-target",
     "selection-ambiguous",
@@ -356,12 +359,23 @@ it
           }, captureDelivery),
         ),
     );
+    const selectedLookupError = mode === "initial-read-selected-error";
+    const failedLookup = selectedLookupError || mode === "initial-read-primary-error";
+    const matchingOptOut = mode === "initial-read-projection-off-matching";
+    const snapshotRead = new AsyncLocalStorage<boolean>();
+    const lookupError = new Error("fixture: exact Stop snapshot unavailable");
+    const publications: Array<{ revision?: string; reserved: boolean }> = [];
+    let missingProjectionReads = 0;
+    let lookupThrew = false;
     const capturePublication = cancellationPublisher.captureRpcCancellationPublication;
     probes.use(
       vi
         .spyOn(cancellationPublisher, "captureRpcCancellationPublication")
         .mockImplementation((...args) => {
           const publish = capturePublication(...args);
+          if ((failedLookup || matchingOptOut) && args[1] === runId) {
+            publications.push({ revision: args[2], reserved: Boolean(publish) });
+          }
           if (!selectionMode || args[1] !== runId || !publish) {
             return publish;
           }
@@ -379,7 +393,17 @@ it
         .mockImplementation(async (...args) => {
           const observeSelection =
             selectionMode && selectionScope.getStore() === true && args[0].key === target;
+          if (failedLookup && snapshotRead.getStore() && args[0].key === target) {
+            lookupThrew = true;
+            throw lookupError;
+          }
           let loaded = await loadEntry(...args);
+          // After the failed snapshot, ordinary projection can legitimately find no row.
+          // Hide it only from this synthetic read, not the independent SQL witness.
+          if (failedLookup && lookupThrew && args[0].key === target && !snapshotRead.getStore()) {
+            missingProjectionReads++;
+            return { ...loaded, entry: undefined };
+          }
           if (!observeSelection || selectionReads > 0) {
             return loaded;
           }
@@ -1329,9 +1353,11 @@ it
       mode === "initial-read-missing" ||
       mode === "initial-read-other-incarnation" ||
       mode === "initial-read-legacy-revision" ||
-      mode === "initial-read-projection-off"
+      mode === "initial-read-projection-off" ||
+      failedLookup ||
+      matchingOptOut
     ) {
-      if (mode === "initial-read-projection-off") {
+      if (mode === "initial-read-projection-off" || matchingOptOut) {
         registerAgentRunContext(
           runId,
           { projectSessionLifecycle: false },
@@ -1342,10 +1368,23 @@ it
       const beforeOther = await readRow(other);
       const notify = vi.spyOn(stopNotification, "notifySessionRunStopped");
       const original = stopSnapshot.prepareChatAbortSessionSnapshot;
+      const lookups: Array<{ key: string; id?: string; revision?: string; error?: string }> = [];
       const snapshotProbe = vi
         .spyOn(stopSnapshot, "prepareChatAbortSessionSnapshot")
-        .mockImplementationOnce(async (params) => {
-          const result = await original(params);
+        .mockImplementation(async (params) => {
+          const result = await snapshotRead.run(true, () => original(params));
+          lookups.push({
+            key: params.key,
+            ...(result.ok
+              ? {
+                  id: result.value.entry?.sessionId,
+                  revision: result.value.entry?.lifecycleRevision,
+                }
+              : { error: String(result.error) }),
+          });
+          if (failedLookup || matchingOptOut) {
+            return result;
+          }
           if (!result.ok || result.value.entry?.sessionId !== a || params.key !== target) {
             throw new Error("Initial Stop fixture did not read the active target");
           }
@@ -1377,15 +1416,21 @@ it
       );
       try {
         const [attempt] = await Promise.allSettled([
-          rpc("chat.abort", { sessionKey: target, runId, userInitiated: true }),
+          rpc("chat.abort", {
+            sessionKey: selectedLookupError ? other : target,
+            runId,
+            userInitiated: true,
+          }),
         ]);
         stopped =
           attempt.status === "fulfilled" &&
           isRecord(attempt.value) &&
           attempt.value.aborted === true;
         if (
-          stopped &&
-          (mode === "initial-read-legacy-revision" || mode === "initial-read-projection-off")
+          failedLookup ||
+          matchingOptOut ||
+          (stopped &&
+            (mode === "initial-read-legacy-revision" || mode === "initial-read-projection-off"))
         ) {
           await withinTest(Promise.all([selectedStream.closed, abort.promise]), signal);
         }
@@ -1402,6 +1447,10 @@ it
             after,
             afterOther,
             initialReads: snapshotProbe.mock.calls.length,
+            lookups,
+            publications,
+            missingProjectionReads,
+            committedEvents,
             result:
               attempt.status === "fulfilled"
                 ? attempt.value
@@ -1415,7 +1464,7 @@ it
             committed: [...committed],
           }),
         );
-        expect(snapshotProbe).toHaveBeenCalledTimes(1);
+        expect(snapshotProbe).toHaveBeenCalledTimes(selectedLookupError ? 2 : 1);
         expect(afterOther).toMatchObject({
           id: b,
           status: beforeOther.status,
@@ -1423,6 +1472,43 @@ it
           writer: beforeOther.writer,
           lifecycle: beforeOther.lifecycle,
         });
+        if (failedLookup || matchingOptOut) {
+          expect(notificationCount).toBe(1);
+          expect(providerClosed && publicAborted).toBe(true);
+          expect(after).toMatchObject({
+            id: a,
+            status: prior.status,
+            run: prior.run,
+            writer: runId,
+            lifecycle: runId,
+          });
+          expect(committedEvents).toEqual([]);
+          if (failedLookup) {
+            expect(lookups).toEqual([
+              ...(selectedLookupError ? [expect.objectContaining({ key: other, id: b })] : []),
+              { key: target, error: String(lookupError) },
+            ]);
+            expect(missingProjectionReads).toBeGreaterThan(0);
+            expect(publications).toEqual([{ revision: undefined, reserved: false }]);
+            expect(attempt).toMatchObject({
+              status: "rejected",
+              reason: {
+                code: "UNAVAILABLE",
+                message: expect.stringContaining(lookupError.message),
+              },
+            });
+          } else {
+            const revision = lookups[0]?.revision;
+            expect(lookups).toEqual([{ key: target, id: a, revision }]);
+            expect(revision).toBeTruthy();
+            expect(attempt).toMatchObject({
+              status: "fulfilled",
+              value: { ok: true, aborted: true, runIds: [runId] },
+            });
+            expect(publications).toEqual([{ revision, reserved: false }]);
+          }
+          return;
+        }
         if (mode === "initial-read-legacy-revision" || mode === "initial-read-projection-off") {
           expect(attempt).toMatchObject({
             status: "fulfilled",
@@ -1454,7 +1540,7 @@ it
       } finally {
         snapshotProbe.mockRestore();
         notify.mockRestore();
-        if (!stopped) {
+        if (!stopped && !providerClosed) {
           // A refusal leaves the original run live. Close it normally after collecting the evidence.
           const cleanupReply = await rpc("chat.abort", {
             sessionKey: target,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
+import { Worker } from "node:worker_threads";
 import { Client } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
@@ -15,6 +16,11 @@ import {
 } from "../../state/openclaw-agent-write-admission.js";
 import { createSqliteTrajectoryRuntimeSink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
+import { findTrackedWorker } from "../worker-cpu.js";
+import {
+  type WorkerRequestObservation,
+  withSqliteWorkerReservationObservation,
+} from "../worker-request-diagnostics.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
@@ -146,6 +152,52 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
       await execution.release();
     }
   }, 60000);
+
+  it("flushes a fresh trajectory after a retained writer exits", async () => {
+    const a = await fixture();
+    const observer = await connect();
+    const retained = await executionOwner.captureOpenClawAgentDatabaseExecutionAsync(a.options);
+    try {
+      const source = createSessionWorkerExecutionSource(
+        () => retained.assertCurrent(),
+        "trajectory fixture expired",
+      );
+      await retained.prepare(source);
+      const previous = retained.captureGenerationClaim();
+      let writer: Worker | undefined;
+      await withSqliteWorkerReservationObservation(
+        {
+          operations: new Set(),
+          set active(request: WorkerRequestObservation | undefined) {
+            if (request?.requestClass === "session.entry.read" && request.threadId !== undefined) {
+              const handle = findTrackedWorker(request.threadId)?.worker;
+              assert(handle instanceof Worker);
+              writer = handle;
+            }
+          },
+        },
+        () =>
+          retained.runExisting(source, (scope) =>
+            scope.execute({
+              type: "session.entry.read",
+              input: { sessionKeys: [a.target.sessionKey] },
+            }),
+          ),
+      );
+      assert(writer, "expected the worker serving the retained database");
+      await writer.terminate();
+      expect(() => previous.assertCurrent()).toThrow();
+      await a.sink.flush();
+      expect(await a.rows(observer)).toEqual([{ event: a.event }]);
+      const current = retained.captureGenerationClaim();
+      expect(current.identity).toBe(previous.identity);
+      expect(current.incarnation).not.toBe(previous.incarnation);
+      expect(() => previous.assertCurrent()).toThrow();
+    } finally {
+      await observer.end();
+      await retained.release();
+    }
+  });
 
   it("reserves a flush before delayed execution discovery so later maintenance sees its commit", async () => {
     const a = await fixture(),

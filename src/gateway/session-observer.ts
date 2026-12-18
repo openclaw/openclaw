@@ -85,19 +85,23 @@ function matchesRetainedStopWriter(session: SessionEntry, runId: string): boolea
 
 function bindSavedStopReader(
   reader: SessionObserverRead,
-  owner: Pick<SessionObserverState, "sessionId" | "lifecycleRevision" | "runId">,
-  first: boolean,
+  runId: string,
+  retained?: Pick<SessionObserverState, "sessionId" | "lifecycleRevision">,
 ): SessionObserverRead {
-  const { runId } = owner;
+  let owner = retained;
   return {
     ...reader,
     withRead: (consume) =>
       reader.withRead((session) => {
-        const current =
-          session &&
-          isSameSessionObserverLifecycle(owner, session) &&
-          (first ? ownsSavedStop(session, runId) : matchesRetainedStopWriter(session, runId));
-        return consume(current ? session : undefined);
+        if (
+          !session ||
+          (owner && !isSameSessionObserverLifecycle(owner, session)) ||
+          !(retained ? matchesRetainedStopWriter(session, runId) : ownsSavedStop(session, runId))
+        ) {
+          return consume(undefined);
+        }
+        owner ??= { sessionId: session.sessionId, lifecycleRevision: session.lifecycleRevision };
+        return consume(session);
       }),
   };
 }
@@ -266,7 +270,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     const confirmed = confirmedFinals.get(state);
     work.background(() =>
       synthesizeTerminalDigest(
-        confirmed ? { event: confirmed.event, reader: state.reader } : { state },
+        confirmed
+          ? { event: confirmed.event, reader: state.reader, revisionFloor: state.revision }
+          : { state },
       ),
     );
     dormantRuns.delete(state.runId);
@@ -744,9 +750,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         discard();
         return;
       }
-      if (retained) {
-        reader = bindSavedStopReader(retained.reader ?? reader, retained, false);
-      }
+      reader = bindSavedStopReader(retained?.reader ?? reader, event.runId, retained);
       if (
         (retained || firstStop) &&
         audience.classify(sessionKey, agentId) === "direct" &&
@@ -769,7 +773,6 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         const longRun =
           (asFiniteNumber(event.data.endedAt) ?? event.ts) - startedAt >= FINAL_DIGEST_MIN_RUN_MS;
         const route =
-          (retained || ownsSavedStop(session, event.runId)) &&
           (retained?.previousDigest?.runId === event.runId ? notes?.length : longRun) &&
           audience.classify(sessionKey, agentId) === "direct" &&
           deps.getConfig().gateway?.controlUi?.sessionObserver !== false &&
@@ -784,7 +787,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           }
           const state = lifecycle.admit(event, sessionKey, agentId, session);
           Object.assign(state, route, {
-            reader: retained ? reader : bindSavedStopReader(reader, state, true),
+            reader,
             startedAt,
           });
           if (notes) {

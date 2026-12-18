@@ -439,11 +439,14 @@ export async function handleChatAbortRequestWithLifecycle(
     workerSettlement = settlement;
     void settlement.catch(() => undefined);
   };
-  const respondWithWorkerRuns = async (localRunIds: string[]): Promise<void> => {
+  const respondWithWorkerRuns = async (
+    localRunIds: string[],
+    selectedSession = abortSession,
+  ): Promise<void> => {
     await workerSettlement;
     const runIds = new Set([...localRunIds, ...workerRunIds]);
-    if (!abortSession.ok) {
-      throw abortSession.error;
+    if (!selectedSession.ok) {
+      throw selectedSession.error;
     }
     respond(true, { ok: true, aborted: runIds.size > 0, runIds: [...runIds] });
   };
@@ -678,7 +681,7 @@ export async function handleChatAbortRequestWithLifecycle(
     respond(false, undefined, descendantError);
     return;
   }
-  await respondWithWorkerRuns(aborted ? [runId] : []);
+  await respondWithWorkerRuns(aborted ? [runId] : [], selectedSession);
 }
 
 export async function handleChatAbortRequest(options: GatewayRequestHandlerOptions): Promise<void> {

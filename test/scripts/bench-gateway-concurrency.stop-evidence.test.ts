@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GatewayBenchResponseError } from "../../scripts/lib/gateway-bench-probes.ts";
 import { pollStopEvidence, type StopRead } from "../../scripts/lib/gateway-bench-stop-evidence.ts";
 import { runGatewayStopBenchmark } from "../../scripts/lib/gateway-bench-stop.ts";
+import type { GatewayReadinessDiagnostic } from "../helpers/openclaw-test-instance.js";
 
 const io = vi.hoisted(() => ({
   query: vi.fn<(text: string) => Promise<{ rows: object[] }>>(),
@@ -108,7 +109,49 @@ type Fault =
   | "early-append-row"
   | "stale-post-release"
   | "wrong-append-role";
-async function runFault(fault: Fault) {
+const timeoutMs = 2_000;
+const steppedClockStart = 1_000;
+function readinessAttempt(
+  pid: number,
+  outcome: "ready" | "child-exit",
+  startedAtMs: number,
+): GatewayReadinessDiagnostic {
+  const probe =
+    outcome === "ready"
+      ? {
+          attempt: 1,
+          phase: "complete" as const,
+          elapsedMs: 5,
+          status: 200,
+          ready: true,
+          endpoint: "/startupz" as const,
+          startupStatus: "started" as const,
+        }
+      : null;
+  return {
+    probe: "GET /readyz",
+    settlementProbe: "GET /startupz",
+    outcome,
+    startedAtMs,
+    deadlineMs: 500,
+    elapsedMs: 5,
+    child: { pid, exitCode: probe ? null : 1, signalCode: null },
+    attempts: probe ? 1 : 0,
+    probes: probe ? [{ ...probe, startedAtMs, deadlineMs: 500 }] : [],
+    omittedProbes: 0,
+    lastProbe: probe,
+    lastFailedResponse: null,
+    logs: probe ? null : { stdout: "", stderr: "private fixture diagnostic" },
+  };
+}
+
+async function runStopFixture(
+  fault: Fault,
+  terminalDeadlineOffsetMs?: 0 | 1,
+  startup: { attempts: GatewayReadinessDiagnostic[]; reject?: boolean; onDispatch?: () => void } = {
+    attempts: [readinessAttempt(123, "ready", 100)],
+  },
+) {
   const dir = await mkdtemp("/tmp/session-stop-");
   const nonce = "a".repeat(32);
   const streamStarted = Promise.withResolvers<void>();
@@ -122,13 +165,24 @@ async function runFault(fault: Fault) {
     },
     writableFinished: false,
   });
+  const child = { pid: 123, exitCode: null as number | null, signalCode: null };
   const fixture = {
-    child: { pid: 123, exitCode: 0, signalCode: null },
+    child: undefined as typeof child | undefined,
+    readiness: [] as GatewayReadinessDiagnostic[],
     env: {},
     url: "http://127.0.0.1:1",
     gatewayToken: "fixture",
-    startGateway: vi.fn(),
-    cleanup: vi.fn(),
+    startGateway: vi.fn(async () => {
+      fixture.readiness.push(...startup.attempts);
+      if (startup.reject) {
+        throw new Error("fixture refused startup");
+      }
+      fixture.child = child;
+    }),
+    cleanup: vi.fn(async () => {
+      child.exitCode = 0;
+      fixture.child = undefined;
+    }),
   };
   io.fixture.mockResolvedValue(fixture);
   vi.stubEnv("OPENCLAW_BENCH_PRIVATE_DIR", dir);
@@ -159,12 +213,11 @@ async function runFault(fault: Fault) {
   let positives = 0;
   let terminalReads = 0;
   let targetFailed = false;
-  io.stepHeldRelease = fault === "target-read-failure";
-  const timeoutMs = 2_000;
+  io.stepHeldRelease = fault === "target-read-failure" || terminalDeadlineOffsetMs !== undefined;
   let clockOffset = 0;
   const nativeNow = performance.now.bind(performance);
   vi.spyOn(performance, "now").mockImplementation(
-    () => (io.stepHeldRelease ? 1000 : nativeNow()) + clockOffset,
+    () => (io.stepHeldRelease ? steppedClockStart : nativeNow()) + clockOffset,
   );
   io.query.mockImplementation(async (sql) => {
     const rows = (() => {
@@ -210,7 +263,7 @@ async function runFault(fault: Fault) {
           (fault !== "waiter-read-failure" || waiterFailed);
         const firstTerminal = killed && ++terminalReads === 1;
         if (firstTerminal && fault === "late-terminal") {
-          clockOffset += timeoutMs;
+          clockOffset = timeoutMs + (terminalDeadlineOffsetMs ?? 0);
         }
         const activeWriter =
           fault === "missing-active-writer"
@@ -312,6 +365,9 @@ async function runFault(fault: Fault) {
         return [];
       }
       if (sql === "BEGIN") {
+        if (terminalDeadlineOffsetMs !== undefined) {
+          clockOffset = timeoutMs - 20;
+        }
         return [];
       }
       throw new Error("Unexpected SQL kind");
@@ -348,6 +404,7 @@ async function runFault(fault: Fault) {
           let value: unknown;
           switch (method) {
             case "sessions.create":
+              startup.onDispatch?.();
               value = { sessionId: p.key!.endsWith("-other") ? "s2" : "s1" };
               break;
             case "chat.send":
@@ -439,23 +496,31 @@ async function runFault(fault: Fault) {
       }),
     });
     expect(fixture.cleanup).toHaveBeenCalledTimes(1);
-    const foreign = [
-      "foreign-provider",
-      "historical-marker",
-      "assistant-continuation",
-      "preclosed-provider",
-    ].includes(fault);
-    if (!foreign && !mismatchedStartup) {
-      expect(calls.filter((call) => call === "rollback")).toHaveLength(1);
-    }
-    expect(result.samples).toHaveLength(1);
-    if (fault !== "admission-refusal" && !foreign && !mismatchedStartup) {
-      expect(result.samples[0]).toMatchObject({ abortedEvents: 1, providerCloses: 1 });
-    }
-    return { sample: result.samples[0]!, calls, waiterReads };
+    return { result, calls, waiterReads, mismatchedStartup };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+async function runFault(fault: Fault, terminalDeadlineOffsetMs?: 0 | 1) {
+  const { result, calls, waiterReads, mismatchedStartup } = await runStopFixture(
+    fault,
+    terminalDeadlineOffsetMs,
+  );
+  const foreign = [
+    "foreign-provider",
+    "historical-marker",
+    "assistant-continuation",
+    "preclosed-provider",
+  ].includes(fault);
+  if (!foreign && !mismatchedStartup) {
+    expect(calls.filter((call) => call === "rollback")).toHaveLength(1);
+  }
+  expect(result.samples).toHaveLength(1);
+  if (fault !== "admission-refusal" && !foreign && !mismatchedStartup) {
+    expect(result.samples[0]).toMatchObject({ abortedEvents: 1, providerCloses: 1 });
+  }
+  return { result, sample: result.samples[0]!, calls, waiterReads };
 }
 
 it.skipIf(process.platform !== "linux")(
@@ -772,6 +837,57 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
+it.skipIf(process.platform !== "linux").each([0, 1] as const)(
+  "derives cleanup coverage only through the inclusive terminal deadline (offset %i ms)",
+  async (offset) => {
+    const { sample, result } = await runFault("late-terminal", offset);
+    const positive = sample.durableReads.at(-1)!;
+    const negative = sample.durableReads.findLast((read) => !read.matched)!;
+    const issue = sample.timestamps.issue!;
+    const release = sample.timestamps.releaseIssued!;
+    const deadline = steppedClockStart + timeoutMs;
+    expect(positive).toMatchObject({ matched: true, completedAt: deadline + offset });
+    expect(positive.issuedAt).toBeLessThan(deadline);
+    expect(negative.completedAt).toBeLessThanOrEqual(release);
+    expect(release - negative.issuedAt).toBeLessThanOrEqual(100);
+    const coverage = sample.durableCoverage!;
+    expect(coverage.maximumPollGapMs).toBeLessThanOrEqual(100);
+    expect(coverage.maximumIssueGapMs).toBeLessThanOrEqual(100);
+    expect(coverage.lastNegativeBeforeRelease).toEqual(negative);
+    expect(sample.cleanupFailures).toEqual([]);
+    expect(result.gatewayExit).toEqual({ exitCode: 0, signal: null });
+    expect(result.cleanup).toEqual({
+      gatewayJoined: true,
+      providerClosed: true,
+      clientClosed: true,
+      observerClosed: true,
+    });
+    if (offset === 0) {
+      expect(sample.timestamps.durable).toBe(deadline);
+      expect(coverage).toMatchObject({
+        firstPositive: positive,
+        baselineCoverage: "covered-bound-only",
+        commitObservationBounds: { after: negative.issuedAt, by: deadline },
+        stopRelativeCommitBounds: { L: negative.issuedAt - issue, U: deadline - issue },
+      });
+    } else {
+      expect(result.valid).toBe(false);
+      expect(sample.failures).toContainEqual({
+        operation: "durable-terminal",
+        error: expect.stringMatching(/deadline/i),
+      });
+      expect(sample.timestamps.durable).toBeUndefined();
+      expect(coverage).toMatchObject({
+        firstPositive: null,
+        baselineCoverage: "indeterminate",
+        commitObservationBounds: null,
+        stopRelativeCommitBounds: null,
+        candidateVisibleBeforeRelease: false,
+      });
+    }
+  },
+);
+
 it.skipIf(process.platform !== "linux")(
   "retains independent waiter history through rollback after target observer failure",
   async () => {
@@ -829,5 +945,72 @@ it.each([100, 101])(
       await expect(polled).rejects.toThrow(/deadline/i);
     }
     expect(reads).toEqual([{ issuedAt: 99, completedAt: completion, matched: true, value: true }]);
+  },
+);
+
+it.skipIf(process.platform !== "linux").each([false, true])(
+  "binds the Stop process generation before dispatch (restart: %s)",
+  async (restart) => {
+    const ready = readinessAttempt(123, "ready", 150);
+    const attempts = restart ? [readinessAttempt(123, "child-exit", 100), ready] : [ready];
+    const { result, calls } = await runStopFixture("valid-held", undefined, {
+      attempts,
+      onDispatch: () => {
+        ready.child.pid = 999;
+        ready.startedAtMs = 499;
+      },
+    });
+    expect(calls).toContain("chat.abort");
+    expect(result.samples[0]?.reply?.ok).toBe(true);
+    expect(result.gatewayGeneration).toEqual({ attempt: restart ? 2 : 1, pid: 123 });
+    const settled = { pid: 123, outcome: "ready", startedAtMs: 150, deadlineMs: 500, elapsedMs: 5 };
+    const retired = {
+      pid: 123,
+      outcome: "child-exit",
+      startedAtMs: 100,
+      deadlineMs: 500,
+      elapsedMs: 5,
+    };
+    expect(result.gatewayReadiness).toEqual(restart ? [retired, settled] : [settled]);
+  },
+);
+
+it.skipIf(process.platform !== "linux").each([
+  { label: "no recorded attempt", attempts: [] },
+  { label: "different ready child", attempts: [readinessAttempt(456, "ready", 150)] },
+  { label: "retired child only", attempts: [readinessAttempt(123, "child-exit", 100)] },
+  {
+    label: "two ready generations sharing a PID",
+    attempts: [readinessAttempt(123, "ready", 100), readinessAttempt(123, "ready", 150)],
+  },
+  {
+    label: "overlapping readiness with a reused PID",
+    attempts: [readinessAttempt(123, "child-exit", 149), readinessAttempt(123, "ready", 150)],
+  },
+])("refuses to measure an unbound Stop process generation: $label", async ({ attempts }) => {
+  const { result, calls } = await runStopFixture("valid-held", undefined, { attempts });
+  expect(result.valid).toBe(false);
+  expect(result.errors).toContainEqual(expect.stringMatching(/process generation/i));
+  expect(result.gatewayGeneration).toBeUndefined();
+  expect(result.samples).toEqual([]);
+  expect(result.phases).not.toContain("client-connected");
+  expect(calls).not.toContain("chat.abort");
+});
+
+it.skipIf(process.platform !== "linux")(
+  "reports refused readiness without selecting a Stop process generation",
+  async () => {
+    const { result, calls } = await runStopFixture("valid-held", undefined, {
+      attempts: [readinessAttempt(123, "child-exit", 100)],
+      reject: true,
+    });
+    expect(result.valid).toBe(false);
+    expect(result.gatewayGeneration).toBeUndefined();
+    expect(result.gatewayReadiness).toEqual([
+      { pid: 123, outcome: "child-exit", startedAtMs: 100, deadlineMs: 500, elapsedMs: 5 },
+    ]);
+    expect(JSON.stringify(result)).not.toContain("private fixture diagnostic");
+    expect(result.samples).toEqual([]);
+    expect(calls).not.toContain("chat.abort");
   },
 );

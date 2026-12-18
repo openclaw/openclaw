@@ -643,7 +643,11 @@ export function createAgentDatabaseExecution(
         captureGenerationClaim,
         reserveSessionLane() {
           assertBorrowed();
-          return !nativeClosing && !cleanupOwner && !creationClaim && generation?.isPrepared()
+          return !nativeClosing &&
+            !cleanupOwner &&
+            !creationClaim &&
+            !generation?.failure() &&
+            generation?.isPrepared()
             ? generation.reserveSessionLane?.()
             : undefined;
         },
