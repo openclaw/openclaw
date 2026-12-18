@@ -33,7 +33,7 @@ function provision(stateDir: string) {
   }
 }
 
-async function interruptedEdit(citation?: "tracked" | "new") {
+async function interruptedEdit(citation?: "tracked" | "pending") {
   const stateDir = realpathSync(temp.make("knowledge-recovery-"));
   const settings = provision(stateDir);
   const { root } = settings;
@@ -48,15 +48,17 @@ async function interruptedEdit(citation?: "tracked" | "new") {
     writeFileSync(path.join(root, "private", source), "Original");
   }
   const attachments = [{ path: source, sha256: digest("Original") }];
-  const saved = await writer.save(
-    citation === "tracked" ? { ...input, attachments } : input,
-    access,
-    "agent",
-  );
-  const update = edit(
-    { ...input, ...saved },
-    { body: "Revised after review.\n", ...(citation === "new" ? { attachments } : {}) },
-  );
+  const saved = await writer.save(citation ? { ...input, attachments } : input, access, "agent");
+  if (citation === "pending") {
+    // Keep the published descriptor while simulating a citation awaiting its Git checkpoint.
+    const removed = state.withDatabase((db) =>
+      db
+        .prepare("DELETE FROM git_files WHERE scope=? AND path=?")
+        .run("private", "private/" + source),
+    );
+    expect(Number(removed.changes)).toBe(1);
+  }
+  const update = edit({ ...input, ...saved }, { body: "Revised after review.\n" });
   const interrupted = new KnowledgeStorage(settings, state, (stage) => {
     if (stage === "after-accept") {
       throw new Error("interrupted");
@@ -169,7 +171,7 @@ it("previews earlier journals without adding the claim table", async () => {
   ).toBeUndefined();
 });
 
-it.each(["tracked", "new"] as const)(
+it.each(["tracked", "pending"] as const)(
   "preserves the accepted update when a %s citation changes",
   async (citation) => {
     const { owner, review, root, writer } = await interruptedEdit(citation);
