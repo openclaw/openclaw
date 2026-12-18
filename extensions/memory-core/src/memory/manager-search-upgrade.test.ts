@@ -107,6 +107,83 @@ async function publishIndex(
   }
   return dbPath;
 }
+it.each([256, 384])(
+  "rebuilds a previously ignored %i-wide setting before the first query",
+  async (width) => {
+    const cfg = fixture.createConfig({
+      outputDimensionality: width,
+      cacheEnabled: true,
+      vectorEnabled: false,
+    });
+    let declared: number | undefined;
+    const create = embeddings.createEmbeddingProvider;
+    const factory = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (...args) => {
+        const result = await create(...args);
+        const backend = result.provider;
+        if (!backend) {
+          throw new Error("missing embedding fixture");
+        }
+        const vector = Array.from({ length: declared ?? 1024 }, (_, i) => Number(i === 0));
+        return {
+          ...result,
+          provider: {
+            ...backend,
+            dimensions: declared,
+            embed: async () => vector,
+            embedBatch: async (...input) => (await backend.embedBatch(...input)).map(() => vector),
+          },
+          runtime: {
+            id: backend.id,
+            cacheKeyData: { provider: backend.id, model: backend.model, dimensions: width },
+          },
+        };
+      });
+    try {
+      const dbPath = await publishIndex(cfg);
+      const snapshot = () =>
+        withDatabase(dbPath, (db) => ({
+          meta: readMeta(db),
+          cached: db.prepare("SELECT dims FROM memory_embedding_cache").all(),
+        }));
+      // Successful publication can retire duplicate cache rows. Seed a surviving
+      // entry with the original provider key to exercise both reuse paths.
+      withDatabase(dbPath, (db) => {
+        const meta = readMeta(db);
+        if (!meta.providerKey) {
+          throw new Error("fixture provider key is missing");
+        }
+        db.prepare(`INSERT OR REPLACE INTO memory_embedding_cache
+          (provider, model, provider_key, hash, embedding, dims, updated_at)
+          SELECT ?, ?, ?, hash, embedding, 1024, 1 FROM memory_index_chunks`).run(
+          meta.provider,
+          meta.model,
+          meta.providerKey,
+        );
+      });
+      const old = snapshot();
+      expect(old.meta.vectorDims).toBe(1024);
+      expect(old.cached).toEqual([{ dims: 1024 }]);
+      const batches = provider.embedBatchCalls;
+      declared = width;
+      const manager = await fixture.getFreshManager(cfg, "default");
+      expect(await manager.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      expect(snapshot()).toMatchObject({
+        meta: { vectorDims: width, providerKey: old.meta.providerKey },
+      });
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+      await closeManager(manager);
+      const reopened = await fixture.getFreshManager(cfg, "default");
+      expect(await reopened.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+    } finally {
+      factory.mockRestore();
+    }
+  },
+);
+
 it("rebuilds unchanged version 6 content on the first default search", async () => {
   const cfg = createConfig();
   const dbPath = await publishIndex(cfg, "chunkingVersion", 6 - MEMORY_CHUNKING_VERSION);
