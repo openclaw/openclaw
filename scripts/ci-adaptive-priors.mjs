@@ -226,10 +226,11 @@ export async function restoreCiAdaptivePriors(options = {}) {
     }
     const response = await transport(input, init);
     const url = input instanceof Request ? input.url : String(input);
+    const origin = new URL(response.url || url).origin;
     if (
       response.status === 429 ||
       (!response.ok && response.headers.has("retry-after")) ||
-      (url.startsWith("https://api.github.com/") && [401, 403].includes(response.status))
+      (origin === "https://api.github.com" && [401, 403].includes(response.status))
     ) {
       requestFailure = new PriorRestoreError("metadata-unavailable", response.status);
       await response.body?.cancel().catch(() => {});
@@ -514,7 +515,9 @@ export async function restoreCiAdaptivePriors(options = {}) {
     }
   } catch (error) {
     bundle.fallbackReasons.push("restore-unavailable");
-    bundle.restoreFailure = describeRestoreFailure(stage, error);
+    if (bundle.candidates.length === 0) {
+      bundle.restoreFailure = describeRestoreFailure(stage, error);
+    }
   }
   if (bundle.candidates.length === 0) {
     bundle.restoreFailure ??= firstArtifactFailure;

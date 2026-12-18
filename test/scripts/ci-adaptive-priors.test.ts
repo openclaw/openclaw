@@ -366,6 +366,56 @@ describe("adaptive CI prior restore", () => {
     }
   });
 
+  it("keeps a verified archive when a later probe requests backoff", async () => {
+    const f = fixture({
+      artifacts: 2,
+      status: "in_progress",
+      conclusion: null,
+      producerJobId: 1000,
+    });
+    let stopped = false;
+    const after: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (stopped) after.push(url.pathname);
+      if (url.pathname.endsWith("/artifacts/100")) {
+        stopped = true;
+        return new Response("backoff", { status: 429, headers: { "retry-after": "60" } });
+      }
+      return f.fetchImpl(input, init);
+    };
+    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
+    expect(stopped).toBe(true);
+    expect(after).toEqual([]);
+    expect(bundle.candidates).toHaveLength(2);
+    expect(bundle.restoreFailure).toBeNull();
+    expect(bundle.fallbackReasons).toContain("restore-unavailable");
+  });
+
+  it("treats an expired storage redirect as one archive failure", async () => {
+    const f = fixture({
+      artifacts: 2,
+      status: "in_progress",
+      conclusion: null,
+      producerJobId: 1000,
+    });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname.endsWith("/artifacts/101/zip")) {
+        f.requests.push(url.pathname);
+        const response = new Response("expired", { status: 403 });
+        Object.defineProperty(response, "url", { value: "https://storage.example.invalid/blob" });
+        return response;
+      }
+      return f.fetchImpl(input, init);
+    };
+    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
+    expect(bundle.candidates).toHaveLength(2);
+    expect(bundle.candidates.every((candidate) => candidate.artifactId === 100)).toBe(true);
+    expect(bundle.restoreFailure).toBeNull();
+    expect(f.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(2);
+  });
+
   it.each([
     { endpoint: "artifacts/102", status: 401 },
     { endpoint: "artifacts/102", status: 403 },
