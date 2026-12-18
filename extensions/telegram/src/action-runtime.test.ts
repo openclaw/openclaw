@@ -3,7 +3,10 @@ import type { Message } from "grammy/types";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  addChannelAllowFromStoreEntry,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createTestRegistry,
   getActivePluginRegistry,
@@ -775,7 +778,13 @@ describe("Telegram registered action authority and input contracts", () => {
       const agentId = "invoices";
       const chat = { topics: { "7": { agentId } } };
       cfg.channels!.telegram!.accounts = {
-        staff: { botToken: "654321:staff", groups: { "-100123": chat }, direct: { "456": chat } },
+        staff: {
+          botToken: "654321:staff",
+          dmPolicy: "allowlist",
+          allowFrom: ["456"],
+          groups: { "-100123": chat },
+          direct: { "456": chat },
+        },
       };
       fixture.responseFor = (method) =>
         method === "getChat" ? { id: -100123, type: "supergroup", is_forum: true } : undefined;
@@ -1386,6 +1395,8 @@ describe("Telegram registered action authority and input contracts", () => {
   });
 
   it("keeps ordinary private replies out of delegated listings even with a cached title", async () => {
+    cfg.channels!.telegram!.dmPolicy = "open";
+    cfg.channels!.telegram!.allowFrom = ["*"];
     const context = {
       ...trusted,
       requesterSenderId: "456",
@@ -1435,17 +1446,67 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
-  it("keeps a delegated listing within the exact authenticated DM topic", async () => {
-    const current = {
-      ...trusted,
-      requesterSenderId: "456",
-      sessionKey: "agent:main:telegram:direct:456:topic:77",
-      toolContext: {
-        ...trusted.toolContext,
-        currentChannelId: "telegram:456:topic:77",
-        currentChatType: "direct" as const,
-      },
+  const privateTopicContext = () => ({
+    ...trusted,
+    requesterSenderId: "456",
+    sessionKey: "agent:main:telegram:direct:456:topic:77",
+    toolContext: {
+      ...trusted.toolContext,
+      currentChannelId: "telegram:456:topic:77",
+      currentChatType: "direct" as const,
+    },
+  });
+
+  it("rechecks paired DM senders and topic overrides before reading a private listing", async () => {
+    const current = privateTopicContext();
+    const telegram = cfg.channels!.telegram!;
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    await recordTopicCreation("456", 77, { name: "Invoices" }, scope, "inbound");
+    const list = async () => (await invoke("thread-list", {}, current)).details;
+    const denied = async () => {
+      resetTelegramTopicNameCacheForTest();
+      const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+      try {
+        await expect(list()).rejects.toThrow(/Telegram DM policy blocks this chat/);
+        expect(open).not.toHaveBeenCalled();
+      } finally {
+        open.mockRestore();
+      }
     };
+    const allowed = async () => {
+      expect(await list()).toMatchObject({
+        threads: [{ target: "456:topic:77", label: "Invoices" }],
+      });
+    };
+    telegram.dmPolicy = "pairing";
+    await addChannelAllowFromStoreEntry({ channel: "telegram", accountId: "other", entry: "456" });
+    await denied();
+    await addChannelAllowFromStoreEntry({
+      channel: "telegram",
+      accountId: "default",
+      entry: "456",
+    });
+    await allowed();
+    telegram.direct = { "456": { allowFrom: ["456"], topics: { "77": { allowFrom: ["999"] } } } };
+    await denied();
+    telegram.direct = { "456": { allowFrom: ["999"], topics: { "77": { allowFrom: ["456"] } } } };
+    await allowed();
+    delete telegram.direct;
+    telegram.dmPolicy = "allowlist";
+    telegram.allowFrom = ["999"];
+    await denied();
+    telegram.allowFrom = ["456"];
+    await allowed();
+    telegram.direct = { "456": { allowFrom: ["999"] } };
+    await denied();
+    telegram.direct = { "456": { dmPolicy: "disabled" } };
+    await denied();
+    expect(requests).toEqual([]);
+  });
+
+  it("keeps a delegated listing within the exact authenticated DM topic", async () => {
+    cfg.channels!.telegram!.allowFrom = ["456"];
+    const current = privateTopicContext();
     const page = await invoke("thread-list", {}, current);
     expect(page.details).toEqual({
       ok: true,

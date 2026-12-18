@@ -13,9 +13,8 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
-import { resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
-import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import {
+  assertTelegramDmListingAllowed,
   isTelegramHistoryNodeAllowed,
   isTelegramHistorySenderAllowed,
   readTelegramHistory,
@@ -181,33 +180,14 @@ export async function readTelegramHistoryAction(
     botUserId: parseStrictPositiveInteger(account.token.split(":", 1)[0]),
     assertCurrent,
   };
-  if (scope.direct) {
-    const { groupConfig, topicConfig } = resolveTelegramScopedGroupConfig(
-      account.config,
-      scope.chatId,
-      scope.threadId,
-    );
-    if (groupConfig?.enabled === false) {
-      throw new Error("This Telegram chat is disabled. Try an enabled conversation.");
-    }
-    if (
-      resolveTelegramEffectiveDmPolicy({
-        isGroup: false,
-        groupConfig,
-        dmPolicy: account.config.dmPolicy,
-      }) === "disabled"
-    ) {
-      throw new Error("The Telegram DM policy blocks this chat. Try an enabled conversation.");
-    }
-    if (topicConfig?.enabled === false) {
-      throw new Error("This private Telegram topic is disabled. Switch to an enabled topic.");
-    }
-  }
   const assertAllowed = async () => {
-    if (
-      !scope.direct &&
-      !(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))
-    ) {
+    if (scope.direct) {
+      await assertTelegramDmListingAllowed({
+        ...policy,
+        telegramCfg: account.config,
+        senderId: scope.senderId,
+      });
+    } else if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
       throw new Error("Telegram history read is not permitted by the current group policy.");
     }
     assertCurrent();

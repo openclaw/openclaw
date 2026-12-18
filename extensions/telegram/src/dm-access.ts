@@ -8,7 +8,7 @@ import { withTelegramApiErrorLogging } from "./api-logging.js";
 import type { NormalizedAllowFrom } from "./bot-access.js";
 import type { TelegramLogger } from "./bot-message-context.types.js";
 import { renderTelegramHtmlText } from "./format.js";
-import { createTelegramIngressResolver, telegramAllowEntries } from "./ingress.js";
+import { decideTelegramDmAccess } from "./ingress.js";
 
 function resolveTelegramSenderIdentity(msg: Message, chatId: number) {
   const from = msg.from;
@@ -20,23 +20,6 @@ function resolveTelegramSenderIdentity(msg: Message, chatId: number) {
     firstName: from?.first_name,
     lastName: from?.last_name,
   };
-}
-
-async function decideTelegramDmAccess(
-  params: { accountId: string; dmPolicy: DmPolicy; effectiveDmAllow: NormalizedAllowFrom },
-  candidateId: string,
-) {
-  const result = await createTelegramIngressResolver({ accountId: params.accountId }).message({
-    subject: { stableId: candidateId },
-    conversation: {
-      kind: "direct",
-      id: candidateId,
-    },
-    dmPolicy: params.dmPolicy,
-    groupPolicy: "disabled",
-    allowFrom: telegramAllowEntries(params.effectiveDmAllow),
-  });
-  return result.ingress;
 }
 
 export async function isTelegramDmAccessAllowed(params: {
