@@ -31,6 +31,7 @@ import {
 } from "../infra/net/fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { selectLiveCatalogRows } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { readParsedField } from "../utils/string-readers.js";
 import { recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
@@ -49,6 +50,8 @@ export function resolveSelfHostedModelReasoning(modelId: string): boolean {
 type OpenAICompatibleModelDiscoveryRow = {
   model: Record<string, unknown>;
   props?: Record<string, unknown>;
+  peers?: Record<string, unknown>[];
+  servingTokens?: number;
 };
 
 type OpenAICompatibleModelDiscoveryResult =
@@ -277,7 +280,25 @@ async function discoverOpenAICompatibleModelRows(
   if (!modelList || modelList.kind !== "success") {
     return modelList ?? { kind: "unreachable", error: new Error("missing model response") };
   }
-  const rows: OpenAICompatibleModelDiscoveryRow[] = modelList.models.map((model) => ({ model }));
+  const rawRows = modelList.models.map((model) => ({ model }));
+  // Router listings may repeat one id for different tasks or loaded slots.
+  // Keep the base raw-row contract for other self-hosted providers.
+  const rows: OpenAICompatibleModelDiscoveryRow[] =
+    params.rawResult && params.routerModelProps
+      ? selectLiveCatalogRows(rawRows, {
+          accept: (model) => {
+            const status = asOptionalRecord(model.status)?.value;
+            return (
+              Boolean(normalizeOptionalString(model.id)) &&
+              (model.object === undefined || model.object === "model") &&
+              status !== "downloading" &&
+              status !== "incomplete"
+            );
+          },
+          prefer: (model) =>
+            shouldProbeRuntimeProps(model) && asOptionalRecord(model.status)?.failed !== true,
+        }).map(({ source, peers }) => ({ model: source.model, peers }))
+      : rawRows;
   if (params.discoverRuntimeContext !== false) {
     const routerMode =
       params.routerModelProps &&
@@ -443,9 +464,10 @@ export async function discoverOpenAICompatibleLocalModels(
   });
   params.onDiscoveryResult?.(result);
   if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
-    for (const { model } of result.rows) {
-      const id = normalizeOptionalString(model.id);
-      const tokens = asPositiveSafeInteger(model.max_model_len);
+    for (const row of result.rows) {
+      const id = normalizeOptionalString(row.model.id);
+      const tokens =
+        "servingTokens" in row ? row.servingTokens : asPositiveSafeInteger(row.model.max_model_len);
       if (id && tokens !== undefined) {
         recordLiveServingContextLimit({
           id,

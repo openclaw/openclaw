@@ -8,7 +8,7 @@ import {
   type LlamaServerIdentity,
 } from "./defaults.js";
 import { resolveLlamaServerEndpoint } from "./endpoint.js";
-import { mapLlamaServerModel } from "./models.js";
+import { mapLlamaServerModel, readLlamaServerServingLimit } from "./models.js";
 
 export type LlamaServerDiscoveryResult = Awaited<ReturnType<typeof discoverLlamaServer>>;
 
@@ -21,6 +21,7 @@ export async function discoverLlamaServer(params: {
   signal?: AbortSignal;
   useRuntimeDefaults?: boolean;
   requireAppListener?: boolean;
+  captureServingLimits?: boolean;
   availabilityOnly?: boolean;
   configuredModels?: readonly { id: string }[];
 }) {
@@ -45,6 +46,14 @@ export async function discoverLlamaServer(params: {
     discoverRuntimeContext: !params.availabilityOnly,
     timeoutMs: LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
     signal: params.signal,
+    captureServingLimits: params.captureServingLimits,
+    onDiscoveryResult(listing) {
+      if (params.captureServingLimits && listing.kind === "success") {
+        for (const row of listing.rows) {
+          row.servingTokens = readLlamaServerServingLimit(row.model, row.props, row.peers);
+        }
+      }
+    },
     rawResult: true,
   });
   if (result.kind !== "success") {
@@ -71,12 +80,13 @@ export async function discoverLlamaServer(params: {
   return {
     kind: "success" as const,
     endpoint,
-    models: result.rows.flatMap(({ model, props }) => {
+    models: result.rows.flatMap(({ model, props, peers }) => {
       const mapped = mapLlamaServerModel(
         model,
         props,
         params.useRuntimeDefaults,
         configuredModelIds,
+        peers,
       );
       const entry = mapped && catalogById.get(mapped.config.id);
       if (!mapped || !entry) {
