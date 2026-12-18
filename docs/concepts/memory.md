@@ -166,7 +166,7 @@ This mode needs no `vector` extension and appears in memory status as provider
 Forgetting removes indexed text and vectors together with their source rows.
 `openclaw memory reset` clears derived memory data while preserving memory files,
 sessions, and the admitted search schema; run `openclaw memory index` to rebuild.
-See [Database engines](/reference/database-engines#search-on-postgresql) for setup,
+See [PostgreSQL operator guide](/gateway/postgresql#search-on-postgresql) for setup,
 permissions, storage diagnostics, and PostgreSQL limitations.
 
 ## Memory tools

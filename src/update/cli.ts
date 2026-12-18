@@ -278,7 +278,6 @@ export async function tryRunSystemServicePackageUpdate(
   if (
     opts.dryRun ||
     opts.run ||
-    opts.recovery ||
     opts.sourceUpdate ||
     process.env.OPENCLAW_UPDATE_POST_CORE === "1"
   ) {
@@ -754,6 +753,7 @@ async function updateWithoutGateway(
     prepareUpdate({
       runId,
       runningRoot: opts.runningRoot,
+      restart: opts.restart,
       firstDevSwitch: opts.firstDevSwitch,
       runningVersion: VERSION,
       channel,

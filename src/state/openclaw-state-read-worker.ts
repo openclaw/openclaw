@@ -287,6 +287,7 @@ class StateReadTransport {
     expectedIdentity?: string,
     snapshotRoot?: string,
     postgresSnapshot?: string,
+    checkSnapshotRequirement?: true,
   ) {
     const { onChunk, onChunkAsync } = this;
     let releaseAdmission: (() => void) | undefined;
@@ -315,6 +316,7 @@ class StateReadTransport {
         expectedIdentity,
         snapshotRoot,
         postgresSnapshot,
+        checkSnapshotRequirement,
         command: readCommand,
       };
       const pool = readPool(this.source.state, this.source.ownsAdmission(), this.awaitedOnly);
@@ -418,10 +420,20 @@ class StateReadTransport {
         releaseAdmission?.();
         releaseAdmission = undefined;
         cleanup.retire ||= "error" in outcome;
-        if (retireAfterRead && !("error" in outcome)) {
-          await this.closeTask(task);
-          if (!cleanup.retire) {
-            await closeReadResources(pool.pool);
+        if (
+          !("error" in outcome) &&
+          (retireAfterRead || outcome.value.type === "source.snapshotRequired")
+        ) {
+          try {
+            await this.closeTask(task);
+            if (retireAfterRead && !cleanup.retire) {
+              await closeReadResources(pool.pool);
+            }
+          } catch (error) {
+            if (outcome.value.type === "source.snapshotRequired") {
+              return { error, sourceAdmitted: false };
+            }
+            throw error;
           }
         }
         return outcome;
@@ -465,6 +477,7 @@ class StateReadTransport {
       source.expectedIdentity,
       source.snapshotRoot,
       source.postgresSnapshot,
+      source.checkSnapshotRequirement,
     ).result;
   }
   startClose(): Promise<void> {
