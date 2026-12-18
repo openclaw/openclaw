@@ -129,18 +129,29 @@ describe("guardSessionManager integration", () => {
     ]);
   });
 
-  it("releases turn callbacks and cleanup frames while the session manager stays live", async () => {
-    function finishTurn() {
+  it("releases history guard entries, turn callbacks and cleanup frames while the session manager stays live", async () => {
+    async function finishTurn() {
       const onUserMessagePersisted = () => {};
       const { sm } = createGuard({ contextWindowTokens: 16_000, onUserMessagePersisted });
+      await sm.appendMessageAsync(makeUserMessage("Synthetic retained history", 1));
+      const history = sm.getBranch().map((entry) => new WeakRef(entry));
+      expect(sm.getHistoryGuardPressure({ maxBytes: 1_000_000, maxEvents: 100 })).toEqual({
+        shouldCompact: false,
+        historyDropped: false,
+      });
       sm.clearTranscriptRunCallbacks?.();
       const release = () => sm[sessionManagerReleaseTranscript]();
       release();
-      return { sm, callback: new WeakRef(onUserMessagePersisted), caller: new WeakRef(release) };
+      return {
+        sm,
+        history,
+        callback: new WeakRef(onUserMessagePersisted),
+        caller: new WeakRef(release),
+      };
     }
 
-    const { sm, callback, caller } = finishTurn();
-    await expectCollected(callback, caller);
+    const { sm, history, callback, caller } = await finishTurn();
+    await expectCollected(...history, callback, caller);
     expect(() => sm.getBranch()).toThrow(
       "Session transcript view was released when its turn ended",
     );

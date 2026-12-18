@@ -403,6 +403,7 @@ type PromptContextAttempt = Pick<
   | "internalEvents"
   | "fallbackActive"
   | "runtimeContextFragments"
+  | "sessionForkRequest"
   | "sessionId"
   | "sessionKey"
   | "sessionTarget"
@@ -542,7 +543,9 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       : undefined;
   const systemPromptForHook = input.systemPromptText;
   const runtimeFacts =
-    input.isRawModelRun || attempt.operation === "settled-tool-finalization"
+    input.isRawModelRun ||
+    attempt.operation === "settled-tool-finalization" ||
+    attempt.sessionForkRequest?.cachedReply
       ? []
       : await buildRuntimeFactsContext({
           capabilityToolNames: input.capabilityToolNames,

@@ -1544,7 +1544,6 @@
 ["src/agents/models-config.applies-config-env-vars.test.ts","../plugins/provider-runtime.js","09440e87e325465c77eb24f8fdfea896cb415b82a29dc332cc25ee0e908ff8c9",1]
 ["src/agents/models-config.applies-config-env-vars.test.ts","./model-auth-env-vars.js","42954bf8279db0e46138f0fd8af006df3f0844dc765373d3a8223a970b9f48e6",1]
 ["src/agents/models-config.applies-config-env-vars.test.ts","./provider-auth-aliases.js","be72f702ac6a4c1b18325c45cef6f2defb365aa88a651542268764587618b48c",1]
-["src/agents/models-config.fixture-lifecycle.test.ts","../config/config.js","28fdc0778ffcaecb6fcbb18cd66aeacbfa5e3ca38f7551cb8ff6c1eac1cf70f0",1]
 ["src/agents/models-config.fixture-lifecycle.test.ts","../plugin-sdk/test-helpers/temp-home.js","f37abc3fa43615e9f0f6b32f24e5a99d3f1dd6468e129a20d37a582cfbfcf409",1]
 ["src/agents/models-config.fixture-lifecycle.test.ts","../plugins/loader.test-fixtures.js","73f0e05200febd0082b5f83df4f06dda10e0afbdeb8d3e9c9288f3eede4ecf9d",1]
 ["src/agents/models-config.fixture-lifecycle.test.ts","./models-config-state.test-support.js","3f0d70ea24c6dfe13aef5a233d3ae3cacdee4c45d2812df02b7d83360468e0e8",1]

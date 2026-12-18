@@ -2927,7 +2927,7 @@ describe("ci workflow guards", () => {
     (frozenTarget) => {
       const job = readCiWorkflow().jobs["checks-node-compat"];
       const setup = requiredWorkflowStep(job.steps, "Setup Node environment");
-      expect(setup.with["node-version"]).toBe("24.22.1");
+      expect(setup.with["node-version"]).toBe("24.24.0");
       const step = job.steps.at(-1);
       expect(step.env.CI_COMPAT_FROZEN_TARGET).toBe("${{ needs.preflight.outputs.frozen_target }}");
       const root = tempDirs.make("openclaw-node-compat-commands-");
