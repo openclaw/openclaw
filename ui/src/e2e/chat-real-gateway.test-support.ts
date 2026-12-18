@@ -91,7 +91,7 @@ export function createChatGatewayFixture(instance: () => OpenClawTestInstance) {
         await client?.stopAndWait();
       },
     },
-    getClient() {
+    getClient: () => {
       if (!client) {
         throw new Error("Gateway fixture client is not connected");
       }
