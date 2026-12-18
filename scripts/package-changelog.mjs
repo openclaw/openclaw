@@ -40,15 +40,15 @@ function assertReleaseBody(section, version) {
     .slice(1)
     .join("\n")
     .replace(/<!--[\s\S]*?(?:-->|$)/gu, " ")
+    .replace(/^[ \t]*(?:(?:>|[-*+]|\d+[.)])(?:[ \t]+|$))+/gmu, "")
     .replace(
       /^ {0,3}\[(?:\\.|[^[\]\\])+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<[^>\n]*>|\S+)(?:[ \t]*(?:\r?\n[ \t]*)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*$/gmu,
       " ",
     )
     .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*?)?\s*\/?>/giu, " ");
-  const hasBody = splitLines(body).some((line) => {
-    const text = line.trim().replace(/^(?:(?:>|[-*+]|\d+[.)])(?:\s+|$))+/u, "");
-    return text !== "" && !/^#{1,6}(?:\s|$)/u.test(text);
-  });
+  const hasBody = splitLines(body).some(
+    (line) => line.trim() && !/^#{1,6}(?:\s|$)/u.test(line.trim()),
+  );
   if (!hasBody) {
     throw new Error(`Packaged changelog section for ${version} has no release notes.`);
   }
