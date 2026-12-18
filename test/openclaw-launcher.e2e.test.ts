@@ -383,7 +383,14 @@ describe("openclaw launcher", () => {
       const nodePath = path.join(home, ".openclaw/tools/cli-node/tools/node/bin/node");
       if (params.cached) {
         await fs.mkdir(path.dirname(nodePath), { recursive: true });
-        await fs.symlink(testNodeExecPath, nodePath);
+        await fs.symlink(testNodeExecPath, `${nodePath}.real`);
+        await fs.writeFile(
+          nodePath,
+          `#!/bin/sh
+exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.versions,"node",{value:"26.15.1"})' "$@"
+`,
+          { mode: 0o755 },
+        );
       }
       const installLog = path.join(root, "installer.json");
       const preload = path.join(root, "legacy-node.mjs");
@@ -494,13 +501,14 @@ describe("openclaw launcher", () => {
     );
 
     it.each([
-      { compileCache: false, args: ["status", "--json"] },
-      { compileCache: true, args: ["status", "--json"] },
-      { compileCache: false, args: ["status"] },
+      { version: "24.21.0", compileCache: false, args: ["status", "--json"] },
+      { version: "24.21.0", compileCache: true, args: ["status", "--json"] },
+      { version: "24.21.0", compileCache: false, args: ["status"] },
+      { version: "26.15.0", compileCache: false, args: ["status", "--json"] },
     ])(
-      "warns once on stderr without installing for a certificate-only gap ($args, cache=$compileCache)",
-      async ({ compileCache, args }) => {
-        const fixture = await prepareRecovery({ version: "24.21.0" });
+      "warns once on stderr without installing on $version ($args, cache=$compileCache)",
+      async ({ version, compileCache, args }) => {
+        const fixture = await prepareRecovery({ version });
         await writeEntry(`
         const { emitNodeSecurityWarning } = await import("../node-version.mjs");
         emitNodeSecurityWarning?.(process.versions.node);
@@ -518,7 +526,7 @@ describe("openclaw launcher", () => {
         expect(result.status, result.stderr).toBe(0);
         expect(JSON.parse(result.stdout)).toEqual({ started: true });
         expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
-        expect(result.stderr).toContain("eMudhra");
+        expect(result.stderr).toContain(version === "26.15.0" ? "CVE-2026-143945" : "eMudhra");
         expect(result.stderr).toContain("24.22.1+");
         expect(result.stderr).toContain("26.15.1+");
         expect(result.stderr).not.toContain("Update NodeJS:");
