@@ -77,7 +77,13 @@ openclaw sessions export-trajectories --agent main --output-dir ./trace-archive 
 
 `--raw` exports runtime events as stored, not the redacted support bundle or the full transcript. Files can contain prompts, tool results, and other private data. Use a private output directory and restrict access to any copies. The command writes a Zstandard-compressed JSONL file and checksum manifest for each run. It does not upload files or save your upload checkpoint.
 
-Pass the returned cursor to `--after` to resume. `--limit-runs` and `--max-logical-bytes` bound each invocation. Keep the last acknowledged cursor if export or upload fails, and retry the same range. Only advance past a contiguous prefix of runs whose uploads and checksums you have verified.
+Use `--list --raw` to check which whole runs are pending without writing artifacts or recording an acknowledgment. The JSON includes private session and run IDs, sequence numbers, and cursors. It omits event contents and session keys. The list covers both SQLite and trajectory logs. Limit the page with `--limit-runs` and resume with `--after`. A listing is not proof of export. Verify the files before acknowledging any cursor.
+
+```bash
+openclaw sessions export-trajectories --agent main --list --raw --limit-runs 32 --json
+```
+
+Pass the returned export cursor to `--after` to resume. `--limit-runs` and `--max-logical-bytes` bound each invocation. Keep the last acknowledged cursor if export or upload fails, and retry the same range. Only advance past a contiguous prefix of runs whose uploads and checksums you have verified.
 
 ```bash
 openclaw sessions export-trajectories --agent main --ack "<cursor>" --json

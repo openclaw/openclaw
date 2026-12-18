@@ -344,12 +344,13 @@ need to reconnect.
 
 ## Channel identity links
 
-An administrator can attest that a stable channel sender belongs to an existing Gateway profile. The link includes the channel, the configured channel account, and the sender's native ID. Display names, usernames, and `session.identityLinks` do not establish this association.
+With token or password access, create a person without signing them in or linking a channel. Names can repeat. Use the returned `profileId` with `users.linkChannelIdentity`. Display names, usernames, and `session.identityLinks` never establish identity.
 
-All three Gateway methods require `operator.admin`:
+These methods require `operator.admin`:
 
 | Method                        | Parameters              | Result                                    |
 | ----------------------------- | ----------------------- | ----------------------------------------- |
+| `users.create`                | `displayName`           | New `profileId`                           |
 | `users.linkChannelIdentity`   | `profileId`, `identity` | The primary profile ID and saved identity |
 | `users.listChannelIdentities` | `profileId`             | `links` for that profile                  |
 | `users.unlinkChannelIdentity` | `profileId`, `identity` | `removed`                                 |

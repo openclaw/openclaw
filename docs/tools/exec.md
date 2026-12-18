@@ -40,6 +40,8 @@ This policy does not apply to sandbox backends (they keep their own limits), rem
 
 When a Linux Gateway service delegates CPU, I/O, and memory controllers, ordinary Gateway-hosted commands run below a shared I/O ceiling that protects the Gateway database. Commands with the same session key share a child ceiling of half that bandwidth and IOPS budget; commands without a session key share one separate ceiling. Cancellation and memory enforcement still target only the owned command tree. Startup reports unavailable delegation with Doctor guidance.
 
+On a state filesystem without a block device (such as ZFS), only the I/O ceiling is skipped, with a startup warning; CPU weighting and memory protection still apply.
+
 Linux host command processes and their descendants receive `RLIMIT_CORE=0`. Host execution requires `prlimit` from util-linux in a trusted system directory (including the NixOS system profile). Docker sandboxes default to `core=0` through `docker.ulimits`; an explicit configured core limit wins. Durable commands get the same zero limit on Linux and macOS. Cores piped to a collector follow the collector's policy.
 
 ## Parameters
