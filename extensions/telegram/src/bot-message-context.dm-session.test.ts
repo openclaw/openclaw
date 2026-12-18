@@ -552,8 +552,9 @@ describe("Telegram recorded session destinations", () => {
       const tokenFile = harness.state.path("bot-token");
       const setToken = (token: string) => writeFileSync(tokenFile, token, { mode: 0o600 });
       setToken("123456:first");
-      cfg.channels!.telegram!.tokenFile = tokenFile;
-      cfg.channels!.telegram!.allowFrom = [String(from.id)];
+      const telegram = cfg.channels!.telegram!;
+      telegram.tokenFile = tokenFile;
+      telegram.allowFrom = [String(from.id)];
       const native = kind === "command";
       cfg.commands = { native, text: true };
       const bot = await createBot(native, true, cfg, true);
@@ -582,6 +583,17 @@ describe("Telegram recorded session destinations", () => {
       expect(send).not.toHaveBeenCalled();
 
       setToken("123456:renewed");
+      const root = telegram.apiRoot;
+      expect(root).toBeDefined();
+      telegram.apiRoot = `${root}/test`;
+      publishTelegramTestConfig(cfg);
+      await deliver();
+      expect(inspect).not.toHaveBeenCalled();
+      expect(harness.replySpy).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+
+      telegram.apiRoot = `${root}/`;
+      publishTelegramTestConfig(cfg);
       await deliver();
       expect(inspect).toHaveBeenCalled();
       if (native) {

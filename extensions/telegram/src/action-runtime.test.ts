@@ -342,7 +342,18 @@ describe("Telegram registered action authority and input contracts", () => {
   };
 
   const admin = { accountId: "default", gatewayClientScopes: ["operator.admin"] };
-  const deletion = { to: "-1001:topic:77", confirmDelete: "default:-1001:topic:77" };
+  const endpointId = () =>
+    sha256Hex(new URL(cfg.channels!.telegram!.apiRoot!.replace(/\/+$/u, "") + "/").href).slice(
+      0,
+      32,
+    );
+  const confirmed = (address: string) => `${address}:api:${endpointId()}`;
+  const deletion = {
+    to: "-1001:topic:77",
+    get confirmDelete() {
+      return confirmed("default:-1001:topic:77");
+    },
+  };
   it("requires its own switch and direct administrator confirmation of exactly one eligible topic", async () => {
     cfg.channels!.telegram!.actions = { manageForumTopics: true, deleteMessage: true };
     await expect(invoke("thread-delete", deletion, admin)).rejects.toThrow(/deleteForumTopic/);
@@ -354,13 +365,13 @@ describe("Telegram registered action authority and input contracts", () => {
       await expect(invoke("thread-delete", deletion, context)).rejects.toThrow(/administrator/);
     }
     for (const change of [
-      { to: "-1001:topic:1", confirmDelete: "default:-1001:topic:1" },
+      { to: "-1001:topic:1", confirmDelete: confirmed("default:-1001:topic:1") },
       { to: "-1001:direct-topic:77" },
       { to: "-1001" },
       { chatId: "-1002" },
       { message_thread_id: 78 },
       { thread_id: 78 },
-      { confirmDelete: "other:-1001:topic:77" },
+      { confirmDelete: confirmed("other:-1001:topic:77") },
       { to: "-1001:topic:78" },
       { confirmDelete: undefined },
     ]) {
@@ -456,7 +467,12 @@ describe("Telegram registered action authority and input contracts", () => {
     };
     const key = (id: number) => privateDeletionKey(accountId, id, 123456);
     const progress = openTelegramTopicProgress();
-    await progress.register(key(77), { cleanup: { accountId, cache: [] } });
+    const cache = await observeTelegramTopicForDeletion(
+      "456",
+      77,
+      resolveTelegramTopicNameCacheScope({ cfg, accountId }),
+    );
+    await progress.register(key(77), { cleanup: { accountId, cache, bindings: [] } });
     await progress.register(key(78), { retainedBinding: true });
     await progress.register(privateDeletionKey(accountId, 79, 654321), true);
     const history = interruptTopicHistoryScan();
@@ -593,6 +609,7 @@ describe("Telegram registered action authority and input contracts", () => {
         throwOnError: true,
         binding: {
           accountId,
+          topicEndpoint: endpointId(),
           conversationId: deletion.to,
           targetKind: "subagent",
           targetSessionKey,
@@ -618,7 +635,7 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(await other.touchConversation(deletion.to)).toBeNull();
       const retry = await invoke(
         "thread-delete",
-        { to: deletion.to, confirmDelete: "other:" + deletion.to },
+        { to: deletion.to, confirmDelete: confirmed("other:" + deletion.to) },
         { ...admin, accountId: "other" },
       );
       expect(retry.details).toMatchObject({
@@ -685,6 +702,7 @@ describe("Telegram registered action authority and input contracts", () => {
           throwOnError: true,
           binding: {
             accountId: owner,
+            topicEndpoint: endpointId(),
             conversationId,
             targetKind: "subagent",
             targetSessionKey: "agent:main:subagent:task",
@@ -794,7 +812,9 @@ describe("Telegram registered action authority and input contracts", () => {
             options.namespace.startsWith("telegram.topic-name-cache.") &&
             ++writes === failedWrite
           ) {
-            vi.spyOn(store, "delete").mockRejectedValueOnce(new Error("cache unavailable"));
+            vi.spyOn(store, "compareAndApply").mockRejectedValueOnce(
+              new Error("cache unavailable"),
+            );
           }
           return store;
         });
@@ -857,6 +877,7 @@ describe("Telegram registered action authority and input contracts", () => {
           accountId,
           conversationId,
           botUserId,
+          topicEndpoint: endpointId(),
           targetKind: "session",
           targetSessionKey: "agent:main:main",
           boundAt,
@@ -868,7 +889,7 @@ describe("Telegram registered action authority and input contracts", () => {
     const remove = () =>
       invoke(
         "thread-delete",
-        { to: conversationId, confirmDelete: "default:bot:123456:456:topic:77" },
+        { to: conversationId, confirmDelete: confirmed("default:bot:123456:456:topic:77") },
         admin,
       );
     const now = Date.now();
@@ -989,7 +1010,7 @@ describe("Telegram registered action authority and input contracts", () => {
         targetSessionKey: "agent:main:main",
         boundAt: Date.now(),
         lastActivityAt: Date.now(),
-        ...(origin === "previous bot" ? { botUserId: 123456 } : {}),
+        ...(origin === "previous bot" ? { botUserId: 123456, topicEndpoint: endpointId() } : {}),
       };
       await persistBindingMutation({
         runtime,
@@ -1012,7 +1033,10 @@ describe("Telegram registered action authority and input contracts", () => {
         const remove = () =>
           invoke(
             "thread-delete",
-            { to: conversationId, confirmDelete: `default:bot:${botUserId}:456:topic:77` },
+            {
+              to: conversationId,
+              confirmDelete: confirmed(`default:bot:${botUserId}:456:topic:77`),
+            },
             admin,
           );
         const result = (await remove()).details;
@@ -1097,7 +1121,7 @@ describe("Telegram registered action authority and input contracts", () => {
         "thread-delete",
         {
           to: "456:topic:77",
-          confirmDelete: "default:bot:123456:456:topic:77",
+          confirmDelete: confirmed("default:bot:123456:456:topic:77"),
         },
         admin,
       );
@@ -1166,7 +1190,12 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(current?.botUserId).toBeUndefined();
       expect.soft(await read("654321:new")).toBeUndefined();
       const other = scopeFor("654321:new");
-      await forgetTelegramTopic("456", 77, await observeTelegramTopicForDeletion("456", 77, other));
+      await forgetTelegramTopic(
+        "456",
+        77,
+        await observeTelegramTopicForDeletion("456", 77, other),
+        other.topicEndpoint,
+      );
       resetTelegramTopicNameCacheForTest();
       expect.soft(await read("123456:again")).toEqual(current);
       if (deleted) {
@@ -1174,6 +1203,7 @@ describe("Telegram registered action authority and input contracts", () => {
           "456",
           77,
           await observeTelegramTopicForDeletion("456", 77, scope),
+          scope.topicEndpoint,
         );
         resetTelegramTopicNameCacheForTest();
         expect(await read("123456:again")).toBeUndefined();
@@ -1215,7 +1245,7 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(await list()).toMatchObject([{ id: "456:topic:77", name: old.name }]);
       const privateDeletion = await invoke(
         "thread-delete",
-        { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
+        { to: "456:topic:77", confirmDelete: confirmed("default:bot:123456:456:topic:77") },
         admin,
       );
       expect(privateDeletion.details).toMatchObject({ deleted: true });
@@ -1330,7 +1360,7 @@ describe("Telegram registered action authority and input contracts", () => {
     const remove = () =>
       invoke(
         "thread-delete",
-        { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
+        { to: "456:topic:77", confirmDelete: confirmed("default:bot:123456:456:topic:77") },
         admin,
       );
     const open = stateApi.openKeyedStoreV2.bind(stateApi);
@@ -1440,7 +1470,7 @@ describe("Telegram registered action authority and input contracts", () => {
     });
     expect(listing.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
     expect(await record(123456, 902)).toBe(true);
-    await forgetTelegramTopic("456", 77, captured);
+    await forgetTelegramTopic("456", 77, captured, original.topicEndpoint);
     resetTelegramTopicNameCacheForTest();
     expect(await snapshot()).toEqual(fresh);
     expect(requests).toEqual([]);
@@ -1484,7 +1514,14 @@ describe("Telegram registered action authority and input contracts", () => {
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
     await recordTopicCreation("-1001", 77, { name: "Old label" }, scope, "inbound");
     await openTelegramTopicProgress().register(key, {
-      cleanup: { accountId: "default", cache: [] },
+      cleanup: {
+        accountId: "default",
+        cache: await observeTelegramTopicForDeletion(
+          "-1001",
+          77,
+          resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" }),
+        ),
+      },
     });
     resetTelegramTopicNameCacheForTest();
     expect(await listCurrentTopic(target)).toMatchObject({ scope: "current", threads: [] });
@@ -1497,6 +1534,126 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
+  it.each(["other endpoint", "unknown endpoint"] as const)(
+    "keeps saved forum metadata and bindings during deletion (%s)",
+    async (origin) => {
+      const telegram = cfg.channels!.telegram!;
+      const original = telegram.apiRoot;
+      const accountId = "default";
+      const runtime = getTelegramRuntime();
+      telegram.actions = { deleteForumTopic: true };
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      const older = origin === "unknown endpoint";
+      const savedScope = older ? scope.accountScope : scope;
+      await recordTopicCreation(
+        "-1001",
+        77,
+        { name: "Planning", creatorUserId: 111 },
+        savedScope,
+        "inbound",
+      );
+      const binding = {
+        accountId,
+        conversationId: deletion.to,
+        targetKind: "session" as const,
+        targetSessionKey: "agent:main:main",
+        boundAt: Date.now(),
+        lastActivityAt: Date.now(),
+        ...(older ? {} : { topicEndpoint: endpointId() }),
+      };
+      await persistBindingMutation({
+        runtime,
+        accountId,
+        persist: true,
+        reason: "bind",
+        throwOnError: true,
+        binding,
+      });
+      const copied = { ...deletion };
+      telegram.apiRoot = original + "/test";
+      const proxyScope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      if (!older) {
+        expect(await getTopicMetadata("-1001", 77, proxyScope)).toBeUndefined();
+      }
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -1001, type: "supergroup", is_forum: true }
+          : method === "getChatMember"
+            ? { status: "administrator", can_delete_messages: true }
+            : true;
+      await expect(invoke("thread-delete", copied, admin)).rejects.toThrow(
+        "--confirm-delete " + deletion.confirmDelete,
+      );
+      expect(requests).toEqual([]);
+      const result = await invoke("thread-delete", deletion, admin);
+      expect(result.details).toMatchObject({ deleted: true });
+      const retry = await invoke("thread-delete", deletion, admin);
+      expect(retry.details).toMatchObject({ alreadyDeleted: true });
+      for (const { details } of [result, retry]) {
+        if (older) {
+          expect(details).toMatchObject({
+            warning: expect.stringMatching(/verified endpoint.*before detaching/),
+          });
+        } else {
+          expect(details).not.toHaveProperty("warning");
+        }
+      }
+      resetTelegramTopicNameCacheForTest();
+      resetPluginStateStoreForTests();
+      expect(await loadBindingsFromStore(runtime, accountId)).toMatchObject([binding]);
+      const open = () =>
+        createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false });
+      const separate = await open();
+      try {
+        expect(separate.listBindings()).toEqual([]);
+      } finally {
+        await separate.stop();
+      }
+      telegram.apiRoot = original;
+      const restored = await open();
+      try {
+        expect(restored.getByConversationId(binding.conversationId)).toMatchObject(binding);
+        expect(await getTopicMetadata("-1001", 77, scope)).toMatchObject({
+          name: "Planning",
+          creatorUserId: 111,
+        });
+      } finally {
+        await restored.stop();
+      }
+      expect(requests.map((r) => r.method)).toEqual([
+        "getChat",
+        "getChatMember",
+        "deleteForumTopic",
+      ]);
+      expect(endpoints.every((url) => url.startsWith("/test/"))).toBe(true);
+    },
+  );
+
+  it("refuses to dispatch a second delete for a malformed saved receipt", async () => {
+    cfg.channels!.telegram!.actions = { deleteForumTopic: true };
+    const store = getTelegramRuntime().state.openKeyedStoreV2<unknown>({
+      namespace: "telegram.topic-discovery",
+      retention: "retained",
+    });
+    const key = forumDeletionKey("-1001", 77);
+    for (const invalid of [
+      false,
+      1,
+      { displayUntil: 1 },
+      { retainedBinding: false },
+      { retainedBinding: 1 },
+      { retainedBinding: "true" },
+      { cleanup: { accountId: "default", cache: [] } },
+    ]) {
+      await store.register(key, invalid);
+      await expect(invoke("thread-delete", deletion, admin)).rejects.toThrow(
+        /saved Telegram deletion record/,
+      );
+      expect(await store.lookup(key)).toEqual(invalid);
+    }
+    expect(requests).toEqual([]);
+  });
+
   it("checks a private deletion against the selected API root before replay", async () => {
     const telegram = cfg.channels!.telegram!;
     const original = telegram.apiRoot;
@@ -1505,8 +1662,10 @@ describe("Telegram registered action authority and input contracts", () => {
     telegram.direct = { "456": { topics: { "77": {} } } };
     fixture.responseFor = (method) => (method === "getChat" ? { id: 456, type: "private" } : true);
     const target = "456:topic:77";
-    const remove = () =>
-      invoke("thread-delete", { to: target, confirmDelete: `default:bot:123456:${target}` }, admin);
+    const current = () => confirmed(`default:bot:123456:${target}`);
+    const first = current();
+    const remove = (confirmDelete = first) =>
+      invoke("thread-delete", { to: target, confirmDelete }, admin);
     const check = async (visible: boolean) => {
       const accountId = "default";
       const peers = await listTelegramDirectoryPeersFromConfig({
@@ -1524,7 +1683,9 @@ describe("Telegram registered action authority and input contracts", () => {
     expect((await remove()).details).toMatchObject({ deleted: true });
     telegram.apiRoot = original + "/test";
     await check(true);
-    expect((await remove()).details).toMatchObject({ deleted: true });
+    await expect(remove()).rejects.toThrow("--confirm-delete " + current());
+    expect(requests.map((r) => r.method)).toEqual(["getChat", "deleteForumTopic"]);
+    expect((await remove(current())).details).toMatchObject({ deleted: true });
     await check(false);
     telegram.apiRoot = original + "/";
     expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
@@ -1577,7 +1738,7 @@ describe("Telegram registered action authority and input contracts", () => {
     telegram.direct = { "456": { topics: { "77": {} } } };
     fixture.responseFor = (method) => (method === "getChat" ? { id: 456, type: "private" } : true);
     const target = "456:topic:77";
-    const remove = (confirmDelete = `default:bot:123456:${target}`) =>
+    const remove = (confirmDelete = confirmed(`default:bot:123456:${target}`)) =>
       invoke("thread-delete", { to: target, confirmDelete }, admin);
     const check = async (visible: boolean) => {
       const accountId = "default";
@@ -1614,7 +1775,9 @@ describe("Telegram registered action authority and input contracts", () => {
     await check(true);
     await expect(remove()).rejects.toThrow(/--confirm-delete default:bot:654321:456:topic:77/);
     expect(requests.map((r) => r.method)).toEqual(["getChat", "deleteForumTopic"]);
-    expect((await remove(`default:bot:654321:${target}`)).details).toMatchObject({ deleted: true });
+    expect((await remove(confirmed(`default:bot:654321:${target}`))).details).toMatchObject({
+      deleted: true,
+    });
     await check(false);
     expect(requests.map((r) => r.method)).toEqual([
       "getChat",
@@ -1654,7 +1817,7 @@ describe("Telegram registered action authority and input contracts", () => {
       try {
         const result = await invoke(
           "thread-delete",
-          { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
+          { to: "456:topic:77", confirmDelete: confirmed("default:bot:123456:456:topic:77") },
           admin,
         );
         expect(result.details).toMatchObject({
@@ -1682,7 +1845,7 @@ describe("Telegram registered action authority and input contracts", () => {
     fixture.responseFor = (method) => (method === "getChat" ? { id: 456, type: "private" } : true);
     const result = await invoke(
       "thread-delete",
-      { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
+      { to: "456:topic:77", confirmDelete: confirmed("default:bot:123456:456:topic:77") },
       admin,
     );
     expect(result.details).toMatchObject({ deleted: true, chatId: "456", threadId: 77 });
@@ -2199,7 +2362,7 @@ describe("Telegram registered action authority and input contracts", () => {
       const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: agentId });
       await recordTopicCreation(chatId, 7, { name: "Invoices" }, scope, "inbound");
       const to = `${chatId}:topic:7`;
-      const confirmDelete = direct ? `staff:bot:654321:${to}` : `staff:${to}`;
+      const confirmDelete = confirmed(direct ? `staff:bot:654321:${to}` : `staff:${to}`);
       const remove = () => invoke("thread-delete", { to, confirmDelete }, { ...admin, accountId });
       const result = await remove();
       expect(result.details).toMatchObject({ deleted: true });
@@ -2232,7 +2395,7 @@ describe("Telegram registered action authority and input contracts", () => {
     cfg.channels!.telegram!.accounts!.staff = { botToken: "654321:staff" };
     const result = await invoke(
       "thread-delete",
-      { to: "456:topic:7", confirmDelete: "staff:bot:654321:456:topic:7" },
+      { to: "456:topic:7", confirmDelete: confirmed("staff:bot:654321:456:topic:7") },
       { ...admin, accountId },
     );
     expect(result.details).toMatchObject({ alreadyDeleted: true });

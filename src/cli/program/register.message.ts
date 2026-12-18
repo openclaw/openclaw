@@ -635,7 +635,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     "target",
   ]).option(
     "--confirm-delete <address>",
-    "Confirm permanent deletion, including every message, using the account and exact thread address",
+    "Confirm deletion of every message using the exact confirmation shown by the Gateway",
   );
 
   register(thread, "list", "List threads", "thread-list", [])

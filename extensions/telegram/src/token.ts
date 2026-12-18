@@ -13,7 +13,9 @@ import {
 } from "openclaw/plugin-sdk/secret-input";
 import { canResolveEnvSecretRefInReadOnlyPath } from "openclaw/plugin-sdk/secret-ref-readonly";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 type CredentialUnavailableDiagnostic = Extract<
@@ -162,7 +164,14 @@ export function isTelegramTopicBotCurrent(
   accountId: string,
   botUserId: number | undefined,
   explicitBotUserId?: number,
+  botApiEndpointId?: string,
 ) {
+  if (
+    botApiEndpointId !== undefined &&
+    botApiEndpointId !== telegramApiEndpointId(mergeTelegramAccountConfig(cfg, accountId).apiRoot)
+  ) {
+    return false;
+  }
   return (
     botUserId === undefined ||
     botUserId === (resolveTelegramAccountBotId(cfg, accountId, "inspect") ?? explicitBotUserId)
