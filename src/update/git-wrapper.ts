@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { ignoreMissingPath } from "../infra/errno.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { readRegularFile } from "../infra/fs-safe.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
@@ -46,7 +46,12 @@ export async function retireStandaloneGitWrapper(params: {
     let stat;
     let contents: string;
     try {
-      stat = await fs.lstat(wrapperPath, { bigint: true }).catch(ignoreMissingPath);
+      stat = await fs.lstat(wrapperPath, { bigint: true }).catch((error: unknown) => {
+        if (isMissingPathError(error)) {
+          return undefined;
+        }
+        throw error;
+      });
       if (
         !stat ||
         !stat.isFile() ||
