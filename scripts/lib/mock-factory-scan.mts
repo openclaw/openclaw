@@ -310,12 +310,17 @@ function factoryIdentityNodes(
   return nodes;
 }
 
-function isVitestReceiver(receiver: ts.Identifier, names: ReadonlySet<string>) {
+function isVitestReceiver(
+  receiver: ts.Identifier,
+  names: ReadonlySet<string>,
+  writes: ReadonlyMap<ts.Node, readonly ts.Node[]>,
+) {
   const declaration = binding(receiver.text, receiver);
   if (!declaration) {
     return names.has(receiver.text);
   }
   if (
+    writes.has(declaration) ||
     !ts.isVariableDeclaration(declaration) ||
     !ts.isObjectBindingPattern(declaration.name) ||
     !declaration.initializer
@@ -332,13 +337,11 @@ function isVitestReceiver(receiver: ts.Identifier, names: ReadonlySet<string>) {
     imported.expression.kind === ts.SyntaxKind.ImportKeyword &&
     moduleSpecifier(imported) === "vitest" &&
     declaration.name.elements.some((element) => {
+      if (!element.name || !ts.isIdentifier(element.name) || element.name.text !== receiver.text) {
+        return false;
+      }
       const key = element.propertyName ?? element.name;
-      return (
-        ts.isIdentifier(element.name) &&
-        element.name.text === receiver.text &&
-        ts.isIdentifier(key) &&
-        (key.text === "vi" || key.text === "vitest")
-      );
+      return ts.isIdentifier(key) && (key.text === "vi" || key.text === "vitest");
     })
   );
 }
@@ -409,7 +412,7 @@ function preservesRealModule(
     return (
       ts.isPropertyAccessExpression(callee) &&
       ts.isIdentifier(callee.expression) &&
-      isVitestReceiver(callee.expression, viNames) &&
+      isVitestReceiver(callee.expression, viNames, writes) &&
       callee.name.text === "importActual" &&
       sameModule(node.arguments[0])
     );
@@ -523,7 +526,7 @@ export function scanClosedMockFactories(
       ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) &&
       ["mock", "doMock"].includes(node.expression.name.text) &&
-      isVitestReceiver(node.expression.expression, viNames)
+      isVitestReceiver(node.expression.expression, viNames, writes)
     ) {
       const specifier = moduleSpecifier(node.arguments[0]);
       const factory = node.arguments[1];

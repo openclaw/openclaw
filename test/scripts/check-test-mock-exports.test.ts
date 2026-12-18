@@ -40,6 +40,7 @@ describe("first-party mock export ratchet", () => {
         'vi.mock("./value.js", async original => { if (flag) return; return {...await original()}; });',
         'vi.mock("./value.js", async original => {const actual=await original(); if (flag) return {...actual}; return {read: vi.fn()};});',
         'import { vi as mocker } from "vitest"; mocker.mock("./value.js", () => ({}));',
+        'let { vi: loader } = await import("vitest"); loader = fake; vi.doMock("./value.js", async () => loader.importActual("./value.js"));',
         'const { vi } = await import("vitest"); vi.doMock("./value.js", () => ({}));',
         'const { vi: mocker } = await import("vitest"); mocker.mock("./value.js", () => ({}));',
       ].map((source): [string, number] => [source, 1]),
