@@ -493,6 +493,8 @@ Changed compiler planning queries each config's complete file membership with `-
 
 When shared SDK declarations are enabled, explicitly selected core-only lint rows skip SDK restoration. Selected extension consumers restore this run's SDK; unselected legacy rows retain their existing cache restoration.
 
+Scheduled GitHub runs restore the SDK cache after core lint. Stripe 1 publishes its validated SDK before extension lint, so later consumers can reuse it without another job or a dependency wait. See [SDK publication](/ci/pipeline).
+
 Central lint also skips the SDK cache when the check planner assigns it no extension work. A retained extension tail, missing planner metadata, or a frozen or compatibility target keeps the existing restore path.
 
 The extension package boundary row has a 40-minute job budget for SDK preparation,

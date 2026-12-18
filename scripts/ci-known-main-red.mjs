@@ -16,7 +16,10 @@ function staticCheck(jobName, stepName, requireComplete = false) {
   if (
     requireComplete &&
     !(
-      (/^check-lint-core-\d+$/u.test(jobName) && stepName === "Run hosted core lint stripe") ||
+      (/^check-lint-core-\d+$/u.test(jobName) &&
+        ["Run hosted core lint stripe", "Run scheduled core lint before SDK restore"].includes(
+          stepName,
+        )) ||
       (/^check-lint-extensions-\d+$/u.test(jobName) &&
         stepName === "Run hosted extension lint stripe")
     )
@@ -26,7 +29,11 @@ function staticCheck(jobName, stepName, requireComplete = false) {
   if (
     (jobName === "check-lint" && ["Run check shard", "Run changed lint"].includes(stepName)) ||
     (/^check-lint-core-\d+$/u.test(jobName) &&
-      ["Run hosted core lint stripe", "Run changed lint"].includes(stepName)) ||
+      [
+        "Run hosted core lint stripe",
+        "Run scheduled core lint before SDK restore",
+        "Run changed lint",
+      ].includes(stepName)) ||
     (/^check-lint-extensions-\d+$/u.test(jobName) &&
       ["Run hosted extension lint stripe", "Run changed lint"].includes(stepName))
   ) {
@@ -182,7 +189,19 @@ async function jobFailures(api, job, requireComplete = true) {
     return [];
   }
   const failed = job.steps.filter((step) => step.conclusion === "failure");
-  if (failed.length !== 1) {
+  if (
+    failed.length !== 1 &&
+    !(
+      failed.length === 2 &&
+      /^check-lint-core-\d+$/u.test(job.name) &&
+      new Set(failed.map((step) => step.name)).size === 2 &&
+      failed.every((step) =>
+        ["Run hosted core lint stripe", "Run scheduled core lint before SDK restore"].includes(
+          step.name,
+        ),
+      )
+    )
+  ) {
     return [];
   }
   const nodeTest = failed[0].name === "Run Node test shard" && job.name.startsWith("checks-node-");
@@ -191,9 +210,21 @@ async function jobFailures(api, job, requireComplete = true) {
     return [];
   }
   const log = await api(`/actions/jobs/${job.id}/logs`, true);
+  const splitLint =
+    /^check-lint-core-\d+$/u.test(job.name) &&
+    job.steps.some(
+      (step) =>
+        step.name === "Run scheduled core lint before SDK restore" &&
+        ["success", "failure"].includes(step.conclusion),
+    );
   return nodeTest
     ? parseNodeFailureReport(log, requireComplete)
-    : parseStaticFailureReport(log, kind, requireComplete);
+    : parseStaticFailureReport(
+        log,
+        kind,
+        requireComplete,
+        splitLint ? { steps: 2, failures: failed.length } : undefined,
+      );
 }
 
 export async function readCiRunJobs(options, run) {

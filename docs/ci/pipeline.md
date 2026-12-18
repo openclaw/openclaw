@@ -1246,8 +1246,12 @@ It no longer packs or uploads the unused `dist-runtime-build` and
 they do not wait for SDK declarations, the Control UI build, or artifact checks.
 Diagnostic and proof uploads remain available.
 
-Hosted Linux SDK declarations are published by the existing full main lint stripe 1,
-after lint succeeds. Hybrid uses its plugin-lint row; the GitHub profile uses its
+Hosted Linux SDK declarations are published by the existing full main lint stripe 1.
+Scheduled GitHub runs check core lint before restoring SDK declarations, and stripe 1
+publishes its validated SDK before extension lint. Other stripes can then restore
+the current cache without waiting for another job. Exact cache hits skip the extra
+publisher preparation. Other events retain publication after lint succeeds.
+Hybrid uses its plugin-lint row; the GitHub profile uses its
 core row that also checks plugin stripe 1. Both use the workflow's pinned Node
 runtime and preserve the restore archive's path contract for the prepared SDK
 and its validated receipt. The warmer keeps

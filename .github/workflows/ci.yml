@@ -4431,6 +4431,8 @@ jobs:
     if: ${{ !cancelled() && (needs.preflight.outputs.run_check_plan != 'true' || needs.check-plan.outputs.check_matrix != '') && (needs.preflight.outputs.run_check == 'true' && (needs.preflight.outputs.run_check_plan == 'true' && needs.check-plan.outputs.run_lint_core || needs.preflight.outputs.run_lint_core) == 'true' && (needs.preflight.outputs.runner_profile == 'github' || needs.preflight.outputs.runner_profile == 'hybrid') && (needs.preflight.outputs.frozen_target != 'true' || needs.preflight.outputs.hosted_runner_profile_contract == 'true')) }}
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((contains(fromJSON('["hybrid","runson"]'), (needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.qualification_runner_backend || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend))) || (contains(fromJSON('["","blacksmith"]'), (needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.qualification_runner_backend || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend))) && github.event_name != 'workflow_dispatch')) && github.run_attempt == 1 && github.repository == 'openclaw/openclaw' && (github.event_name != 'workflow_dispatch' || needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.node_runner_backend == 'runson') && needs.preflight.outputs.frozen_target != 'true' && (((needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.qualification_runner_backend || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) != 'runson' || (needs.preflight.outputs.runner_profile == 'hybrid' && matrix.stripe == 1)) && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || 'ubuntu-24.04'))) || ((contains(fromJSON('["hybrid","runson"]'), (needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.qualification_runner_backend || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend))) || (contains(fromJSON('["","blacksmith"]'), (needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.qualification_runner_backend || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend))) && github.event_name != 'workflow_dispatch')) && github.run_attempt == 1 && github.repository == 'openclaw/openclaw' && (github.event_name != 'workflow_dispatch' || needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.node_runner_backend == 'runson') && needs.preflight.outputs.frozen_target != 'true' && (((needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.qualification_runner_backend || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) != 'runson' || (needs.preflight.outputs.runner_profile == 'hybrid' && matrix.stripe == 1)) && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || 'ubuntu-24.04') }}
     timeout-minutes: ${{ needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 25 || 15 }}
+    env:
+      EARLY_SDK_PUBLICATION: ${{ github.repository == 'openclaw/openclaw' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && needs.preflight.outputs.runner_profile == 'github' && needs.preflight.outputs.cache_mode != 'off' && needs.preflight.outputs.candidate_trust == 'main' && needs.preflight.outputs.cache_write_allowed == 'true' && needs.preflight.outputs.frozen_target != 'true' && needs.preflight.outputs.compatibility_target != 'true' && !inputs.release_gate && !matrix.lint_selection_json }}
     strategy:
       fail-fast: false
       max-parallel: 5
@@ -4448,6 +4450,19 @@ jobs:
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
 
+      - name: Run scheduled core lint before SDK restore
+        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && env.EARLY_SDK_PUBLICATION == 'true' }}
+        env:
+          CORE_STRIPE: ${{ matrix.stripe }}
+          OPENCLAW_LOCAL_CHECK: "0"
+          OPENCLAW_CI_STATIC_EVIDENCE: *static_evidence
+        run: |
+          set -euo pipefail
+          source .ci-harness/scripts/ci-static-step.sh oxlint
+          run_static_check node --import tsx scripts/run-oxlint-shards.mts \
+            --only=core --split-core --core-stripe="$CORE_STRIPE/5" --threads=1
+          finish_static_checks
+
       - name: Cache extension package boundary artifacts for hosted core lint
         id: sdk-boundary-cache
         if: (needs.preflight.outputs.shared_sdk_declarations != 'true' || (!matrix.lint_selection_json && matrix.requires_sdk_declarations != true)) && toJSON(matrix.requires_sdk_declarations) != 'false' && needs.preflight.outputs.cache_mode != 'off' && needs.preflight.outputs.runner_profile == 'github' && !inputs.release_gate
@@ -4462,6 +4477,27 @@ jobs:
           artifact-id: ${{ needs.check-extension-package-boundary.outputs.artifact_id }}
           artifact-attempt: ${{ needs.check-extension-package-boundary.outputs.artifact_attempt }}
 
+      - name: Prepare scheduled SDK publisher
+        id: prepare_scheduled_sdk
+        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && env.EARLY_SDK_PUBLICATION == 'true' && matrix.stripe == 1 && steps.sdk-boundary-cache.outputs.cache-hit != 'true' }}
+        env:
+          OPENCLAW_LOCAL_CHECK: "0"
+        run: node scripts/prepare-extension-package-boundary-artifacts.mts --mode=package-boundary
+
+      - name: Publish scheduled SDK before extension lint
+        if: success() && env.EARLY_SDK_PUBLICATION == 'true' && matrix.stripe == 1
+        continue-on-error: true
+        uses: *ci_sdk_declarations
+        with: &sdk_main_save_inputs
+          mode: save-main
+          cache-mode: ${{ needs.preflight.outputs.cache_mode }}
+          cache-hit: ${{ steps.sdk-boundary-cache.outputs.cache-hit }}
+          candidate-trust: ${{ needs.preflight.outputs.candidate_trust }}
+          cache-write-allowed: ${{ needs.preflight.outputs.cache_write_allowed }}
+          frozen-target: ${{ needs.preflight.outputs.frozen_target }}
+          compatibility-target: ${{ needs.preflight.outputs.compatibility_target }}
+          release-gate: ${{ inputs.release_gate }}
+
       - &changed_lint_step
         name: Run changed lint
         if: matrix.lint_selection_json
@@ -4473,7 +4509,7 @@ jobs:
         run: *run_changed_lint
 
       - name: Run hosted core lint stripe
-        if: ${{ !matrix.lint_selection_json }}
+        if: ${{ !cancelled() && steps.bun_setup.outcome == 'success' && !matrix.lint_selection_json && (success() || env.EARLY_SDK_PUBLICATION == 'true') && (env.EARLY_SDK_PUBLICATION != 'true' || steps.prepare_scheduled_sdk.outcome != 'failure') }}
         env:
           CORE_STRIPE: ${{ matrix.stripe }}
           FROZEN_TARGET: *frozen_target
@@ -4503,8 +4539,10 @@ jobs:
             fi
           fi
           for stripe in "${stripes[@]}"; do
-            run_static_check node --import tsx scripts/run-oxlint-shards.mts \
-              --only=core --split-core --core-stripe="$stripe/5" --threads=1
+            if [ "$EARLY_SDK_PUBLICATION" != "true" ]; then
+              run_static_check node --import tsx scripts/run-oxlint-shards.mts \
+                --only=core --split-core --core-stripe="$stripe/5" --threads=1
+            fi
             if [ "$RUNNER_PROFILE" = "github" ] && [ "$RELEASE_GATE" != "true" ] &&
               grep -q -- '--extension-stripe' scripts/run-oxlint-shards.mts 2>/dev/null; then
               run_static_check node --import tsx scripts/run-oxlint-shards.mts \
@@ -4525,18 +4563,10 @@ jobs:
 
       - &save_hosted_sdk_step
         name: Save hosted SDK boundary cache
-        if: success() && runner.environment == 'github-hosted' && matrix.stripe == 1 && !matrix.lint_selection_json
+        if: success() && runner.environment == 'github-hosted' && matrix.stripe == 1 && !matrix.lint_selection_json && env.EARLY_SDK_PUBLICATION != 'true'
         continue-on-error: true
         uses: *ci_sdk_declarations
-        with: &sdk_main_save_inputs
-          mode: save-main
-          cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          cache-hit: ${{ steps.sdk-boundary-cache.outputs.cache-hit }}
-          candidate-trust: ${{ needs.preflight.outputs.candidate_trust }}
-          cache-write-allowed: ${{ needs.preflight.outputs.cache_write_allowed }}
-          frozen-target: ${{ needs.preflight.outputs.frozen_target }}
-          compatibility-target: ${{ needs.preflight.outputs.compatibility_target }}
-          release-gate: ${{ inputs.release_gate }}
+        with: *sdk_main_save_inputs
 
   check-lint-hosted-extension-shard:
     permissions:

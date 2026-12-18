@@ -282,6 +282,60 @@ async function expectKnown(options: Parameters<typeof classify>[0], expected = f
 
 describe("main failure attribution", () => {
   it.each([
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    "compares split scheduled lint failures (core=%s, extensions=%s)",
+    async (coreFailed, extensionFailed) => {
+      const phase = (failed: boolean, id: string) => {
+        const log = failed
+          ? completeLintReport()
+          : staticReport("oxlint", "config/oxlint/typed.json", '{"diagnostics":[]}', 0);
+        return (failed ? log : log.replace(/^##\[error\].*$/mu, "")).replaceAll("batch", id);
+      };
+      const log = `${phase(coreFailed!, "core")}\n${phase(extensionFailed!, "extensions")}`;
+      const splitJob = {
+        ...job,
+        name: "check-lint-core-1",
+        steps: [
+          {
+            name: "Run scheduled core lint before SDK restore",
+            conclusion: coreFailed ? "failure" : "success",
+          },
+          {
+            name: "Run hosted core lint stripe",
+            conclusion: extensionFailed ? "failure" : "success",
+          },
+        ],
+      };
+      const classifier = failureClassifier({
+        mainJobs: [{ ...splitJob, id: 20 }],
+        mainReport: log,
+        prReport: log,
+      });
+      expect(await classifier.classifyJob(splitJob)).toMatchObject({ class: "pre-existing" });
+      for (const partial of [phase(coreFailed!, "core"), phase(extensionFailed!, "extensions")]) {
+        const incomplete = failureClassifier({
+          mainJobs: [{ ...splitJob, id: 20 }],
+          mainReport: partial,
+          prReport: partial,
+        });
+        expect(await incomplete.classifyJob(splitJob)).toMatchObject({ class: "unknown" });
+      }
+      expect(
+        await classifier.classifyJob({
+          ...splitJob,
+          steps: [
+            ...splitJob.steps,
+            { name: "Prepare scheduled SDK publisher", conclusion: "failure" },
+          ],
+        }),
+      ).toMatchObject({ class: "unknown" });
+    },
+  );
+
+  it.each([
     { conclusion: "success", mainSelected: true, expected: "unknown" },
     { conclusion: "failure", mainSelected: true, expected: "unknown" },
     { conclusion: "success", mainSelected: false, expected: "new" },

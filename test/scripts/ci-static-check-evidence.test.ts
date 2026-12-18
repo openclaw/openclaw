@@ -124,6 +124,38 @@ it.each(["tsgo", "oxlint"] as const)("accepts %s after the graph joins", (kind) 
   expectReport(log, kind, [kind === "tsgo" ? realTypeSignature : lintSignature]);
 });
 
+it.each([
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  "retains complete split lint evidence when core failure is %s and extension failure is %s",
+  (coreFailed, extensionFailed) => {
+    const phase = (failed: boolean, id: string) => {
+      const log = completeStaticLog("oxlint", (rows) => {
+        if (!failed) {
+          Object.assign(rows[0]!.data, { exitCode: 0, stdout: '{"diagnostics":[]}' });
+        }
+      }).replaceAll("batch", id);
+      return failed
+        ? log
+        : log.replace(/^.*##\[error\]Process completed with exit code 1\.\n/mu, "");
+    };
+    const log = phase(coreFailed!, "core") + "\n" + phase(extensionFailed!, "extensions");
+    expect(parseStaticFailureReport(log, "oxlint", true)).toEqual(
+      Array.from({ length: Number(coreFailed) + Number(extensionFailed) }, () => lintSignature),
+    );
+    for (const invalid of [
+      log.replace('"id":"core:1"', '"id":"core:0"'),
+      `${log}\n[ci-static:oxlint:leaf] {"version":1}`,
+      `${log}\n##[error]Process completed with exit code 137.`,
+      log.replaceAll("extensions", "core"),
+    ]) {
+      expect(parseStaticFailureReport(invalid, "oxlint", true)).toEqual([]);
+    }
+  },
+);
+
 it("preserves failure signatures beside valid lint phase timings", () => {
   const timing = "[oxlint:timing] id=batch:0 native_ms=123 parity_ms=45";
   const log = completeStaticLog("oxlint").replace("##[endgroup]", `##[endgroup]\n${timing}`);

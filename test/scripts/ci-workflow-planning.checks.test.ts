@@ -55,6 +55,145 @@ const {
 } = createCiWorkflowPlanningFixtures(afterEach, afterAll);
 
 describe("ci workflow guards", () => {
+  it("limits early SDK publication to writable current scheduled GitHub runs", () => {
+    const expression =
+      readCiWorkflow().jobs["check-lint-hosted-core-shard"].env.EARLY_SDK_PUBLICATION;
+    const outputs = {
+      runner_profile: "github",
+      candidate_trust: "main",
+      cache_write_allowed: "true",
+      cache_mode: "restore",
+      frozen_target: "false",
+      compatibility_target: "false",
+    };
+    const context = { ...planningContext("schedule", outputs), matrix: { stripe: 1 } };
+    expect(evaluateWorkflow(expression, context)).toBe(true);
+    for (const overrides of [
+      { eventName: "pull_request" },
+      { eventName: "workflow_dispatch" },
+      { repository: "example/openclaw" },
+      { releaseGate: true },
+      { matrix: { stripe: 1, lint_selection_json: "{}" } },
+    ] as const) {
+      expect(evaluateWorkflow(expression, { ...context, ...overrides })).toBe(false);
+    }
+    for (const overrides of [
+      { runner_profile: "hybrid" },
+      { candidate_trust: "fork" },
+      { cache_write_allowed: "false" },
+      { cache_mode: "off" },
+      { frozen_target: "true" },
+      { compatibility_target: "true" },
+    ]) {
+      expect(
+        evaluateWorkflow(expression, {
+          ...context,
+          preflightOutputs: { ...outputs, ...overrides },
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it.each([
+    [1, false],
+    [1, true],
+    [2, false],
+    [2, true],
+  ] as const)(
+    "shares scheduled SDK preparation after core stripe %s with cache hit %s",
+    (stripe, hit) => {
+      const job = readCiWorkflow().jobs["check-lint-hosted-core-shard"];
+      const root = tempDirs.make("scheduled-sdk-order-");
+      const calls = path.join(root, "calls");
+      mkdirSync(path.join(root, "bin"));
+      mkdirSync(path.join(root, "scripts"));
+      mkdirSync(path.join(root, ".ci-harness/scripts"), { recursive: true });
+      writeFileSync(path.join(root, "scripts/run-oxlint-shards.mts"), "--extension-stripe");
+      writeFileSync(
+        path.join(root, ".ci-harness/scripts/ci-static-step.sh"),
+        readTrackedText("scripts/ci-static-step.sh"),
+      );
+      writeExecutable(path.join(root, "bin/node"), [
+        "#!/bin/sh",
+        'case "$*" in',
+        '*--only=core*) echo core >> "$SDK_CALLS" ;;',
+        '*--only=extensions*) echo extensions >> "$SDK_CALLS" ;;',
+        '*prepare-extension-package-boundary-artifacts.mts*) echo prepare >> "$SDK_CALLS" ;;',
+        "*) exit 91 ;;",
+        "esac",
+      ]);
+      const context = {
+        ...planningContext("schedule", {
+          runner_profile: "github",
+          cache_mode: "restore",
+          candidate_trust: "main",
+          cache_write_allowed: "true",
+          frozen_target: "false",
+          compatibility_target: "false",
+        }),
+        matrix: { stripe },
+        steps: {
+          bun_setup: { outputs: {}, outcome: "success" },
+          prepare_scheduled_sdk: {
+            outputs: {},
+            outcome: stripe === 1 && !hit ? "success" : "skipped",
+          },
+          "sdk-boundary-cache": { outputs: { "cache-hit": String(hit) } },
+        },
+      } satisfies Parameters<typeof evaluateWorkflow>[1];
+      const env = Object.fromEntries(
+        Object.entries(job.env ?? {}).map(([key, value]) => [
+          key,
+          String(evaluateWorkflow(value, context)),
+        ]),
+      );
+      const names = new Set([
+        "Run scheduled core lint before SDK restore",
+        "Cache extension package boundary artifacts for hosted core lint",
+        "Prepare scheduled SDK publisher",
+        "Publish scheduled SDK before extension lint",
+        "Run hosted core lint stripe",
+        "Save hosted SDK boundary cache",
+      ]);
+      for (const step of job.steps as WorkflowStep[]) {
+        if (
+          !names.has(step.name ?? "") ||
+          (step.if && !evaluateWorkflowCondition(step.if, { ...context, env }))
+        ) {
+          continue;
+        }
+        if (typeof step.with?.mode === "string") {
+          writeFileSync(calls, `${step.with.mode}\n`, { flag: "a" });
+        } else if (step.run) {
+          const script = step.run.replace(/\$\{\{[\s\S]*?\}\}/gu, (value) =>
+            String(evaluateWorkflow(value, context)),
+          );
+          const result = runWorkflowShellScript(script, {
+            cwd: root,
+            env: {
+              ...process.env,
+              ...env,
+              PATH: path.join(root, "bin") + path.delimiter + process.env.PATH,
+              SDK_CALLS: calls,
+              CORE_STRIPE: String(stripe),
+              RUNNER_PROFILE: "github",
+              FROZEN_TARGET: "false",
+              RELEASE_GATE: "false",
+            },
+          });
+          expect(result.status, result.stderr).toBe(0);
+        }
+      }
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+        "core",
+        "restore-main",
+        ...(stripe === 1 && !hit ? ["prepare"] : []),
+        ...(stripe === 1 ? ["save-main"] : []),
+        "extensions",
+      ]);
+    },
+  );
+
   it.each(
     ["restore-main", "save-main", "publish-run", "restore-run"].flatMap((mode) =>
       ["restore", "off"].map((cacheMode) => ({ mode, cacheMode })),
@@ -427,7 +566,7 @@ describe("ci workflow guards", () => {
       hostedCoreJob.steps
         .filter((step: WorkflowStep) => step.with?.mode === "save-main")
         .map((step: WorkflowStep) => step.name),
-    ).toEqual(["Save hosted SDK boundary cache"]);
+    ).toEqual(["Publish scheduled SDK before extension lint", "Save hosted SDK boundary cache"]);
     const warmerBoundaryRestore = requiredWorkflowStep(
       warmer.jobs.warm.steps,
       "Restore native SDK boundary cache",

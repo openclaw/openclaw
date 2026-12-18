@@ -171,7 +171,7 @@ function logLines(log) {
     .map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/u, ""));
 }
 
-function completeReport(lines, kind) {
+function completeReport(lines, kind, allowSuccess = false) {
   const leaves = new Map();
   const groups = new Map();
   let step;
@@ -181,16 +181,16 @@ function completeReport(lines, kind) {
     }
     const frame = /^\[ci-static:(tsgo|oxlint):(leaf|completion|step)\] (.+)$/u.exec(line);
     if (!frame || frame[1] !== kind) {
-      return [];
+      return null;
     }
     let value;
     try {
       value = JSON.parse(frame[3]);
     } catch {
-      return [];
+      return null;
     }
     if (value?.version !== 1 || typeof value !== "object" || Array.isArray(value)) {
-      return [];
+      return null;
     }
     const keys = {
       leaf: ["version", "id", "config", "exitCode", "stdout", "stderr"],
@@ -198,38 +198,39 @@ function completeReport(lines, kind) {
       step: ["version", "groups"],
     }[frame[2]];
     if (Object.keys(value).some((key) => !keys.includes(key))) {
-      return [];
+      return null;
     }
     if (frame[2] === "step") {
       if (step || !Number.isSafeInteger(value.groups) || value.groups < 1 || value.groups > 800) {
-        return [];
+        return null;
       }
       step = { ...value, index };
       continue;
     }
     if (typeof value.id !== "string" || !/^[\w:-]{1,160}$/u.test(value.id)) {
-      return [];
+      return null;
     }
     const entries = frame[2] === "leaf" ? leaves : groups;
     if (entries.has(value.id)) {
-      return [];
+      return null;
     }
     entries.set(value.id, { ...value, index });
   }
   if (!step || groups.size !== step.groups || leaves.size === 0) {
-    return [];
+    return null;
   }
   const terminals = lines.flatMap((line, index) => {
     const match = /^##\[error\]Process completed with exit code (\d+)\.$/u.exec(line);
     return match ? [{ code: Number(match[1]), index }] : [];
   });
   if (
-    terminals.length !== 1 ||
-    ![1, 2].includes(terminals[0].code) ||
-    terminals[0].index <= step.index ||
-    lines.slice(step.index + 1, terminals[0].index).some((line) => line.trim() !== "")
+    (terminals.length !== 1 && !(allowSuccess && terminals.length === 0)) ||
+    (terminals.length === 1 &&
+      (![1, 2].includes(terminals[0].code) ||
+        terminals[0].index <= step.index ||
+        lines.slice(step.index + 1, terminals[0].index).some((line) => line.trim() !== "")))
   ) {
-    return [];
+    return null;
   }
   const covered = new Set();
   for (const group of groups.values()) {
@@ -242,7 +243,7 @@ function completeReport(lines, kind) {
       group.leaves.length !== group.planned ||
       group.index >= step.index
     ) {
-      return [];
+      return null;
     }
     for (const id of group.leaves) {
       const leaf = leaves.get(id);
@@ -253,13 +254,13 @@ function completeReport(lines, kind) {
         leaf.index >= group.index ||
         covered.has(id)
       ) {
-        return [];
+        return null;
       }
       covered.add(id);
     }
   }
   if (covered.size !== leaves.size) {
-    return [];
+    return null;
   }
   const signatures = [];
   for (const leaf of leaves.values()) {
@@ -268,11 +269,12 @@ function completeReport(lines, kind) {
       !/^[\w./-]+\.json$/u.test(leaf.config) ||
       leaf.config.split("/").some((part) => part === "." || part === ".." || part === "") ||
       ![0, kind === "tsgo" ? 2 : 1].includes(leaf.exitCode) ||
+      (terminals.length === 0 && leaf.exitCode !== 0) ||
       typeof leaf.stdout !== "string" ||
       typeof leaf.stderr !== "string" ||
       leaf.stderr.trim() !== ""
     ) {
-      return [];
+      return null;
     }
     const parsed = parseStaticDiagnostics(leaf.stdout, kind);
     if (
@@ -280,7 +282,7 @@ function completeReport(lines, kind) {
       (leaf.exitCode === 0 && parsed.length !== 0) ||
       (leaf.exitCode !== 0 && parsed.length === 0)
     ) {
-      return [];
+      return null;
     }
     signatures.push(...parsed);
   }
@@ -289,7 +291,7 @@ function completeReport(lines, kind) {
     Math.min(...[...leaves.values()].map((leaf) => leaf.index)),
   );
   if (start < 0 || [...leaves.values(), ...groups.values()].some((entry) => entry.index <= start)) {
-    return [];
+    return null;
   }
   const diagnostics = new Map();
   for (const leaf of leaves.values()) {
@@ -303,9 +305,74 @@ function completeReport(lines, kind) {
     }
     const remaining = diagnostics.get(line) ?? 0;
     if (remaining === 0) {
-      return [];
+      return null;
     }
     diagnostics.set(line, remaining - 1);
+  }
+  return signatures;
+}
+
+function completeJobReport(lines, kind) {
+  const steps = lines.flatMap((line, index) =>
+    line.startsWith(`[ci-static:${kind}:step]`) ? [index] : [],
+  );
+  if (steps.length < 2) {
+    return completeReport(lines, kind) ?? [];
+  }
+  if (kind !== "oxlint") {
+    return [];
+  }
+  const signatures = [];
+  let previous = -1;
+  let accountedFrames = 0;
+  let accountedFailures = 0;
+  const ids = new Set();
+  for (const step of steps) {
+    const first = lines.findIndex(
+      (line, index) => index > previous && index <= step && line.startsWith("[ci-static:"),
+    );
+    if (first < 0 || first === step) {
+      return [];
+    }
+    const start = lines.lastIndexOf("##[endgroup]", first);
+    if (start <= previous) {
+      return [];
+    }
+    let end = step + 1;
+    while (end < lines.length && lines[end].trim() === "") {
+      end++;
+    }
+    if (/^##\[error\]Process completed with exit code \d+\.$/u.test(lines[end] ?? "")) {
+      accountedFailures++;
+      end++;
+    }
+    const section = lines.slice(start, end);
+    const result = completeReport(section, kind, true);
+    if (result === null) {
+      return [];
+    }
+    for (const line of section) {
+      const frame = /^\[ci-static:\w+:(?:leaf|completion)\] (.+)$/u.exec(line);
+      if (frame) {
+        const { id } = JSON.parse(frame[1]);
+        if (ids.has(id)) {
+          return [];
+        }
+        ids.add(id);
+      }
+    }
+    accountedFrames += section.filter((line) => line.startsWith("[ci-static:")).length;
+    signatures.push(...result);
+    previous = step;
+  }
+  if (
+    accountedFailures === 0 ||
+    accountedFailures !==
+      lines.filter((line) => /^##\[error\]Process completed with exit code \d+\.$/u.test(line))
+        .length ||
+    accountedFrames !== lines.filter((line) => line.startsWith("[ci-static:")).length
+  ) {
+    return [];
   }
   return signatures;
 }
@@ -358,9 +425,10 @@ function legacyReport(lines, kind) {
  * @param {string} log
  * @param {"tsgo" | "oxlint"} kind
  * @param {boolean} [requireComplete]
+ * @param {{steps: number, failures: number}} [expected]
  * @returns {StaticSignature[]}
  */
-export function parseStaticFailureReport(log, kind, requireComplete = false) {
+export function parseStaticFailureReport(log, kind, requireComplete, expected) {
   if (typeof log !== "string" || log.length > 16 * 1024 * 1024) {
     return [];
   }
@@ -368,8 +436,17 @@ export function parseStaticFailureReport(log, kind, requireComplete = false) {
   if (kind !== "tsgo" && kind !== "oxlint") {
     return [];
   }
+  if (
+    expected &&
+    (lines.filter((line) => line.startsWith(`[ci-static:${kind}:step]`)).length !==
+      expected.steps ||
+      lines.filter((line) => /^##\[error\]Process completed with exit code \d+\.$/u.test(line))
+        .length !== expected.failures)
+  ) {
+    return [];
+  }
   if (requireComplete || lines.some((line) => line.startsWith("[ci-static:"))) {
-    return completeReport(lines, kind);
+    return completeJobReport(lines, kind);
   }
   return legacyReport(lines, kind);
 }
