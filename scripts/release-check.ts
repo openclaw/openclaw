@@ -28,8 +28,10 @@ import {
   type ExtensionPackageJson as PackageJson,
 } from "./lib/bundled-extension-manifest.ts";
 import { bundledModuleRegions } from "./lib/bundled-module-regions.mjs";
+import { reportLimitViolations } from "./lib/check-limits.mts";
 import { GATEWAY_RUN_CHUNK_METADATA_VERSION } from "./lib/gateway-run-chunk-metadata.mts";
 import { importToolingTypeScript } from "./lib/import-tooling-typescript.mts";
+import { collectPackUnpackedSizeFindings } from "./lib/npm-pack-budget.mts";
 import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
 import { isLegacyPluginDependencyInstallStagePath } from "./lib/package-dist-inventory.ts";
 import { collectBundledPluginPackageDependencyErrors } from "./lib/plugin-package-dependencies.mts";
@@ -87,7 +89,8 @@ const DEFAULT_RELEASE_CHECK_COMMAND_MAX_BUFFER_BYTES = 100 * 1024 * 1024;
 const PACKAGE_TARBALL_VERIFIER_PATH = fileURLToPath(
   new URL("./check-openclaw-package-tarball.mjs", import.meta.url),
 );
-const CRITICAL_PLUGIN_SDK_FILE_SPECIFIERS = [
+export const MAX_CRITICAL_PLUGIN_SDK_ENTRYPOINT_BYTES = 2 * 1024 * 1024;
+const CRITICAL_PLUGIN_SDK_SIZE_CHECK_SPECIFIERS = [
   "openclaw/plugin-sdk/core",
   "openclaw/plugin-sdk/provider-entry",
   "openclaw/plugin-sdk/runtime",
@@ -1165,9 +1168,10 @@ function checkPluginSdkExports(rootDir: string) {
   }
 }
 
-export function collectCriticalPluginSdkEntrypointErrors(rootDir = process.cwd()) {
+export function collectCriticalPluginSdkEntrypointSizeFindings(rootDir = process.cwd()) {
   const errors: string[] = [];
-  for (const specifier of CRITICAL_PLUGIN_SDK_FILE_SPECIFIERS) {
+  const violations: { file: string; title: string; message: string }[] = [];
+  for (const specifier of CRITICAL_PLUGIN_SDK_SIZE_CHECK_SPECIFIERS) {
     const subpath = specifier.slice("openclaw/plugin-sdk/".length);
     const relativePath = `dist/plugin-sdk/${subpath}.js`;
     const filePath = resolve(rootDir, relativePath);
@@ -1180,8 +1184,15 @@ export function collectCriticalPluginSdkEntrypointErrors(rootDir = process.cwd()
       errors.push(`${relativePath} is not a file.`);
       continue;
     }
+    if (stat.size > MAX_CRITICAL_PLUGIN_SDK_ENTRYPOINT_BYTES) {
+      violations.push({
+        file: `src/plugin-sdk/${subpath}.ts`,
+        title: "Plugin SDK entrypoint size budget",
+        message: `${relativePath} is ${stat.size} bytes, exceeding ${MAX_CRITICAL_PLUGIN_SDK_ENTRYPOINT_BYTES} bytes. Keep public SDK package entrypoints lazy and avoid bundling compiler/runtime internals.`,
+      });
+    }
   }
-  return errors;
+  return { errors, violations };
 }
 
 function runCriticalPluginSdkEntrypointImportSmoke(packageRoot: string) {
@@ -1216,23 +1227,28 @@ async function main() {
       : await packRootPackage(temporaryDir);
     const packedDir = join(temporaryDir, "unpacked");
     mkdirSync(packedDir);
-    const paths = new Set<string>();
+    const files: { path: string }[] = [];
+    let unpackedSize = 0;
     await extract({
       cwd: packedDir,
       file: tarballPath,
       strict: true,
       preservePaths: false,
+      // npm derives this receipt from tar entries too. Reuse extraction so
+      // prepared-artifact inspection cannot stall in an extra npm process.
       onReadEntry(entry) {
-        paths.add(entry.path.replace(/^package\//u, ""));
+        files.push({ path: entry.path.replace(/^package\//u, "") });
+        unpackedSize += entry.size;
       },
     });
+    const results: NpmPackResult[] = [{ filename: basename(tarballPath), files, unpackedSize }];
     const packedRoot = join(packedDir, "package");
     const rootPackage = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
     const packedPackage = JSON.parse(readFileSync(join(packedRoot, "package.json"), "utf8"));
     if (packedPackage.name !== "openclaw" || packedPackage.version !== rootPackage.version) {
       throw new Error("release-check: prepared tarball does not match the target package version.");
     }
-    await verifyPackedContents(paths, packedRoot, tarballPath);
+    await verifyPackedContents(results, packedRoot, tarballPath);
     runPackedBundledChannelEntrySmoke(tarballPath, packedRoot);
     console.log("release-check: final npm tarball contents and installed runtime look OK.");
   } finally {
@@ -1378,16 +1394,19 @@ export async function checkPackedTargetBootstrap(
 }
 
 async function verifyPackedContents(
-  paths: Set<string>,
+  results: NpmPackResult[],
   packedRoot: string,
   tarballPath: string,
 ): Promise<void> {
   await checkPackedTargetBootstrap(process.cwd(), packedRoot);
   checkPluginSdkExports(packedRoot);
-  const criticalPluginSdkEntrypoints = collectCriticalPluginSdkEntrypointErrors(packedRoot);
-  if (criticalPluginSdkEntrypoints.length > 0) {
+  const criticalPluginSdkEntrypoints = collectCriticalPluginSdkEntrypointSizeFindings(packedRoot);
+  const criticalPluginSdkSizeFailed = reportLimitViolations(
+    criticalPluginSdkEntrypoints.violations,
+  );
+  if (criticalPluginSdkEntrypoints.errors.length > 0 || criticalPluginSdkSizeFailed) {
     throw new Error(
-      `release-check: critical plugin-sdk entrypoint validation failed.\n- ${criticalPluginSdkEntrypoints.join("\n- ")}`,
+      `release-check: critical plugin-sdk entrypoint validation failed.${criticalPluginSdkEntrypoints.errors.length > 0 ? `\n- ${criticalPluginSdkEntrypoints.errors.join("\n- ")}` : ""}`,
     );
   }
   // The tarball verifier owns lifecycle and target-declared dist layout. It
@@ -1399,11 +1418,20 @@ async function verifyPackedContents(
     },
     { stdio: "inherit" },
   );
+  const files = results.flatMap((entry) => entry.files ?? []);
+  const paths = new Set(files.map((file) => file.path));
 
   const forbidden = collectForbiddenPackPaths(paths);
   const forbiddenContent = collectForbiddenPackContentPaths(paths, packedRoot);
+  const packSize = collectPackUnpackedSizeFindings(results);
+  const packSizeFailed = reportLimitViolations(packSize.violations);
 
-  if (forbidden.length > 0 || forbiddenContent.length > 0) {
+  if (
+    forbidden.length > 0 ||
+    forbiddenContent.length > 0 ||
+    packSize.errors.length > 0 ||
+    packSizeFailed
+  ) {
     if (forbidden.length > 0) {
       console.error("release-check: forbidden files in npm pack:");
       for (const path of forbidden) {
@@ -1414,6 +1442,12 @@ async function verifyPackedContents(
       console.error("release-check: forbidden private QA markers in npm pack:");
       for (const path of forbiddenContent) {
         console.error(`  - ${path}`);
+      }
+    }
+    if (packSize.errors.length > 0) {
+      console.error("release-check: invalid npm pack unpacked size metadata:");
+      for (const error of packSize.errors) {
+        console.error(`  - ${error}`);
       }
     }
     throw new Error("release-check: final npm tarball content checks failed.");
