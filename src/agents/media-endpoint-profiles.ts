@@ -1,7 +1,9 @@
+import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeMediaProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
 import {
@@ -24,6 +26,7 @@ import {
   createProviderModelRoutesResolver,
   resolveProviderModelPolicySurface,
 } from "../plugins/provider-model-routes.js";
+import { resolveAgentEntry, toAgentEntriesRecord } from "./agent-scope-config.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
@@ -51,8 +54,7 @@ export async function createMediaEndpointProfileResolver(params: {
     return undefined;
   }
   const metadata = loadManifestMetadataSnapshot({ config: cfg, workspaceDir, env });
-  const { collectPreparedModelRuntimeConfiguredRefs } =
-    await import("./prepared-model-runtime.configured.js");
+  const agentEntry = params.agentId ? resolveAgentEntry(cfg, params.agentId) : undefined;
   const hookScope = cfg.hooks?.enabled ? { agentPolicy: resolveHookAgentPolicy(cfg) } : undefined;
   const ownsHook = (agentId?: string) => {
     if (!hookScope || !params.agentId) {
@@ -67,7 +69,11 @@ export async function createMediaEndpointProfileResolver(params: {
   };
   const pinConfig: OpenClawConfig = {
     ...cfg,
-    ...(!params.agentId ? { agents: { defaults: cfg.agents?.defaults, entries: {} } } : {}),
+    agents: {
+      ...cfg.agents,
+      entries: toAgentEntriesRecord(agentEntry ? [agentEntry] : []),
+    },
+    channels: undefined,
     hooks:
       cfg.hooks?.enabled && params.agentId
         ? {
@@ -86,7 +92,66 @@ export async function createMediaEndpointProfileResolver(params: {
     allowPluginNormalization: false,
   };
   const aliasIndex = buildModelAliasIndex(selection);
-  const pins = collectPreparedModelRuntimeConfiguredRefs(pinConfig, params.agentId)
+  const refs = collectConfiguredModelRefs(pinConfig, { includeChannelModelOverrides: false });
+  const channelRefs = collectConfiguredModelRefs(
+    { channels: cfg.channels },
+    {
+      includeChannelModelOverrides: false,
+    },
+  ).filter((ref) => splitTrailingAuthProfile(ref.value).profile);
+  if (params.agentId && channelRefs.length) {
+    const [
+      { getBundledChannelSetupPlugin },
+      { listActiveChannelSetupPlugins },
+      { resolveMergedAccountConfig },
+      { collectChannelAccountRouteAgentIds },
+    ] = await Promise.all([
+      import("../channels/plugins/bundled.js"),
+      import("../channels/plugins/setup-registry.js"),
+      import("../config/channel-account-config.js"),
+      import("../routing/channel-route-targets.js"),
+    ]);
+    const active = listActiveChannelSetupPlugins();
+    for (const [channel, channelConfig] of Object.entries(cfg.channels ?? {})) {
+      if (
+        !isRecord(channelConfig) ||
+        channelConfig.enabled === false ||
+        !channelRefs.some((ref) => ref.path.startsWith(`channels.${channel}.`))
+      ) {
+        continue;
+      }
+      const plugin =
+        active.find((entry) => entry.id === channel) ?? getBundledChannelSetupPlugin(channel, env);
+      const accounts = Object.fromEntries(
+        Object.entries(asOptionalRecord(channelConfig.accounts) ?? {}).flatMap(([id, account]) =>
+          isRecord(account) ? [[id, account] as const] : [],
+        ),
+      );
+      for (const accountId of plugin?.config.listAccountIds(cfg) ?? []) {
+        const account = resolveMergedAccountConfig({
+          channelConfig,
+          accounts,
+          accountId,
+          channelId: channel,
+        });
+        if (
+          account.enabled === false ||
+          !collectChannelAccountRouteAgentIds(cfg, channel, accountId).includes(params.agentId)
+        ) {
+          continue;
+        }
+        refs.push(
+          ...collectConfiguredModelRefs(
+            { channels: { [channel]: account } },
+            {
+              includeChannelModelOverrides: false,
+            },
+          ).filter((ref) => asOptionalRecord(account[ref.path.split(".")[2]!])?.enabled !== false),
+        );
+      }
+    }
+  }
+  const pins = refs
     .filter((ref) => ref.kind === "selector" && !ref.capability)
     .flatMap((ref) => {
       const profileId = splitTrailingAuthProfile(ref.value).profile;

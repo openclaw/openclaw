@@ -90,3 +90,29 @@ export function collectChannelRouteTargets(cfg: OpenClawConfig): ChannelRouteTar
     }))
     .toSorted((a, b) => a.agentId.localeCompare(b.agentId));
 }
+
+export function collectChannelAccountRouteAgentIds(
+  cfg: OpenClawConfig,
+  channel: string,
+  accountId: string,
+): string[] {
+  const scopes = listRouteBindings(cfg)
+    .filter((binding) => normalizeLowercaseStringOrEmpty(binding.match.channel) === channel)
+    .map(({ match }) => ({
+      peer: match.peer,
+      guildId: match.guildId,
+      teamId: match.teamId,
+      memberRoleIds: match.roles,
+    }));
+  const agents = new Set<string>();
+  for (const scope of [{}, ...scopes]) {
+    try {
+      agents.add(resolveAgentRoute({ cfg, channel, accountId, ...scope }).agentId);
+    } catch (error) {
+      if (!(error instanceof AgentSelectionRequiredError)) {
+        throw error;
+      }
+    }
+  }
+  return [...agents];
+}

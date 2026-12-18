@@ -267,7 +267,7 @@ it.each([true, false])(
   },
 );
 
-it.each(["agent model", "hook model", "global hook owner"])(
+it.each(["agent model", "hook model", "global hook owner", "voice account", "voice default"])(
   "does not borrow another agent's profile through a %s",
   async (selection) => {
     await state.writeAuthProfiles(
@@ -286,7 +286,7 @@ it.each(["agent model", "hook model", "global hook owner"])(
         helper: selection === "agent model" ? { model: "openai/gpt-5.5@openai:profile" } : {},
       },
     };
-    if (selection !== "agent model") {
+    if (selection === "hook model" || selection === "global hook owner") {
       cfg.hooks = {
         enabled: true,
         token: "synthetic-hook-secret",
@@ -306,6 +306,25 @@ it.each(["agent model", "hook model", "global hook owner"])(
         systemAgent: { agentId: "main" },
         sessionStore: { agentId: "helper" },
       };
+    }
+    if (selection === "voice account" || selection === "voice default") {
+      const voice = { enabled: true, model: "openai/gpt-5.5@openai:profile" };
+      cfg.channels = {
+        discord: {
+          enabled: true,
+          ...(selection === "voice default" ? { voice } : {}),
+          accounts: {
+            "helper-bot": {
+              enabled: true,
+              token: "synthetic-bot-token",
+              ...(selection === "voice account" ? { voice } : {}),
+            },
+          },
+        },
+      };
+      cfg.bindings = [
+        { agentId: "helper", match: { channel: "discord", accountId: "helper-bot" } },
+      ];
     }
     const input = probeInput(cfg, { profileIds: ["openai:profile"] });
     expect((await probe.runAuthProbes(input)).results).toMatchObject([
