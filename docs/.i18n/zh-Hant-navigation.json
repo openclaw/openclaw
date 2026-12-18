@@ -23,12 +23,7 @@
         },
         {
           "group": "初次使用",
-          "pages": [
-            "zh-TW/start/getting-started",
-            "zh-TW/start/onboarding-overview",
-            "zh-TW/start/wizard",
-            "zh-TW/start/onboarding"
-          ]
+          "pages": ["zh-TW/start/getting-started", "zh-TW/start/onboarding"]
         },
         {
           "group": "設定指南與參考",

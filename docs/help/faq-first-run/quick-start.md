@@ -509,11 +509,11 @@ where to run the Gateway see
     The classic step-by-step wizard is still available. Run
     `openclaw onboard --classic` for its Workspace, Model/Auth, Gateway,
     Channels, Web search, Skills, Daemon, and Health check steps. The step list
-    is in [Onboarding (CLI)](/start/wizard#what-classic-onboarding-configures).
+    is in [Onboarding](/start/onboarding#what-classic-onboarding-configures).
 
     Quick start is not offered for configured installs, remote Gateway chat
     setup, non-interactive runs, or runs with `--skip-ui` or `--tui`.
-    Full breakdown: [Onboarding (CLI)](/start/wizard).
+    Full breakdown: [Onboarding](/start/onboarding#cli-onboarding).
 
   </Accordion>
 

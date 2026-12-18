@@ -838,7 +838,7 @@ surfaces:
         docs:
           - docs/cli/onboard.md
           - docs/cli/configure.md
-          - docs/start/onboarding-overview.md
+          - docs/start/onboarding.md
         search_anchors:
           - cli install, update, onboard, doctor onboarding and auth setup
           - onboarding and auth setup
