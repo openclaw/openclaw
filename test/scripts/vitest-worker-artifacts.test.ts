@@ -37,6 +37,7 @@ import {
   workerBorrowingProbe,
   workerProbe,
   writeFixture,
+  writeWorkerProbe,
 } from "./vitest-worker-artifacts.test-support.js";
 
 const root = process.cwd();
@@ -1005,22 +1006,31 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
         ["separate", "equals"].map((configForm) =>
           workerArtifacts.fixtureLifetime.run(async () => {
             const directory = workerArtifacts.fixtureDirectory();
-            const { config } = workerBorrowingProbe(directory, undefined, true);
-            fs.appendFileSync(
-              path.join(directory, "child.test.ts"),
+            const { config } = writeWorkerProbe(
+              directory,
               `
+import fs from 'node:fs';
+import {Worker} from 'node:worker_threads';
+import {it,expect,vi} from 'vitest';
 import {createPublicSessionCardRenderer} from ${JSON.stringify(pathToFileURL(path.join(root, "src/gateway/control-ui-public-session-card.ts")).href)};
-import {resolveRuntimeProcessEntrypointUrl} from ${JSON.stringify(pathToFileURL(path.join(root, "src/infra/runtime-process-url.ts")).href)};
+vi.mock('node:worker_threads',async(importOriginal)=>{
+  const actual=await importOriginal();
+  return {...actual,Worker:vi.fn(function(...args){return new actual.Worker(...args);})};
+});
 it('renders through the compiled worker before exporting dependencies',async()=>{
-  expect(resolveRuntimeProcessEntrypointUrl('publicSessionCard').pathname.endsWith('/dist/gateway/control-ui-public-session-card.worker.js')).toBe(true);
   const renderer=createPublicSessionCardRenderer();
   try {
     const png=await renderer.render({title:'Compiler dependency proof',messageCount:1,host:'example.invalid'});
     expect(png.length).toBeGreaterThan(100);
     expect(png.subarray(0,8).toString('hex')).toBe('89504e470d0a1a0a');
+    const workerUrl=vi.mocked(Worker).mock.calls.map(([url])=>String(url)).find(url=>url.endsWith('/dist/gateway/control-ui-public-session-card.worker.js'));
+    expect(workerUrl).toBeDefined();
+    fs.appendFileSync(${JSON.stringify(path.join(directory, "generations.jsonl"))},JSON.stringify(workerUrl)+'\\n');
   } finally { await renderer.dispose(); }
 });
 `,
+              "",
+              true,
             );
             const observationDirectory = path.join(directory, "observations");
             fs.mkdirSync(observationDirectory);
@@ -1092,7 +1102,6 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
             const captured = decodeTestObservations(exported.observations);
             const sourceInputs = expect.arrayContaining([
               "src/infra/runtime-process-entrypoints.ts",
-              "src/infra/sqlite-readonly-location.worker.ts",
               "src/gateway/control-ui-public-session-card.worker.ts",
               "src/gateway/control-ui-public-session-card-render.ts",
               "src/gateway/assets/session-card/Lato-Regular.ttf",
@@ -1104,13 +1113,13 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
               expect.objectContaining({
                 complete: true,
                 outcome: "passed",
-                cases: { passed: 2, failed: 0, skipped: 0, pending: 0 },
+                cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
                 dependencies: sourceInputs,
               }),
               expect.objectContaining({
                 complete: true,
                 outcome: "passed",
-                cases: { passed: 2, failed: 0, skipped: 0, pending: 0 },
+                cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
                 dependencies: sourceInputs,
               }),
             ]);
