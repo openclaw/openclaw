@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
   isNativeAppUiClient,
@@ -17,6 +18,7 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isLongOperationRequest } from "../../../../packages/gateway-protocol/src/long-operation-receipts.js";
 import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
@@ -599,6 +601,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                     : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
+                  if (
+                    client.connect.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS) &&
+                    isLongOperationRequest(req.method, req.params)
+                  ) {
+                    respond(true, { status: "accepted" });
+                  }
                 },
                 ...(signal ? { signal } : {}),
               },
