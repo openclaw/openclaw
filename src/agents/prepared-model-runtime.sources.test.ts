@@ -177,10 +177,15 @@ function persistedFixture() {
   return { ...prepared, catalogs };
 }
 
-function mockCatalogDiscovery(facts: PreparedModelRuntimeAgentFacts) {
+function mockCatalogDiscovery(
+  facts: PreparedModelRuntimeAgentFacts,
+  credentials: AgentCredentialMap,
+) {
+  facts.credentials = credentials;
+  facts.templateAuthStorage = AuthStorage.inMemory(credentials);
   vi.spyOn(modelDiscovery, "discoverAuthStorageFacts").mockResolvedValue({
     store: facts.authStore,
-    credentials: facts.credentials,
+    credentials,
     selectedProfileIds: new Map(),
     authStorage: facts.templateAuthStorage,
   });
@@ -210,9 +215,7 @@ describe("prepared catalog source composition", () => {
           agents: { defaults: { modelPolicy: { allow: [`${providerId}/*`] } } },
         },
       };
-      facts.credentials = { "auth-only": { type: "api_key", key: "synthetic-key" } };
-      facts.templateAuthStorage = AuthStorage.inMemory(facts.credentials);
-      mockCatalogDiscovery(facts);
+      mockCatalogDiscovery(facts, { "auth-only": { type: "api_key", key: "synthetic-key" } });
       const prepareGroup = runtimeFacts.prepareWorkspaceBuildGroup;
       vi.spyOn(runtimeFacts, "prepareWorkspaceBuildGroup").mockImplementation(
         (inputs, mode, options) =>
@@ -275,9 +278,7 @@ describe("prepared catalog source composition", () => {
       const credentials: AgentCredentialMap = authenticated
         ? { [providerId]: { type: "api_key", key: "synthetic-key" } }
         : {};
-      facts.credentials = credentials;
-      facts.templateAuthStorage = AuthStorage.inMemory(credentials);
-      mockCatalogDiscovery(facts);
+      mockCatalogDiscovery(facts, credentials);
       const prepared = await runtimeFacts.prepareWorkspaceBuildGroup(
         [facts.input],
         "static",
