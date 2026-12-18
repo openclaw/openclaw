@@ -6,6 +6,11 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
+/** @param {unknown} error */
+export function sdkPhaseErrorStatus(error) {
+  return error instanceof Error && "code" in error && error.code === "ETIMEDOUT" ? 124 : 125;
+}
+
 /** @param {string} phase @param {number} stripe */
 export function sdkPhaseCommand(phase, stripe) {
   if (!Number.isInteger(stripe) || stripe < 1 || stripe > 5) {

@@ -2,8 +2,13 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 if (process.argv[2] === "--sdk-phase") {
-  const { measureSdkPhase } = await import("./perf/ci-sdk-phase-measure.mjs");
-  process.exit(await measureSdkPhase(process.argv.slice(3)));
+  const { measureSdkPhase, sdkPhaseErrorStatus } = await import("./perf/ci-sdk-phase-measure.mjs");
+  try {
+    process.exit(await measureSdkPhase(process.argv.slice(3)));
+  } catch (error) {
+    console.error(error);
+    process.exit(sdkPhaseErrorStatus(error));
+  }
 }
 
 const { detectChangedLanes } = await import("./changed-lanes.mts");

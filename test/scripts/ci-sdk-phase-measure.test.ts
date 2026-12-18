@@ -5,8 +5,17 @@ import {
   parsePhaseTime,
   processFamilyRss,
   sdkPhaseCommand,
+  sdkPhaseErrorStatus,
 } from "../../scripts/perf/ci-sdk-phase-measure.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+it("keeps recorder failures distinct from ordinary native diagnostics", () => {
+  expect(sdkPhaseErrorStatus(Object.assign(new Error("watchdog"), { code: "ETIMEDOUT" }))).toBe(
+    124,
+  );
+  expect(sdkPhaseErrorStatus(new Error("setup failed"))).toBe(125);
+  expect(sdkPhaseErrorStatus(Object.assign(new Error("aborted"), { code: "ABORT_ERR" }))).toBe(125);
+});
 
 it("distinguishes a validated restore from a permissive cache rejection", async () => {
   expect(
@@ -63,6 +72,6 @@ it("rejects an unsupported phase through the benchmark CLI before running work",
       timeout: 5_000,
     },
   );
-  expect(result.status).toBe(1);
+  expect(result.status).toBe(125);
   expect(result.stderr).toContain("Unknown SDK benchmark phase: arbitrary-shell");
 });
