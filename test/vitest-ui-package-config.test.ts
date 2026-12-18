@@ -326,7 +326,7 @@ export default {
           [
             browser,
             `${browser}-mock-registry`,
-            ...(browser === "webkit" ? ["webkit-outbox-quota"] : []),
+            ...(browser === "webkit" ? ["webkit-outbox-quota", "webkit-draft-scan"] : []),
           ].map((name) => ({
             name,
             isolate: name !== browser,
@@ -338,6 +338,9 @@ export default {
         expect(new Set(standalone?.files).size).toBe(standalone?.files.length);
         expect(standalone?.files).toContain(
           path.join(uiRoot, "src/lib/chat/outbox-payload-store.browser.test.ts"),
+        );
+        expect(standalone?.files).toContain(
+          path.join(uiRoot, "src/lib/chat/composer-draft-scan.browser.test.ts"),
         );
         expect(standalone?.files).toContain(
           path.join(
@@ -380,6 +383,27 @@ export default {
     );
     expect(isolated).toMatchObject({
       include: ["src/lib/chat/outbox-payload-store.browser.test.ts"],
+      isolate: true,
+    });
+    expect(isolated).not.toHaveProperty("testNamePattern");
+  });
+
+  it("discovers isolated WebKit draft scans without a geometry name filter", async () => {
+    const includeFile = path.join(tempDirs.make("ui-draft-scan-selection-"), "include.json");
+    writeJson(includeFile, ["ui/src/lib/chat/composer-draft-scan.browser.test.ts"]);
+    const { createUiBrowserVitestConfig } = await import("../ui/vitest.config.ts");
+    const config = requireTestConfig(
+      createUiBrowserVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile }, "webkit"),
+    );
+    const isolated = config.browser?.instances?.find(
+      (instance) =>
+        instance &&
+        typeof instance === "object" &&
+        "name" in instance &&
+        instance.name === "webkit-draft-scan",
+    );
+    expect(isolated).toMatchObject({
+      include: ["src/lib/chat/composer-draft-scan.browser.test.ts"],
       isolate: true,
     });
     expect(isolated).not.toHaveProperty("testNamePattern");

@@ -85,7 +85,11 @@ export function resolveBrowserGatewayClose(
   return {
     retry,
     notify: true,
-    reconnectDelayMs: context.reason === "inbound silence probe timeout" ? 0 : undefined,
+    reconnectDelayMs:
+      context.reason === "inbound silence probe timeout" ||
+      context.reason === "gateway first reply timeout"
+        ? 0
+        : undefined,
     pendingError: error,
   };
 }

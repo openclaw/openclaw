@@ -257,19 +257,25 @@ $remote_settings
 "
       case $remote_settings in *'.partialclonefilter blob:none
 '*) ;; *) return 1 ;; esac ;;
-    detached_move)
+    branch_destination)
+      destination=$("$git" "$@" check-ref-format --branch "$branch_name" 2>/dev/null) || return 1
+      ! "$git" "$@" show-ref --verify --quiet -- "refs/heads/$destination" 2>/dev/null ;;
+    branch_move|detached_move)
       # Leaving a detached HEAD can walk every ref to warn about unreachable commits.
       current=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-parse --revs-only HEAD --symbolic-full-name HEAD -- 2>/dev/null) || return 1
+      case $current in *'
+HEAD') ;; *) return 1 ;; esac
+      if [ "$query" = branch_move ]; then
+        [ "$current" != "$branch_tip
+HEAD" ] || return 1
+        "$git" "$@" check-ref-format --allow-onelevel "$branch_tip" >/dev/null 2>&1 || return 1
+        checkout_target=$(query_repository resolve "$@") || return 1
+      fi
       case $checkout_target in
         *[A-F]*) checkout_target=$(printf '%s' "$checkout_target" | command -p tr ABCDEF abcdef) || return 1 ;;
       esac
-      case $current in
-        "$checkout_target
-HEAD") return 1 ;;
-        *'
-HEAD') return 0 ;;
-        *) return 1 ;;
-      esac ;;
+      [ "$current" != "$checkout_target
+HEAD" ] ;;
     checkout_blobs)
       legacy_promisor=\${remote_settings##*'
 extensions.partialclone '}
@@ -1101,6 +1107,17 @@ detached_target() {
   case $3 in *[!0-9a-fA-F]*) return 1 ;; esac
   case \${#3} in 40|64) checkout_target=$3 ;; *) return 1 ;; esac
 }
+branch_start() {
+  shift "$global_count"
+  [ "$#" = 4 ] || return 1
+  case $1:$2 in
+    switch:-c|switch:--create|checkout:-b) ;;
+    *) return 1 ;;
+  esac
+  case $3 in ''|-*) return 1 ;; esac
+  case $4 in ''|-*|HEAD|@) return 1 ;; esac
+  branch_name=$3 branch_tip=$4 revision=$4^{commit}
+}
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
   detached_target "$@" && [ "$checkout_target" = "$missing" ] || return 0
@@ -1206,6 +1223,12 @@ if ! is_probe "$@"; then
       wide_walk=1
     else
       prepare_commits "$@" || exit 2
+    fi
+    # Preparation may have fetched the start commit. Leave unknown names to Git without waiting.
+    if branch_start "$@" && query_repository branch_move "$@" &&
+        shared_blobless_repository "$@" && query_repository branch_destination "$@"; then
+      ${SHARED_PACK_DEFAULTS}
+      pace_shared_walk "$@"
     fi
     if [ -n "$log_limit" ] && [ "$log_limit" -ge 0 ] 2>/dev/null; then
       if [ -z "$log_filtered$log_min_parents$log_max_parents" ] || [ "$log_limit" -eq 0 ]; then log_direct=1; fi
