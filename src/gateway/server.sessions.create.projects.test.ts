@@ -24,6 +24,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { resolveMediaReferenceLocalPath } from "../media/media-reference.js";
+import * as processes from "../process/exec.js";
 import { ProjectCloneError } from "../projects/project-clone-runtime.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
@@ -487,18 +488,33 @@ test.for([false, true])(
     const workspace = await initializeRepository(root, "workspace");
     testState.agentConfig = { workspace };
     const { storePath } = await createSessionStoreDir();
-    const first = createEnteredGate();
-    const second = createEnteredGate();
-    const create = captureMethodCall("createWithOutcome")(ManagedWorktreeService.prototype);
-    using checkout = vi
-      .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
-      .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
-        await withinTest(first.hold(), params.signal ?? signal);
-        return create(this, params);
-      })
-      .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
-        await withinTest(second.hold(), params.signal ?? signal);
-        return create(this, params);
+    const marker = path.join(workspace, ".openclaw", "worktree-setup.sh");
+    await fs.mkdir(path.dirname(marker));
+    await fs.writeFile(marker, "", { mode: 0o755 });
+    const setup = createEnteredGate();
+    const isSetup = (argv: readonly string[]) =>
+      path.basename(argv[0] ?? "") === "worktree-setup.sh";
+    let setupSignal: AbortSignal | undefined;
+    const run = processes.runCommandWithTimeout;
+    using command = vi
+      .spyOn(processes, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        if (!isSetup(argv)) {
+          return run(argv, options);
+        }
+        if (typeof options === "number" || !options.signal) {
+          throw new Error("Setup did not receive the run's cancellation signal");
+        }
+        setupSignal = options.signal;
+        await withinTest(setup.hold(), setupSignal);
+        return {
+          code: 0,
+          stdout: "",
+          stderr: "",
+          signal: null,
+          killed: false,
+          termination: "exit",
+        };
       });
     const context = {
       broadcast: vi.fn(),
@@ -511,14 +527,6 @@ test.for([false, true])(
     };
     mockDispatch();
     let key: string | undefined;
-    const waitForCheckout = (gate: ReturnType<typeof createEnteredGate>) =>
-      gate.waitForEntry(
-        Promise.resolve(
-          captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
-        ),
-        "checkout did not start",
-        signal,
-      );
     try {
       const created = await createSession(
         {
@@ -531,8 +539,14 @@ test.for([false, true])(
       );
       expect(created?.runStarted).toBe(true);
       key = created.key;
-      await waitForCheckout(first);
-      expect(checkout.mock.calls[0]?.[0].runSetupScript).toBe(true);
+      await setup.waitForEntry(
+        Promise.resolve(
+          captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
+        ),
+        "setup did not start",
+        signal,
+      );
+      expect(setupSignal?.aborted).toBe(false);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       expect(readEntry(storePath, key)?.pendingWorktree).toMatchObject({
         baseRef: "main",
@@ -550,12 +564,11 @@ test.for([false, true])(
       );
       if (abortFirst) {
         await request("chat.abort", { sessionKey: key, runId: created.runId }, options);
-        await waitForCheckout(second);
-        expect(checkout.mock.calls[1]?.[0].runSetupScript).toBe(false);
+        expect(setupSignal?.aborted).toBe(true);
       }
-      first.release();
-      second.release();
+      setup.release();
       await settleWorkspaceRuns(context, storePath, key);
+      expect(command.mock.calls.filter(([argv]) => isSetup(argv))).toHaveLength(1);
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(abortFirst ? 1 : 2);
       const entry = readEntry(storePath, key);
       expect(entry).not.toHaveProperty("pendingWorktree");
@@ -569,8 +582,7 @@ test.for([false, true])(
         ),
       ).toEqual([]);
     } finally {
-      first.release();
-      second.release();
+      setup.release();
       await settleWorkspaceRuns(context, storePath, key, true);
       await removeOwnedSessionWorktree(key);
     }

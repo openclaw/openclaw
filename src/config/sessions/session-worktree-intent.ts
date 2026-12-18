@@ -1,5 +1,4 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 
 export type PendingSessionWorktree = {
   workspace?: string;
@@ -11,12 +10,6 @@ export type PendingSessionWorktree = {
   setupConsent?: string;
 };
 
-type SetupTarget = {
-  agentId: string;
-  sessionKey: string;
-  storePath: string;
-};
-
 type SetupEntry = {
   sessionId: string;
   lifecycleRevision?: string;
@@ -26,7 +19,6 @@ type SetupEntry = {
 
 export function sessionWorktreeSetupConsent(
   source: string | undefined,
-  target: SetupTarget,
   entry: SetupEntry,
   intent: PendingSessionWorktree,
 ): string | undefined {
@@ -36,9 +28,6 @@ export function sessionWorktreeSetupConsent(
   return sha256Hex(
     JSON.stringify([
       source,
-      target.agentId,
-      target.sessionKey,
-      resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path,
       entry.sessionId,
       entry.lifecycleRevision,
       entry.projectId,

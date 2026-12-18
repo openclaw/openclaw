@@ -433,6 +433,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     sessionCwd = preparedRoot?.value.sessionCwd;
     const requestSetup = async () =>
+      options.req?.method === "sessions.create" &&
       (creationParams.worktree === true || Boolean(creationParams.repository)) &&
       !requiredProfile &&
       !agentCreated &&

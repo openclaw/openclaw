@@ -444,11 +444,13 @@ export async function prepareSessionWorkspaceForRun(params: {
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
       pending ??= { titleSource: "" };
+      const setupSource =
+        params.setup && pending.setupConsent ? await params.setup.sourceFor(target) : undefined;
+      assertProjectCurrent();
       const setup =
         params.setup &&
-        pending.setupConsent &&
-        pending.setupConsent ===
-          sessionWorktreeSetupConsent(params.setup.source, target, saved, pending)
+        setupSource &&
+        pending.setupConsent === sessionWorktreeSetupConsent(setupSource, saved, pending)
           ? params.setup
           : undefined;
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
@@ -490,7 +492,9 @@ export async function prepareSessionWorkspaceForRun(params: {
       }
       if (acceptedBase) {
         const next = { ...pending, ...acceptedBase };
-        next.setupConsent = sessionWorktreeSetupConsent(setup?.source, target, saved, next);
+        next.setupConsent = setup
+          ? sessionWorktreeSetupConsent(setupSource, saved, next)
+          : undefined;
         const updated = await patchSessionEntryCore(
           target,
           (current) => {
@@ -548,13 +552,13 @@ export async function prepareSessionWorkspaceForRun(params: {
         baseRef: pending.baseRef,
         checkoutCommit: pending.baseCommit,
         label: resolveExplicitSessionName(saved),
-        runSetupScript,
-        canStartSetup: setup
-          ? () => {
-              intent.current?.assertCurrent();
-              return setup.allows(worktreeTarget);
-            }
-          : undefined,
+        runSetupScript:
+          runSetupScript && setup
+            ? () => {
+                intent.current?.assertCurrent();
+                return setup.allows(worktreeTarget);
+              }
+            : false,
         signal,
         commitGuard: assertProjectCurrent,
         onProgress: (stage) =>

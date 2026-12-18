@@ -126,10 +126,9 @@ it("retries only the same pending preparation under the original operator", asyn
   const entry = session.entry;
   entry.lifecycleRevision = "original";
   const { pendingWorktree } = projectPreparedSessionWorkspace(undefined, {
-    target,
     entry,
     pendingWorktree: entry.pendingWorktree,
-    preparedLifecycle: { worktreeSetupSource: setup.source },
+    preparedLifecycle: { worktreeSetupSource: await setup.sourceFor(target) },
   });
   assert(pendingWorktree?.setupConsent);
   await replaceSessionEntry(target, { ...entry, pendingWorktree });

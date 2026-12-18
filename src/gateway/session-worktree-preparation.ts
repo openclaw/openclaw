@@ -49,6 +49,7 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasInternalHookListeners } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -126,13 +127,6 @@ export async function resolveSessionWorktreeBase(
   }
 }
 
-export function canRunSessionWorktreeSetup(
-  requiredProfile: string | undefined,
-  scopes: readonly string[] | undefined,
-): boolean {
-  return !requiredProfile && scopes?.includes(ADMIN_SCOPE) === true;
-}
-
 type WorktreeTarget = Parameters<PrepareGatewaySessionLifecycle>[0];
 
 function requiresSessionSandbox(cfg: OpenClawConfig, target: WorktreeTarget) {
@@ -169,10 +163,8 @@ export function sessionWorktreeSetupRequest(params: {
   const admitted = () =>
     (!authority || (authority.grant.owner && !authority.signal?.aborted)) &&
     (!client || (!client.invalidated && !client.connectionSignal?.aborted)) &&
-    canRunSessionWorktreeSetup(
-      getCurrentConfig().cloudWorkers?.requiredProfile,
-      client ? client.connect.scopes : authority?.scopes,
-    );
+    !getCurrentConfig().cloudWorkers?.requiredProfile &&
+    (client ? client.connect.scopes : authority?.scopes)?.includes(ADMIN_SCOPE) === true;
   if (!admitted()) {
     return false;
   }
@@ -182,7 +174,12 @@ export function sessionWorktreeSetupRequest(params: {
     return false;
   }
   return {
-    source: sha256Hex(JSON.stringify([runId, source])),
+    async sourceFor(target: { agentId: string; sessionKey: string; storePath: string }) {
+      const database = await preparePhysicalSessionStorePath(target);
+      return sha256Hex(
+        JSON.stringify([runId, source, target.agentId, target.sessionKey, database]),
+      );
+    },
     allows: (target: WorktreeTarget) =>
       admitted() && !requiresSessionSandbox(getCurrentConfig(), target),
   };
@@ -202,8 +199,7 @@ export async function prepareSessionWorktree(params: {
   baseRef?: string;
   checkoutCommit?: string;
   label?: string;
-  runSetupScript: boolean;
-  canStartSetup?: () => boolean;
+  runSetupScript: false | (() => boolean);
   signal?: AbortSignal;
   commitGuard?: () => void;
   withSource?: WorktreeSourceStage;
@@ -220,6 +216,10 @@ export async function prepareSessionWorktree(params: {
   const env = { ...process.env, ...context.environment };
   const worktrees = new ManagedWorktreeService({ env, getConfig: () => params.cfg });
   const sandboxRequired = requiresSessionSandbox(params.cfg, target);
+  const canStartSetup =
+    !sandboxRequired && typeof params.runSetupScript === "function"
+      ? params.runSetupScript
+      : undefined;
   let withSource = params.withSource;
   let withRollback = params.withRollback;
   const checkSource = async () => {
@@ -401,9 +401,8 @@ export async function prepareSessionWorktree(params: {
           baseRef: params.baseRef,
           checkoutCommit: params.checkoutCommit,
           prepareCheckout: params.prepareCheckout,
-          runSetupScript:
-            !sandboxRequired && params.runSetupScript && (params.canStartSetup?.() ?? true),
-          canStartSetup: params.canStartSetup,
+          runSetupScript: canStartSetup?.() === true,
+          canStartSetup,
           provisionIgnoredFiles: !sandboxRequired,
         })
       : { ...(await worktrees.createEmptyWithOutcome(createParams)), sourceRoot: undefined };
@@ -538,8 +537,8 @@ export async function prepareSessionWorktreeCreation(params: {
   const { cfg, target: lifecycleTarget, signal, commitGuard, name, baseRef } = params;
   const waitBudget = { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
   commitGuard();
-  const setup = params.runSetupScript;
-  const runSetupScript = setup && setup.allows(lifecycleTarget);
+  const request = params.runSetupScript;
+  const setup = request && request.allows(lifecycleTarget) ? request : false;
   const acceptedWorktree = params.inheritParentKey ? lifecycleTarget.entry?.worktree : undefined;
   const acceptedPending = params.inheritParentKey
     ? lifecycleTarget.entry?.pendingWorktree
@@ -600,7 +599,7 @@ export async function prepareSessionWorktreeCreation(params: {
         },
         {
           branchPrefix: cfg.repositoryBranchPrefix,
-          runSetupScript: repository.runSetupScript && runSetupScript,
+          runSetupScript: repository.runSetupScript && Boolean(setup),
           assertCurrent,
         },
       )(lifecycleTarget);
@@ -610,7 +609,7 @@ export async function prepareSessionWorktreeCreation(params: {
     const target = { agentId: lifecycleTarget.agentId, sessionKey: lifecycleTarget.key };
     const options = {
       branchPrefix: cfg.repositoryBranchPrefix,
-      runSetupScript,
+      runSetupScript: Boolean(setup),
       assertCurrent,
     };
     if (repository.diskAuthority && !params.repositoryMutations) {
@@ -701,7 +700,15 @@ export async function prepareSessionWorktreeCreation(params: {
       value: {
         projectId,
         withCommit,
-        ...(runSetupScript && setup ? { worktreeSetupSource: setup.source } : {}),
+        ...(setup
+          ? {
+              worktreeSetupSource: await setup.sourceFor({
+                agentId: lifecycleTarget.agentId,
+                sessionKey: lifecycleTarget.key,
+                storePath: lifecycleTarget.storePath,
+              }),
+            }
+          : {}),
         pendingWorktree: {
           ...(params.projectGitUrl ? {} : { workspace }),
           ...(inheritedSource?.source || acceptedPending?.source
@@ -743,8 +750,7 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef,
     checkoutCommit: baseCommit,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
-    runSetupScript,
-    canStartSetup: setup ? () => setup.allows(lifecycleTarget) : undefined,
+    runSetupScript: setup && (() => setup.allows(lifecycleTarget)),
     signal,
     commitGuard,
     withSource,

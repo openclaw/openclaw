@@ -350,7 +350,6 @@ export function projectPreparedSessionWorkspace(
     pendingProjectGitUrl?: string;
     pendingWorktree?: SessionEntry["pendingWorktree"];
     entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
-    target: { agentId: string; sessionKey: string; storePath: string };
     spawnedCwd?: string;
     preparedLifecycle?: PreparedGatewaySessionLifecycle;
   },
@@ -362,7 +361,6 @@ export function projectPreparedSessionWorkspace(
     pendingWorktree &&
     sessionWorktreeSetupConsent(
       preparedLifecycle?.worktreeSetupSource,
-      params.target,
       {
         sessionId: params.entry.sessionId,
         lifecycleRevision: params.entry.lifecycleRevision,

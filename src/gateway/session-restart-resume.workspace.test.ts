@@ -13,6 +13,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
@@ -35,56 +36,130 @@ import { sessionWorktreeSetupRequest } from "./session-worktree-preparation.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-it("resumes setup only for the admitted opening request after restart", ({ signal }) =>
-  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir, workspaceDir }) => {
-    const cfg = { agents: { entries: { main: { workspace: workspaceDir } } } };
-    setRuntimeConfigSnapshot(cfg);
-    const requester = await createOperatorRecoveryFixture({
-      stateDir,
-      profileId: ensureProfileForEmail("checkout@example.test").id,
-      context: createContext([], () => cfg),
-      config: cfg,
-      device: pairedOperator(),
-      parentSessionKey: null,
-      sessionKey: "agent:main:dashboard:restart-setup",
-    });
-    const { client, sourceAuthority, entry, target } = requester;
-    const operatorSource = captureQueuedOperatorRecoverySource(sourceAuthority);
-    const setup = sessionWorktreeSetupRequest({
-      client,
-      authority: sourceAuthority,
-      runId: "opening",
-      getCurrentConfig: () => cfg,
-    });
-    if (!setup || operatorSource?.kind !== "gateway") {
-      throw new Error("Expected an admitted Gateway administrator");
-    }
-    const workspace = projectPreparedSessionWorkspace(undefined, {
-      entry,
-      target,
-      pendingWorktree: { workspace: workspaceDir, name: "original", titleSource: "" },
-      preparedLifecycle: { worktreeSetupSource: setup.source },
-    });
-    using checkout = vi
-      .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
-      .mockRejectedValue(new Error("checkout interrupted"));
-    replaceSessionEntrySync(target, { ...entry, ...workspace });
-    for (const sourceRunId of ["opening", "another-turn", "opening"]) {
-      const pending = await readSessionEntryReadOnlyInWorker(target);
-      if (!pending?.pendingWorktree?.setupConsent) {
-        throw new Error("The interrupted workspace lost its setup request");
-      }
-      replaceSessionEntrySync(target, {
-        ...pending,
-        updatedAt: Date.now(),
-        resumeAfterRestart: { sourceRunId, operatorSource },
+it(
+  "isolates a cloned project over the Gateway and enables setup only on explicit creation",
+  { timeout: 90_000 },
+  async () => {
+    const state = await createProductState("gateway-project-checkout");
+    let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+    try {
+      const root = path.join(state.workspaceDir, "clone");
+      await fs.mkdir(root);
+      await requireGit(root, ["init", "-b", "main"]);
+      await requireGit(root, [
+        "-c",
+        "user.name=OpenClaw Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Initial",
+      ]);
+      const project = await registerClonedProjectRegistry({
+        path: root,
+        name: "Project",
+        originUrl: "https://github.com/example/project.git",
       });
-      const context = createContext([], () => cfg);
-      context.resolveGatewayContext = () => context;
-      await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
+      const token = "gateway-checkout-test";
+      gateway = await startGatewayWithClient({
+        cfg: {
+          agents: { defaults: { workspace: state.workspaceDir, utilityModel: "" } },
+          gateway: { auth: { mode: "token", token } },
+          worktreeAcceleration: false,
+        },
+        configPath: state.configPath,
+        scopes: ["operator.admin"],
+        token,
+      });
+      using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+      for (const explicit of [false, true]) {
+        const session = await gateway.client.request<{ key: string }>("sessions.create", {
+          agentId: "main",
+          label: explicit ? "Explicit" : "Automatic",
+          projectId: project.id,
+          ...(explicit ? { worktree: true } : {}),
+        });
+        expect(checkout).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ownerId: session.key,
+            runSetupScript: explicit,
+          }),
+        );
+      }
+    } finally {
+      if (gateway) {
+        await disconnectGatewayClient(gateway.client);
+        await gateway.server.close({ reason: "project checkout proof complete" });
+      }
+      await state.cleanup();
     }
-    expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([true, false, true]);
-  }));
+  },
+);
+
+it.for(["default", "shared"] as const)(
+  "resumes setup only for the admitted opening request after restart (%s store)",
+  (store, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir, workspaceDir }) => {
+      const shared = store === "shared" ? path.join(stateDir, "shared.json") : undefined;
+      const cfg = {
+        agents: { entries: { main: { workspace: workspaceDir } } },
+        ...(shared ? { session: { store: shared } } : {}),
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const requester = await createOperatorRecoveryFixture({
+        stateDir,
+        profileId: ensureProfileForEmail("checkout@example.test").id,
+        context: createContext([], () => cfg),
+        config: cfg,
+        device: pairedOperator(),
+        parentSessionKey: null,
+        sessionKey: "agent:main:dashboard:restart-setup",
+      });
+      const { client, sourceAuthority, entry } = requester;
+      const target = { ...requester.target, storePath: shared ?? requester.target.storePath };
+      if (shared) {
+        replaceSessionEntrySync(
+          { ...target, storePath: path.join(stateDir, "shared.main.sqlite") },
+          entry,
+        );
+      }
+      const operatorSource = captureQueuedOperatorRecoverySource(sourceAuthority);
+      const setup = sessionWorktreeSetupRequest({
+        client,
+        authority: sourceAuthority,
+        runId: "opening",
+        getCurrentConfig: () => cfg,
+      });
+      if (!setup || operatorSource?.kind !== "gateway") {
+        throw new Error("Expected an admitted Gateway administrator");
+      }
+      const workspace = projectPreparedSessionWorkspace(undefined, {
+        entry,
+        pendingWorktree: { workspace: workspaceDir, name: "original", titleSource: "" },
+        preparedLifecycle: { worktreeSetupSource: await setup.sourceFor(target) },
+      });
+      using checkout = vi
+        .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+        .mockRejectedValue(new Error("checkout interrupted"));
+      replaceSessionEntrySync(target, { ...entry, ...workspace });
+      for (const sourceRunId of ["opening", "another-turn", "opening"]) {
+        const pending = await readSessionEntryReadOnlyInWorker(target);
+        if (!pending?.pendingWorktree?.setupConsent) {
+          throw new Error("The interrupted workspace lost its setup request");
+        }
+        replaceSessionEntrySync(target, {
+          ...pending,
+          updatedAt: Date.now(),
+          resumeAfterRestart: { sourceRunId, operatorSource },
+        });
+        const context = createContext([], () => cfg);
+        context.resolveGatewayContext = () => context;
+        await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
+      }
+      expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([true, false, true]);
+    }),
+);
 
 it(
   "finishes a marked restart exactly once after its pending workspace is prepared",

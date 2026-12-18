@@ -11,7 +11,7 @@ import { SessionManager } from "../agents/sessions/session-manager.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createSessionProjectTool } from "../agents/tools/session-project-tool.js";
 import { requireGit } from "../agents/worktrees/git.js";
-import { managedWorktrees } from "../agents/worktrees/service.js";
+import { ManagedWorktreeService, managedWorktrees } from "../agents/worktrees/service.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -123,12 +123,7 @@ it.each([
       await requireGit(repoRoot, ["init", "-b", "main"]);
       await fs.writeFile(path.join(repoRoot, "kept.txt"), "kept\n");
       await fs.writeFile(path.join(repoRoot, "removed.txt"), "removed\n");
-      await fs.mkdir(path.join(repoRoot, ".openclaw"));
-      await fs.writeFile(
-        path.join(repoRoot, ".openclaw", "worktree-setup.sh"),
-        '#!/bin/sh\nset -e\ntest "$(cat kept.txt)" = "edited, not saved"\ntest -f draft.txt\nprintf ready > setup-result\n',
-        { mode: 0o755 },
-      );
+      using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
       await requireGit(repoRoot, ["add", "."]);
       await requireGit(repoRoot, [...commit, "-m", "Project base"]);
       const origin = "https://github.com/example/carry.git";
@@ -360,14 +355,9 @@ it.each([
         await expect(move("another")).rejects.toThrow("moves into a project only once");
         const worktree = await managedWorktrees.findLiveByOwner("session", target.sessionKey);
         assert(worktree, "The move must open a managed project checkout");
+        expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
         if (where === "host") {
           expect(branch).toBe(worktree.branch);
-          const setup = fs.readFile(path.join(worktree.path, "setup-result"), "utf8");
-          if (requesterScope === "operator.admin") {
-            await expect(setup).resolves.toBe("ready");
-          } else {
-            await expect(setup).rejects.toMatchObject({ code: "ENOENT" });
-          }
         }
         expect(loadSessionEntryReadOnly(target)).toMatchObject({
           projectId: project.id,
