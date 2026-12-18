@@ -138,7 +138,7 @@ The baseline ask mode is derived from `tools.exec.mode` and host approvals. For 
 </ParamField>
 
 <ParamField path="node" type="string">
-Node id/name. With `host` omitted, `node` implies `host=node` and follows the same host policy and approvals. An explicit host other than `node` (including `auto`) conflicts and is rejected before execution; omit `node` to run on the configured host, or omit `host` or set it to `node`.
+Choose a device by name or ID. For a [saved SSH machine](/nodes/node-exec#ssh-machines), use its full ID, such as `ssh:Lab`. Omit `host` or set it to `node`. Any other explicit host, including `auto`, conflicts with `node`. The usual host policy and approval rules apply.
 </ParamField>
 
 <ParamField path="elevated" type="boolean" default="false">
@@ -154,7 +154,8 @@ Notes:
 - `elevated` escapes the sandbox onto the configured host path: `gateway` by default, or `node` when `tools.exec.host=node` (or the session default is `host=node`). It is only available when elevated access is enabled for the current session/provider.
 - `gateway`/`node` approvals are controlled by the host approvals file.
 - In Gateway allowlist mode, `exec denied: executable could not be resolved` means static analysis could not locate an executable. Check command spelling and the Gateway's `PATH`, or use an installed executable's absolute path. Authorization is still required; the diagnostic does not establish whether a shell function or builtin exists.
-- `node` targets a connected device that supports `system.run` or a [saved SSH node](/nodes/node-exec#ssh-machines). Select an SSH node explicitly or bind it to the session. With no target set, exec selects the sole eligible connected device. If multiple eligible nodes are connected, set `exec.node`, `tools.exec.node`, or `/exec node=...` to select one. It never uses the active Canvas target. An explicit or bound target must be eligible for the command. Completed results identify the selected node alongside command output. When the run cannot reach a Gateway to list nodes, such as `openclaw agent --local` with no Gateway running, a `host=node` call is refused and never runs on the local machine; omit `node` and `host` to run on the configured exec host instead (this machine unless `tools.exec.host` is `node`).
+- With `host=node` and no target or binding, OpenClaw selects the only connected device that supports `system.run`. If several qualify, choose one with `exec.node`, `tools.exec.node`, or `/exec node=...`. OpenClaw never selects an SSH machine automatically or uses the active Canvas target.
+- If the Gateway is unreachable or the target is unavailable, OpenClaw refuses the command. It never falls back to local execution. To use the configured host instead, omit both `node` and `host`. Completed results identify the device alongside the output.
 - Remote `host=node` calls ignore `background`/`yieldMs` and return output when `system.run` finishes. Explicit `background: true` or `yieldMs` requests produce a warning with the execution result, not while approval is pending. No process `sessionId` is returned. For background work on a paired device, use an [OpenClaw worker session](/nodes/session-hosting) with worker-local `exec` and `process`; see [Worker environments](/gateway/background-process#worker-environments).
 - `exec host=node` is the remote shell-execution path for nodes. The legacy `nodes.run` wrapper was removed in 2026.3.31.
 - On non-Windows hosts, exec uses `SHELL` when set. If `SHELL` is unset or a non-interactive placeholder (`/usr/sbin/nologin`, `/usr/bin/false`, common for service users), exec uses `bash` from `PATH`, then `sh`. If `SHELL` is `fish`, it prefers `bash` (or `sh`) from `PATH` to avoid fish-incompatible bashisms, then falls back to `SHELL` if neither exists. The `shell=` field in the agent's runtime prompt names the shell host exec runs; sandboxed and node sessions omit it.
@@ -315,17 +316,29 @@ that was already prepared. A fresh `openclaw` invocation follows the updated lin
   - To prevent user shell configuration (like `~/.zshenv` or `/etc/zshenv`) from overriding priority paths during startup, `tools.exec.pathPrepend` entries are securely prepended to the final `PATH` inside the shell command right before execution.
 - `host=sandbox`: runs `sh -lc` (login shell) inside the container, so `/etc/profile` may reset `PATH`. OpenClaw prepends `env.PATH` after profile sourcing via an internal env var (no shell interpolation). `tools.exec.pathPrepend` applies here too.
 - Native Codex on an owned local stdio process receives a nonempty configured prefix and Gateway CLI shim ahead of an explicitly configured native shell `PATH`, or the Gateway process `PATH` when no native value is set. Request-level native PATH overrides take precedence over native config files; an explicit empty PATH keeps only the prefix. Per-agent `tools.exec.pathPrepend` overrides the global list, including an empty list. OpenClaw applies this environment to new and resumed native threads without changing native login-shell policy. Codex reapplies the environment after loading a shell snapshot, but shell startup files can still replace `PATH` when snapshots are unavailable or bypassed, or when the command shell starts. Codex's existing `allow_login_shell = false` setting opts out of login-profile startup; it does not suppress every shell startup file. Host PATH entries are not forwarded to sandbox, remote-workspace, or socket-backed Codex execution.
-- `host=node`: only non-blocked env overrides you pass are sent to the node. `env.PATH` overrides are rejected for host execution and ignored by node hosts. `tools.exec.pathPrepend` does not apply either; when it is set, completed `host=node` results, including finished approval follow-ups and delivered node completion events, carry a warning. If you need additional PATH entries on a node, configure the node host service environment (systemd/launchd) or install tools in standard locations. For Linux login-shell commands, the node re-applies its service PATH after profile startup, ahead of profile-provided entries.
-- Gateway, container sandbox, and node POSIX shells receive the command through an internal environment variable, unset before the command runs, instead of as `-c` argv. A command-line lookup such as `pgrep -f`, `pkill -f`, or `ps -o args | grep` inside a command therefore does not match the command's own shell. Environment-printing lookups such as `ps e` still see it, and processes started by login startup files inherit it. When bash runs the command without a shell snapshot, a final command killed by a signal reports exit code 128+N instead of the signal. SSH and OpenShell sandboxes and Windows shells still pass the command as argv.
+- On a paired device, `host=node` sends only the permitted environment overrides you pass. `env.PATH` overrides are rejected for host execution and ignored by node hosts. `tools.exec.pathPrepend` does not apply either; when it is set, completed `host=node` results, including finished approval follow-ups and delivered node completion events, carry a warning. If you need additional PATH entries on a node, configure the node host service environment (systemd/launchd) or install tools in standard locations. For Linux login-shell commands, the node re-applies its service PATH after profile startup, ahead of profile-provided entries.
+- Gateway, container sandbox, and paired node POSIX shells receive the command through an internal environment variable, unset before the command runs, instead of as `-c` argv. A command-line lookup such as `pgrep -f`, `pkill -f`, or `ps -o args | grep` inside a command therefore does not match the command's own shell. Environment-printing lookups such as `ps e` still see it, and processes started by login startup files inherit it. When bash runs the command without a shell snapshot, a final command killed by a signal reports exit code 128+N instead of the signal. Saved SSH machines, SSH and OpenShell sandboxes, and Windows shells still pass the command as argv.
 
-Per-agent node binding (use the keyed agent ID in config):
+### Device binding
+
+In **Settings → Devices → Device binding**, choose a default device or set one for an agent. Choose **Any device** to clear the default or **Use default** to clear an agent’s override. If a saved device disappears or the agent loses access, the menu marks the binding **Unavailable**. You can still clear it. OpenClaw resolves supported names, addresses and ID prefixes without rewriting the saved reference.
+
+To set a binding from the CLI, replace `main` with the agent ID and `node-id-or-name` with the device ID or name.
 
 ```bash
 openclaw config get agents.entries
 openclaw config set 'agents.entries.main.tools.exec.node' "node-id-or-name"
 ```
 
-Control UI: open **Settings → Devices → Device binding**. Each agent’s menu shows its allowed SSH machines. A target can disappear, lose command support or be removed from the agent’s allowed list. Its binding then stays selected and is marked **Unavailable**. You can clear it with **Any node** or **Use default**, even when no execution-capable nodes are available. Supported names, addresses, and ID prefixes resolve without rewriting the saved reference.
+### Saved SSH machines
+
+Everyone on the same Gateway shares the [saved SSH machines](/nodes/node-exec#ssh-machines). Anyone who can use an agent can ask it to run commands on that agent’s allowed machines. Commands run as the SSH account saved for the machine. Access limits apply per agent. You can’t set a different machine list for each person using the same agent.
+
+To restrict an agent, open **Settings → Agents**, choose the agent, then open **Tools → SSH machines**. **All saved machines** includes future additions. With **Selected only**, choose the machines the agent can use. Leave them all off to allow none.
+
+Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. An admin can also select Lab in **New session**. The chat and workspace stay on the Gateway. SSH runs foreground commands without `env` overrides or a terminal (`pty`).
+
+Your existing exec approval settings apply. If approval is required, it covers one command. If the saved destination or its permissions change while approval is pending, OpenClaw checks them again before connecting.
 
 ### macOS Local Network access
 
