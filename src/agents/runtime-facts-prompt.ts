@@ -47,13 +47,13 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
   const exec = await resolveExecDefaultsAsync({
     ...params,
     elevatedRequested: resolveExecElevatedMode({ elevated }, undefined) !== "off",
-  }).catch(() => undefined);
-  if (exec?.effectiveHost !== "gateway") {
+  });
+  if (exec.effectiveHost !== "gateway") {
     return undefined;
   }
   const { canStartDurableExecProcess } = await import("./bash-process-durable.js");
   return (await canStartDurableExecProcess(params))
-    ? "At the start of this turn, a Gateway update restart is pending. For this turn, pass `background: true` (with `timeoutSeconds`, since background services have no default timeout) on non-PTY `exec` commands expected to take >2 min when safe to keep running if this turn is stopped (stop with `process kill` if needed), so they can survive the restart; keep shorter commands normal."
+    ? "A Gateway update restart is pending. For this turn only: for unattended non-PTY `exec` work over 2 minutes that needs no input and may keep running if this request is stopped, use `background: true` with `timeoutSeconds` so it survives the restart."
     : undefined;
 }
 

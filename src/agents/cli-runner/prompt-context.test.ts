@@ -172,7 +172,7 @@ it("appends the pending-update background hint per turn without changing systemP
     capabilityToolNames: new Set(["exec", "process"]),
   };
 
-  const needle = "At the start of this turn, a Gateway update restart is pending.";
+  const needle = "A Gateway update restart is pending.";
   const active = await prepare(base);
   expect(active.systemPrompt).toBe(stable);
   expect(active.promptContext?.appendContext).toContain(needle);

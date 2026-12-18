@@ -251,7 +251,7 @@ it("adds the pending-update background hint only when an unheld campaign and dur
     sessionKey: "agent:main:main",
     capabilityToolNames: new Set(["exec", "process"]),
   };
-  const needle = "At the start of this turn, a Gateway update restart is pending.";
+  const needle = "A Gateway update restart is pending.";
   const hasHint = async (override: Partial<Parameters<typeof pendingUpdateExecHint>[0]> = {}) =>
     (await pendingUpdateExecHint({ ...input, ...override }))?.includes(needle) === true;
 
