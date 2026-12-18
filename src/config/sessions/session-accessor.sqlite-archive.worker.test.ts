@@ -783,7 +783,7 @@ describe("SQLite transcript archive worker", () => {
     await seed(sessionId);
     const db = database();
     let worker: Worker | undefined;
-    const exited = createDeferred<void>();
+    const exited = createDeferred();
     const createWorker = workerCpu.createCpuTrackedWorker;
     vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementation((...args) => {
       const created = createWorker(...args);
@@ -817,7 +817,10 @@ describe("SQLite transcript archive worker", () => {
                 result: { ok: true },
               });
               assert(worker);
-              worker.postMessage({ type: "archive-operation", operation: "publish", plans: [] });
+              worker.postMessage(
+                { type: "archive-operation", operation: "publish", plans: [] },
+                [],
+              );
               await withinTest(exited.promise, signal);
             });
           } finally {
@@ -843,8 +846,8 @@ describe("SQLite transcript archive worker", () => {
     const db = database();
     const closeFailure = new Error("synthetic inspection close post failure");
     const terminateFailure = new Error("synthetic inspection termination failure");
-    const terminationAttempted = createDeferred<void>();
-    const exited = createDeferred<void>();
+    const terminationAttempted = createDeferred();
+    const exited = createDeferred();
     let worker: Worker | undefined;
     let allowNativeClose: (() => void) | undefined;
     let sourceLocation = "";

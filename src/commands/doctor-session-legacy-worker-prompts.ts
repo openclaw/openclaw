@@ -19,6 +19,7 @@ import type {
 import { backupDoctorSqliteRepair } from "../infra/sqlite-index-recovery.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { VERSION, resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit } from "../version.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
@@ -69,9 +70,10 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
   let failed = false;
   const signal = resolveSqliteInspectionSignal();
   const maintenance = getOpenClawDatabaseMaintenanceScope();
-  const assertEffectAccess = (databasePath: string) => {
+  const stateOwnerPath = resolveOpenClawStateSqlitePath(params.env ?? process.env);
+  const assertEffectAccess = () => {
     signal?.throwIfAborted();
-    maintenance?.assertDatabaseAccess(databasePath);
+    maintenance?.assertDatabaseAccess(stateOwnerPath);
   };
   const recordFailure = (message: string) => {
     failed = true;
@@ -99,16 +101,15 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
         snapshots = undefined;
         return selectedIds;
       },
-      onError: recordFailure,
+      onError: (_message, error) => {
+        throw error;
+      },
     },
-    async ({ reader, sessionId, target, databaseOptions, reportError }) => {
+    async ({ reader, sessionId, target, databaseOptions }) => {
       snapshots ??= await reader.userPromptRepairSnapshots(selectedIds);
       const result = snapshots.get(sessionId);
       if (!result?.ok) {
-        reportError(
-          `Failed to read saved history for session ${sessionId} (${target.agentId})`,
-          result?.error ?? new Error("Transcript inspection returned no snapshot"),
-        );
+        recordFailure(`Failed to read saved history for session ${sessionId} (${target.agentId})`);
         return false;
       }
       const { plan, snapshot, cold } = result;
@@ -127,18 +128,18 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
   signal?.throwIfAborted();
   maintenance?.assertReadAdmission();
   for (const { sessionId, target, databaseOptions, snapshot, plan, cold } of repairs) {
-    assertEffectAccess(target.sqlitePath);
+    assertEffectAccess();
     try {
       if (!backedUp.has(target.sqlitePath)) {
         const prepareSnapshot = await prepareSessionArchiveSnapshot(target.sqlitePath);
-        assertEffectAccess(target.sqlitePath);
+        assertEffectAccess();
         const backup = await backupDoctorSqliteRepair(target.sqlitePath, "transcript-directives", {
           prepareSnapshot,
         });
         backedUp.add(target.sqlitePath);
         changes.push(`Saved pre-repair SQLite backup: ${backup}`);
       }
-      assertEffectAccess(target.sqlitePath);
+      assertEffectAccess();
       if (cold) {
         await restoreSessionColdTranscript({
           agentId: target.agentId,
@@ -147,7 +148,7 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
           env: params.env ?? process.env,
         });
       }
-      assertEffectAccess(target.sqlitePath);
+      assertEffectAccess();
       runOpenClawAgentWriteTransaction(
         (database) => {
           assertSqliteTranscriptDigestUnchanged(database, sessionId, snapshot);
@@ -182,7 +183,7 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
       repairedSessions += 1;
       repairedEvents += plan.updates.length;
     } catch {
-      assertEffectAccess(target.sqlitePath);
+      assertEffectAccess();
       recordFailure(
         `Failed to repair saved instructions for session ${sessionId} (${target.agentId})`,
       );

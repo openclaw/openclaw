@@ -5,9 +5,12 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../cron/store.js";
+import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import * as stateEngine from "../state/openclaw-state-db-engine-input.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as retirement from "./doctor-retired-memory.js";
+import * as legacyPrompts from "./doctor-session-legacy-worker-prompts.js";
 import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -63,7 +66,7 @@ it.each(["legacy-source", "archived-session"] as const)(
   },
 );
 
-it.each(["healthy", "planning", "backup", "apply"] as const)(
+it.each(["healthy", "planning", "backup", "apply", "legacy-planning"] as const)(
   "retires only the managed sweep with %s workspace retirement",
   async (failure) => {
     await withOpenClawTestState({ label: "retired-sweep" }, async (state) => {
@@ -85,12 +88,25 @@ it.each(["healthy", "planning", "backup", "apply"] as const)(
           authored,
         ],
       });
-      const plan = () =>
-        planDoctorStartupMigrations({ cfg: { plugins: { enabled: false } }, env: state.env });
+      const memorySource = path.join(state.workspaceDir, "memory/.dreams/daily-ingestion.json");
+      if (failure === "legacy-planning") {
+        fs.mkdirSync(path.dirname(memorySource), { recursive: true });
+        fs.writeFileSync(memorySource, '{"version":1,"files":{}}');
+      }
+      const cfg = {
+        plugins: { enabled: false },
+        ...(failure === "legacy-planning"
+          ? { agents: { defaults: { workspace: state.workspaceDir } } }
+          : {}),
+      };
+      const plan = () => planDoctorStartupMigrations({ cfg, env: state.env });
       const error = new Error("workspace unavailable");
       const planner = vi.spyOn(retirement, "planRetiredMemoryStartup");
       if (failure === "planning") {
         planner.mockRejectedValueOnce(error);
+      }
+      if (failure === "legacy-planning") {
+        vi.spyOn(legacyPrompts, "repairSessionLegacyWorkerPrompts").mockRejectedValueOnce(error);
       }
       const apply = vi.fn(async () => ({ changes: [], warnings: [] }));
       if (failure === "backup") {
@@ -115,7 +131,16 @@ it.each(["healthy", "planning", "backup", "apply"] as const)(
         });
       }
       const run = async () => {
-        for (const migration of await plan()) {
+        const migrations = await plan();
+        if (failure === "legacy-planning") {
+          expect(migrations.find((owner) => owner.id === "retired-memory-state")?.pending).toBe(
+            "work",
+          );
+          expect(
+            migrations.find((owner) => owner.id === "session-legacy-worker-prompts"),
+          ).toMatchObject({ pending: "work", databasePaths: [] });
+        }
+        for (const migration of migrations) {
           if (migration.pending === "work") {
             await migration.apply();
           }
@@ -127,6 +152,9 @@ it.each(["healthy", "planning", "backup", "apply"] as const)(
         await expect(run()).rejects.toBe(error);
       }
       expect(apply).not.toHaveBeenCalled();
+      if (failure === "legacy-planning") {
+        expect(fs.existsSync(memorySource)).toBe(false);
+      }
       expect((await loadCronJobsStore(store)).jobs).toEqual([
         expect.objectContaining({
           id: authored.id,
@@ -136,6 +164,55 @@ it.each(["healthy", "planning", "backup", "apply"] as const)(
         }),
       ]);
       expect((await plan()).every((owner) => owner.pending === "none")).toBe(true);
+    });
+  },
+);
+
+it.each(["cancel", "owner"] as const)(
+  "propagates %s loss during legacy startup planning instead of deferring it",
+  async (failure) => {
+    await withOpenClawTestState({ label: "startup-planning-stop" }, async (state) => {
+      const refusal = new Error("startup planning stopped");
+      const controller = new AbortController();
+      let valid = true;
+      const assertCurrent = () => {
+        if (!valid) {
+          throw refusal;
+        }
+      };
+      const maintenance = createOpenClawDatabaseMaintenanceScope({
+        assertOwnerCurrent: assertCurrent,
+        assertDatabaseAccess: assertCurrent,
+      });
+      const inspection = createSqliteReadOnlyWorkerScope({
+        signal: controller.signal,
+        deadlineOwnedByCaller: true,
+      });
+      const planner = vi
+        .spyOn(legacyPrompts, "repairSessionLegacyWorkerPrompts")
+        .mockImplementation(async () => {
+          if (failure === "cancel") {
+            controller.abort(refusal);
+          } else {
+            valid = false;
+          }
+          throw new Error("transcript inspection failed");
+        });
+      try {
+        await expect(
+          maintenance.run(() =>
+            inspection.run(() =>
+              planDoctorStartupMigrations({ cfg: { plugins: { enabled: false } }, env: state.env }),
+            ),
+          ),
+        ).rejects.toBe(refusal);
+        expect(planner).toHaveBeenCalledOnce();
+        expect(controller.signal.aborted).toBe(failure === "cancel");
+      } finally {
+        valid = true;
+        await inspection.close();
+        await maintenance.close();
+      }
     });
   },
 );

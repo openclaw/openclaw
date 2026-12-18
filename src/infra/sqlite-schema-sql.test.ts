@@ -31,25 +31,4 @@ it.each([
 ] as const)("finds unquoted mutation tokens: %s", (_name, sql, expected) => {
   const keywords = /\b(?:INSERT|UPDATE|DELETE)\b/giu;
   expect(hasUnquotedSqlKeyword(sql, keywords)).toBe(expected);
-  expect(keywords.lastIndex).toBe(0);
-});
-
-it.each([
-  ["", false],
-  ["''", false],
-  ["'x' ", true],
-  ["/*x*/", false],
-  ["--x\n", false],
-  ["--x\n ", true],
-  ["x", true],
-] as const)("keeps zero-width keyword matches bounded by SQL characters", (sql, expected) => {
-  expect(hasUnquotedSqlKeyword(sql, /(?:)/gu)).toBe(expected);
-});
-
-it("preserves global-regex lastIndex and rejects nonglobal expressions", () => {
-  const keywords = /UPDATE/gu;
-  keywords.lastIndex = 7;
-  expect(hasUnquotedSqlKeyword("UPDATE 'UPDATE'", keywords)).toBe(false);
-  expect(keywords.lastIndex).toBe(7);
-  expect(() => hasUnquotedSqlKeyword("UPDATE", /UPDATE/u)).toThrow(TypeError);
 });

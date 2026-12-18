@@ -299,7 +299,7 @@ async function verifyMemory({
         const unaffected = ${candidateHeavy} ? undefined : snapshot("unaffected", planner);
         const cold = snapshot("cold", planner);
         const hot = snapshot("hot", planner);
-        assert.equal(snapshot("cold", () => ({})).ok, false);
+        assert.throws(() => snapshot("cold", () => ({})), /did not consume the complete history/);
         const archive = fs.readFileSync(${JSON.stringify(corruptPath)});
         fs.appendFileSync(${JSON.stringify(corruptPath)}, "corrupted tail");
         assert.equal(snapshot(${JSON.stringify(candidateHeavy ? "cold" : "unaffected")}, planner).ok, false);

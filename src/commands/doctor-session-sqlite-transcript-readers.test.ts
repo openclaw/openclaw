@@ -2,11 +2,19 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareTranscriptPayload } from "../config/sessions/transcript-payload.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
+import * as snapshotSource from "../infra/sqlite-snapshot-source.js";
+import {
+  createUpdateDoctorHistoricalScanCapture,
+  UPDATE_DOCTOR_HISTORICAL_SCANS_ENV,
+  type UpdateDoctorHistoricalScans,
+} from "../infra/update-doctor-scan-receipts.js";
+import { readUpdatePhysicalDatabaseGenerations } from "../infra/update-physical-database-generations.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { createLegacyWorkerPromptFixture } from "./doctor-session-legacy-worker-prompts.test-support.js";
@@ -19,7 +27,10 @@ const accept = () => true;
 beforeEach(() => {
   database = openNodeSqliteDatabase(":memory:");
 });
-afterEach(() => database.close());
+afterEach(() => {
+  database.close();
+  vi.restoreAllMocks();
+});
 function tables(table = "transcript_events", extraColumns = "") {
   database.exec(`
         CREATE TABLE ${table} (session_id TEXT, seq INTEGER, created_at INTEGER, event_json TEXT ${extraColumns});
@@ -266,6 +277,123 @@ it("keeps only exact digests and repair outputs for whole-session snapshots", ()
 
 const legacyReaderDirs = useAutoCleanupTempDirTracker(afterEach);
 
+it.each(["prepare", "open", "cancel", "owner"] as const)(
+  "preserves target isolation, stop authority, and clean receipts after %s failure",
+  async (failure) => {
+    const root = fs.realpathSync(legacyReaderDirs.make("transcript-scan-setup-"));
+    const targets = ["failed", "healthy"].map((agentId) => {
+      const file = path.join(root, `${agentId}.sqlite`);
+      using writer = openNodeSqliteDatabase(file);
+      writer.exec("CREATE TABLE transcript_events(session_id TEXT, seq INTEGER, event_json TEXT)");
+      writer.prepare("INSERT INTO transcript_events VALUES (?, 1, '{}')").run(agentId);
+      return { agentId, storePath: file, sqlitePath: file };
+    });
+    const paths = targets.map((target) => target.sqlitePath);
+    const refusal = new Error("synthetic transcript setup failure");
+    const controller = new AbortController();
+    let valid = true;
+    const maintenance =
+      failure === "owner"
+        ? createOpenClawDatabaseMaintenanceScope({
+            assertOwnerCurrent: () => {
+              if (!valid) {
+                throw refusal;
+              }
+            },
+          })
+        : undefined;
+    const inspection = createSqliteReadOnlyWorkerScope({
+      signal: controller.signal,
+      deadlineOwnedByCaller: true,
+    });
+    let failing = true;
+    const assertReadable = (file: string) => {
+      if (failing && file === paths[0]) {
+        if (failure === "cancel") {
+          controller.abort(refusal);
+        }
+        valid = failure !== "owner";
+        throw refusal;
+      }
+    };
+    if (failure !== "open") {
+      const prepare = snapshotSource.prepareArtifactPreservingSqliteRead;
+      vi.spyOn(snapshotSource, "prepareArtifactPreservingSqliteRead").mockImplementation(
+        async (...args) => {
+          assertReadable(args[0]);
+          return prepare(...args);
+        },
+      );
+    } else {
+      const open = snapshotSource.openSqliteReadOnlyDatabaseWithSource;
+      vi.spyOn(snapshotSource, "openSqliteReadOnlyDatabaseWithSource").mockImplementation(
+        (...args) => {
+          assertReadable(args[0]);
+          return open(...args);
+        },
+      );
+    }
+    const note = vi.spyOn(terminalNote, "note").mockImplementation(() => {});
+    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
+    let visited: string[] = [];
+    const pass = async (previous: UpdateDoctorHistoricalScans = []) => {
+      const warnings: string[] = [];
+      const capture = createUpdateDoctorHistoricalScanCapture({
+        env: { ...env, [UPDATE_DOCTOR_HISTORICAL_SCANS_ENV]: JSON.stringify(previous) },
+        warn: (message) => warnings.push(message),
+      });
+      capture.observe(paths);
+      capture.admit(await readUpdatePhysicalDatabaseGenerations(paths));
+      visited = [];
+      const scan = () =>
+        capture.run(() =>
+          scanDoctorSessionTranscripts(
+            {
+              cfg: {},
+              env,
+              targets,
+              title: "Transcript setup",
+              failureLabel: "Failed to inspect transcripts",
+              cleanScanIdentity: (target) => ["setup-failure", target.agentId],
+            },
+            ({ sessionId }) => {
+              visited.push(sessionId);
+            },
+          ),
+        );
+      await inspection.run(() => (maintenance ? maintenance.run(scan) : scan()));
+      const receipts = capture.settle(await readUpdatePhysicalDatabaseGenerations(paths));
+      expect(warnings).toEqual([]);
+      return { visited, receipts };
+    };
+    try {
+      if (failure === "cancel" || failure === "owner") {
+        await expect(pass()).rejects.toBe(refusal);
+        expect(visited).toEqual([]);
+        expect(note).not.toHaveBeenCalled();
+        return;
+      }
+      const first = await pass();
+      expect(first.visited).toEqual(["healthy"]);
+      expect(first.receipts.map((receipt) => receipt.databasePath)).toEqual([paths[1]]);
+      expect(note).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(refusal.message),
+        "Transcript setup",
+      );
+      failing = false;
+      note.mockClear();
+      const retry = await pass(first.receipts);
+      expect(retry.visited).toEqual(["failed"]);
+      expect(retry.receipts.map((receipt) => receipt.databasePath)).toEqual(paths);
+      expect(note).not.toHaveBeenCalled();
+    } finally {
+      valid = true;
+      await inspection.close();
+      await maintenance?.close();
+    }
+  },
+);
+
 it.each(["writable", "readonly"] as const)(
   "preserves an admitted immutable source through worker inspection (%s)",
   async (directoryMode) => {
@@ -312,7 +440,7 @@ it.each(["writable", "readonly"] as const)(
               withArtifactPreservingStateReads(
                 async () => {
                   {
-                    using admitted = openSqliteReadOnlyDatabase(file);
+                    using admitted = snapshotSource.openSqliteReadOnlyDatabase(file);
                     expect(() => admitted.exec("DELETE FROM transcript_events")).toThrow(
                       /readonly/iu,
                     );

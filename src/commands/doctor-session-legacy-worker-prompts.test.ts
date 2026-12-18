@@ -24,9 +24,11 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { repairSessionLegacyWorkerPrompts } from "./doctor-session-legacy-worker-prompts.js";
 import { createLegacyWorkerPromptFixture } from "./doctor-session-legacy-worker-prompts.test-support.js";
+import { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-transcript-readers.js";
 import * as scanOwner from "./doctor-session-transcript-scan.js";
 import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
 
@@ -558,6 +560,8 @@ it.each([
   "cancel-between",
   "cancel-after-planning",
   "native-close-after-last-reply",
+  "unexpected-inspection",
+  "worker-read-error",
 ] as const)("handoff refuses terminal %s without later repair effects", async (failure) => {
   await withOpenClawTestState(
     { label: `legacy-handoff-${failure}`, layout: "state-only" },
@@ -602,7 +606,9 @@ it.each([
       const dispatched: string[] = [];
       let preparedSource = false;
       const nativeCloseMarker = state.statePath("inspection-native-close-observed");
+      const nativeReadMarker = state.statePath("inspection-native-read-observed");
       let triggerFailure: unknown;
+      const stateOwnerPath = resolveOpenClawStateSqlitePath(state.env);
       const maintenance = createOpenClawDatabaseMaintenanceScope({
         assertOwnerCurrent: () => {
           if (!valid) {
@@ -613,8 +619,8 @@ it.each([
           if (!valid) {
             throw refusal;
           }
-          if (!stores.some(({ database }) => database.path === databasePath)) {
-            throw new Error("Unexpected fixture database");
+          if (databasePath !== stateOwnerPath) {
+            throw new Error("Unexpected fixture state database");
           }
         },
       });
@@ -626,23 +632,38 @@ it.each([
       vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementation((...args) => {
         const boot = promptInspectionBoot(args[1]?.workerData);
         const isOther = boot?.sourceStorePath === stores[1]!.database.path;
-        const entry = args[0] instanceof URL ? args[0].href : pathToFileURL(args[0]).href;
+        const entry = typeof args[0] === "string" ? pathToFileURL(args[0]).href : args[0].href;
         const worker =
-          failure === "native-close-after-last-reply" && isOther && boot
+          ["native-close-after-last-reply", "worker-read-error"].includes(failure) &&
+          isOther &&
+          boot
             ? createWorker(
                 `const { DatabaseSync } = require("node:sqlite");
-               for (const method of ["close", Symbol.dispose]) {
-                 const close = DatabaseSync.prototype[method];
-                 if (typeof close !== "function") { continue; }
-                 DatabaseSync.prototype[method] = function (...values) {
-                   const selected = this.isOpen && this.location() === ${JSON.stringify(boot.admission?.canonicalPath ?? boot.location)};
-                   const result = Reflect.apply(close, this, values);
-                   if (selected) {
-                     require("node:fs").writeFileSync(${JSON.stringify(nativeCloseMarker)}, "closed");
-                     throw new Error("synthetic inspection native close failure");
+               if (${JSON.stringify(failure)} === "worker-read-error") {
+                 const prepare = DatabaseSync.prototype.prepare;
+                 DatabaseSync.prototype.prepare = function (sql, ...values) {
+                   if (this.isOpen && this.location() === ${JSON.stringify(boot.admission?.canonicalPath ?? boot.location)}
+                     && sql.includes('"event_json", "navigation_json", "seq"')
+                     && sql.includes('from "transcript_events"')) {
+                     require("node:fs").writeFileSync(${JSON.stringify(nativeReadMarker)}, "read");
+                     throw new Error("synthetic transcript inspection read failure");
                    }
-                   return result;
+                   return Reflect.apply(prepare, this, [sql, ...values]);
                  };
+               } else {
+                 for (const method of ["close", Symbol.dispose]) {
+                   const close = DatabaseSync.prototype[method];
+                   if (typeof close !== "function") { continue; }
+                   DatabaseSync.prototype[method] = function (...values) {
+                     const selected = this.isOpen && this.location() === ${JSON.stringify(boot.admission?.canonicalPath ?? boot.location)};
+                     const result = Reflect.apply(close, this, values);
+                     if (selected) {
+                       require("node:fs").writeFileSync(${JSON.stringify(nativeCloseMarker)}, "closed");
+                       throw new Error("synthetic inspection native close failure");
+                     }
+                     return result;
+                   };
+                 }
                }
                import(${JSON.stringify(entry)}).catch((error) => { setImmediate(() => { throw error; }); });`,
                 { ...args[1], eval: true },
@@ -671,6 +692,16 @@ it.each([
           worker.on("message", (message: unknown) => {
             for (const sessionId of promptInspectionReplies(boot, message)) {
               completions += 1;
+              if (
+                failure === "unexpected-inspection" &&
+                sessionId === stores[0]!.options.sessionId
+              ) {
+                vi.spyOn(
+                  ReadOnlySqliteTranscriptReader.prototype,
+                  "userPromptRepairSnapshots",
+                ).mockRejectedValue(refusal);
+                triggered = true;
+              }
               if (failure === "cancel-between" && completions === 1) {
                 triggered = true;
                 controller.abort(refusal);
@@ -745,10 +776,28 @@ it.each([
           () => ({ rejected: false }),
           (error: unknown) => ({ rejected: true, error }),
         );
+        if (failure === "worker-read-error") {
+          expect(fs.readFileSync(nativeReadMarker, "utf8")).toBe("read");
+          triggered = true;
+        }
         expect(triggerFailure).toBeUndefined();
         expect(outcome.rejected).toBe(true);
         expect(triggered).toBe(true);
         expect(exits).toBe(launches);
+        if (failure === "unexpected-inspection") {
+          expect("error" in outcome && outcome.error).toBe(refusal);
+          expect(dispatched).toEqual([stores[0]!.options.sessionId]);
+          expect(completions).toBe(1);
+          expect(valid).toBe(true);
+        }
+        if (failure === "worker-read-error") {
+          expect("error" in outcome && String(outcome.error)).toContain(
+            "synthetic transcript inspection read failure",
+          );
+          expect(dispatched).toEqual(stores.map(({ options }) => options.sessionId));
+          expect(completions).toBe(1);
+          expect(valid).toBe(true);
+        }
         if (failure === "cancel-between") {
           expect(dispatched).toEqual([stores[0]!.options.sessionId]);
           expect(completions).toBe(1);
@@ -801,7 +850,10 @@ it("handoff keeps ordinary unreadable-session results compatible with healthy re
     async (state) => {
       const cfg = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
       setRuntimeConfigSnapshot(cfg);
-      const fixture = createLegacyWorkerPromptFixture({ text: "Retain healthy history." });
+      const fixture = createLegacyWorkerPromptFixture({
+        text: "Retain healthy history.",
+        imageData: "A".repeat(16 * 1024),
+      });
       const good = {
         agentId: "main",
         sessionId: "healthy",
@@ -809,8 +861,13 @@ it("handoff keeps ordinary unreadable-session results compatible with healthy re
         env: state.env,
       };
       const bad = { ...good, sessionId: "unreadable", sessionKey: "agent:main:unreadable" };
+      const compressed = {
+        ...good,
+        sessionId: "unreadable-compressed",
+        sessionKey: "agent:main:unreadable-compressed",
+      };
       const database = openOpenClawAgentDatabase(good);
-      for (const options of [good, bad]) {
+      for (const options of [good, bad, compressed]) {
         runOpenClawAgentWriteTransaction(
           (writer) => appendTranscriptEventsInTransaction(writer, options, fixture.events),
           options,
@@ -822,24 +879,36 @@ it("handoff keeps ordinary unreadable-session results compatible with healthy re
           "UPDATE transcript_events SET event_json = '{', event_zstd = NULL WHERE session_id = ? AND seq = 1",
         ).run(bad.sessionId);
       }, bad);
+      runOpenClawAgentWriteTransaction(({ db }) => {
+        const changed = db
+          .prepare(
+            "UPDATE transcript_events SET event_zstd = ? WHERE session_id = ? AND seq = 1 AND event_json IS NULL AND event_zstd IS NOT NULL",
+          )
+          .run(Buffer.from([0]), compressed.sessionId);
+        expect(changed.changes).toBe(1);
+      }, compressed);
       const badRows = database.db
-        .prepare("SELECT * FROM transcript_events WHERE session_id = ? ORDER BY seq")
-        .all(bad.sessionId);
+        .prepare(
+          "SELECT * FROM transcript_events WHERE session_id IN (?, ?) ORDER BY session_id, seq",
+        )
+        .all(bad.sessionId, compressed.sessionId);
       const result = await repairSessionLegacyWorkerPrompts({
         cfg,
         env: state.env,
         shouldRepair: true,
       });
       expect(result.failed).toBe(true);
-      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings).toHaveLength(2);
       expect(result.foundSessions).toBe(1);
       expect(
         result.changes.some((line) => line.includes("Removed obsolete generated instructions")),
       ).toBe(true);
       expect(
         database.db
-          .prepare("SELECT * FROM transcript_events WHERE session_id = ? ORDER BY seq")
-          .all(bad.sessionId),
+          .prepare(
+            "SELECT * FROM transcript_events WHERE session_id IN (?, ?) ORDER BY session_id, seq",
+          )
+          .all(bad.sessionId, compressed.sessionId),
       ).toEqual(badRows);
       expect(
         JSON.parse(readTranscriptEventRows(database, good.sessionId).at(-1)!.eventJson).data,

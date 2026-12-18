@@ -486,23 +486,27 @@ it("retries saved instruction repair failures on the same build while preserving
     openOpenClawStateDatabase({ env: state.env });
     await closeOpenClawStateDatabaseAsync();
 
-    for (const failure of ["backup", "read"] as const) {
+    for (const failure of ["backup", "read", "planning"] as const) {
       const fault =
         failure === "backup"
           ? vi
               .spyOn(sqliteRecovery, "backupDoctorSqliteRepair")
               .mockRejectedValue(new Error("forced recovery backup failure"))
-          : vi
-              .spyOn(ReadOnlySqliteTranscriptReader.prototype, "userPromptRepairSnapshots")
-              .mockImplementation(
-                async (sessionIds) =>
-                  new Map(
-                    sessionIds.map((sessionId) => [
-                      sessionId,
-                      { ok: false, error: new Error("forced transcript read failure") },
-                    ]),
-                  ),
-              );
+          : failure === "planning"
+            ? vi
+                .spyOn(ReadOnlySqliteTranscriptReader.prototype, "userPromptRepairSnapshots")
+                .mockRejectedValue(new Error("forced transcript planning failure"))
+            : vi
+                .spyOn(ReadOnlySqliteTranscriptReader.prototype, "userPromptRepairSnapshots")
+                .mockImplementation(
+                  async (sessionIds) =>
+                    new Map(
+                      sessionIds.map((sessionId) => [
+                        sessionId,
+                        { ok: false, error: new Error("forced transcript read failure") },
+                      ]),
+                    ),
+                );
       try {
         await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
           status: expect.stringMatching(/^(current|upgraded)$/),

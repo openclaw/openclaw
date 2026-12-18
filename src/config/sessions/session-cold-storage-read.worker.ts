@@ -35,11 +35,8 @@ import {
   readLatestAssistantMessageEvent,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
-import {
-  iterateSessionColdRecords,
-  readVerifiedSessionColdChunks,
-} from "./session-cold-storage-chunks.js";
-import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
+import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
+import { decodeSessionColdRecords, SessionColdArchiveError } from "./session-cold-storage-codec.js";
 import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
 import {
   readSessionColdMetadataInDatabase,
@@ -433,7 +430,7 @@ export function findSessionTranscriptEventInWorker(
 export function readLegacyWorkerPromptRepairSnapshot<Plan>(
   database: DatabaseSync,
   sessionId: string,
-  sourceStorePath: string | undefined,
+  sourceStorePath: string,
   isCandidate: (event: unknown) => boolean,
   planner: (rows: Iterable<Pick<SqliteTranscriptStorageRow, "eventJson" | "seq">>) => Plan,
 ):
@@ -447,6 +444,20 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
   let iterator:
     | IterableIterator<{ event_json: string | null; navigation_json?: string | null; seq: number }>
     | undefined;
+  let planningRows:
+    | Generator<Pick<SqliteTranscriptStorageRow, "eventJson" | "seq">, void>
+    | undefined;
+  const unreadable = new Error("Transcript contains unreadable or malformed rows");
+  const parse = (text: string): unknown => {
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) {
+        throw error;
+      }
+      throw unreadable;
+    }
+  };
   try {
     const compressed = tableHasColumn(database, "transcript_events", "event_zstd");
     const events = getNodeSqliteKysely<DB>(database)
@@ -462,15 +473,28 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
     const archive = tableExists(database, "session_transcript_cold_archives")
       ? readSessionColdTranscript(database, sessionId)
       : undefined;
-    const storePath = archive ? (sourceStorePath ?? database.location()) : undefined;
-    if (archive?.storage === "file" && !storePath) {
-      throw new Error("Cold transcript source path is unavailable");
-    }
     const coldRows = function* () {
       if (archive) {
-        for (const record of iterateSessionColdRecords(database, storePath ?? "", archive)) {
-          if (record.kind === "event") {
-            yield { eventJson: record.row.event_json, seq: record.row.seq };
+        for (const chunk of readVerifiedSessionColdChunks(database, sourceStorePath, archive)) {
+          const records = decodeSessionColdRecords(chunk.bytes, chunk.archive);
+          try {
+            while (true) {
+              let next: ReturnType<typeof records.next>;
+              try {
+                next = records.next();
+              } catch {
+                throw unreadable;
+              }
+              if (next.done) {
+                break;
+              }
+              const record = next.value;
+              if (record.kind === "event") {
+                yield { eventJson: record.row.event_json, seq: record.row.seq };
+              }
+            }
+          } finally {
+            records.return(undefined);
           }
         }
       }
@@ -478,7 +502,7 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
     let candidateFound = false;
     if (archive) {
       for (const row of coldRows()) {
-        if (isCandidate(JSON.parse(row.eventJson))) {
+        if (isCandidate(parse(row.eventJson))) {
           candidateFound = true;
           break;
         }
@@ -487,12 +511,16 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
       iterator = iterateSqliteQuerySync(database, candidates);
       for (const row of iterator) {
         if (typeof row.seq !== "number") {
-          throw new Error("Transcript row is unavailable");
+          throw unreadable;
         }
         let eventJson = row.event_json;
         if (typeof eventJson !== "string") {
           if (typeof row.navigation_json === "string") {
-            const { navigation }: { navigation: unknown } = JSON.parse(row.navigation_json);
+            const metadata = parse(row.navigation_json);
+            if (metadata === null) {
+              throw unreadable;
+            }
+            const navigation = isRecord(metadata) ? metadata.navigation : undefined;
             if (
               isRecord(navigation) &&
               (navigation.type !== "message" ||
@@ -506,9 +534,9 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
               ?.event_json ?? null;
         }
         if (typeof eventJson !== "string") {
-          throw new Error("Transcript payload is unavailable");
+          throw unreadable;
         }
-        if (isCandidate(JSON.parse(eventJson))) {
+        if (isCandidate(parse(eventJson))) {
           candidateFound = true;
           break;
         }
@@ -525,7 +553,7 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
       if (iterator) {
         for (const row of iterator) {
           if (typeof row.event_json !== "string" || typeof row.seq !== "number") {
-            throw new Error("Transcript row is unavailable");
+            throw unreadable;
           }
           yield { eventJson: row.event_json, seq: row.seq };
         }
@@ -534,26 +562,33 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
     let complete = false;
     const verifiedRows = function* () {
       for (const row of archive ? coldRows() : hotRows()) {
-        JSON.parse(row.eventJson);
+        parse(row.eventJson);
         snapshot = appendSqliteTranscriptSnapshotDigestRow(snapshot, row);
         yield row;
       }
       complete = true;
     };
-    const rows = verifiedRows();
-    try {
-      const plan = planner(rows);
-      if (!complete) {
-        throw new Error("Transcript planner did not consume the complete history");
-      }
-      return { ok: true, snapshot, plan, cold: Boolean(archive) };
-    } finally {
-      rows.return();
+    planningRows = verifiedRows();
+    const plan = planner(planningRows);
+    if (!complete) {
+      throw new Error("Transcript planner did not consume the complete history");
     }
-  } catch {
+    return { ok: true, snapshot, plan, cold: Boolean(archive) };
+  } catch (error) {
+    if (
+      error !== unreadable &&
+      !(error instanceof SessionColdArchiveError) &&
+      !(error instanceof SessionTranscriptColdError) &&
+      !(error instanceof Error && "code" in error && error.code === "TRANSCRIPT_CORRUPT")
+    ) {
+      throw error;
+    }
+    return { ok: false, error: unreadable };
+  } finally {
     try {
+      planningRows?.return();
+    } finally {
       iterator?.return?.();
-    } catch {}
-    return { ok: false, error: new Error("Transcript contains unreadable or malformed rows") };
+    }
   }
 }

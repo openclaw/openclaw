@@ -567,10 +567,6 @@ class ArchiveSession {
 
   async release(): Promise<void> {
     this.released = true;
-    if ("inspection" in this.owner) {
-      await this.close();
-      return;
-    }
     const connection = this.connection;
     if (
       connection &&

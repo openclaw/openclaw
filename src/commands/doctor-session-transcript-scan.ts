@@ -13,9 +13,11 @@ import {
   openSqliteReadOnlyDatabase,
   openSqliteReadOnlyDatabaseWithSource,
   prepareArtifactPreservingSqliteRead,
+  type SqliteReadOnlyDatabaseSource,
 } from "../infra/sqlite-snapshot-source.js";
 import { beginUpdateDoctorHistoricalScan } from "../infra/update-doctor-scan-receipts.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-transcript-readers.js";
@@ -57,6 +59,7 @@ export async function scanDoctorSessionTranscripts(
   }) => boolean | void | Promise<boolean | void>,
 ): Promise<void> {
   const signal = resolveSqliteInspectionSignal();
+  const maintenance = getOpenClawDatabaseMaintenanceScope();
   signal?.throwIfAborted();
   const reportError =
     params.onError ??
@@ -78,34 +81,25 @@ export async function scanDoctorSessionTranscripts(
     };
     const databaseOptions = resolveTargetSqliteOptions(target, params.env);
     let database: DatabaseSync | undefined;
+    let source: SqliteReadOnlyDatabaseSource | undefined;
     try {
       await prepareArtifactPreservingSqliteRead(target.sqlitePath, signal);
       signal?.throwIfAborted();
       const opened = openSqliteReadOnlyDatabaseWithSource(target.sqlitePath);
       database = opened.database;
-      let reader: ReadOnlySqliteTranscriptReader;
-      let sessionIds: readonly string[];
-      try {
-        reader = new ReadOnlySqliteTranscriptReader(database, candidate.sqlitePath, opened.source);
-        sessionIds = params.selectSessionIds
-          ? params.selectSessionIds(reader, (sessionId, error) =>
-              reportTargetError(
-                `- Failed to read transcript ${sessionId} (${target.agentId})`,
-                error,
-              ),
-            )
-          : reader.sessionIds();
-      } catch (error) {
-        signal?.throwIfAborted();
-        opened.source.assertCurrent();
-        reportTargetError(
-          `- ${params.failureLabel} for ${target.agentId} (${target.sqlitePath})`,
-          error,
-        );
-        continue;
-      }
+      source = opened.source;
+      const reader = new ReadOnlySqliteTranscriptReader(database, candidate.sqlitePath, source);
+      const sessionIds = params.selectSessionIds
+        ? params.selectSessionIds(reader, (sessionId, error) =>
+            reportTargetError(
+              `- Failed to read transcript ${sessionId} (${target.agentId})`,
+              error,
+            ),
+          )
+        : reader.sessionIds();
       for (const sessionId of sessionIds) {
         signal?.throwIfAborted();
+        maintenance?.assertReadAdmission();
         if (
           (await visit({
             reader,
@@ -119,6 +113,14 @@ export async function scanDoctorSessionTranscripts(
         }
         signal?.throwIfAborted();
       }
+    } catch (error) {
+      signal?.throwIfAborted();
+      maintenance?.assertReadAdmission();
+      source?.assertCurrent();
+      reportTargetError(
+        `- ${params.failureLabel} for ${target.agentId} (${target.sqlitePath})`,
+        error,
+      );
     } finally {
       database?.close();
     }
