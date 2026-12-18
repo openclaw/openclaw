@@ -5,8 +5,14 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
+import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import * as processExec from "../process/exec.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../state/openclaw-schema-versions.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { VERSION } from "../version.js";
 import { preflight } from "./preflight.js";
 
 afterEach(() => {
@@ -205,8 +211,44 @@ it.each<{
   });
 });
 
+it("admits supported legacy config without writing it or initializing state", async () => {
+  await withOpenClawTestState(
+    { label: "update-preflight-legacy-config" },
+    async ({ root, env, configPath, stateDir }) => {
+      const raw = JSON.stringify({ agents: { defaults: { heartbeat: { every: "30m" } } } });
+      await fs.writeFile(configPath, raw);
+      const before = (await listDirectoryTreeStrict(stateDir)).map(
+        ({ relativePath }) => relativePath,
+      );
+      const result = await preflight({
+        runningRoot: root,
+        prefix: root,
+        env,
+        target: {
+          kind: "package",
+          spec: `openclaw@${VERSION}`,
+          version: VERSION,
+          schemaVersions: {
+            state: OPENCLAW_STATE_SCHEMA_VERSION,
+            agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+          },
+        },
+      });
+      expect(result, JSON.stringify(result)).toEqual({ ok: true });
+      expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+      expect(
+        (await listDirectoryTreeStrict(stateDir)).map(({ relativePath }) => relativePath),
+      ).toEqual(before);
+    },
+  );
+});
+
 it.each([
-  ["invalid-config", "configuration is invalid", '{"tools":{"web":{"x_search":{}}}}'],
+  [
+    "invalid-config",
+    "configuration is invalid",
+    '{"tools":{"web":{"x_search":{"unknownSetting":true}}}}',
+  ],
   ["config-read-failed", "configuration could not be read", null],
 ])("preserves %s during schema preflight", async (reason, detail, raw) => {
   await withOpenClawTestState({ label: reason }, async ({ root, env, configPath }) => {

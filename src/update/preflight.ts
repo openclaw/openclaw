@@ -22,6 +22,7 @@ import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -187,8 +188,17 @@ export async function preflight(params: {
     }
     if (params.target.schemaVersions) {
       reason = "database-schema-preflight";
+      const context = await withArtifactPreservingStateReads(() =>
+        captureTargetDatabaseSchemaContext(env, {
+          validateConfigForAdmission: async (snapshot) => {
+            const { projectLegacyConfigForUpdateAdmission } =
+              await import("../commands/doctor-automatic-heartbeat-repair.js");
+            return projectLegacyConfigForUpdateAdmission(snapshot, env, false);
+          },
+        }),
+      );
       const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        await captureTargetDatabaseSchemaContext(env),
+        context,
       ]);
       if (hasSchemaRefusal(schemas)) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
