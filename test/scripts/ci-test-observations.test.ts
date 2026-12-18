@@ -677,7 +677,7 @@ describe("CI observation export", () => {
     } finally {
       stringify.mockRestore();
     }
-    expect(listSerializations).toBe(0);
+    expect(listSerializations).toBe(20);
     expect(compact).toHaveProperty("dependencySets");
     for (const entry of compact.invocations[0]!.files) {
       expect(entry.dependencies).toBeNull();
@@ -709,26 +709,71 @@ describe("CI observation export", () => {
     ).toThrow("Dependency expansion exceeds limit");
   });
 
-  it("preserves empty and prefix-related dependency lists in shared encoding", () => {
+  it("keeps ordinary long-list lookup keys bounded without changing shared sets", () => {
     const original = collectTestObservations(receipts().join("\n"), context, dependencies);
     const row = original.invocations[0]!.files[0]!;
-    const long = Array.from({ length: 100 }, (_, index) => `src/${index}.ts`);
-    original.invocations[0]!.files = [
-      [],
-      [],
-      long,
-      long.slice(0, -1),
-      long,
-      long.slice(1),
-      null,
-    ].map((paths, index) =>
+    const long = Array.from({ length: 5000 }, (_, index) => `src/${index}.ts`);
+    original.invocations[0]!.files = [long, long.slice(0, -1), long].map((paths, index) =>
       Object.assign({}, row, { file: `src/shared-${index}.test.ts`, dependencies: paths }),
     );
-    const before = structuredClone(original);
-    const compact = compactTestObservations(original);
-    expect(compact).toHaveProperty("dependencySets");
-    expect(decodeTestObservations(compact)).toEqual(before);
-    expect(original).toEqual(before);
+    const reads = vi.spyOn(Map.prototype, "get");
+    let compact;
+    let longestKey = 0;
+    try {
+      compact = compactTestObservations(original);
+      for (const [key] of reads.mock.calls) {
+        if (typeof key === "string") {
+          longestKey = Math.max(longestKey, key.length);
+        }
+      }
+    } finally {
+      reads.mockRestore();
+    }
+    expect(longestKey).toBeLessThanOrEqual(16_383);
+    expect(compact).toHaveProperty("dependencySets.length", 2);
+    expect(decodeTestObservations(compact)).toEqual(original);
+  });
+
+  it("keeps distinct long dependency lists when lookup fingerprints collide", () => {
+    const original = collectTestObservations(receipts().join("\n"), context, dependencies);
+    const row = original.invocations[0]!.files[0]!;
+    const paths = Array.from({ length: 5001 }, (_, index) => `src/${index}.ts`);
+    const first = paths.slice(0, -1);
+    const second = [...paths.slice(0, -2), paths.at(-1)!];
+    original.invocations[0]!.files = [first, second, first].map((list, index) =>
+      Object.assign({}, row, { file: `src/collision-${index}.test.ts`, dependencies: list }),
+    );
+    const multiply = vi.spyOn(Math, "imul").mockReturnValue(0);
+    let compact;
+    try {
+      compact = compactTestObservations(original);
+    } finally {
+      multiply.mockRestore();
+    }
+    expect(compact).toHaveProperty("dependencySets.length", 2);
+    expect(decodeTestObservations(compact)).toEqual(original);
+  });
+
+  it("measures an empty captured inventory through the benchmark CLI", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ci-empty-observation-measure-"));
+    try {
+      const input = path.join(directory, "observations.json");
+      writeFileSync(
+        input,
+        JSON.stringify({ version: 2, context, dependencyPaths: [], invocations: [] }),
+      );
+      const result = spawnSync(
+        process.execPath,
+        ["scripts/perf/ci-observation-collection-measure.mjs", "--input", input],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const measured = JSON.parse(result.stdout);
+      expect(measured.samples).toHaveLength(2);
+      expect(measured.samples.every((sample: { edges: number }) => sample.edges === 0)).toBe(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("preserves the incomplete snapshot when terminal receipts cannot be exported", () => {

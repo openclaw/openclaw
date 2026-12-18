@@ -16,7 +16,8 @@ const { values } = parseArgs({
 });
 assert.ok(!(values.input && values.scenario), "Choose input or scenario");
 assert.ok(
-  values.scenario === undefined || ["shared", "prefix", "small"].includes(values.scenario),
+  values.scenario === undefined ||
+    ["shared", "prefix", "mixed", "mixed-long", "small"].includes(values.scenario),
   "Unknown encoding scenario",
 );
 const {
@@ -29,17 +30,6 @@ const {
     ? pathToFileURL(path.resolve(values.collector)).href
     : new URL("../lib/ci-test-observations.mjs", import.meta.url).href
 );
-const files = Array.from({ length: 600 }, (_, index) => ({
-  file:
-    index % 3 === 0
-      ? `src/a/example-${index}.test.ts`
-      : index % 3 === 1
-        ? `src/shared/aaaaaaaa/module-${index * 27}.test.ts`
-        : `src/z/example-${index}.test.ts`,
-  project: "unit",
-  pool: "forks",
-}));
-const output = ".artifacts/vitest-workers/run-current/dist/worker.js";
 const context = {
   repository: "example/project",
   revision: "a".repeat(40),
@@ -48,46 +38,67 @@ const context = {
   lockDigest: "d".repeat(64),
   environmentDigest: "e".repeat(64),
 };
-const graph = {
-  version: 1,
-  projects: {
-    unit: {
-      modules: [output, "src/native.ts"],
-      files: Object.fromEntries(files.map((file, index) => [file.file, [index === 599 ? 1 : 0]])),
-    },
-  },
-};
-const projection = {
-  inputs: Array.from(
-    { length: 16509 },
-    (_, index) => `src/shared/aaaaaaaa/module-${index}.ts`,
-  ).toSorted((a, b) => a.localeCompare(b)),
-  outputs: [output],
-};
-const event = (kind, value) =>
-  `[vitest:${kind}] ${JSON.stringify({ invocation: "run-1", ...value })}`;
-const log = [
-  event("inventory", {
-    version: 1,
-    dependencyRoot: "",
-    runtime: "bun",
-    runtimeVersion: "fixture",
-    platform: "linux",
-    arch: "x64",
-    files,
-  }),
-  ...files.map((file) =>
-    event("module", {
-      ...file,
-      observationFile: file.file,
-      state: "passed",
-      cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
-      diagnostic: { duration: 12 },
-    }),
-  ),
-  event("run", { reason: "passed", files: files.length, unhandledErrors: 0, elapsedMs: 100 }),
-].join("\n");
 
+function makePaths(count) {
+  return Array.from(
+    { length: count },
+    (_, index) => `src/shared/aaaaaaaa/module-${index}.ts`,
+  ).toSorted((a, b) => a.localeCompare(b));
+}
+
+function makeCollectionWorkload() {
+  const files = Array.from({ length: 600 }, (_, index) => ({
+    file:
+      index % 3 === 0
+        ? `src/a/example-${index}.test.ts`
+        : index % 3 === 1
+          ? `src/shared/aaaaaaaa/module-${index * 27}.test.ts`
+          : `src/z/example-${index}.test.ts`,
+    project: "unit",
+    pool: "forks",
+  }));
+  const output = ".artifacts/vitest-workers/run-current/dist/worker.js";
+  const graph = {
+    version: 1,
+    projects: {
+      unit: {
+        modules: [output, "src/native.ts"],
+        files: Object.fromEntries(files.map((file, index) => [file.file, [index === 599 ? 1 : 0]])),
+      },
+    },
+  };
+  const projection = {
+    inputs: makePaths(16509),
+    outputs: [output],
+  };
+  const event = (kind, value) =>
+    `[vitest:${kind}] ${JSON.stringify({ invocation: "run-1", ...value })}`;
+  const log = [
+    event("inventory", {
+      version: 1,
+      dependencyRoot: "",
+      runtime: "bun",
+      runtimeVersion: "fixture",
+      platform: "linux",
+      arch: "x64",
+      files,
+    }),
+    ...files.map((file) =>
+      event("module", {
+        ...file,
+        observationFile: file.file,
+        state: "passed",
+        cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
+        diagnostic: { duration: 12 },
+      }),
+    ),
+    event("run", { reason: "passed", files: files.length, unhandledErrors: 0, elapsedMs: 100 }),
+  ].join("\n");
+
+  return { files, graph, projection, log };
+}
+
+const collection = values.input || values.scenario ? undefined : makeCollectionWorkload();
 const encodingInput = (() => {
   if (values.input) {
     const input = JSON.parse(readFileSync(values.input, "utf8"));
@@ -96,12 +107,23 @@ const encodingInput = (() => {
   if (!values.scenario) {
     return undefined;
   }
-  const lists =
-    values.scenario === "shared"
-      ? Array(500).fill(projection.inputs)
-      : values.scenario === "prefix"
-        ? Array.from({ length: 400 }, (_, index) => [...projection.inputs, `src/tail-${index}.ts`])
-        : [["src/a.ts"], ["src/a.ts"], [], null, ["src/a.ts", "src/b.ts"]];
+  let lists;
+  if (values.scenario === "small") {
+    lists = [["src/a.ts"], ["src/a.ts"], [], null, ["src/a.ts", "src/b.ts"]];
+  } else if (values.scenario === "mixed" || values.scenario === "mixed-long") {
+    const prefix = makePaths(values.scenario === "mixed" ? 2048 : 4096);
+    const groups = Array.from({ length: 32 }, (_, index) => [...prefix, `src/tail-${index}.ts`]);
+    lists = Array.from(
+      { length: values.scenario === "mixed" ? 2048 : 1024 },
+      (_, index) => groups[index % groups.length],
+    );
+  } else {
+    const inputs = makePaths(16509);
+    lists =
+      values.scenario === "shared"
+        ? Array(500).fill(inputs)
+        : Array.from({ length: 400 }, (_, index) => [...inputs, `src/tail-${index}.ts`]);
+  }
   return {
     version: 1,
     context,
@@ -131,27 +153,29 @@ const encodingInput = (() => {
 })();
 
 function measure(phase) {
-  const sorts = { calls: 0, elements: 0, localeComparisons: 0 };
+  const collectionSorts = { calls: 0, elements: 0, localeComparisons: 0 };
   const original = Array.prototype.toSorted;
   // oxlint-disable-next-line typescript/unbound-method -- Explicit apply preserves the receiver; finally restores the method.
   const originalCompare = String.prototype.localeCompare;
   if (values.counts) {
     // oxlint-disable-next-line no-extend-native -- Count sorts only in this standalone probe; restore in finally.
     Array.prototype.toSorted = function (compare) {
-      sorts.calls++;
-      sorts.elements += this.length;
+      collectionSorts.calls++;
+      collectionSorts.elements += this.length;
       return original.call(this, compare);
     };
     // oxlint-disable-next-line no-extend-native -- Count merge comparisons too; restore in finally.
     String.prototype.localeCompare = function (...args) {
-      sorts.localeComparisons++;
+      collectionSorts.localeComparisons++;
       return originalCompare.apply(this, args);
     };
   }
   const started = performance.now();
   let observations;
   try {
-    observations = encodingInput ?? collectTestObservations(log, context, graph, projection);
+    observations =
+      encodingInput ??
+      collectTestObservations(collection.log, context, collection.graph, collection.projection);
   } finally {
     // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
     Array.prototype.toSorted = original;
@@ -159,9 +183,33 @@ function measure(phase) {
     String.prototype.localeCompare = originalCompare;
   }
   const collected = performance.now();
-  const encoding = { listSerializations: 0, serializedElements: 0 };
+  const encoding = {
+    listSerializations: 0,
+    serializedElements: 0,
+    sorts: 0,
+    sortedLists: 0,
+    listComparisons: 0,
+  };
+  const originalSort = Array.prototype.sort;
   const originalStringify = JSON.stringify;
   if (values.counts) {
+    const countSort = (method) =>
+      function (compare) {
+        encoding.sorts++;
+        encoding.sortedLists += this.length;
+        const counted =
+          typeof compare === "function"
+            ? (left, right) => {
+                encoding.listComparisons++;
+                return compare(left, right);
+              }
+            : compare;
+        return method.call(this, counted);
+      };
+    // oxlint-disable-next-line no-extend-native -- Instrument only this standalone process and restore in finally.
+    Array.prototype.sort = countSort(originalSort);
+    // oxlint-disable-next-line no-extend-native -- Instrument only this standalone process and restore in finally.
+    Array.prototype.toSorted = countSort(original);
     JSON.stringify = function (...args) {
       const value = args[0];
       if (Array.isArray(value) && value.every(Number.isSafeInteger)) {
@@ -180,14 +228,18 @@ function measure(phase) {
     }
   } finally {
     JSON.stringify = originalStringify;
+    // oxlint-disable-next-line no-extend-native -- Restore encoding instrumentation.
+    Array.prototype.sort = originalSort;
+    // oxlint-disable-next-line no-extend-native -- Restore encoding instrumentation.
+    Array.prototype.toSorted = original;
   }
   const finished = performance.now();
   const cpu = process.cpuUsage(cpuBefore);
-  const rows = observations.invocations[0].files;
   if (!encodingInput) {
+    const rows = observations.invocations[0].files;
     assert.equal(rows.filter((row) => row.dependencies === null).length, 91);
     assert.equal(rows.filter((row) => row.dependencies?.length > 2).length, 508);
-    assert.deepEqual(rows.at(-1).dependencies, ["src/native.ts", files.at(-1).file]);
+    assert.deepEqual(rows.at(-1).dependencies, ["src/native.ts", collection.files.at(-1).file]);
   }
   const edges = observations.invocations.reduce(
     (sum, invocation) =>
@@ -208,7 +260,7 @@ function measure(phase) {
     edges,
     bytes: Buffer.byteLength(serialized),
     sha256: createHash("sha256").update(serialized).digest("hex"),
-    ...(values.counts ? { sorts, encoding } : {}),
+    ...(values.counts ? { collectionSorts, encoding } : {}),
   };
 }
 
