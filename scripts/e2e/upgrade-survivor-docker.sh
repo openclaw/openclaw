@@ -247,6 +247,24 @@ if [ -n "$LIVE_MODEL_ROWS" ]; then
   done <<<"$LIVE_MODEL_ROWS"
 fi
 
+if [ -n "${OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_TGZ:-}${OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_SHA:-}" ]; then
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != 1 ] ||
+    [ "$SCENARIO" != base ] || [ "$UPDATE_RESTART_MODE" != manual ] ||
+    [ "$ROOT_MANAGED_VPS" != 0 ] || [ "$LIVE_ENABLED" != 0 ] ||
+    [ "$UPGRADE_RUNNER" != "$HARNESS_ROOT_DIR/scripts/e2e/lib/upgrade-survivor/run.sh" ] ||
+    [ ! -f "${OPENCLAW_CURRENT_PACKAGE_TGZ:-}" ] || [ ! -f "${OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_TGZ:-}" ] ||
+    ! [[ "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
+    ! [[ "${OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
+    echo "Successor proof requires published base/manual, isolated state, the current runner, and two frozen packages with full commit SHAs" >&2
+    exit 2
+  fi
+  UPGRADE_SCENARIO_ARGS+=(
+    -v "$(docker_e2e_abs_path "$OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_TGZ"):/tmp/openclaw-successor.tgz:ro"
+    -e OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_TGZ=/tmp/openclaw-successor.tgz
+    -e "OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_SHA=$OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_SHA"
+  )
+fi
+
 if { [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "recovery-cleanup" ] || [ "$SCENARIO" = "legacy-operator-state" ] || [ "$SCENARIO" = "cron-scheduled-authority" ]; } && [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ]; then
   echo "$SCENARIO requires OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1" >&2
   exit 1

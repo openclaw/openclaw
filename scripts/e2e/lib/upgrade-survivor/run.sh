@@ -157,6 +157,7 @@ update_restart_seconds=""
 update_restart_source=""
 update_repair_required="0"
 initial_update_observation_root=""
+first_hop_summary=""
 last_update_observation_root=""
 workshop_doctor_observation_root=""
 idempotence_seconds=""
@@ -280,6 +281,8 @@ write_summary() {
     SUMMARY_MESSAGE="$message" \
     SUMMARY_PHASE_LOG="$PHASE_LOG" \
     SUMMARY_JSON="$SUMMARY_JSON" \
+    SUMMARY_ARTIFACT_ROOT="$ARTIFACT_ROOT" \
+    SUMMARY_FIRST_HOP="${first_hop_summary:-}" \
     SUMMARY_BASELINE_SPEC="$baseline_spec" \
     SUMMARY_BASELINE_VERSION="$baseline_version" \
     SUMMARY_CANDIDATE_VERSION="$candidate_version" \
@@ -332,7 +335,7 @@ const readJsonOrNull = (file) => {
 const readArtifact = (name, scenario) =>
   scenario && process.env.SUMMARY_SCENARIO !== scenario
     ? undefined
-    : readJsonOrNull(path.join(path.dirname(process.env.SUMMARY_JSON), name));
+    : readJsonOrNull(path.join(process.env.SUMMARY_ARTIFACT_ROOT, name));
 let firstHopPostCore = { availability: "unavailable" };
 if (process.env.SUMMARY_INITIAL_UPDATE_OBSERVATION_ROOT) {
   try {
@@ -344,6 +347,7 @@ if (process.env.SUMMARY_INITIAL_UPDATE_OBSERVATION_ROOT) {
 }
 const summary = {
   status: process.env.SUMMARY_STATUS,
+  artifacts: process.env.SUMMARY_ARTIFACT_ROOT,
   baseline: {
     spec: process.env.SUMMARY_BASELINE_SPEC || null,
     version: process.env.SUMMARY_BASELINE_VERSION || null,
@@ -360,8 +364,11 @@ const summary = {
     kind: process.env.OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND || null,
     spec: process.env.OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC || process.env.OPENCLAW_CURRENT_PACKAGE_TGZ || null,
     version: process.env.SUMMARY_CANDIDATE_VERSION || null,
+    build: readArtifact("candidate-package-identity.json")?.buildInfo ?? null,
   },
   installedVersion: process.env.SUMMARY_INSTALLED_VERSION || null,
+  installedBuild: readArtifact("installed-package-identity.json")?.buildInfo ?? null,
+  firstHop: readJsonOrNull(process.env.SUMMARY_FIRST_HOP),
   candidateInstallMode: process.env.SUMMARY_CANDIDATE_INSTALL_MODE || "updater",
   updateRestartMode: process.env.SUMMARY_UPDATE_RESTART_MODE || "manual",
   updateOutcome: process.env.SUMMARY_UPDATE_OUTCOME || "unknown",
@@ -3080,7 +3087,8 @@ fi
 phase validate-baseline-config validate_baseline_config
 run_missing_load_path_fixture baseline
 phase resolve-candidate resolve_candidate_version
-if [ "$SCENARIO" = base ] && [[ "$baseline_version" == *-beta.* ]] && [ "$CANDIDATE_KIND" = tarball ]; then
+if [ "$SCENARIO" = base ] && [[ "$baseline_version" == *-beta.* ]] && [ "$CANDIDATE_KIND" = tarball ] &&
+  [ -z "${OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_TGZ:-}" ]; then
   phase prepare-first-hop-candidate node scripts/e2e/lib/upgrade-survivor/first-hop-candidate.mjs \
     package "$CANDIDATE_SPEC" "$baseline_version" "$RUNTIME_ROOT/first-hop" >"$ARTIFACT_ROOT/first-hop-fixture.json"
   CANDIDATE_SPEC="$(node -p 'require(process.argv[1]).tarball' "$ARTIFACT_ROOT/first-hop-fixture.json")"
@@ -3406,6 +3414,45 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
   if [ "$baseline_version" = "2026.9.4" ] && [ "$UPDATE_RESTART_MODE" = "manual" ]; then
     phase assert-restored-index-rollback node scripts/e2e/lib/upgrade-survivor/legacy-operator-restored-index.mjs rollback "$ARTIFACT_ROOT/backup-rollback.json"
   fi
+fi
+
+if [ -n "${OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_TGZ:-}" ]; then
+  phase successor-stop stop_gateway
+  SUMMARY_JSON="$ARTIFACT_ROOT/first-hop-summary.json" write_summary passed ""
+  first_hop_summary="$ARTIFACT_ROOT/first-hop-summary.json"
+  ARTIFACT_ROOT="$(mktemp -d "$ARTIFACT_ROOT/successor.XXXXXX")"
+  export OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT="$ARTIFACT_ROOT"
+  CANDIDATE_SPEC="$OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_TGZ"
+  candidate_tarball="$CANDIDATE_SPEC"
+  candidate_version=""
+  export OPENCLAW_CURRENT_PACKAGE_TGZ="$CANDIDATE_SPEC"
+  export OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC="$CANDIDATE_SPEC"
+  export OPENCLAW_DOCKER_E2E_SELECTED_SHA="$OPENCLAW_UPGRADE_SURVIVOR_SUCCESSOR_SHA"
+  phase successor-resolve resolve_candidate_version
+  phase successor-package-identity node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs \
+    candidate "$(package_root)" "$CANDIDATE_SPEC"
+  phase successor-distinct-builds node --input-type=module - "$first_hop_summary" "$ARTIFACT_ROOT/candidate-package-identity.json" <<'NODE'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const before = read(process.argv[2]).installedBuild;
+const after = read(process.argv[3]).buildInfo;
+for (const key of ["commit", "buildId"]) {
+  assert.equal(typeof before?.[key], "string");
+  assert.equal(typeof after?.[key], "string");
+  assert(before[key] && after[key] && before[key] !== after[key], `Successor must have a distinct genuine ${key}`);
+}
+NODE
+  UPDATE_JSON="$ARTIFACT_ROOT/update.json"
+  UPDATE_ERR="$ARTIFACT_ROOT/update.err"
+  POST_UPDATE_VALIDATE_JSON="$ARTIFACT_ROOT/post-update-validate.json"
+  POST_UPDATE_VALIDATE_ERR="$ARTIFACT_ROOT/post-update-validate.err"
+  start_seconds="" status_seconds="" healthz_seconds="" readyz_seconds=""
+  phase successor-update update_candidate 0 "file:$CANDIDATE_SPEC" "$candidate_version"
+  phase successor-activation-receipt test -s "${UPDATE_JSON}.trial.after"
+  phase successor-installed-identity node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs \
+    installed-resident "$(package_root)" "$CANDIDATE_SPEC"
+  phase successor-survival assert_survival
 fi
 
 run_completed="1"
