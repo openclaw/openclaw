@@ -21,9 +21,12 @@ openclaw gateway restart --force
 openclaw gateway restart --wait 30s
 ```
 
-A plain `openclaw gateway restart` does not wait for active replies to finish. To let
-active work drain first, use `openclaw gateway restart --safe`. After changing the
-service environment, use the plain restart, because `--safe` does not pick up those changes.
+A plain `openclaw gateway restart` does not wait for active replies to finish; it
+interrupts them. To let active work drain first, use `openclaw gateway restart --safe`.
+For a launchd, systemd, or Task Scheduler service, the plain restart goes through the
+service manager, which starts a fresh Gateway process from the current service
+definition and environment. `--safe` asks the running Gateway to restart itself, so it
+does not pick up changes to the service definition or environment.
 
 <Warning>
 Manual restart signals now use `SIGUSR2`. `SIGUSR1` starts Node's inspector and no longer restarts the Gateway. Update scripts that send the old signal; prefer `openclaw gateway restart` for service-aware restarts.
