@@ -410,7 +410,7 @@ it.each(
   60000,
 );
 
-it("routes a failed ACP turn to a new peer and restores its profile across compaction", async () => {
+async function verifyRestoredFallback(compaction: "default" | "disabled") {
   await withNativeAttempt(
     async ({ state, config, native, attempt }) => {
       const primary = "acp-antigravity";
@@ -571,11 +571,22 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
           currentModelId: "selected",
           effort: "low",
           controlsAfterLoad: expect.arrayContaining(["model:selected", "thinking_level:low"]),
-          compactSettings: { model: "selected", effort: "low" },
           loadedMcpServers: expect.any(Array),
-          history: [reply.history[0], "/compact", expect.stringContaining(next.input.prompt)],
         });
-        expect(loaded.history[2]?.split("<persona_latch>")).toHaveLength(2);
+        // The peer records command delivery, not completion of the remote compaction.
+        const automatic = compaction === "default";
+        expect(loaded.history).toEqual([
+          reply.history[0],
+          ...(automatic ? ["/compact"] : []),
+          expect.stringContaining(next.input.prompt),
+        ]);
+        if (automatic) {
+          expect(loaded).toMatchObject({ compactSettings: { model: "selected", effort: "low" } });
+        } else {
+          expect(loaded).not.toHaveProperty("compactSettings");
+        }
+        expect(loaded.history.at(-1)?.split("<persona_latch>")).toHaveLength(2);
+        expect(loaded.history.at(-1)?.split(next.input.prompt)).toHaveLength(2);
         expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
         expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
         expect(resumed.currentAttemptAssistant?.usage).toMatchObject({
@@ -590,7 +601,15 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
         next.close();
       }
     },
-    { agents: { defaults: { modelProfile: "openclaw/gpt-5" } }, tools: { profile: "full" } },
+    {
+      agents: {
+        defaults: {
+          modelProfile: "openclaw/gpt-5",
+          ...(compaction === "disabled" ? { compaction: { enabled: false } } : {}),
+        },
+      },
+      tools: { profile: "full" },
+    },
     {
       agentArgs: {
         antigravity: ["--antigravity", "--backend-error=1:PERMISSION_DENIED:403"],
@@ -599,7 +618,13 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
     },
     "antigravity",
   );
-}, 60000);
+}
+
+it.each(["default", "disabled"] as const)(
+  "routes a failed ACP turn to a new peer and restores its profile after restart (compaction %s)",
+  verifyRestoredFallback,
+  60000,
+);
 
 it("switches ACP profile guidance across automatic compaction, cold resume and warm reuse", async () => {
   await withNativeAttempt(

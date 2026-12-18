@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 owner = str(Path(sys.argv[1]).resolve())
 mode = sys.argv[2]
-kova = mode in ("kova", "kova-retry", "kova-exhausted")
+performance_harness = mode in ("performance-harness", "performance-harness-retry", "performance-harness-exhausted")
 git = shutil.which("git")
 assert git, "Git is required for checkout authentication proof"
 
@@ -82,10 +82,10 @@ with tempfile.TemporaryDirectory(prefix="checkout-auth-") as directory:
     encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     authorization = f"Basic {encoded}"
     requests = []
-    kova_methods = []
+    performance_methods = []
     transient_failures = 0
     filtered_fetch = False
-    planned_failures = {"kova-retry": 2, "kova-exhausted": 3}.get(mode, 0)
+    planned_failures = {"performance-harness-retry": 2, "performance-harness-exhausted": 3}.get(mode, 0)
     post_checkout_requests = []
     checkout_complete = root / "checkout-complete"
     redirect = False
@@ -118,8 +118,8 @@ with tempfile.TemporaryDirectory(prefix="checkout-auth-") as directory:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if kova:
-                kova_methods.append(self.command)
+            if performance_harness:
+                performance_methods.append(self.command)
             # Public repository reads must work after checkout removes its token.
             if not authenticated and not (mode == "public-history" and checkout_complete.exists()):
                 self.send_response(401)
@@ -127,14 +127,14 @@ with tempfile.TemporaryDirectory(prefix="checkout-auth-") as directory:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if kova and self.command == "GET" and transient_failures < planned_failures:
+            if performance_harness and self.command == "GET" and transient_failures < planned_failures:
                 transient_failures += 1
                 self.send_response(503)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            if kova and b"filter blob:none" in body:
+            if performance_harness and b"filter blob:none" in body:
                 filtered_fetch = True
             backend = subprocess.run(
                 [git, "http-backend"], input=body, capture_output=True, timeout=15,
@@ -166,22 +166,12 @@ with tempfile.TemporaryDirectory(prefix="checkout-auth-") as directory:
     try:
         remote = f"http://127.0.0.1:{server.server_port}/{bare.name}"
         workspace = root / "workspace"
-        if kova:
-            # Keep the workflow statements intact. Git talks to the real server;
-            # only unrelated OCM/npm tools and retry waiting are stubbed.
-            workspace = root / "kova-src"
-            (root / "ocm-install").mkdir()
-            (root / "ocm-install/ocm").write_text("#!/bin/sh\nexit 0\n")
-            script = '''curl() { :; }
-sha256sum() { cat >/dev/null; }
-tar() { :; }
-npm() { test -s "$KOVA_SRC/payload.txt"; }
-node() { :; }
-''' + sys.argv[3].replace('"https://github.com/${KOVA_REPOSITORY}.git"', json.dumps(remote)).replace(
-                'f"https://github.com/{os.environ[\'KOVA_REPOSITORY\']}.git"', repr(remote))
+        if performance_harness:
+            workspace = root / "performance-harness-src"
+            script = sys.argv[3].replace('"https://github.com/openclaw/openclaw.git"', json.dumps(remote))
             backoffs_path = root / "backoffs.json"
             policy_start = "<<'PYTHON'\n"
-            assert script.count(policy_start) == 1, "Expected one Kova Python policy boundary"
+            assert script.count(policy_start) == 1, "Expected one performance harness Python policy boundary"
             # Observe retry policy on the existing owner, leaving Git deadlines
             # and process draining real. Lifecycle tests cover elapsed backoff/cancellation.
             script = script.replace(policy_start, policy_start + f'''import ci_git_owner as fixture_owner
@@ -198,10 +188,10 @@ fixture_owner.backoff = fixture_backoff
 ''', 1)
             result = command("bash", "-e", "-o", "pipefail", "-c", script, extra={
                 "CI_GIT_OWNER": owner, "GH_TOKEN": token,
-                "RUNNER_TEMP": str(root), "KOVA_HOME": str(home / "kova"),
+                "RUNNER_TEMP": str(root), "PERFORMANCE_HELPER_DIR": str(workspace),
                 "GITHUB_ENV": str(root / "environment"), "GITHUB_PATH": str(root / "path"),
                 "OCM_VERSION": "fixture", "OCM_LINUX_X64_SHA256": "fixture",
-                "KOVA_REPOSITORY": "fixture/kova", "KOVA_REF": revision})
+                "WORKFLOW_SHA": revision})
             complete = result.returncode == 0 and (workspace / "payload.txt").read_text() == (source / "payload.txt").read_text()
             local_config = (workspace / ".git/config").read_text()
             # Actions consumes mask registration without rendering the secret.
@@ -211,7 +201,7 @@ fixture_owner.backoff = fixture_backoff
             published = visible_stdout + result.stderr + local_config
             assert token not in published and encoded not in published
             print(json.dumps({"mode": mode, "exitCode": result.returncode, "stderr": result.stderr,
-                              "checkoutComplete": complete, "sessions": kova_methods.count("GET"),
+                              "checkoutComplete": complete, "sessions": performance_methods.count("GET"),
                               "transientFailures": transient_failures, "filteredFetch": filtered_fetch,
                               "backoffs": json.loads(backoffs_path.read_text()),
                               "shallowCheckout": complete and checked(git, "rev-parse", "--is-shallow-repository", cwd=workspace) == "true",
@@ -377,7 +367,7 @@ finally:
 Path.cwd().parent.joinpath("checkout-complete").touch()
 if phase == "base":
     base = os.environ["CHECKOUT_BASE_SHA"]
-    assert owner.git_output(os.getcwd(), "rev-parse", "refs/remotes/origin/ci-ratchet-base").strip() == base
+    assert owner.git_output(os.getcwd(), "rev-parse", "refs/remotes/origin/ci-check-base").strip() == base
     diff = owner.git_output(os.getcwd(), "diff", "--unified=0", base + "..HEAD", "--", "payload.txt")
     assert "-checkout must hydrate this promised blob\\n+current checkout\\n" in diff
 else:

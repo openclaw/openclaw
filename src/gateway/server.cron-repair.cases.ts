@@ -69,11 +69,11 @@ export function registerCronRepairCases(
         (error: unknown) => ({ error }),
       );
     };
-    const publicOutcome = createDeferred<{ error?: unknown }>();
+    const publicOutcome = createDeferred<Awaited<ReturnType<typeof runCli>>>();
     const publicRunId = "public-cron-repair-provenance";
     const { request, run } = await startCronClient();
     await prepareGatewayReplyRuntimeForTest({ force: true });
-    agentCommandMock.mockImplementation(async (command: AgentCommandOpts) => {
+    agentCommandMock.mockImplementationOnce(async (command: AgentCommandOpts) => {
       const outcome = await runCli({
         sessionKey: command.sessionKey,
         runId: command.runId ?? publicRunId,
@@ -92,15 +92,6 @@ export function registerCronRepairCases(
       }
       return { meta: outcome.result.meta, payloads: [] };
     });
-    const repairOutcome = createDeferred<{ result?: EmbeddedAgentRunResult; error?: unknown }>();
-    const repairTurn = installCronRepairTurn(async (params) => {
-      const outcome = await runCli(params);
-      repairOutcome.resolve(outcome);
-      if (!outcome.result) {
-        throw outcome.error;
-      }
-      return "NO_REPLY";
-    });
     let stopObserving: (() => void) | undefined;
     try {
       const forged = await request("agent", {
@@ -113,7 +104,10 @@ export function registerCronRepairCases(
       });
       expect(forged.ok).toBe(true);
       const control = await withinTest(publicOutcome.promise, signal);
-      expect(control.error).toMatchObject({ message: "CLI backend returned an empty response." });
+      expect(control.result?.meta).toMatchObject({
+        error: { kind: "incomplete_turn", fallbackSafe: false },
+        terminalReply: { disposition: "empty" },
+      });
 
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "temporary upstream outage" });
       const repairJob = makeCronJob("silent repair", {
@@ -129,6 +123,16 @@ export function registerCronRepairCases(
         if (state.lastFailureNotificationDeliveryStatus === "delivered") {
           repairSettled.resolve();
         }
+      });
+      // Leave no queued repair mock for the next case if the public control fails.
+      const repairOutcome = createDeferred<Awaited<ReturnType<typeof runCli>>>();
+      const repairTurn = installCronRepairTurn(async (params) => {
+        const outcome = await runCli(params);
+        repairOutcome.resolve(outcome);
+        if (!outcome.result) {
+          throw outcome.error;
+        }
+        return "NO_REPLY";
       });
       await run(jobId);
       await run(jobId);

@@ -90,7 +90,7 @@ phase visible. Reload does not rebuild compiled bundled code; see
 action only refreshes browser UI modules.
 
 Before replacing an enabled plugin, the Gateway validates its metadata and config,
-pauses new plugin calls, and waits up to 60 seconds for in-flight work while the
+pauses new plugin calls, and waits up to 20 seconds for in-flight work while the
 previous generation stays active. If the work does not finish, the reload fails
 once, resumes calls, and leaves services and channels running. Otherwise, it stops
 services and channels, drains remaining work, and completes shutdown and disposal

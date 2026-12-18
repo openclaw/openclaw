@@ -437,7 +437,10 @@ export async function sendGatewayHello(
         }
       } else {
         try {
-          await restoreGenericDeviceBootstrapToken({ record: bootstrapHandoff.record });
+          await restoreGenericDeviceBootstrapToken({
+            recoveryGeneration: bootstrapHandoff.recoveryGeneration,
+            record: bootstrapHandoff.record,
+          });
         } catch (restoreError) {
           logGateway.warn(
             `generic bootstrap token restore after hello-send failure failed device=${device?.id ?? "unknown"}: ${formatForLog(restoreError)}`,

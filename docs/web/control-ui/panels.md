@@ -118,6 +118,8 @@ The unified panel also hosts **Browser**, **Files**, **Review**, **Side chat**, 
 
 In **Review**, choose **Sync locally** to copy the command for mirroring the session’s committed changes in a local checkout. **Files** distinguishes a search with no results (**No files match your search.**) from a filter with no matches (**No files match this filter.**).
 
+Chat keeps filename links clickable when it can't finish checking whether the file is available. Use a path relative to the workspace, such as `notes/report.md`, to identify a file in a large checkout.
+
 The side-panel divider follows the pointer and arrow-key direction in both
 left-to-right and right-to-left layouts.
 

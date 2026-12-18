@@ -1,4 +1,4 @@
-import type { ReplyOperation } from "../../sessions/session-controller.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   getSessionControllerEntry,
   getSessionControllerEntryForOperation,

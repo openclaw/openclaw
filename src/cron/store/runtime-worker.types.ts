@@ -158,6 +158,7 @@ export type CronRunEventPlan = {
 };
 
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
+  remainingTimeoutMs?: number;
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
   job: CronJob;

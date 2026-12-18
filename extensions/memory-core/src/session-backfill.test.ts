@@ -10,7 +10,6 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
@@ -19,9 +18,9 @@ import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
 import {
-  clearMemoryCoreWorkspaceNamespace,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
+  writeMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
 } from "./dreaming-state.js";
 import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
@@ -142,7 +141,6 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(workspaceDir, "state"));
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(workspaceDir, "openclaw.json"));
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   await captureRuntimeConfigAsyncReader()();
   return workspaceDir;
 }
@@ -150,7 +148,6 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
 afterEach(() => {
   vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
 });
 
 describe("runSessionBackfill", () => {
@@ -323,7 +320,7 @@ describe("runSessionBackfill", () => {
       await ingestionState.writeSessionIngestionState(workspaceDir, state);
       const store = { workspaceDir, namespace: SESSION_BACKFILL_REWIND_NAMESPACE };
       if (source === "nightly") {
-        await clearMemoryCoreWorkspaceNamespace(store);
+        await writeMemoryCoreWorkspaceEntries({ ...store, entries: [] });
       }
       const entries = await readMemoryCoreWorkspaceEntries<{
         agentId?: string;
