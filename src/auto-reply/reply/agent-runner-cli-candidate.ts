@@ -239,11 +239,13 @@ export async function runCliFallbackCandidate(
                 ? params.candidateRun
                 : resolveRunAuthProfile(params.candidateRun, params.provider, {
                     config: params.runtimeConfig,
+                    model: params.model,
                   }),
               sessionBinding: cliSessionBinding,
             })
           : resolveRunAuthProfile(params.candidateRun, params.cliExecutionProvider, {
               config: params.runtimeConfig,
+              model: params.model,
             }).authProfileId;
         const diagnosticOwner = params.deferredLifecycle.handoffToCli();
         const forkCliSessionOnResume = cliSessionBinding?.forkNextResume === true;

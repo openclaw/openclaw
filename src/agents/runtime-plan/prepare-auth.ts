@@ -223,16 +223,22 @@ export function resolveAgentRuntimeAuthPreparation(
     input.harnessRuntime?.trim().toLowerCase() === "codex";
   const authProfileSelectionProvider = harnessOwnsOpenAIAuth ? "openai" : input.provider;
   const sessionProfileId = input.sessionAuthProfileId?.trim();
-  const profileProvider =
-    sessionProfileId &&
-    (input.authProfileStore?.profiles[sessionProfileId]?.provider ??
-      input.config?.auth?.profiles?.[sessionProfileId]?.provider);
+  const profileProviders = sessionProfileId
+    ? [
+        input.config?.auth?.profiles?.[sessionProfileId]?.provider,
+        input.authProfileStore?.profiles[sessionProfileId]?.provider,
+      ].filter((provider): provider is string => Boolean(provider))
+    : [];
   const sessionAuthProfileId =
-    profileProvider &&
-    normalizeProviderId(profileProvider) !== normalizeProviderId(input.provider) &&
-    normalizeProviderId(profileProvider) !== normalizeProviderId(authProfileSelectionProvider) &&
-    resolveProviderIdForAuth(profileProvider, { ...input, storedCredential: true }) !==
-      resolveProviderIdForAuth(authProfileSelectionProvider, input)
+    profileProviders.length > 0 &&
+    profileProviders.every(
+      (profileProvider) =>
+        normalizeProviderId(profileProvider) !== normalizeProviderId(input.provider) &&
+        normalizeProviderId(profileProvider) !==
+          normalizeProviderId(authProfileSelectionProvider) &&
+        resolveProviderIdForAuth(profileProvider, { ...input, storedCredential: true }) !==
+          resolveProviderIdForAuth(authProfileSelectionProvider, input),
+    )
       ? undefined
       : input.sessionAuthProfileId;
   const native = prepareNativeCommandAuth({ ...input, sessionAuthProfileId });

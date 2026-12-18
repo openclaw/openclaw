@@ -209,7 +209,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               config: params.runtimeConfig,
             }),
             provider,
-            { config: params.runtimeConfig },
+            { config: params.runtimeConfig, model },
           ).authProfileId,
       },
       behavior: {

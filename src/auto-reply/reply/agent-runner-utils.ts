@@ -434,7 +434,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     typeof resolveModelFallbackOptions
   >["modelFallbackAvailability"];
 }) {
-  const authProfile = resolveRunAuthProfile(params.run, params.provider);
+  const authProfile = resolveRunAuthProfile(params.run, params.provider, { model: params.model });
   const embeddedContext = buildEmbeddedRunContext(params);
   const config = params.run.config;
   const automation = params.run.scheduledAutomation;

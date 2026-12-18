@@ -7,6 +7,37 @@ import {
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
+import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
+
+it("rejects a linked account with a conflicting provider declaration instead of rotating", () => {
+  const provider = "pin-runtime-fixture";
+  const selected = "linked-account";
+  const config: OpenClawConfig = {
+    plugins: { enabled: false },
+    auth: {
+      profiles: { [selected]: { provider: "other", mode: "token" } },
+      order: { [provider]: ["automatic-account"] },
+    },
+  };
+  const store: AuthProfileStore = {
+    version: 1,
+    profiles: {
+      [selected]: { type: "token", provider, token: "synthetic-selected" },
+      "automatic-account": { type: "token", provider, token: "synthetic-automatic" },
+    },
+  };
+  expect(() =>
+    prepareAgentRuntimeAuth({
+      provider,
+      modelId: "model",
+      config,
+      env: {},
+      authProfileStore: store,
+      sessionAuthProfileId: selected,
+      sessionAuthProfileSource: "user-link",
+    }),
+  ).toThrow(`Auth profile "${selected}" is not configured for ${provider}.`);
+});
 
 it.each(["expired-token", "failed-refresh"] as const)(
   "does not shorten primary recovery for a backup with a %s account",
