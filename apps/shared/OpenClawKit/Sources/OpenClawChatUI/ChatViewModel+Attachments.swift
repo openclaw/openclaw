@@ -239,6 +239,11 @@ extension OpenClawChatViewModel {
     /// Removing a tile that is still preparing cancels it; its read finishes and is dropped.
     public func removeAttachment(_ id: OpenClawPendingAttachment.ID) {
         preparingAttachments.removeAll { $0.id == id }
+        let draftKey = self.visibleComposerKey
+        self.rejectedVideoTilesByDraft[draftKey]?.removeAll { $0.id == id }
+        if self.rejectedVideoTilesByDraft[draftKey]?.isEmpty == true {
+            self.rejectedVideoTilesByDraft.removeValue(forKey: draftKey)
+        }
         attachments.removeAll { $0.id == id }
         applyDeferredExternalStateIfReady()
     }
@@ -268,9 +273,9 @@ extension OpenClawChatViewModel {
     }
 
     public var composerPreparingAttachments: [OpenClawPreparingAttachment] {
-        self.heldAttachmentIDs.isEmpty ? self.preparingAttachments : self.preparingAttachments.filter {
-            !self.heldAttachmentIDs.contains($0.id)
-        }
+        let rejected = self.rejectedVideoTilesByDraft[self.visibleComposerKey] ?? []
+        let tiles = self.preparingAttachments.filter { !$0.isRejectedVideo } + rejected
+        return tiles.filter { !self.heldAttachmentIDs.contains($0.id) }
     }
 
     /// A tile still preparing goes with the message, which waits for it; a failed tile waits for its retry or
@@ -615,6 +620,7 @@ extension OpenClawChatViewModel {
         url: URL,
         fileName: String,
         mimeType: String,
+        sourceFileName: String? = nil,
         expectedSession: SessionSnapshot? = nil,
         preparation: UUID? = nil) async
     {
@@ -653,16 +659,18 @@ extension OpenClawChatViewModel {
             } else {
                 String(localized: "This video is %1$@, over the %2$@ limit for a message. Choose a smaller video.")
             }
-            self.reportAttachmentFailure(
+            self.recordRejectedVideo(
                 String(
                     format: format,
                     size.string(fromByteCount: Int64(bytes)),
                     size.string(fromByteCount: Int64(available))),
+                fileName: sourceFileName ?? fileName,
                 preparation: preparation)
         } catch ChatAttachmentReadError.tooLarge {
             guard self.ownsAttachmentSession(expectedSession) else { return }
-            self.reportAttachmentFailure(
-                Self.tooLargeMessage(fileName, preparation: preparation),
+            self.recordRejectedVideo(
+                Self.tooLargeMessage(sourceFileName ?? fileName, preparation: preparation),
+                fileName: sourceFileName ?? fileName,
                 preparation: preparation)
         } catch {
             guard self.ownsAttachmentSession(expectedSession) else { return }
@@ -671,6 +679,21 @@ extension OpenClawChatViewModel {
                 preparation: preparation,
                 transient: true)
         }
+    }
+
+    private func recordRejectedVideo(_ message: String, fileName: String, preparation: UUID?) {
+        guard let preparation else {
+            self.reportAttachmentFailure(message, preparation: nil)
+            return
+        }
+        guard let index = self.preparingAttachments.firstIndex(where: { $0.id == preparation }) else { return }
+        let pending = self.preparingAttachments[index]
+        var warning = OpenClawPreparingAttachment(
+            id: preparation, fileName: fileName, mimeType: pending.mimeType, preview: nil, durationSeconds: nil)
+        warning.failure = message
+        warning.isRejectedVideo = true
+        self.preparingAttachments[index] = warning
+        self.rejectedVideoTilesByDraft[self.visibleComposerKey, default: []].append(warning)
     }
 
     private func addFileAttachment(
