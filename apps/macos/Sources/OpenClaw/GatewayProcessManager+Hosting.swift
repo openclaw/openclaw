@@ -56,9 +56,7 @@ extension GatewayProcessManager {
               GatewayLaunchAgentManager.launchdConfigSnapshot() == snapshot
         else { return }
         self.retainedServiceCLI = nil
-        if cli.selectsRelease, PostUpdateController.shared.model.phase == .deferred {
-            PostUpdateController.shared.startIfNeeded()
-        }
+        if cli.selectsRelease { PostUpdateController.shared.resumeDeferredLauncherUpdate() }
     }
 
     func attemptManagedNodeMigration(generation: UInt64) async {
@@ -509,9 +507,7 @@ extension GatewayProcessManager {
                     self.bundledUpdateTaskID = nil
                 }
             }
-            let result = try await task.value
-            if paused, result.activation == .deferred { return .deferred }
-            return try self.currentBundledRuntimeActivation(result)
+            return try await self.currentBundledRuntimeActivation(task.value)
         }
     }
 
@@ -538,6 +534,7 @@ extension GatewayProcessManager {
 
     private func currentBundledRuntimeActivation(_ result: BundledRuntimeUpdateResult) throws -> CLIInstaller
     .LocalGatewayActivation {
+        if result.activation == .deferred { return .deferred }
         if try self.bundledRuntimeUpdateIsPaused(generation: result.generation) { return .deferred }
         if result.activation == .ready {
             guard self.desiredActive else { return self.inactiveBundledRuntimeActivation() }

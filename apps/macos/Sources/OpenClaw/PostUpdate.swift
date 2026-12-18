@@ -194,6 +194,15 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         return PostAppUpdateReceipt(fromVersion: appVersion, toVersion: appVersion, recordedAt: Date())
     }
 
+    func resumeDeferredLauncherUpdate() {
+        guard self.model.phase == .deferred else { return }
+        guard Self.currentBundledRuntimeIsReady() else {
+            self.fail(message: String(localized: "The bundled Gateway update could not finish."), details: nil)
+            return
+        }
+        self.startIfNeeded()
+    }
+
     func retry() {
         guard self.receipt != nil, !self.model.isWorking else { return }
         let pendingSetup = PostAppUpdateReceiptStore
