@@ -213,7 +213,7 @@ The catalog lists $1.50 input, $7.50 output, and $0.075 cached input per million
 
 Helium supports `minimal`, `low`, `medium`, `high` (Google's default), and `xhigh`.
 `off` sends `minimal`. Interactions sends `xhigh` directly; GenerateContent and
-Vertex AI send `high` for `xhigh`.
+Vertex AI send `XHIGH` for Gemini thinking-level rows with `thinkingLevelMap: { xhigh: "xhigh" }`, including Helium.
 
 <a id="gemini-4-hydrogen"></a>
 
@@ -222,7 +222,7 @@ Vertex AI send `high` for `xhigh`.
 `google/gemini-4-hydrogen` has a 1,048,576-token context window shared by input
 and output, and up to 65,536 output tokens by default. Google accepts text,
 image, video, audio, and PDF input. Thinking levels are low, medium, and high;
-xhigh currently sends high. It supports implicit context caching only.
+The bundled row sends `xhigh` as `high` unless you opt in with `thinkingLevelMap: { xhigh: "xhigh" }`. It supports implicit context caching only.
 The catalog prices it at Google's paid-tier rates per million tokens: $1.50 input,
 $7.50 output (thinking tokens included), and $0.075 cached input. See
 [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
