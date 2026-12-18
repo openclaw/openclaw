@@ -35,9 +35,7 @@ function createProps(overrides: Partial<MemoryViewProps> = {}): MemoryViewProps 
     canImportMemory: true,
     overview: null,
     memories: null,
-    dreams: null,
     editor: null,
-    dreamingSettings: null,
     ...overrides,
   };
 }

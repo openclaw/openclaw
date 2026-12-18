@@ -555,6 +555,9 @@ importers:
       jsdom:
         specifier: 30.1.3
         version: 30.1.3(@noble/hashes@2.4.0)
+      libdeflate:
+        specifier: 0.1.0
+        version: 0.1.0
       markdown-it:
         specifier: 15.0.3
         version: 15.0.3
@@ -1765,9 +1768,9 @@ importers:
       kysely:
         specifier: 0.29.9
         version: 0.29.9
-      p-limit:
-        specifier: 7.3.3
-        version: 7.3.3
+      markdown-it:
+        specifier: 15.0.3
+        version: 15.0.3
       solid-js:
         specifier: 2.0.5
         version: 2.0.5

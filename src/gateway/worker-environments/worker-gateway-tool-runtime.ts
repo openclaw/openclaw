@@ -13,6 +13,7 @@ import {
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
 import {
+  copyAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
@@ -46,6 +47,30 @@ import {
   boundWorkerToolResult as bounded,
   workerSessionToolErrorResult,
 } from "./worker-session-tool-result.js";
+
+function invalidToolSurface(tools: readonly unknown[]) {
+  const item = WorkerToolSurfaceSchema.properties.tools.items;
+  const index = tools.findIndex((tool) => !Value.Check(item, tool));
+  if (index === -1) {
+    return new Error("Worker tool surface is invalid (catalog metadata)");
+  }
+  const path = Value.Errors(item, tools[index])[0]?.instancePath;
+  const [, field, detail] = path?.split("/", 3) ?? [];
+  let location = "entry";
+  if (field && Object.hasOwn(item.properties, field)) {
+    location = field;
+    if (
+      field === "definition" &&
+      detail &&
+      Object.hasOwn(item.properties.definition.properties, detail)
+    ) {
+      location += `.${detail}`;
+    }
+  }
+  return new Error(
+    `Worker tool surface is invalid (tool ${index + 1} of ${tools.length}, ${location})`,
+  );
+}
 
 export function createWorkerGatewayToolRuntime(params: {
   assertCurrent(): void;
@@ -178,6 +203,13 @@ export function createWorkerGatewayToolRuntime(params: {
         .prepare(identity)
         .then(({ tools, policy, presentation, additionalInheritedToolNames: names = [] }) => {
           assertCurrent();
+          const schema = WorkerToolSurfaceSchema.properties.tools;
+          const limit = "maxItems" in schema ? schema.maxItems : undefined;
+          if (typeof limit === "number" && tools.length > limit) {
+            throw new Error(
+              `Worker tool surface is invalid (${tools.length} tools exceed the limit of ${limit})`,
+            );
+          }
           const handles = new Map<string, AnyAgentTool>();
           const supportsRank = identity.protocolFeatures.includes(
             WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
@@ -222,7 +254,7 @@ export function createWorkerGatewayToolRuntime(params: {
             }),
           };
           if (!Value.Check(WorkerToolSurfaceSchema, catalog)) {
-            throw new Error("Worker tool surface is invalid");
+            throw invalidToolSurface(catalog.tools);
           }
           issuedTools = handles;
           preparedSurface = catalog;
@@ -269,11 +301,10 @@ export function createWorkerGatewayToolRuntime(params: {
             codeModeShellAvailable:
               surface.presentation.codeMode.enabled &&
               hasCallableCodeModeShell(runtime.toolSearchCatalogRef?.current?.entries),
-            tools: projected.tools.map(({ name, description, parameters }) => ({
-              name,
-              description,
-              parameters,
-            })),
+            tools: projected.tools.map((tool) => {
+              const { name, description, parameters } = tool;
+              return copyAgentToolAvailability(tool, { name, description, parameters });
+            }),
             toolSchemaDirectoryPrompt: projected.toolSchemaDirectoryPrompt,
             runGrantedToolDirectory: projected.toolSchemaDirectoryPrompt
               ? buildRunGrantedToolDirectory(runtime.toolSearchCatalogRef)

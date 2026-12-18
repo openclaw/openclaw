@@ -22,6 +22,7 @@ import {
   acknowledgeTrajectoryArchive,
   advanceTrajectoryArchive,
 } from "./runtime-archive.sqlite.js";
+import { readTrajectoryLogSource, retireTrajectoryLogSource } from "./runtime-log-source.worker.js";
 import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
 import { loadSqliteTrajectoryRuntimeEventRowsSync } from "./runtime-store.sqlite.js";
@@ -330,6 +331,31 @@ it("rejects a reopened run's SQL cursor before the first log has retired the old
   expect.soft((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
   expect.soft(await readTrajectoryArchiveRun({ ...options, cursor: 1 })).toBeNull();
   expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(false);
+});
+
+it("rechecks the imported digest without encoding a second copy of the trajectory", async () => {
+  const { storePath, db, write } = await setup();
+  const scope = { storePath, sessionId: "a" };
+  appendSqliteTrajectoryRuntimeEvents(scope, [event("a", "import", "session.started", now, 4096)]);
+  using encode = vi.spyOn(logs, "encodeLogBrotli");
+  const readDigest = () => {
+    const source = readTrajectoryLogSource(db, scope.sessionId);
+    assert(source.kind === "session" && source.log.importedDigest);
+    expect(source.log.records[0]?.compressed).toBe("br");
+    return source.log.importedDigest;
+  };
+  const retire = (digest: string) =>
+    write(() => retireTrajectoryLogSource(db, scope.sessionId, digest));
+  const original = readDigest();
+  expect(encode).toHaveBeenCalledTimes(1);
+  appendSqliteTrajectoryRuntimeEvents(scope, [event("a", "import", "session.ended", now + 1)]);
+  expect(() => retire(original)).toThrow("does not match the imported events");
+  expect(loadSqliteTrajectoryRuntimeEventRowsSync(scope)).toHaveLength(2);
+  const current = readDigest();
+  expect(current).not.toBe(original);
+  retire(current);
+  expect(loadSqliteTrajectoryRuntimeEventRowsSync(scope)).toHaveLength(0);
+  expect(encode).toHaveBeenCalledTimes(2);
 });
 
 it("does not republish a deleted session during archive migration", async () => {
