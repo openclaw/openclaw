@@ -21,6 +21,17 @@ while :; do
 done
 `;
 
+const SHARED_PACK_DEFAULTS = `
+        case $remote_settings in *'
+core.packedgitwindowsize '*) ;;
+          *) set -- -c core.packedGitWindowSize=32m "$@" ;;
+        esac
+        case $remote_settings in *'
+core.packedgitlimit '*) ;;
+          *) set -- -c core.packedGitLimit=256m "$@" ;;
+        esac
+`;
+
 export const AGENT_GIT_SHIM = `
 if [ ! -x "$git" ]; then
   wrapper_bin=\${0%/*}
@@ -384,7 +395,11 @@ EOF
       # A have commit implies its blobs exist. For known missing blobs that can
       # suppress explicit wants; blob-only roots need no history negotiation.
       case $query in
-        fetch) set -- "$@" -c fetch.negotiationAlgorithm=consecutive fetch --filter=blob:none ;;
+        fetch)
+          if [ "$log_repository" != shared ]; then
+            ${SHARED_PACK_DEFAULTS}
+          fi
+          set -- "$@" -c fetch.negotiationAlgorithm=consecutive fetch --filter=blob:none ;;
         fetch_blobs) set -- "$@" -c fetch.negotiationAlgorithm=noop fetch --filter=blob:none ;;
         fetch_checkout_blobs) set -- "$@" fetch --refetch --no-prune --no-prune-tags --no-write-commit-graph --refmap= ;;
       esac
@@ -1092,14 +1107,9 @@ if ! is_probe "$@"; then
     if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ]; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
-        case $remote_settings in *'
-core.packedgitwindowsize '*) ;;
-          *) set -- -c core.packedGitWindowSize=32m "$@"; global_count=$((global_count + 2)) ;;
-        esac
-        case $remote_settings in *'
-core.packedgitlimit '*) ;;
-          *) set -- -c core.packedGitLimit=256m "$@"; global_count=$((global_count + 2)) ;;
-        esac
+        before_pack_defaults=$#
+        ${SHARED_PACK_DEFAULTS}
+        global_count=$((global_count + $# - before_pack_defaults))
       else
         log_repository=other
       fi

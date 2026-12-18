@@ -475,6 +475,36 @@ git update-index --add --cacheinfo 100644,${missing},cold.txt
     }),
 );
 
+it.skipIf(process.platform === "win32")(
+  "bounds pack mappings during missing revision negotiation and respects explicit settings",
+  () =>
+    withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+      const target = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+      for (const configured of [false, true]) {
+        const { base, linked, invoke } = await reader();
+        if (configured) {
+          git(base, ["config", "core.packedGitLimit", "96m"]);
+        }
+        const trace = path.join(root, `negotiate-${configured}.trace`);
+        const result = await invoke(["show", `${target}:${file}`], linked, {
+          GIT_TRACE2_EVENT: trace,
+        });
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toBe("new tip\n");
+        const fetch = (await fs.readFile(trace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+          .find(
+            ({ event, argv }) =>
+              event === "start" && argv?.includes("fetch.negotiationAlgorithm=consecutive"),
+          );
+        expect(fetch?.argv).toContain("core.packedGitWindowSize=32m");
+        expect(fetch?.argv?.includes("core.packedGitLimit=256m")).toBe(!configured);
+      }
+    }),
+);
+
 it.skipIf(process.platform === "win32").each([
   { verb: "switch", order: "legacy origin last" },
   { verb: "checkout", order: "legacy origin last" },
