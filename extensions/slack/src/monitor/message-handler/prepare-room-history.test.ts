@@ -4,6 +4,10 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
 import { WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   appendSessionTranscriptMessageByIdentity,
@@ -50,6 +54,7 @@ describe("Slack platform-authoritative automatic room history", () => {
   const mediaPaths = new Set<string>();
   beforeEach(() => mediaFetchMock.mockReset());
   afterEach(async () => {
+    clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
     await Promise.all([...mediaPaths].map((path) => fs.rm(path, { force: true })));
     mediaPaths.clear();
@@ -559,6 +564,7 @@ describe("Slack platform-authoritative automatic room history", () => {
       expect.objectContaining({ channel: "C1", ts: "10.000", latest: "20.000" }),
     );
     second.text = "  thread history two  ";
+    setRuntimeConfigSnapshot(f.ctx.cfg);
     const target = {
       agentId: "main",
       sessionId: "warm-thread",
