@@ -636,23 +636,40 @@ export async function writeDurableComposerDraft(
     ) ?? 0);
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
     const activeFits = activeBytes <= MAX_DURABLE_DRAFT_ATTACHMENT_BYTES;
-    const originals = activeFits
-      ? undefined
-      : draft.goalPreviousAttachments?.flatMap((entry) => {
-          const original = typeof entry === "number" ? draft.attachments[entry] : entry;
-          return original ? [original] : [];
-        });
-    const originalsFit =
-      originals &&
-      originals.reduce((total, attachment) => total + attachmentSize(attachment), 0) <=
-        MAX_DURABLE_DRAFT_ATTACHMENT_BYTES;
+    const originalBytes = draft.goalPreviousAttachments?.reduce<number>((total, entry) => {
+      const original = typeof entry === "number" ? draft.attachments[entry] : entry;
+      return total + (original ? attachmentSize(original) : 0);
+    }, 0);
+    let attachments = activeFits ? draft.attachments : [];
+    let goalPreviousAttachments: typeof draft.goalPreviousAttachments;
+    if (
+      originalBytes !== undefined &&
+      originalBytes <= MAX_DURABLE_DRAFT_ATTACHMENT_BYTES &&
+      draft.goalPreviousAttachments
+    ) {
+      let remaining = MAX_DURABLE_DRAFT_ATTACHMENT_BYTES - originalBytes;
+      const shared = new Set(
+        draft.goalPreviousAttachments.filter((entry) => typeof entry === "number"),
+      );
+      const indices = new Map<number, number>();
+      attachments = draft.attachments.filter((attachment, index) => {
+        if (!shared.has(index)) {
+          const bytes = attachmentSize(attachment);
+          if (bytes > remaining) {
+            return false;
+          }
+          remaining -= bytes;
+        }
+        indices.set(index, indices.size);
+        return true;
+      });
+      goalPreviousAttachments = draft.goalPreviousAttachments.map((entry) =>
+        typeof entry === "number" ? indices.get(entry)! : entry,
+      );
+    }
     const fallbackResult = await writeDurableComposerDraft(
       scope,
-      {
-        ...draft,
-        attachments: activeFits ? draft.attachments : [],
-        goalPreviousAttachments: originalsFit ? originals : undefined,
-      },
+      { ...draft, attachments, goalPreviousAttachments },
       options,
     );
     return fallbackResult.status === "persisted"

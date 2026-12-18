@@ -34,6 +34,10 @@ type RestoreBaseline = {
   latestRevision: number;
   attachmentVersion?: string;
   goalMode?: ChatGoalDraftMode;
+  snapshot?: Pick<
+    DurableChatComposerSnapshot,
+    "storedAttachments" | "storedGoalPreviousAttachments"
+  >;
   signature: string;
 };
 
@@ -140,13 +144,16 @@ async function hydrateDurableComposerAttachment({
   blob,
   selectionAnnotation,
   ...metadata
-}: DurableComposerDraftAttachment): Promise<ChatAttachment | undefined> {
+}: StoredAttachment): Promise<ChatAttachment | undefined> {
   if (metadata.workContext !== undefined && !readChatWorkContext(metadata.workContext)) {
     return undefined;
   }
   const annotation = readChatSelectionAnnotation(selectionAnnotation);
+  const payload = "type" in blob ? blob : new Blob([blob], { type: metadata.mimeType });
   const source =
-    blob.type === metadata.mimeType ? blob : blob.slice(0, blob.size, metadata.mimeType);
+    payload.type === metadata.mimeType
+      ? payload
+      : payload.slice(0, payload.size, metadata.mimeType);
   return {
     ...metadata,
     id: generateAttachmentId(),
@@ -320,14 +327,28 @@ export class DurableChatComposerPersistence {
         return;
       }
       let attachments: ChatAttachment[] = [];
-      if (draft) {
+      if (draft || (newerTab && baseline.snapshot)) {
         try {
+          const stored = draft?.attachments ?? [];
           const originals =
-            draft.goalPreviousAttachments?.flatMap((entry) =>
-              typeof entry === "number" ? [draft.attachments[entry]!] : [entry],
+            draft?.goalPreviousAttachments?.flatMap((entry) =>
+              typeof entry === "number" ? [stored[entry]!] : [entry],
+            ) ?? [];
+          const local = newerTab ? baseline.snapshot : undefined;
+          const localActive = local?.storedAttachments ?? [];
+          const localOriginals =
+            local?.storedGoalPreviousAttachments?.flatMap((entry) =>
+              typeof entry === "number"
+                ? localActive[entry]
+                  ? [localActive[entry]]
+                  : []
+                : [entry],
             ) ?? [];
           const available = new Map(
-            [...draft.attachments, ...originals].map((entry) => [entry.draftId, entry]),
+            [...stored, ...originals, ...localActive, ...localOriginals].map((entry) => [
+              entry.draftId,
+              entry,
+            ]),
           );
           const select = (ids: string[]) =>
             ids.flatMap((id) => {
@@ -337,13 +358,13 @@ export class DurableChatComposerPersistence {
           const active = activeSelection
             ? select(activeSelection)
             : !newerTab || sameAttachments
-              ? draft.attachments
+              ? stored
               : [];
           const previous = originalSelection
             ? select(originalSelection)
             : !newerTab || sameOriginals
               ? originals
-              : sameAttachments && draft.goalMode?.action !== "edit"
+              : sameAttachments && draft?.goalMode?.action !== "edit"
                 ? active
                 : [];
           const hydrated = new Map(
@@ -353,7 +374,7 @@ export class DurableChatComposerPersistence {
               ),
             ),
           );
-          const restore = (entries: DurableComposerDraftAttachment[]) =>
+          const restore = (entries: StoredAttachment[]) =>
             entries.flatMap((entry) => {
               const restored = hydrated.get(entry);
               return restored ? [restored] : [];

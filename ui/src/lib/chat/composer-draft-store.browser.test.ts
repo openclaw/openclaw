@@ -591,6 +591,17 @@ it("bounds rollback-only bytes without double-counting shared originals and reti
     (operation) => errors.push(operation),
     () => errors.push("conflict"),
   );
+  const addition = {
+    ...attachment,
+    blob: new Blob(["B".repeat(text.length)]),
+    fileName: "addition.txt",
+  };
+  const shared = {
+    ...attachment,
+    blob: new Blob(["S".repeat(1024 * 1024)]),
+    fileName: "shared.txt",
+  };
+  const small = { ...attachment, blob: new Blob(["keep"]), fileName: "small.txt" };
   await expect(
     persistence.persist({
       ...draft,
@@ -598,19 +609,32 @@ it("bounds rollback-only bytes without double-counting shared originals and reti
       revision: 2,
       expectedRevision: 1,
       writeId: "replacement-goal",
-      storedAttachments: [attachment],
-      storedGoalPreviousAttachments: [{ ...attachment, fileName: "removed-original.txt" }],
+      storedAttachments: [addition, shared, small],
+      storedGoalPreviousAttachments: [attachment, 1],
     }),
   ).resolves.toBe(true);
   expect(errors).toEqual(["save"]);
   const replacement = await draftApi.readDurableComposerDraft(oversized);
-  expect(replacement).toMatchObject({
+  expect.soft(replacement).toMatchObject({
     status: "found",
-    draft: { text: draft.text, attachments: [attachment], goalMode: draft.goalMode },
+    draft: {
+      text: draft.text,
+      attachments: [shared, small],
+      goalMode: draft.goalMode,
+      goalPreviousAttachments: [attachment, 0],
+    },
   });
   if (replacement.status === "found") {
-    expect(await replacement.draft.attachments[0]?.blob.text()).toBe(text);
-    expect(replacement.draft.goalPreviousAttachments).toBeUndefined();
+    expect(
+      await replacement.draft.attachments
+        .find(({ fileName }) => fileName === "small.txt")
+        ?.blob.text(),
+    ).toBe("keep");
+    const saved = replacement.draft.goalPreviousAttachments?.[0];
+    expect.soft(typeof saved === "object" ? saved.blob.size : null).toBe(text.length);
+    if (typeof saved === "object") {
+      expect(await saved.blob.text()).toBe(text);
+    }
   }
   await expect(
     draftApi.writeDurableComposerDraft(
@@ -624,13 +648,12 @@ it("bounds rollback-only bytes without double-counting shared originals and reti
     ),
   ).resolves.toMatchObject({ status: "payload-too-large" });
   const original = await draftApi.readDurableComposerDraft(oversized);
-  expect(original).toMatchObject({
+  expect.soft(original).toMatchObject({
     status: "found",
-    draft: { attachments: [], goalPreviousAttachments: [attachment] },
+    draft: { attachments: [attachment], goalPreviousAttachments: [0] },
   });
   if (original.status === "found") {
-    const saved = original.draft.goalPreviousAttachments?.[0];
-    expect(typeof saved === "object" ? await saved.blob.text() : null).toBe(text);
+    expect.soft((await original.draft.attachments[0]?.blob.text()) === text).toBe(true);
   }
 });
 

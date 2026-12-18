@@ -657,6 +657,7 @@ export class ChatComposerPersistence {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
           goalMode: baseline.goalMode,
+          snapshot: baseline.durable,
           signature: this.#currentContentSignature(state),
           onCurrentWins: (storedRevision) => {
             this.#forceDurableOwnerRestore = false;
