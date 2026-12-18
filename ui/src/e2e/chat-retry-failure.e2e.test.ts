@@ -1906,9 +1906,7 @@ suite.define(() => {
           }
           expect(await actions.allTextContents()).toEqual([action]);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-          expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
-            "An unexpected error stopped the reply before it was complete.",
-          );
+          expect(await row.locator(".chat-run-failure__description").count()).toBe(0);
         },
       );
     },

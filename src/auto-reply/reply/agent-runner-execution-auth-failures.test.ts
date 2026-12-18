@@ -77,7 +77,10 @@ describe("executeAgentTurn: authentication failures", () => {
     const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
     expect(result).toMatchObject({
       kind: "final",
-      payload: { text: new CliCredentialRemovedError(id).userMessage(), isError: true },
+      payload: {
+        text: "The selected account was removed. Choose a connected account or sign in again under Models, then retry.",
+        isError: true,
+      },
     });
     const { emitAgentEvent } = await import("../../infra/agent-events.js");
     expect(emitAgentEvent).toHaveBeenCalledWith(

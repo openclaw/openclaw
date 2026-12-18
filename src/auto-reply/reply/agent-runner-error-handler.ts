@@ -386,7 +386,10 @@ export async function handleAgentExecutionError(params: {
   if (removedAccount) {
     const selected = params.state.pendingLifecycleTerminal;
     return settleFailure(
-      { text: removedAccount.userMessage(), summaryAsTitle: true },
+      {
+        text: "The selected account was removed. Choose a connected account or sign in again under Models, then retry.",
+        summaryAsTitle: true,
+      },
       {
         errorObservation: projectChatErrorDetail({
           provider: selected?.provider ?? params.state.attemptedRuntimeProvider,

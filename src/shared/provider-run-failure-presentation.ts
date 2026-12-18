@@ -79,12 +79,6 @@ export const HARNESS_UPDATE_PRESENTATION = {
   recoveries: ["start_new_session"],
 } satisfies RunFailurePresentation;
 
-export function describeRunFailureRecovery(presentation: RunFailurePresentation | undefined) {
-  return (
-    presentation?.description || "An unexpected error stopped the reply before it was complete."
-  );
-}
-
 const SIGN_IN_GUIDANCE =
   "Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
 const FORMAT_REJECTION_COPY = {

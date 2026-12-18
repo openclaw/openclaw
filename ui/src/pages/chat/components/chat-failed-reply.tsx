@@ -1,8 +1,5 @@
 import { createMemo, Show } from "solid-js";
-import {
-  describeRunFailureRecovery,
-  ERROR_DETAILS_SEPARATOR,
-} from "../../../../../src/shared/provider-run-failure-presentation.js";
+import { ERROR_DETAILS_SEPARATOR } from "../../../../../src/shared/provider-run-failure-presentation.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   requestedFailureRecoveries,
@@ -186,10 +183,6 @@ function RunFailure(props: ChatNoticeProps) {
     }
     return admitted;
   });
-  const description = () => {
-    const presentation = resolvedPresentation();
-    return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
-  };
   return (
     <Show
       when={
@@ -224,7 +217,7 @@ function RunFailure(props: ChatNoticeProps) {
           }
           feedback={feedback()}
           title={readChatFailureTitle(failure(), resolvedPresentation())}
-          description={description()}
+          description={resolvedPresentation()?.description}
           details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
           repeatCount={props.item.repeatCount}
           actions={actions()}
