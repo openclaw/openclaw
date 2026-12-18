@@ -219,7 +219,7 @@ it("escapes mutation acknowledgements and unknown-server errors without rewritin
   expect(lastErrorLine()).not.toMatch(/\p{Cc}/u);
 });
 
-it.each(["constructor", "toString", "valueOf"])(
+it.each(["constructor", "toString", "valueOf", "__proto__", "hasOwnProperty"])(
   "rejects unconfigured Object.prototype server name %s in show, doctor, and probe",
   async (name) => {
     for (const command of ["show", "doctor", "probe"] as const) {
@@ -236,6 +236,27 @@ it.each(["constructor", "toString", "valueOf"])(
     }
   },
 );
+
+it("still resolves an own configured server named constructor in show and probe", async () => {
+  await writeMcpServers({
+    constructor: { command: "node", enabled: false },
+  });
+  mockLog.mockClear();
+  expect(await readJson("show", "constructor")).toEqual({
+    command: "node",
+    enabled: false,
+  });
+  mockLog.mockClear();
+  mockError.mockClear();
+  expect(await readJsonFailure("probe", "constructor")).toMatchObject({
+    ok: false,
+    error: {
+      type: "cli_error",
+      message: expect.stringContaining('MCP server "constructor" is disabled'),
+    },
+  });
+  expect(mockError).not.toHaveBeenCalled();
+});
 
 it("adds a configured MCP server from flags without replacing operator knobs", async () => {
   await addServer("docs", {
