@@ -9,15 +9,12 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { prepareSystemAgentRunAdmission } from "../../../agents/admitted-run-context.js";
 import {
   resolveAgentIdByWorkspacePath,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
 } from "../../../agents/agent-scope.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
-import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
-import { SessionManager } from "../../../agents/sessions/index.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
@@ -208,6 +205,12 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
               ? 15_000
               : resolveAgentTimeoutMs({ cfg });
           const runId = `slug-gen-${Date.now()}`;
+          const [{ prepareSystemAgentRunAdmission }, { runEmbeddedAgent }, { SessionManager }] =
+            await Promise.all([
+              import("../../../agents/admitted-run-context.js"),
+              import("../../../agents/embedded-agent.js"),
+              import("../../../agents/sessions/session-manager.js"),
+            ]);
           const preparedRunAdmission = prepareSystemAgentRunAdmission(
             cfg,
             runId,

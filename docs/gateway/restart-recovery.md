@@ -52,6 +52,11 @@ ACP/external-harness sessions are not marked. Scheduled automation keeps its cro
 owner even when it runs in an ordinary conversation; cron owns retry and next-tick
 behavior.
 
+A command turn (`openclaw agent --deliver`) whose final reply was already handed
+to delivery before shutdown is not resumed. Startup records it as
+`reply-completed` and settles the session as finished, with no interruption note
+on the next turn; the delivery queue still owns any reply that was not yet sent.
+
 The restart marker is a private field on the session entry. Requester sources and
 limits are not included in chat history or model messages.
 

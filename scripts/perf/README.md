@@ -1502,7 +1502,7 @@ node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts \
 
 This fixture has 44 synthetic startup-active plugins, eight local agents, 5,000
 shared session entries, and 128 MiB of inert synthetic shared-state payload. It
-uses the normal database and session writers and keeps clean-close seals. It
+uses the normal database and session writers. It
 does not provision remote workers or make model/channel calls. Actual database
 sizes and inventory are recorded in `team-boot-fixture.json` and copied into the
 result. Seed each side sequentially outside the measurement window. Payload
@@ -1594,7 +1594,7 @@ node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts \
 
 The fixture contains five agents with one ordinary session each. Four agent
 databases are small; the fifth contains the requested MiB of synthetic cache
-payload. Its clean-close seal is removed under offline fixture custody, forcing
+payload. Startup reopens it without a verification proof, which forces
 the real integrity scan. A benchmark-only preload delays that scan by the
 requested duration, then executes the original SQLite statement. Use zero delay
 to measure the native scan separately. This simulates a long check without
@@ -1984,47 +1984,6 @@ samples, so leave it off for allocation/GC acceptance comparisons. Compare paire
 per-minute allocation, promotion and total GC time; retain counts and maximum
 pause alongside any tail percentile, applying the campaign's sample-count and
 absolute-delta rules rather than treating sparse tails as gates.
-
-## Measure clean-close seals across app versions
-
-`seal-version-restart.ts` measures the real cold-process agent database open,
-including its integrity gate, without launching a Gateway. Run it only on the
-authorized Linux benchmark host with separate baseline/candidate checkouts and
-state directories. Seed the two fixtures **sequentially**, under the host's
-non-measurement CPU allocation:
-
-```sh
-node --import ./scripts/tsx.mjs scripts/perf/seal-version-restart.ts seed \
-  --state-dir /srv/perf-sandbox/seal-version/base-state --mib 2048
-node --import ./scripts/tsx.mjs scripts/perf/seal-version-restart.ts open \
-  --state-dir /srv/perf-sandbox/seal-version/base-state \
-  --refresh-proof --expect-version 2026.10.4 --expect-full-scans 1
-```
-
-The seed refuses existing directories, writes deterministic high-entropy JSON
-into the existing `cache_entries` table in paced 2 MiB transactions, and uses the
-database owner's checkpoint and close paths. It pauses above 1 GiB of Linux
-`Dirty` memory and stops at 2 GiB. It never copies a database or runs `VACUUM`.
-The fresh `open --refresh-proof` process establishes full verification of the
-populated database. Subsequent `open` commands require the completed fixture
-marker and a physical agent database of at least 2 GiB.
-
-Before each pair, set only `package.json`'s version to the old value in **each
-isolated sandbox checkout**, then run `open --refresh-proof` separately to
-reseal both fixtures. Change only that package version to the new value and run
-the two measured opens concurrently with the same future `--start-at <epoch-ms>`.
-Use `--expect-version` on every open: `OPENCLAW_VERSION` does not override the
-package version in the seal policy, and a nearby `build-info.json` can take
-precedence. Baseline expects `--expect-full-scans 1`; candidate expects `0`.
-
-Hold `/srv/perf-sandbox/.quiet.lock` around the concurrent pair. Use A on CPUs
-96–111 and B on 112–127, then swap those halves for the next pair; take at least
-two pairs and record `mpstat -P 96-127` alongside them. Prepare fixtures and
-reseal on CPUs 64–95. Compare B minus A within each pair. JSON reports include
-effective version, database bytes, seal-match state, full-scan count, integrity
-gate milliseconds, and total cold-open milliseconds including seal lookup.
-This is cold process admission, not cold OS page cache; it does not measure
-Gateway readiness or model/channel startup. Record those limits with results.
 
 ## Shared writer contention from audit retention
 

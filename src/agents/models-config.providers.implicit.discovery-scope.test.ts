@@ -205,6 +205,31 @@ it("prepares a sole family hook for a selected catalog identity", async () => {
   });
 });
 
+it.each([false, true])(
+  "uses a full manifest for missing provider owners (projection enabled %s)",
+  async (projected) => {
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "example-family", providers: ["example-models"] }],
+    });
+    const owners = { ...snapshot.owners, providers: new Map<string, string[]>() };
+    const pluginMetadataSnapshot = {
+      ...snapshot,
+      owners,
+      ...(projected ? { pluginIds: ["example-family"] } : {}),
+    };
+    await discover({
+      pluginMetadataSnapshot,
+      providerDiscoveryProviderIds: ["example-models", "unlisted-models"],
+    });
+
+    expect(mocks.resolveRuntimePluginDiscoveryProviders).toHaveBeenCalledWith(
+      expect.objectContaining({
+        onlyPluginIds: [projected ? "example-models" : "example-family", "unlisted-models"],
+      }),
+    );
+  },
+);
+
 it("scopes catalog hooks within a shared plugin", async () => {
   const alpha = { ...createProvider("alpha"), pluginId: "shared" };
   const beta = { ...createProvider("beta"), pluginId: "shared" };

@@ -18,10 +18,10 @@ vi.mock("../config/config.js", async (importOriginal) => {
     ...(await importOriginal<typeof import("../config/config.js")>()),
     getRuntimeConfig: loadConfigMock,
     loadConfig: loadConfigMock,
-    captureRuntimeConfigAsyncReader:
-      (...args: Parameters<typeof loadConfigMock>) =>
-      async () =>
-        loadConfigMock(...args),
+    captureRuntimeConfigAsyncReader: (options?: { capture?: boolean }) => async () => {
+      const config = loadConfigMock(options);
+      return options?.capture ? { config, env: {} } : config;
+    },
   };
 });
 

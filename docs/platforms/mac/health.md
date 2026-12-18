@@ -28,6 +28,8 @@ refreshes health on demand.
 The health row uses these states:
 
 - Green: the selected linked or configured channel has no reported failure.
+  If you have no channels, a successful check shows "No channels configured"
+  with a green dot.
 - Orange: a channel or health request reports a failure. An unlinked channel
   also stays orange when another configured channel is healthy.
 - Red: linking is required and no healthy configured channel is available.
