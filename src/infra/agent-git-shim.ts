@@ -194,6 +194,19 @@ $remote_settings
 "
       case $remote_settings in *'.partialclonefilter blob:none
 '*) ;; *) return 1 ;; esac ;;
+    detached_move)
+      # Leaving a detached HEAD can walk every ref to warn about unreachable commits.
+      current=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-parse --revs-only HEAD --symbolic-full-name HEAD -- 2>/dev/null) || return 1
+      case $checkout_target in
+        *[A-F]*) checkout_target=$(printf '%s' "$checkout_target" | command -p tr ABCDEF abcdef) || return 1 ;;
+      esac
+      case $current in
+        "$checkout_target
+HEAD") return 1 ;;
+        *'
+HEAD') return 0 ;;
+        *) return 1 ;;
+      esac ;;
     checkout_blobs)
       legacy_promisor=\${remote_settings##*'
 extensions.partialclone '}
@@ -948,15 +961,16 @@ EOF
 $expressions
 EOF
 }
+detached_target() {
+  shift "$global_count"
+  [ "$#" = 3 ] || return 1
+  case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) return 1 ;; esac
+  case $3 in *[!0-9a-fA-F]*) return 1 ;; esac
+  case \${#3} in 40|64) checkout_target=$3 ;; *) return 1 ;; esac
+}
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
-  checkout_target=$(
-    shift "$global_count"
-    [ "$#" = 3 ] || exit 1
-    case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) exit 1 ;; esac
-    [ "$3" = "$missing" ] || exit 1
-    printf '%s\\n' "$missing"
-  ) || return 0
+  detached_target "$@" && [ "$checkout_target" = "$missing" ] || return 0
   missing=$(query_repository checkout_blobs "$@") || return 0
   [ -n "$missing" ] || return 0
   missing=$(query_repository missing_blobs "$@") || return 0
@@ -1036,7 +1050,8 @@ if ! is_probe "$@"; then
     wide_walk=
     log_direct=
     log_tips=
-    if [ "$command" = log ] || [ "$command" = bundle ]; then
+    if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
+    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ]; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
         case $remote_settings in *'
