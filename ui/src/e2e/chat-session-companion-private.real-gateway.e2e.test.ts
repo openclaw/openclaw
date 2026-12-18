@@ -256,12 +256,14 @@ suite.define(() => {
                 if (!client) {
                   throw new Error("Authenticated client missing");
                 }
-                return await client.request("sessions.create", {
+                await client.request("sessions.create", {
                   key,
                   agentId: "main",
                   label: "Shared session",
                   visibility: "shared",
                 });
+                // Side chat forks the saved conversation, so give it context without inference.
+                await client.request("chat.inject", { sessionKey: key, message: "Shared context" });
               },
               sessionKey,
             );

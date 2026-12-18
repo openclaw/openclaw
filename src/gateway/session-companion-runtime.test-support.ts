@@ -60,6 +60,7 @@ export async function publishCompanionRuntime(
   await refreshPreparedModelRuntimeSnapshots(cfg, {
     gatewayLifecycle: true,
     catalogMode: "static",
+    allowGatewaySubagentBinding: true,
   });
 }
 
