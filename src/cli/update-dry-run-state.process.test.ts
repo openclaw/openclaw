@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { bundledModuleRegions } from "../../scripts/lib/bundled-module-regions.mjs";
@@ -702,6 +703,36 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       expect(result.code, result.stderr).toBe(1);
       expect(result.stderr).toContain("--timeout must be a positive integer");
       expect(await snapshotTree(root, true)).toEqual(before);
+    },
+  );
+
+  it.each([false, true])(
+    "identifies shared-state corruption before updating (json=%s)",
+    async (json) => {
+      const { root, stateDir } = await createStateFixture("openclaw-update-corrupt-state-");
+      const directory = path.join(stateDir, "state");
+      const file = path.join(directory, "openclaw.sqlite");
+      await fs.mkdir(directory);
+      const db = new DatabaseSync(file);
+      try {
+        db.exec("CREATE TABLE preserved (value TEXT)");
+      } finally {
+        db.close();
+      }
+      const damaged = await fs.readFile(file);
+      damaged[100] = 0;
+      await fs.writeFile(file, damaged);
+
+      const result = await runUpdateProcess(root, ["update", "--yes", ...(json ? ["--json"] : [])]);
+      expect(result.code, result.stderr).toBe(1);
+      const message = json ? JSON.parse(result.stdout).error.message : result.stderr;
+      expect(message).toContain("shared state ownership check");
+      expect(message).toContain(file);
+      expect(message).toContain("database disk image is malformed");
+      expect(message).toContain("did not change the database");
+      expect(message).toContain("verified backup");
+      expect(await fs.readFile(file)).toEqual(damaged);
+      expect(await fs.readdir(directory)).toEqual(["openclaw.sqlite"]);
     },
   );
 

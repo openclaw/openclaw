@@ -232,16 +232,14 @@ refuses before staging it; correct the configuration before retrying.
 
 Updaters without the admission fix first shipped in 2026.7.2-beta.5 (including 2026.6.34–2026.6.35 and the 2026.7.33–2026.7.35 extended-stable line) also refuse before staging with `plugins.load.paths: plugin path not found`; restore a missing custom plugin directory or remove its configured path before retrying. `openclaw doctor --fix` can repair recognized bundled-path aliases and preserves unrelated custom paths.
 
-Update admission recognizes orphan `task_delivery_state` rows whose parent tasks
-are missing as repairable. When it can acquire Doctor's ownership fences, it runs
-the same [preservation-first recovery](/reference/database-schemas/integrity-and-recovery#doctor-reports-orphan-task-delivery-rows)
-before creating update history. Recovery and its ledger entry commit together;
-the entry records the row count and recovery directory. A live Gateway owner,
-read-only store, or failed preservation prevents repair and reports
-`openclaw doctor --fix` as the next action. Other foreign-key violations and
-structural damage still refuse admission.
-`--dry-run` reports the repairable condition without recovering rows or creating
-an update ledger entry for that refused preview.
+Before recording update history, Doctor's
+[preservation-first recovery](/reference/database-schemas/integrity-and-recovery#doctor-reports-orphan-task-delivery-rows)
+repairs orphan `task_delivery_state` rows. Recovery atomically records the row
+count and recovery directory. Live Gateway ownership, read-only state, or failed
+preservation blocks repair and prompts `openclaw doctor --fix`. Dry runs report
+orphans without repair or history writes. Other foreign-key violations and
+structural damage still block updates. Corruption during the read-only ownership
+check names the database before an ordinary update stages or restarts.
 
 The installed 2026.9.4 updater cannot use this recovery before updating itself.
 If it refuses with a database integrity error, install the corrective release
