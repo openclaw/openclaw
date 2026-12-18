@@ -225,20 +225,17 @@ export function resolveDoctorSessionSqliteTargets(params: {
     const sessionCandidates = resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
       env: params.env,
     });
-    const { candidates, nativeOwners } =
+    const candidates =
       params.mode === "recover"
         ? withNativeAgentDatabasePaths(params.cfg, params.env, sessionCandidates)
-        : { candidates: sessionCandidates, nativeOwners: new Map<SessionStoreTarget, string>() };
+        : sessionCandidates;
     if (strictAgentId === undefined) {
       return { targets: candidates, knownTargets: candidates };
     }
     return {
       targets: candidates.filter((target) => {
         const candidateNormalized = normalizeAgentIdStrict(target.agentId);
-        return (
-          (candidateNormalized.ok && candidateNormalized.value === strictAgentId) ||
-          nativeOwners.get(target) === strictAgentId
-        );
+        return candidateNormalized.ok && candidateNormalized.value === strictAgentId;
       }),
       knownTargets: candidates,
     };
@@ -268,7 +265,7 @@ function withNativeAgentDatabasePaths(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   targets: SessionStoreTarget[],
-): { candidates: SessionStoreTarget[]; nativeOwners: Map<SessionStoreTarget, string> } {
+): SessionStoreTarget[] {
   const fileId = (pathname: string) => {
     try {
       const stat = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
@@ -277,29 +274,23 @@ function withNativeAgentDatabasePaths(
       return undefined;
     }
   };
-  const byFile = new Map<string, SessionStoreTarget>();
+  const covered = new Set<string>();
   for (const target of targets) {
     const derived = resolveTargetSqlitePath(target, env);
+    covered.add(derived);
     const derivedId = fileId(derived);
-    for (const key of derivedId === undefined ? [derived] : [derived, derivedId]) {
-      if (!byFile.has(key)) {
-        byFile.set(key, target);
-      }
+    if (derivedId !== undefined) {
+      covered.add(derivedId);
     }
   }
-  const nativeOwners = new Map<SessionStoreTarget, string>();
   const native = listGatewayOwnedAgentIds(cfg).flatMap((agentId) => {
     const sqlitePath = path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
     const nativeId = fileId(sqlitePath);
-    const covering =
-      byFile.get(sqlitePath) ?? (nativeId === undefined ? undefined : byFile.get(nativeId));
-    if (covering) {
-      nativeOwners.set(covering, agentId);
-      return [];
-    }
-    return [{ agentId, storePath: sqlitePath, sqlitePath }];
+    return covered.has(sqlitePath) || (nativeId !== undefined && covered.has(nativeId))
+      ? []
+      : [{ agentId, storePath: sqlitePath, sqlitePath }];
   });
-  return { candidates: [...targets, ...native], nativeOwners };
+  return [...targets, ...native];
 }
 
 export function filterLegacySessionStoreTargets(

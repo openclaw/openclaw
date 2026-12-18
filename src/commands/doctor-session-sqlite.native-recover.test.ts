@@ -104,24 +104,3 @@ it.each([{ agent: "beta" }, { allAgents: true }])(
     });
   },
 );
-
-it("recovers a configured agentDir that sits under another agent's directory name", async () => {
-  await withOpenClawTestState({ label: "doctor-native-recover-renamed" }, async (state) => {
-    const env = state.env;
-    const agentDir = path.join(env.OPENCLAW_STATE_DIR!, "agents", "archive", "agent");
-    fs.mkdirSync(agentDir, { recursive: true });
-    const cfg = { agents: { entries: { main: { agentDir } } } };
-    const dbPath = path.join(agentDir, "openclaw-agent.sqlite");
-    openOpenClawAgentDatabase({ agentId: "main", path: dbPath, env });
-    await closeOpenClawAgentDatabasesAsync();
-    malform(dbPath);
-
-    const report = await runDoctorSessionSqlite({ cfg, env, mode: "recover", agent: "main" });
-
-    expect(report.targets.map((target) => target.sqlitePath)).toContain(dbPath);
-    if (fs.existsSync(dbPath)) {
-      using db = new DatabaseSync(dbPath, { readOnly: true });
-      expect(db.prepare("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
-    }
-  });
-});
