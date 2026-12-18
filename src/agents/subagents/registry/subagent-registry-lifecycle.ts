@@ -17,6 +17,7 @@ import {
   prepareRequesterCronAuthority,
   type PreparedRequesterCronAuthority,
 } from "../requester-cron-authority.js";
+import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import {
   resumeAncestorCleanup,
   startSubagentAnnounceCleanupFlow,
@@ -385,7 +386,8 @@ export class SubagentLifecycleController {
       }
     };
     return withoutGatewayToolCallerIdentity(() =>
-      runWithGatewayDetachedWorkContinuation(() => {
+      runWithGatewayDetachedWorkContinuation(async () => {
+        await this.waitForRequesterRecovery(entry);
         if (!this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
           return runCurrent(() => {});
         }
@@ -394,10 +396,23 @@ export class SubagentLifecycleController {
     );
   };
 
-  runBackgroundWork = <T>(
+  private waitForRequesterRecovery(entry: SubagentRunRecord): Promise<void> | undefined {
+    const requesterAgentId = resolveRecordedRequester(entry);
+    const resolve =
+      getGatewayContextResolver(entry) ?? getGatewayContextResolver(this.options.runs);
+    return requesterAgentId
+      ? resolve?.()?.agentDatabaseStartup?.waitForAgentPreparation(requesterAgentId, {
+          forInput: true,
+          sessionKey: entry.requesterSessionKey,
+        })
+      : undefined;
+  }
+
+  runBackgroundWork = async <T>(
     entry: SubagentRunRecord,
     run: (releasePreparation: () => void) => Promise<T>,
   ): Promise<T> => {
+    await this.waitForRequesterRecovery(entry);
     const resolve = getGatewayContextResolver(entry);
     const owner = (resolve && getCanonicalGatewayContextResolver(resolve)) ?? resolve ?? this;
     let limit = this.backgroundWorkLimits.get(owner);

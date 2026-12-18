@@ -6,8 +6,10 @@ import {
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import { composePreparedOnlySessionSource } from "../../../config/sessions/session-source-authority.js";
+import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import type { SqliteWorkerCommand } from "../../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
+import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { withSessionControllerOwner } from "../../../sessions/session-controller.context.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
@@ -137,6 +139,61 @@ describe("requester settle retry lifetime", () => {
       } finally {
         release.resolve();
         await running;
+        driver.controller.clearRuntimeState();
+      }
+    });
+  });
+
+  it("keeps a newly separated sibling owed when wake preparation fails after recovery", async () => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const first = records();
+      const sibling = records();
+      sibling.subagent.runId = "sibling-completion";
+      sibling.subagent.childSessionKey = "agent:main:subagent:sibling-completion";
+      const batchRunIds = [first.subagent.runId, sibling.subagent.runId];
+      for (const input of [first, sibling]) {
+        armRequesterWake(input, batchRunIds);
+        seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
+      }
+      const driver = requesterWakeDriver([first, sibling]);
+      const entered = createDeferred();
+      const recovered = createDeferred();
+      const runWake = driver.controller.runRequesterSettleWake;
+      const delayed = vi
+        .spyOn(driver.controller, "runRequesterSettleWake")
+        .mockImplementation((entry, run, isCurrent) =>
+          runWake(
+            entry,
+            async (releasePreparation) => {
+              entered.resolve();
+              await recovered.promise;
+              return run(releasePreparation);
+            },
+            isCurrent,
+          ),
+        );
+      driver.wake.mockImplementation(async ({ settledEntry }) => {
+        if (settledEntry.runId === first.subagent.runId) {
+          throw new Error("Requester preparation failed");
+        }
+        return false;
+      });
+      const running = driver.run();
+      try {
+        await awaitGateBeforeSettlement(entered.promise, running, "Wake did not wait for recovery");
+        for (const input of [first, sibling]) {
+          const context = createContext();
+          bindGatewayContextResolver(currentCompletionRun(input), () => context);
+        }
+        recovered.resolve();
+        await running;
+        expect(storedWake(first)).toBeUndefined();
+        expect(storedWake(sibling)).toBeDefined();
+        expect(storedRun(sibling)?.delivery?.status).toBe("in_progress");
+      } finally {
+        recovered.resolve();
+        await running;
+        delayed.mockRestore();
         driver.controller.clearRuntimeState();
       }
     });

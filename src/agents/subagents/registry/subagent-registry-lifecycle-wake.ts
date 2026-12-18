@@ -352,18 +352,7 @@ export function scheduleRequesterSettleWake(
       scheduleRequesterSettleWake(context, entry.runId, entry, stateContext);
     }
   };
-  const pauseNotice = isSubagentPausedByYield(entry) && admittedWake?.pauseNotice;
-  const offeredBatch = (pauseNotice ? [runId] : (admittedWake?.batchRunIds ?? [runId])).flatMap(
-    (id) => {
-      const member = params.runs.get(id);
-      return member?.requesterSettleWake &&
-        member.requesterSettleWake.rearmGeneration === admittedWake?.rearmGeneration &&
-        (pauseNotice || isRequesterSettleMemberReady(member))
-        ? [member]
-        : [];
-    },
-  );
-  const admittedBatch = subagentRuns.selectCompletionAuthorityBatch(offeredBatch, entry);
+
   let settleObserved = pendingSettlement?.scope === scope ? pendingSettlement.settle : undefined;
   let publishDispatch = pendingTransition?.scope === scope ? pendingTransition.commit : undefined;
   const completeBatch = async (
@@ -397,6 +386,18 @@ export function scheduleRequesterSettleWake(
           if (awaitsStoppedPauseRetirement(entry)) {
             return;
           }
+          const pauseNotice = isSubagentPausedByYield(entry) && admittedWake?.pauseNotice;
+          const offeredBatch = (
+            pauseNotice ? [runId] : (admittedWake?.batchRunIds ?? [runId])
+          ).flatMap((id) => {
+            const member = params.runs.get(id);
+            return member?.requesterSettleWake &&
+              member.requesterSettleWake.rearmGeneration === admittedWake?.rearmGeneration &&
+              (pauseNotice || isRequesterSettleMemberReady(member))
+              ? [member]
+              : [];
+          });
+          const admittedBatch = subagentRuns.selectCompletionAuthorityBatch(offeredBatch, entry);
           try {
             if (settleObserved || !admittedWake) {
               await settleObserved?.();

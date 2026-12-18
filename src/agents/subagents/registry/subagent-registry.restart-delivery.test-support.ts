@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -417,13 +417,51 @@ export function registerRequesterRestartDeliveryTests<Response>({
         } as Response;
       });
       const restarted = createGatewayContext();
-      await registry.initSubagentRegistry();
-      await registry.activateSubagentRegistry(() => restarted);
-      await resumeMarkedSessions({
-        context: restarted,
-        signal: new AbortController().signal,
-        log: { warn: vi.fn() },
-      });
+      const recoveryReady = createDeferred();
+      const recoveryObserved = createDeferred();
+      let recovering = yielded;
+      restarted.agentDatabaseStartup = {
+        get hasPendingAgents() {
+          return recovering;
+        },
+        registerInputRecovery() {},
+        isAgentInputRecoveryPending: () => false,
+        waitForAgentPreparation: (_agentId, options) => {
+          if (recovering && options?.forInput && options.sessionKey === requesterSessionKey) {
+            recoveryObserved.resolve();
+            return recoveryReady.promise;
+          }
+          return undefined;
+        },
+      };
+      try {
+        await registry.initSubagentRegistry();
+        await registry.activateSubagentRegistry(() => restarted);
+        if (yielded) {
+          registry.resumeSubagentRun(child.runId);
+          await awaitGateBeforeSettlement(
+            recoveryObserved.promise,
+            flushOwnedWork(),
+            "Restored completion settled before requester recovery",
+          );
+          expect(
+            loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake,
+          ).toBeDefined();
+          expect(
+            (await loadTranscriptEvents(requester)).some(
+              (event) => isRecord(event) && event.customType === "subagent-completion-notice",
+            ),
+          ).toBe(false);
+        }
+        await resumeMarkedSessions({
+          context: restarted,
+          signal: new AbortController().signal,
+          log: { warn: vi.fn() },
+        });
+      } finally {
+        recovering = false;
+        recoveryReady.resolve();
+      }
       await registry.testing.sweepOnceForTests();
       await flushOwnedWork();
       expect(dispatchCount).toBeGreaterThan(0);
