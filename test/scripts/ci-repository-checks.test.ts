@@ -49,6 +49,18 @@ it("keeps large database checks apart while two slots drain all checks", async (
   ]);
 });
 
+it("checks the index for staged sources and keeps comparison arguments on lifecycle checks", async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const run = vi.spyOn(managed, "runManagedCommand").mockResolvedValue(0);
+  const args = ["--staged", "--base", "exact-base", "--no-merge-base"];
+  expect(await main(args)).toBe(0);
+  const commands = run.mock.calls.map(([command]) => command.args);
+  for (const name of ["check:database-workers", "check:sql-portability", "check:lint-disables"]) {
+    expect(commands).toContainEqual([name, "--staged"]);
+  }
+  expect(commands).toContainEqual(["check:runtime-process-lifecycle", ...args]);
+});
+
 it.each([124, 137])(
   "joins the active sibling and stops admitting checks after exit %s",
   async (exit) => {

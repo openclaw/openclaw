@@ -8,14 +8,14 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 
 export async function main(argv = process.argv.slice(2)) {
-  parseCheckArgs(argv);
+  const scope = parseCheckArgs(argv).staged ? ["--staged"] : [];
   const largeChecks = [
-    { name: "database-workers", args: ["check:database-workers"] },
-    { name: "sql-portability", args: ["check:sql-portability"] },
+    { name: "database-workers", args: ["check:database-workers", ...scope] },
+    { name: "sql-portability", args: ["check:sql-portability", ...scope] },
     { name: "plugin-sdk-surface", args: ["plugin-sdk:surface:check"] },
   ];
   const checks = [
-    { name: "lint-disables", args: ["check:lint-disables"] },
+    { name: "lint-disables", args: ["check:lint-disables", ...scope] },
     { name: "runtime-process-lifecycle", args: ["check:runtime-process-lifecycle", ...argv] },
     { name: "config-docs", args: ["config:docs:check"] },
     { name: "plugin-inventory", args: ["plugins:inventory:check"] },
