@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   cpSync,
   mkdirSync,
@@ -16,20 +17,26 @@ import { SqliteIdentityStore } from "./identity-store.js";
 import { PublicationFiles } from "./publication-files.js";
 import { digest } from "./scan-primitives.js";
 import { KnowledgeStorage } from "./storage.js";
+import { StoreRegistry } from "./store-registry.js";
 import { draft, edit } from "./structured-write.test-support.js";
-import { adopt, createVault, plainAccess, useTestTempDirs } from "./test-support.js";
+import { plainAccess, useTestTempDirs } from "./test-support.js";
 
 const temp = useTestTempDirs();
 
+function provision(stateDir: string) {
+  const registry = new StoreRegistry(path.join(stateDir, "knowledge"));
+  try {
+    const { bindings, stores } = registry.provision("agent:main");
+    return { ...stores[bindings["agent:main"]!]!, writesEnabled: true };
+  } finally {
+    registry.close();
+  }
+}
+
 async function interruptedEdit(withEvidence = false) {
   const stateDir = realpathSync(temp.make("knowledge-recovery-"));
-  const { config } = await createVault(stateDir);
-  const store = path.join(stateDir, "knowledge", "stores", config.vaultId);
-  mkdirSync(store, { recursive: true });
-  const root = path.join(store, "vault");
-  renameSync(config.root, root);
-  const settings = { ...config, root, statePath: path.join(store, "state.sqlite") };
-  adopt(path.join(stateDir, "knowledge"), "agent:main", settings);
+  const settings = provision(stateDir);
+  const { root } = settings;
   const state = new SqliteIdentityStore(settings.statePath);
   const access = plainAccess();
   const writer = new KnowledgeStorage(settings, state);
@@ -62,7 +69,7 @@ async function interruptedEdit(withEvidence = false) {
   }
   const request = update.requestId;
   const owner = { stateDir, assertCurrent: access.assertCurrent };
-  const review = { vault: config.vaultId, scope: "private", request, from, to };
+  const review = { vault: settings.vaultId, scope: "private", request, from, to };
   const file = path.join(root, "private", saved.path!);
   return { owner, review, root, access, file, writer, settings, state };
 }
@@ -135,7 +142,7 @@ it.each(["copy", "edit", "stage", "backup", "link", "scope", "vault", "request"]
       mkdirSync(history, { recursive: true });
       writeFileSync(path.join(history, kind === "stage" ? "0.stage" : "1.before"), "retained");
     } else if (kind === "scope" || kind === "vault" || kind === "request") {
-      review[kind] = "different";
+      review[kind] = randomUUID();
     }
     const content = readFileSync(file);
     expect(() => recoverDevice({ ...review, apply: hash }, owner)).toThrow(
