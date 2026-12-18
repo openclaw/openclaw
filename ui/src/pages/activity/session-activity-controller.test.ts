@@ -96,6 +96,27 @@ it("reads the time filter once per load while the same route is pending or settl
   expect(reads).toBe(3);
 });
 
+it("shares Activity reads without serializing fixed list options", async () => {
+  const filters = { personId: "first", time: "7d" as const, query: "release" };
+  await controller.load(client, filters);
+  const stringify = vi.spyOn(JSON, "stringify");
+  await controller.load(client, { ...filters });
+  expect(stringify).not.toHaveBeenCalledWith(expect.objectContaining({ source: "activity" }));
+  stringify.mockRestore();
+  expect(request).toHaveBeenCalledTimes(1);
+
+  await controller.load(client, { ...filters, query: "design" });
+  expect(request).toHaveBeenLastCalledWith(
+    "sessions.list",
+    expect.objectContaining({
+      involvingProfileId: "first",
+      search: "design",
+      activeMinutes: 10_080,
+    }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
