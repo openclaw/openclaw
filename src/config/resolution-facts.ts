@@ -2,7 +2,7 @@ import {
   parseConcreteConfigPathTokens,
   type ConcreteConfigPathSegment,
 } from "../shared/dot-path.js";
-import type { EnvSubstitutionWarning } from "./env-substitution.js";
+import { scanEnvTemplateTokens, type EnvSubstitutionWarning } from "./env-substitution.js";
 import { copyConfiguredModelDefaults } from "./model-provider-rows.js";
 import {
   parseSecretRef,
@@ -23,12 +23,17 @@ const envSecretRefsByFacts = new WeakMap<
   ReadonlySet<string>,
   ReadonlyMap<string, ConfigEnvSecretRefFact>
 >();
+const envTemplateRefsByFacts = new WeakMap<
+  ReadonlySet<string>,
+  ReadonlyMap<string, ReadonlySet<string>>
+>();
 
 export function createConfigResolutionFacts(
   warnings: readonly EnvSubstitutionWarning[],
   pendingEnvSecretRefs: ReadonlyMap<string, string> = new Map(),
   envProvider: string | undefined = DEFAULT_SECRET_PROVIDER_ALIAS,
   resolvedEnvSecretRefs: ReadonlyMap<string, string> = new Map(),
+  envTemplateRefs: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): ReadonlySet<string> {
   const facts = new Set(warnings.map(({ configPath }) => configPath));
   const provider = envProvider?.trim() || DEFAULT_SECRET_PROVIDER_ALIAS;
@@ -43,6 +48,17 @@ export function createConfigResolutionFacts(
       }
     }
     envSecretRefsByFacts.set(facts, envSecretRefs);
+  }
+  if (envTemplateRefs.size > 0) {
+    const copied = new Map<string, ReadonlySet<string>>();
+    for (const [path, ids] of envTemplateRefs) {
+      if (ids.size > 0) {
+        copied.set(path, new Set(ids));
+      }
+    }
+    if (copied.size > 0) {
+      envTemplateRefsByFacts.set(facts, copied);
+    }
   }
   return facts;
 }
@@ -91,7 +107,13 @@ function applyConfigResolutionFactsExcept(
     return;
   }
   const envSecretRefs = envSecretRefsByFacts.get(facts);
-  if (!paths.some((path) => facts.has(path) || envSecretRefs?.has(path) === true)) {
+  const envTemplateRefs = envTemplateRefsByFacts.get(facts);
+  if (
+    !paths.some(
+      (path) =>
+        facts.has(path) || envSecretRefs?.has(path) === true || envTemplateRefs?.has(path) === true,
+    )
+  ) {
     setConfigResolutionFacts(target, facts);
     return;
   }
@@ -104,12 +126,20 @@ function applyConfigResolutionFactsExcept(
       envSecretRefsByFacts.set(remaining, remainingEnvSecretRefs);
     }
   }
+  if (envTemplateRefs) {
+    const remainingEnvTemplateRefs = new Map(envTemplateRefs);
+    paths.forEach((path) => remainingEnvTemplateRefs.delete(path));
+    if (remainingEnvTemplateRefs.size > 0) {
+      envTemplateRefsByFacts.set(remaining, remainingEnvTemplateRefs);
+    }
+  }
   setConfigResolutionFacts(target, remaining);
 }
 
 type SerializedConfigResolutionFacts = Readonly<{
   unresolvedPaths: readonly string[];
   envSecretRefs: readonly (readonly [string, ConfigEnvSecretRefFact])[];
+  envTemplateRefs: readonly (readonly [string, readonly string[]])[];
 }> | null;
 
 export function serializeConfigResolutionFacts(
@@ -122,6 +152,9 @@ export function serializeConfigResolutionFacts(
   }
   const unresolvedPaths = [...facts];
   const envSecretRefs = [...(envSecretRefsByFacts.get(facts) ?? [])];
+  const envTemplateRefs = [...(envTemplateRefsByFacts.get(facts) ?? [])].map(
+    ([path, ids]) => [path, [...ids].toSorted()] as const,
+  );
   return {
     unresolvedPaths: (includesPath
       ? unresolvedPaths.filter(includesPath)
@@ -130,6 +163,10 @@ export function serializeConfigResolutionFacts(
     envSecretRefs: (includesPath
       ? envSecretRefs.filter(([path]) => includesPath(path))
       : envSecretRefs
+    ).toSorted(([left], [right]) => left.localeCompare(right)),
+    envTemplateRefs: (includesPath
+      ? envTemplateRefs.filter(([path]) => includesPath(path))
+      : envTemplateRefs
     ).toSorted(([left], [right]) => left.localeCompare(right)),
   };
 }
@@ -145,6 +182,12 @@ export function restoreConfigResolutionFacts(
   const facts = new Set(data.unresolvedPaths);
   if (data.envSecretRefs.length > 0) {
     envSecretRefsByFacts.set(facts, new Map(data.envSecretRefs));
+  }
+  if (data.envTemplateRefs.length > 0) {
+    envTemplateRefsByFacts.set(
+      facts,
+      new Map(data.envTemplateRefs.map(([path, ids]) => [path, new Set(ids)])),
+    );
   }
   setConfigResolutionFacts(target, facts);
 }
@@ -165,17 +208,36 @@ export function getResolvedConfigEnvSecretRef(target: unknown, path: string): Se
   return fact?.state === "resolved" ? fact.ref : null;
 }
 
+function addEnvTemplateRefIds(value: string, ids: Set<string>): void {
+  for (const token of scanEnvTemplateTokens(value)) {
+    if (token.kind === "substitution") {
+      ids.add(token.name);
+    }
+  }
+}
+
 export function collectEnvSecretRefIds(value: unknown): Set<string> {
   const facts = getConfigResolutionFacts(value);
   const ids = new Set<string>();
   for (const { ref } of (facts && envSecretRefsByFacts.get(facts))?.values() ?? []) {
     ids.add(ref.id);
   }
+  for (const templateIds of (facts && envTemplateRefsByFacts.get(facts))?.values() ?? []) {
+    for (const id of templateIds) {
+      ids.add(id);
+    }
+  }
   const seen = new WeakSet<object>();
   const visit = (candidate: unknown): void => {
     const ref = typeof candidate === "string" && facts !== null ? null : parseSecretRef(candidate);
     if (ref?.source === "env" && isValidEnvSecretRefId(ref.id)) {
       ids.add(ref.id);
+      return;
+    }
+    if (typeof candidate === "string") {
+      if (facts === null) {
+        addEnvTemplateRefIds(candidate, ids);
+      }
       return;
     }
     if (typeof candidate !== "object" || candidate === null || seen.has(candidate)) {
@@ -216,7 +278,11 @@ export function captureConfigResolutionFactsThroughRewrite(
   if (facts === null) {
     return (target) => setConfigResolutionFacts(target, null);
   }
-  const recorded = new Set([...facts, ...(envSecretRefsByFacts.get(facts)?.keys() ?? [])]);
+  const recorded = new Set([
+    ...facts,
+    ...(envSecretRefsByFacts.get(facts)?.keys() ?? []),
+    ...(envTemplateRefsByFacts.get(facts)?.keys() ?? []),
+  ]);
   const observations = [...recorded].map((path) => {
     let tokens: ConcreteConfigPathSegment[];
     try {
