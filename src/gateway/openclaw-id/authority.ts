@@ -108,6 +108,7 @@ export type RedemptionSender = {
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
+    clear?: (assertCurrent: () => void) => Promise<void>;
     write: (
       record: StoredClaw,
       assertCurrent?: () => void,
@@ -327,6 +328,26 @@ export function createOpenClawIdAuthority(
 
   return {
     load,
+
+    retireClientTrust(clawId: string, assertRetired: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        if (!store.clear || !current?.client_trust || current.claw_id !== clawId) {
+          return false;
+        }
+        const guard = () => {
+          assertRetired();
+          if (record !== current) {
+            throw new Error("The OpenClaw ID installation changed");
+          }
+        };
+        guard();
+        await store.clear(guard);
+        record = undefined;
+        notifyListeners(peopleListeners, undefined);
+        return true;
+      });
+    },
 
     clientRecovery: createClientRecoveryOperations({
       serialize,

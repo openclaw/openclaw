@@ -145,6 +145,22 @@ describe("approved OpenClaw ID account menu", () => {
     },
   );
 
+  it("opens only the account confirmation for v2 unlink, and only locally", () => {
+    const accountUnlinkUrl = "https://claws.example.test/?unlink=example";
+    const local = status({ link: { ...linked, version: 2, accountUnlinkUrl } });
+    const remote = { ...local, channel: "tunnel" as const };
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const request = vi.fn();
+    const client = createTestGatewayClient(request);
+    expect(menu(local, undefined, true).labels).toContain("Unlink from OpenClaw ID");
+    expect(menu(remote, undefined, true).labels).not.toContain("Unlink from OpenClaw ID");
+    selectOpenClawIdMenuValue("openclaw-id:unlink", { status: remote, client, basePath: "" });
+    expect(open).not.toHaveBeenCalled();
+    selectOpenClawIdMenuValue("openclaw-id:unlink", { status: local, client, basePath: "" });
+    expect(open).toHaveBeenCalledWith(accountUnlinkUrl, "_blank", "noopener,noreferrer");
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("offers reset to a signed-in local v2 operator instead of legacy key operations", async () => {
     const current = status({ link: linked });
     await signIn(current);

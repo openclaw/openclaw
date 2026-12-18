@@ -38,6 +38,12 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
         .catch(() => null) ?? null,
     { loadingValue: null },
   );
+  const refreshLink: GatewayEventListener = ({ event }) => {
+    if (event === "openclawId.people.changed" && status()?.link.version === 2) {
+      void refresh(status);
+    }
+  };
+  onSettled(() => context.gateway.subscribeEvents(refreshLink));
   const deviceCapability = createMemo(() => {
     const owner = connection();
     const current = status();
@@ -46,6 +52,7 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
       !current?.channel ||
       current.connection?.kind === "member" ||
       current.link.rootPub ||
+      (current.link.version === 2 && !current.link.linked) ||
       current.status.state === "off"
     ) {
       return null;

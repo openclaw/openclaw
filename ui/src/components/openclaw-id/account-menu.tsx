@@ -3,6 +3,7 @@ import type { ApplicationGateway } from "../../app/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
+import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import {
   openClawIdAccount,
   signInWithOpenClawId,
@@ -180,7 +181,7 @@ function keyAttentionEntries(
 }
 
 function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
-  if (status.status.state !== "standby") {
+  if (status.status.state !== "standby" || (status.link.version === 2 && !status.link.linked)) {
     return null;
   }
   const reason = status.status.reason;
@@ -206,6 +207,9 @@ function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
 }
 
 function unlinkEntries(status: OpenClawIdStatusResult): MenuEntry[] {
+  if (status.link.version === 2 && !status.link.accountUnlinkUrl) {
+    return [];
+  }
   const gatewayKeyRefused =
     status.status.state === "keys_refused" && status.status.key !== "endpoint";
   return status.channel === "local_operator" && status.link.linked && !gatewayKeyRefused
@@ -290,7 +294,8 @@ export function openClawIdMenuEntries(
         ),
       },
       ...enrollment,
-      ...(reset ? [reset] : unlinkEntries(status)),
+      ...(reset ? [reset] : []),
+      ...unlinkEntries(status),
     ];
   }
   if (reset && !status.link.linked && !standbyWarning) {
@@ -400,8 +405,11 @@ export function openClawIdMenuEntries(
     },
     ...enrollment,
   ];
-  if (reset) {
-    entries.push(reset);
+  if (reset || status.link.version === 2) {
+    if (reset) {
+      entries.push(reset);
+    }
+    entries.push(...unlinkEntries(status));
   } else if (status.channel === "local_operator" && status.link.linked && openClawIdAccount()) {
     entries.push(...keyAttentionEntries(status, publication));
     entries.push(renderSidebarMenuAction(MOVE_KEYS, t("openclawId.moveToNewKeys"), "key"));
@@ -627,6 +635,12 @@ export function selectOpenClawIdMenuValue(
     status.link.linked &&
     status.link.hostname
   ) {
+    if (status.link.version === 2) {
+      if (status.link.accountUnlinkUrl) {
+        openExternalUrlSafe(status.link.accountUnlinkUrl);
+      }
+      return true;
+    }
     const hostname = status.link.hostname;
     openDialog(async () => {
       if (

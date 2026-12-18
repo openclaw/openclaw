@@ -295,8 +295,8 @@ Use UTF-8 `openclaw/ownership-proof/v2`, one zero byte and UTF-8 JCS of `v: 2`,
 `profile: "ML-DSA-87"`, the five owner context fields, `ownerKeyId`, `keyRevision`,
 `bindingDigest`, `audience`, `challenge` and `intent`. Use a fresh random 32-byte
 challenge, 32-byte IDs and digests, and a nonblank verifier audience. `prove-ownership`
-has no mutation authority. `unlink-lost-host` is explicit, not a generic proof or a
-request to transfer the address. `upgrade-signing-keys` additionally requires the exact
+has no mutation authority. `unlink-lost-host` is a historical proof vector, not an
+authorization for account unlink or transfer. `upgrade-signing-keys` additionally requires the exact
 `successorDigest`. `establish-binding` and `accept-signing-keys` prove possession for
 setup and a proposed successor respectively. Neither substitutes for current approval.
 `accept-reset` proves possession only for the fresh owner and exact reset transcript.
@@ -323,62 +323,29 @@ HKDF, sorted JSON and WebCrypto generated the independent IDs and transcript dig
 
 ## Account Unlink
 
-Offer **Unlink** in the account for any reason, online or offline. No live Gateway
-signature is needed. The action permanently retires the claw ID and hostname and ends
-its active registration. No copy can register again under that address. This is not a
-migration step, reset, transfer or remote wipe. It cannot prove that a computer stopped
-running or end unrelated access. The machine-signed [v1 unlink](discovery.md#unlinking)
-is unchanged. Keep `unlink-lost-host` as the signed intent for compatibility with the
-existing proof and fixture; it is not a user-facing label or a condition on the reason.
+Offer **Unlink** in the owning OpenClaw ID account, whether the claw is online or
+offline, even if both the host and recovery kit are lost. Require a fresh authorization-code
+sign-in with recent `auth_time` (the same rule as reset approval) and explicit confirmation
+of the selected claw and permanent loss of its address. Account control is sufficient.
+No recovery kit, owner device or Gateway signature is required. A local Control UI or CLI
+shortcut only opens this account flow. It cannot authorize the operation, and is not
+available over the tunnel. The machine-signed [v1 unlink](discovery.md#unlinking) is unchanged.
 
-Use the existing `OwnershipChallenge`, not a new statement or v1 signer. Before requesting
-proof, Discovery independently authenticates the owning account, checks the selected claw
-and hostname against its current verified binding, and requires explicit confirmation of
-permanent retirement. Issue a fresh single-use challenge for that account, exact binding,
-verifier audience and action. The owner client shows the claw and hostname from the
-signed-in account before signing. Discovery verifies against its stored binding.
+Discovery checks the owning account, confirmation, hostname and current binding digest
+at commit. Serialize with setup, publication, upgrade, reset and registration lease changes.
+Atomically record the outcome under the account and operation ID, retire the claw ID and
+hostname, withdraw routing and end the registration. No copy can restore the retired
+address. Keep name reuse policy in Discovery; currently even the same account cannot
+reuse the name. Reconcile a lost response against the recorded outcome, not a second
+operation. Do not expose account information or credentials in public retirement responses.
 
-For that `binding` and its matching `bindingDigest`, construct the
-expected fields locally. The digest commits to the hostname, binding revision, both keys
-and the rest of the exact binding. The immutable `rootPin` alone is not enough.
-
-```ts
-const { accountId, clawId, generation, rootPin, keyRevision, ownerKey } = binding;
-const expected: OwnershipChallenge = {
-  accountId,
-  clawId,
-  generation,
-  rootPin,
-  role: "owner",
-  keyRevision,
-  ownerKeyId: await kitKeyId("ownership", ownerKey),
-  bindingDigest,
-  intent: "unlink-lost-host",
-  audience,
-  challenge,
-};
-// Owner client only:
-const signature = await proveOwnership(kit, expected, provider);
-// Discovery, using its stored binding:
-const validIntent = await verifyOwnership(expected, ownerKey, signature, verifier);
-```
-
-A valid signature proves **intent**, not account authentication, confirmation or a committed
-unlink. Reject an absent, stale or mismatched proof. At commit recheck the account,
-confirmation, expiry, unused challenge and exact current binding. Serialize with publication,
-upgrade and reset; consume the challenge and retire the address atomically. Refuse any
-later attempt by any copy to restore the link. Reconcile a lost response against
-the recorded outcome, not by authorizing a second operation with an old signature.
-
-Clients query the signed-in account for the current binding after an upgrade. Do not put account
-IDs, challenges, credentials or ownership proofs into a public tombstone. This proposal
-adds no disclosure, storage or route requirement for delivering retirement evidence.
-
-For the Workers vector, verify `fixtures/v2/grant-publication.json`'s setup `receipt` against
-its `request` first. With that plan's verified binding and digest, use `audience`, `challenge`
-and `signature` from `fixtures/v2/lost-host-unlink.json` and the production verifier above.
-`transcriptSha256` is the unpadded base64url SHA-256 of the ownership signing bytes. Both
-fixtures are synthetic public test inputs, not live authorizations.
+On renewal or next startup, a definitive retirement from Discovery for this claw ends
+remote access. Stop the tunnel and clear v2 registration, grants and trust. A missing
+route, refused lease or network error is not retirement. Keep local data, configuration
+and automations; work depending on remote access follows the usual access-loss rules.
+Members see a connection error. To enable remote access again, use normal setup with
+a new address. Unlink never grants access, moves a claw, wipes a machine or proves it
+has stopped running.
 
 ## Joint binding evidence (local proposal)
 

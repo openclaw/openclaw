@@ -2185,6 +2185,49 @@ it("resumes a stored GitHub requester after v2 authority hydration", async ({ st
   }
 });
 
+it("forgets a retired v2 installation on startup and accepts ordinary setup again", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const f = liveFixture(state.stateDir);
+  let service = f.open();
+  try {
+    const { api } = await enrollFirstOwner(f, service);
+    await expect(api.retire(f.identity.clawId)).rejects.toThrow("not retired");
+    expect(api.status()).toBeDefined();
+    await service.stop();
+    await closeOpenClawStateDatabaseAsync();
+    let lease: ReturnType<typeof createRegistrationLease>;
+    f.inputs.exclusiveRegistration = (signer) => {
+      lease = createRegistrationLease({
+        signer,
+        audience: "local.test",
+        retryMs: 1000,
+        transport: {
+          challenge: async () => digest(7),
+          lease: async () => ({ status: "unlinked" }),
+        },
+      });
+      return lease;
+    };
+    service = f.open();
+    const restored = (await service.liveAuthority())!;
+    expect(restored.status()?.clawId).toBe(f.identity.clawId);
+    lease!.start();
+    await vi.waitFor(() => expect(restored.status()).toBeUndefined(), { timeout: 5000 });
+    expect(await readStoredClaw()).toBeUndefined();
+    expect(restored.browserMembership()).toBeNull();
+    expect(await service.linkSummary()).toEqual({ version: 2, linked: false });
+    expect(await restored.setupKey(f.connection)).not.toBeNull();
+    await service.stop();
+    await closeOpenClawStateDatabaseAsync();
+    service = f.open();
+    expect((await service.liveAuthority())?.status()).toBeUndefined();
+  } finally {
+    await service.stop();
+  }
+});
+
 it("delivers a saved kit-use notice when the restarted Gateway acquires registration", async ({
   state,
 }) => {
