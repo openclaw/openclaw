@@ -57,20 +57,21 @@ export async function hasExecutableCommand(
   const skillContext = options.skillContext;
   const getReplyRuntime = (agentId: string) => {
     publishedRuntime ??= skillContext
-      ? Promise.all([
-          import("../agents/prepared-model-runtime.js"),
-          import("./reply/dispatch-from-config.context.js"),
-        ]).then(([runtime, dispatch]) => {
-          const ctx = { AgentId: agentId, SessionKey: skillContext.sessionKey };
+      ? import("../agents/prepared-model-runtime.js").then(async (runtime) => {
+          let runtimeAgentId = agentId;
           if (skillContext.route) {
+            const { resolveBoundAcpDispatchRuntimeOwner } =
+              await import("./reply/dispatch-from-config.context.js");
+            const ctx = { AgentId: agentId, SessionKey: skillContext.sessionKey };
             copyConversationBindingRouteFacts(skillContext.route, ctx);
-          }
-          return runtime.loadPublishedGatewayReplyDispatchRuntime({
-            agentId: dispatch.resolveBoundAcpDispatchRuntimeOwner({
+            runtimeAgentId = resolveBoundAcpDispatchRuntimeOwner({
               ctx,
               cfg,
               sessionKey: skillContext.sessionKey,
-            }),
+            });
+          }
+          return runtime.loadPublishedGatewayReplyDispatchRuntime({
+            agentId: runtimeAgentId,
           });
         })
       : Promise.resolve(undefined);
