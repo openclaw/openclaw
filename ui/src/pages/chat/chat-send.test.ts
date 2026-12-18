@@ -2039,7 +2039,7 @@ describe("handleSendChat", () => {
       () =>
         host.client === replacementClient &&
         host.connectionEpoch === replacementEpoch &&
-        visibleSessionMatches(host, replacementScope.sessionKey),
+        visibleSessionMatches(host, replacementScope.sessionKey, undefined),
       replacementScope,
     );
     onTestFinished(finishReplacement);
