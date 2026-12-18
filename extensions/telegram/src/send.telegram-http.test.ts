@@ -740,11 +740,17 @@ describe("Telegram physical send acceptance over HTTP", () => {
           ...cfg,
           session: groupScope ? { mainKey: "home", groupScope } : undefined,
           bindings: override
-            ? [{
-                agentId: "main",
-                match: { channel: "telegram", accountId, peer: { kind: "group" as const, id: "-1001:topic:77" } },
-                session: { groupScope: override },
-              }]
+            ? [
+                {
+                  agentId: "main",
+                  match: {
+                    channel: "telegram",
+                    accountId,
+                    peer: { kind: "group" as const, id: "-1001:topic:77" },
+                  },
+                  session: { groupScope: override },
+                },
+              ]
             : [],
         };
         const before =
