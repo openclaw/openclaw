@@ -379,6 +379,21 @@ describe("root memory repair", () => {
       },
       false,
     ],
+    [
+      "an alternate memory plugin selected by the slot alone",
+      { plugins: { slots: { memory: "basic-memory" } } },
+      false,
+    ],
+    [
+      "a slot-selected memory plugin turned off",
+      {
+        plugins: {
+          slots: { memory: "basic-memory" },
+          entries: { "basic-memory": { enabled: false } },
+        },
+      },
+      true,
+    ],
     ["memory plugins turned off", { plugins: { slots: { memory: "none" } } }, false],
     ["memory search turned off", { memory: { search: { enabled: false } } }, false],
     [

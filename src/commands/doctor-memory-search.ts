@@ -102,32 +102,34 @@ function isOpenAICompatibleMemoryProvider(providerId: string, cfg: OpenClawConfi
   return !api && Boolean(normalizeOptionalString(providerConfig.baseUrl));
 }
 
-function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
+function selectsAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
   const plugins = normalizePluginsConfig(cfg.plugins);
   const memorySlot = plugins.slots.memory;
   if (
     !plugins.enabled ||
     !memorySlot ||
     memorySlot === defaultSlotIdForKey("memory") ||
-    plugins.deny.includes(memorySlot) ||
-    !Object.hasOwn(plugins.entries, memorySlot)
+    plugins.deny.includes(memorySlot)
   ) {
     return false;
   }
-  const entry = plugins.entries[memorySlot];
-  if (!entry || entry.enabled === false) {
-    return false;
-  }
-  return entry.enabled === true || entry.config !== undefined;
+  return plugins.entries[memorySlot]?.enabled !== false;
 }
 
-// The workspace memory-system suggestion applies only while the default memory plugin is the
-// active memory and this agent's memory search is on.
+function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
+  if (!selectsAlternateMemoryPluginSlot(cfg)) {
+    return false;
+  }
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const entry = plugins.slots.memory ? plugins.entries[plugins.slots.memory] : undefined;
+  return entry?.enabled === true || entry?.config !== undefined;
+}
+
 export function usesWorkspaceMemorySystem(cfg: OpenClawConfig, agentId: string): boolean {
   if (normalizePluginsConfig(cfg.plugins).slots.memory === null) {
     return false;
   }
-  if (hasActiveAlternateMemoryPluginSlot(cfg)) {
+  if (selectsAlternateMemoryPluginSlot(cfg)) {
     return false;
   }
   return isMemorySearchEnabled(cfg, agentId);
