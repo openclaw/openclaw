@@ -214,6 +214,7 @@ export function createTelegramInboundPipeline({
         skillContext: {
           sessionKey: sessionState.sessionKey,
           storePath: sessionState.storePath,
+          ...(sessionState.route ? { route: sessionState.route } : {}),
         },
       };
       const mediaInput = {

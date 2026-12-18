@@ -193,6 +193,7 @@ export function createTelegramMessageSessionRuntime({
     return {
       agentId: route.agentId,
       bindingMode,
+      ...(bindingMode.kind === "runtime-bound" ? { route } : {}),
       sessionEntry: entry,
       sessionKey,
       storePath,

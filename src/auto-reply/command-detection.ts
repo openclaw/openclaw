@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { loadPublishedGatewayReplyDispatchRuntime } from "../agents/prepared-model-runtime.js";
+import { copyConversationBindingRouteFacts } from "../channels/conversation-binding-route-facts.js";
 import { DEFAULT_RESET_TRIGGERS } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { matchPluginCommand } from "../plugins/commands.js";
@@ -44,16 +45,34 @@ export async function hasExecutableCommand(
     channel: string;
     agentId?: string;
     groupContext?: MsgContext;
-    skillContext?: { sessionKey: string; storePath: string };
+    skillContext?: {
+      sessionKey: string;
+      storePath: string;
+      route?: Parameters<typeof copyConversationBindingRouteFacts>[0];
+    };
   },
 ): Promise<boolean> {
   let workspaceSkills: ReturnType<typeof prepareSkillCommandsForWorkspace> | undefined;
   let publishedRuntime: ReturnType<typeof loadPublishedGatewayReplyDispatchRuntime> | undefined;
+  const skillContext = options.skillContext;
   const getReplyRuntime = (agentId: string) => {
-    publishedRuntime ??= options.skillContext
-      ? import("../agents/prepared-model-runtime.js").then((runtime) =>
-          runtime.loadPublishedGatewayReplyDispatchRuntime({ agentId }),
-        )
+    publishedRuntime ??= skillContext
+      ? Promise.all([
+          import("../agents/prepared-model-runtime.js"),
+          import("./reply/dispatch-from-config.context.js"),
+        ]).then(([runtime, dispatch]) => {
+          const ctx = { AgentId: agentId, SessionKey: skillContext.sessionKey };
+          if (skillContext.route) {
+            copyConversationBindingRouteFacts(skillContext.route, ctx);
+          }
+          return runtime.loadPublishedGatewayReplyDispatchRuntime({
+            agentId: dispatch.resolveBoundAcpDispatchRuntimeOwner({
+              ctx,
+              cfg,
+              sessionKey: skillContext.sessionKey,
+            }),
+          });
+        })
       : Promise.resolve(undefined);
     return publishedRuntime;
   };
