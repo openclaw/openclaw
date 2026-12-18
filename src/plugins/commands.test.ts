@@ -1,4 +1,3 @@
-// Covers plugin CLI command behavior and output paths.
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -270,7 +269,6 @@ describe("registerPluginCommand", () => {
     {
       name: "rejects invalid command names",
       command: {
-        // Runtime plugin payloads are untyped; guard at boundary.
         name: undefined as unknown as string,
       },
       expected: {
@@ -1213,4 +1211,3 @@ describe("registerPluginCommand", () => {
     expect(receivedCtx?.accountId).toBe("work");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createDefaultWorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import {
@@ -9,12 +10,37 @@ import {
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installWorkboardPage } from "./workboard-page.test-support.ts";
+import {
+  installEmptyBoard,
+  installWorkboardPage,
+  makeWorkingDoneColumns,
+} from "./workboard-page.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "Mobile sessions board editor",
   startServerBeforeBrowser: true,
 });
 suite.define(() => {
+  it("keeps Remove visible beside a long selected session title on a phone", async () => {
+    const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+    await suite.withPage(phone, async ({ page }) => {
+      const key = "agent:main:dashboard:release";
+      const displayName = "Review signed release packages before publishing the desktop update";
+      const sessions = createDefaultWorkboardSessionsBoardSpec({ includeSessionKeys: [key] });
+      const board = { id: "ops", name: "Operations", kind: "sessions", sessions };
+      const snapshot = { board, columns: sessions.columns, sessions: [], people: [] };
+      await installWorkboardPage(page, suite.server.baseUrl, "ops", {
+        "sessions.list": { sessions: [{ key, displayName, kind: "direct", updatedAt: 1 }] },
+        "workboard.boards.list": { boards: [board] },
+        "workboard.cards.list": { boards: [board], cards: [] },
+        "workboard.sessionsBoard.read": snapshot,
+      });
+      await page.goto(suite.server.baseUrl + "workboard/ops");
+      await page.getByRole("button", { name: "Edit filters", exact: true }).tap();
+      const remove = page.getByRole("button", { name: `Remove ${displayName}`, exact: true });
+      const right = await remove.evaluate((el) => el.getBoundingClientRect().right);
+      expect(right).toBeLessThanOrEqual(phone.viewport.width);
+    });
+  });
   it("keeps the columns and save action reachable on a phone", async () => {
     await suite.withPage(
       {
@@ -64,20 +90,10 @@ suite.define(() => {
           await writeFile(path.join(refDir, "details.png"), frame.png);
         }
         await reference.close();
-        const columns = [
-          {
-            id: "working",
-            label: "Working",
-            description: "Sessions with work in progress",
-            match: { run: ["active"] },
-          },
-          {
-            id: "done",
-            label: "Done",
-            description: "Completed sessions and unmatched work",
-            fallback: true,
-          },
-        ];
+        const columns = makeWorkingDoneColumns(
+          "Sessions with work in progress",
+          "Completed sessions and unmatched work",
+        );
         const board = {
           id: "ops",
           name: "Operations",
@@ -90,10 +106,7 @@ suite.define(() => {
           byStatus: {},
           sessions: { columns },
         };
-        const gateway = await installWorkboardPage(page, suite.server.baseUrl, "ops", {
-          "workboard.boards.list": { boards: [board] },
-          "workboard.cards.list": { boards: [board], cards: [] },
-          "workboard.sessionsBoard.read": { board, columns, sessions: [], people: [] },
+        const gateway = await installEmptyBoard(page, suite.server.baseUrl, board, columns, {
           "workboard.boards.upsert": { board },
           "workboard.sessionsBoard.update": { board },
         });

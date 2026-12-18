@@ -150,7 +150,7 @@ test.each(["fresh", "retry"] as const)(
   async (mode) => {
     const { root, storePath } = await workspaceFixture("remote-base");
     const { publisher, upstream, projectRoot } = await cloneFixture(root);
-    const baseRef = mode === "retry" ? "origin/missing" : "main";
+    const baseRef = mode === "retry" ? "origin/missing" : "origin/topic";
     if (mode === "retry") {
       const commit = (await git(projectRoot, "rev-parse", "HEAD")).stdout.trim();
       const branches = [
@@ -169,11 +169,11 @@ test.each(["fresh", "retry"] as const)(
             .join(""),
         );
       }
-      // A matching branch at the mutable origin must not bypass the registry-owned remote.
       const unrelated = await initializeRepository(root, "unrelated");
       await git(unrelated, "branch", "missing");
       await git(projectRoot, "remote", "set-url", "origin", unrelated);
     } else {
+      await git(projectRoot, "update-ref", "refs/remotes/origin/topic", "HEAD");
       await git(projectRoot, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
     }
     projectCloneMocks.materialize.mockResolvedValue(
@@ -346,7 +346,6 @@ test("sessions.create recovers a failed worktree in the same session with an exp
   try {
     await settleWorkspaceRuns(context, storePath, sessionKey);
     const beforeTitle = loadSessionEntry(target)!;
-    // Automatic naming is independent of the failed worktree run's settlement.
     await sessionTitleRequests.get({ ...target, sessionId: beforeTitle.sessionId });
     const failed = loadSessionEntry(target)!;
     expect(failed).not.toHaveProperty("displayName");

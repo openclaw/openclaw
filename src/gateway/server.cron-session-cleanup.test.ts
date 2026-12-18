@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { assert, expect, test, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
+import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -11,7 +13,10 @@ import {
 import * as sessionArchive from "../config/sessions/session-accessor.sqlite-archive.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir } from "../config/sessions/session-transcript-reconcile.js";
+import { cleanupCronRunSessionAfterRun } from "../cron/isolated-agent/session-cleanup.js";
+import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
 import { CronService } from "../cron/service.js";
+import { sweepCronRunSessions } from "../cron/session-reaper.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
@@ -21,11 +26,97 @@ import { dispatchGatewayRequestInProcessRaw } from "./server-in-process-dispatch
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { writeSessionStore } from "./test-helpers.server.js";
 import {
+  directSessionReq,
   getGatewayConfigModule,
+  seedLinearSessionTranscript,
+  sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
 
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
+
+test.each([false, true])(
+  "cron cleanup keeps completed output readable (deleteAfterRun=%s)",
+  async (deleteAfterRun) => {
+    const { storePath } = await createSessionStoreDir();
+    const baseKey = "agent:main:cron:mail-reader";
+    const sessionId = "mail-reader-run";
+    const runKey = `${baseKey}:run:${sessionId}`;
+    const entry = sessionStoreEntry(sessionId);
+    await writeSessionStore({
+      entries: {
+        [baseKey]: entry,
+        [runKey]: {
+          ...entry,
+          cronRunContinuation: {
+            lifecycleRevision: "mail-reader-lifecycle",
+            phase: "ready",
+            basePersisted: true,
+          },
+        },
+      },
+    });
+    await seedLinearSessionTranscript({
+      sessionKey: baseKey,
+      sessionId,
+      storePath,
+      role: "assistant",
+      contents: ["Synthetic email summary"],
+    });
+    const history = () => directSessionReq("chat.history", { sessionKey: runKey });
+    expect(await history()).toMatchObject({
+      ok: true,
+      payload: { messages: [expect.objectContaining({ role: "assistant" })] },
+    });
+    const bind = vi
+      .spyOn(inProcessGateway, "bindAgentToolGatewayRequest")
+      .mockReturnValue(async <T>(request: { method: string; params?: unknown }) => {
+        assert(isRecord(request.params));
+        const response = await directSessionReq(request.method, request.params);
+        expect(response.ok, JSON.stringify(response.error)).toBe(true);
+        return response.payload as T;
+      });
+    try {
+      const current = loadSessionEntry({ sessionKey: baseKey, storePath })!;
+      expect(
+        await cleanupCronRunSessionAfterRun({
+          job: { deleteAfterRun, sessionTarget: "isolated" },
+          agentSessionKey: baseKey,
+          sessionId,
+          lifecycleRevision: current.lifecycleRevision!,
+          sessionUpdatedAt: current.updatedAt,
+          reason: "hook-completed",
+        }),
+      ).toBe(deleteAfterRun ? "deleted" : "not-requested");
+      await removeCronRunContinuationSessionIfIdle(runKey, undefined, undefined, storePath);
+      expect(
+        await directSessionReq("chat.history", { sessionKey: deleteAfterRun ? runKey : baseKey }),
+      ).toMatchObject({
+        ok: true,
+        payload: { messages: [expect.objectContaining({ content: "Synthetic email summary" })] },
+      });
+      if (deleteAfterRun) {
+        expect(loadSessionEntry({ sessionKey: baseKey, storePath })).toBeUndefined();
+        await removeCronRunContinuationSessionIfIdle(runKey, undefined, undefined, storePath);
+        expect(loadSessionEntry({ sessionKey: runKey, storePath })?.sessionId).toBe(sessionId);
+        expect(
+          await sweepCronRunSessions({
+            agentId: "main",
+            sessionStorePath: storePath,
+            nowMs: Date.now() + 25 * 3_600_000,
+            log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+          }),
+        ).toMatchObject({ pruned: 1 });
+        expect(await history()).toMatchObject({ ok: true, payload: { messages: [] } });
+      } else {
+        expect(loadSessionEntry({ sessionKey: runKey, storePath })).toBeUndefined();
+        expect(loadSessionEntry({ sessionKey: baseKey, storePath })?.sessionId).toBe(sessionId);
+      }
+    } finally {
+      bind.mockRestore();
+    }
+  },
+);
 
 test.each(["current", "revoked"] as const)(
   "cron.remove settles delayed history deletion with %s operator authority",
@@ -137,7 +228,6 @@ test.each(["current", "revoked"] as const)(
       ]);
       expect(await cron.readJob(job.id)).toBeUndefined();
       expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionIds[2]);
-      // Advance only timers: physical workers and transcript bytes remain real.
       await vi.advanceTimersByTimeAsync(10_001);
       vi.useRealTimers();
       if (authority === "revoked") {

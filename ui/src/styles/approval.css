@@ -1,7 +1,3 @@
-/* Full approval-page styles; loaded with the lazy page chunk. The shell boot
- * subset lives in approval-boot.css and must stay in the entry stylesheet. */
-
-/* Unavailable approvals share the Gateway's status anatomy and app theme. */
 .approval-page.approval-page--unavailable {
   display: block;
   padding: 0;
@@ -121,7 +117,6 @@
   box-shadow: 0 0 0 4px var(--ok-subtle);
 }
 
-/* The card stays neutral, so a pending request states its severity in this badge. */
 .approval-page__card--severity-info .approval-page__status-dot--pending {
   background: var(--muted);
   box-shadow: none;
@@ -448,7 +443,6 @@
     margin-block: 14px 6px;
   }
 
-  /* The whole request is read before deciding; the page is the one scroller. */
   .approval-page__preview {
     max-height: none;
     overflow: visible;
@@ -456,11 +450,6 @@
     line-height: 1.45;
   }
 
-  .approval-page__preview + .approval-page__preview {
-    margin-top: 8px;
-  }
-
-  .approval-page__warning,
   .approval-page__callout {
     padding: 10px 12px;
   }
@@ -472,12 +461,10 @@
 
   .approval-page__actions {
     grid-template-columns: 1fr;
-    gap: 8px;
     margin-top: 14px;
   }
 
   .approval-page__action {
-    min-height: 44px;
     font-size: var(--control-ui-text-md);
     font-weight: 600;
   }
@@ -508,7 +495,6 @@
     justify-content: center;
   }
 
-  /* One surface: the question panel, or the same surface for every state around it. */
   .question-page .approval-page__card {
     overflow: visible;
     border: 0;
@@ -546,19 +532,16 @@
       0 2px 4px rgb(0 0 0 / 4%);
   }
 
-  /* The chat dock caps this panel; on its own document the page is the one scroller. */
   .question-page .chat-question-panel:not(.chat-question-panel--collapsed) {
     gap: 10px;
     max-height: none;
     overflow-y: visible;
   }
 
-  /* The panel takes focus on load for its keys; on a document that isn't a state to draw. */
   .question-page .chat-question-panel:focus-visible {
     outline: none;
   }
 
-  /* Nothing sits under this panel, so collapsing it would only empty the page. */
   .question-page .chat-question-panel__collapse {
     display: none;
   }
@@ -603,7 +586,6 @@
     padding-block: 9px;
   }
 
-  /* The value stays 16px, iOS's input floor; the empty field reads like the rows beside it. */
   .question-page :is(.chat-question-panel .input, .chat-question-panel__other)::placeholder {
     font-size: var(--control-ui-text-md);
   }
@@ -620,7 +602,6 @@
     font-size: var(--control-ui-text-md);
   }
 
-  /* Answer first; taking the free width holds Skip still while the label changes. */
   .question-page .chat-question-panel__footer .chat-question-panel__advance {
     flex: 1 1 auto;
     order: -1;
@@ -637,7 +618,6 @@
     margin-right: 0;
   }
 
-  /* A resolved question stays the same card: the status takes the open header's place. */
   .question-page .approval-page__state:has(.chat-question-summary) {
     place-items: start;
     text-align: start;

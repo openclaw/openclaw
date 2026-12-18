@@ -55,8 +55,6 @@ describe("discord doctor", () => {
   );
 
   it("seeds the inherited root streaming settings when migrating account delivery aliases", () => {
-    // Account `streaming` objects replace the root object wholesale on merge,
-    // so the migrated account must carry the settings it previously inherited.
     const result = normalize({
       streaming: { mode: "off", block: { coalesce: { idleMs: 5 } } },
       accounts: { work: { chunkMode: "newline" } },

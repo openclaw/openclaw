@@ -26,7 +26,6 @@ export function presentUpdateFailureTriage(
   }
   const attempt = failure.attempt;
   const record = failure.reconciledRecord;
-  // Git updates may keep their version. Preserve commits and correlation before log text.
   const identity = (version: string | null, sha: string | null) =>
     [sha, version].filter(Boolean).join(" · ") || t("common.unknown");
   const details = [

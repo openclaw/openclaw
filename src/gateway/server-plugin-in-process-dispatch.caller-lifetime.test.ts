@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  runWithSessionMcpToolCallAuthority,
+  withSessionMcpCallerAuthority,
+} from "../agents/agent-bundle-mcp-request-context.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -20,6 +24,59 @@ describe("in-process agent caller lifetime", () => {
     startTurn.mockReset();
   });
 
+  it("keeps configured MCP calls of an accepted agent turn independent of the launching tool call", async () => {
+    await withOpenClawTestState({ label: "agent-mcp-handoff" }, async () => {
+      const context = createContext();
+      const release = createDeferredCore();
+      const serverRequest = vi.fn(async () => "fixture result");
+      const expired = (current: () => boolean) => () => {
+        if (!current()) {
+          throw new Error("Tool call authorization expired");
+        }
+      };
+      let continuation: Promise<string> | undefined;
+      let launchingCallCurrent = true;
+      startTurn.mockImplementation(({ io }) => {
+        continuation = (async () => {
+          io.emitAcceptance([true, { runId: "mcp-child", status: "accepted" }, undefined]);
+          await release.promise;
+          await expect(
+            runWithSessionMcpToolCallAuthority(
+              expired(() => false),
+              async () => await withSessionMcpCallerAuthority(serverRequest)(),
+            ),
+          ).rejects.toThrow("Tool call authorization expired");
+          return await withSessionMcpCallerAuthority(serverRequest)();
+        })();
+        void continuation.catch(() => {});
+        return continuation;
+      });
+      try {
+        const launchingCall = expired(() => launchingCallCurrent);
+        await runWithSessionMcpToolCallAuthority(launchingCall, () =>
+          dispatchGatewayMethodInProcess(
+            "agent",
+            { message: "probe", idempotencyKey: "mcp-child", sessionKey: "agent:main:target" },
+            { forceSyntheticClient: true, resolveGatewayContext: () => context },
+          ),
+        );
+        launchingCallCurrent = false;
+        await expect(
+          runWithSessionMcpToolCallAuthority(
+            launchingCall,
+            async () => await withSessionMcpCallerAuthority(serverRequest)(),
+          ),
+        ).rejects.toThrow("Tool call authorization expired");
+        release.resolve();
+        await expect(continuation).resolves.toBe("fixture result");
+        expect(serverRequest).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve();
+        await Promise.allSettled(continuation ? [continuation] : []);
+      }
+    });
+  });
+
   it.each(["host", "admission"] as const)(
     "detaches an accepted agent turn from the caller's %s lifetime",
     async (owner) => {
@@ -38,7 +95,6 @@ describe("in-process agent caller lifetime", () => {
           continuation = (async () => {
             io.emitAcceptance([true, accepted, undefined]);
             await release.promise;
-            // Tool-catalog construction captures this same original assertion.
             composePreparedOnlySessionSource(getGatewayToolCallerIdentity())?.();
             return getGatewayToolCallerIdentity();
           })();

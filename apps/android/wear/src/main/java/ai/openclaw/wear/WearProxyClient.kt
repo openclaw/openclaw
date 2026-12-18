@@ -495,6 +495,7 @@ internal class WearEventResyncBuffer {
   fun drainAfterSnapshot(
     streamId: String?,
     sequence: Long?,
+    onCovered: (WearInboundEvent) -> Unit = {},
   ): List<WearInboundEvent> {
     val buffered = events ?: return emptyList()
     events = null
@@ -502,9 +503,13 @@ internal class WearEventResyncBuffer {
     // pre-response state, so replay could duplicate it; the next live event
     // establishes the new sequence baseline.
     if (sequence == null) return emptyList()
-    return buffered.values
-      .filter { event -> event.streamId == streamId && event.sequence > sequence }
-      .sortedBy(WearInboundEvent::sequence)
+    val (covered, newer) =
+      buffered.values
+        .filter { it.streamId == streamId }
+        .sortedBy(WearInboundEvent::sequence)
+        .partition { it.sequence <= sequence }
+    covered.forEach(onCovered)
+    return newer
   }
 
   private companion object {

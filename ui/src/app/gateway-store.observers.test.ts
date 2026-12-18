@@ -4,7 +4,7 @@ import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildBrowserGatewayConnectPlan } from "../api/gateway-connect-plan.ts";
-import { loadCommandPaletteCatalogItems } from "../components/command-palette-catalog-search.ts";
+import { commandPaletteCatalogReads } from "../components/command-palette-catalog-search.ts";
 import { t } from "../i18n/index.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
@@ -12,7 +12,10 @@ import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
 import { resolveAvatar } from "../lib/identity-avatar.ts";
 import { invalidateModelCatalogCache } from "../lib/model-catalog-cache.ts";
 import { loadModelCatalog } from "../lib/model-catalog-store.ts";
-import { requestSessionList } from "../lib/sessions/session-requests.ts";
+import {
+  buildSessionListParams,
+  requestSessionListParams,
+} from "../lib/sessions/session-requests.ts";
 import { cronJobsListResponse } from "../test-helpers/cron.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
 import {
@@ -119,7 +122,6 @@ describe("createApplicationGateway connection ownership", () => {
       const catalog = { models: [{ id: "current", provider: "fixture", name: "Current" }] };
       ({ gateway, current } = createStore({ getModelCatalogTarget: () => scope }));
       gateway.start();
-      // Authentication is unrelated to whether this peer negotiated catalog publication.
       vi.stubGlobal("crypto", undefined);
       const plan = await buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
@@ -621,8 +623,8 @@ describe("createApplicationGateway connection ownership", () => {
       const stale = current();
       const row = { key: "agent:main:held", kind: "direct" as const };
       stale.request.mockResolvedValue({ sessions: [row], rowsRevision: "held-revision" });
-      const query = { rowMode: "sidebar" as const };
-      await requestSessionList(gateway.snapshot.client!, query, () => true);
+      const query = buildSessionListParams({ rowMode: "sidebar" });
+      await requestSessionListParams(gateway.snapshot.client!, query, () => true);
       if (observer) {
         gateway.subscribe((snapshot) => {
           if (snapshot.lastError?.startsWith("event gap detected")) {
@@ -630,7 +632,6 @@ describe("createApplicationGateway connection ownership", () => {
           }
         });
       }
-      // The protocol drops the gapped frame and owns socket reconnection.
       stale.testOptions.onGap?.({ expected: 2, received: 5 });
       expect(clients).toHaveLength(observer ? 2 : 1);
       if (observer) {
@@ -643,11 +644,9 @@ describe("createApplicationGateway connection ownership", () => {
           rowsRevision: "held-revision",
           rowsUnchanged: true,
         });
-        expect(await requestSessionList(gateway.snapshot.client!, query, () => true)).toMatchObject(
-          {
-            sessions: [row],
-          },
-        );
+        expect(
+          await requestSessionListParams(gateway.snapshot.client!, query, () => true),
+        ).toMatchObject({ sessions: [row] });
         expect(stale.request).toHaveBeenLastCalledWith(
           "sessions.list",
           expect.objectContaining({ ifRowsRevision: "delta:held-revision" }),
@@ -777,12 +776,12 @@ describe("createApplicationGateway connection ownership", () => {
         : { models: [] },
     );
     const load = () =>
-      loadCommandPaletteCatalogItems({
+      commandPaletteCatalogReads({
         client,
         agentId: "main",
         agents: async () => null,
         methodAvailable: (method) => method === "cron.list",
-      });
+      }).automations();
     const count = () =>
       current().request.mock.calls.filter(([method]) => method === "cron.list").length;
     const [first, shared] = await Promise.all([load(), load()]);

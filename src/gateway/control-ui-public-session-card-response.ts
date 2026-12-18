@@ -17,7 +17,6 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-/** Uses the document's admission/cache owner to retain the rendered PNG bytes. */
 export async function servePublicSessionCardRepresentation(params: {
   req: IncomingMessage;
   res: ServerResponse;

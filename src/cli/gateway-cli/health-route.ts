@@ -1,6 +1,5 @@
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 
-/** Run the successful JSON path without loading text presentation modules. */
 export async function runGatewayHealthJsonRoute(
   args: {
     rpc: Parameters<typeof import("../gateway-rpc.js").callGatewayFromCliWithTransport>[1];

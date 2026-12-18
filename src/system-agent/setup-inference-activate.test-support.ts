@@ -1,4 +1,3 @@
-// Shared setup activation fixture; the test file owns lifecycle cleanup.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -21,7 +20,6 @@ import * as modelAuth from "../agents/model-auth.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import * as onboardInference from "../commands/onboard-inference.js";
 import * as codexRuntimePlugin from "../commands/runtime-plugin-install.js";
-import { clearConfigCache } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayClient } from "../gateway/server-methods/client-types.js";
 import { modelsAuthLoginHandlers } from "../gateway/server-methods/models-auth-login.js";
@@ -253,7 +251,6 @@ export async function fixture(
   }
   const before = `${JSON.stringify(config, null, 2)}\n`;
   await fs.writeFile(configPath, before);
-  clearConfigCache();
   const agentDir = resolveAgentDir(config, "main");
   const metadata = createSystemAgentPluginMetadataTestSnapshot(config);
   const choice: ProviderAuthChoiceMetadata = {
@@ -335,8 +332,6 @@ export async function fixture(
       },
     });
   }
-  // Credential checks must use the same prepared provider as setup authentication.
-  // Otherwise the real resolver cold-loads unrelated bundled setup plugins.
   const resolveAuth = (input: Parameters<typeof resolveApiKeyForProviderCore>[0]) =>
     withPluginRuntimeGenerationScope(
       {
@@ -409,7 +404,6 @@ export async function fixture(
     };
   };
   const run = vi.fn<typeof embeddedAgent.runEmbeddedAgent>(async (params) => reply(params));
-  // Every setup generation resolves the same provider used by login and the probe.
   vi.spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle").mockReturnValue(pluginRegistry);
   vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(run);
   const resolvePluginMetadataSnapshot = vi
@@ -449,6 +443,7 @@ export async function fixture(
       | "modelTarget"
       | "modelRef"
       | "automaticSetup"
+      | "requireUnconfiguredPrimary"
       | "assertCurrent"
     > = {},
   ) =>

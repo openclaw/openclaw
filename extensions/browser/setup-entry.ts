@@ -1,4 +1,3 @@
-// Private desktop entrypoint; setup policy stays with the browser plugin owner.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";

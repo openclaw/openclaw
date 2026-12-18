@@ -112,7 +112,6 @@ export const skillsHandlers: GatewayRequestHandlers = {
     const cfg = context.getRuntimeConfig();
     const bins = new Set<string>();
     for (const agentId of listAgentIds(cfg)) {
-      // Node inventories include missing requirements, not only locally usable skills.
       const { entries } = await prepareWorkspaceSkillEntries(
         resolveAgentWorkspaceDir(cfg, agentId),
         {
@@ -162,13 +161,8 @@ export const skillsHandlers: GatewayRequestHandlers = {
     "skills.detail",
     validateSkillsDetailParams,
     async ({ params, respond }) => {
-      // Same reference grammar as skills.install, so a client cannot review one publisher's
-      // card and then install another's.
       const requested = parseRequestedClawHubSkillRef(params.slug);
       if (requested.requestedReference) {
-        // ClawHub has no source-qualified read endpoint, so reading this by bare slug would
-        // show a same-slug registry skill while install resolves the external artifact.
-        // Refusing keeps review and install on one identity until that contract exists.
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,

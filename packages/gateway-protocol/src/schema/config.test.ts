@@ -16,6 +16,7 @@ import {
   UpdateStatusParamsSchema,
   UpdateStatusResultSchema,
 } from "./config.js";
+import { accepts, rejects, acceptsParams, rejectsParams } from "./schema.test-support.js";
 
 const response = {
   schema: {},
@@ -31,20 +32,18 @@ const response = {
 
 describe("ConfigSchemaResponseSchema", () => {
   it("accepts the phone-number presentation hint", () => {
-    expect(Value.Check(ConfigSchemaResponseSchema, response)).toBe(true);
+    accepts(ConfigSchemaResponseSchema, response);
   });
 });
 
 describe("ConfigSchemaLookupResultSchema", () => {
   it("accepts documentation and inherited-default metadata in the resolved hint", () => {
-    expect(
-      validateConfigSchemaLookupResult({
-        path: "gateway",
-        schema: { type: "object" },
-        hint: { docsUrl: "https://docs.openclaw.ai/gateway", inheritedDefault: true },
-        children: [],
-      }),
-    ).toBe(true);
+    acceptsParams(validateConfigSchemaLookupResult, {
+      path: "gateway",
+      schema: { type: "object" },
+      hint: { docsUrl: "https://docs.openclaw.ai/gateway", inheritedDefault: true },
+      children: [],
+    });
   });
 });
 
@@ -79,85 +78,57 @@ describe("update protocol schemas", () => {
         },
       },
     };
-    expect(Value.Check(UpdateScheduleStateSchema, payload)).toBe(true);
-    expect(
-      Value.Check(UpdateScheduleStateSchema, {
-        ...payload,
-        install: {
-          ...payload.install,
-          immutable: {
-            ...payload.install.immutable,
-            releaseRetention: { ...releaseRetention, mode: "delete" },
-          },
+    accepts(UpdateScheduleStateSchema, payload);
+    rejects(UpdateScheduleStateSchema, {
+      ...payload,
+      install: {
+        ...payload.install,
+        immutable: {
+          ...payload.install.immutable,
+          releaseRetention: { ...releaseRetention, mode: "delete" },
         },
-      }),
-    ).toBe(false);
+      },
+    });
   });
 
   it("requires an explicit report action and reviewed digest", () => {
     const attemptId = "handoff-failed";
     const previewDigest = "a".repeat(64);
-    expect(Value.Check(UpdateReportParamsSchema, { action: "preview", attemptId })).toBe(true);
-    expect(
-      Value.Check(UpdateReportParamsSchema, { action: "submit", attemptId, previewDigest }),
-    ).toBe(true);
-    expect(Value.Check(UpdateReportParamsSchema, { action: "submit", attemptId })).toBe(false);
-    expect(
-      Value.Check(UpdateReportParamsSchema, {
-        action: "submit",
-        attemptId,
-        previewDigest,
-        confirmed: true,
-      }),
-    ).toBe(false);
-    expect(
-      Value.Check(UpdateReportResultSchema, {
-        status: "ready",
-        attemptId,
-        body: "sanitized",
-        previewDigest,
-        title: "Update failure",
-      }),
-    ).toBe(true);
-    expect(
-      Value.Check(UpdateReportResultSchema, {
-        status: "ready",
-        attemptId,
-        body: "sanitized",
-        previewDigest,
-        savedReportPath: "/private/report.md",
-        title: "Update failure",
-      }),
-    ).toBe(false);
-    expect(
-      Value.Check(UpdateReportResultSchema, {
-        status: "created",
-        message: "Local receipt persistence failed; do not submit again.",
-        url: "https://github.com/openclaw/openclaw/issues/123",
-      }),
-    ).toBe(true);
-    expect(
-      Value.Check(UpdateReportResultSchema, {
-        status: "pending",
-        message: "GitHub issue submission may have completed; do not submit again.",
-      }),
-    ).toBe(true);
-    expect(
-      Value.Check(UpdateReportResultSchema, {
-        status: "retryable",
-        message: "No issue submission was started; retry this action later.",
-      }),
-    ).toBe(true);
+    accepts(UpdateReportParamsSchema, { action: "preview", attemptId });
+    const submit = { action: "submit", attemptId, previewDigest };
+    accepts(UpdateReportParamsSchema, submit);
+    rejects(UpdateReportParamsSchema, { action: "submit", attemptId });
+    rejects(UpdateReportParamsSchema, { ...submit, confirmed: true });
+    const ready = {
+      status: "ready",
+      attemptId,
+      body: "sanitized",
+      previewDigest,
+      title: "Update failure",
+    };
+    accepts(UpdateReportResultSchema, ready);
+    rejects(UpdateReportResultSchema, { ...ready, savedReportPath: "/private/report.md" });
+    accepts(UpdateReportResultSchema, {
+      status: "created",
+      message: "Local receipt persistence failed; do not submit again.",
+      url: "https://github.com/openclaw/openclaw/issues/123",
+    });
+    accepts(UpdateReportResultSchema, {
+      status: "pending",
+      message: "GitHub issue submission may have completed; do not submit again.",
+    });
+    accepts(UpdateReportResultSchema, {
+      status: "retryable",
+      message: "No issue submission was started; retry this action later.",
+    });
   });
 
   it("accepts optional admitted update requester identity and rejects extra authority", () => {
     const requester = { channel: "slack", accountId: "primary", senderId: "owner" };
-    expect(Value.Check(UpdateRunParamsSchema, {})).toBe(true);
-    expect(Value.Check(UpdateRunParamsSchema, { requester })).toBe(true);
-    expect(
-      Value.Check(UpdateRunParamsSchema, { requester: { ...requester, senderIsOwner: true } }),
-    ).toBe(false);
-    expect(Value.Check(UpdateRunParamsSchema, { requester: { senderId: 123 } })).toBe(false);
+    accepts(UpdateRunParamsSchema, {});
+    accepts(UpdateRunParamsSchema, { requester });
+    rejects(UpdateRunParamsSchema, { requester: { ...requester, senderIsOwner: true } });
+    rejects(UpdateRunParamsSchema, { requester: { senderId: 123 } });
   });
 
   it("accepts optional update consent and exactly one closed checkout identity", () => {
@@ -187,12 +158,12 @@ describe("update protocol schemas", () => {
       { checkout: { root: "/repo" } },
     ];
     for (const request of validRequests) {
-      expect(Value.Check(UpdateRunParamsSchema, request)).toBe(true);
-      expect(validateUpdateRunParams(request)).toBe(true);
+      accepts(UpdateRunParamsSchema, request);
+      acceptsParams(validateUpdateRunParams, request);
     }
     for (const request of invalidRequests) {
-      expect(Value.Check(UpdateRunParamsSchema, request)).toBe(false);
-      expect(validateUpdateRunParams(request)).toBe(false);
+      rejects(UpdateRunParamsSchema, request);
+      rejectsParams(validateUpdateRunParams, request);
     }
   });
 
@@ -203,7 +174,7 @@ describe("update protocol schemas", () => {
       upstreamSha: "1234567890abcdef1234567890abcdef12345678",
     };
 
-    expect(Value.Check(UpdateRunParamsSchema, { target })).toBe(true);
+    accepts(UpdateRunParamsSchema, { target });
 
     for (const invalidTarget of [
       { ...target, upstreamSha: "1234567" },
@@ -214,14 +185,14 @@ describe("update protocol schemas", () => {
       { ...target, kind: "package" },
       { ...target, extra: true },
     ]) {
-      expect(Value.Check(UpdateRunParamsSchema, { target: invalidTarget })).toBe(false);
+      rejects(UpdateRunParamsSchema, { target: invalidTarget });
     }
   });
 
   it("accepts an optional explicit checkout refresh", () => {
-    expect(Value.Check(UpdateStatusParamsSchema, {})).toBe(true);
-    expect(Value.Check(UpdateStatusParamsSchema, { refreshCheckout: true })).toBe(true);
-    expect(Value.Check(UpdateStatusParamsSchema, { refreshCheckout: "yes" })).toBe(false);
+    accepts(UpdateStatusParamsSchema, {});
+    accepts(UpdateStatusParamsSchema, { refreshCheckout: true });
+    rejects(UpdateStatusParamsSchema, { refreshCheckout: "yes" });
   });
 
   it("accepts immutable recovery and optional verification facts while rejecting private fields", () => {
@@ -281,91 +252,72 @@ describe("update protocol schemas", () => {
   });
 
   it("validates the additive update.status result", () => {
-    expect(
-      Value.Check(UpdateStatusResultSchema, {
-        sentinel: null,
-        updateAvailable: {
-          currentVersion: "2026.8.1",
-          latestVersion: "2026.8.1",
-          channel: "dev",
-          currentSha: "1234567890",
-          upstreamRef: "origin/main",
-          upstreamSha: "abcdef1234",
-          commitsBehind: 3,
-          commits: [
-            { sha: "abc1234", subject: "First change" },
-            { sha: "def5678", subject: "Second change" },
-          ],
-        },
-        effectiveChannel: "dev",
-        schedule: {
-          channel: "dev",
-          autoEnabled: true,
-          install: {
-            kind: "git",
-            git: {
-              status: "behind",
-              currentSha: "1234567890",
-              commitAtMs: 1_754_640_000_000,
-              installedAtMs: 1_754_647_200_000,
-              commitsBehind: 3,
-            },
-          },
-          target: {
-            kind: "git",
-            upstreamRef: "origin/main",
-            upstreamSha: "abcdef1234",
+    accepts(UpdateStatusResultSchema, {
+      sentinel: null,
+      updateAvailable: {
+        currentVersion: "2026.8.1",
+        latestVersion: "2026.8.1",
+        channel: "dev",
+        currentSha: "1234567890",
+        upstreamRef: "origin/main",
+        upstreamSha: "abcdef1234",
+        commitsBehind: 3,
+        commits: [
+          { sha: "abc1234", subject: "First change" },
+          { sha: "def5678", subject: "Second change" },
+        ],
+      },
+      effectiveChannel: "dev",
+      schedule: {
+        channel: "dev",
+        autoEnabled: true,
+        install: {
+          kind: "git",
+          git: {
+            status: "behind",
+            currentSha: "1234567890",
+            commitAtMs: 1_754_640_000_000,
+            installedAtMs: 1_754_647_200_000,
             commitsBehind: 3,
           },
         },
-      }),
-    ).toBe(true);
-    expect(
-      Value.Check(UpdateStatusResultSchema, {
-        sentinel: null,
-        updateAvailable: null,
-        schedule: {
-          channel: "dev",
-          autoEnabled: true,
-          target: {
-            kind: "git",
-            upstreamRef: "origin/main",
-            upstreamSha: "abcdef1234",
-            commitsBehind: -1,
-          },
+        target: {
+          kind: "git",
+          upstreamRef: "origin/main",
+          upstreamSha: "abcdef1234",
+          commitsBehind: 3,
         },
-      }),
-    ).toBe(false);
+      },
+    });
+    rejects(UpdateStatusResultSchema, {
+      sentinel: null,
+      updateAvailable: null,
+      schedule: {
+        channel: "dev",
+        autoEnabled: true,
+        target: {
+          kind: "git",
+          upstreamRef: "origin/main",
+          upstreamSha: "abcdef1234",
+          commitsBehind: -1,
+        },
+      },
+    });
 
+    const gitStatus = (git: object) => ({
+      sentinel: null,
+      updateAvailable: null,
+      schedule: { channel: "dev", autoEnabled: false, install: { kind: "git", git } },
+    });
     for (const git of [
       { status: "current" },
       { status: "ahead", commitsAhead: 2 },
       { status: "diverged", commitsAhead: 1, commitsBehind: 3 },
       { status: "unavailable", reason: "fetch-failed" },
     ]) {
-      expect(
-        Value.Check(UpdateStatusResultSchema, {
-          sentinel: null,
-          updateAvailable: null,
-          schedule: {
-            channel: "dev",
-            autoEnabled: false,
-            install: { kind: "git", git },
-          },
-        }),
-      ).toBe(true);
+      accepts(UpdateStatusResultSchema, gitStatus(git));
     }
-    expect(
-      Value.Check(UpdateStatusResultSchema, {
-        sentinel: null,
-        updateAvailable: null,
-        schedule: {
-          channel: "dev",
-          autoEnabled: false,
-          install: { kind: "git", git: { status: "behind", commitsBehind: 0 } },
-        },
-      }),
-    ).toBe(false);
+    rejects(UpdateStatusResultSchema, gitStatus({ status: "behind", commitsBehind: 0 }));
   });
 
   it("accepts optional bounded dev commit summaries", () => {
@@ -378,42 +330,36 @@ describe("update protocol schemas", () => {
       upstreamSha: "abcdef1234",
       commitsBehind: 6,
     };
-    expect(Value.Check(UpdateAvailableSchema, availability)).toBe(true);
-    expect(
-      Value.Check(UpdateAvailableSchema, {
-        ...availability,
-        commits: [{ sha: "abc1234", subject: "First change" }],
-      }),
-    ).toBe(true);
-    expect(
-      Value.Check(UpdateAvailableSchema, {
-        ...availability,
-        commits: Array.from({ length: 6 }, (_, index) => ({
-          sha: `abc123${index}`,
-          subject: `Change ${index}`,
-        })),
-      }),
-    ).toBe(false);
+    accepts(UpdateAvailableSchema, availability);
+    accepts(UpdateAvailableSchema, {
+      ...availability,
+      commits: [{ sha: "abc1234", subject: "First change" }],
+    });
+    rejects(UpdateAvailableSchema, {
+      ...availability,
+      commits: Array.from({ length: 6 }, (_, index) => ({
+        sha: `abc123${index}`,
+        subject: `Change ${index}`,
+      })),
+    });
   });
 
   it("validates update.hold params and result", () => {
-    expect(Value.Check(UpdateHoldParamsSchema, {})).toBe(true);
-    expect(
-      Value.Check(UpdateHoldResultSchema, {
-        ok: true,
-        schedule: {
-          channel: "beta",
-          autoEnabled: true,
-          campaign: {
-            id: "campaign-1",
-            state: "waiting-for-idle",
-            announcedAtMs: 1,
-            holdUntilMs: 3_600_001,
-            forceAtMs: 4_500_001,
-            updatedAtMs: 1,
-          },
+    accepts(UpdateHoldParamsSchema, {});
+    accepts(UpdateHoldResultSchema, {
+      ok: true,
+      schedule: {
+        channel: "beta",
+        autoEnabled: true,
+        campaign: {
+          id: "campaign-1",
+          state: "waiting-for-idle",
+          announcedAtMs: 1,
+          holdUntilMs: 3_600_001,
+          forceAtMs: 4_500_001,
+          updatedAtMs: 1,
         },
-      }),
-    ).toBe(true);
+      },
+    });
   });
 });

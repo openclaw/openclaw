@@ -51,7 +51,6 @@ export function duplexPeer() {
 export function useFiles(prefix: string, cleanup?: () => void) {
   let root: string;
   beforeEach(async () => {
-    // Canonicalize macOS temp aliases so only explicit fixture links redirect.
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
   });
   afterEach(async () => {

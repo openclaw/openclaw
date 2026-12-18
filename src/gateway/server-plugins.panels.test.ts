@@ -117,7 +117,6 @@ it.for<[string, (h: ReturnType<typeof createHarness>) => void, RegExp]>([
   async ([, revoke, error], { signal }) => {
     using harness = createHarness();
     const gate = heldWork();
-    // Hold only loading: revocation must cross the real router's authorization boundary.
     const handlers = createLazyCoreHandlers({
       methods: ["ui.command"],
       loadHandlers: async () => {

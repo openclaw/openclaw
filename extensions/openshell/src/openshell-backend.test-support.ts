@@ -88,6 +88,7 @@ export async function createOpenShellBackendFixture(params: {
   remoteAgentWorkspaceDir?: string;
 }): Promise<OpenShellSandboxBackend> {
   const factory = createOpenShellSandboxBackendFactory({
+    config: {},
     pluginConfig: resolveOpenShellPluginConfig({
       mode: params.mode,
       remoteAgentWorkspaceDir: params.remoteAgentWorkspaceDir || undefined,

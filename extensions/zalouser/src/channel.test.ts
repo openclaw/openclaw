@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import {
   checkZaloAuthenticatedMock,
@@ -44,9 +44,9 @@ vi.mock("./send.js", async () => {
   const actual = (await vi.importActual("./send.js")) as Record<string, unknown>;
   return {
     ...actual,
-    sendMessageZalouser: vi.fn(async () => ({
+    sendMessageZalouser: vi.fn(async (conversationId: string) => ({
       messageId: "mid-1",
-      receipt: createZalouserSendReceipt({ messageId: "mid-1" }),
+      receipt: createZalouserSendReceipt({ messageId: "mid-1", conversationId }),
     })),
   };
 });
@@ -148,6 +148,54 @@ describe("zalouser channel policies", () => {
         groupChannel: "missing",
       }),
     ).toEqual({ deny: ["system.run"] });
+  });
+
+  it.each([
+    ["alone", {}],
+    ["before a wildcard", { "*": { requireMention: true, tools: { allow: ["exec"] } } }],
+  ])("resolves the stable group alias %s", (_name, wildcard) => {
+    const params = {
+      cfg: config({
+        groups: {
+          ...wildcard,
+          "group:123": { requireMention: false, tools: { deny: ["group:runtime"] } },
+        },
+      }),
+      accountId: "default",
+      groupId: "123",
+      groupChannel: "Team",
+    };
+
+    expect(required(groups.resolveToolPolicy)(params)).toEqual({ deny: ["group:runtime"] });
+    expect(required(groups.resolveRequireMention)(params)).toBe(false);
+  });
+
+  it("keeps bare IDs ahead of aliases and name matching opt-in", () => {
+    const params = {
+      cfg: config({
+        groups: {
+          "123": { requireMention: false, tools: { allow: ["session_status"] } },
+          "group:123": { requireMention: true, tools: { deny: ["session_status"] } },
+          Team: { tools: { allow: ["exec"] } },
+        },
+      }),
+      accountId: "default",
+      groupId: "123",
+      groupChannel: "Team",
+    };
+    expect(required(groups.resolveToolPolicy)(params)).toEqual({ allow: ["session_status"] });
+    expect(required(groups.resolveRequireMention)(params)).toBe(false);
+    expect(required(groups.resolveToolPolicy)({ ...params, groupId: "missing" })).toBeUndefined();
+    expect(
+      required(groups.resolveToolPolicy)({
+        ...params,
+        groupId: "missing",
+        cfg: config({
+          ...params.cfg.channels?.zalouser,
+          dangerouslyAllowNameMatching: true,
+        }),
+      }),
+    ).toEqual({ allow: ["exec"] });
   });
 
   it.each([

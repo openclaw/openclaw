@@ -115,7 +115,6 @@ suite.define(() => {
 
         await page.getByRole("button", { name: "Scroll to latest", exact: true }).click();
         await tail.waitFor();
-        // Visiting the live tail does not abandon the selected saved-history page.
         expect(await backToLatest.count()).toBe(1);
         await backToLatest.click();
         await backToLatest.waitFor({ state: "detached" });

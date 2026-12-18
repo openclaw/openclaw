@@ -89,7 +89,6 @@ function nativeArgs(
   );
 }
 
-// POSIX launcher/CLI proof. The Windows PE/ACL/registry lane needs a real Windows host.
 describe.skipIf(process.platform === "win32")("native host registration", () => {
   it("does not inspect or migrate configuration before rejecting a malformed native request", async () => {
     const original = "{ deliberately invalid config";
@@ -136,7 +135,6 @@ describe.skipIf(process.platform === "win32")("native host registration", () => 
       const refusal = { v: 1, ok: false, code: "origin_forbidden" };
       expect(nativeResponse(denied)).toEqual(refusal);
       expect(denied.stdout).toHaveLength(4 + Buffer.byteLength(JSON.stringify(refusal)));
-      // An admitted origin cannot bypass a changed/unsafe manifest or launcher.
       args[args.length - 1] = origin;
       await fs.chmod(launcher, 0o777);
       const unsafe = invoke();
@@ -221,7 +219,6 @@ describe.skipIf(process.platform === "win32")("native host registration", () => 
         "--browser-profile",
         "e2e",
       );
-      // Documented ordinary repair must retain the canonical setup's saved profile.
       await install();
       const savedManifest = await fs.readFile(registration.manifestPath);
       const savedLauncher = await fs.readFile(manifest.path);

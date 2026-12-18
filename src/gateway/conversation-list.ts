@@ -24,7 +24,6 @@ import {
 
 const log = createSubsystemLogger("gateway/conversations");
 
-/** Lists persisted and channel-directory addresses from the Gateway's live plugin runtime. */
 export async function runGatewayConversationList(params: {
   config: OpenClawConfig;
   readCurrentConfig?: () => OpenClawConfig;
@@ -98,8 +97,6 @@ export async function runGatewayConversationList(params: {
           ...configuredGroups,
           ...liveGroups,
         ]) {
-          // Live results replace config-only metadata without dropping configured addresses when a
-          // transport's live adapter is search-only and returns nothing for an unfiltered listing.
           entries.set(`${entry.kind}\u0000${entry.id.trim()}`, entry);
         }
         for (const entry of entries.values()) {
@@ -130,7 +127,6 @@ export async function runGatewayConversationList(params: {
             channel: plugin.id,
             accountId,
             kind: route.chatType,
-            // Match inbound MsgContext.From; the identity builder removes transport prefixes.
             peerId: route.from,
             deliveryTarget: route.to,
             ...(route.threadId !== undefined ? { threadId: route.threadId } : {}),

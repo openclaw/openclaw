@@ -12,7 +12,6 @@ export { supportsOpenAIDecisionBatch } from "../decisions/openai-codec.js";
 
 type Context = Parameters<DecisionProviderV2["evaluate"]>[1];
 
-/** Execute the OpenAI Decisions wire format; never fall back to conversational inference. */
 export async function evaluateOpenAICompatibleDecision(
   batch: DecisionBatchV2,
   context: Context,

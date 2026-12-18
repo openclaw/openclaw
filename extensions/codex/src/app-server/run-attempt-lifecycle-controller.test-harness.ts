@@ -21,6 +21,7 @@ export const rawCall = (callId: string, name = callId, namespace?: string) => ({
 export function createTerminalReleaseHarness(options?: {
   projector?: Awaited<ReturnType<typeof createProjector>>;
   telemetry?: ReturnType<typeof buildEmptyToolTelemetry>;
+  yieldDetected?: boolean;
 }) {
   const order: string[] = [];
   const notificationHandlers = new Set<(notification: unknown) => void>();
@@ -44,6 +45,7 @@ export function createTerminalReleaseHarness(options?: {
   const activeTurnItemIds = new Set<string>();
   const client = {
     request,
+    getCloseError: () => undefined,
     addNotificationHandler: (handler: (notification: unknown) => void) => {
       notificationHandlers.add(handler);
       return () => notificationHandlers.delete(handler);
@@ -58,7 +60,7 @@ export function createTerminalReleaseHarness(options?: {
     signal: new AbortController().signal,
     assertActive: () => {},
     prepareMessage: async (text) => ({
-      input: [{ type: "text", text, text_elements: [] }],
+      buildInput: () => [{ type: "text", text, text_elements: [] }],
       message: { role: "user", content: text, timestamp: 1 },
     }),
   });
@@ -80,6 +82,7 @@ export function createTerminalReleaseHarness(options?: {
       turnState: { codexTurnPromptText: "test" },
       context: {
         attemptTools: {
+          toolState: { yieldDetected: options?.yieldDetected ?? false },
           toolBridge: {
             telemetry: options?.telemetry ?? { messagingToolSourceReplyPayloads: sourceReplies },
           },

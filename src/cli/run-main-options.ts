@@ -47,7 +47,6 @@ export function resolveRootOptionRole(
     if (arg.startsWith("-")) {
       const option = findCommandOption(command, arg);
       if (!option && index === optionIndex - 1 && !arg.includes("=")) {
-        // Unknown option surfaces may allow arbitrary flags; keep the value-safe behavior there.
         return "value";
       }
       pendingValue =

@@ -1,6 +1,7 @@
 import { expressionBuilder } from "kysely";
 import { jsonArrayValue, jsonOrderedArray } from "../../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -23,7 +24,6 @@ type OpenClawAgentDatabaseReader = Pick<OpenClawAgentDatabase, "agentId" | "db">
 export type ReadableSessionEntryRow = ResolvedSessionEntryRow["row"] &
   (CanonicalSessionValidationRow | { retained_window_id?: never });
 
-/** Single-key and cohort readers share the same row selection and ordering. */
 export function readSelectedSessionEntryRows(
   database: OpenClawAgentDatabaseReader,
   selection: string | readonly string[],
@@ -144,25 +144,44 @@ export function readSelectedSessionEntryRows(
         ])
         .select((eb) =>
           eb
-            .or([
-              eb.exists(
-                eb
-                  .selectFrom("transcript_events")
-                  .select("seq")
-                  .whereRef("session_id", "=", "session_nodes.current_session_id"),
-              ),
-              eb.exists(
-                eb
-                  .selectFrom("session_transcript_cold_archives")
-                  .select("session_id")
-                  .whereRef("session_id", "=", "session_nodes.current_session_id"),
-              ),
-            ])
+            .case()
+            .when(
+              eb.and([
+                eb("row_transcript_window.row_transcript_json", "is not", null),
+                eb(
+                  "row_transcript_window.row_transcript_updated_at",
+                  "=",
+                  eb.ref("row_transcript_window.transcript_updated_at"),
+                ),
+              ]),
+            )
+            .then(eb.lit(true))
+            .else(
+              eb.or([
+                eb.exists(
+                  eb
+                    .selectFrom("transcript_events")
+                    .select("seq")
+                    .whereRef("session_id", "=", "session_nodes.current_session_id")
+                    .where(
+                      "navigation_type",
+                      isPostgresSqlConnection(database.db) ? "is distinct from" : "is not",
+                      "session",
+                    ),
+                ),
+                eb.exists(
+                  eb
+                    .selectFrom("session_transcript_cold_archives")
+                    .select("session_id")
+                    .whereRef("session_id", "=", "session_nodes.current_session_id"),
+                ),
+              ]),
+            )
+            .end()
             .as("row_transcript_present"),
         ),
   );
   const eb = expressionBuilder<OpenClawAgentKyselyDatabase, "session_nodes">();
-  // Old stores have no board tables until first use; branch before compiling SQL.
   const boardQuery = options?.includeBoardPresence
     ? transcriptQuery.select(
         (tableExists(database.db, "board_widgets")

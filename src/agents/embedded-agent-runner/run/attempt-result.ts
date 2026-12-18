@@ -1,11 +1,14 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { findPlainTextToolCallName } from "../../../../packages/tool-call-repair/src/index.js";
+import { classifyPlainTextToolCall } from "../../../../packages/tool-call-repair/src/index.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import {
   extractAssistantTextForPhase,
   extractAssistantTranscriptSourceText,
 } from "../../../shared/chat-message-content.js";
+import type { UltrafastFallback } from "../../../shared/fast-mode.js";
+import { findCodeRegions, isInsideCode } from "../../../shared/text/code-regions.js";
+import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -37,11 +40,11 @@ import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
 import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-classification.js";
 import { shouldTreatEmptyAssistantReplyAsSilent } from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
+import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 type EmbeddedAttemptSubscription = ReturnType<typeof subscribeEmbeddedAgentSession>;
 
-/** Keeps attempt-owned state available while retry attempts replace their result object. */
 export function createAttemptCarryover() {
   let latestMcpAppChannelView: EmbeddedRunAttemptResult["latestMcpAppChannelView"];
   let latestMcpConnectAction: EmbeddedRunAttemptResult["latestMcpConnectAction"];
@@ -69,17 +72,13 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
+  ultrafastFallback?: UltrafastFallback;
 };
 
-/**
- * Captures the settled transcript the tool-free finalizer needs when a settled
- * post-tool turn dies on its final provider call. The consumer fails closed
- * without this context, so the attempt-result owner has to supply it; the codex
- * app-server harness already does the same for its own attempts.
- */
 function resolveSettledTurnFinalizationContext(params: {
   assistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   assistantTexts: readonly string[];
+  answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
   terminal: EmbeddedRunAttemptResult["terminal"];
 }): EmbeddedRunAttemptResult["settledTurnFinalizationContext"] {
@@ -90,8 +89,6 @@ function resolveSettledTurnFinalizationContext(params: {
       : params.assistant?.stopReason === "error"
         ? { message: params.assistant.errorMessage, code: params.assistant.errorCode }
         : undefined;
-  // Providers can report their terminal failure either by throwing or through
-  // the completed assistant. Both forms must use the same transient policy.
   if (
     terminal.aborted ||
     terminal.timedOut ||
@@ -102,9 +99,6 @@ function resolveSettledTurnFinalizationContext(params: {
   ) {
     return undefined;
   }
-  // Pre-tool commentary is not a final answer. Only text after the last tool
-  // result, or subscription text that cannot be attributed to that commentary,
-  // means the turn already composed something to keep.
   if (hasComposedVisibleAnswerAfterSettledTools(params)) {
     return undefined;
   }
@@ -128,8 +122,6 @@ function isTransientSettledTurnFailure(failure: unknown): boolean {
     typeof failure.message === "string"
       ? failure.message.trim()
       : "";
-  // A projected bare `terminated` can lack a retryable code. Keep settled tools
-  // eligible for the existing tool-free finalizer.
   return (
     INCOMPLETE_ASSISTANT_STREAM_RE.test(message) || TERMINATED_TRANSPORT_MESSAGE_RE.test(message)
   );
@@ -141,7 +133,11 @@ export function completeEmbeddedAttemptResult(
   prompt: EmbeddedAttemptPromptState &
     Pick<
       EmbeddedRunAttemptResult,
-      "messagesSnapshot" | "sessionIdUsed" | "sessionFileUsed" | "beforeAgentFinalizeRevisionReason"
+      | "messagesSnapshot"
+      | "sessionIdUsed"
+      | "sessionFileUsed"
+      | "beforeAgentFinalizeRevisionReason"
+      | "promptTimeoutOutcome"
     >,
 ): EmbeddedRunAttemptWithReceiptEvidence {
   const { attempt } = input;
@@ -153,11 +149,11 @@ export function completeEmbeddedAttemptResult(
   const { subscription, deferredLifecycleOwner } = input.preparedStreamRuntime.stream;
   const { bootstrapPromptWarning } = bootstrap;
   const hookAgentId = input.setup.sessionAgentId;
-  // Output hooks can reenter the runtime; project only the state settled before they run.
   const state = {
     agentTerminal: input.state.agentTerminal,
     terminal: input.state.terminal,
-    preflightRecovery: prompt.preflightRecovery,
+    requestBoundaryCompacted: prompt.requestBoundaryCompacted,
+    engineCompactionRequested: prompt.engineCompactionRequested,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
@@ -185,12 +181,23 @@ export function completeEmbeddedAttemptResult(
   const { assistantTexts, setTerminalLifecycleMeta } = subscription;
   const evidence = readSubscriptionCompletionEvidence(subscription);
 
+  const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
+    attempt,
+    terminal: state.terminal,
+    currentAttemptAssistant: state.currentAttemptAssistant,
+    currentAttemptCompletedAssistant: state.currentAttemptCompletedAssistant,
+    messagesSnapshot: state.messagesSnapshot,
+    subscription,
+    yieldDetected: state.yieldDetected,
+    hasClientToolCalls: clientToolCallSlots.some((slot) => slot.completed && Boolean(slot.params)),
+  });
+
   if (
     !attempt.inputAlreadyDelivered &&
     attempt.operation !== "settled-tool-finalization" &&
     hookRunner?.hasHooks("llm_output") &&
     terminal.promptErrorSource !== "hook:before_agent_run" &&
-    // A refresh continues this logical turn; its final attempt reports the output.
+    !deferCompletionHooksForSupersededRuntime &&
     !(state.terminal.kind === "ok" && captureAgentPluginRuntimeRefresh().continuesAfterAttempt())
   ) {
     const contextWindow = {
@@ -241,8 +248,6 @@ export function completeEmbeddedAttemptResult(
   const toolAutoDeliveryMediaUrls = subscription
     .getToolAutoDeliveryMediaUrls()
     .filter((url) => !sentMediaUrls.has(url.trim()));
-  // Structured start arguments already updated replayState for mutations and async work.
-  // Reclassifying by tool name would incorrectly mark read-only cron actions as unsafe.
   const observedReplayMetadata = buildAttemptReplayMetadata({ ...evidence, toolMetas: [] });
   const replayMetadata = replayMetadataFromState(
     observeReplayMetadata(subscription.getReplayState(), observedReplayMetadata),
@@ -258,6 +263,7 @@ export function completeEmbeddedAttemptResult(
   const settledTurnFinalizationContext = resolveSettledTurnFinalizationContext({
     assistant: state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant,
     assistantTexts,
+    answerSegments: subscription.answerSegments,
     messagesSnapshot: state.messagesSnapshot,
     terminal: state.terminal,
   });
@@ -267,7 +273,7 @@ export function completeEmbeddedAttemptResult(
     keptAnswer?.assistant ?? terminalAssistant,
   );
   const assistant = resolveCurrentAttemptAssistant(state);
-  let textToolCallName: string | undefined;
+  let textToolCall: ReturnType<typeof classifyPlainTextToolCall>;
   if (
     state.terminal.kind === "ok" &&
     assistant?.stopReason === "stop" &&
@@ -275,10 +281,11 @@ export function completeEmbeddedAttemptResult(
   ) {
     const { liveAllowedToolNames, capabilityToolNames } =
       input.prepared.toolCatalog.toolSearchRunPlan;
-    // Deferred names need native correction too; detection never executes text.
     const allowedToolNames = new Set([...liveAllowedToolNames, ...capabilityToolNames]);
-    const hasToolName = (name: string) =>
-      Boolean(resolveToolCallName(name, allowedToolNames, undefined, true));
+    const classify = (text: string) =>
+      classifyPlainTextToolCall(text, allowedToolNames, (name) =>
+        resolveToolCallName(name, allowedToolNames, undefined, true),
+      );
     const sourceText = extractAssistantTranscriptSourceText(assistant) ?? "";
     const renderedText =
       assistant === terminalAssistant
@@ -286,29 +293,59 @@ export function completeEmbeddedAttemptResult(
         : prepareTerminalAssistantReply(assistant).text;
     const commentary = extractAssistantTextForPhase(assistant, { phase: "commentary" });
     const renderedSource = commentary ? `${commentary}\n${renderedText}` : renderedText;
-    const name =
-      allowedToolNames.size > 0
-        ? (findPlainTextToolCallName(sourceText, hasToolName) ??
-          (renderedSource !== sourceText
-            ? findPlainTextToolCallName(renderedSource, hasToolName)
-            : undefined))
-        : undefined;
-    textToolCallName = name
-      ? (resolveToolCallName(name, allowedToolNames, undefined, true) ?? undefined)
-      : undefined;
+    textToolCall =
+      classify(sourceText) ??
+      (renderedSource !== sourceText ? classify(renderedSource) : undefined);
+    if (!textToolCall && allowedToolNames.size > 0) {
+      const inlineStart = sourceText.lastIndexOf("<function=");
+      const inlineTail = sourceText.slice(Math.max(inlineStart, 0));
+      const inlineOpen = inlineTail.replace(/<\/function>\s*(?:<\/tool_calls?>\s*)?$/i, "");
+      const inlineCall =
+        /^<function=([^<>\s]+)>\s*(<parameter=(?![\s\S]*<\/function>)[\s\S]*)?$/.exec(inlineOpen);
+      const name =
+        input.preparedStreamRuntime.lastReplyScrubbedEndingToolName?.() ??
+        (inlineCall !== null &&
+        (inlineCall[2] !== undefined ||
+          inlineOpen !== inlineTail ||
+          /<tool_calls?>\s*$/i.test(sourceText.slice(0, inlineStart))) &&
+        !isInsideCode(inlineStart, findCodeRegions(sourceText))
+          ? inlineCall[1]
+          : undefined);
+      const tagged = sourceText.trim();
+      const taggedCall =
+        (tagged.endsWith("</tool_call>") ||
+          !tagged.slice(tagged.lastIndexOf("<tool_call>")).includes("</tool_call>")) &&
+        /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:/.exec(tagged);
+      const allowed = resolveToolCallName(
+        name ?? (taggedCall ? taggedCall[1]! : ""),
+        allowedToolNames,
+        undefined,
+        true,
+      );
+      if (allowed) {
+        textToolCall = { name: allowed };
+      }
+    }
   }
   const accessProgram = asOptionalRecord(
     sessionRuntime.transport.effectiveExtraParams.accessPrograms,
   )?.cyber;
   const result: EmbeddedRunAttemptWithReceiptEvidence = {
+    cyberAccessProgramFallback: readAccessProgramFallback(
+      sessionRuntime.transport.effectiveExtraParams,
+    ),
     ...(accessProgram === "standard" ||
     accessProgram === "daybreak_blue" ||
     accessProgram === "daybreak_red"
       ? { cyberAccessProgram: accessProgram }
       : {}),
-    ...(textToolCallName ? { textToolCallAttempt: true, textToolCallName } : {}),
+    ...(sessionRuntime.transport.ultrafastFallback
+      ? { ultrafastFallback: sessionRuntime.transport.ultrafastFallback }
+      : {}),
+    ...(textToolCall ? { textToolCallAttempt: true, textToolCallName: textToolCall.name } : {}),
     ...state,
     ...evidence,
+    ...(prompt.promptTimeoutOutcome ? { promptTimeoutOutcome: prompt.promptTimeoutOutcome } : {}),
     ...(attempt.inputAlreadyDelivered ? { inputAlreadyDelivered: true as const } : {}),
     preparedTerminalReply: keptReply,
     ...(finalPresentation ? { finalPresentation } : {}),
@@ -334,7 +371,6 @@ export function completeEmbeddedAttemptResult(
     yieldDetected: state.yieldDetected || undefined,
   };
   const resultEvidence = { ...result, yieldDetected: state.yieldDetected };
-  // The coarse messaging flag was never terminal evidence at this boundary.
   const { didSendViaMessagingTool: _coarseDelivery, ...terminalEvidence } = resultEvidence;
   const hasTerminalOutput = hasAttemptTerminalState(terminalEvidence);
   const pendingToolMediaPayloadCount =

@@ -37,7 +37,6 @@ let foreignPath: string | undefined;
 beforeEach(() => {
   foreignPath = undefined;
   const lstat = fs.lstat;
-  // Synthetic releases exercise real permissions and Git without requiring the test worker to be root.
   vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
     const stat = await lstat(...args);
     const owner = String(args[0]) === foreignPath ? 1 : 0;
@@ -89,6 +88,8 @@ async function generation() {
   git("init", "--quiet");
   git("add", ".");
   git(
+    "-c",
+    "maintenance.auto=false",
     ..."-c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture".split(" "),
   );
   const sha = git("rev-parse", "HEAD");

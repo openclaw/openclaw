@@ -1,4 +1,3 @@
-// Canvas Doctor keeps copy-time dependencies cold until legacy documents exist.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -11,7 +10,6 @@ import {
 
 const RETIRED_CANVAS_HOST_CONFIG_PATH = ["plugins", "entries", "canvas", "config", "host"] as const;
 
-/** Retired Canvas file-host settings detected before strict plugin validation. */
 export const legacyConfigRules = [
   {
     path: ["canvasHost"],
@@ -24,7 +22,6 @@ export const legacyConfigRules = [
   })),
 ];
 
-/** Removes retired file-host config while preserving the surviving enablement switch. */
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): {
   config: OpenClawConfig;
   changes: string[];
@@ -41,7 +38,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
       if (!legacyDir || listLegacyCanvasDocumentIds(legacyDir).length === 0) {
         return [];
       }
-      // Both sides are mutated: publishing copies into core and removes the originals.
       return [
         { path: legacyDir, kind: "directory" },
         { path: path.resolve(params.stateDir, "canvas", "documents"), kind: "directory" },
@@ -97,7 +93,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
           if (await pathExists(targetDir)) {
             throw new Error("core target was created during migration");
           }
-          // Publish only a complete same-filesystem copy; interrupted copies stay invisible.
           await fs.rename(tempDocumentDir, targetDir);
           await fs.rm(sourceDir, { recursive: true, force: true });
           migrated += 1;
@@ -118,9 +113,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         if ((await fs.readdir(legacyDir)).length === 0) {
           await fs.rmdir(legacyDir);
         }
-      } catch {
-        // A retained or concurrently created document keeps the legacy directory in place.
-      }
+      } catch {}
       return { changes, warnings };
     },
   },

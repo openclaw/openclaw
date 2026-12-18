@@ -2,6 +2,8 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
+import type { ChannelOperatorDenial } from "../gateway/channel-operator-authority.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { MsgContext } from "./templating.js";
 
 const REQUESTER_PROFILE = Symbol("openclaw.requesterProfile");
@@ -10,7 +12,7 @@ const unlinkedChannelRuns = new WeakMap<OperationalRunInstanceRef, () => void>()
 export type PreparedRequesterProfile = Readonly<{
   id: string;
   displayName: string | null;
-  operatorAuthority?: AdmittedRunOperatorAuthority;
+  operatorAuthority?: AdmittedRunOperatorAuthority | ChannelOperatorDenial;
   isCurrent: () => boolean;
 }>;
 
@@ -40,13 +42,17 @@ class RequesterProfile {
     Object.freeze(this);
   }
 
-  static read(value: unknown, context?: MsgContext): PreparedRequesterIdentity | undefined {
+  static read(
+    value: unknown,
+    context?: MsgContext,
+    current = true,
+  ): PreparedRequesterIdentity | undefined {
     if (typeof value !== "object" || value === null || !(#profile in value)) {
       return undefined;
     }
     const binding = context && requesterBinding(context);
     return (!binding || value.#binding.every((part, index) => part === binding[index])) &&
-      value.#profile.isCurrent()
+      (!current || value.#profile.isCurrent())
       ? value.#profile
       : undefined;
   }
@@ -93,7 +99,6 @@ class RequesterProfile {
   }
 }
 
-/** Host-only, live identity fact: survives context copies, never JSON or plugin-authored fields. */
 export function bindRequesterProfile(context: MsgContext, profile: PreparedRequesterProfile): void {
   Object.assign(context, { [REQUESTER_PROFILE]: new RequesterProfile(context, profile) });
 }
@@ -103,7 +108,22 @@ export function getRequesterProfile(context: MsgContext): PreparedRequesterProfi
   return identity && "id" in identity ? identity : undefined;
 }
 
-/** Transfer ingress identity to its runtime carriers, never serialized requester facts. */
+export function readChannelOperatorRefusal(context: MsgContext): { text?: string } | undefined {
+  const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context, false);
+  const authority = identity && "id" in identity ? identity.operatorAuthority : undefined;
+  const refusal = !authority
+    ? undefined
+    : "refusal" in authority
+      ? authority.refusal
+      : authority.channelOwner || identity?.isCurrent()
+        ? undefined
+        : "access-ended";
+  if (!refusal) {
+    return undefined;
+  }
+  return context.InboundEventKind === "room_event" ? {} : { text: operatorRefusalText(refusal) };
+}
+
 export function transferRequesterProfile(
   context: MsgContext,
   carrier: object,
@@ -124,14 +144,12 @@ export function readTransferredRequesterProfile(
   return identity && "id" in identity ? identity : undefined;
 }
 
-/** Ingress resolved this exact authenticated sender/account and found no linked profile. */
 export function bindUnlinkedChannelRequester(context: MsgContext, isCurrent: () => boolean): void {
   Object.assign(context, {
     [REQUESTER_PROFILE]: new RequesterProfile(context, { originallyUnlinked: true, isCurrent }),
   });
 }
 
-/** Ingress verified this exact sender: `profileId` is its linked profile, or null when unlinked. */
 export function readVerifiedChannelRequester(
   context: MsgContext,
 ): { profileId: string | null } | undefined {
@@ -139,7 +157,6 @@ export function readVerifiedChannelRequester(
   return identity && { profileId: "id" in identity ? identity.id : null };
 }
 
-/** The finding belongs to one admitted run, never its children or later system turns. */
 export function admitUnlinkedChannelRequester(
   carrier: object,
   run: OperationalRunInstanceRef,

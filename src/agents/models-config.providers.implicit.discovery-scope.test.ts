@@ -122,8 +122,6 @@ beforeEach(async () => {
         .map((key) => [key, undefined]),
     ),
   });
-  // Missing explicit home fields must never reach the operator's OS home.
-  // The sentinel keeps a failing isolation regression inside this disposable fixture.
   ambientHome = vi.spyOn(os, "homedir").mockReturnValue(state.path("ambient-home-sentinel"));
   mocks.resolveRuntimePluginDiscoveryProviders.mockResolvedValue([createProvider("openai")]);
   const result = {
@@ -535,7 +533,6 @@ it.each([
       const modelIds = await fetchLiveProviderModelIds({
         providerId: "openai",
         endpoint: "https://catalog.example.test/v1/models",
-        // Plugins may supply a transport default; operator config takes precedence.
         timeoutMs: timeoutSeconds === 15 ? 5_000 : undefined,
         fetchGuard,
       });

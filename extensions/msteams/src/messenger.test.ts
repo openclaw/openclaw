@@ -141,7 +141,6 @@ describe("msteams messenger", () => {
       });
     });
 
-    // Late stream settlement renders fallbacks outside the plugin runtime slot.
     it("splits media into separate messages without the plugin runtime", () => {
       const messages = renderReplyPayloadsToMessages(
         [{ text: "hi", mediaUrl: "https://example.com/a.png" }],

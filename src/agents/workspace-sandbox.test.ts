@@ -271,7 +271,6 @@ it.each(["realpath", "mkdir"] as const)(
           admittedRunContext,
         }),
       ).rejects.toThrow("This agent run is no longer active. Start a new turn to retry.");
-      // A revoked path lookup must not admit the following directory mutation.
       expect(mkdir).toHaveBeenCalledOnce();
     });
   },
@@ -327,3 +326,22 @@ it.each([false, true])("uses independent policy session (required=%s)", async (r
     ).toEqual([]);
   });
 });
+
+it.each([
+  [{ mode: "deny" }, undefined],
+  [{ mode: "full" }, "guarded"],
+] as const)(
+  "a sender ceiling keeps an unset target's configured exec %o when it is already as strict",
+  async (exec, expectedMode) => {
+    await withOpenClawTestState({ label: "sender-ceiling-configured" }, async (state) => {
+      const policy = await prepareRunSessionPermissionPolicy({
+        root: state.workspaceDir,
+        agentId: "main",
+        sandboxAvailable: false,
+        config: { tools: { exec } },
+        permissionCeiling: "guarded",
+      });
+      expect(policy?.mode).toBe(expectedMode);
+    });
+  },
+);

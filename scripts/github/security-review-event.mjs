@@ -74,7 +74,7 @@ async function selectRunPullRequests(api, prefix, run, repository, defaultBranch
           head: pullRequest.head.sha,
           ...(run.conclusion === "skipped"
             ? {}
-            : { ciRunId: run.id, ciRunAttempt: run.run_attempt }),
+            : { ciRunId: run.id, ciRunNumber: run.run_number, ciRunAttempt: run.run_attempt }),
         });
       }
     }
@@ -151,8 +151,8 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
         throw new Error("CI workflow response has no workflow run list.");
       }
       for (const run of response.workflow_runs) {
-        if (!positiveInteger(run.id)) {
-          throw new Error("CI event has no valid workflow run identifier.");
+        if (!positiveInteger(run.id) || !positiveInteger(run.run_number)) {
+          throw new Error("CI reconciliation response has an invalid run identity.");
         }
         if (
           run.path !== ".github/workflows/ci.yml" ||
@@ -188,7 +188,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
       run.conclusion !== "skipped" &&
       updatedAt >= lowerBound &&
       updatedAt <= upperBound &&
-      (!runsByHead.has(run.head_sha) || run.id > runsByHead.get(run.head_sha).id)
+      (!runsByHead.has(run.head_sha) || run.run_number > runsByHead.get(run.head_sha).run_number)
     ) {
       runsByHead.set(run.head_sha, run);
     }
@@ -371,6 +371,7 @@ async function resolvePullRequests(api, event, eventName, repository) {
   const workflow = await api.request(`${prefix}/actions/workflows/ci.yml`);
   if (
     run.id !== runId ||
+    !positiveInteger(run.run_number) ||
     !positiveInteger(workflow.id) ||
     run.workflow_id !== workflow.id ||
     workflow.path !== ".github/workflows/ci.yml" ||

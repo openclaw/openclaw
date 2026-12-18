@@ -137,7 +137,7 @@ describe("public Gateway close approval lifetime", () => {
       await using fixture = lifetimeResources(signal);
       const waitEntered = createDeferredCore();
       let approvalId: string | undefined;
-      const originalWait = approvalShared.handleApprovalWaitDecision;
+      const createHandlers = approvalShared.createApprovalReadHandlers;
       fixture.observeRequest((params) => {
         if (params.approvalKind !== kind) {
           return undefined;
@@ -146,14 +146,22 @@ describe("public Gateway close approval lifetime", () => {
         return "request";
       });
       fixture.spies.use(
-        vi.spyOn(approvalShared, "handleApprovalWaitDecision").mockImplementation((params) => {
-          const run = originalWait(params);
-          if (params.inputId === approvalId) {
-            fixture.track("wait", run);
-            waitEntered.resolve();
-          }
-          return run;
-        }),
+        vi
+          .spyOn(approvalShared, "createApprovalReadHandlers")
+          .mockImplementation((route, manager) => {
+            const handlers = createHandlers(route, manager);
+            return {
+              ...handlers,
+              waitDecision(options) {
+                const run = Promise.resolve(handlers.waitDecision(options));
+                if (options.params.id === approvalId) {
+                  fixture.track("wait", run);
+                  waitEntered.resolve();
+                }
+                return run;
+              },
+            };
+          }),
       );
       await fixture.start();
       const requester = await fixture.open();
@@ -195,7 +203,6 @@ describe("public Gateway close approval lifetime", () => {
         }),
       ]);
       expect(fixture.outcomes.get("wait")).toBeUndefined();
-      // The broken join is released with a real denial, never an abandoned handler.
       fixture.watchdog();
       await fixture.close("approval lifetime proof");
       expect(fixture.emergency).toBe(false);
@@ -203,7 +210,6 @@ describe("public Gateway close approval lifetime", () => {
         request: "rejected",
         wait: "rejected",
       });
-      // Closing request observers must leave the persisted pending approval unchanged.
       expect(await getOperatorApprovalDetailed({ id })).toEqual(beforeClose);
     },
   );
@@ -265,7 +271,6 @@ describe("public Gateway close approval lifetime", () => {
         expect(accepted).toMatchObject({ ok: true, payload: { status: "accepted" } });
       }
       fixture.watchdog();
-      // Commit durably, then close while the retained decision handoff is still running.
       expect(await expectDefined(observations.commit, "recorded approval transition")()).toBe(true);
       const closing = fixture.close("committed approval handoff proof").then(() => {
         observations.closed = true;

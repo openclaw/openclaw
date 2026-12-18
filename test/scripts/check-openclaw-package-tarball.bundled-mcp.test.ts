@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { create as createTar, ReadEntry } from "tar/raw";
+import { createSync as createTarSync, ReadEntry, ReadEntrySync } from "tar/raw";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { resolveNpmRunner } from "../../scripts/npm-runner.mts";
 import { resolvePnpmRunner } from "../../scripts/pnpm-runner.mts";
@@ -29,8 +29,6 @@ const MCP_NAME = "chrome-devtools-mcp";
 const MCP_PREFIX = `node_modules/${MCP_NAME}`;
 const MCP_CLI = "build/src/bin/chrome-devtools-mcp.js";
 const MCP_PROCESS_TIMEOUT_MS = 180_000;
-// The real ~90 MiB offline install has a three-minute subprocess budget on Windows.
-// Allow fixture packing, byte comparisons, and cleanup before Vitest rejects a completed run.
 const MCP_PACKAGE_TEST_TIMEOUT_MS = MCP_PROCESS_TIMEOUT_MS + 60_000;
 const packageJson = {
   files: ["dist"],
@@ -45,7 +43,6 @@ function check(tarball: string) {
 function packageBytes(root: string) {
   return Object.fromEntries(
     listFilesRecursively(root)
-      // Package-manager bin wrappers are not part of the published MCP payload.
       .filter((file) => !file.replaceAll("\\", "/").startsWith("node_modules/"))
       .toSorted()
       .map((file) => [
@@ -75,7 +72,6 @@ function installPatchedMcp(packageRoot: string) {
     timeout: MCP_PROCESS_TIMEOUT_MS,
   });
   expectPackageCommandSuccess(packed, "pack installed browser MCP");
-  // A local override supplies real pnpm metadata without registry or host-cache access.
   writeFileSync(
     join(packageRoot, "pnpm-workspace.yaml"),
     JSON.stringify({
@@ -336,17 +332,15 @@ describe("bundled browser MCP package", () => {
           chmodSync(replacement, 0o644);
         }
         let removed = 0;
-        // Packing inclusion is covered above; these cases corrupt independently copied payloads.
-        createTar(
+        createTarSync(
           {
             cwd: root,
             file: tarball,
             gzip: { level: 1 },
-            sync: true,
             strict: true,
             filter(path, entry) {
               if (
-                entry instanceof ReadEntry &&
+                (entry instanceof ReadEntry || entry instanceof ReadEntrySync) &&
                 (path === target || path.startsWith(`${target}/`))
               ) {
                 removed += 1;

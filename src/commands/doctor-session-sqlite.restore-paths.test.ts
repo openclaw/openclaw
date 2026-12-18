@@ -31,7 +31,6 @@ import {
 
 const { createLegacyStore } = useDoctorSessionSqliteTestFixture();
 
-// Vitest canonicalizes TMPDIR; alias coverage needs the platform's /tmp path.
 const lexicalRootTempDir = path.resolve("/tmp");
 const realRootTempDir = canonicalTestPath(lexicalRootTempDir);
 const hasPlatformRootTempAlias = lexicalRootTempDir !== realRootTempDir;
@@ -254,7 +253,6 @@ it.each([
     writePrivateFile(store.storePath, emptyIndex);
     fixtures.push(await createRestoreFixture(store));
   }
-  // Rename only discovery entries after import; recorded archives and their identities stay intact.
   const manifestPaths = order.map((index, rank) => {
     const destination = path.join(path.dirname(first.manifestPath), `${rank}-restore-order.json`);
     fs.renameSync(fixtures[index]!.manifestPath, destination);
@@ -337,7 +335,6 @@ it("keeps restore clean when a later migration re-archived an already restored p
   );
   await restoreAll(store);
   expect(readManifest(firstManifestPath).restore?.consumedArchives).toContain(firstArchive);
-  // Shipped receipts had restored paths but no consumedArchives field.
   const shippedManifest = readManifest(firstManifestPath);
   if (shippedManifest.restore) {
     delete shippedManifest.restore.consumedArchives;

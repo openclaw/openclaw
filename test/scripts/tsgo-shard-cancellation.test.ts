@@ -40,8 +40,6 @@ console.log(JSON.stringify({ pid: process.pid }));
       );
       fs.chmodSync(compiler, 0o755);
       overrideNativeFixtureExecutable(root, compiler);
-      // Accelerate every supervisor's existing grace period equally. Readiness and
-      // process completion still use real pipes and OS signals, without sleeps.
       const clock = write(
         "supervisor-clock.mjs",
         `const now = Date.now.bind(Date), start = now();

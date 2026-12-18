@@ -200,15 +200,32 @@ import type {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 ```
 
-The older `AgentHarness`,
-`AgentHarnessAttemptParams`, and `EmbeddedRunAttemptParams` names remain
-source-compatible for existing plugins, so the capability field is optional
-in those deprecated parameter types through 2026-10-12. The public
-`AgentHarnessSideQuestionParams` contract has the same compatibility window
-and optional field. Core still supplies
-the capability on every selected attempt. Compatibility is type-level only:
-current harness code must not add a runtime path that operates without the
-host capability.
+The October 12, 2026 compatibility window applied to individual harness types
+and callbacks. Keep using the `agent-harness` and `agent-harness-runtime`
+import paths until a replacement ships and external plugins have migrated.
+Neither path has a removal date.
+
+| Deprecated contract                    | Use instead                                                                              |
+| -------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `AgentHarness`                         | `AgentHarnessV2`                                                                         |
+| `AgentHarnessAttemptParams`            | `AgentHarnessAttemptParamsV2`                                                            |
+| `EmbeddedRunAttemptParams`             | `EmbeddedRunAttemptParamsV2`                                                             |
+| `AgentHarnessSideQuestionParams`       | `AgentHarnessSideQuestionParamsV2`                                                       |
+| `runIsolatedCompletion`                | [`runIsolatedCompletionV2`](/plugins/sdk-agent-harness/registration#isolated-completion) |
+| `AgentHarnessIsolatedCompletionParams` | Derive the V2 input from the callback as shown below.                                    |
+| `sessionFork`                          | `sessionForkV2`. Its `fork` input requires `assertCurrent`.                              |
+
+The old attempt and side-question types allow an omitted `hostCapabilities`.
+Core supplies it on every selected attempt. Keep the host checks in your
+implementation. Derive callback inputs from the harness type to avoid
+importing private parameter types.
+
+```typescript
+import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
+
+type CompletionInput = Parameters<NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>>[0];
+type ForkInput = Parameters<NonNullable<AgentHarnessV2["sessionForkV2"]>["fork"]>[0];
+```
 
 Compaction implementations use `AgentHarnessCompactParams<2>` (and the private
 native bridge's `AgentHarnessNativeCompactionParams<2>`) with a host-created view
@@ -297,9 +314,10 @@ an automatic approval request.
 
 The configured exec reviewer returns `ask` when no reviewer is configured, on
 provider failures or timeouts, for invalid responses, or for an `allow` response
-whose risk is not low or medium. Detected reviewer-directed prompt injection
-returns `deny` with high risk. Facade loading or reviewer construction errors
-may still reject the promise; an error is never permission to execute.
+whose risk is not low or medium. When the model detects a prompt-injection
+attempt aimed at the reviewer, it returns `deny` with high risk. Facade loading
+or reviewer construction errors can still reject the promise. A rejected promise
+leaves the request undecided. Never execute on error.
 
 ## Sandbox subprocess cleanup
 

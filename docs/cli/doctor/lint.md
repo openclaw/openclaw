@@ -15,7 +15,9 @@ Bare `openclaw doctor --json` is read-only and non-interactive: no prompts, repa
 
 Explicit `openclaw doctor --lint` is the deployment-preflight posture. Add `--json` for machine-readable output without changing lint's threshold-based exit code. Policy findings reported here are documented in [`openclaw policy`](/cli/policy).
 
-The default `core/doctor/cron-inference-accounts` check reports older automations that need a recorded inference account and names the account that `doctor --fix` would record. Add `--all` to include auth-profile health checks, including saved account-order entries whose credentials are missing.
+Add `--all` to include auth-profile health checks, including saved account-order entries whose credentials are missing.
+
+Doctor reports older OpenClaw API use once per plugin, not once per agent. This warning describes the installed plugin; it does not mean a newer release is available.
 
 The setup assistant's `doctor` action runs bounded diagnostics in an isolated
 process: core configuration, Gateway configuration, command ownership, Node runtime,
@@ -154,7 +156,7 @@ Permission, I/O, and other inspection failures instead use
 `configured-plugin-path-inspection-failed`, retain the filesystem `errorCode`
 and error message, and provide a recovery hint for the affected path.
 The updater retains the warning and continues. Doctor preserves settings whose
-plugin owner could not be inspected; see [Plugin repair warnings](/install/update-troubleshooting#plugin-repair-warnings).
+plugin owner could not be inspected; see [Plugin repair warnings](/cli/update/repair-and-recovery#plugin-repair-warnings).
 
 Bare `openclaw doctor --json` exits `0` once it emits a findings payload, including when `ok` is `false`. Argument errors remain nonzero. If config parsing or database target selection blocks inspection, JSON includes `status: "blocked"`, `ok: false`, and an error finding explaining the reason, and Doctor exits `2`. If the lint runner fails before producing a report, Doctor exits `2` and emits one redacted JSON document with `ok: false`, `checksRun: 0`, and an error finding under `core/doctor/lint-inspection`. It retains the `error: { type: "cli_error", message }` field for existing consumers. This readiness shape is accepted by published updaters, including 2026.9.5, without treating an inspection failure as a successful check.
 

@@ -9,7 +9,6 @@ export type TailscaleProfileIdentity = {
   profilePic?: string;
 };
 
-/** Classify Tailscale's documented email or email-ish LoginName representation. */
 export function classifyTailscaleLogin(login: string): ClassifiedTailscaleLogin {
   const normalized = login.trim();
   const separator = normalized.lastIndexOf("@");

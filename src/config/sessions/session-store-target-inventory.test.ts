@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { serialize } from "node:v8";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -15,6 +16,7 @@ import {
   prepareSessionStoreTargetInventory,
   readSessionStoreTargetInventory,
 } from "./session-store-target-inventory.js";
+import { createSessionStoreTargetReaders } from "./session-transcript-worker-readers.js";
 import { resolveExistingAgentSessionStoreTargetsReadOnlyResult } from "./targets-read-availability.worker.js";
 
 // mock-isolation: Inventory cases supply availability without opening persistent stores.
@@ -36,6 +38,42 @@ const prepare = (inputEnv?: NodeJS.ProcessEnv) =>
 afterEach(() => vi.restoreAllMocks());
 afterEach(() => resetConfigRuntimeState());
 afterEach(() => vi.unstubAllEnvs());
+
+test("charges a large registry inventory without rendering the worker request as JSON", async () => {
+  const registeredDatabases = Array.from({ length: 4096 }, (_, index) => ({
+    agentId: `worker-${index}`,
+    path: `${root}/worker-${index}/日本語/escaped"\\\n\ud800.sqlite`,
+    schemaVersion: 17,
+    lastSeenAt: 1_798_579_923_000,
+    sizeBytes: index % 2 ? 1_048_576 : null,
+  }));
+  const paths = new Map(
+    registeredDatabases.map(({ agentId, path: pathname }) => [
+      agentId,
+      { configured: pathname, default: pathname },
+    ]),
+  );
+  const request = { config: cfg, agentIds: [...paths.keys()], env, paths, registeredDatabases };
+  let charge = 0;
+  let transferredBytes = 0;
+  const readers = createSessionStoreTargetReaders(
+    [],
+    async (message, inputBytes) => {
+      charge = inputBytes;
+      transferredBytes = serialize(message.request).byteLength;
+      throw new Error("synthetic admission boundary");
+    },
+    async () => {},
+  );
+  const stringify = vi.spyOn(JSON, "stringify");
+  const result = readers.readTargetInventory(request);
+  const renderCount = stringify.mock.calls.length;
+  stringify.mockRestore();
+
+  await expect(result).rejects.toThrow("synthetic admission boundary");
+  expect(renderCount).toBe(0);
+  expect(charge).toBeGreaterThanOrEqual(transferredBytes);
+});
 
 test("discovers canonical recovery stores without waiting for the shared ownership registry", () => {
   cfg = { agents: { entries: { main: {}, helper: {} } } };

@@ -34,6 +34,19 @@ function requirePrior(condition, reason) {
   }
 }
 
+function describeRestoreFailure(stage, error, fallbackReason = "request-failed") {
+  return {
+    stage,
+    reason:
+      error instanceof PriorRestoreError
+        ? error.message
+        : error instanceof SyntaxError
+          ? "invalid-metadata"
+          : fallbackReason,
+    status: error instanceof PriorRestoreError ? error.status : null,
+  };
+}
+
 async function readJson(
   fetchImpl,
   token,
@@ -128,8 +141,6 @@ async function compareTrees(readTree, baseTree, headTree, root, deadline) {
       }
     }
   };
-  // The complete repository can exceed GitHub's recursive-tree limit even for
-  // a small diff. Equal root subtrees need no inventory; expand only changed ones.
   await readEntries(baseTree, "", false);
   const results = await Promise.allSettled(
     Array.from({ length: Math.min(2, pending.length) }, async () => {
@@ -157,11 +168,11 @@ async function compareTrees(readTree, baseTree, headTree, root, deadline) {
   for (const path of prior.keys()) {
     changed.add(path);
   }
-  requirePrior(Date.now() < deadline && changed.size < 600, "prior-tree-diff-unavailable");
+  requirePrior(Date.now() < deadline, "deadline-exceeded");
+  requirePrior(changed.size < 600, "prior-tree-diff-too-large");
   return changed;
 }
 
-// Preflight owns network access. Consumers receive inert, immutable JSON only.
 export async function restoreCiAdaptivePriors(options = {}) {
   const deadline = Date.now() + 10_000;
   const env = options.env ?? process.env;
@@ -178,9 +189,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
     })
       .trim()
       .split("\n");
-  } catch {
-    // Missing checkout identity makes the optional bundle ineligible.
-  }
+  } catch {}
   const bundle = {
     version: 1,
     restoredAt: new Date().toISOString(),
@@ -211,6 +220,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const read = (endpoint) => readJson(fetchImpl, token, repository, endpoint, deadline);
   const comparisons = new Map();
+  let firstArtifactFailure = null;
   let stage = "consumer-run";
   try {
     const current = await read(
@@ -272,8 +282,6 @@ export async function restoreCiAdaptivePriors(options = {}) {
           time(artifact.created_at) &&
           Date.parse(artifact.created_at) < cutoff,
       );
-      // Small, slow shards can upload last. Favor broader evidence within the
-      // same run without spending more download attempts to inspect every shard.
       matches.sort(
         (left, right) =>
           right.size_in_bytes - left.size_in_bytes ||
@@ -323,7 +331,6 @@ export async function restoreCiAdaptivePriors(options = {}) {
             allowPath: (name) => MEMBER.test(name),
             maxEntryBytes: () => MAX_MEMBER_BYTES,
           });
-          // Validate local bindings before spending the shared budget on repository comparisons.
           const candidates = [];
           for (const [memberPath, bytes] of files) {
             requirePrior(Date.now() < deadline, "deadline-exceeded");
@@ -370,8 +377,6 @@ export async function restoreCiAdaptivePriors(options = {}) {
           );
           let comparison = comparisons.get(run.head_sha);
           if (!comparison) {
-            // Test checkouts are shallow. Resolve the complete path diff once here,
-            // while preflight owns network access, instead of fetching in every shard.
             const result = await read(`compare/${run.head_sha}...${revision}?per_page=1&page=1`);
             requirePrior(
               result.base_commit?.sha === run.head_sha &&
@@ -382,8 +387,6 @@ export async function restoreCiAdaptivePriors(options = {}) {
                 Array.isArray(result.files),
               "prior-comparison-unavailable",
             );
-            // Compare caps file lists at 300. Compare root subtree identities before
-            // expanding changed directories within the shared byte and time budgets.
             const treeBudget = { remaining: MAX_TREE_BYTES };
             const changedFiles =
               result.files.length >= 300
@@ -439,8 +442,16 @@ export async function restoreCiAdaptivePriors(options = {}) {
           }
           requirePrior(Date.now() < deadline, "deadline-exceeded");
           bundle.candidates.push(...candidates);
-        } catch {
+        } catch (error) {
           bundle.fallbackReasons.push("prior-artifact-unavailable");
+          firstArtifactFailure ??= describeRestoreFailure(
+            "prior-artifact",
+            error,
+            "artifact-unavailable",
+          );
+          if (error instanceof PriorRestoreError && error.message === "prior-tree-diff-too-large") {
+            break;
+          }
         }
       }
     }
@@ -449,17 +460,10 @@ export async function restoreCiAdaptivePriors(options = {}) {
     }
   } catch (error) {
     bundle.fallbackReasons.push("restore-unavailable");
-    // Keep only our own reason codes and status, never remote bodies or transport messages.
-    bundle.restoreFailure = {
-      stage,
-      reason:
-        error instanceof PriorRestoreError
-          ? error.message
-          : error instanceof SyntaxError
-            ? "invalid-metadata"
-            : "request-failed",
-      status: error instanceof PriorRestoreError ? error.status : null,
-    };
+    bundle.restoreFailure = describeRestoreFailure(stage, error);
+  }
+  if (bundle.candidates.length === 0) {
+    bundle.restoreFailure ??= firstArtifactFailure;
   }
   bundle.restoredAt = new Date().toISOString();
   bundle.fallbackReasons = [...new Set(bundle.fallbackReasons)];

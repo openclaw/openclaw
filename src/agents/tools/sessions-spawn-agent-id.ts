@@ -7,43 +7,28 @@ import {
   resolveSubagentSpawnTargetConfig,
 } from "../subagents/spawn/subagent-target-policy.js";
 
-/**
- * Describe the `sessions_spawn` `agentId` parameter for the requester's admitted targets.
- * Returns undefined when neither runtime has a target choice worth describing.
- */
 export function describeSessionsSpawnAgentId(params: {
   cfg: OpenClawConfig;
   requesterAgentId?: string;
   requesterIsSubagent: boolean;
   acpAvailable: boolean;
   collectDefaultAgentId?: string;
-  /** Inherited sender restrictions; they narrow the admitted targets. */
-  spawnContext?: Pick<
-    SpawnedToolContext,
-    "inheritedToolPolicySource" | "workspaceDir" | "sessionPermissionPolicy"
-  >;
+  spawnContext?: Pick<SpawnedToolContext, "workspaceDir" | "sessionPermissionPolicy">;
 }): string | undefined {
   const requesterAgentId = params.requesterAgentId ?? "";
-  const { inheritedToolPolicySource, workspaceDir, sessionPermissionPolicy } =
-    params.spawnContext ?? {};
+  const { workspaceDir, sessionPermissionPolicy } = params.spawnContext ?? {};
   const native = describeSubagentSpawnTargetParameter({
     requesterAgentId,
     ...resolveSubagentSpawnTargetConfig(params.cfg, requesterAgentId),
     configuredAgentIds: listAgentIds(params.cfg),
     collectDefaultAgentId: params.collectDefaultAgentId,
-    inheritedToolPolicySource,
   });
   if (!params.acpAvailable) {
     return native;
   }
-  // ACP spawn admission applies subagent target policy to subagent and sender-restricted requesters.
-  const subagentRequesterId =
-    params.requesterIsSubagent || inheritedToolPolicySource === "sender"
-      ? requesterAgentId
-      : undefined;
+  const subagentRequesterId = params.requesterIsSubagent ? requesterAgentId : undefined;
   const acp = describeAcpSpawnTargetParameter(params.cfg, subagentRequesterId, {
     requesterAgentId,
-    inheritedToolPolicySource,
     workspaceDir,
     sessionPermissionPolicy,
   });

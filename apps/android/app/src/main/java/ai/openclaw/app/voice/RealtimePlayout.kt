@@ -25,6 +25,7 @@ internal class RealtimePlayout(
   scope: CoroutineScope,
   dispatcher: CoroutineDispatcher,
   private val sampleRate: Int,
+  private val playbackGain: () -> Float = { 1f },
 ) {
   class Session(
     val onState: (Boolean, Any?) -> Unit,
@@ -80,6 +81,7 @@ internal class RealtimePlayout(
       if (it is Command.Clear) it.completion.cancel()
     })
   private var track: AudioTrack? = null
+  private var gain = 1f
   private var owner: Session? = null
   private var statusOwner: Any? = null
   private var writtenFrames = 0L
@@ -268,6 +270,7 @@ internal class RealtimePlayout(
           // Streaming defaults to a full buffer; a short final reply might never start.
           it.setStartThresholdInFrames(1)
         }
+    applyGain(output)
     // A timestamp from before an empty buffer cannot predict newly submitted audio after an idle gap.
     if (output.playbackHeadPosition.toLong().and(0xffff_ffffL) >= writtenFrames) timestampOriginNs = System.nanoTime()
     isPlaying = true
@@ -294,9 +297,19 @@ internal class RealtimePlayout(
     command.session.onState(true, statusOwner)
   }
 
+  // Update on polls as well as writes so buffered speech also follows focus changes.
+  private fun applyGain(output: AudioTrack) {
+    val next = playbackGain()
+    if (next != gain) {
+      output.setVolume(next)
+      gain = next
+    }
+  }
+
   private fun poll(periodic: Boolean = false) {
     val session = owner ?: return
     val output = track ?: return
+    applyGain(output)
     val headPosition = output.playbackHeadPosition.toLong().and(0xffff_ffffL)
     // Android timestamps are clock anchors, not completion counters; a drained server anchor can stop advancing.
     // False queries leave the object unchanged, so retain a known future commitment across temporary loss.
@@ -354,6 +367,7 @@ internal class RealtimePlayout(
       }
     } finally {
       track = null
+      gain = 1f
       owner = null
       writtenFrames = 0
       approximateEndMs = 0

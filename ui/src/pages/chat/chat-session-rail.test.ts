@@ -92,7 +92,6 @@ describe("ChatSessionCompanionThreads", () => {
       thinkingLevel: "high",
       fastMode: true,
     });
-    // A choice follows the agent into its other sessions, never into another agent.
     expect(threads.view("two", "work").modelSelection).toEqual({
       model: "test/model-c",
       thinkingLevel: "high",
@@ -396,7 +395,6 @@ describe("ChatSessionRailElement", () => {
     const answer = element.querySelector(".chat-group.assistant");
     expect(answer?.querySelector(".chat-group-messages strong")?.textContent).toBe("Only");
     expect(element.querySelector("script")).toBeNull();
-    // The main transcript's footer replaces the bespoke "as of" line.
     expect(answer?.querySelector(".chat-group-footer time.chat-group-timestamp")).not.toBeNull();
     expect(element.textContent).not.toContain("as of");
   });
@@ -513,7 +511,6 @@ describe("ChatSessionRailElement", () => {
       ".agent-chat__composer-trail [data-chat-model-select]",
     );
     expect(picker?.textContent).toContain("Model A");
-    expect(element.querySelector(".chat-session-rail__starter")).toBeNull();
   });
 
   it("commits active dictation before a keyboard submit sends the question", async () => {

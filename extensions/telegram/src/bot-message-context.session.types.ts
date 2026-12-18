@@ -8,6 +8,7 @@ import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { NormalizedAllowFrom } from "./bot-access.js";
 import type { resolveTelegramInboundBody } from "./bot-message-context.body.js";
 import type {
+  BuildTelegramMessageContextParams,
   TelegramMediaRef,
   TelegramMessageContextOptions,
   TelegramMessageContextSessionRuntime,
@@ -25,6 +26,7 @@ export type BuildTelegramInboundContextPayloadParams = {
   allMedia: TelegramMediaRef[];
   replyMedia: TelegramMediaRef[];
   replyChain: TelegramReplyChainEntry[];
+  resolveBufferedReplyMedia?: BuildTelegramMessageContextParams["resolveBufferedReplyMedia"];
   promptContext: TelegramPromptContextEntry[];
   isGroup: boolean;
   isForum: boolean;
@@ -33,7 +35,6 @@ export type BuildTelegramInboundContextPayloadParams = {
   senderUsername: string;
   resolvedThreadId?: number;
   dmThreadId?: number;
-  /** The DM thread routes to a session of its own, not a bound or shared one. */
   dmThreadHasOwnSession: boolean;
   threadSpec: TelegramThreadSpec;
   route: ResolvedAgentRoute;
@@ -47,5 +48,5 @@ export type BuildTelegramInboundContextPayloadParams = {
   dmAllowFrom?: Array<string | number>;
   effectiveGroupAllow?: NormalizedAllowFrom;
   topicName?: string;
-  sessionRuntime?: TelegramMessageContextSessionRuntime;
+  sessionRuntime: TelegramMessageContextSessionRuntime;
 };

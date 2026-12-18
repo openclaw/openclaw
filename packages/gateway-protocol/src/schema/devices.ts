@@ -4,7 +4,6 @@ import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-// Feature handlers own authorization; schemas keep request and device identities explicit.
 export const DevicePairListParamsSchema = closedObject({});
 
 export const DevicePairApproveParamsSchema = closedObject({ requestId: NonEmptyString });
@@ -26,13 +25,6 @@ export const DeviceTokenRotateParamsSchema = closedObject({
   scopes: Type.Optional(Type.Array(NonEmptyString)),
 });
 
-/**
- * Rotation outcome. `tokenDelivery` records how the replacement reached its owner so
- * clients report a fact instead of inferring one from the absent `token`: the gateway
- * echoes the bearer token only to a device rotating its own token, and never on a
- * shared/admin cross-device rotation (see `docs/cli/devices.md`). Optional because
- * gateways released before this field omit it entirely.
- */
 const withoutDeviceTokenRotateResultField = (field: "token" | "tokenDelivery"): TSchema =>
   ({ not: { required: [field] } }) as TSchema;
 
@@ -47,9 +39,6 @@ export const DeviceTokenRotateResultSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    // Keep one concrete object for generated clients while the wire schema
-    // rejects contradictory delivery facts. The third branch is the shipped
-    // pre-tokenDelivery response shape retained for older Gateways.
     allOf: [
       Type.Union([
         Type.Object({ token: NonEmptyString, tokenDelivery: Type.Literal("in-band") }),
@@ -118,7 +107,6 @@ export const DevicePairRequestedEventSchema = closedObject({
   ts: Type.Integer({ minimum: 0 }),
 });
 
-/** Opaque non-secret setup correlation id; never derived from the bearer setup code. */
 const SetupIdSchema = Type.String({ minLength: 1, maxLength: 128 });
 
 export const DevicePairResolvedEventSchema = closedObject({
@@ -128,11 +116,6 @@ export const DevicePairResolvedEventSchema = closedObject({
   ts: Type.Integer({ minimum: 0 }),
 });
 
-/**
- * Terminal outcome of one setup credential, recorded when its exact bootstrap
- * handoff delivered credentials. Carries no bearer material and no
- * token-derived identifier.
- */
 export const DevicePairSetupCompletedEventSchema = closedObject({
   setupId: SetupIdSchema,
   deviceId: NonEmptyString,
@@ -141,21 +124,12 @@ export const DevicePairSetupCompletedEventSchema = closedObject({
   ts: Type.Integer({ minimum: 0 }),
 });
 
-/** Event emitted when the bearer was retired but response delivery could not be confirmed. */
 export const DevicePairSetupDeliveryUncertainEventSchema = DevicePairSetupCompletedEventSchema;
 
-/** Reconciles one setup credential the caller already holds a `setupId` for. */
 export const DevicePairSetupStatusParamsSchema = closedObject({
   setupId: SetupIdSchema,
 });
 
-/**
- * Authoritative answer to "what happened to this exact setup credential?".
- * `completion` means the credential-bearing response finished. `deliveryUncertain`
- * means the bearer was retired for replay safety but the client may not have
- * received its credential. When both are absent, the setup is outstanding,
- * expired, or already past retention.
- */
 export const DevicePairSetupStatusResultSchema = closedObject({
   completion: Type.Optional(DevicePairSetupCompletedEventSchema),
   deliveryUncertain: Type.Optional(DevicePairSetupDeliveryUncertainEventSchema),
@@ -166,16 +140,6 @@ const SetupCodeQrDataUrlSchema = Type.String({
   pattern: "^data:image/png;base64,",
 });
 
-/**
- * Generates a device-pairing setup code (and optional QR) so a mobile/companion
- * client can scan it and connect to this gateway. The embedded setup code mints
- * a short-lived bootstrap token that defaults to full native-mobile operator
- * access, so this method requires operator.admin
- * (enforced by the core method descriptor's method-scope policy, not the handler)
- * and is not advertised. `bootstrapProfile: "limited"` omits operator.admin;
- * `bootstrapProfile: "node"` narrows the handoff to a node role with no operator
- * scopes for companion devices such as watchOS.
- */
 export const DevicePairSetupCodeParamsSchema = closedObject({
   publicUrl: Type.Optional(NonEmptyString),
   preferRemoteUrl: Type.Optional(Type.Boolean()),
@@ -184,17 +148,7 @@ export const DevicePairSetupCodeParamsSchema = closedObject({
   joinUrl: Type.Optional(Type.Literal(true)),
 });
 
-/**
- * Setup code plus non-secret connection metadata. `setupId` is an opaque
- * correlation id independent from the embedded bearer, while `expiresAtMs`
- * is the authoritative setup expiry. `auth` is a label only ("token" |
- * "password" | "trusted-proxy"); the gateway credential itself is never returned.
- * `accessDowngraded` reports the plaintext-LAN safety fallback from full to
- * limited access so the presenting client can explain how to upgrade.
- */
 export const DevicePairSetupCodeResultSchema = closedObject({
-  // Optional on the wire so separately shipped native clients can still decode
-  // setup-code responses from older v4 gateways that predate lifecycle metadata.
   setupId: Type.Optional(SetupIdSchema),
   setupCode: NonEmptyString,
   joinUrl: Type.Optional(NonEmptyString),
@@ -214,23 +168,12 @@ export const DevicePairSetupCodeResultSchema = closedObject({
   expiresAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
-/**
- * Reads the browser request named by a code shown in that browser. Adding
- * `requestId` and `decision` settles exactly that inspected request, so a decision
- * cannot land on a request the operator never saw. Approval pairs the browser as an
- * operator device with the Control UI's admin scopes under the caller's own scopes,
- * so this method requires operator.admin (enforced by the core method descriptor).
- */
 export const DevicePairCodeParamsSchema = closedObject({
   code: Type.String({ minLength: 8, maxLength: 16 }),
   requestId: Type.Optional(NonEmptyString),
   decision: Type.Optional(stringLiteralUnion(["approve", "reject"])),
 });
 
-/**
- * What an operator needs to recognize the requesting browser. `remoteIp` is the
- * Gateway's view of the peer; `userAgent` and `origin` are reported by the browser.
- */
 export const DevicePairCodeResultSchema = closedObject({
   status: stringLiteralUnion(["pending", "approved", "rejected"]),
   requestId: NonEmptyString,
@@ -243,8 +186,6 @@ export const DevicePairCodeResultSchema = closedObject({
   expiresAtMs: Type.Integer({ minimum: 0 }),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type DevicePairListParams = Static<typeof DevicePairListParamsSchema>;
 export type DevicePairApproveParams = Static<typeof DevicePairApproveParamsSchema>;
 export type DevicePairRejectParams = Static<typeof DevicePairRejectParamsSchema>;

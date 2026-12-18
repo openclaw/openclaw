@@ -1,12 +1,13 @@
-// Real-transport regression proof for Ollama embedding error redaction.
-// Drives the production embedding path through the real SSRF guard and loopback
-// sockets, without mocking global fetch, SSRF runtime, or logging redaction.
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { buffer as consumeBuffer } from "node:stream/consumers";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
+import {
+  listenOnLoopback,
+  startHangingLoopbackServer,
+} from "../../test-support/hanging-loopback-server.js";
 import { createOllamaEmbeddingProvider } from "./embedding-provider.js";
 import { ollamaMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 
@@ -84,7 +85,7 @@ async function startOllamaServer(
   return { baseUrl: `http://127.0.0.1:${port}`, requests };
 }
 
-type EmbeddingOptions = Parameters<typeof createOllamaEmbeddingProvider>[0];
+type EmbeddingOptions = Parameters<typeof ollamaMemoryEmbeddingProviderAdapter.create>[0];
 function createOptions(baseUrl: string, remote: EmbeddingOptions["remote"] = {}): EmbeddingOptions {
   return {
     config: {},
@@ -121,6 +122,7 @@ function expectRequest(server: OllamaServer, headers: Partial<OllamaRequest>) {
 
 describe("Ollama embedding provider real transport", () => {
   afterEach(async () => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     const pending = servers.splice(0);
     await Promise.all(pending.map((server) => server.close()));
@@ -185,11 +187,15 @@ describe("Ollama embedding provider real transport", () => {
       ollamaMemoryEmbeddingProviderAdapter.create({
         config: {},
         provider: "ollama",
-        model: "alias",
+        model: "ollama/alias",
         fallback: "none",
         remote: { baseUrl: server.baseUrl, headers: { "X-Proxy-Auth": "fixture-proxy-key" } },
       });
+    const cold = ollamaMemoryEmbeddingProviderAdapter.resolveIndexModel?.("ollama/alias", "ollama");
+    expect(server.requests).toHaveLength(0);
     const first = await create();
+    expect(cold).toBe("alias");
+    expect(first.provider?.model).toBe(cold);
     const legacyIdentity = {
       provider: "ollama",
       baseUrl: server.baseUrl,
@@ -224,6 +230,7 @@ describe("Ollama embedding provider real transport", () => {
     await expect(embeddingOnly.provider.embed("hello", { inputType: "query" })).resolves.toEqual([
       1, 0,
     ]);
+    expect(JSON.parse(server.requests.at(-1)!.body)).toMatchObject({ model: "alias" });
     expect(server.requests.filter((request) => request.url === "/api/tags")).toEqual(
       Array.from({ length: 3 }, () => ({
         method: "GET",
@@ -234,6 +241,99 @@ describe("Ollama embedding provider real transport", () => {
         body: "",
       })),
     );
+  });
+
+  it.each([503, 501, 401, 429])(
+    "rejects provider creation when tags return HTTP %s",
+    async (status) => {
+      const server = await startOllamaServer(() => ({
+        status,
+        body: JSON.stringify({ error: "model discovery unavailable" }),
+      }));
+      await expect(
+        ollamaMemoryEmbeddingProviderAdapter.create(createOptions(server.baseUrl)),
+      ).rejects.toThrow(
+        `Ollama embedding provider unavailable: could not read ${server.baseUrl}/api/tags: HTTP ${status}`,
+      );
+    },
+  );
+
+  it("does not echo URL credentials when discovery cannot connect", async () => {
+    const server = await startHangingLoopbackServer();
+    await server.close();
+    const url = new URL(server.origin);
+    url.username = "private-tenant";
+    url.password = "private-password";
+    const error = await ollamaMemoryEmbeddingProviderAdapter
+      .create(createOptions(url.href))
+      .then(() => undefined, formatErrorMessage);
+    expect(error).toBe(
+      `Ollama embedding provider unavailable: could not read ${server.origin}/api/tags: request failed`,
+    );
+  });
+
+  it("keeps private routes, query values, and malformed tags payloads out of errors", async () => {
+    const server = await startOllamaServer(() => ({ status: 200, body: "opaque-marker" }));
+    const baseUrl = `${server.baseUrl}/private-route?tenant=opaque-query`;
+    const failure = await ollamaMemoryEmbeddingProviderAdapter
+      .create(createOptions(baseUrl))
+      .then(() => undefined, formatErrorMessage);
+    expect(failure).toBe(
+      `Ollama embedding provider unavailable: could not read ${server.baseUrl}/…/api/tags: invalid or incomplete model list response`,
+    );
+  });
+
+  it.each([
+    { status: 405, models: [] },
+    { status: 200, models: [{ name: "other-model", digest: "other-digest" }] },
+    { status: 200, models: [{ name: "test-embedding:latest" }] },
+  ])("preserves digest-less proxies for $status and $models", async ({ status, models }) => {
+    const server = await startOllamaServer(() => ({
+      status,
+      body: JSON.stringify({ models }),
+    }));
+    const result = await ollamaMemoryEmbeddingProviderAdapter.create(createOptions(server.baseUrl));
+    expect(result.runtime?.cacheKeyData).toEqual({
+      provider: "ollama",
+      baseUrl: server.baseUrl,
+      model: "test-embedding",
+      outputDimensionality: undefined,
+    });
+    expect(result.runtime?.indexIdentityAliases).toBeUndefined();
+  });
+
+  it("rejects provider creation when the Ollama connection is refused", async () => {
+    const server = await startHangingLoopbackServer();
+    await server.close();
+    await expect(
+      ollamaMemoryEmbeddingProviderAdapter.create(createOptions(server.origin)),
+    ).rejects.toThrow(
+      `Ollama embedding provider unavailable: could not read ${server.origin}/api/tags`,
+    );
+  });
+
+  it("rejects provider creation when tags exceed the five-second deadline", async () => {
+    const server = await startHangingLoopbackServer();
+    servers.push(server);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let settled = false;
+    const pending = ollamaMemoryEmbeddingProviderAdapter.create(createOptions(server.origin));
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    const rejected = expect(pending).rejects.toThrow(
+      `Ollama embedding provider unavailable: could not read ${server.origin}/api/tags`,
+    );
+    await server.waitForRequestCount(1);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
   });
 
   it("redacts bare authorization credentials reflected under unknown fields", async () => {

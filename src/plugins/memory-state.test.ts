@@ -58,7 +58,6 @@ const promptParams = () => ({
 
 afterEach(clearMemoryPluginState);
 const { agentIds: _agentIds, ...legacyArtifact } = memoryArtifact();
-// mem0 <= 1.0.14 supplied records without the file-backed sort fields.
 const malformed = { id: "mem0:memory:1", type: "memory" } as unknown as Artifact;
 const laterArtifact = memoryArtifact({
   workspaceDir: "/tmp/z",
@@ -146,7 +145,6 @@ it.each([
           ? { flushPlanResolver: () => ownerFilePlan }
           : {},
   };
-  // The sidecar offers both resolvers; neither may be combined with the owner's.
   const sidecar = {
     pluginId: "memory-sidecar",
     capability: {
@@ -154,14 +152,10 @@ it.each([
       providerFlushPlanResolver: () => sidecarToolsPlan,
     },
   };
-  registry.memoryCapabilities.push(
-    ...(testCase.ownerFirst ? [owner, sidecar] : [sidecar, owner]),
-    // A later merge must not relabel an inherited resolver as slot-owned.
-    {
-      pluginId: "artifacts-sidecar",
-      capability: { publicArtifacts: { listArtifacts: async () => [] } },
-    },
-  );
+  registry.memoryCapabilities.push(...(testCase.ownerFirst ? [owner, sidecar] : [sidecar, owner]), {
+    pluginId: "artifacts-sidecar",
+    capability: { publicArtifacts: { listArtifacts: async () => [] } },
+  });
   setActivePluginRegistry(registry);
 
   expect(flushPlan({})).toEqual(

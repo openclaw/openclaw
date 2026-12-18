@@ -22,11 +22,9 @@ export function isTransientSlackApiError(error: unknown): boolean {
       (error.statusCode >= 500 && error.statusCode < 600)
     );
   }
-  // Slack reports these platform codes for transient service failures.
   if (error instanceof WebAPIPlatformError) {
     return error.data.error === "internal_error" || error.data.error === "service_unavailable";
   }
-  // Web API 8.2.0 unwraps a malformed 429 Retry-After into this plain Error.
   if (
     error instanceof Error &&
     error.name === "Error" &&
@@ -39,7 +37,6 @@ export function isTransientSlackApiError(error: unknown): boolean {
   if (!(error instanceof WebAPIRequestError)) {
     return false;
   }
-  // Slack Web API 8.0.0 wraps exhausted 429 retries as this uncoded request error.
   if (/^A rate limit was exceeded \(url: .+, retry-after: \d+\)$/.test(error.original.message)) {
     return true;
   }

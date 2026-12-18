@@ -44,7 +44,6 @@ function decodeAdmission(
   }
 }
 
-/** Capture the authenticated caller's source, never infer it from the profile's identities. */
 export function captureGatewayIngressPersonPrincipal(
   client: GatewayClient,
 ): GatewayIngressPrincipal {
@@ -78,7 +77,6 @@ export function captureGatewayIngressPersonPrincipal(
   };
 }
 
-/** Membership owns admission; this lifetime only carries its decisions into delegated work. */
 export async function prepareGatewayIngressPrincipalAdmission(
   principal: GatewayIngressPrincipal,
   lifetime: AbortSignal,

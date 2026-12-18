@@ -1,4 +1,3 @@
-// Imported by dispatch-from-config.test.ts to keep its mocked suite in one Vitest module graph.
 import { AsyncResource } from "node:async_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +11,11 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createMissingReplyNotice, resolveReplyCompletion } from "../../agents/reply-completion.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+  createAgentRunSupersededAbortError,
+} from "../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { PluginHookReplyDispatchEvent } from "../../plugins/hook-types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -75,9 +79,10 @@ beforeAll(dispatchHarness.globalBeforeAll0);
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(dispatchHarness.describe0BeforeEach0);
+  beforeEach(setNoAbort);
   registerOriginRoutingCases();
 
-  it.each([false, true])(
+  it.each([false, true, "restart"] as const)(
     "reports agent refusal before runtime loading (aborted: %s)",
     async (aborted) => {
       const refusal = {
@@ -93,18 +98,22 @@ describe("dispatchReplyFromConfig", () => {
       const replyResolver = vi.fn(async () => ({ text: "must not run" }));
       const abort = new AbortController();
       if (aborted) {
-        abort.abort();
+        abort.abort(aborted === "restart" ? createAgentRunRestartAbortError() : undefined);
       }
       recordAgentDatabaseAdmissions([refusal]);
       try {
-        const result = await dispatchReplyFromConfig({
+        const dispatch = dispatchReplyFromConfig({
           ctx: buildTestCtx({ AgentId: "cleaner", SessionKey: "agent:cleaner:main" }),
           cfg,
           dispatcher,
           replyResolver,
           replyOptions: { abortSignal: abort.signal },
         });
-        expect(result.queuedFinal).toBe(!aborted);
+        if (aborted === "restart") {
+          await expect(dispatch).rejects.toBe(abort.signal.reason);
+        } else {
+          expect((await dispatch).queuedFinal).toBe(!aborted);
+        }
         if (aborted) {
           expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
         } else {
@@ -159,7 +168,6 @@ describe("dispatchReplyFromConfig", () => {
   }
 
   it("falls back to a live registry handle when the Gateway dispatch runtime is inactive", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -207,7 +215,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("returns session metadata changes marked during reply resolution", async () => {
-    setNoAbort();
     const sessionKey = "agent:main:main";
     const dispatcher = createDispatcher();
     const result = await dispatchReplyFromConfig({
@@ -229,7 +236,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("notifies session metadata changes before later dispatch errors", async () => {
-    setNoAbort();
     const sessionKey = "agent:main:main";
     const dispatcher = createDispatcher();
     dispatcher.sendFinalReply = vi.fn(() => {
@@ -258,8 +264,11 @@ describe("dispatchReplyFromConfig", () => {
     ]);
   });
 
-  it("skips pre-dispatch admission when the caller already aborted", async () => {
-    setNoAbort();
+  it.each([
+    ["ordinary abort", undefined],
+    ["user stop", createAgentRunDirectAbortError("user-stop")],
+    ["supersession", createAgentRunSupersededAbortError()],
+  ] as const)("skips pre-dispatch admission on %s", async (_name, reason) => {
     const sessionKey = "agent:main:telegram:group:-1003774691294:topic:3731";
     const activeOperation = createReplyOperation({
       sessionKey,
@@ -271,7 +280,7 @@ describe("dispatchReplyFromConfig", () => {
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    abortController.abort();
+    abortController.abort(reason);
 
     const result = await dispatchReplyFromConfig({
       ctx: buildTestCtx({
@@ -315,7 +324,6 @@ describe("dispatchReplyFromConfig", () => {
   ])(
     "audits %s shared steering finalization with the Gateway terminal",
     async (_name, aborted, status, outcome, reasonCode) => {
-      setNoAbort();
       const dispatcher = createDispatcher();
       const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
         const runState = resolveReplyOperationRunState(opts);
@@ -345,8 +353,6 @@ describe("dispatchReplyFromConfig", () => {
   );
 
   it("does not route when Provider matches OriginatingChannel (even if Surface is missing)", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "slack", defaultAccountId: "work" });
     const cfg = automaticDirectReplyConfig;
     const dispatcher = createDispatcher();
@@ -371,8 +377,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("mirrors ownerless same-channel Slack finals after successful delivery", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "slack" });
     const dispatcher = createReplyDispatcher({ deliver: vi.fn() });
     const ctx = createSlackChannelCtx({
@@ -420,7 +424,6 @@ describe("dispatchReplyFromConfig", () => {
   ] as const)(
     "records a delivered %s command exchange for account %s and conversation %s",
     async (channel, accountId, conversationId) => {
-      setNoAbort();
       const dispatcher = createReplyDispatcher({ deliver: vi.fn() });
       dispatcher.appendBeforeDeliver?.((payload) => ({
         ...payload,
@@ -493,7 +496,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("mirrors reset acknowledgements into the canonically prepared Slack session", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockReturnValue(false);
     const dispatcher = createReplyDispatcher({ deliver: vi.fn() });
     const sessionKey = "Agent:Main:Slack:Channel:C123";
@@ -561,7 +563,6 @@ describe("dispatchReplyFromConfig", () => {
     ],
     ["missing-answer notice", createMissingReplyNotice],
   ])("does not mirror %s finals with a runtime transcript owner", async (_name, payload) => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
 
@@ -578,7 +579,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("disables routed delivery mirrors for CLI-owned finals", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     mocks.routeReply.mockClear();
     hookMocks.runner.hasHooks.mockReturnValue(false);
@@ -612,7 +612,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("uses accepted steered inbound audio for final TTS", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeFinalAudio = true;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -647,8 +646,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("passes reply policy to routed block delivery", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     const slackPlugin = createChannelTestPluginBase({ id: "slack" });
     setActivePluginRegistry(
       createTestRegistry([
@@ -712,7 +709,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("mirrors the delivered ownerless Slack text after dispatcher hook rewrites", async () => {
-    setNoAbort();
     const dispatcher = createReplyDispatcher({ deliver: vi.fn() });
     dispatcher.appendBeforeDeliver?.((payload, info) =>
       info.kind === "final" ? { ...payload, text: "Redacted Slack reply" } : payload,
@@ -739,7 +735,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not mirror ownerless Slack finals removed by dispatcher hooks", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     dispatcher.appendBeforeDeliver?.((payload, info) =>
       info.kind === "final"
@@ -760,7 +755,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("records routed Slack thread id on dispatch-owned reply operations", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -930,7 +924,6 @@ describe("dispatchReplyFromConfig", () => {
     const settlementEntered = Promise.withResolvers<void>();
     let finalizing = false;
     const replyResolver = vi.fn(async () => {
-      // Admission uses its real scheduler; this test controls only final settlement.
       vi.useFakeTimers();
       finalizing = true;
       return undefined;
@@ -963,12 +956,10 @@ describe("dispatchReplyFromConfig", () => {
         signal,
       );
       expect(replyResolver).toHaveBeenCalledOnce();
-      // The post-resolver admission handoff settles before the no-reply deadline starts.
       await vi.advanceTimersByTimeAsync(25);
       await vi.advanceTimersByTimeAsync(30_000);
       const result = await withinTest(dispatch, signal);
 
-      // An unsettled custom dispatcher has no receipt, so the turn cannot claim delivery.
       expect(result.queuedFinal).toBe(false);
       expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
       activeOperation.complete();
@@ -987,7 +978,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("lets low-level channel turns reach queue resolution while a reply operation is active", async () => {
-    setNoAbort();
     const { createRuntimeChannel } = await import("../../plugins/runtime/runtime-channel.js");
     const lowLevelDispatch = createRuntimeChannel().reply.dispatchReplyFromConfig;
     const sessionKey = "agent:main:dingtalk-connector:direct:1";
@@ -1028,7 +1018,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("lets Gateway-owned turns reach queue resolution while a reply operation is active", async () => {
-    setNoAbort();
     const sessionKey = "agent:main:main";
     const activeOperation = createReplyOperation({
       sessionKey,
@@ -1078,7 +1067,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("lets Gateway-owned turns reach queue resolution while only an embedded run is active", async () => {
-    setNoAbort();
     const sessionKey = "agent:main:main";
     const sessionId = "active-embedded-session";
     const activeHandle = {
@@ -1141,7 +1129,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps non-Gateway turns on normal admission after the embedded predecessor settles", async () => {
-    setNoAbort();
     const sessionKey = "agent:main:telegram:direct:embedded-only";
     const sessionId = "active-non-gateway-embedded-session";
     const activeHandle = {
@@ -1202,7 +1189,6 @@ describe("dispatchReplyFromConfig", () => {
       secondMessageSid: "visible-no-stale-second",
     },
   ])("$name", async ({ sessionKey, sessionId, firstMessageSid, secondMessageSid }) => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId,
       updatedAt: Date.now(),
@@ -1242,7 +1228,6 @@ describe("dispatchReplyFromConfig", () => {
     await firstTurnEntered;
     const recoveryOperation = dispatchHarness.getSessionControllerOperation(sessionKey);
     expect(recoveryOperation).toBeDefined();
-    // Clean admission must carry the recovery marker or the racing turn can force-clear it.
     expect(recoveryOperation?.terminalRecovery).toBe(true);
 
     const secondTurn = dispatchReplyFromConfig({
@@ -1269,4 +1254,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(dispatchHarness.isSessionRunActiveForKey(sessionKey)).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

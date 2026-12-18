@@ -211,6 +211,11 @@ superseding an earlier publication does not itself require a Gateway restart.
 Auth-profile edits refresh credential facts without replacing unchanged plugin
 instances.
 
+Every hot reload recomputes which plugins the Gateway startup plan loads for the
+new config. When that set changes, for example after selecting a web search
+provider whose plugin was enabled but not loaded, the reload replaces plugins and
+the next agent turn uses the new provider without a restart.
+
 Configuration edits apply to the next turn. A session event that has started
 (a hook, model request, or delivery may have performed work), including a
 subagent turn or a scheduled run, finishes under the configuration it started
@@ -279,6 +284,7 @@ notification handoff.
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | Channels                  | `channels.*`, `web` (WhatsApp)                                                                                                                                                                                                                                     | Depends on setting and loaded plugin                                                           |
 | Agent & models            | `agents`, `models`, `auth.order`, `auth.profiles`, `broadcast`, `worktreeRoot`, `worktreeAcceleration`                                                                                                                                                             | No                                                                                             |
+| Environment variables     | `env.vars.*` (and flat `env.<KEY>`), except `OPENCLAW_*` runtime flags and process-selector keys (`HOME`, `XDG_CONFIG_HOME`, etc.)                                                                                                                                 | No (re-resolves secrets and provider auth)                                                     |
 | Automation                | `hooks`, `cron`                                                                                                                                                                                                                                                    | No (reloads the owning subsystem)                                                              |
 | Sessions & messages       | `session`, `messages`                                                                                                                                                                                                                                              | No                                                                                             |
 | Tools & media             | `tools`, `skills`, `mcp` except Apps listener settings, `audio`, `talk`, `tts`, `memory.citations`, `attachments.ttlHours`                                                                                                                                         | No                                                                                             |
@@ -302,7 +308,7 @@ notification handoff.
 | Browser defaults          | `browser.profiles`, `browser.defaultProfile`, `browser.headless`, `browser.executablePath`, `browser.attachOnly`, `browser.cdpUrl`, `browser.noSandbox`, `browser.extraArgs`, `browser.snapshotDefaults`, `browser.tabCleanup`, `browser.allowSystemProfileImport` | No                                                                                             |
 | Browser control policy    | `browser.enabled`, `browser.evaluateEnabled`, `browser.ssrfPolicy`, `browser.extensionRelay.allowLegacyAuth`                                                                                                                                                       | No (replaces Browser control service)                                                          |
 | Gateway server            | Other `gateway.*` settings (port, bind, auth mode, tailscale, TLS)                                                                                                                                                                                                 | **Yes**                                                                                        |
-| Infrastructure            | Other `discovery` and `browser` settings, MCP Apps listener settings, `secrets.egressProxy`                                                                                                                                                                        | **Yes**                                                                                        |
+| Infrastructure            | `env.shellEnv`, `OPENCLAW_*` and process-selector `env.vars.*` keys, other `discovery` and `browser` settings, MCP Apps listener settings, `secrets.egressProxy`                                                                                                   | **Yes**                                                                                        |
 
 Channel plugins declare which settings restart their channel
 (`reload.configPrefixes`) and which need no reload action (`reload.noopPrefixes`).
@@ -455,6 +461,10 @@ TLS certificate renewal watches the files at the running Gateway's accepted
 certificate, key, and CA paths. Valid replacement material updates existing and
 future HTTPS listeners, discovery, and pairing fingerprints without interrupting
 connections. Incomplete or invalid replacements keep the previous material serving.
+This includes any certificate in the served chain that has expired or whose
+extended key usage does not permit TLS server authentication.
+If the server certificate or an intermediate is not valid yet, the Gateway keeps
+serving the current chain and rechecks the files when the entire replacement chain becomes valid.
 Reload mode `off` pauses renewal; re-enabling checks changes made while paused.
 TLS configuration and path changes still require a Gateway restart. Remote
 certificate pins remain operator-controlled; see [Gateway TLS](/gateway/config-gateway#gateway-tls).

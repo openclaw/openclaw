@@ -10,6 +10,41 @@ import { NodeRegistry } from "./node-registry.js";
 import { createWorkerSupervisorNodeClient } from "./server-methods/nodes.runner-inventory.test-support.js";
 
 describe("worker supervisor availability admission", () => {
+  it("waits for the replacement connection to publish its worker protocol", async () => {
+    const { nodeRegistry, nodeWorkerSupervisorTransport: transport } = createNodeRegistryRuntime(
+      () => new NodeRegistry(),
+    );
+    const connect = (connId: string) => {
+      nodeRegistry.register(createWorkerSupervisorNodeClient(connId), {
+        pairingIdentity: "identity-a",
+        pairingGeneration: "generation-a",
+      });
+      updateNodeRunnerInventory({
+        registry: nodeRegistry,
+        nodeId: "node-1",
+        connId,
+        declaration: {
+          protocolFeatures: [NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE],
+          workerHost: { enabled: true, capacity: { total: 1, available: 1 } },
+        },
+      });
+    };
+    connect("first");
+    const controller = new AbortController();
+    const waiting = transport.getCurrentNode("node-1", {
+      afterConnId: "first",
+      signal: controller.signal,
+      assertCurrent: () => {},
+    });
+    try {
+      nodeRegistry.unregister("first");
+      connect("replacement");
+      await expect(waiting).resolves.toMatchObject({ connId: "replacement" });
+    } finally {
+      controller.abort();
+      nodeRegistry.unregister("replacement");
+    }
+  });
   it.each(["reconnect", "reconnect-during-read", "cancelled", "incompatible"] as const)(
     "waits for a current worker supervisor proof: %s",
     async (scenario) => {

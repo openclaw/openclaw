@@ -1,4 +1,3 @@
-// OC Path tests cover edit emit roundtrip plugin behavior.
 import { describe, expect, it } from "vitest";
 import { setJsoncOcPath } from "../../jsonc/edit.js";
 import { parseJsonc } from "../../jsonc/parse.js";

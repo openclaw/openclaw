@@ -111,6 +111,25 @@ extension OpenClawChatViewModel {
 /// The list of people to mention, above the composer.
 struct ChatMentionPickerList: View {
     let viewModel: OpenClawChatViewModel
+    /// How far down the screen the card ends, from the top of the screen.
+    @State private var spaceAbove: CGFloat = .infinity
+    /// Edges with more people past them; only those fade.
+    @State private var hiddenEdges: Edge.Set = []
+    /// The height of every row together; rows grow with the text size.
+    @State private var contentHeight: CGFloat?
+
+    /// Rows the card shows before it scrolls; the half row says there is more.
+    static let visibleRows: CGFloat = 3.5
+    private static let verticalPadding: CGFloat = 4
+    private static let minimumRowHeight: CGFloat = 44
+
+    /// Three and a half rows, but never more than half of the screen above the composer.
+    private func height(rows: Int) -> CGFloat {
+        let padding = Self.verticalPadding * 2
+        let content = self.contentHeight ?? CGFloat(rows) * Self.minimumRowHeight + padding
+        let rowHeight = max(Self.minimumRowHeight, (content - padding) / CGFloat(max(rows, 1)))
+        return min(content, rowHeight * Self.visibleRows + padding, self.spaceAbove / 2)
+    }
 
     var body: some View {
         let query = self.viewModel.composerMentionQuery
@@ -125,34 +144,66 @@ struct ChatMentionPickerList: View {
     @ViewBuilder
     private func list(_ candidates: [OpenClawChatMentionCandidate]) -> some View {
         if !candidates.isEmpty {
-            VStack(spacing: 0) {
-                ForEach(Array(candidates.prefix(5).enumerated()), id: \.element.id) { index, candidate in
-                    Button { self.viewModel.pickMention(candidate) } label: {
-                        HStack(spacing: 10) {
-                            OpenClawChatPersonInitials(
-                                name: candidate.displayName,
-                                hue: OpenClawChatParticipantColors.hue(for: candidate.profileId),
-                                size: 28)
-                            Text(verbatim: candidate.displayName).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(index == 0 ? Color.primary.opacity(0.06) : .clear)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat-mention-\(candidate.profileId)")
+            let shown = Array(candidates.prefix(5))
+            ScrollView { self.rows(shown) }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDismissesKeyboard(.never)
+                .onScrollGeometryChange(for: Edge.Set.self) { geometry in
+                    var edges: Edge.Set = []
+                    if geometry.visibleRect.minY > 1 { edges.insert(.top) }
+                    if geometry.visibleRect.maxY < geometry.contentSize.height - 1 { edges.insert(.bottom) }
+                    return edges
+                } action: { _, edges in self.hiddenEdges = edges }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                    if height > 0 { self.contentHeight = height }
                 }
-            }
-            .padding(.vertical, 4)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .padding(.horizontal, 4)
-            .padding(.bottom, 6)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(Text("People to mention"))
-            .accessibilityIdentifier("chat-mention-picker")
+                .onDisappear { self.hiddenEdges = [] }
+                .mask { self.fade }
+                .frame(height: self.height(rows: shown.count))
+                .chatComposerSuggestionSurface()
+                .padding(.horizontal, 4)
+                .padding(.bottom, 6)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+                    self.spaceAbove = $0
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("People to mention"))
+                .accessibilityIdentifier("chat-mention-picker")
         }
+    }
+
+    private var fade: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: self.hiddenEdges.contains(.top) ? 12 : 0)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: self.hiddenEdges.contains(.bottom) ? 16 : 0)
+        }
+    }
+
+    private func rows(_ candidates: [OpenClawChatMentionCandidate]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(candidates) { candidate in
+                Button { self.viewModel.pickMention(candidate) } label: {
+                    HStack(spacing: 10) {
+                        OpenClawChatPersonInitials(
+                            name: candidate.displayName,
+                            hue: OpenClawChatParticipantColors.hue(for: candidate.profileId),
+                            size: 28)
+                        Text(verbatim: candidate.displayName).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: Self.minimumRowHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat-mention-\(candidate.profileId)")
+            }
+        }
+        .padding(.vertical, Self.verticalPadding)
     }
 }
 #endif

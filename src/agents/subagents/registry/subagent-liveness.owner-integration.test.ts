@@ -1,7 +1,5 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
-/** Registry projections must agree with admitted execution and queue owners. */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { buildSubagentsStatusLine } from "../../../auto-reply/reply/commands-status-subagents.js";
@@ -237,7 +235,6 @@ it("retains quiet admitted execution in listing, admission count, and requester 
         ).active.map((row) => ({ runId: row.runId, execution: row.execution.state })),
       )
       .toEqual([{ runId: entry.runId, execution: "running" }]);
-    // This sibling owes a continuation; fire-and-forget wakes retire independently.
     await addSubagentRunForTests({
       runId: "settled-sibling",
       childSessionKey: "agent:main:subagent:settled-sibling",
@@ -339,8 +336,6 @@ it("retains an exact queued collector reservation without calling it executor-li
   expect(isSubagentRunLive(entry)).toBe(false);
   expect(resolveSubagentSessionStatus(subagentRuns.get(entry.runId))).toBe("queued");
   expect(launch).not.toHaveBeenCalled();
-  // Compact projections carry facts; only the captured runtime owner supplies
-  // the live scheduler reservation.
   const index = buildSubagentSessionListReadIndex();
   const projected = index.listDescendantRunsForRequester(parent)[0]!;
   expect(projected).not.toBe(entry);
@@ -395,8 +390,6 @@ it("retains an exact queued collector reservation without calling it executor-li
 it("does not retain an old run after its last claim releases preserved routing metadata", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(start);
   const entry = await register("preserved-unowned");
-  // Admission/event routing can publish metadata before a tracked execution
-  // adopts it. A non-owning claim must preserve that metadata when it exits.
   registerAgentRunContext(entry.runId, { sessionKey: entry.childSessionKey });
   const routingContext = getAgentRunContext(entry.runId)!;
   const claim = claimAgentRunContext(
@@ -528,7 +521,6 @@ it("preserves queued retention across row values while rejecting replaced reserv
     expect(isSubagentRunQueued(successor)).toBe(true);
     expect(prepared.getExecutionObservation(prepared.runs[0]!)).toMatchObject({ state: "unknown" });
     expect(buildSubagentSessionListReadIndex().countActiveDescendantRuns(parent)).toBe(1);
-    // A previously issued projection cannot borrow the new generation's owner.
     expect(
       buildSubagentRunReadIndexFromRuns({
         runs: new Map([[id, compact]]),
@@ -593,7 +585,6 @@ it("does not keep a recent orphan executor-live after its admitted owner closes"
       admission.close();
     }
   });
-  // The executor closed before the registry observed a terminal lifecycle event.
   expect(entry.execution.endedAt).toBeUndefined();
   expect(getAgentRunContext(entry.runId)).toBeUndefined();
   expect(isSubagentRunLive(entry)).toBe(false);
@@ -611,7 +602,6 @@ it("does not keep a recent orphan executor-live after its admitted owner closes"
 it("settles durable completion debt without reporting a live executor", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(start);
   let entry = await register("history-settlement", false, true);
-  // Restore a terminal result awaiting delivery, then use the real atomic settlement owner.
   await mutateSubagentRuns([entry.runId], (rows) => {
     const draft = structuredClone(rows.get(entry.runId)!);
     draft.execution = {

@@ -1,4 +1,3 @@
-// Sender label tests cover display-label formatting for channel senders.
 import { describe, expect, it } from "vitest";
 import { resolveSenderLabel } from "./sender-label.js";
 

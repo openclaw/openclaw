@@ -120,7 +120,6 @@ async function runDriver(driver: "token" | "webhook", failure?: "identity" | "se
   const execution = import("../../scripts/dev/discord-acp-plain-language-smoke.ts");
   await expect(execution).rejects.toBe(exited);
   expect(vi.getTimerCount()).toBe(0);
-  // Assert after main returns so its API-error handling cannot swallow a mismatch.
   expect(actualRequests).toEqual(expectedRequests);
   return {
     exitCodes: exit.mock.calls.map(([code]) => code),

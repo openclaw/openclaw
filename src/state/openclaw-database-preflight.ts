@@ -12,12 +12,17 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
+import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import {
   AgentDatabaseAdmissionError,
   canIsolateAgentDatabase,
+  classifyAgentDatabaseFailure,
   createAgentDatabaseHeldRefusal,
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
+  isAgentDatabaseCorruptionRefusal,
+  listAgentDatabaseAdmissionRefusals,
+  readAgentDatabaseCorruption,
   recordAgentDatabaseAdmissions,
 } from "./agent-database-admission.js";
 import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
@@ -78,8 +83,14 @@ export { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "./openclaw-state-db.js";
 export { preflightOpenClawStateDatabasePath } from "./openclaw-database-preflight-state-path.js";
 export { OpenClawDatabaseSchemaPreflightError } from "./openclaw-database-preflight.messages.js";
 
-// Public readiness rows stay serializable; their original failures belong to this inspection.
 const indeterminateCauses = new WeakMap<IndeterminateOpenClawDatabase, unknown>();
+const indeterminateAgentIds = new WeakMap<IndeterminateOpenClawDatabase, string>();
+
+export function getIndeterminateAgentDatabaseId(
+  database: IndeterminateOpenClawDatabase,
+): string | undefined {
+  return database.agentId ?? indeterminateAgentIds.get(database);
+}
 
 export function getOpenClawDatabaseReadinessFailure(
   database: IndeterminateOpenClawDatabase,
@@ -87,7 +98,6 @@ export function getOpenClawDatabaseReadinessFailure(
   return indeterminateCauses.get(database);
 }
 
-/** Verify persisted runtime schemas before certifying repair or accepting restart. */
 export async function assertOpenClawDatabasesReady(
   options: OpenClawDatabaseReadinessOptions,
 ): Promise<void> {
@@ -101,8 +111,6 @@ export async function assertOpenClawDatabasesReady(
       ...(options.config
         ? {
             agentAdmissionConfig: options.config,
-            // Inspect candidate owners from preserved snapshots: runtime target
-            // resolution opens custom stores directly and can create WAL sidecars.
             configuredAgentDatabaseTargets: [],
             configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
               options.config,
@@ -112,6 +120,9 @@ export async function assertOpenClawDatabasesReady(
         : {}),
       ...(options.operation === "gateway-startup"
         ? { requireStartupMigrationReadiness: true }
+        : {}),
+      ...(options.operation === "gateway-startup" || options.operation === "gateway-restart"
+        ? { skipCorruptAgentStores: true }
         : {}),
       ...(options.operation === "doctor"
         ? {
@@ -126,16 +137,29 @@ export async function assertOpenClawDatabasesReady(
     options.operation === "doctor" ? "maintenance" : "runtime",
   );
   const failures: unknown[] = [];
-  for (const refusal of schemas.agentRefusals ?? []) {
+  const canary = getAgentDatabaseStartupAdmission()?.updateCanary;
+  const refusals = new Map(
+    [
+      ...(canary ? listAgentDatabaseAdmissionRefusals({ env: options.env }) : []),
+      ...(schemas.agentRefusals ?? []),
+    ].map((refusal) => [[refusal.agentId, ...refusal.paths, refusal.reason].join("\0"), refusal]),
+  );
+  for (const refusal of refusals.values()) {
     if (refusal.code === "agent-database-held") {
       continue;
     }
     const error = new AgentDatabaseAdmissionError(refusal);
+    const corrupt = isAgentDatabaseCorruptionRefusal(refusal);
     if (
       !options.config ||
+      (corrupt &&
+        (canary ||
+          (options.operation !== "gateway-startup" &&
+            !canIsolateAgentDatabase(options.config, refusal.agentId)))) ||
       ((refusal.code === "agent-database-ownership-mismatch" ||
         (options.operation === "gateway-startup" &&
           refusal.code !== "agent-database-inspection-pending")) &&
+        !corrupt &&
         !canIsolateAgentDatabase(options.config, refusal.agentId))
     ) {
       failures.push(error);
@@ -158,7 +182,6 @@ export async function assertOpenClawDatabasesReady(
     );
   }
   if (failures.length > 0) {
-    // A failed read must not hide another required store's proven repair or version refusal.
     throw failures.length === 1
       ? failures[0]
       : new AggregateError(failures, failures.map((error) => formatErrorMessage(error)).join("\n"));
@@ -177,7 +200,6 @@ export async function assertOpenClawDatabasesReady(
   }
 }
 
-/** Read schema headers and optionally verify current schema shape without repairing it. */
 export async function preflightOpenClawDatabaseSchemas(
   inputOptions: OpenClawDatabasePreflightOptions,
   purpose: AgentDeletionJournalPurpose = "maintenance",
@@ -287,12 +309,10 @@ export async function preflightOpenClawDatabaseSchemas(
         registeredDatabases = read.inspection.registeredDatabases ?? [];
         deletionJournal = read.inspection.deletionJournal ?? deletionJournal;
       } else {
-        // Reuse the admitted source: live at startup, private for offline inspection.
         const activeSnapshot = await getActiveOpenClawStateDatabaseReadSnapshotAsync({
           env: options.env,
         });
         const assertStateSource = activeSnapshot ? undefined : assertPreparedStateSchema;
-        // Doctor also requests runtime classification; its child cannot borrow offline custody.
         const liveState =
           purpose === "runtime" &&
           (isLiveStateRead() ||
@@ -318,8 +338,6 @@ export async function preflightOpenClawDatabaseSchemas(
           !options.openStateSchemaReadAdmission
             ? (options.takeStateSchemaReader?.() ?? createAgentSchemaInspectionWorker())
             : undefined;
-        // Online inspection needs one native read transaction, not a payload-sized copy.
-        // Keep it in the child: closing a source here could release this process's writer locks.
         let inspection =
           reader && (inspectSource || liveState)
             ? await reader.inspectState(input, options.signal)
@@ -330,7 +348,6 @@ export async function preflightOpenClawDatabaseSchemas(
               preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,
               allowLiveOwner: options.preserveSourceArtifacts !== false,
               signal: options.signal,
-              // Any failed removal refuses admission; keep its cause for the Bun EBUSY deferral.
               requireCleanup: true,
               reuse: true,
             });
@@ -340,7 +357,6 @@ export async function preflightOpenClawDatabaseSchemas(
           if (reader) {
             inspection = await reader.inspectState(input, options.signal, stateLocation);
           } else {
-            // Boot admission exposes this native handle to its enclosing migration owner.
             stateDatabase = openNodeSqliteDatabase(stateLocation, {
               readOnly: true,
               timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
@@ -391,8 +407,6 @@ export async function preflightOpenClawDatabaseSchemas(
       }
     }
   } catch (error) {
-    // Accepted stop must not turn cancellation or failed cleanup into a
-    // warn-and-continue result that launches the remaining startup runtime.
     const failure = schemaRead.normalizeOpenClawStateSchemaReadError(error, statePath);
     stateInspectionErrors.push(failure);
     if (options.signal?.aborted || options.requireStartupMigrationReadiness) {
@@ -448,11 +462,24 @@ export async function preflightOpenClawDatabaseSchemas(
     }
     return false;
   });
+  const skipCorrupt = options.skipCorruptAgentStores === true;
   const recordInspectionFailure = (
     row: { agentId?: string; path: string },
     inspection: OpenClawDatabaseSchemaPreflight,
     error: unknown,
   ): boolean => {
+    const refused =
+      row.agentId && skipCorrupt
+        ? classifyAgentDatabaseFailure(row.agentId, row.path, error, { env: options.env })
+        : error;
+    if (
+      skipCorrupt &&
+      refused instanceof AgentDatabaseAdmissionError &&
+      isAgentDatabaseCorruptionRefusal(refused.refusal)
+    ) {
+      (inspection.agentRefusals ??= []).push(refused.refusal);
+      return true;
+    }
     if (startup?.recordInspectionFailure(row, inspection, error)) {
       return true;
     }
@@ -482,6 +509,10 @@ export async function preflightOpenClawDatabaseSchemas(
       if (refusalOwner?.reuseRefusal(row, inspection, priorRefusals)) {
         return undefined;
       }
+      const known = skipCorrupt && readAgentDatabaseCorruption(agentPath);
+      if (known && recordInspectionFailure(row, inspection, known)) {
+        return undefined;
+      }
       const { presence } = row;
       if (presence.status === "indeterminate") {
         if (row.holdForDeletionRecovery) {
@@ -500,7 +531,6 @@ export async function preflightOpenClawDatabaseSchemas(
       let agentSnapshot: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
       let readSucceeded = false;
       try {
-        // Preserve SQLite's filesystem traversal through symlink/.. locators.
         const realAgentPath = realpathSync.native(agentPath);
         if (row.agentId === undefined && isRetainedPath(realAgentPath)) {
           return undefined;
@@ -526,10 +556,6 @@ export async function preflightOpenClawDatabaseSchemas(
           requireStartupMigrationReadiness: row.holdForDeletionRecovery
             ? false
             : options.requireStartupMigrationReadiness,
-          deferRuntimeIntegrity:
-            purpose === "runtime" &&
-            options.preserveSourceArtifacts !== true &&
-            scheduling?.canDefer(row),
         };
         schemaInspection ??= await inspectAgentSchemaInPlace(schemaInput, inspectSchema, {
           purpose,
@@ -537,7 +563,6 @@ export async function preflightOpenClawDatabaseSchemas(
           signal: options.signal,
         });
         if (!schemaInspection) {
-          // The parent retains cleanup ownership for the isolated snapshot worker.
           agentSnapshot = await prepareSqliteReadOnlyLocation(realAgentPath, {
             preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,
             allowLiveOwner: options.preserveSourceArtifacts !== false,
@@ -556,7 +581,6 @@ export async function preflightOpenClawDatabaseSchemas(
         }
         readSucceeded = !schemaInspection.failure && !schemaInspection.reason;
         const { version: agentVersion, writerAppVersion, agentSchemaMeta } = schemaInspection;
-        // Runtime readers use the published floor; explicit target/maintenance checks stay strict.
         const agentAdmissionVersion =
           purpose === "runtime" && options.supportedVersions === undefined
             ? (schemaInspection.minReader ?? agentVersion)
@@ -633,10 +657,16 @@ export async function preflightOpenClawDatabaseSchemas(
           }
         }
         recordPreparedSchemaHeader?.(schemaInspection);
-        if (schemaInspection.readReady) {
+        const journalPreparationPending =
+          options.requireStartupMigrationReadiness &&
+          !getDatabaseEngineInput("agent") &&
+          resolvePathJournalPolicy(realAgentPath) === "rollback";
+        if (schemaInspection.readReady && !journalPreparationPending) {
           (inspection.readReadyAgentPaths ??= []).push(realAgentPath);
         }
-        return schemaInspection.preparationPending ? "defer" : undefined;
+        return schemaInspection.preparationPending || journalPreparationPending
+          ? "defer"
+          : undefined;
       } catch (error) {
         if (options.signal?.aborted) {
           throw error;
@@ -657,6 +687,9 @@ export async function preflightOpenClawDatabaseSchemas(
           reason: formatErrorMessage(error),
         };
         indeterminateCauses.set(failure, error);
+        if (row.agentId) {
+          indeterminateAgentIds.set(failure, row.agentId);
+        }
         inspection.indeterminate.push(failure);
       } finally {
         if (agentSnapshot) {

@@ -12,7 +12,6 @@ export const getMemorySearchManagerMock: Mock<
 
 export const getMemoryProviderMock = vi.fn();
 
-/** The native provider runtime a test reports as already loaded, if any. */
 export const getMemoryProviderRuntimeMock = vi.fn<() => { open: () => unknown } | undefined>(
   () => undefined,
 );
@@ -22,7 +21,6 @@ export const resolveMemorySearchConfigMock = vi.fn(() => ({
   sync: { sessions: { postCompactionForce: true } },
 }));
 
-/** Restores the memory runtime mocks shared by compact hook tests. */
 export function resetCompactMemoryMocks(): void {
   getMemorySearchManagerMock.mockReset();
   getMemorySearchManagerMock.mockResolvedValue({

@@ -76,7 +76,9 @@ function UploadLayer(props: { state: TerminalPanelViewState }) {
             >
               <span
                 class="tp-upload-progress__fill"
-                style={{ width: `${(current().completed / current().total) * 100}%` }}
+                style={{
+                  transform: `translateX(${(current().completed / current().total - 1) * 100}%)`,
+                }}
               />
               <Show when={current().state === "uploading"}>
                 <span class="tp-upload-progress__activity" />
@@ -176,6 +178,55 @@ function TerminalComposer(props: { state: TerminalPanelViewState }) {
 
 export function TerminalPanelView(props: { view: () => TerminalPanelViewState }) {
   const tabFocus = createTabFocus();
+  const replayTab = createMemo(() => {
+    const tab = props.view().activeTab;
+    return tab?.status === "exited" ? tab : undefined;
+  });
+  let gesture: { tabId: string; x: number; y: number; scrolling: boolean } | undefined;
+
+  function startReplayTouch(event: TouchEvent) {
+    const tab = replayTab();
+    const touch = event.touches.item(0);
+    gesture =
+      tab &&
+      event.target instanceof Node &&
+      tab.host.contains(event.target) &&
+      event.touches.length === 1 &&
+      touch
+        ? { tabId: tab.id, x: touch.clientX, y: touch.clientY, scrolling: false }
+        : undefined;
+  }
+
+  function moveReplayTouch(event: TouchEvent) {
+    const tab = replayTab();
+    const touch = event.touches.item(0);
+    if (!gesture || !tab || gesture.tabId !== tab.id || event.touches.length !== 1 || !touch) {
+      gesture = undefined;
+      return;
+    }
+    const delta = gesture.y - touch.clientY;
+    if (!gesture.scrolling) {
+      if (Math.abs(delta) < Math.max(8, Math.abs(gesture.x - touch.clientX))) {
+        return;
+      }
+      gesture.scrolling = true;
+    }
+    const terminal = tab.controller.terminal;
+    const lineHeight = terminal.renderer?.getMetrics().height;
+    if (!lineHeight) {
+      return;
+    }
+    const lines = Math.trunc(delta / lineHeight);
+    if (lines) {
+      terminal.scrollLines(lines);
+      gesture.y -= lines * lineHeight;
+    }
+  }
+
+  function finishReplayTouch() {
+    gesture = undefined;
+  }
+
   const idPrefix = `terminal-${generateUUID()}`;
   const viewportId = `${idPrefix}-panel`;
   const dialogId = `${idPrefix}-session-picker-dialog`;
@@ -262,7 +313,10 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             ref={(element) => props.view().viewportRef(element)}
             class={[
               "tp-viewport",
-              { "tp-viewport--covered": props.view().embedded && props.view().picker.open() },
+              {
+                "tp-viewport--covered": props.view().embedded && props.view().picker.open(),
+                "tp-viewport--replay": Boolean(replayTab()),
+              },
             ]}
             inert={props.view().embedded && props.view().picker.open()}
             aria-disabled={props.view().connected ? "false" : "true"}
@@ -274,6 +328,10 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
                 : undefined
             }
             aria-label={props.view().hosted ? t("terminal.title") : undefined}
+            onTouchStart={startReplayTouch}
+            onTouchMove={moveReplayTouch}
+            onTouchEnd={finishReplayTouch}
+            onTouchCancel={finishReplayTouch}
             onDragEnter={(event: DragEvent) => props.view().upload.handleDragEnter(event)}
             onDragOver={(event: DragEvent) => props.view().upload.handleDragOver(event)}
             onDragLeave={(event: DragEvent) => props.view().upload.handleDragLeave(event)}

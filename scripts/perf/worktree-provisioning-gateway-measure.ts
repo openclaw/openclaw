@@ -1,43 +1,3 @@
-/**
- * Native provisioning through an isolated built Gateway, never an existing server.
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-provisioning-gateway-measure.ts
- *   --repo <task-owned-public-clone> --output <new-dir> [--entry dist/entry.js] [--samples 5]
- * The clone must already contain the desired .worktreeinclude fixture. Run the
- * same repository and sample count for each built revision. Fresh destinations;
- * one warmup excluded. RPC wall time includes admission, checkout and provisioning.
- * Gateway logs retain the owner's inclusive preparation phases. Git Trace2 logs
- * distinguish native command costs. Cleanup runs outside the measured interval.
- * Acceptance: identical selected files, fewer unused source inspections, lower
- * owner CPU/allocation without a material provisioning latency regression.
- * Five-sample p95 is descriptive, not a tail gate. No model or whole-Gateway load.
- * --fixture source|included creates a NEW synthetic repository with 62,000 files
- * of 20,000 bytes each. Included mode tracks 12,000 and provisions 50,000 files;
- * neither mode installs dependencies or runs a setup script. --verify-fixture
- * checks every payload after readiness, outside timing. --acceleration enables
- * native source templates. Alternate built --entry revisions in separate runs;
- * --profile cpu|heap records the Gateway itself (heap includes collected objects).
- * --fixture dependencies seeds 65,880 selected dependency files with the literal
- * .env.local, .convex/, node_modules/ include and nested .artifacts dependencies.
- * Guarded-to-batched acceptance: provisionCopy <10s, >=5x owner wall/allocation.
- * Resident-parent follow-up: provisionCopy <10s, >=5x owner wall/parent spawns,
- * no >20% CPU/allocation regression.
- * Compare the first 100 concurrent probes at matched request count; full-window
- * probe tails also remain recorded but span very different preparation durations.
- * --dependency-proof verifies that shape and its creation ledger on later runs;
- * --ledger-snapshot ordinary|exact also verifies the later mode/chunks ledger.
- * --resident-gib 8 retains touched memory only in the Gateway main process and
- * forwards NODE_OPTIONS, LD_PRELOAD and MALLOC_CONF for service-runtime proofs.
- * --advance-commit is only for a disposable synthetic repository. It commits a
- * new tracked marker after warmup and before each measured preparation, exercising
- * warm templates with commit-changed misses. Never pass an operator checkout.
- * --watcher-snapshots <dir> records native watch paths and post-GC main snapshots
- * before churn, with each session/worktree active, and after retirement. The same
- * agent stays live; --watcher-agent-churn separately exercises agent retirement.
- * This adds 1,000 skill reference directories to generated fixtures. Use
- * --session-churn 200 for 1,200 create/delete cycles with the default six passes.
- * Acceptance: after warmup, retired FSWatcher counts stay flat across passes;
- * repeated readers of one root do not create duplicate native registrations.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -498,7 +458,6 @@ try {
       console.log(JSON.stringify({ retained: { id: record.id, path: record.path } }));
       continue;
     }
-    // The task-owned fixture is disposable; snapshot failures remain in the log.
     const worktreePath = record.path;
     const branch = record.branch;
     assert(typeof branch === "string");

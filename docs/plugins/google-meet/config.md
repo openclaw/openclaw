@@ -198,6 +198,8 @@ ElevenLabs for both agent-mode listening and speaking:
 }
 ```
 
+For 8 kHz PCM transcription instead of μ-law, set `audioFormat: "pcm_8000"` and keep `sampleRate: 8000`. This changes what Meet sends to ElevenLabs, not how Chrome captures audio.
+
 The persistent Meet voice comes from `tts.providers.elevenlabs.speakerVoiceId`. Agent replies can also use per-reply `[[tts:speakerVoiceId=... model=eleven_v3]]` directives when TTS model overrides are enabled, but config supplies the fixed default for meetings. On join, logs show `transcriptionProvider=elevenlabs`, and each spoken reply logs `provider=elevenlabs model=eleven_v3 speakerVoiceId=<voiceId>`.
 
 Twilio-only config:

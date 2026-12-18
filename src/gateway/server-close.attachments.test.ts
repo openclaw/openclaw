@@ -80,7 +80,6 @@ it("joins detached request attachment cleanup before shared state closes", async
       observedDrain = waitForDrains().then(() => {
         drained = true;
       });
-      // The empty owner resolves in this microtask; a retained deletion cannot.
       await Promise.resolve();
       expect(drained).toBe(false);
       expect(sharedStateLifecycle.has("open")).toBe(true);

@@ -9,12 +9,8 @@ import {
 import type { RemoteEmbeddingRequestAuth } from "./remote-http.js";
 import { resolveMemorySecretInputString } from "./secret-input.js";
 
-// Builds authenticated remote embedding HTTP clients from agent memory config.
-
-/** Provider id used for remote embedding auth and config lookup. */
 export type RemoteEmbeddingProviderId = string;
 
-/** Attribution headers for native OpenAI embedding calls. */
 function resolveOpenClawAttributionHeaders(): Record<string, string> {
   const version = typeof process !== "undefined" ? process.env.OPENCLAW_VERSION?.trim() : undefined;
   return {
@@ -35,7 +31,6 @@ function normalizeEmbeddingDestinationKey(baseUrl: string): string | undefined {
   return `${parsed.protocol}//${hostname}:${port}${pathname}${parsed.search}`;
 }
 
-/** Whether provider-owned embedding credentials belong to the selected destination. */
 export function embeddingProviderOwnsDestination(params: {
   baseUrl: string;
   providerBaseUrl: string;
@@ -45,7 +40,6 @@ export function embeddingProviderOwnsDestination(params: {
   return baseUrlKey !== undefined && baseUrlKey === providerBaseUrlKey;
 }
 
-/** Append an embedding endpoint without changing its destination-owned query. */
 export function resolveEmbeddingEndpointUrl(baseUrl: string, endpoint: string): string {
   const url = new URL(baseUrl);
   url.pathname = `${url.pathname.replace(/\/+$/u, "")}/${endpoint.replace(/^\/+/, "")}`;
@@ -58,7 +52,6 @@ function resolveEmbeddingHeaders(
 ): Map<string, [string, string]> {
   const resolved = new Map<string, [string, string]>();
   for (const source of sources) {
-    // Retain each source's existing SecretRef and prototype-key handling.
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(source.headers ?? {})) {
       const header = resolveMemorySecretInputString({ value, path: `${source.path}.${name}` });
@@ -73,7 +66,6 @@ function resolveEmbeddingHeaders(
   return resolved;
 }
 
-/** Detect the native OpenAI embeddings API route that accepts attribution headers. */
 function isNativeOpenAIEmbeddingRoute(provider: string, baseUrl: string): boolean {
   return (
     provider === "openai" &&
@@ -81,20 +73,8 @@ function isNativeOpenAIEmbeddingRoute(provider: string, baseUrl: string): boolea
   );
 }
 
-/**
- * The recognized native ChatGPT/Codex subscription route. It serves chat
- * traffic only — it has no embeddings endpoint, so its base URL must never
- * leak into embedding requests. (#165476)
- */
 const NATIVE_CHAT_ONLY_SUBSCRIPTION_BASE_URL = "https://chatgpt.com/backend-api/codex";
 
-/**
- * Whether the provider is pinned to the recognized native chat-only
- * subscription route. The redirect to the adapter default must apply ONLY
- * here: matching on the api mode alone would also redirect custom provider
- * URLs, misattributing their destination-owned credentials (e.g. a custom
- * Authorization header) to the adapter default such as api.openai.com.
- */
 function isNativeChatOnlySubscriptionRoute(
   api: string | undefined,
   baseUrl: string | undefined,
@@ -106,7 +86,6 @@ function isNativeChatOnlySubscriptionRoute(
   );
 }
 
-/** Resolve base URL, bearer headers, header overrides, and SSRF policy for remote embeddings. */
 export async function resolveRemoteEmbeddingBearerClient(params: {
   provider: RemoteEmbeddingProviderId;
   capability?: string;
@@ -125,11 +104,6 @@ export async function resolveRemoteEmbeddingBearerClient(params: {
   });
   const remoteBaseUrl = normalizeOptionalString(remote?.baseUrl);
   const providerConfig = params.options.config.models?.providers?.[params.provider];
-  // A chat-only subscription route has no embeddings endpoint: never inherit
-  // its base URL for embeddings — fall through to the adapter default instead.
-  // The redirect applies ONLY to the recognized native subscription route; a
-  // custom provider URL keeps its own destination (and credentials) even when
-  // the provider uses a chat-only subscription api mode.
   const providerBaseUrl = isNativeChatOnlySubscriptionRoute(
     normalizeOptionalString(providerConfig?.api),
     normalizeOptionalString(providerConfig?.baseUrl),
@@ -182,8 +156,6 @@ export async function resolveRemoteEmbeddingBearerClient(params: {
   if (isNativeOpenAIEmbeddingRoute(params.provider, baseUrl)) {
     entries.push(...Object.entries(resolveOpenClawAttributionHeaders()));
   }
-  // Fetch joins duplicate names; retain only the last source, but preserve its
-  // spelling so ordinary non-secret embedding cache identities stay unchanged.
   const headers = Object.fromEntries(
     new Map(entries.map((entry) => [entry[0].toLowerCase(), entry])).values(),
   );
@@ -206,7 +178,6 @@ export async function resolveRemoteEmbeddingBearerClient(params: {
   };
 }
 
-/** Embedding adapters share inference's endpoint classification and explicit network policy. */
 export function resolveEmbeddingProviderSsrFPolicy(params: {
   provider: string;
   api?: string;

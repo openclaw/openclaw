@@ -6,7 +6,6 @@ import { createLinkFaviconReader, type LinkFaviconFetcher } from "../link-favico
 
 type PanelIconProps = { icon: IconName; iconSvg?: string; class?: string; size?: number };
 
-/** Both panel launchers and tabs share currentColor artwork and the same fallback. */
 export function PanelIcon(props: PanelIconProps) {
   return <PluginSvgIcon {...props} />;
 }
@@ -21,7 +20,7 @@ export function HostedPanelIcon(props: {
   onSettled(() => () => favicons.dispose());
   const favicon = () => {
     props.hostedRevision();
-    if (props.tab.favicon) {
+    if (props.tab.favicon !== undefined) {
       return props.tab.favicon;
     }
     const hostname = props.tab.url ? URL.parse(props.tab.url)?.hostname : "";

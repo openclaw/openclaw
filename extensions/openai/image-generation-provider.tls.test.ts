@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type Server } from "node:https";
 import { TLSSocket, getCACertificates, setDefaultCACertificates } from "node:tls";
-// Prepare lazy SDK imports before starting request deadlines.
 import "openclaw/plugin-sdk/image-generation";
 import "openclaw/plugin-sdk/media-generation-runtime";
 import "openclaw/plugin-sdk/provider-http";
@@ -117,7 +116,6 @@ it.each(["same-origin", "cross-origin", "redirect"])("%s TLS identity", async (r
     path: "/image.png",
     certificate: route === "same-origin",
   });
-  // Undici omits IP SNI on Node and sends the destination IP on Bun.
   const serverNames =
     route === "same-origin" ? [tls.serverName] : [false, new URL(imageOrigin).hostname];
   expect(serverNames).toContain(imageRequest?.serverName);

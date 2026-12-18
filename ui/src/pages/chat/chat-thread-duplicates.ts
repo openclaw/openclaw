@@ -109,8 +109,6 @@ export function prepareMessagesForGrouping(items: ChatItem[]): PreparedChatItem[
       previousSourceKey = null;
       continue;
     }
-    // These facts belong to this grouping pass, after canvas/tool projections
-    // finish changing content. A later build must see fresh message metadata.
     const normalized = normalizeMessage(item.message);
     const prepared = { kind: "message" as const, item, normalized };
     const role = normalizeRoleForGrouping(normalized.role).toLowerCase();
@@ -131,8 +129,6 @@ export function prepareMessagesForGrouping(items: ChatItem[]): PreparedChatItem[
       }
       continue;
     }
-    // Equal text is not message identity. Suppress only a replay of the same
-    // proven source, preserving distinct messages and unidentified transcript rows.
     if (
       sourceKey &&
       previous?.kind === "message" &&

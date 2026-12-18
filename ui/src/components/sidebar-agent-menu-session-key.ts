@@ -10,7 +10,6 @@ import {
   resolveUiDefaultAgentId,
 } from "../lib/sessions/session-key.ts";
 
-/** Resolve the destination when the switcher menu is used, not when the chip is displayed. */
 export function resolveAgentMenuSessionKey(input: {
   agentId: string;
   result: SessionsListResult | null;
@@ -18,8 +17,6 @@ export function resolveAgentMenuSessionKey(input: {
   context: ApplicationContext | undefined;
 }): string {
   const normalized = normalizeAgentId(input.agentId);
-  // Unprefixed keys belong to the system default agent. Keeping them for
-  // another agent would resume the wrong conversation with the raw key.
   const visible = filterVisibleSessionRows(input.result?.sessions ?? [], {
     agentId: normalized,
     defaultAgentId: resolveUiDefaultAgentId({

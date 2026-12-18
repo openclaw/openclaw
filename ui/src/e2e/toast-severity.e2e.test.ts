@@ -64,7 +64,6 @@ suite.define(() => {
           const row = page.locator('.sidebar-recent-session[data-session-key="' + otherKey + '"]');
           await expect.poll(() => row.count()).toBe(1);
           for (const failed of [false, true]) {
-            // Copy transport is the external boundary; the real menu and toast owner stay mounted.
             await page.evaluate((deny) => {
               Object.defineProperty(navigator, "clipboard", {
                 configurable: true,

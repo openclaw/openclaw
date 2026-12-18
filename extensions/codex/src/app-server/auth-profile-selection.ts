@@ -1,4 +1,3 @@
-// Bind one auth selection policy to either the host runtime or the cold SDK entrypoint.
 import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -55,7 +54,6 @@ export function createCodexAuthProfileSelection({
     return resolveCodexAppServerAuthProfileId({ ...params, store });
   }
 
-  /** Retain current selection authority through the guarded external effect. */
   async function withCodexAppServerAuthProfileIdAtEffect<T>(
     params: CodexAppServerAuthProfileLookup,
     consume: (reader: { read(): Promise<string | undefined>; assertCurrent(): void }) => Promise<T>,

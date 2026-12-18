@@ -25,6 +25,7 @@ export function SessionPicker(props: {
   params: NewSessionPlaceControlsOptions;
   children: JSX.Element;
   lazy?: boolean;
+  fallbackNotice?: JSX.Element;
   onBeforeShow?: (event: Event) => void;
   onAfterHide?: () => void;
   ref?: (handle: PopoverHandle) => void;
@@ -131,14 +132,24 @@ export function SessionPicker(props: {
         <div class="new-session-page__picker-panel">
           <Errored
             fallback={(error, retry) => (
-              <PickerLoadError
-                error={error()}
-                retry={retry}
-                isOpen={() => props.params.place.browser.popoverOpen(props.kind)}
-              />
+              <>
+                <PickerLoadError
+                  error={error()}
+                  retry={retry}
+                  isOpen={() => props.params.place.browser.popoverOpen(props.kind)}
+                />
+                {props.fallbackNotice}
+              </>
             )}
           >
-            <Loading fallback={<PickerSkeleton />}>
+            <Loading
+              fallback={
+                <>
+                  <PickerSkeleton />
+                  {props.fallbackNotice}
+                </>
+              }
+            >
               <PickerNavigation value={navigation}>{props.children}</PickerNavigation>
             </Loading>
           </Errored>
@@ -184,7 +195,6 @@ export function createPickerScrollRef(presented: () => boolean, content: () => u
   );
 }
 
-/** Shared geometry for pending controls and pending panel rows. */
 export function PickerSkeleton(props: { tray?: boolean; checkout?: boolean; section?: string }) {
   return (
     <div

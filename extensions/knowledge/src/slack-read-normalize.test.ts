@@ -16,7 +16,6 @@ const run = (script: string, args: string[]) =>
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-// A history page, a later page that reads the root again after an edit, and the thread's replies.
 const history = {
   ok: true,
   channelId: "C1",
@@ -111,7 +110,6 @@ it("normalizes saved Slack read results into chat JSONL the transcript and manif
     attachments: "F1",
   });
 
-  // The same reads in another order give the same bytes.
   await writeFile(file("history.json"), JSON.stringify([replies, history]));
   await writeFile(file("pages.jsonl"), JSON.stringify(edited));
   normalize(file("again.jsonl"));
@@ -159,7 +157,6 @@ it("names mentioned users from the read without changing the message or its hash
   const dir = tempDirs.make("slack-read-mentions-");
   const file = (name: string) => path.join(dir, name);
   const message = { ts: "1790000100.000200", user: "U2", text: "<@U7> and <@U8|old> please look" };
-  // A thread root and a reply two days later, which quotes its root.
   const root = {
     ts: "1790000300.000300",
     user: "U2",
@@ -203,9 +200,7 @@ it("names mentioned users from the read without changing the message or its hash
     "slack:T1/C1",
   ]);
   const day = await readFile(path.join(file("transcript"), "2026-09-21.txt"), "utf8");
-  // A user no read named keeps Slack's mention.
   expect(day).toContain("14:15 U2: @Cy and <@U8|old> please look");
-  // Thread names and reply quotes name mentioned users too.
   const later = await readFile(path.join(file("transcript"), "2026-09-23.txt"), "utf8");
   expect(later).toContain("## Thread: @Cy costs");
   expect(later).toContain('↩ U2 2026-09-21 14:18 "@Cy costs": done');
@@ -306,7 +301,6 @@ it("names an author whose own lookup failed from a later read's mention", async 
 it("keeps an unchanged reply's hash whether or not its root was read, and changes it on an edit", async () => {
   const dir = tempDirs.make("slack-read-normalize-");
   const file = (name: string) => path.join(dir, name);
-  // Normalize the reads, snapshot them, and return the manifest path.
   const snapshot = async (name: string, reads: unknown[]) => {
     await writeFile(file(`${name}.json`), JSON.stringify(reads));
     const args = ["--team", "T1", "--channel", "C1", "--input", file(`${name}.json`)];
@@ -329,8 +323,6 @@ it("keeps an unchanged reply's hash whether or not its root was read, and change
     return file(`${name}.manifest.jsonl.gz`);
   };
   const first = await snapshot("first", [history, replies]);
-  // A later run re-reads only the thread (its root is outside the history read), and the root
-  // gained a reply count; the root text itself is edited.
   const later = await snapshot("later", [
     { ...replies, messages: [{ ...replies.messages[0], username: "Deploy Bot" }] },
     { ...edited, messages: [{ ...edited.messages[0], reply_count: 2 }] },

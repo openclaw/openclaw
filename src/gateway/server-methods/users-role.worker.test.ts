@@ -90,7 +90,6 @@ function profileClient(
   };
 }
 
-// Demoting yourself out of operator.admin is refused, so the self case moves between admin roles.
 it.each(["failed delivery", "self role change"] as const)(
   "retires role policy and connections through %s",
   async (scenario) => {
@@ -165,7 +164,6 @@ it.each(["failed delivery", "self role change"] as const)(
       );
       expect(self ? clientClose : targetClose).toHaveBeenCalledOnce();
       expect(self ? targetClose : clientClose).not.toHaveBeenCalled();
-      // A committed role is history even when its RPC result could not be delivered.
       expect((await listSystemChanges({})).entries).toEqual([
         expect.objectContaining({
           kind: "operation",
@@ -269,7 +267,6 @@ it("lists committed role assignments, not refused or unchanged ones, in change h
     const setRole = (id: string, profileId: string, role: string | null) =>
       request(id, "users.setRole", { profileId, role });
 
-    // A quoted role name stays unambiguous in the summary.
     const role = 'night "ops"';
     expect(await setRole("assign", target.id, role)).toMatchObject({ ok: true });
     expect(await setRole("repeat", target.id, role)).toMatchObject({ ok: true });

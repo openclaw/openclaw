@@ -8,21 +8,6 @@ export type CodexRouteHit = {
   canonicalModel: string;
 };
 
-export type CompactionOverrideKey = "model" | "provider";
-
-export type UnsupportedCodexCompactionOverride = {
-  path: string;
-  key: CompactionOverrideKey;
-  value: string;
-};
-
-export type LegacyLosslessCompactionConfig = {
-  providerPath: string;
-  providerValue: string;
-  modelPath?: string;
-  modelValue?: string;
-};
-
 export type CodexRuntimeRouteHit = {
   path: string;
   modelRef: string;
@@ -31,17 +16,13 @@ export type CodexRuntimeRouteHit = {
 };
 
 export type DisabledCodexPluginRouteIssue = Omit<CodexRuntimeRouteHit, "agentId"> & {
-  /** True when explicit plugin policy blocks auto-enabling the Codex plugin. */
   repairBlocked: boolean;
 };
-
-export type SharedDefaultCompactionOverrideConsumers = Record<CompactionOverrideKey, boolean>;
 
 export type ConfigRouteRepairResult = {
   cfg: OpenClawConfig;
   changes: CodexRouteHit[];
   runtimePolicyChanges: string[];
-  unsupportedCompactionChanges: string[];
 };
 
 export type CodexSessionRouteRepairSummary = {

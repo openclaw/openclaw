@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
-// Reset preloaded helpers and mock both import forms; a namespace spy cannot rebind them.
 const fault = vi.hoisted(() => {
   vi.resetModules();
   return {
@@ -17,7 +16,6 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const chmodSync: typeof actual.chmodSync = (target, mode) => {
     if (fault.removeSuffix && String(target).endsWith(fault.removeSuffix)) {
-      // Remove the file after existsSync reaches chmod to reproduce the exact race.
       actual.unlinkSync(String(target));
     }
     const isProbe = String(target).includes(".openclaw-chmod-probe-");
@@ -126,7 +124,6 @@ it.each(["-wal", ""])("handles a database file vanishing before chmod (suffix=%s
     expect(fs.existsSync(target)).toBe(false);
     expect(openOpenClawStateDatabase(options).db.isOpen).toBe(true);
   } else {
-    // Losing the main file must not silently create an empty replacement.
     expect(() => openOpenClawStateDatabase(options)).toThrow(/ENOENT/);
   }
 });

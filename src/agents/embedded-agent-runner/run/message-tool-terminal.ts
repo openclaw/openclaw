@@ -45,12 +45,6 @@ function argsRecordForToolCall(context: AfterToolCallContext): Record<string, un
   return asOptionalRecord(context.args) ?? asOptionalRecord(context.toolCall.arguments) ?? {};
 }
 
-/**
- * Admits a complete batch of direct tool-authored replies from the finalized
- * message results, after message_end extensions and persistence have settled.
- * Any failed or unhandled sibling leaves the entire batch with the model; no
- * partial reply is queued that could hide the continuation or its failure.
- */
 export function installToolAuthoredSourceReplyTerminalHook(params: {
   agent: Agent;
   sourceReplyCapableToolNames?: ReadonlySet<string>;
@@ -111,13 +105,11 @@ export function installMessageToolTerminalHook(
     agent: Agent;
     onDeliveredSourceReply?: () => void;
     progressCardRefreshOperation?: ReplyOperation;
+    isOptionalSettleWake?: () => boolean;
   },
 ): void {
   const finalReplyInputs = new Set<object>();
-  // Per input: a steered or queued input must deliver its own reply before its yield ends it.
   const deliveredReplyInputs = new WeakSet<object>();
-  // Inputs that ran a tool and have no final reply yet. A final reply completes its own
-  // input first, else the oldest open one; the run ends on it only when none stay open.
   const openInputs = new Set<object>();
   const answeredInputs = new WeakSet<object>();
   const completeInput = (input: object): boolean => {
@@ -130,7 +122,6 @@ export function installMessageToolTerminalHook(
   };
   const nestedCompletion = createSourceReplyBatchCompletion();
   const previousCompletion = getInternalToolTurnCompletion(params.agent);
-  // Let sibling tools settle, then finish without another model request.
   setInternalToolTurnCompletion(params.agent, (context) => {
     const directFinal = finalReplyInputs.has(context.inputScope);
     const batch = nestedCompletion.complete(context.toolResults, directFinal, context.inputScope);
@@ -145,7 +136,6 @@ export function installMessageToolTerminalHook(
         params.progressCardRefreshOperation &&
         markOriginalSourceReplyDelivered(params.progressCardRefreshOperation)) ||
       batch.delivered;
-    // A nested final send ends the run under the same open-input rule as a direct one.
     return (
       previousCompletion?.(context) === true ||
       (completed && (directFinal || completeInput(context.inputScope)))
@@ -157,11 +147,13 @@ export function installMessageToolTerminalHook(
     if (inputScope && !answeredInputs.has(inputScope)) {
       openInputs.add(inputScope);
     }
-    // Capture private cell identity before presentation can replace or reject its result.
     nestedCompletion.observe(context.result);
     const toolName = context.toolCall.name;
     const toolArgs = argsRecordForToolCall(context);
-    const final = resolveMessageToolSourceReplyFinal(toolArgs, params.messageToolFinalByDefault);
+    const final = resolveMessageToolSourceReplyFinal(toolArgs, params.messageToolFinalByDefault, {
+      assistantMessage: context.assistantMessage,
+      toolCallId: context.toolCall.id,
+    });
     const extractionArgs =
       toolName === "message" &&
       params.currentProvider &&
@@ -178,7 +170,6 @@ export function installMessageToolTerminalHook(
         toolName,
         args: toolArgs,
         result: hookResult ?? context.result,
-        // Middleware may retain a delivery summary while redacting its source receipt.
         hookResult: context.result,
         isError: hookResult?.isError ?? context.isError,
         allowExplicitSourceRoute: isDeliveredMessagingToolSendToCurrentSource({
@@ -187,7 +178,6 @@ export function installMessageToolTerminalHook(
           deliveredPayload: context.result,
         }),
       });
-    // Presentation hooks cannot revoke delivery or finality already committed by the tool.
     let delivered = isDelivered();
     let hookResult: AfterToolCallResult | undefined;
     let endsRun = false;
@@ -206,12 +196,11 @@ export function installMessageToolTerminalHook(
         params.onDeliveredSourceReply?.();
       }
     }
-    // The visible reply already went out and an earlier turn's wake resumes this session.
     const endsAfterPendingYield =
       inputScope !== undefined &&
-      deliveredReplyInputs.has(inputScope) &&
       !context.isError &&
-      isResumingAlreadyPendingSessionsYieldResult(toolName, context.result);
+      isResumingAlreadyPendingSessionsYieldResult(toolName, context.result) &&
+      (deliveredReplyInputs.has(inputScope) || params.isOptionalSettleWake?.() === true);
     if (endsAfterPendingYield) {
       finalReplyInputs.add(inputScope);
     }

@@ -272,7 +272,6 @@ export async function verifyManagedCandidateRetirement(
     await startupGate.entered;
     const candidate = fixture.candidates[0]!.registry;
     const instance = pluginInstance(candidate);
-    // Observe each existing deadline: failed startup, service stop, then instance drain.
     await vi.advanceTimersByTimeAsync(5_000);
     expect(instance.disposing).toBe(false);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -294,7 +293,6 @@ export async function verifyManagedCandidateRetirement(
       shuttingDown = fixture.lifetime.stop();
     }
     await vi.advanceTimersByTimeAsync(5_000);
-    // Logical retirement is bounded; the metadata owner still joins physical service cleanup.
     expect(operation.state.value).toBeUndefined();
     expect(logicalRetirement).toBe(true);
     expect(instance.lifecycle.signal.aborted).toBe(true);
@@ -317,7 +315,6 @@ export async function verifyManagedCandidateRetirement(
       expect(queuedStart).not.toHaveBeenCalled();
       expect(fixture.candidates).toHaveLength(1);
     }
-    // Native startup can acquire resources late; its one stop still precedes instance disposal.
     startupGate.release();
     await vi.advanceTimersByTimeAsync(0);
     await alternateRetirement;
@@ -370,7 +367,6 @@ export async function verifyPendingServiceCleanupRetry(
     },
   });
   await fixture.owner.currentServices()?.stop();
-  // Startup publishes its issued handle before awaiting the service promise.
   const startup = startPluginServices({
     registry: fixture.previousRegistry,
     config: fixture.getConfig(),
@@ -615,7 +611,6 @@ export async function verifyPreCommitRetirementOwnership(
       }
     },
   });
-  // A second real registry owner retains the shared boot inventory throughout this cutover.
   await createRecoveryFixture({ abortOnCandidateStart: false });
   const operation = observeSettlement(first.reload());
   const reloading = operation.result;

@@ -510,6 +510,26 @@ describe("createCronExitWatchers", () => {
     }
   });
 
+  it("retries a captured exit on SQLite contention only until its run is reserved", async () => {
+    const busy = Object.assign(new Error("database is locked"), { errcode: 5 });
+    const { watchers, runs, fireOnExit } = setup({
+      reserveExit: vi.fn(async () => {}).mockRejectedValueOnce(busy),
+      fireOnExit: vi.fn<FireOnExit>().mockRejectedValue(busy),
+    });
+    await reconcile(watchers);
+    expectDefined(runs[0], "watched command").deferred.resolve({ exitCode: 17, reason: "exit" });
+    await flush();
+    await clock.wake();
+    await flush();
+    await clock.wake();
+    await flush();
+    expect(fireOnExit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: "job-a" }),
+      expect.objectContaining({ exitCode: 17, reason: "exit" }),
+    );
+    expect(runs).toHaveLength(1);
+  });
+
   it("does NOT fire when reserveExit fails (fail closed to avoid replay)", async () => {
     const {
       supervisor,

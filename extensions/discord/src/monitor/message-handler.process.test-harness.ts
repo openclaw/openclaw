@@ -1,4 +1,3 @@
-// Discord tests cover message handler.process plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type {
   ReplyPayload,
@@ -142,7 +141,8 @@ const discordTargetMocks = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("../send.shared.js", () => ({
+vi.mock("../send.shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../send.shared.js")>()),
   resolveDiscordTargetChannelId: (target: string, opts: unknown) =>
     discordTargetMocks.resolveDiscordTargetChannelId(target, opts),
 }));
@@ -203,6 +203,7 @@ const createDiscordRestClientSpy = vi.hoisted(() =>
     account: { accountId: "default", config: {} },
   })),
 );
+export const targetMocksForTest = discordTargetMocks;
 export const sendMocksForTest = sendMocks;
 export const typingMocksForTest = typingMocks;
 export const dispatchInboundMessageForTest = dispatchInboundMessage;

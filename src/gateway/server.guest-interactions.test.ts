@@ -157,7 +157,6 @@ it("rechecks invited reactions, suggestions, and queued typing over TLS", async 
       }
       await membership("add");
     }
-    // Real readers prove rejected writes left no committed collaboration state.
     expect((await reactions()).reactions[messageId]).toMatchObject([{ emoji: "👍", count: 1 }]);
     expect((await reactions()).reactions[messageId]).toHaveLength(1);
     expect((await suggestions()).suggestions.map(({ text }) => text)).toEqual([
@@ -180,7 +179,6 @@ it("rechecks invited reactions, suggestions, and queued typing over TLS", async 
     let insideThrottle = false;
     let scheduled = 0;
     let releaseTimer: (() => void) | undefined;
-    // Hold only the throttle's native timer; other Gateway timers stay real.
     using cleanup = new DisposableStack();
     cleanup.use(
       vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, milliseconds, ...args) => {
@@ -200,7 +198,6 @@ it("rechecks invited reactions, suggestions, and queued typing over TLS", async 
         try {
           return throttle({
             ...params,
-            // The existing clock input guarantees the second RPC queues.
             now: clock++,
             emit: () => {
               const emitted = params.emit();
@@ -240,7 +237,6 @@ it("rechecks invited reactions, suggestions, and queued typing over TLS", async 
       releaseTimer();
       releaseTimer = undefined;
       expect(emissions).toEqual([true, false]);
-      // Same-socket responses fence preceding event writes.
       await sender.request("sessions.list", { agentId: "main" }, { signal });
       await gateway.client.request("sessions.list", { agentId: "main" }, { signal });
       expect(

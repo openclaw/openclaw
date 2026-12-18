@@ -149,7 +149,9 @@ describe("update triage presentation", () => {
         const recovery = request.mock.calls.at(-1)?.[1];
         expect(recovery?.sessionId).not.toBe(questions()[0]?.sessionId);
         expect(recovery).not.toHaveProperty("message");
-        expect(surface.textContent).toContain("started a fresh session");
+        expect(surface.textContent).toContain(
+          "The diagnostic session expired. Your next message will use a new session.",
+        );
       }
       typeComposerDraft(surface, draft);
     }

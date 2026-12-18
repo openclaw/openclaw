@@ -15,6 +15,7 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
+import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
 import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
@@ -79,10 +80,16 @@ import type {
 } from "./hook-types.js";
 import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
+  KNOWLEDGE_INDEX_REGISTRATION_ID,
+  PROJECT_MEMORY_BUDGET_MS,
+  ProjectMemoryBudget,
+} from "./project-memory-budget.js";
+import {
   type PluginSubagentRequesterContext,
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
 import { projectSessionEndTranscriptContext } from "./session-end-transcript.js";
+import { buildPluginToolMetadataKey } from "./tool-metadata.js";
 export type { VoidHookRunOptions } from "./hook-runner-types.js";
 export { getToolHookMatcherScope } from "./hook-registration-select.js";
 
@@ -224,7 +231,6 @@ export function createHookRunner(
   const stickyTrue = (prev?: boolean, next?: boolean): true | undefined =>
     prev === true || next === true ? true : undefined;
 
-  // Hook list overrides restrict what the run may use, so a malformed list closes it.
   const normalizeHookList = (value: unknown): string[] | undefined => {
     if (value === undefined) {
       return undefined;
@@ -287,7 +293,6 @@ export function createHookRunner(
             toolRestrictions,
           );
     return {
-      // Keep the first defined system prompt so higher-priority hooks win.
       systemPrompt: acc?.systemPrompt ?? next.systemPrompt,
       ...mergeAgentTurnPrepare(acc, next),
       ...(toolsAllow !== undefined ? { toolsAllow } : {}),
@@ -346,7 +351,6 @@ export function createHookRunner(
       ) => { message?: SyncHookMessage; block?: boolean } | PromiseLike<unknown> | void;
       const result = handler({ ...event, message }, ctx);
       if (isPromiseLike(result)) {
-        // Sync-only hooks ignore async results; observe rejections so the global fatal handler cannot crash.
         void Promise.resolve(result).catch(() => undefined);
         const msg =
           `[hooks] ${hookName} handler from ${hook.pluginId} returned a Promise; ` +
@@ -367,7 +371,6 @@ export function createHookRunner(
       if (!nextMessage) {
         return undefined;
       }
-      // Reject non-messages without traversing payloads; the transcript owner validates content.
       if (typeof nextMessage !== "object" || typeof nextMessage.role !== "string") {
         throw new Error("the replacement is not a session message; the original message was kept");
       }
@@ -405,9 +408,6 @@ export function createHookRunner(
     return { message: current };
   };
 
-  /**
-   * All handlers are executed in parallel for performance.
-   */
   async function runVoidHook<K extends PluginHookName>(
     hookName: K,
     event: HookEvent<K>,
@@ -428,8 +428,6 @@ export function createHookRunner(
       getHooksForName(registry, hookName, undefined, matcherToolName),
     );
     const promises = hooks.map(async (hook) => {
-      // A handler a reload refused runs once more as its replacement, with context
-      // projected for that registration rather than the retired one.
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
@@ -459,7 +457,6 @@ export function createHookRunner(
       }
     });
 
-    // Strict lifecycle callers settle every handler's bounded outcome before advancing.
     const failures = (await Promise.allSettled(promises)).flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
     );
@@ -480,15 +477,11 @@ export function createHookRunner(
     (event: HookEvent<K>, ctx: HookContext<K>) =>
       runModifyingHook(hookName, event, ctx, policy);
 
-  // Keep the optional handler scope in host arguments, never in the plugin context.
   const bindClaimingHook = <K extends ClaimingHookName>(
     hookName: K,
     stopOnError?: (ctx: HookContext<K>) => boolean,
   ) => (runClaimingHook<K, HookResult<K>>).bind(undefined, hookName, stopOnError);
 
-  /**
-   * Handlers are executed sequentially in priority order, and results are merged.
-   */
   async function runModifyingHook<K extends PluginHookName>(
     hookName: K,
     event: HookEvent<K>,
@@ -505,14 +498,11 @@ export function createHookRunner(
       return undefined;
     }
 
-    // Snapshot only after registration/authority filtering. Handlers in this dispatch
-    // intentionally share its event, while later dispatches and the caller stay isolated.
-    const dispatchEvent =
-      (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
-      "messages" in event &&
-      Array.isArray(event.messages)
-        ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
-        : event;
+    const assertActive = () => {
+      policy.assertHandlerBoundaryActive?.();
+      readClaimingHookAdmission(ctx)?.assertCurrent?.();
+    };
+    let dispatchEvent: HookEvent<K> | undefined;
 
     logger?.debug?.(`[hooks] running ${hookName} (${selectedHooks.length} handlers, sequential)`);
 
@@ -524,46 +514,69 @@ export function createHookRunner(
     });
     for (const hook of selectedHooks) {
       let shouldStop = false;
-      // A handler a reload refused runs once more as its replacement, after the
-      // same boundary and admission checks as any other handler.
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
-        policy.assertHandlerBoundaryActive?.();
-        readClaimingHookAdmission(ctx)?.assertCurrent?.();
+        assertActive();
+        const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
+        if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
+          handleHookError({
+            hookName,
+            pluginId: current.pluginId,
+            error: `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
+          });
+          assertActive();
+          continue;
+        }
+        dispatchEvent ??=
+          (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
+          "messages" in event &&
+          Array.isArray(event.messages)
+            ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
+            : event;
         try {
           const handlerEvent = policy.eventForHandler
             ? policy.eventForHandler(dispatchEvent, result)
             : policy.isolateEventPerHandler
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
-          const invocation = hookName === "before_prompt_build" ? { active: true } : undefined;
-          const handlerContext = invocation
-            ? {
-                ...ctx,
-                hookInvocation: Object.freeze({
-                  assertActive() {
-                    if (!invocation.active) {
-                      throw new Error("prompt hook invocation is no longer active");
-                    }
-                  },
-                }),
-              }
-            : ctx;
+          const invocation = hookName === "before_prompt_build" ? new AbortController() : undefined;
+          const handlerContext = (cacheOnly = false) =>
+            invocation
+              ? {
+                  ...ctx,
+                  hookInvocation: Object.freeze({
+                    ...(cacheOnly ? { cacheOnly } : {}),
+                    signal: invocation.signal,
+                    assertActive() {
+                      invocation.signal.throwIfAborted();
+                    },
+                  }),
+                }
+              : ctx;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
-                handlerEvent,
-                projectHookTurnTaint(hookName, handlerContext),
-              ),
-            );
-            outcome = await awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
+            const invoke = (cacheOnly = false) =>
+              selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
+                  handlerEvent,
+                  projectHookTurnTaint(hookName, handlerContext(cacheOnly)),
+                ),
+              );
+            outcome = budget
+              ? await budget.run(async (remainingMs) => {
+                  if (!remainingMs) {
+                    return await withHookTimeout(invoke(true), 1);
+                  }
+                  const timeoutMs = Math.min(
+                    remainingMs,
+                    clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
+                  );
+                  return await withHookTimeout(invoke(), timeoutMs);
+                })
+              : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
-            // Expiry closes this handler even while its work or a later handler continues.
-            if (invocation) {
-              invocation.active = false;
-            }
+            invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
           if (outcome === HOOK_REPLACED) {
             registration = selection.current(hook);
@@ -596,8 +609,7 @@ export function createHookRunner(
           }
           handleHookError({ hookName, pluginId: current.pluginId, error: err });
         }
-        policy.assertHandlerBoundaryActive?.();
-        readClaimingHookAdmission(ctx)?.assertCurrent?.();
+        assertActive();
       }
       if (shouldStop) {
         break;
@@ -607,9 +619,6 @@ export function createHookRunner(
     return result;
   }
 
-  /**
-   * Run a sequential claim hook where the first `{ handled: true }` result wins.
-   */
   async function runClaimingHook<K extends PluginHookName, TResult extends { handled: boolean }>(
     hookName: K,
     stopOnError: ((ctx: HookContext<K>) => boolean) | undefined,
@@ -652,12 +661,9 @@ export function createHookRunner(
     );
     let firstError: string | undefined;
     for (const hook of hooks) {
-      // A handler a reload refused runs once more as its replacement, only after
-      // host admission (including binding ownership) is prepared and checked again.
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
-        // Host admission failures end dispatch; plugin fail-open policy cannot swallow them.
         if (admission?.prepare) {
           await admission.prepare();
         }
@@ -666,22 +672,39 @@ export function createHookRunner(
         let replaced = false;
         try {
           const invokeHandler = async (): Promise<TResult | void> => {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
-                event,
-                ctx,
-              ),
-            );
-            const outcome = await awaitHook(current, promise);
-            replaced = outcome === HOOK_REPLACED;
-            return outcome === HOOK_REPLACED ? undefined : outcome;
+            const reportProgress = "reportProgress" in ctx ? ctx.reportProgress : undefined;
+            let handlerActive = true;
+            const handlerContext =
+              typeof reportProgress === "function"
+                ? {
+                    ...ctx,
+                    reportProgress: (detail?: string) => {
+                      if (handlerActive) {
+                        reportProgress(detail);
+                      }
+                    },
+                  }
+                : ctx;
+            try {
+              const promise = selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
+                  event,
+                  handlerContext,
+                ),
+              );
+              const outcome = await awaitHook(current, promise);
+              replaced = outcome === HOOK_REPLACED;
+              return outcome === HOOK_REPLACED ? undefined : outcome;
+            } finally {
+              // Timed-out work can continue while the chain awaits its next handler.
+              // Retire progress with the host's await, not the underlying promise.
+              handlerActive = false;
+            }
           };
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
         } catch (err) {
           firstError ??= sanitizeHookError(err);
           handleHookError({ hookName, pluginId: current.pluginId, error: err });
-          // An invoked ACP handler may already have started work, including after a timeout.
-          // Only a decline or a reload refusal before invocation permits another runtime.
           if (stopOnError) {
             throw err;
           }
@@ -699,24 +722,30 @@ export function createHookRunner(
     return firstError ? { status: "error", error: firstError } : { status: "declined" };
   }
 
+  const isInitialPromptBuildHook = (registration: PluginHookRegistration<"before_prompt_build">) =>
+    !registration.requiresToolAuthority;
+
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
+    projectMemoryBudget = new ProjectMemoryBudget(),
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: (registration) => registration.requiresToolAuthority !== true,
+      includeRegistration: isInitialPromptBuildHook,
+      projectMemoryBudget,
     });
   }
 
-  /** Runs context enrichment only after the host has finalized the turn's tool surface. */
   async function runAuthorizedPromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
     params: {
       toolAuthorityFingerprint: string;
       activeToolNames: readonly string[];
+      pluginToolRoutes?: ReadonlyMap<string, PluginHookToolRoute>;
       assertHostActive: () => void;
+      projectMemoryBudget?: ProjectMemoryBudget;
     },
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     const sourceFingerprint = params.toolAuthorityFingerprint.trim();
@@ -739,10 +768,28 @@ export function createHookRunner(
         .update(sourceFingerprint)
         .update("\0")
         .update(activeToolNames.join("\0"))
+        .update(
+          params.pluginToolRoutes?.size
+            ? "\0" +
+                JSON.stringify(
+                  [...params.pluginToolRoutes].toSorted(([left], [right]) =>
+                    left.localeCompare(right, "en"),
+                  ),
+                )
+            : "",
+        )
         .digest("hex"),
       allows(toolName: string): boolean {
         assertActive();
         return activeToolNameSet.has(normalizeToolPolicyName(toolName));
+      },
+      routeForPluginTool(pluginId: string, toolName: string) {
+        assertActive();
+        const name = normalizeToolPolicyName(toolName);
+        const route = activeToolNameSet.has(name)
+          ? params.pluginToolRoutes?.get(buildPluginToolMetadataKey(pluginId, name))
+          : undefined;
+        return typeof route === "object" ? Object.freeze(route) : route;
       },
       list(): readonly string[] {
         assertActive();
@@ -757,8 +804,9 @@ export function createHookRunner(
         { ...ctx, toolAuthority: authority },
         {
           mergeResults: mergeAgentTurnPrepare,
-          includeRegistration: (registration) => registration.requiresToolAuthority === true,
+          includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),
           assertHandlerBoundaryActive: assertActive,
+          projectMemoryBudget: params.projectMemoryBudget ?? new ProjectMemoryBudget(),
         },
       );
       if (!result) {
@@ -832,7 +880,6 @@ export function createHookRunner(
     );
   }
 
-  /** After session preparation, the first block wins; void handlers allow inference. */
   async function runBeforeAgentRun(
     event: PluginHookBeforeAgentRunEvent,
     ctx: PluginHookAgentContext,
@@ -877,8 +924,6 @@ export function createHookRunner(
       event,
       ctx,
       {
-        // A plugin may mutate its local event, but direct writes must not alter
-        // the caller's params or the event observed by another plugin.
         isolateEventPerHandler: true,
         mergeResults: (acc, next, reg) => {
           if (acc?.block === true) {
@@ -889,8 +934,6 @@ export function createHookRunner(
           if (approvalAlreadyRequested) {
             params = acc?.params;
           } else if (next.requireApproval && params !== undefined) {
-            // Approval covers one detached snapshot. Later hooks may still
-            // block, but they cannot change what the operator reviewed.
             params = cloneHookIsolationValue("before_tool_call", params);
           }
           return {
@@ -931,7 +974,6 @@ export function createHookRunner(
     );
   }
 
-  /** Transcript hooks stay synchronous and pass each replacement to the next handler. */
   function runToolResultPersist(
     event: PluginHookToolResultPersistEvent,
     ctx: PluginHookToolResultPersistContext,
@@ -940,7 +982,6 @@ export function createHookRunner(
     return result ? { message: result.message } : undefined;
   }
 
-  /** A blocked transcript write stops the chain; otherwise publish only a changed message. */
   function runBeforeMessageWrite(
     event: PluginHookBeforeMessageWriteEvent,
     ctx: { agentId?: string; sessionKey?: string },
@@ -965,7 +1006,6 @@ export function createHookRunner(
   return {
     runBeforeModelResolve: bindModifyingHook("before_model_resolve", {
       mergeResults: (acc, next) => ({
-        // Keep the first defined override so higher-priority hooks win, including [].
         modelOverride: acc?.modelOverride ?? next.modelOverride,
         providerOverride: acc?.providerOverride ?? next.providerOverride,
         fallbacksOverride: acc?.fallbacksOverride ?? normalizeHookList(next.fallbacksOverride),
@@ -975,12 +1015,18 @@ export function createHookRunner(
       mergeResults: mergeAgentTurnPrepare,
     }),
     runBeforePromptBuild,
+    hasBeforePromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+      getHooksForName(registry, "before_prompt_build", ctx).some(isInitialPromptBuildHook),
     runAuthorizedPromptBuild,
-    hasAuthorizedPromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+    hasAuthorizedPromptBuildHooks: (
+      ctx?: Partial<HookContext<"before_prompt_build">>,
+      purpose?: "required-actions",
+    ): boolean =>
       registry.typedHooks.some(
         (hook) =>
           hook.hookName === "before_prompt_build" &&
-          hook.requiresToolAuthority === true &&
+          (hook.requiresToolAuthority === true ||
+            (hook.requiresToolAuthority === "after-prefilter" && purpose !== "required-actions")) &&
           (ctx === undefined || isHookContextEligible(hook, ctx)),
       ),
     runBeforeAgentReply: bindClaimingHook("before_agent_reply"),
@@ -1014,7 +1060,6 @@ export function createHookRunner(
     runBeforeDispatch,
     runReplyDispatch: bindClaimingHook("reply_dispatch", (ctx) => ctx.dispatchKind === "acp"),
     runReplyPayloadSending: bindModifyingHook("reply_payload_sending", {
-      // Handlers see the latest payload without inheriting host-only media trust.
       eventForHandler: (event, result) => ({
         ...event,
         payload: toPluginReplyPayload(result?.payload ?? event.payload),
@@ -1110,4 +1155,3 @@ export type SubagentLifecycleHookRunner = Pick<
   HookRunner,
   "hasHooks" | "runSubagentSpawned" | "runSubagentProgress" | "runSubagentEnded"
 >;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

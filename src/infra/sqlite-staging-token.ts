@@ -26,7 +26,6 @@ export class SqliteStagingRetiredError extends Error {
   }
 }
 
-/** Native transactions fence private staging admission and committed retirement. */
 export function acquireSqliteStagingToken(
   directory: string,
   mode: "create" | "read" | "reclaim",
@@ -36,8 +35,6 @@ export function acquireSqliteStagingToken(
     exclusiveCreate?: boolean;
   } = {},
 ): SqliteStagingToken {
-  // Cancelled work still reclaims, releases or retires private locks instead of
-  // leaving copies behind, but it never mints a new staging owner.
   const settle = withSqliteDatabaseAdmissionSettlement;
   const acquire = () => acquireStagingToken(directory, mode, options);
   const token = mode === "create" ? acquire() : settle(acquire);
@@ -65,8 +62,6 @@ function acquireStagingToken(
   const location = path.join(directory, SQLITE_STAGING_TOKEN_FILES[0]);
   const readIdentity = (pathname: string, kind: "directory" | "file") => {
     const stat = fs.lstatSync(pathname, { bigint: true });
-    // Windows may report zero identities under contention. Read-compatible
-    // identity matching is insufficient authority for destructive retirement.
     if (
       !(kind === "directory" ? stat.isDirectory() : stat.isFile()) ||
       (process.platform === "win32" && (stat.dev === 0n || stat.ino === 0n))
@@ -76,7 +71,6 @@ function acquireStagingToken(
     return stat;
   };
   const directoryIdentity = readIdentity(directory, "directory");
-  // Check sidecars before SQLite may recover or remove a private journal.
   const family = SQLITE_STAGING_TOKEN_FILES.map((file) =>
     fs.lstatSync(path.join(directory, file), { throwIfNoEntry: false }),
   );
@@ -90,11 +84,9 @@ function acquireStagingToken(
     throw new Error("SQLite snapshot token ownership is unknown");
   }
   if (mode === "create" && !existing) {
-    // Snapshot, plugin capture, and backup owners create before publishing their private directory.
     fs.writeFileSync(location, "", { flag: "wx", mode: 0o644 });
   }
   const tokenExists = existing !== undefined || mode === "create";
-  // Legacy readers may supply a parent without a token; fresh owners never recreate a removed inode.
   const existingIdentity = tokenExists ? readIdentity(location, "file") : undefined;
   if (options.expectedIdentity) {
     if (!existingIdentity) {
@@ -110,7 +102,6 @@ function acquireStagingToken(
     ),
   );
   let tokenIdentity: fs.BigIntStats;
-  // This lock primitive needs fixed SQLite commands, not the query-builder graph.
   const read = (sql: string) =>
     executeWithCachedStatement(db, sql, [], (statement) => statement.get());
   let exclusive = mode === "reclaim" || (mode === "create" && options.exclusiveCreate === true);
@@ -144,8 +135,6 @@ function acquireStagingToken(
       return;
     }
     if (retiring) {
-      // Windows handles omit FILE_SHARE_DELETE: commit retirement while fenced,
-      // then close for removal. Late workers reject the committed marker.
       beginRetirement();
       if (!retired) {
         db.exec("PRAGMA user_version=1");
@@ -153,8 +142,6 @@ function acquireStagingToken(
       db.exec("COMMIT");
       retired = true;
     } else if (db.isTransaction) {
-      // Bun can retain statements after close_v2; end the transaction now so
-      // a released worker cannot keep its parent's retirement commit locked.
       db.exec("ROLLBACK");
     }
     db.close();
@@ -172,9 +159,7 @@ function acquireStagingToken(
     } else {
       db.exec("BEGIN");
     }
-    // A private wx-created empty token has the native DELETE journal and zero marker.
-    // Existing tokens need their marker read under the lock; this also pins read custody.
-    if (mode !== "create" || existing) {
+    if (mode !== "create" || existing || exclusive) {
       const journalMode = read("PRAGMA journal_mode");
       if (!isRecord(journalMode) || journalMode.journal_mode !== "delete") {
         throw new Error("SQLite snapshot token journal mode is unknown");

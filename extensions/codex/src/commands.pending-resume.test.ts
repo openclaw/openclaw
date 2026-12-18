@@ -54,7 +54,6 @@ it("restores the deleted thread inference route after manual resume without dist
   const pluginConfig = { appServer: { command: process.execPath, args: ["app-server"] } };
   const values = new Map<string, StoredCodexAppServerBinding>();
   const storedBindings = createCodexAppServerBindingStore(createCodexTestBindingStateStore(values));
-  // The host transaction is a memory adapter; native subscription retirement stays real.
   const bindingStore: CodexAppServerBindingStore = {
     ...storedBindings,
     async withSessionDeletion(identity, assertCurrent, run) {

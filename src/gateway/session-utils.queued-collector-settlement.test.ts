@@ -1,5 +1,5 @@
 import "../agents/subagents/spawn/subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useQueuedCollectorFixture } from "./session-utils.queued-collector.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -88,7 +88,6 @@ it.for(["settled", "rejected", "session replaced"] as const)(
         ),
         signal,
       );
-      // Current-row notices may arrive later; terminal qualification must await cleanup.
       expectUnpublished();
       expect((await readSession()).entry?.lastRunId).toBeUndefined();
       expect(respond).not.toHaveBeenCalled();
@@ -119,7 +118,6 @@ it.for(["settled", "rejected", "session replaced"] as const)(
       expect(stopped.execution.startedAt).toBeUndefined();
       expect(start).not.toHaveBeenCalled();
       expect(respond).toHaveBeenCalledOnce();
-      // An admitted Stop finishes after replacement; cleanup rejection still fails.
       expect(respond.mock.calls[0]?.[0]).toBe(transition !== "rejected");
       if (transition === "settled") {
         expect(stored).toMatchObject({

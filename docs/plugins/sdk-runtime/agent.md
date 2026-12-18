@@ -12,6 +12,18 @@ The agent, session, transcript, and sandbox surfaces of `api.runtime`, plus the 
 
 ## Plugin command runtime helpers
 
+Authenticated commands bound to an admitted conversation may use
+`ctx.runtimeContext.setPermissionModeV1({ permissionMode })`.
+The host binds the requester, exact session ID, and captured lifecycle revision;
+the callback accepts no replacement target or revision. It uses the ordinary Gateway `sessions.patch` authority and
+permission-change owner, including administrator requirements for Full access and
+retirement of a captured native run. The callback expires with the invocation.
+Declare `activeRunSafe: true` on a control command whose handler can run beside
+an active session turn, or use an argument predicate to select only its safe
+subcommands. This lets authorized text invocations reach the same
+control owner as native commands; a result that continues agent work still
+acquires an ordinary turn.
+
 Plugin command handlers receive request-bound capabilities through
 `ctx.runtimeContext`. When the command is bound to a current session,
 `ctx.runtimeContext.compactCurrent()` runs the same manual compaction
@@ -42,6 +54,17 @@ snapshots; OpenClaw owns all persistence and lifecycle coordination.
 
 Opted-in authorized commands may also use [command-scoped native children](/plugins/sdk-runtime/background-work#command-scoped-native-children) through `ctx.runtimeContext?.subagents`.
 
+Commands that declare `requiredScopes: ["operator.pairing"]` can use
+`ctx.runtimeContext?.devicePairingV1` for manual device pairing. Its `list()`,
+`approve(requestId)`, and `reject(requestId)` methods use the Gateway's
+manual-pairing authorization and lifecycle. The host captures the admitted
+scopes and authenticated device identity; callers cannot supply replacements.
+The list is filtered for a non-admin device-token caller, and approval cannot
+grant operator scopes above the caller's ceiling. A verified channel command
+owner retains the existing node-pairing flow with an `operator.pairing` ceiling.
+The capability expires when the command finishes. If it is absent, report that
+manual device pairing is unavailable; do not fall back to raw pairing storage.
+
 ## Auth-profile resolution
 
 The experimental `openclaw/plugin-sdk/agent-runtime` entrypoint exports
@@ -59,6 +82,34 @@ fence that credential generation and require reauthentication. Omitting the
 callback preserves existing behavior. Set `allowProfileFallback: false` when
 the selected profile represents an account boundary that must not rotate to a
 different configured profile.
+
+## Session visibility
+
+`openclaw/plugin-sdk/session-visibility` is a private-local subpath for official
+plugins. Its declarations are not included in the published SDK. Third-party
+plugins should use supported public SDK entrypoints instead of importing this
+subpath.
+
+Official plugins that show session previews to an agent can use
+`createSessionHistoryVisibilityGuard`. Pass the runtime config, admitted
+requester agent and session, and sandbox state. It reuses the core history
+authorization decision without recording filtered rows as direct history
+attempts. Exact stored child lineage and authenticated creator reads remain
+available for eligible sessions. Host-admitted invocation read caps apply before
+scoped shares or ordinary visibility, including the agent-only scope of
+conversation-scribe runs.
+
+For a row selected by a trusted session reader, await `guard.checkRow(row)` and
+inspect `allowed`. Include its physical `agentId`, transcript `sessionId`, and
+canonical `archived` boolean. A scoped share requires `archived: false` and
+authorizes only the shared transcript. Selected row keys are literal. The helper
+does not preload a session roster. Filter denied rows before creating previews
+or caching projections shared with other callers.
+
+The existing `createSessionVisibilityGuard(...).check(sessionKey)` and
+`createSessionVisibilityRowChecker(...).check(row)` contracts remain unchanged.
+Visibility filtering does not replace the session-store operation's existing
+lifetime or mutation checks.
 
 ## Session transcript hydration
 
@@ -133,9 +184,9 @@ when its run-owned commit is published, including corrections that arrive
 after persistence. Separate occurrences need separate identities even when
 their text is identical.
 
-Native harnesses that publish committed assistant rows with
-`publishSessionTranscriptUpdateByIdentity` from
-`openclaw/plugin-sdk/session-transcript-runtime` can include
+Bundled native harnesses that publish committed assistant rows with
+`publishSessionTranscriptUpdateByIdentity` from the private-local
+`openclaw/plugin-sdk/session-transcript-runtime` subpath can include
 `update.assistantItemIds`. These are the exact `assistant` stream item IDs whose
 live display the committed row replaces or supersedes. Capture the IDs before
 awaiting persistence, and publish only after the row commits or an exact
@@ -157,8 +208,8 @@ the Gateway favors preserving unsaved text over guessing which occurrence to hid
 
 ### Channel delivery mirrors
 
-For a settled `channel-final` delivery, `appendAssistantMirrorMessageByIdentity`
-accepts an optional `sourceRunId` from the producing run. Pass it when a queued
+For a settled `channel-final` delivery, the private-local helper
+`appendAssistantMirrorMessageByIdentity` accepts an optional `sourceRunId` from the producing run. Pass it when a queued
 answer can settle after another assistant message has been committed. The helper
 correlates matching text with an uncorrelated assistant occurrence in that run,
 in transcript order, so repeated answers retain distinct identities.
@@ -316,8 +367,10 @@ the group. Other messages, background-result placements, compaction, reset, and
 branch-summary boundaries do. Prompt-update carriers retired by a later system-prefix
 restart, compaction, or reset are omitted; retained runtime-context facts remain available.
 Results follow requested ID order, with duplicates returned once. Missing,
-inactive-branch, non-user, and admission-fenced IDs are omitted. Carriers never
-come from another branch or turn. This is an identity-based read, not a text
+inactive-branch, non-user, and admission-fenced IDs are omitted. The admitted
+current turn itself stays readable by its entry ID, so an engine that imported it
+while compacting mid-turn can restore its metadata; entries after it stay fenced.
+Carriers never come from another branch or turn. This is an identity-based read, not a text
 search or permission to restore compacted messages.
 
 The read uses the existing transcript owner, including memory-only sessions,
@@ -483,6 +536,8 @@ Each `SessionTranscriptMessageEntry` contains:
 
     An explicit `resolveReplyDelivery` always takes precedence. If `onBlockReply` only collects output, updates a preview, or fails before sending, return `"missing"` when the adapter can confirm that no source transport owns a final response; this permits required recovery. Migrate delivery adapters to the observer so they can report actual receipts and uncertain sends. The block callback returns no delivery result, so a generic rejection alone does not authorize recovery. Legacy custody is scoped to the run and assistant-message index, retired for later inputs and on cancellation or completion; blocks without an index apply only to the initial input.
 
+    `toolPolicyCeilingSessionKey` (also on `runCommandFromIngress`) applies that group session's tool policy as an extra limit when the run starts; it only removes tools, and direct-message sessions add none.
+
     The optional `githubPublicationAvailable` input shipped in 2026.9.4 is deprecated and ignored. Remove it from plugin calls: the host checks the current session and Gateway for every attempt. The SDK accepts the old input until a separately announced ordinary stable removal release; it does not grant or disable publication tools.
 
     `resolveCliBackendDispatchEligibility({ provider, model, agentId, authProfileId, config, agentDir, workspaceDir })` shares the embedded runner's CLI-backend dispatch decision (route, the backend's declared `subscriptionAuthDispatch` capability, stored credential mode — honoring an explicitly pinned `authProfileId`) with callers that opt embedded runs into `cliBackendDispatch: "subscription-auth"`. It returns `{ provider }` when the run would execute through the CLI backend and `undefined` when it stays on the direct passthrough, so callers can budget timeouts for the run that will actually execute.
@@ -593,13 +648,43 @@ Each `SessionTranscriptMessageEntry` contains:
 
     The host prepares selected stores off-thread and retains their physical sources through the synchronous `consume(entries)` callback. After the selected stores are prepared, the shared-state worker reads a fresh canonical profile snapshot without reusing resident catalogs or inherited inspection snapshots. Local identity changes invalidate that prepared selection. Final native reads select current session metadata after the last await. Profile and session reads are separate snapshots; an external profile commit after the profile snapshot is not covered by the local identity guard. After awaited preparation, revalidate current configuration, selected groups, exact session IDs, source/currentness checks, and other caller-owned policy inside that callback, then serialize without awaiting. Returning a Promise is rejected; returned metadata carries no authority after the callback. Person selection does not grant viewer access or replace the publishing plugin's explicit filters and safety exclusions. Neither the deprecated `listSessionEntries` nor the metadata-only `listSessionEntriesAsync` provides this person-filtered disclosure contract. See [session store entrypoints](/plugins/sdk-entrypoints#session-persistence).
 
-    `resolveStorePath(...)` and `updateSessionStoreEntry(...)` round out the session helpers: `resolveStorePath` resolves the session store path for a given scope, and `updateSessionStoreEntry({ storePath, sessionKey, update })` patches one entry directly by store path when the caller already knows it.
+    Use `resolveStorePath(...)` to resolve the store for a scope. To update one
+    session, choose one of the [entry patch helpers](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes)
+    from `openclaw/plugin-sdk/session-store-runtime`.
 
-    `loadTranscriptEventsSync(...)` is available for synchronous doctor and repair paths that cannot use the async transcript runtime. It returns raw `SessionStoreTranscriptEvent` records and does not consult runtime `session.store`; pass `storePath` for a non-default store. Normal plugin runtime code should prefer `openclaw/plugin-sdk/session-transcript-runtime`.
+    - When the change depends on the current entry, use
+      `await prepareSessionEntryPatch({ storePath, sessionKey, prepare })`.
+      The helper runs your callback once and commits the patch if the entry is
+      unchanged. Returning `null` skips the write.
+    - When you already have the patch, use
+      `await applySessionEntryPatch({ storePath, sessionKey, patch, expected })`.
+      Pass the expected session ID and lifecycle revision to guard against replacement.
+
+    Both helpers include the commit. Call only one per update and await it before
+    reading back the result.
+
+    For raw transcript events, import `loadTranscriptEvents` from
+    `openclaw/plugin-sdk/session-store-runtime` and call
+    `await loadTranscriptEvents({ agentId, sessionKey, sessionId, storePath })`.
+    Pass `storePath` for a non-default store. This returns the raw event list.
+    Use Gateway history for the conversation a user can see.
+    `loadTranscriptEventsSync` is deprecated.
 
     `formatSqliteSessionFileMarker(...)`, `parseSqliteSessionFileMarker(...)`, and `sqliteSessionFileMarkerMatchesSession(...)` are transitional helpers for code that still receives a legacy field named `sessionFile`. A parsed SQLite marker identifies a live SQLite transcript target; it is not a filesystem path. New APIs should carry typed session identity instead of marker strings.
 
-    For transcript reads and writes, import `openclaw/plugin-sdk/session-transcript-runtime` and use `resolveSessionTranscriptIdentity(...)`, `resolveSessionTranscriptTarget(...)`, `readSessionTranscriptEvents(...)`, `readSessionTranscriptRawDelta(...)`, `readSessionTranscriptVisibleMessageDelta(...)`, `readVisibleSessionTranscriptMessageEntries(...)`, `appendSessionTranscriptMessageByIdentity(...)`, `publishSessionTranscriptUpdateByIdentity(...)`, or `withSessionTranscriptWriteLock(...)` with `{ agentId, sessionKey, sessionId }`. These APIs let plugins identify a transcript, read raw events or visible branch-safe message entries, append messages, publish updates, and run related operations under the same transcript write lock without depending on active transcript file paths. `readVisibleSessionTranscriptMessageEntries(...)` returns ordered read metadata; its `seq` field is not a resumable cursor.
+    **Bundled integrations only.** The transcript helpers below belong to the
+    private-local `openclaw/plugin-sdk/session-transcript-runtime` subpath.
+    External plugins can read events as above or [post a session notice](/plugins/sdk-runtime#background-session-notices)
+    through the host. The private subpath has no public TypeScript declarations.
+
+    Bundled integrations identify a transcript with `{ agentId, sessionKey, sessionId }`.
+    Use `resolveSessionTranscriptIdentity(...)` or `resolveSessionTranscriptTarget(...)`
+    to resolve it. Read events with `readSessionTranscriptEvents(...)` or use
+    `readSessionTranscriptRawDelta(...)` and `readSessionTranscriptVisibleMessageDelta(...)`
+    for incremental reads. The `seq` from `readVisibleSessionTranscriptMessageEntries(...)`
+    orders results and cannot resume a read. For related writes,
+    [await `withSessionTranscriptWrite(...)`](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
+    The older `withSessionTranscriptWriteLock(...)` is deprecated.
 
     For the identity-based operations listed above, an omitted `storePath` selects `session.store` from the supplied `config` when the operation accepts one, otherwise from the current runtime config snapshot. An explicit concrete `storePath` takes precedence; incognito session keys always select isolated in-memory storage. The write lock pins its selected store for callback reads, appends, and queued publication, even if runtime config changes while the callback awaits. Public identities and targets remain pathless. `readLatestAssistantTextByIdentity(...)` and `appendAssistantMirrorMessageByIdentity(...)` use the same store-selection rules.
 

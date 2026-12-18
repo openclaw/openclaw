@@ -1,4 +1,3 @@
-/** Loads bundled channel plugin runtime entries and setup metadata. */
 import path from "node:path";
 import { isVitestRuntimeEnv } from "../infra/env.js";
 import {
@@ -12,7 +11,6 @@ import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 
 export { resolveBundledPluginGeneratedPath as resolveBundledChannelGeneratedPath };
 
-/** Bundled channel plugin metadata used by generators and runtime path resolvers. */
 export type BundledChannelPluginMetadata = {
   dirName: string;
   source: BundledPluginPathPair;
@@ -75,7 +73,6 @@ function readBundledPluginRecords(params?: BundledChannelMetadataRoots) {
   }).plugins;
 }
 
-/** Lists bundled channel plugin metadata from default or caller-provided scan roots. */
 export function listBundledChannelPluginMetadata(
   params?: BundledChannelMetadataRoots,
 ): readonly BundledChannelPluginMetadata[] {
@@ -84,7 +81,6 @@ export function listBundledChannelPluginMetadata(
     .map(toBundledChannelPluginMetadata);
 }
 
-/** Select the last matching channel manifest before projecting its runtime metadata. */
 export function findBundledChannelPluginMetadata(
   id: string,
   params?: BundledChannelMetadataRoots,

@@ -1,3 +1,7 @@
+import {
+  resolveClaudeOpus55ModelIdentity,
+  resolveClaudeSonnet55ModelIdentity,
+} from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ModelDefinitionConfig,
@@ -30,8 +34,6 @@ const OPUS_5_COST = {
   multiRegion: { input: 5.5, output: 27.5, cacheRead: 0.55, cacheWrite: 6.875 },
 } as const;
 
-// Google's current table retains these rates beyond September 1, 2026 (5-minute cache writes).
-// https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing#anthropics-claude-models
 const SONNET_5_COST = {
   global: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
   multiRegion: { input: 2.2, output: 11, cacheRead: 0.22, cacheWrite: 2.75 },
@@ -117,7 +119,6 @@ function buildAnthropicVertexCatalog(region: string) {
     }),
   ];
 }
-/** Resolve a missing runtime row using the same regional inventory as discovery. */
 export function resolveAnthropicVertexDynamicModel(
   modelId: string,
   baseUrl?: string,
@@ -130,7 +131,6 @@ export function resolveAnthropicVertexDynamicModel(
     : undefined;
 }
 
-/** Restore required generation metadata after explicit models replace an implicit row. */
 export function normalizeAnthropicVertexResolvedModel(
   modelId: string,
   model: ProviderRuntimeModel,
@@ -161,11 +161,12 @@ export function normalizeAnthropicVertexResolvedModel(
     (!(fable5 || mythos5) ||
       (model.thinkingLevelMap.off === "low" && model.thinkingLevelMap.minimal === "low"));
   const region = resolveAnthropicVertexClientRegion({ baseUrl: model.baseUrl });
-  const cost = opus5
-    ? resolveClaude5Cost(region, OPUS_5_COST)
-    : sonnet5
-      ? resolveClaude5Cost(region, SONNET_5_COST)
-      : undefined;
+  const cost =
+    opus5 && !resolveClaudeOpus55ModelIdentity(ref)
+      ? resolveClaude5Cost(region, OPUS_5_COST)
+      : sonnet5 && !resolveClaudeSonnet55ModelIdentity(ref)
+        ? resolveClaude5Cost(region, SONNET_5_COST)
+        : undefined;
   const costMatches = !cost || modelCostsEqual(model.cost, cost);
   if (
     model.reasoning &&
@@ -192,8 +193,6 @@ export function normalizeAnthropicVertexResolvedModel(
 
 export function buildAnthropicVertexProvider(params?: {
   env?: NodeJS.ProcessEnv;
-  // Ignored: pricing is time-independent. Retained for the v2026.8.1 public API;
-  // remove only in a breaking API release.
   nowMs?: number;
 }): ModelProviderConfig {
   const region = resolveAnthropicVertexRegion(params?.env);

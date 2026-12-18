@@ -8,7 +8,6 @@ export class SessionGitHubAccessError extends ControlUiGitHubError {
   }
 }
 
-/** Prepared by the host's current operator/session and selected-App admission owners. */
 export type SessionGitHubReadIdentity = ControlUiGitHubPreviewIdentity & {
   host: string;
   apiBaseUrl: string;
@@ -33,7 +32,6 @@ function sessionGitHubRepositoryUrl(identity: SessionGitHubReadIdentity): string
   return `${identity.apiBaseUrl}/repos/${encodeURIComponent(identity.repository.owner)}/${encodeURIComponent(identity.repository.repo)}`;
 }
 
-/** A rename/transfer needs a newly admitted session target, never credential forwarding. */
 export function rejectSessionGitHubRedirect(): never {
   throw new SessionGitHubAccessError("GitHub repository target changed; reopen the session link");
 }

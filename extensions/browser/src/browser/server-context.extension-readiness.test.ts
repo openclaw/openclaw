@@ -48,7 +48,7 @@ function createExtensionProfile() {
       return relay;
     },
   );
-  const socket = { send: vi.fn(), close: vi.fn() };
+  const socket = { bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
   const extension = bridge.attachExtensionSocket(socket);
   return {
     profile: createBrowserRouteContext({ getState: () => state }).forProfile("chrome"),

@@ -142,3 +142,20 @@ it.each([
   await expect(result).rejects.toThrow(error ?? "widget returned an invalid snapshot");
   expect(fetchDocument).not.toHaveBeenCalled();
 });
+
+it("exports a frameless document as HTML and asks to render it again for an image", async () => {
+  const downloads = watchDownloads();
+  const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:loader");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const documentHtml = "<p>Inlined canvas</p>";
+
+  await expect(exportWidget("copy", undefined, "Loader canvas", { documentHtml })).resolves.toBe(
+    "rerender-required",
+  );
+  await expect(
+    exportWidget("download", undefined, "Loader canvas", { documentHtml }),
+  ).resolves.toBe("html");
+
+  expect(createUrl.mock.calls[0]?.[0]).toMatchObject({ size: 21, type: "text/html" });
+  expect(downloads()).toEqual([["blob:loader", "Loader-canvas.html"]]);
+});

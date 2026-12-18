@@ -12,8 +12,6 @@ import { readTargetId } from "./pw-chromium.test-support.js";
 import { closePlaywrightBrowserConnection, getPageForTargetId } from "./pw-session.js";
 import { downloadCurrentDocumentViaPlaywright } from "./pw-tools-core.downloads.js";
 
-// Only source DNS is synthetic. The real policy owner validates its public answer;
-// Chromium maps that test hostname to our loopback fixture, never the public Internet.
 vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/security-runtime")>();
   return {
@@ -116,11 +114,10 @@ describe.skipIf(!isLiveTestEnabled())("uninspectable download policy (real Chrom
     cdpUrl = `http://127.0.0.1:${port}`;
     page = await context.newPage();
     targetId = await readTargetId(page);
-    // Exercise an already-active CDP session, not an unrelated connection-policy refusal.
     await getPageForTargetId({
       cdpUrl,
       targetId,
-      ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
+      cdpPolicy: { dangerouslyAllowPrivateNetwork: true },
     });
   }, 30_000);
 
@@ -146,6 +143,7 @@ describe.skipIf(!isLiveTestEnabled())("uninspectable download policy (real Chrom
   function save(policy?: SsrFPolicy) {
     return downloadCurrentDocumentViaPlaywright({
       cdpUrl,
+      cdpPolicy: {},
       targetId,
       expectedUrl: sourceUrl,
       rootDir: path.join(rootDir, "downloads"),

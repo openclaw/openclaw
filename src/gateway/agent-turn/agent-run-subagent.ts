@@ -1,4 +1,3 @@
-/** Native subagent registration and paused-run adoption precede Gateway acceptance. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveExactSubagentCompletionEvent } from "../../agents/subagents/announce/subagent-announce-handoff.js";
@@ -44,8 +43,6 @@ import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import type { AgentTurnContext, AgentTurnPrincipal } from "./types.js";
 
 export function resolveGatewayPluginSubagentToolPolicy(client: AgentTurnPrincipal | null) {
-  // Plugin-owned additive grants stay internal to the authenticated in-process run.
-  // Public agent params cannot supply them, and normal tool policy still filters them.
   const runtimePluginToolGrant =
     client?.internal?.agentRunTracking === "plugin_subagent" &&
     client.internal.pluginRuntimeOwnerId === client.internal.runtimePluginToolGrant?.pluginId
@@ -151,10 +148,8 @@ export async function prepareGatewaySubagentRun(params: {
   const registerPluginSubagent =
     pluginSubagent && sessionKey
       ? async () => {
-          // Persist the actual execution owner before acknowledging a plugin dispatch.
           try {
             await registerPluginSubagentRunFromGateway({
-              cfg: params.cfg,
               runId: params.runId,
               childSessionKey: sessionKey,
               childAgentId: params.activeSessionAgentId,
@@ -183,7 +178,6 @@ export async function prepareGatewaySubagentRun(params: {
           }
         }
       : undefined;
-  // Operator follow-ups may continue a child; inter-session delivery retains its own owner.
   const reactivateSubagent = Boolean(
     sessionKey &&
     !params.isOneShotModelRun &&
@@ -224,7 +218,6 @@ export function settleUnstartedGatewayParentResume(
   }, "subagents:unstarted-resume");
 }
 
-/** Rejection may settle only the exact physical execution already adopted by this admission. */
 export async function settleUnstartedGatewayFollowup(params: {
   completion: FollowupCompletionOwner | undefined;
   runId: string;
@@ -285,7 +278,6 @@ export async function settleUnstartedGatewayFollowup(params: {
   }
 }
 
-/** A registered subagent run passes its timeout only to the turn admitted for its own session. */
 export function resolveRegisteredSubagentTimeoutSeconds(params: {
   sessionKey?: string;
   agentId?: string;
@@ -298,7 +290,6 @@ export function resolveRegisteredSubagentTimeoutSeconds(params: {
   const authority = registeredRun
     ? resolveSubagentChildAuthority(registeredRun, params.admittedSessionEntry)
     : undefined;
-  // Admission may adopt a replacement; retained rows must match its final identity.
   const inherits =
     registeredRun &&
     (!registeredRun.execution.suppressSessionEffects ||
@@ -324,8 +315,6 @@ export function consumeGatewaySubagentCompletionToolHandoff(
   inputProvenance: InputProvenance | undefined,
   resolvedRuntime: { provider: string; model: string },
 ) {
-  // Replay may retain another scheduling source from the same frozen cohort.
-  // Bind the one-use grant only after transcript admission selects that source.
   const completionEvent = resolveExactSubagentCompletionEvent({
     inputProvenance,
     internalEvents: params.request.internalEvents,

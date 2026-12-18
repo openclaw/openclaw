@@ -19,7 +19,6 @@ afterEach(() => vi.restoreAllMocks());
 
 function fixture() {
   const pathname = path.join(tempDirs.make("sqlite-clean-seal-"), "database.sqlite");
-  // The seal's file-state contract does not require a native SQLite connection.
   fs.writeFileSync(pathname, "synthetic database bytes");
   const stat = () => fs.statSync(pathname, { bigint: true });
   const refusal = vi.fn();

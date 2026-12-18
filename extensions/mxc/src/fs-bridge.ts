@@ -32,10 +32,6 @@ type ResolvedMxcPath = SandboxResolvedPath & {
 };
 
 export class MxcFsBridge implements SandboxFsBridge {
-  // These must be assigned in the constructor body, not as field initializers.
-  // Plugin sources load through jiti, which evaluates field initializers before
-  // it assigns constructor parameter properties, so `this.sandbox` would still
-  // be undefined here and provisioning would crash reading containerWorkdir.
   private readonly defaultContainerRoot: string;
 
   private readonly protectedSkillMounts: readonly MxcFsMount[];

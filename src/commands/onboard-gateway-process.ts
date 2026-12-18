@@ -31,7 +31,6 @@ async function requestOwnedGatewayStop(pid: number | undefined): Promise<boolean
         },
       });
     } catch (error) {
-      // A lost reply may follow acceptance; the targeted request is revalidated by the Gateway.
       if (isGatewayProtocolResponseError(error)) {
         dispatched = false;
       }
@@ -47,7 +46,6 @@ export type OnboardingGatewayProcess = {
   close: () => Promise<void>;
 };
 
-/** Setup keeps its one-shot database role; the child owns Gateway admission and shutdown. */
 export async function startOnboardingGatewayProcess(
   options: { port?: number } = {},
 ): Promise<OnboardingGatewayProcess> {
@@ -62,7 +60,6 @@ export async function startOnboardingGatewayProcess(
     options: {
       cwd: tryProcessCwd() ?? invocation.cwd,
       env: { ...process.env, ...invocation.env, [CLI_RESPAWN_PARENT_ENV]: String(process.pid) },
-      // Terminal Ctrl+C belongs to this parent. IPC retains the CLI's existing parent-loss contract.
       detached,
       stdio: ["ignore", "inherit", "inherit", "ipc"],
       windowsHide: true,
@@ -91,7 +88,6 @@ export async function startOnboardingGatewayProcess(
       );
     }
   });
-  // The foreground handoff awaits this result; classic setup observes readiness separately.
   void wait.catch(() => {});
   let closePromise: Promise<void> | undefined;
   const close = () => {
@@ -109,7 +105,6 @@ export async function startOnboardingGatewayProcess(
     })().finally(() => unregisterGate());
     return closePromise;
   };
-  // Interrupt before the outer CLI gate waits for this foreground command to finish.
   const unregisterGate = registerSignalExitGate(
     completion.then(() => {}),
     () => {

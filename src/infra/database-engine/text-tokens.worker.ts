@@ -8,7 +8,6 @@ import { isPostgresSqlConnection, type EngineConnection } from "../sql-connectio
 import { bindSqliteFullText } from "./sqlite-full-text.js";
 import { buildSqliteMemoryBodyFtsSchema } from "./sqlite-memory-search-fragments.js";
 
-/** Probe native word parsers; current Unicode regexes disagree with unicode61 on newer symbols. */
 export function hasFullTextWordTokens(database: EngineConnection, text: string): boolean {
   if (isPostgresSqlConnection(database)) {
     const result = executeSqliteQueryTakeFirstSync(
@@ -23,9 +22,7 @@ export function hasFullTextWordTokens(database: EngineConnection, text: string):
     );
     return (result?.count ?? 0) > 0;
   }
-  // One bounded query row, never transcript history or the read-only store's schema.
   using probe = openNodeSqliteDatabase(":memory:");
-  // Reuse the native unicode61 schema owner; diacritic folding does not change token presence.
   probe.exec(buildSqliteMemoryBodyFtsSchema({ tableName: "tokens", tokenizer: "unicode61" }));
   const db = getNodeSqliteKysely<{ tokens: { text: string } }>(probe);
   executeSqliteQuerySync(probe, db.insertInto("tokens").values({ text }));

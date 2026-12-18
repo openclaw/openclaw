@@ -24,7 +24,6 @@ export class DoctorHeartbeatMigrationDeferredError extends DoctorMaintenanceRefu
   }
 }
 
-/** Doctor adapts the retired payload; cron's startup owner alone settles the run. */
 export function recoverDoctorHeartbeatRun(params: {
   database: OpenClawStateDatabase;
   storeKey: string;
@@ -42,10 +41,6 @@ export function recoverDoctorHeartbeatRun(params: {
   }
   maintenance.assertAdmission();
   owner.assertCurrent();
-  // Maintenance admission has verified legacy Gateway shutdown and excluded a
-  // current Gateway writer. A persisted marker now belongs to startup recovery.
-  // Notification-dependent recovery may roll back its savepoint. Keep the
-  // original run state for conversion and the Gateway's subsequent recovery.
   const recovered = cloneCronJobForMutation({
     ...job,
     payload:
@@ -73,8 +68,6 @@ export function recoverDoctorHeartbeatRun(params: {
       `Heartbeat migration deferred: automation ${job.id} has a receipt that does not match its running marker. Its job and run were retained.`,
     );
   }
-  // The receipt identifies the run owner even if the job has since changed.
-  // A configured system agent alone is not evidence that a legacy run belonged to it.
   const agentId =
     receipt?.agentId ??
     tryResolveCronJobEffectiveAgentId(job) ??
@@ -120,9 +113,6 @@ export function recoverDoctorHeartbeatRun(params: {
     if (error !== startupRequired) {
       throw error;
     }
-    // Commit conversion with the original marker/history/receipt. The ordinary
-    // payload survives runtime loading, so startup recovers and dispatches the
-    // notification once instead of quarantining a retired heartbeat row.
     createSubsystemLogger("cron").warn(
       `Automation ${job.id} converted; run recovery and its notifications will complete at the next Gateway start.`,
     );

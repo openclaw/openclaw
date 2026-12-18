@@ -1,6 +1,3 @@
-// A scheduled run hands a turn to a busy Claude CLI session. The continuation is
-// captured while the occurrence is live, but queued CLI admission starts after it
-// ended and rechecks the sender's policy independently of the retired request scope.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -36,6 +33,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../agent-tool-availability.js";
 import {
   createClaudeMcpCliBackend,
   testing as cliBackendsTesting,
@@ -105,7 +103,6 @@ describe("CLI preparation for a turn handed off by a scheduled run", () => {
           },
           { make: () => stateDir },
         );
-        // sessions_send captures the receiver's continuation before its queued run starts.
         const senderClient = createSyntheticPluginRuntimeClient({
           authenticatedUserProfile: occurrence.client.authenticatedUserProfile,
           operatorRoleActor: { kind: "operator", profileId: sender.authority.profileId },
@@ -269,9 +266,10 @@ describe("CLI preparation for a scheduled account", () => {
         resolveExecutionArgs: ({ baseArgs }) => [...baseArgs],
         config: createJsonlStdinBackendConfig("selectable-cli"),
       });
+      const refusedFetch = markAgentToolExecutionUnavailable({ name: "web_fetch" }, true);
       const projectTools = vi.fn((_scope: Parameters<typeof resolveMcpLoopbackPolicyTools>[0]) => ({
         agentId: "main",
-        tools: [{ name: "read" }],
+        tools: [{ name: "read" }, refusedFetch],
       }));
       setCliRunnerPrepareTestDeps({ resolveMcpLoopbackPolicyTools: projectTools });
       const scheduledToolPolicy = {

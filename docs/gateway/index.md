@@ -84,24 +84,28 @@ startup stops with guidance to run `openclaw doctor` or
 
 ### Module compile cache
 
-The Gateway main thread runs without Node's on-disk module compile cache. Node
-flushes cached bytecode synchronously, which can stall the event loop during
-startup or shutdown. This trades main-thread cache reuse for responsive lifecycle
-handling. Gateway workers and child processes retain the cache and flush their
-startup and newly loaded database operation modules on their own threads.
+The packaged Gateway main thread normally runs without Node's on-disk module
+compile cache. Node flushes cached bytecode synchronously, which can stall the
+event loop during startup or shutdown. This default trades main-thread cache
+reuse for responsive lifecycle handling. Gateway workers and child processes
+retain the cache and flush startup and newly loaded database operation modules
+on their own threads.
 
-Cache entries live outside the release directory, under the operating system's
-temporary directory by default. Set `NODE_COMPILE_CACHE` to a writable persistent
-root to retain worker caches across host reboots. OpenClaw namespaces that root
-by package version and build identity; each new build starts with its own cache.
-`NODE_DISABLE_COMPILE_CACHE=1` disables caching for the Gateway and its workers.
-An unavailable cache produces a diagnostic and startup continues.
+Worker cache entries live outside the release directory, under the operating
+system's temporary directory by default, namespaced by package version and build
+identity. Keep `NODE_COMPILE_CACHE` unset for a launcher-managed Gateway service;
+see the [update recovery steps](/install/updating#startup-tuning-blocks-updates)
+if earlier tuning added it. `NODE_DISABLE_COMPILE_CACHE=1` disables caching for
+the Gateway and its workers. An unavailable cache produces a diagnostic and
+startup continues.
 
-An inherited active cache requires a startup respawn to leave the main thread
-uncached; platforms with `execve` preserve the serving PID. Node's permission
-model retains an already-active caller cache because it may forbid process
-replacement. One-shot commands keep caching opt-in through `NODE_COMPILE_CACHE`;
-explicit release prewarming still populates the cache. See
+Outside the launcher, an inherited active cache can require a startup respawn to
+leave the main thread uncached; platforms with `execve` preserve the serving PID.
+A launcher-connected process instead keeps its inherited cache to preserve the
+private readiness channel. Node's permission model also retains an already-active
+caller cache when it may forbid replacement. Packaged one-shot CLI commands can
+opt in to a persistent cache through a command-scoped `NODE_COMPILE_CACHE`;
+explicit release prewarming still populates worker caches. See
 [compile-cache environment policy](/help/environment#temporary-compile-cache).
 
 Deployment systems can

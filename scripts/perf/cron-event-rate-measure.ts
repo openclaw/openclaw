@@ -1,17 +1,3 @@
-/**
- * Real built-Gateway cron publication probe; synthetic data, no model calls.
- * node --import ./scripts/tsx.mjs scripts/perf/cron-event-rate-measure.ts \
- *   --entry ./dist/entry.js --output .local/cron-event-rate/base --seconds 60
- * Repeat with the candidate build and a separate output directory. Optional
- * --allocation samples collected objects (run separately from timing passes).
- * Two hundred jobs mix short intervals, hourly/daily cron, and future one-shots;
- * four command jobs and two quiet trigger jobs run every thirty seconds.
- * Six Control UI protocol clients consume runtime projections. Count one
- * client's events as producer-inferred broadcasts and all clients as deliveries.
- * Acceptance: fewer duplicate finished/scheduled facts, identical final client
- * runtime state and successful command runs. This is a bounded cron flow probe,
- * not the full Team-shaped concurrent-turn stress campaign or a browser render.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";

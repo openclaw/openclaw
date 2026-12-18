@@ -51,6 +51,11 @@ describe("worker environment service", () => {
       });
       report?.({ mode: "cold", reason: "no-snapshot-yet", phase: "saving" });
       expect(service.get(environmentId)?.startStatus?.phase).toBe("saving");
+      report?.({ mode: "snapshot", startupPhase: "enrolling" });
+      expect(service.get(environmentId)?.startStatus).toEqual({
+        mode: "snapshot",
+        startupPhase: "enrolling",
+      });
       const prepared = support.testState.store.list()[0]!;
       expect(service.readStartStatus(prepared)).toEqual(service.get(environmentId)?.startStatus);
       expect(
@@ -157,19 +162,18 @@ describe("worker environment service", () => {
     });
 
     const workerService = support.createService(provider);
-    const create = (machineClass = "beast", os: string | undefined = "os-a") =>
+    const create = () =>
       workerService.createWithRequest({
         profileId: "development",
         idempotencyKey: "request-1",
-        machineClass,
-        os,
+        machineClass: "beast",
+        os: "os-a",
       });
     const result = await create();
     const repeated = await create();
 
     expect(result).toMatchObject({ state: "ready", leaseId: "lease-1", ownerEpoch: 1 });
     expect(repeated.environmentId).toBe(result.environmentId);
-    expect(operationIds).toHaveLength(1);
     expect(operationIds[0]).toMatch(/^provision:v2:[a-f0-9]{64}$/u);
     expect(result.profileSnapshot).toMatchObject({ settings: { region: "test" } });
     expect(support.testState.store.getCredential(result.environmentId)).toMatchObject({

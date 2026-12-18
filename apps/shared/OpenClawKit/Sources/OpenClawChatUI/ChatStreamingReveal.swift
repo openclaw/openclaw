@@ -33,14 +33,28 @@ private enum ChatStreamingRevealConstants {
     static let wordInterval: TimeInterval = 0.04
     static let fadeDuration: TimeInterval = 0.12
     static let maximumCatchUpDuration: TimeInterval = 0.4
+}
+
+struct ChatStreamingRevealInput {
     static let maximumFadingWords = 24
+
+    let text: String
+    let trailingWordRanges: [Range<Int>]
+
+    init(_ text: String) {
+        self.text = text
+        self.trailingWordRanges = text.isEmpty
+            ? []
+            : Array(chatStreamingWordRanges(in: text).suffix(Self.maximumFadingWords))
+    }
 }
 
 func step(
     state: ChatStreamingRevealState,
-    newText: String,
+    input: ChatStreamingRevealInput,
     now: TimeInterval) -> ChatStreamingRevealState
 {
+    let newText = input.text
     guard newText.hasPrefix(state.text) else {
         // Rewrites are uncommon and can invalidate every old character range.
         // Reveal the replacement immediately; later appends start a new pace.
@@ -56,9 +70,17 @@ func step(
     let previousWords = Dictionary(uniqueKeysWithValues: state.words
         .filter { $0.deadline > now }
         .map { ($0.characterRange.lowerBound, $0) })
-    let ranges = chatStreamingWordRanges(in: newText)
-        .filter { previousWords[$0.lowerBound] != nil || $0.lowerBound >= oldCharacterCount }
-        .suffix(ChatStreamingRevealConstants.maximumFadingWords)
+    let isEligible: (Range<Int>) -> Bool = { range in
+        previousWords[range.lowerBound] != nil || range.lowerBound >= oldCharacterCount
+    }
+    let limit = ChatStreamingRevealInput.maximumFadingWords
+    var ranges = input.trailingWordRanges.filter(isEligible)
+    if ranges.count < limit,
+       let first = input.trailingWordRanges.first,
+       previousWords.keys.contains(where: { $0 < first.lowerBound })
+    {
+        ranges = Array(chatStreamingWordRanges(in: newText).filter(isEligible).suffix(limit))
+    }
 
     let spacing: TimeInterval
     if ranges.count > 1 {

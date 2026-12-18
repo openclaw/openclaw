@@ -28,7 +28,6 @@ export function getSystemEventStorePath(sessionKey: string, agentId?: string): s
   }
 }
 
-/** Prepare the current owner's path without invoking its synchronous discovery fallback. */
 export function prepareSystemEventStorePath(
   sessionKey: string,
   agentId?: string,
@@ -61,14 +60,12 @@ export function isSystemEventStoreCurrent(
   );
 }
 
-/** A resumed operation must not discover a replacement owner's store on the host. */
 export function captureSystemEventStoreCurrentCheck(sessionKey: string, agentId?: string) {
   const resolve = stores.resolve;
   return (storePath: string | null | undefined) =>
     stores.resolve === resolve && isSystemEventStoreCurrent(sessionKey, storePath, agentId);
 }
 
-/** The accepted Gateway store selection owns retirement; same-store handoff retains its facts. */
 export function publishSystemEventStoreResolver(
   resolve: typeof stores.resolve,
   prepare?: typeof stores.prepare,
@@ -92,7 +89,6 @@ export function recordSystemEventStoreReplaced(): void {
   });
 }
 
-/** Queue identity is scoped without rewriting the caller's persisted session key. */
 export function resolveSystemEventQueueKey(sessionKey: string, agentId?: string): string {
   if (!sessionKey.trim()) {
     throw new Error("system events require a sessionKey");

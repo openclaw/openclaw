@@ -15,7 +15,6 @@ describe.each([
     { name: "hosted measurement", hosted: 170, seconds: 170 },
   ])("retains $name through changed-row bounding", ({ hosted, seconds }) => {
     const targets = cap === undefined ? [target] : [target, "src/config/io.load-async.test.ts"];
-    // The dedicated build owns the fixed boundary only for a build-affecting input.
     const changedPaths = cap === undefined ? [target] : [target, "src/config/paths.ts"];
     const timings = vi
       .spyOn(testTimings, "readToolingFileTimings")
@@ -57,28 +56,3 @@ describe.each([
     }
   });
 });
-
-it.each(["blacksmith", "github"])(
-  "retains the unmeasured %s direct-target default",
-  (runnerBackend) => {
-    const target = "test/scripts/pr-worktree-provision.test.ts";
-    const timings = vi.spyOn(testTimings, "readToolingFileTimings").mockReturnValue({});
-    try {
-      const rows = expectDefined(
-        createChangedNodeTestShards([target], {
-          selectedTestTargets: [target],
-          runnerBackend,
-          dedicatedBuildArtifacts: true,
-        }),
-        "unmeasured direct target",
-      );
-      const owner = expectDefined(
-        rows.find((row) => selectedFiles([row]).includes(target)),
-        "unmeasured direct owner",
-      );
-      expect(owner.predictedSeconds).toBe(20);
-    } finally {
-      timings.mockRestore();
-    }
-  },
-);

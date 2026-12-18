@@ -42,7 +42,6 @@ it("resolves the admitted canonical agent before mandatory placement preparation
   try {
     await expect(
       runEmbeddedAgent({
-        // Public run inputs can omit agentId when the session key already identifies it.
         sessionKey,
         sessionId,
         sessionFile: sessionKey,

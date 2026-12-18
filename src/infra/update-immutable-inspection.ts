@@ -43,7 +43,6 @@ export type ImmutableUpdateCoverage = {
   warnings: string[];
 };
 
-/** Read recorded preparation and live inventory only; never execute candidate code. */
 export async function inspectImmutableUpdateCoverage(params: {
   root: string;
   targetSha?: string;

@@ -88,7 +88,6 @@ export async function advanceUntil(
   return predicate();
 }
 
-// Cover the maximum first-arrival delay, including the shy familiarity tier.
 export async function arrive(element: LobsterPetElement): Promise<void> {
   await advanceUntil(element, () => spritePresent(element), 12_000);
 }

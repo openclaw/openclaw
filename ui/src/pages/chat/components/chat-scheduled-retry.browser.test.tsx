@@ -1,0 +1,201 @@
+import { createSignal } from "solid-js";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { i18n } from "../../../i18n/index.ts";
+import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { flush } from "../../../test-helpers/solid-settle.ts";
+import { makeChatPageHost } from "../chat-pending-inputs.test-support.ts";
+import { ChatNotice } from "./chat-notice-view.tsx";
+import { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
+
+afterEach(() => vi.useRealTimers());
+
+it("formats the retry time in the interface language, like the explanation above it", async () => {
+  const initialLocale = i18n.getLocale();
+  onTestFinished(() => i18n.setLocale(initialLocale));
+  await i18n.setLocale("de");
+  const resetAt = new Date(Date.now() + 86_400_000).setHours(14, 30, 0, 0);
+  const [armedRunId, setArmedRunId] = createSignal<string>();
+  const view = mountSolid(() => (
+    <ChatNotice
+      item={{
+        kind: "notice",
+        key: "failure",
+        label: "",
+        text: "",
+        timestamp: 1,
+        runError: {
+          runId: "failed-run",
+          summary: "Quota exhausted",
+          cause: { provider: "fixture", failoverReason: "rate_limit", rateLimitResetAt: resetAt },
+        },
+      }}
+      recovery={{
+        sessionKey: "agent:main:retry",
+        currentAgentId: "main",
+        failureActionsRunId: "failed-run",
+        onRetryRun: () => {},
+        retryTimer: { runId: armedRunId(), schedule: () => {}, cancel: () => {} },
+      }}
+    />
+  ));
+  const card = () => view.container.querySelector(".chat-run-failure--card");
+  const time = new Date(resetAt).toLocaleTimeString("de", { hour: "numeric", minute: "2-digit" });
+  await expect
+    .poll(() => card()?.querySelector(".chat-run-failure__description")?.textContent)
+    .toContain(time);
+  expect(
+    [...(card()?.querySelectorAll("button") ?? [])].map((button) => button.textContent?.trim()),
+  ).toContainEqual(expect.stringContaining(time));
+  setArmedRunId("failed-run");
+  flush();
+  expect(card()?.querySelector(".chat-run-failure__title")?.textContent).toContain(time);
+});
+
+it("retires a local wait when its scope changes without losing manual retry or the explanation", async () => {
+  const now = Date.now();
+  const [resetAt, setResetAt] = createSignal(now + 120_000);
+  const retry = vi.fn();
+  const [draft, setDraft] = createSignal("");
+  const [snapshot, setSnapshot] = createSignal(0);
+  const [draftRevision, setDraftRevision] = createSignal(0);
+  const [presented, setPresented] = createSignal(true);
+  const [connection, setConnection] = createSignal(1);
+  const [model, setModel] = createSignal("original");
+  const [switching, setSwitching] = createSignal(false);
+  const sessionKey = "agent:main:retry";
+  const state = makeChatPageHost({ requestHandlers: {}, sessionKey, currentSessionId: "session" });
+  state.sessionsResult = {
+    ts: now,
+    path: "sessions",
+    count: 1,
+    defaults: { modelProvider: null, model: null, contextTokens: null },
+    sessions: [
+      {
+        key: sessionKey,
+        kind: "direct",
+        status: "failed",
+        lastRunId: "failed-run",
+        updatedAt: now,
+        get sessionModelRevision() {
+          return model();
+        },
+      },
+    ],
+  };
+  const pendingSwitch = { [sessionKey]: Promise.resolve(true) };
+  Object.defineProperty(state, "chatModelSwitchPromises", {
+    get: () => (switching() ? pendingSwitch : {}),
+  });
+  const view = mountSolid(() => {
+    const timer = createChatPaneRetryTimer(
+      state,
+      () => {
+        snapshot();
+        return state;
+      },
+      () => ({
+        draft: draft(),
+        draftRevision: draftRevision(),
+        ownsComposer: presented(),
+        addingCollaborator: false,
+      }),
+      connection,
+    );
+    return (
+      <ChatNotice
+        item={{
+          kind: "notice",
+          key: "failure",
+          label: "",
+          text: "",
+          timestamp: 1,
+          runError: {
+            runId: "failed-run",
+            summary: "Quota exhausted",
+            cause: {
+              provider: "fixture",
+              failoverReason: "rate_limit",
+              rateLimitResetAt: resetAt(),
+            },
+          },
+        }}
+        recovery={{
+          sessionKey: "agent:main:retry",
+          currentAgentId: "main",
+          failureActionsRunId: "failed-run",
+          onRetryRun: (runId) => {
+            timer.cancel();
+            retry(runId);
+          },
+          retryTimer: switching() ? undefined : timer.retryTimer,
+        }}
+      />
+    );
+  });
+  const card = () => view.container.querySelector(".chat-run-failure--card");
+  await expect
+    .poll(() => card()?.querySelector(".chat-run-failure__description")?.textContent?.trim())
+    .toBeTruthy();
+  expect(card()?.textContent).not.toContain("Quota exhausted");
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const changes: Array<readonly [() => void, () => void]> = [
+    [() => setDraft("edited"), () => setDraft("")],
+    [() => setDraftRevision(1), () => setDraftRevision(2)],
+    [() => setPresented(false), () => setPresented(true)],
+    [() => setConnection(2), () => setConnection(1)],
+    [() => setModel("replacement"), () => setModel("original")],
+    [() => setSwitching(true), () => setSwitching(false)],
+  ];
+  for (const [change, restore] of changes) {
+    vi.setSystemTime(now);
+    view.getByRole("button", { name: /^Try at / }).click();
+    flush();
+    expect(view.getByRole("button", { name: "Cancel" })).not.toBeNull();
+    expect(
+      card()?.querySelector(".chat-run-failure__description")?.textContent?.trim(),
+    ).toBeTruthy();
+    change();
+    flush();
+    restore();
+    flush();
+    expect(view.queryByRole("button", { name: "Cancel" })).toBeNull();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(retry).not.toHaveBeenCalled();
+  }
+  vi.setSystemTime(now);
+  view.getByRole("button", { name: /^Try at / }).click();
+  flush();
+  view.getByRole("button", { name: "Cancel" }).click();
+  flush();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(retry).not.toHaveBeenCalled();
+  vi.setSystemTime(now);
+  const longReset = now + 30 * 24 * 60 * 60 * 1_000;
+  setResetAt(longReset);
+  flush();
+  view.getByRole("button", { name: /^Try at / }).click();
+  flush();
+  await vi.advanceTimersByTimeAsync(2_147_483_647);
+  expect(retry).not.toHaveBeenCalled();
+  expect(view.queryByRole("button", { name: "Cancel" })).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(longReset - Date.now());
+  expect(retry).toHaveBeenCalledExactlyOnceWith("failed-run");
+  retry.mockClear();
+  vi.setSystemTime(now);
+  setResetAt(now + 120_000);
+  flush();
+  view.getByRole("button", { name: /^Try at / }).click();
+  flush();
+  setSnapshot(1);
+  flush();
+  expect(
+    view.queryByRole("button", { name: "Cancel" }),
+    "unchanged pane snapshot must keep an armed retry",
+  ).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(retry).toHaveBeenCalledExactlyOnceWith("failed-run");
+  retry.mockClear();
+  view.getByRole("button", { name: "Try again" }).click();
+  expect(retry).toHaveBeenCalledExactlyOnceWith("failed-run");
+});

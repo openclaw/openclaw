@@ -113,8 +113,6 @@ it("replays the executable prepared button with its original receipt identity, w
     export function inspectActionsArtifactZipWithPolicy() { return new Map([['release-ready.json', Buffer.from(${JSON.stringify(JSON.stringify(ready))})]]); }
   `,
   );
-  // Replace the npm authority boundary, not readiness control flow. Receipt
-  // authentication itself is exercised through the real verifier in the receipt suite.
   write(
     "plugin-npm-prepared-release.mjs",
     `

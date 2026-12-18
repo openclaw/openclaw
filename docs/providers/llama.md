@@ -38,6 +38,20 @@ openclaw onboard --auth-choice llama-app
 Accept the default URL and answer No when asked whether the server requires an
 API key.
 
+If setup identifies Llama on the Gateway computer but finds no usable chat
+model, leave setup open. On that computer, open Llama from the Mac menu bar.
+Review the model size under **Recommended for your Mac** before you select a
+chat model. Selecting a recommendation starts the download. If no recommendation
+appears, choose **Browse models**. On Windows, choose a chat model in Llama.
+
+After the download finishes, choose **Check for models** in OpenClaw. Review
+the model ID and choose **Use** with the model name, or **Cancel**. The CLI
+defaults to **Cancel** at this step. OpenClaw does not start or cancel downloads.
+
+If Llama is still downloading, wait for it to finish before checking again. If
+Llama stops responding, reopen it on the Gateway computer and check again.
+If access is denied, check the server address and API key before restarting setup.
+
 Model references use the `llama-app/` prefix with the model's ID in the app:
 
 ```bash
@@ -66,7 +80,9 @@ in Llama's settings, pass `--custom-base-url http://127.0.0.1:<port>/v1`.
 - **Llama isn't reachable:** open the Llama app. If you changed its port, update
   `models.providers.llama-app.baseUrl` or rerun setup with the new URL.
 - **Context overflow:** increase the model's context size in Llama, then retry.
-- **No models found:** download a chat model in Llama.
+- **Llama is running but setup offers no model:** download a chat model in Llama,
+  then check again in OpenClaw. On macOS, open the Llama menu and choose a chat
+  model under **Recommended for your Mac**. You don't need to load it first.
 
 ## Related
 

@@ -13,7 +13,6 @@ import { validateConfigObjectRaw } from "../../src/config/validation-core.js";
 const MODEL = "anthropic/claude-sonnet-5-5";
 const ROOT = path.resolve("matrix-fixture");
 function currentConfig(config: unknown) {
-  // Exercise the serialized Gateway payload, not a structured clone of undefined properties.
   const serialized = JSON.stringify(config);
   const written = JSON.parse(serialized);
   const validation = validateConfigObjectRaw(written);

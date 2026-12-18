@@ -1,4 +1,3 @@
-/** Shared durable channel-ingress admission, pump, retention, and shutdown lifecycle. */
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import {
   GatewayDrainingError,
@@ -44,10 +43,6 @@ export type {
 
 export { CHANNEL_INGRESS_RETENTION_DEFAULTS } from "./ingress-monitor-owner.js";
 
-/**
- * Creates the shared monitor around a durable queue and ingress drain.
- * Channel code keeps transport inspection, payload shape, and delivery policy.
- */
 export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetadata = unknown>(
   params: CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata>,
 ) {
@@ -62,8 +57,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
   const directDeliveries = new Set<Promise<void>>();
   const activeInspections = new Set<Promise<unknown>>();
   const startLimit = options.drain?.startLimit ?? DEFAULT_INGRESS_START_LIMIT;
-  // Released deferrals lend start slots while stop still joins their callbacks.
-  // Bound open callbacks to startLimit + this budget; held lanes cannot lend slots.
   const deferredStartCapacityLimit =
     options.drain?.deferredLaneOccupancy === "release" ? startLimit : 0;
   let deferredStartCapacity = 0;
@@ -127,7 +120,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
 
   const inspect = options.inspectAsync ?? options.inspect;
   const waitForActiveDeliveries = () => waitForPending(() => activeDeliveries);
-  // A rejected pump wrapper remains caller-visible; delivery joins observe every outcome.
   const waitForPumpIdle = () => waitForPending(() => (pumping ? [pumping] : []), true);
   const waitForDeferredClaims = () => waitForPending(() => deferredClaims);
 
@@ -160,7 +152,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
         resolveNonRetryableFailure: (error) =>
           monitorOwner.maintenance.resolveNonRetryableFailure?.(error) ?? null,
         dispatchClaimedEvent: async (claim, lifecycle, admittedLaneKey) => {
-          // Preparation owns cancellation settlement as well as the inspection read.
           const inspection = (async () => {
             if (shouldStopDispatch() || lifecycle.abortSignal.aborted) {
               await lifecycle.onCancelled?.();
@@ -227,7 +218,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
             }
             releasedStartCapacity = true;
             deferredStartCapacity += 1;
-            // A slot just freed; wake the pump so a waiting lane can use it.
             requestDrain();
           };
           const deferredClaim = options.deferredClaims ? createDeferredCore() : undefined;
@@ -257,7 +247,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
             if (deferred) {
               deferredHandoff = true;
             }
-            // Settlement can start before delivery returns its deferred handoff.
             trackDeferredClaim();
             try {
               await settle();
@@ -288,8 +277,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
             onDropped: (reason) => settleLifecycle(() => lifecycle.onDropped?.(reason)),
           };
 
-          // Adoption can complete before delivery returns; track both lifetimes so stop
-          // never drops channel work merely because the durable claim already settled.
           const delivery = Promise.resolve()
             .then(() => {
               if (shouldStopDispatch() || lifecycle.abortSignal.aborted) {
@@ -298,7 +285,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
               return options.deliver(raw, wrappedLifecycle, claim);
             })
             .finally(() => {
-              // Remove the settled delivery before failure handling awaits a worker write.
               deliverySettled = true;
               activeDeliveries.delete(delivery);
               if (releasedStartCapacity) {
@@ -325,7 +311,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
             throw error;
           }
           if (result?.kind === "transferred" || result?.kind === "pending") {
-            // Receipt transfer owns completion, including after cancellation.
             settleDeferredClaim();
             return result;
           }
@@ -336,14 +321,12 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
             }
             return result;
           }
-          // Preserve terminal/handoff outcomes under abort: releasing them could replay delivery.
           if (result?.kind === "completed" && !deferredHandoff) {
             return result;
           }
           if (result?.kind === "deferred" && !deferredHandoff) {
             wrappedLifecycle.onDeferred();
           }
-          // The deferred owner must settle its claim even after a conflicting terminal return.
           if (deferredHandoff) {
             return { kind: "deferred" };
           }
@@ -351,7 +334,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
             return { kind: "failed-retryable", error: createStoppedError() };
           }
           if (!handedOff) {
-            // A policy gate or deliberate no-dispatch is terminal for transport replay.
             await wrappedLifecycle.onAdopted();
           }
           return { kind: "completed" };
@@ -398,13 +380,10 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
       for (;;) {
         requested = false;
         await monitorOwner.pruneIfDue("pump");
-        // Stop may win the async prune race; keep lazy drain creation behind this fence.
         if (shouldStopDispatch()) {
           break;
         }
         const activeDrain = getDrain();
-        // Claiming and durable admission are mutually exclusive so a row cannot
-        // dispatch before its transport-owned post-append acknowledgement finishes.
         const { started } = await withAdmissionClaimLock(() => {
           const recoverStaleClaims = recoveryRequested;
           recoveryRequested = false;
@@ -416,7 +395,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
           });
         });
         if (isGatewayRestartDraining() || getGatewayRestartDrainSignal().aborted) {
-          // A fence can close during the snapshot; retain the existing rollback wake.
           requestDrain();
           break;
         }
@@ -424,8 +402,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
           await waitForActiveDeliveries();
           await activeDrain.waitForIdle();
         } else if (started > 0) {
-          // Failed-retryable delivery settles after the channel callback returns.
-          // Wake once the drain has released or failed those claims.
           scheduleDrainIdleWake(activeDrain);
         }
         if (
@@ -475,21 +451,18 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
 
   const requestDrain = (): void => {
     if (!running || isAborted() || isPluginQuiesced() || getGatewayRestartDrainSignal().aborted) {
-      // A stale request here makes waitForIdle busy-spin on resolved awaits.
       requested = false;
       releaseRestartFenceWake();
       publishActivity();
       return;
     }
     if (isGatewayRestartDraining()) {
-      // Keep the request pending until rollback reopens admission or drain commits.
       requested = true;
       scheduleRestartFenceWake();
       publishActivity();
       return;
     }
     if (getGatewaySuspendAdmissionPhase() !== "accepting") {
-      // Keep durable rows queued without reporting active ingress while suspension drains.
       suspensionDrainPending = true;
       requested = false;
       publishActivity();
@@ -564,12 +537,8 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     onAdmissionFailure: options.onAdmissionFailure,
     inspect: (raw) => inspect(raw, { phase: "admission" }),
     getQueue,
-    // Retention is maintenance: a busy database must not cost the transport its
-    // only delivery of this event. The next admission prunes again.
     pruneBeforeAdmission: () => monitorOwner.pruneIfDue("admission").catch(reportError),
     getIdleDrain: () =>
-      // Wrappers own dispatch context; only prepared identities can skip reconciliation.
-      // Released deferrals and post-adoption deliveries must finish first.
       !options.runPumpTask &&
       (!options.drain?.reconcileStoredLaneKey || options.reuseAdmissionFactsForFreshClaims) &&
       !waitForDeliveryIdleBeforeRepump &&
@@ -598,7 +567,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     assertAdmissionOpen("durable");
     const receivedAt = admitOptions?.receivedAt ?? now();
     let needsDrain = false;
-    // Append retries stay serialized so backoff cannot invert one lane's arrival order.
     const admission = admissionTail.then(() =>
       withAdmissionClaimLock(() =>
         work({
@@ -616,7 +584,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     try {
       return await admission;
     } finally {
-      // A lost transport acknowledgement must not strand an already durable row.
       if (needsDrain) {
         requestDrain();
       }
@@ -633,7 +600,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
       releaseRestartFenceWake();
       clearTimers();
       publishActivity();
-      // Every transport callback accepted before stop keeps its durable-append guarantee.
       await admissionTail;
       shutdown.abort(createStoppedError());
       await waitForPumpIdle().catch(reportError);
@@ -656,15 +622,12 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
   };
 
   return {
-    /** Admit a fresh transport delivery without persisting it or waiting for the durable lane. */
     dispatchDirect: async (dispatch: () => Promise<void>): Promise<void> => {
       assertAdmissionOpen("direct");
-      // Acknowledged work outlives its transport request (an HTTP webhook closing after ack).
       const root = tryBeginRootWork("channel:ingress", { detachedWork: true });
       if (!root) {
         throw new GatewayDrainingError();
       }
-      // Publish account activity before transport code can acknowledge or stop the monitor.
       const delivery = root.run(() => Promise.resolve().then(dispatch));
       directDeliveries.add(delivery);
       publishActivity();
@@ -693,7 +656,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
       if (running || stopped || isAborted()) {
         return;
       }
-      // Fail startup as dead ingress before arming a timer that would repeat the same error.
       ensureQueueAvailable();
       monitorOwner.start(requestDrain);
       params.abortSignal?.addEventListener("abort", stopOnAbort, { once: true });
@@ -714,8 +676,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
           requestDrain();
         }
       });
-      // Admissions and claim settlements wake normal work; only abandoned or
-      // externally enqueued rows need a bounded recovery sweep.
       recoveryRequested = true;
       pollTimer = setInterval(
         () => {
@@ -741,7 +701,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
         await waitForPending(() => activeInspections);
         await waitForActiveDeliveries();
         await drain?.waitForIdle();
-        // A settled claim may still own a wake for the next queued event.
         await drainIdleWake;
         await restartFenceWake;
         if (

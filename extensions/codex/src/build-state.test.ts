@@ -41,8 +41,6 @@ describe("defineCodexBuildState", () => {
   });
 
   it("never hands this build a record from another key scheme, even with matching field names", () => {
-    // The shipped 2026.8.1 build keyed by bare name; its record may carry the
-    // same field names with a different entry contract.
     globalState[Symbol.for("openclaw.codexBuildStateTest")] = { items: ["stale"] };
 
     const getState = defineCodexBuildState("openclaw.codexBuildStateTest", () => ({

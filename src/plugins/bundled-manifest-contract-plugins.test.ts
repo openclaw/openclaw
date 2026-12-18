@@ -1,4 +1,3 @@
-// Verifies bundled manifest contract resolution honors explicit plugin scopes.
 import { describe, expect, it, vi } from "vitest";
 import { resolveEnabledBundledManifestContractPlugins } from "./bundled-manifest-contract-plugins.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";

@@ -1,3 +1,4 @@
+import { PersistentResponsesTurn } from "@openclaw/ai/internal/openai";
 import { WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { WorkerInferenceModelRef } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
@@ -10,13 +11,16 @@ import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-r
 import type { PreparedModelRuntimeLeaseOptions } from "../../agents/prepared-model-runtime.types.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
-import { resolveProviderThinkingLevel } from "../../auto-reply/thinking.js";
+import {
+  resolveProviderThinkingLevel,
+  resolveSupportedThinkingLevel,
+  toThinkingCatalogEntry,
+} from "../../auto-reply/thinking.js";
 import { resolveApprovedWorkerLocalModel, resolveApprovedWorkerModel } from "./inference-model.js";
-import { executePreparedWorkerInference } from "./inference-runtime.js";
+import { executePreparedWorkerInference, type WorkerResponsesReplay } from "./inference-runtime.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { assertSupportedTurn } from "./worker-turn-payload.js";
 
-/** Reacquires the admitted runtime, which may be a generation derived for this turn's model. */
 export function workerTurnRuntimeLeaseOptions(
   turn: SessionPlacementTurnParams,
 ): PreparedModelRuntimeLeaseOptions {
@@ -91,6 +95,16 @@ export async function prepareWorkerTurnModel(params: {
     throw new Error(boundedWorkerError(approved.error, 256));
   }
   const model = "prepared" in approved ? approved.prepared.model : approved.model;
+  const level =
+    params.turn.thinkLevel === "persistent" && "prepared" in approved
+      ? resolveSupportedThinkingLevel({
+          provider: model.provider,
+          model: model.id,
+          agentRuntime: "openclaw",
+          catalogResolver: () => toThinkingCatalogEntry(model),
+          level: "persistent",
+        })
+      : params.turn.thinkLevel;
   const reasoning = resolveProviderThinkingLevel({
     provider: params.modelRef.provider,
     model: params.modelRef.model,
@@ -106,13 +120,22 @@ export async function prepareWorkerTurnModel(params: {
           })
         : undefined,
     agentRuntime: "openclaw",
-    level: params.turn.thinkLevel,
+    level,
   });
+  const persistent =
+    "prepared" in approved && level === "persistent"
+      ? {
+          reasoning: new PersistentResponsesTurn(),
+          replay: new Map<string, WorkerResponsesReplay>(),
+        }
+      : undefined;
   return {
     model,
     reasoning,
     transcriptPolicy: approved.transcriptPolicy,
     inference:
-      "prepared" in approved ? executePreparedWorkerInference.bind(undefined, approved) : undefined,
+      "prepared" in approved
+        ? executePreparedWorkerInference.bind(undefined, approved, persistent)
+        : undefined,
   };
 }

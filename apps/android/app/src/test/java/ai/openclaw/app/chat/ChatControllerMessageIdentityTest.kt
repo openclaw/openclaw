@@ -1,5 +1,8 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -402,6 +405,48 @@ class ChatControllerMessageIdentityTest {
         ),
         messages[1].transcriptMarker,
       )
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun projectMoveNoteDrawsAsDividerInsteadOfReply() =
+    runTest {
+      val controller =
+        ChatController(
+          scope = this,
+          commandOutbox = this.createChatCommandOutbox(),
+          cacheScope = { ChatCacheScope("gateway-test", 1L) },
+          json = json,
+          requestGateway = { method, _ ->
+            if (method == "chat.history") {
+              """
+              {
+                "messages": [
+                  {
+                    "role": "custom",
+                    "customType": "openclaw.project-move",
+                    "display": true,
+                    "content": "Moved to the Billing project",
+                    "details": { "projectName": "Billing" },
+                    "__openclaw": { "id": "move-1" }
+                  }
+                ]
+              }
+              """.trimIndent()
+            } else {
+              emptyChatGatewayResponse(method)
+            }
+          },
+        )
+
+      controller.load("main")
+      advanceUntilIdle()
+
+      val items =
+        prepareChatHistory(controller.messages.value, "main", mainSessionKey = "main")
+          .buildTimeline(0, emptyList(), null)
+          .items
+      assertEquals(listOf("Moved to the Billing project"), items.map { (it as? ChatTimelineItem.SystemDivider)?.label })
     }
 
   @Test

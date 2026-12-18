@@ -384,7 +384,7 @@ only gets the connection through the proxy.
 
 Gateway credential resolution follows one shared contract across call/check/status paths and Discord exec-approval monitoring. Node-host uses the same contract with one local-mode exception (it ignores `gateway.remote.*`).
 
-- Explicit credentials (`--token`, `--password`, or a tool's `gatewayToken`) always win on call paths that accept explicit auth.
+- Explicit credentials (`--token` or `--password`) always win on call paths that accept explicit auth. Agent tools take no per-call URL or credential; they always use the configured connection.
 - URL override safety:
   - CLI `--url` never reuses implicit config/env credentials.
   - Env `OPENCLAW_GATEWAY_URL` may use env credentials only (`OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_GATEWAY_PASSWORD`).

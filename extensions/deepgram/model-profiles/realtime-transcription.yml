@@ -1,0 +1,22 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: deepgram-realtime-transcription
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/deepgram/realtime-transcription-provider-factory.ts#L35
+      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+extends: openclaw/base
+appliesTo:
+  providers: [deepgram]
+  runtimes: [embedded]
+  tasks: [transcription]
+  classes: ["openclaw:deepgram-realtime-transcription"]
+spec:
+  common:
+    behavior:
+      transcription:
+        mode: streaming
+        segmentation:
+          mode: endpointing
+          endpointingMs: 800

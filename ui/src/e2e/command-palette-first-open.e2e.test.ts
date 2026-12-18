@@ -240,7 +240,6 @@ suite.define(() => {
     });
   });
 
-  // Synthetic events verify DOM custody/ordering, not a native IME candidate window.
   it.each(["commit", "dismiss"] as const)(
     "preserves cold composition ownership through %s",
     async (outcome) => {
@@ -313,7 +312,6 @@ suite.define(() => {
         /\/assets\/command-palette-[^/]+\.css(?:\?.*)?$/u,
       );
       try {
-        // Navigation can finish before the shell installs its shortcut handler.
         await page.locator(".shell").waitFor({ state: "visible" });
         await page.keyboard.press("ControlOrMeta+K");
 
@@ -336,6 +334,12 @@ suite.define(() => {
           .locator("openclaw-router-outlet .lazy-view-state--loading")
           .waitFor({ state: "attached" });
         expect(await shell.locator(".lazy-view-state--loading").count()).toBe(0);
+        const dock = page.locator(".cmd-palette__dock");
+        const bounds = (await dock.boundingBox())!;
+        expect(bounds.height).toBe(44);
+        expect((await dock.getByRole("tablist").boundingBox())!.width).toBeLessThan(
+          bounds.width / 2,
+        );
         const loadingPresentation = await input.evaluate(paletteInputPresentation);
         await page.screenshot({ path: `${suite.artifactDir}/palette-styles-pending.png` });
 

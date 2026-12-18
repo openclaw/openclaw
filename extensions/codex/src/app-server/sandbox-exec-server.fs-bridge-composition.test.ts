@@ -156,13 +156,11 @@ it.runIf(process.platform !== "win32")(
     await write("alias-real/config", "aliased");
     await expectFile("real/config", "aliased");
 
-    // Existing directory roots must resolve as directories, not file-backed parents.
     await mkdir("nested/src-dir");
     await writeLocal("nested/src-dir/child.txt", "dir-copy");
     await copy("");
     await expectFile("child.txt", "dir-copy");
 
-    // An alias must not hide a copy into the source subtree.
     await mkdir("nested/src-dir/subdir");
     await link("nested/src-dir/subdir", "source-subdir-alias");
     const mutationsBeforeRejectedCopy = mutationCalls;
@@ -174,7 +172,6 @@ it.runIf(process.platform !== "win32")(
       code: "ENOENT",
     });
 
-    // A directory alias must pin the target directory itself.
     await mkdir("dir-target");
     await link("dir-target", "alias-dir");
     await copy("alias-dir");

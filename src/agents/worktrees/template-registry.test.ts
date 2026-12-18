@@ -280,7 +280,6 @@ it("isolates cancellation of the initiating capture and its waiting callers", as
 });
 
 it("evicts the least recently used compressed manifest when the byte budget fills", async () => {
-  // Incompressible synthetic bytes exceed the 64 MiB budget with only three entries.
   const document = {
     rawManifest: randomBytes(24 * 1024 * 1024).toString("base64"),
     manifestRef: "x",
@@ -299,7 +298,7 @@ it("evicts the least recently used compressed manifest when the byte budget fill
   }
 });
 
-it("admits readers only from retained ready generations and refuses retirement until they settle", async () => {
+it("admits readers from ready generations and refuses retirement until they settle", async () => {
   await reserve();
   await ready(template.id, 20);
   const selection = {
@@ -311,7 +310,9 @@ it("admits readers only from retained ready generations and refuses retirement u
     key: "warm",
     owner,
   };
-  expect(await retain(selection)).toBeUndefined();
+  // Creates retain the published generation as-is; background refresh owns validation.
+  expect(await retain(selection)).toEqual(published());
+  await release("warm");
   await retain({ id: template.id, key: "first", owner });
   expect(
     await retain({ ...selection, selection: { ...selection.selection, contentKey: "other" } }),

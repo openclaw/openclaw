@@ -232,7 +232,6 @@ suite.define(() => {
       expect(await tableBodyContrast(page)).toBeGreaterThanOrEqual(9.5);
 
       async function reject(dialog: Locator, text = "Enter a value.") {
-        // Complete the modal's opening transition before submitting its form.
         await dialog.locator('dialog[data-phase="open"]').waitFor();
         await button(dialog, "Save").click();
         await dialog.getByRole("alert").getByText(text).waitFor();
@@ -318,7 +317,7 @@ suite.define(() => {
       await button(dialog, "Save").click();
       const failure = dialog.getByRole("alert");
       await failure.waitFor();
-      expect(await failure.textContent()).toContain("Confirmed saves before the error: 0 of 1.");
+      expect(await failure.textContent()).toContain("OpenClaw confirmed 0 of 1 saves.");
       expect(await failure.textContent()).toContain("entry was saved");
       expect(await page.getByRole("listitem", { name: "AUDIT_URL", exact: true }).count()).toBe(1);
       await button(dialog, "Cancel").click();
@@ -371,9 +370,10 @@ suite.define(() => {
         if (replace) {
           await page
             .getByRole("alert")
-            .getByText("Couldn’t delete the secret. Reload the list and try again.", {
-              exact: true,
-            })
+            .getByText(
+              "OpenClaw didn’t send the delete request. If you see Retry, select it to reload the list and check whether Delete is still available.",
+              { exact: true },
+            )
             .waitFor();
           expect(await deletions()).toHaveLength(0);
           await entryRow.waitFor();

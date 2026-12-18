@@ -1,4 +1,3 @@
-/** Safe to disclose: never includes paths, file contents, or an internal cause. */
 export class LocalWorkspaceConflictError extends Error {
   constructor() {
     super(
