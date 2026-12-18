@@ -15,6 +15,14 @@ describe("update conversation notices", () => {
       message: "Moved legacy heartbeat settings to Automations.",
     },
   };
+  const legacyProgress = {
+    ...migration,
+    step: "doctor-config:openclaw doctor:1",
+    configChange: {
+      ...migration.configChange,
+      message: "Saved a config migration stage; remaining repairs are still pending.",
+    },
+  };
   const cases: [UpdateRunRecord["status"], string | null, string][] = [
     ["succeeded", null, "✅ OpenClaw updated."],
     [
@@ -37,7 +45,12 @@ describe("update conversation notices", () => {
     ],
   ];
   it.each(cases)("explains %s (%s) with its outcome", (status, reason, headline) => {
-    const record = { status, phase: "finished" as const, reason, steps: [migration] };
+    const record = {
+      status,
+      phase: "finished" as const,
+      reason,
+      steps: [legacyProgress, migration],
+    };
     const text = renderUpdateRunSummary(record);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(status !== "running");
     expect(
@@ -52,6 +65,19 @@ describe("update conversation notices", () => {
       "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
     ]);
   });
+
+  it.each([
+    ["succeeded", null],
+    ["skipped", "already-current"],
+  ] as const)(
+    "does not present retained progress as settings changed for %s (%s)",
+    (status, reason) => {
+      const text = renderUpdateRunSummary({ status, reason, steps: [legacyProgress] });
+      expect(text).not.toContain("Settings changed:");
+      expect(text).not.toContain(legacyProgress.configChange.message);
+      expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    },
+  );
 
   it.each([
     ["succeeded", null, "⚠️ OpenClaw updated to 2026.9.2."],

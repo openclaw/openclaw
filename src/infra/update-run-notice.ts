@@ -162,7 +162,10 @@ export function renderUpdateRunSummary(
       ? [
           ...new Set(
             run.steps?.flatMap((step) =>
-              step.status === "completed" && step.configChange?.kind === "migration"
+              step.status === "completed" &&
+              step.configChange?.kind === "migration" &&
+              step.configChange.message !==
+                "Saved a config migration stage; remaining repairs are still pending."
                 ? [step.configChange.message]
                 : [],
             ),
