@@ -3,7 +3,8 @@ import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 // @vitest-environment node
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import { outboxStorageScope, storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
+import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -11,9 +12,11 @@ import { loadChatHistory } from "./chat-history.ts";
 import * as chat from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
+import { sendQueuedChatMessage } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
+import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 import { admitInitialTurnHandoff } from "./initial-turn-handoff-admission.ts";
 import { prepareInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -326,16 +329,14 @@ it.each(["started", "ok", "error", "rejection"] as const)(
     host.chatMessage = "Sibling draft";
     host.chatMessages = [siblingMessage];
     host.chatRunId = null;
-    host.chatSending = true;
-    host.chatSendingScopeKey = storedChatOutboxScopeKey({ sessionKey: second, agentId: "main" });
     host.chatError = "Sibling error";
     host.lastError = "Sibling last error";
     const sibling = structuredClone({
       chatMessage: host.chatMessage,
       chatMessages: host.chatMessages,
       chatRunId: host.chatRunId,
-      chatSending: host.chatSending,
-      chatSendingScopeKey: host.chatSendingScopeKey,
+      chatSending: false,
+      chatSendingScopeKey: null,
       chatError: host.chatError,
       lastError: host.lastError,
     });
@@ -373,6 +374,57 @@ it.each(["started", "ok", "error", "rejection"] as const)(
     }
   },
 );
+
+it("keeps a newer same-bucket send busy when the hidden request settles", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const firstAck = createDeferred<{ status: string; runId: string }>();
+  const secondAck = createDeferred<{ status: string; runId: string }>();
+  const host = chat.makeChatHost({
+    sessionKey: first,
+    requestHandlers: {
+      "chat.send": (params: unknown) =>
+        chat.requireRecord(params, "chat.send params").message === "First input"
+          ? firstAck.promise
+          : secondAck.promise,
+    },
+  });
+  const firstItem = queued("first-input", "First input", 1, undefined, {
+    sessionKey: first,
+    routingSessionKey: first,
+    agentId: "main",
+  });
+  const firstAdmission = captureChatOutboxAdmission(host, first, "main");
+  expect(admitStoredChatComposerQueueItemResult(host, firstAdmission, firstItem)).toBe("admitted");
+  const firstSend = sendQueuedChatMessage(host, firstItem.id, { allowActiveRunSend: true });
+  let secondSend: Promise<unknown> | undefined;
+  onTestFinished(async () => {
+    firstAck.resolve({ status: "started", runId: "first-run" });
+    secondAck.resolve({ status: "started", runId: "second-run" });
+    await Promise.all([firstSend, secondSend]);
+  });
+  await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1));
+  host.sessionKey = second;
+  host.currentSessionId = "matrix-second";
+  const item = queued("newer-input", "Second input", 2, undefined, {
+    sessionKey: second,
+    routingSessionKey: second,
+    agentId: "main",
+  });
+  const admission = captureChatOutboxAdmission(host, second, "main");
+  expect(admitStoredChatComposerQueueItemResult(host, admission, item)).toBe("admitted");
+  secondSend = sendQueuedChatMessage(host, item.id, { allowActiveRunSend: true });
+  await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(2));
+  const newerScope = host.chatSendingScopeKey;
+  firstAck.resolve({ status: "started", runId: "first-run" });
+  await firstSend;
+  expect(host.chatSending).toBe(true);
+  expect(host.chatSendingScopeKey).toBe(newerScope);
+  secondAck.resolve({ status: "started", runId: "second-run" });
+  await secondSend;
+  expect(host.chatSending).toBe(false);
+  expect(host.chatSendingScopeKey).toBeNull();
+});
 
 it.each(["main", "global"] as const)(
   "records the canonical %s destination before defaults change",

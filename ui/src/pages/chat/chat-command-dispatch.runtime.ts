@@ -247,7 +247,6 @@ export async function dispatchCapturedChatSlashCommand(
   if (result.trackRunId && targetIsCurrent()) {
     host.chatRunId = result.trackRunId;
     host.chatStream = "";
-    host.chatSending = false;
   }
 
   if (result.action === "refresh" && targetIsCurrent()) {

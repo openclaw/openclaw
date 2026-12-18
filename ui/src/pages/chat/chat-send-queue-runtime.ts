@@ -11,7 +11,6 @@ import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -40,18 +39,6 @@ import {
 } from "./outbox-payloads.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 
-export function finishScopedChatSending(
-  host: ChatHost,
-  scope: StoredChatOutboxScope,
-  isVisible: () => boolean,
-): void {
-  if (host.chatSendingScopeKey !== storedChatOutboxScopeKey(scope) || !isVisible()) {
-    return;
-  }
-  host.chatSendingScopeKey = null;
-  host.chatSending = false;
-}
-
 export function settleQueuedChatSendFailure(
   host: ChatHost,
   queued: ChatQueueItem,
@@ -60,6 +47,7 @@ export function settleQueuedChatSendFailure(
   options: QueuedChatSendOptions | undefined,
   scope: StoredChatOutboxScope,
   scheduleRetry: (delayMs: number) => void,
+  finishSending: () => void,
 ): QueuedChatSendResult {
   const id = prepared.id;
   const { sessionKey } = scope;
@@ -100,7 +88,7 @@ export function settleQueuedChatSendFailure(
     return "failed";
   }
   if (err instanceof GatewayProtocolRequestTimeoutError) {
-    finishScopedChatSending(host, scope, isVisible);
+    finishSending();
     if (!readQueuedMessageById(host, id)) {
       return "pending";
     }
@@ -124,7 +112,7 @@ export function settleQueuedChatSendFailure(
     const retryDelayMs = retryableGatewayDelayMs(err);
     const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
     if (!readQueuedMessageById(host, id)) {
-      finishScopedChatSending(host, scope, isVisible);
+      finishSending();
       return "pending";
     }
     const rollbackAttempt = safelyRejected
@@ -183,7 +171,7 @@ export function settleQueuedChatSendFailure(
     }
     return "pending";
   }
-  finishScopedChatSending(host, scope, isVisible);
+  finishSending();
   const restoreCommand =
     options?.restoreOnTerminalFailure === true &&
     restoreRejectedChatDelivery(host, prepared, options);

@@ -6,7 +6,7 @@ import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
-import { chatOutboxDeliveryKey, storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
+import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
 import {
   scopedAgentIdForSession,
@@ -32,7 +32,6 @@ import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, sendQueuedChatMessage } from "./chat-send-delivery.ts";
 import {
-  finishScopedChatSending,
   prepareQueuedChatPayload,
   settleQueuedChatSendFailure,
 } from "./chat-send-queue-runtime.ts";
@@ -43,6 +42,7 @@ import {
   updateQueuedSendItem,
 } from "./chat-send-queue-state.ts";
 import { requestChatSend, requestStoredChatSend } from "./chat-send-request.ts";
+import { beginChatSending } from "./chat-send-state.ts";
 import {
   chatOfflineQueueStorageError,
   chatQueueCleanupError,
@@ -244,9 +244,9 @@ export async function sendPreparedChatQueueItem(
           },
           "complete",
         );
+      let finishSending = () => {};
       if (isVisible()) {
-        host.chatSendingScopeKey = storedChatOutboxScopeKey(scope);
-        host.chatSending = true;
+        finishSending = beginChatSending(host, scope);
         if (!host.chatRunId) {
           resetToolStream(host);
           host.providerPolicyNotice = null;
@@ -330,7 +330,7 @@ export async function sendPreparedChatQueueItem(
           if (steerSubmission) {
             steerSubmission.pending = false;
           }
-          finishScopedChatSending(host, scope, isVisible);
+          finishSending();
           const restoreCommand =
             options?.restoreOnTerminalFailure === true &&
             restoreRejectedChatDelivery(host, prepared, options);
@@ -483,7 +483,7 @@ export async function sendPreparedChatQueueItem(
             : undefined;
         if (restriction) {
           const error = formatConnectError(err);
-          finishScopedChatSending(host, scope, isVisible);
+          finishSending();
           const failed = setState("failed", error);
           if (!failed) {
             return storageFailed();
@@ -529,11 +529,10 @@ export async function sendPreparedChatQueueItem(
           scope,
           (retryDelayMs) =>
             scheduleStoredChatOutboxRetry(host, scope, retryDelayMs, chatOutboxDrainDependencies),
+          finishSending,
         );
       } finally {
-        if (requestConnectionIsCurrent()) {
-          finishScopedChatSending(host, scope, isVisible);
-        }
+        finishSending();
       }
     },
   );
