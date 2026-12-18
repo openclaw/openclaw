@@ -302,9 +302,21 @@ export function resolveCronSession(
   const permissionSourceEntry = permissionSourceSessionKey
     ? store[permissionSourceSessionKey]
     : undefined;
+  let communication = structuredClone(targetEntry?.communication);
+  for (const direction of ["send", "receive"] as const) {
+    const mode = resume?.communication?.[direction];
+    if (
+      mode &&
+      (!communication?.[direction] ||
+        mode === "never" ||
+        (mode === "ask" && communication[direction] === "always"))
+    ) {
+      communication = { ...communication, [direction]: mode };
+    }
+  }
   const sessionEntry: SessionEntry = {
     ...baseEntry,
-    communication: structuredClone(targetEntry?.communication),
+    communication,
     skillLibrarySelections: structuredClone(
       targetEntry?.skillLibrarySelections ??
         params.skillLibrarySelections ??

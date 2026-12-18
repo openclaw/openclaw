@@ -42,10 +42,16 @@ export function planSessionCommunication(params: {
     ["receive", params.target],
   ] as const) {
     for (const endpoint of endpoints) {
-      const mode = resolveSessionCommunicationPolicy({
-        config: params.config,
-        entry: endpoint.entry,
-      })[direction];
+      const entry = endpoint.entry;
+      const inheritsScheduledPolicy =
+        !entry?.spawnedBy &&
+        (entry?.scheduledMemoryParent ||
+          entry?.cronRunContinuation?.scheduledToolPolicy?.mode === "account");
+      const mode =
+        entry?.communication?.[direction] ??
+        (inheritsScheduledPolicy
+          ? "always"
+          : resolveSessionCommunicationPolicy({ config: params.config, entry })[direction]);
       if (mode === "never") {
         return {
           allowed: false,

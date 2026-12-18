@@ -219,7 +219,7 @@ describe("sessions_send communication boundary", () => {
           list: [{ id: "main" }, { id: "worker" }],
           ...(global ? { defaults: { sessionStore: { agentId: "main" } } } : {}),
         },
-        ...(global ? { session: { scope: "global" } } : {}),
+        ...(global ? { session: { scope: "global", communication: { send: "never" } } } : {}),
         tools: {
           sessions: { visibility: "all" },
           agentToAgent: { enabled: true, allow: ["main", "worker"] },
@@ -267,6 +267,7 @@ describe("sessions_send communication boundary", () => {
         } else {
           await delivered(input());
           if (mode === "ask") {
+            expect(state.approve).toHaveBeenCalledTimes(1);
             expect(state.approve).toHaveBeenCalledWith(
               expect.objectContaining({
                 approval: expect.objectContaining({ direction, endpoint: parent }),
@@ -278,9 +279,23 @@ describe("sessions_send communication boundary", () => {
         }
         expect(run.entry!.communication).toBeUndefined();
       }
+      parent.entry!.communication = undefined;
+      state.config.session = { ...state.config.session, communication: { [direction]: "ask" } };
+      state.approve.mockClear();
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await delivered(input());
+      expect(state.approve).toHaveBeenCalledTimes(1);
+      expect(state.approve).toHaveBeenCalledWith(
+        expect.objectContaining({
+          approval: expect.objectContaining({ direction, endpoint: parent }),
+        }),
+      );
+      parent.entry!.communication = { [direction]: "always" };
       run.entry!.communication = { [direction]: "never" };
+      state.approve.mockClear();
       vi.mocked(callAgentToolGatewayRequest).mockClear();
       await denied(input(), "disabled");
+      expect(state.approve).not.toHaveBeenCalled();
     },
   );
 
