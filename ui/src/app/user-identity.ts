@@ -11,7 +11,7 @@ export type LocalUserIdentity = {
   avatar: string | null;
 };
 
-function normalizeAvatar(value?: string | null): string | null {
+function normalizeAvatar(value: unknown): string | null {
   const trimmed = normalizeOptionalString(value);
   if (!trimmed) {
     return null;
@@ -26,7 +26,7 @@ function normalizeAvatar(value?: string | null): string | null {
 }
 
 export function normalizeLocalUserIdentity(
-  input?: Partial<LocalUserIdentity> | null,
+  input?: { name?: unknown; avatar?: unknown } | null,
 ): LocalUserIdentity {
   const name = normalizeOptionalString(input?.name);
   return {

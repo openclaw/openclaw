@@ -1,6 +1,6 @@
 import { gatewayCredentialScope, gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
-import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -83,25 +83,27 @@ type PersistedUiSettings = Omit<
   | "navCollapsed"
   | "sidebarEntries"
   | "background"
-> &
-  Partial<ProfileNavigation> & {
-    token?: never;
-    sessionsByGateway?: Record<string, ScopedSessionSelection>;
-    navigationByProfile?: Record<string, Partial<ProfileNavigation> & Record<string, unknown>>;
-    sidebarEntries?: unknown;
-    sidebarPinnedRoutes?: unknown;
-    personalSessionGroups?: unknown;
-  };
+> & {
+  token?: never;
+  sessionsByGateway?: Record<string, unknown>;
+  navigationByProfile?: Record<string, unknown>;
+  railShortcuts?: unknown;
+  sidebarEntries?: unknown;
+  sidebarPinnedRoutes?: unknown;
+  personalSessionGroups?: unknown;
+};
+
+type StoredUiSettings = Record<string, unknown> & { gatewayUrl: string };
 
 type PersistedSettingsSource = {
   gatewayUrl: string;
-  parsed: PersistedUiSettings;
+  parsed: StoredUiSettings;
   available: boolean;
 };
 
 type SettingsStorageFallback = {
   key: string;
-  record: PersistedUiSettings;
+  record: StoredUiSettings;
   pendingNavigation: Record<string, ProfileNavigation> | null;
 };
 
@@ -173,12 +175,12 @@ export function readSettingsForGateway(
 ): PersistedSettingsSource | null {
   const key = settingsKeyForGateway(targetUrl);
   const cached = settingsFallback?.key === key ? settingsFallback : null;
-  let scoped: PersistedUiSettings | null | undefined;
+  let scoped: Record<string, unknown> | undefined;
   try {
     if (!storage && cached) {
       return { gatewayUrl: targetUrl, parsed: cached.record, available: false };
     }
-    scoped = safeParseJson(storage?.getItem(key) ?? "") as PersistedUiSettings | null | undefined;
+    scoped = safeParseJsonRecord(storage?.getItem(key) ?? "");
   } catch (error) {
     if (!cached) {
       throw error;
@@ -187,18 +189,19 @@ export function readSettingsForGateway(
   }
   const storedUrl = normalizeOptionalString(scoped?.gatewayUrl);
   if (storedUrl && gatewayOriginScope(storedUrl) !== gatewayOriginScope(targetUrl)) {
-    scoped = null;
+    scoped = undefined;
   }
   if (cached?.pendingNavigation) {
+    const storedNavigation = asOptionalRecord(scoped?.navigationByProfile);
     scoped = {
       ...scoped,
       ...cached.record,
       navigationByProfile: {
-        ...scoped?.navigationByProfile,
+        ...storedNavigation,
         ...Object.fromEntries(
           Object.entries(cached.pendingNavigation).map(([id, pending]) => [
             id,
-            { ...scoped?.navigationByProfile?.[id], ...pending },
+            { ...asOptionalRecord(storedNavigation?.[id]), ...pending },
           ]),
         ),
       },
@@ -222,10 +225,11 @@ export function readSettingsForGateway(
 }
 
 export function profileNavigation(
-  parsed: PersistedUiSettings | undefined,
+  parsed: StoredUiSettings | undefined,
   profileId: string,
 ): ProfileNavigation | null {
-  const entry = asOptionalRecord(parsed?.navigationByProfile?.[profileId]);
+  const navigation = asOptionalRecord(parsed?.navigationByProfile);
+  const entry = asOptionalRecord(navigation?.[profileId]);
   const railShortcuts = normalizeSidebarEntries(entry?.railShortcuts);
   return railShortcuts ? { railShortcuts } : null;
 }
@@ -236,10 +240,11 @@ function tokenSessionKeyForGateway(gatewayUrl: string): string {
 
 function resolveScopedSessionSelection(
   gatewayUrl: string,
-  parsed: PersistedUiSettings,
+  parsed: StoredUiSettings,
   fallback: ScopedSessionSelection,
 ): ScopedSessionSelection {
-  const scoped = parsed.sessionsByGateway?.[gatewayOriginScope(gatewayUrl)];
+  const sessions = asOptionalRecord(parsed.sessionsByGateway);
+  const scoped = asOptionalRecord(sessions?.[gatewayOriginScope(gatewayUrl)]);
   const scopedSessionKey = normalizeOptionalString(scoped?.sessionKey);
   const scopedLastActiveSessionKey = normalizeOptionalString(scoped?.lastActiveSessionKey);
   const scopedSelectedAgentId = normalizeOptionalString(scoped?.selectedAgentId);
@@ -399,7 +404,6 @@ export function loadUiPreferences(
     const customTheme = parseImportedCustomTheme(parsed.customTheme);
     const { theme, mode } = parseThemeSelection(parsed.theme, parsed.themeMode);
     const textScale = normalizeTextScale(parsed.textScale);
-    const parsedRecord = asOptionalRecord(parsed) ?? {};
     const profileId = resolveProfileAppearanceProfileId(gatewayUrl);
     const personalNavigation = profileId ? profileNavigation(parsed, profileId) : null;
     const booleanSetting = <K extends BooleanSettingKey>(key: K) => {
@@ -462,14 +466,17 @@ export function loadUiPreferences(
       sidebarRecentlyCreatedAgentId: normalizeOptionalString(parsed.sidebarRecentlyCreatedAgentId),
       sidebarEntries: profileId
         ? (personalNavigation?.railShortcuts ?? defaults.sidebarEntries)
-        : (normalizeSidebarEntries(parsedRecord.railShortcuts) ?? defaults.sidebarEntries),
+        : (normalizeSidebarEntries(parsed.railShortcuts) ?? defaults.sidebarEntries),
       sidebarLiveActivity: booleanSetting("sidebarLiveActivity"),
       chatMessageMaxWidth: normalizeChatMessageMaxWidth(parsed.chatMessageMaxWidth),
       showAdvancedSettings: booleanSetting("showAdvancedSettings"),
       pinnedAgentIds: normalizeUniqueTrimmedStringList(parsed.pinnedAgentIds),
       textScale: textScale !== UI_APPEARANCE_DEFAULTS.textScale ? textScale : undefined,
       customTheme: customTheme ?? undefined,
-      locale: isSupportedLocale(parsed.locale) ? parsed.locale : undefined,
+      locale:
+        typeof parsed.locale === "string" && isSupportedLocale(parsed.locale)
+          ? parsed.locale
+          : undefined,
       ...(parsed.lobsterPetVisits === false ? { lobsterPetVisits: false } : {}),
       ...(parsed.lobsterPetSounds === true ? { lobsterPetSounds: true } : {}),
       ...(parsed.sessionDeleteConfirm === false ? { sessionDeleteConfirm: false } : {}),
@@ -512,7 +519,7 @@ export function loadLocalUserIdentity(): LocalUserIdentity {
     if (!raw) {
       return normalizeLocalUserIdentity();
     }
-    return normalizeLocalUserIdentity(JSON.parse(raw) as Partial<LocalUserIdentity>);
+    return normalizeLocalUserIdentity(safeParseJsonRecord(raw));
   } catch {
     return normalizeLocalUserIdentity();
   }
@@ -528,18 +535,11 @@ export function saveSettings(
   const storage = getSafeLocalStorage();
   const scope = gatewayOriginScope(next.gatewayUrl);
   const scopedKey = settingsKeyForGateway(next.gatewayUrl);
-  let existingSessionsByGateway: Record<string, ScopedSessionSelection> = {};
   let source: PersistedSettingsSource | null = null;
   let available = Boolean(storage);
   try {
     source = readSettingsForGateway(storage, next.gatewayUrl);
     available &&= source?.available !== false;
-    if (source) {
-      const parsed = source.parsed;
-      if (parsed.sessionsByGateway && typeof parsed.sessionsByGateway === "object") {
-        existingSessionsByGateway = parsed.sessionsByGateway;
-      }
-    }
   } catch {
     available = false;
   }
@@ -556,6 +556,7 @@ export function saveSettings(
   ) {
     pendingNavigation[profileId] = { railShortcuts: next.sidebarEntries };
   }
+  const existingSessionsByGateway = asOptionalRecord(source?.parsed.sessionsByGateway) ?? {};
   const sessionsByGateway = Object.fromEntries(
     [
       ...Object.entries(existingSessionsByGateway).filter(([key]) => key !== scope),
@@ -571,6 +572,7 @@ export function saveSettings(
       ],
     ].slice(-MAX_SCOPED_SESSION_ENTRIES),
   );
+  const storedNavigation = asOptionalRecord(source?.parsed.navigationByProfile);
   const persisted: PersistedUiSettings = {
     gatewayUrl: next.gatewayUrl,
     theme: next.theme,
@@ -628,11 +630,11 @@ export function saveSettings(
     sidebarEntries: source?.parsed.sidebarEntries,
     sidebarPinnedRoutes: source?.parsed.sidebarPinnedRoutes,
     navigationByProfile: {
-      ...source?.parsed.navigationByProfile,
+      ...storedNavigation,
       ...Object.fromEntries(
         Object.entries(pendingNavigation).map(([id, value]) => [
           id,
-          { ...source?.parsed.navigationByProfile?.[id], ...value },
+          { ...asOptionalRecord(storedNavigation?.[id]), ...value },
         ]),
       ),
     },

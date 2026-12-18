@@ -28,6 +28,7 @@ import {
   persistSessionToken,
   resolvePageGatewaySettings,
   saveSettings,
+  settingsKeyForGateway,
 } from "./settings.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
@@ -406,6 +407,16 @@ describe("gateway settings and layout persistence", () => {
     expect(loadSettings().sidebarAgentsMode).toBe("roster");
     writeStored({ sidebarAgentsMode: "invalid" });
     expect(loadSettings().sidebarAgentsMode).toBe("chip");
+  });
+
+  it("falls back to the page settings when the selected Gateway record is not an object", () => {
+    const pageGateway = expectedGatewayUrl("");
+    const selectedGateway = "wss://other.example";
+    writeStored({ gatewayUrl: pageGateway, navWidth: 312 });
+    saveSettings(makeUiSettings(selectedGateway), { selectGateway: true });
+    localStorage.setItem(settingsKeyForGateway(selectedGateway), JSON.stringify("not an object"));
+
+    expect(loadSettings()).toMatchObject({ gatewayUrl: pageGateway, navWidth: 312 });
   });
 
   it("preserves an older browser-panel preference through external opt-in, reload, and opt-out", () => {
