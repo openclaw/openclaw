@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import { sessionRefFromPath } from "../../app-session-route-paths.ts";
+import { COMMUNITY_INVITE_KEY } from "../../components/community-invite-state.ts";
 import { rosterActivityStore } from "../../lib/agents/roster-activity-store.ts";
 import {
   SESSION_FACE_PREFERENCE_PARAM,
@@ -65,7 +66,7 @@ async function mountNavigation(
 }
 
 it("honors deployment policy and existing Community dismissals", async () => {
-  localStorage.setItem("openclaw:control-ui:community-invite:v2", "dismissed");
+  localStorage.setItem(COMMUNITY_INVITE_KEY, "dismissed");
   const { sidebar, context, find } = await mountAgentSidebar(undefined, null);
   sidebar.communityInviteAllowed = true;
   const fetch = vi.spyOn(globalThis, "fetch");
@@ -76,7 +77,7 @@ it("honors deployment policy and existing Community dismissals", async () => {
       await sidebar.updateComplete;
       expect(find(".community-invite-card")).toBeNull();
     }
-    localStorage.removeItem("openclaw:control-ui:community-invite:v2");
+    localStorage.removeItem(COMMUNITY_INVITE_KEY);
     fetch.mockResolvedValue(Response.json({ serverVersion: "test", communityInvite: true }));
     await context.config.refresh();
     await sidebar.updateComplete;
@@ -86,7 +87,7 @@ it("honors deployment policy and existing Community dismissals", async () => {
     expect(find(".community-invite-card")).toBeNull();
   } finally {
     fetch.mockRestore();
-    localStorage.removeItem("openclaw:control-ui:community-invite:v2");
+    localStorage.removeItem(COMMUNITY_INVITE_KEY);
   }
 });
 
