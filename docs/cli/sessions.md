@@ -243,6 +243,10 @@ session keys, paths, and diagnostics. JSON output preserves the original values.
   `--yes`. Use `--dry-run` first when scripting a bulk cleanup.
 </Warning>
 
+Deleting a session does not delete its automations. Reminders can retain
+copied chat text even when disabled. Review them in **Automations**, including
+disabled jobs, and edit or delete individual reminders to remove that text.
+
 Delete uses the same `sessions.delete` lifecycle operation as the Control UI,
 with transcript cleanup enabled. The Gateway removes the live session row,
 transcript generations, session-owned runtime state, bindings, boards, and

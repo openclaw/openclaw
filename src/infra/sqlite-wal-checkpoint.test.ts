@@ -18,6 +18,7 @@ import { runSqliteDeferredTransactionSync } from "./sqlite-transaction.js";
 import {
   createSqliteWalCheckpoint,
   onSqliteWalCheckpoint,
+  sqliteWalCheckpointOverlapMs,
   publishSqliteWalCheckpointObservation,
   type SqliteWalCheckpointSnapshot,
 } from "./sqlite-wal-checkpoint.js";
@@ -29,6 +30,41 @@ const open = (filename: string, nativeOptions?: DatabaseSyncOptions) =>
 
 const fixture = (options: SqliteWalMaintenanceOptions = {}, nativeOptions?: DatabaseSyncOptions) =>
   resources.wal(options, nativeOptions, !nativeOptions);
+
+it("counts only the part of local WAL checkpoints that overlaps a worker delivery", () => {
+  const databasePath = resources.file();
+  const database = open(databasePath);
+  database.exec("PRAGMA journal_mode=WAL; CREATE TABLE events(value TEXT)");
+  const owner = createSqliteWalCheckpoint(database, { databasePath }, 64 * 1024 * 1024);
+  const prepare = database.prepare.bind(database);
+  const start = performance.now() + 1_000;
+  let now = start;
+  const clock = vi.spyOn(globalThis.performance, "now").mockImplementation(() => now);
+  const statement = vi.spyOn(database, "prepare").mockImplementation((sql) => {
+    if (sql.startsWith("PRAGMA wal_checkpoint(")) {
+      now += 400;
+    }
+    return prepare(sql);
+  });
+  try {
+    expect(owner.checkpoint("PASSIVE")).toBe(true);
+    now = start + 800;
+    expect(owner.checkpoint("TRUNCATE")).toBe(true);
+    expect(sqliteWalCheckpointOverlapMs(start + 200, start + 900)).toBe(300);
+    expect(sqliteWalCheckpointOverlapMs(start, now)).toBe(800);
+    expect(sqliteWalCheckpointOverlapMs(start + 400, start + 800)).toBeUndefined();
+    expect(sqliteWalCheckpointOverlapMs(now, now + 1_000)).toBeUndefined();
+    const end = now;
+    for (let i = 0; i < 33; i++) {
+      expect(owner.checkpoint("PASSIVE")).toBe(true);
+    }
+    expect(sqliteWalCheckpointOverlapMs(start, now)).toBeUndefined();
+    expect(sqliteWalCheckpointOverlapMs(end + 800, now)).toBe(12_400);
+  } finally {
+    statement.mockRestore();
+    clock.mockRestore();
+  }
+});
 
 it("retains relayed health across native generations and rejects older observations", () => {
   const databasePath = resources.file();

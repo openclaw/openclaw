@@ -32,6 +32,10 @@ process holding state. An "Internal state ownership error" instead means the
 current command lost its maintenance scope; retry the command and report the
 error if it persists.
 
+`openclaw database ownership status` skips the frozen SQLite snapshot when the
+database and its journals exceed 64 MiB. To inspect ownership from an existing
+consolidated backup, run `openclaw database preflight <path> --json`.
+
 ## Chat history projection recovery
 
 If a session fails with `Active transcript bounded message page is incomplete`
@@ -892,6 +896,8 @@ Concurrent runs normally share the cached writer for an agent database on the ma
 Session-scoped writes update their existing shared receipt counters without synchronously refreshing the host's scope registry when another session registers. A writer missing an affected scope, or holding a retired scope, conservatively invalidates database-wide receipt caches at settlement. Initial scope registration still uses the admission owner; live write-authority checks remain separate.
 
 Periodic agent maintenance uses passive WAL checkpoints and bounded incremental vacuum. Checkpoints do not run inline on commits: a writer whose maintenance is delegated to a worker (the Gateway's agent and shared-state handles) disables SQLite's automatic checkpoint, and skips the 10-second checkpoint-only ticks; other connections to the same store, such as its worker connections, run those ticks inline beside the existing 30-minute periodic pass (passive checkpoint plus bounded incremental vacuum), which keeps the shared WAL backfilled without a main-thread round trip. Agent connections, including the native execution worker, disable automatic checkpoints and rely on these maintenance ticks so foreground commits do not inherit accumulated WAL checkpoint work. Other stores retain their configured inline threshold at the 64 MiB recycling limit when maintenance is not delegated. Session reclamation keeps deletion on a separate worker write connection and uses a passive checkpoint and bounded vacuum after commit; long deletion transactions can still contend with other writers. Full compaction belongs to offline Doctor maintenance. Run errors naming the Gateway state database retain a safe SQLite diagnosis; see [storage failure troubleshooting](/gateway/troubleshooting#agent-run-failed-with-a-storage-error).
+
+A `slow SQLite worker delivery` warning can include `walCheckpointOverlapMs`. This is the time in milliseconds that the worker spent running WAL checkpoints between posting and receiving the request. A worker can serve several databases. The overlap does not identify which database was checkpointed. The field is omitted for less than half a millisecond of overlap or when the request predates the worker's retained checkpoint timings.
 
 After an admitted periodic PASSIVE checkpoint completes, the WAL owner makes one
 zero-lock-wait TRUNCATE attempt if the observed WAL still exceeds its existing
