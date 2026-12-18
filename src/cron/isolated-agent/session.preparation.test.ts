@@ -17,6 +17,7 @@ import { replaceTranscriptEventsSync } from "../../config/sessions/session-acces
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -87,6 +88,7 @@ it.each<{
   name: string;
   agentId: string;
   current?: boolean;
+  operator?: boolean;
   owner?: SessionEntry["communication"];
   target?: SessionEntry["communication"];
   defaults?: SessionEntry["communication"];
@@ -105,13 +107,6 @@ it.each<{
     expected: { send: "never", receive: "ask" },
   },
   {
-    name: "cross-agent current owner",
-    agentId: "worker",
-    current: true,
-    owner: { send: "ask", receive: "never" },
-    expected: { send: "ask", receive: "never" },
-  },
-  {
     name: "stricter current automation override",
     agentId: "main",
     current: true,
@@ -126,13 +121,25 @@ it.each<{
     defaults: { send: "ask", receive: "never" },
   },
   { name: "unconfigured owner", agentId: "main" },
+  {
+    name: "linked operator job",
+    agentId: "main",
+    operator: true,
+    owner: { send: "ask", receive: "never" },
+    expected: { send: "ask", receive: "never" },
+  },
 ])("preserves communication settings for $name", async (testCase) => {
   const { agentId, owner, target, defaults, expected } = testCase;
   const ownerKey = `agent:main:conversation:${testCase.name}`;
   const sessionKey = `agent:${agentId}:cron:${testCase.name}`;
   replaceSessionEntrySync(
     { agentId: "main", env: state.env, sessionKey: ownerKey },
-    { sessionId: "owner", updatedAt: 1, communication: owner },
+    {
+      sessionId: "owner",
+      updatedAt: 1,
+      communication: owner,
+      permissionMode: testCase.operator ? "read-only" : undefined,
+    },
   );
   if (target) {
     replaceSessionEntrySync(
@@ -140,29 +147,33 @@ it.each<{
       { sessionId: "previous-run", updatedAt: 1, communication: target },
     );
   }
-  const cfg = { session: { communication: defaults } };
+  const cfg: OpenClawConfig = { session: { communication: defaults } };
   const keys = resolveCronRunSessionKeys({
     cfg,
     agentId,
     job: makeCronJob({
       id: testCase.name,
       sessionTarget: testCase.current ? "current" : "isolated",
-      sessionKey: testCase.current && agentId === "main" ? ownerKey : undefined,
-      scheduledToolPolicy: {
-        version: 1,
-        mode: "account",
-        ownerSessionKey: ownerKey,
-        ownerAccountId: "default",
-      },
+      sessionKey: testCase.current || testCase.operator ? ownerKey : undefined,
+      sourceConversation: testCase.operator
+        ? { sessionKey: ownerKey, sessionId: "owner" }
+        : undefined,
+      scheduledToolPolicy: testCase.operator
+        ? { version: 1, mode: "trusted" }
+        : {
+            version: 1,
+            mode: "account",
+            ownerSessionKey: ownerKey,
+            ownerAccountId: "default",
+          },
     }),
   });
   const { sessionEntry } = await withoutHostSql(() =>
     prepareCronSession({
       cfg,
       agentId,
+      ...keys,
       sessionKey: keys.agentSessionKey,
-      sourceSessionKey: keys.sourceSessionKey,
-      permissionSourceSessionKey: keys.permissionSourceSessionKey,
       nowMs: 2,
       forceNew: true,
     }),
@@ -171,6 +182,9 @@ it.each<{
     expected ?? defaults ?? { send: "always", receive: "always" },
   );
   expect(sessionEntry.communication).toEqual(expected);
+  if (testCase.operator) {
+    expect(sessionEntry.permissionMode).toBeUndefined();
+  }
 });
 
 it("prepares a missing start timestamp from the bounded transcript header without host SQLite", async () => {

@@ -140,6 +140,7 @@ type CronSessionParams = {
   sessionKey: string;
   sourceSessionKey?: string;
   permissionSourceSessionKey?: string;
+  communicationSourceSessionKey?: string;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   nowMs: number;
   agentId: string;
@@ -155,11 +156,12 @@ export async function prepareCronSession(params: CronSessionParams) {
     agentId: params.agentId,
   });
   const sourceSessionKey = params.sourceSessionKey?.trim();
-  const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
-  const permissionAgent = parseAgentSessionKey(permissionSourceSessionKey)?.agentId;
+  const policySourceSessionKey =
+    params.permissionSourceSessionKey?.trim() || params.communicationSourceSessionKey?.trim();
+  const permissionAgent = parseAgentSessionKey(policySourceSessionKey)?.agentId;
   const foreignPermission =
-    permissionSourceSessionKey && permissionAgent && permissionAgent !== params.agentId
-      ? { agentId: permissionAgent, sessionKey: permissionSourceSessionKey }
+    policySourceSessionKey && permissionAgent && permissionAgent !== params.agentId
+      ? { agentId: permissionAgent, sessionKey: policySourceSessionKey }
       : undefined;
   let resumeKey = params.resumeSessionId
     ? `${params.sessionKey}:run:${params.resumeSessionId}`
@@ -187,7 +189,7 @@ export async function prepareCronSession(params: CronSessionParams) {
         params.sessionKey,
         ...(resumeKey ? [resumeKey] : []),
         ...(sourceSessionKey ? [sourceSessionKey] : []),
-        ...(permissionSourceSessionKey ? [permissionSourceSessionKey] : []),
+        ...(policySourceSessionKey ? [policySourceSessionKey] : []),
       ]),
     ].filter((key) => !isInternalSessionEffectsKey(key) && key !== foreignPermission?.sessionKey),
     lifecycleSessionKey: params.forceNew ? undefined : sourceSessionKey || params.sessionKey,
@@ -228,6 +230,8 @@ export function resolveCronSession(
   const store = params.store;
   const sourceSessionKey = params.sourceSessionKey?.trim();
   const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
+  const policySourceSessionKey =
+    permissionSourceSessionKey || params.communicationSourceSessionKey?.trim();
   const sourceSessionDiffers = Boolean(sourceSessionKey && sourceSessionKey !== params.sessionKey);
   const targetEntry = store[params.sessionKey];
   const entry = store[sourceSessionKey || params.sessionKey];
@@ -301,7 +305,7 @@ export function resolveCronSession(
     crypto.randomUUID();
   const permissionSourceEntry =
     params.foreignPermissionEntry ??
-    (permissionSourceSessionKey ? store[permissionSourceSessionKey] : undefined);
+    (policySourceSessionKey ? store[policySourceSessionKey] : undefined);
   const sessionEntry: SessionEntry = {
     ...baseEntry,
     skillLibrarySelections: structuredClone(
@@ -337,7 +341,7 @@ export function resolveCronSession(
     ]);
   }
   if (
-    permissionSourceEntry?.permissionMode === "read-only" ||
+    (permissionSourceSessionKey && permissionSourceEntry?.permissionMode === "read-only") ||
     resume?.permissionMode === "read-only" ||
     (resume && targetEntry?.permissionMode === "read-only")
   ) {

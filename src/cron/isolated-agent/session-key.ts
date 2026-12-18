@@ -66,11 +66,22 @@ export function resolveCronRunSessionKeys(params: {
   const permissionSourceSessionKey = usesDetachedRunSession
     ? (sourceSessionKey ?? ownerSessionKey)
     : undefined;
+  const communicationSourceSessionKey =
+    permissionSourceSessionKey ??
+    (usesDetachedRunSession && job.sourceConversation
+      ? resolveCronAgentSessionKey({
+          sessionKey: job.sourceConversation.sessionKey,
+          agentId,
+          mainKey: cfg.session?.mainKey,
+          cfg,
+        })
+      : undefined);
   return {
     baseSessionKey,
     usesDetachedRunSession,
     agentSessionKey,
     sourceSessionKey,
     permissionSourceSessionKey,
+    communicationSourceSessionKey,
   };
 }
