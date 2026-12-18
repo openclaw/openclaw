@@ -714,6 +714,42 @@ describe("CI observation export", () => {
     ).toThrow("Dependency expansion exceeds limit");
   });
 
+  it.each([
+    { paths: 17, existing: "none", shared: false },
+    { paths: 18, existing: "none", shared: false },
+    { paths: 19, existing: "none", shared: true },
+    { paths: 17, existing: "sets", shared: true },
+    { paths: 17, existing: "reference", shared: true },
+  ])(
+    "keeps exact format choice for $paths paths and $existing metadata",
+    ({ paths, existing, shared }) => {
+      const original = collectTestObservations(receipts().join("\n"), context, dependencies);
+      Object.assign(original.context, { annotation: 'escaped "quotes", \\ and Unicode 🌟' });
+      const invocation = original.invocations[0]!;
+      const row = invocation.files[0]!;
+      row.dependencies = Array.from({ length: paths }, (_, index) => `src/${index}.ts`);
+      if (existing === "sets") {
+        Object.assign(original, { dependencySets: [] });
+      }
+      if (existing === "reference") {
+        Object.assign(row, { dependencySet: 0 });
+      }
+      invocation.files = Array.from({ length: 3 }, () => ({ ...row }));
+      const compact = compactTestObservations(original);
+      expect(Object.hasOwn(compact, "dependencySets")).toBe(shared);
+      for (const encodedFile of compact.invocations[0]!.files) {
+        if (shared) {
+          expect(encodedFile).toMatchObject({ dependencies: null, dependencySet: 0 });
+        } else {
+          expect(encodedFile.dependencies).toHaveLength(paths);
+        }
+      }
+      if (existing === "none") {
+        expect(decodeTestObservations(compact)).toEqual(original);
+      }
+    },
+  );
+
   it("reports encoding sort work without counting unexecuted collection work", () => {
     const result = spawnSync(
       process.execPath,
@@ -726,6 +762,7 @@ describe("CI observation export", () => {
     expect(measured.samples[0]).not.toHaveProperty("sorts");
     expect(measured.samples[0]).not.toHaveProperty("collectionMs");
     expect(measured.samples[0]).not.toHaveProperty("collectionAndEncodingMs");
+    expect(measured.samples[0].encoding.documentSerializations).toBe(1);
     expect(measured.samples[0].encoding.sorts).toBe(1);
     expect(measured.samples[0].encoding.sortComparisons).toBeGreaterThan(0);
   });

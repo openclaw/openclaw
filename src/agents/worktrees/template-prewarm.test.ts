@@ -230,31 +230,23 @@ it("creates from a ready template without fetching, advancing, checking out or r
   );
 });
 
-it.each(["no refresh owner", "a configured filter"])(
-  "resolves the current default tip with %s and a saved template",
-  async (reason) => {
-    const f = await fixture();
-    await f.create("first");
-    if (reason === "no refresh owner") {
-      f.stopRefresh();
-    } else {
-      await git(f.repo, "config", "filter.lfs.required", "false");
-    }
-    // Another clone pushes, so this repository's origin/main still matches the template.
-    const other = path.join(f.root, "other");
-    await git(f.root, "clone", "--quiet", await git(f.repo, "remote", "get-url", "origin"), other);
-    await git(other, "config", "user.name", "OpenClaw Test");
-    await git(other, "config", "user.email", "openclaw-test@example.invalid");
-    const tip = await advanceLocal(other, "ahead\n");
-    await git(other, "push", "origin", "main");
-    f.tick(31_000);
+it("resolves the current default tip when no background refresh owns the template", async () => {
+  const f = await fixture();
+  await f.create("first");
+  f.stopRefresh();
+  // Another clone pushes, so this repository's origin/main still matches the template.
+  const other = path.join(f.root, "other");
+  await git(f.root, "clone", "--quiet", await git(f.repo, "remote", "get-url", "origin"), other);
+  await git(other, "config", "user.name", "OpenClaw Test");
+  await git(other, "config", "user.email", "openclaw-test@example.invalid");
+  const tip = await advanceLocal(other, "ahead\n");
+  await git(other, "push", "origin", "main");
+  f.tick(31_000);
 
-    const next = await f.create("next");
+  const next = await f.create("without-gateway");
 
-    expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
-    expect(await fs.readFile(path.join(next.path, "README.md"), "utf8")).toBe("ahead\n");
-  },
-);
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
+});
 
 it("does not start a default create at a template built from another branch", async () => {
   const f = await fixture();

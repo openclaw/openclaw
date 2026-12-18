@@ -171,7 +171,7 @@ export async function materializeRepositoryWorktree(
       // advance; those creates resolve the base and advance the clone instead.
       const templateBase =
         ready && !(await isSandboxWritableWorktreeSource(repository, config, env))
-          ? await resolveTemplateBase(repository.repoRoot, params, ready.record, {
+          ? await resolveTemplateBase(repository.repoRoot, params, ready.record.sourceCommit, {
               // Without Gateway maintenance nothing refreshes the template, so only its exact
               // tip is used.
               allowStale: hasManagedTemplateRefreshOwner(env),
