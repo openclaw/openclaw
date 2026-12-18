@@ -92,7 +92,9 @@ export function createShouldSupersedeTelegramSpooledPending(
     }
     // The scheduling lane can contain a reply chain and a private topic
     // with the same numeric ID. A reset only supersedes its own scope.
-    if (isTelegramSpooledDmTopic(newEvent.payload) !== isTelegramSpooledDmTopic(pendingEvent.payload)) {
+    if (
+      isTelegramSpooledDmTopic(newEvent.payload) !== isTelegramSpooledDmTopic(pendingEvent.payload)
+    ) {
       return false;
     }
     return await authorize(newUpdate);

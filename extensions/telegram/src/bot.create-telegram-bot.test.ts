@@ -618,10 +618,18 @@ describe("createTelegramBot", () => {
         }
         await vi.advanceTimersByTimeAsync(300);
         await expect(Promise.all(work)).resolves.toEqual([
-          { kind: "completed" }, { kind: "completed" }, { kind: "completed" },
+          { kind: "completed" },
+          { kind: "completed" },
+          { kind: "completed" },
         ]);
         expect(replySpy).toHaveBeenCalledTimes(2);
-        expect(replySpy.mock.calls.map(([ctx]) => [ctx.RawBody, ctx.ConversationRoutePeerId, ctx.MessageSid])).toEqual(
+        expect(
+          replySpy.mock.calls.map(([ctx]) => [
+            ctx.RawBody,
+            ctx.ConversationRoutePeerId,
+            ctx.MessageSid,
+          ]),
+        ).toEqual(
           expect.arrayContaining([
             ["ordinary reply", "42", topicFirst ? "342" : "340"],
             ["topic A\ntopic B", "42:topic:77", topicFirst ? "341" : "342"],
@@ -648,17 +656,32 @@ describe("createTelegramBot", () => {
       const handler = getMessageHandler();
       const reply = { message_thread_id: 77 };
       const topic = { ...reply, is_topic_message: true };
-      for (const [messageId, text, message] of [[350, "keep", reply], [351, "cancel", topic]] as const) {
+      for (const [messageId, text, message] of [
+        [350, "keep", reply],
+        [351, "cancel", topic],
+      ] as const) {
         const replay = await dispatchSpooledPrivateText(handler, {
-          chatId: 42, updateId: messageId, messageId, text, message, replayUpdate: "full",
+          chatId: 42,
+          updateId: messageId,
+          messageId,
+          text,
+          message,
+          replayUpdate: "full",
         });
         work.push(requireValue(replay.deferredWork, "pending private turn").task);
       }
       await dispatchPrivateText(handler, {
-        chatId: 42, updateId: 352, messageId: 352, text: "/stop@openclaw_bot", message: topic,
+        chatId: 42,
+        updateId: 352,
+        messageId: 352,
+        text: "/stop@openclaw_bot",
+        message: topic,
       });
       await vi.advanceTimersByTimeAsync(3000);
-      await expect(Promise.all(work)).resolves.toEqual([{ kind: "completed" }, { kind: "skipped" }]);
+      await expect(Promise.all(work)).resolves.toEqual([
+        { kind: "completed" },
+        { kind: "skipped" },
+      ]);
       expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(["352", "350"]);
     } finally {
       await vi.advanceTimersByTimeAsync(3000);

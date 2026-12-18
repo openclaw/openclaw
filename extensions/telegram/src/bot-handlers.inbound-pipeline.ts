@@ -214,7 +214,11 @@ export function createTelegramInboundPipeline({
       const debounceSenderId =
         senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
       const debounceKey = debounceSenderId
-        ? buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId: debounceSenderId })
+        ? buildTelegramInboundDebounceKey({
+            accountId,
+            conversationKey,
+            senderId: debounceSenderId,
+          })
         : null;
       const mediaInput = {
         conversationKey,

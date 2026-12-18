@@ -11,7 +11,10 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createTelegramSpooledReplayParticipant, runWithTelegramSpooledReplayUpdate } from "./bot-processing-outcome.js";
+import {
+  createTelegramSpooledReplayParticipant,
+  runWithTelegramSpooledReplayUpdate,
+} from "./bot-processing-outcome.js";
 import { setTelegramRuntime } from "./runtime.js";
 
 let openClawState: OpenClawTestState | undefined;
@@ -144,7 +147,8 @@ it("separates replies from native and adopted topics in a shared delivery backlo
   try {
     expect(await participant.readLaneBacklogMessages(reply.message)).toEqual([reply.message]);
     expect(await participant.readLaneBacklogMessages(topic.message)).toEqual([
-      topic.message, saved.message,
+      topic.message,
+      saved.message,
     ]);
   } finally {
     participant.settle({ kind: "completed" });

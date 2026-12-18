@@ -170,7 +170,8 @@ export function resolveTelegramStoredConversation(
     peer &&
     ((isDmTopic && peer.chatId !== chatId) ||
       peer.directMessagesTopicId !== undefined ||
-      (peer.messageThreadId !== undefined && (!isDmTopic || peer.messageThreadId !== threadSpec.id)))
+      (peer.messageThreadId !== undefined &&
+        (!isDmTopic || peer.messageThreadId !== threadSpec.id)))
   ) {
     return null;
   }

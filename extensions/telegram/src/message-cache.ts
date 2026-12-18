@@ -96,13 +96,17 @@ export type TelegramMessageCache = {
     chatId: string | number;
     messageId?: string;
   }) => Promise<TelegramCachedMessageNode | null>;
-  recentBefore: (params: TelegramMessageWindow & {
-    limit: number;
-  }) => Promise<TelegramCachedMessageNode[]>;
-  around: (params: TelegramMessageWindow & {
-    before: number;
-    after: number;
-  }) => Promise<TelegramCachedMessageNode[]>;
+  recentBefore: (
+    params: TelegramMessageWindow & {
+      limit: number;
+    },
+  ) => Promise<TelegramCachedMessageNode[]>;
+  around: (
+    params: TelegramMessageWindow & {
+      before: number;
+      after: number;
+    },
+  ) => Promise<TelegramCachedMessageNode[]>;
   readHistoryWindow: (params: {
     accountId: string;
     chatId: string | number;
@@ -443,16 +447,18 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     return entry;
   };
 
-  const readNodes = async (options: TelegramHistoryThread & {
-    accountId: string;
-    chatId: string | number;
-    minId?: number;
-    maxId?: number;
-    limit: number;
-    order: "asc" | "desc";
-    historyOnly?: boolean;
-    scanLimit?: number;
-  }): Promise<TelegramCachedMessageNode[]> => {
+  const readNodes = async (
+    options: TelegramHistoryThread & {
+      accountId: string;
+      chatId: string | number;
+      minId?: number;
+      maxId?: number;
+      limit: number;
+      order: "asc" | "desc";
+      historyOnly?: boolean;
+      scanLimit?: number;
+    },
+  ): Promise<TelegramCachedMessageNode[]> => {
     if (!Number.isSafeInteger(options.limit) || options.limit <= 0) {
       return [];
     }
@@ -467,7 +473,8 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       return [];
     }
     const matches = (node: TelegramCachedMessageNode) =>
-      matchesTelegramHistoryThread(node, scope) && (!options.historyOnly || node.historyEligible === true);
+      matchesTelegramHistoryThread(node, scope) &&
+      (!options.historyOnly || node.historyEligible === true);
     const prefix = telegramMessageCacheKeyPrefix({ scopeKey, ...options });
     await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
     if (usesRetainedHistory(options.accountId, options.chatId)) {
@@ -739,12 +746,13 @@ export async function buildTelegramReplyChain(params: {
   }
   const get = (messageId: string) =>
     params.cache.get({ accountId: params.accountId, chatId: params.chatId, messageId });
-  const privateThread = params.msg.chat.type === "private"
-    ? {
-        threadId: resolveTelegramMessageThreadSpec(params.msg).id,
-        isDmTopic: isTelegramDmTopicMessage(params.msg),
-      }
-    : undefined;
+  const privateThread =
+    params.msg.chat.type === "private"
+      ? {
+          threadId: resolveTelegramMessageThreadSpec(params.msg).id,
+          isDmTopic: isTelegramDmTopicMessage(params.msg),
+        }
+      : undefined;
   const maxDepth = TELEGRAM_REPLY_CHAIN_MAX_DEPTH;
   const visited = new Set<string>();
   const chain: TelegramCachedMessageNode[] = [];
@@ -793,19 +801,30 @@ export async function buildTelegramReplyChain(params: {
   return chain;
 }
 
-export async function buildTelegramConversationContext(params: TelegramMessageWindow & {
-  cache: TelegramMessageCache;
-  replyChainNodes: TelegramCachedMessageNode[];
-  recentLimit: number;
-  replyTargetWindowSize: number;
-  minTimestampMs?: number;
-}): Promise<TelegramConversationContextNode[]> {
+export async function buildTelegramConversationContext(
+  params: TelegramMessageWindow & {
+    cache: TelegramMessageCache;
+    replyChainNodes: TelegramCachedMessageNode[];
+    recentLimit: number;
+    replyTargetWindowSize: number;
+    minTimestampMs?: number;
+  },
+): Promise<TelegramConversationContextNode[]> {
   const selected = new Map<string, TelegramConversationContextNode>();
   const replyTargetIds = new Set<string>();
-  const scope = { accountId: params.accountId, chatId: params.chatId, threadId: params.threadId, isDmTopic: params.isDmTopic };
+  const scope = {
+    accountId: params.accountId,
+    chatId: params.chatId,
+    threadId: params.threadId,
+    isDmTopic: params.isDmTopic,
+  };
   const sessionBoundaryTimestamp = normalizeSessionBoundaryTimestamp(params.minTimestampMs);
   const addNode = (node: TelegramCachedMessageNode, replyTarget = false) => {
-    if (!node.messageId || node.messageId === params.messageId || !matchesTelegramHistoryThread(node, scope)) {
+    if (
+      !node.messageId ||
+      node.messageId === params.messageId ||
+      !matchesTelegramHistoryThread(node, scope)
+    ) {
       return false;
     }
     if (

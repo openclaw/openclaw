@@ -572,34 +572,39 @@ function privateTopicRoutes(): OpenClawConfig {
   };
 }
 
-it.each([false, true])("does not share prompt history between a reply and a private topic (topic first=%s)", async (first) => {
-  const bot = await configuredBot(
-    { ...openUnstreamed, dmHistoryLimit: 3, autoTopicLabel: false },
-    privateTopicRoutes(),
-    true,
-  );
-  for (const topic of [first, !first]) {
-    await handleMessage(bot, nextTelegramTestMessageId(), {
-      ...messageBase,
-      message_id: nextTelegramTestMessageId(),
-      text: topic ? "invoice topic" : "ordinary reply",
-      message_thread_id: 77,
-      ...(topic
-        ? { is_topic_message: true as const }
-        : { reply_to_message: privateReplyTarget() }),
-    });
-  }
-  expect(harness.replySpy).toHaveBeenCalledTimes(2);
-  for (const [index, topic] of [first, !first].entries()) {
-    const ctx = harness.replySpy.mock.calls[index]![0];
-    expect(ctx.SessionKey).toBe(`agent:${topic ? "ops" : "main"}:main:thread:${chat.id}:77`);
-    expect(ctx.OriginatingTo).toBe(topic ? `telegram:${chat.id}:topic:77` : `telegram:${chat.id}`);
-    expect(ctx.RawBody).toBe(topic ? "invoice topic" : "ordinary reply");
-    expect(JSON.stringify([ctx.ChannelStructuredContext, ctx.ReplyChain, ctx.ReplyToBody])).not.toContain(
-      topic ? "ordinary reply" : "invoice topic",
+it.each([false, true])(
+  "does not share prompt history between a reply and a private topic (topic first=%s)",
+  async (first) => {
+    const bot = await configuredBot(
+      { ...openUnstreamed, dmHistoryLimit: 3, autoTopicLabel: false },
+      privateTopicRoutes(),
+      true,
     );
-  }
-});
+    for (const topic of [first, !first]) {
+      await handleMessage(bot, nextTelegramTestMessageId(), {
+        ...messageBase,
+        message_id: nextTelegramTestMessageId(),
+        text: topic ? "invoice topic" : "ordinary reply",
+        message_thread_id: 77,
+        ...(topic
+          ? { is_topic_message: true as const }
+          : { reply_to_message: privateReplyTarget() }),
+      });
+    }
+    expect(harness.replySpy).toHaveBeenCalledTimes(2);
+    for (const [index, topic] of [first, !first].entries()) {
+      const ctx = harness.replySpy.mock.calls[index]![0];
+      expect(ctx.SessionKey).toBe(`agent:${topic ? "ops" : "main"}:main:thread:${chat.id}:77`);
+      expect(ctx.OriginatingTo).toBe(
+        topic ? `telegram:${chat.id}:topic:77` : `telegram:${chat.id}`,
+      );
+      expect(ctx.RawBody).toBe(topic ? "invoice topic" : "ordinary reply");
+      expect(
+        JSON.stringify([ctx.ChannelStructuredContext, ctx.ReplyChain, ctx.ReplyToBody]),
+      ).not.toContain(topic ? "ordinary reply" : "invoice topic");
+    }
+  },
+);
 
 it.each([
   ["hello", false, false],
