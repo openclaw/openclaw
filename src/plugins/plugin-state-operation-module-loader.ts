@@ -84,26 +84,39 @@ export function captureBundledPluginStateOperationModules(params: {
   source: string;
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
-  preparedArtifact?: PluginGenerationArtifact;
+  preparedArtifact?: { artifact: PluginGenerationArtifact; hostRoot?: string };
 }) {
   const capture = params.preparedArtifact
     ? undefined
     : resolveBundledPluginStateOperationCapture(params);
+  const hostRoot =
+    !params.preparedArtifact?.hostRoot && (capture || params.preparedArtifact)
+      ? preparePluginLoaderAliases({
+          modulePath: params.source,
+          moduleUrl: import.meta.url,
+          devSourceRoot: params.devSourceRoot,
+          pluginSdkResolution: params.pluginSdkResolution,
+        }).packageRoot
+      : undefined;
   const artifact =
-    params.preparedArtifact ??
-    (capture && capturePluginGenerationArtifact(capture.rootDir, capture.source));
+    params.preparedArtifact?.artifact ??
+    (capture &&
+      capturePluginGenerationArtifact(
+        capture.rootDir,
+        capture.source,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        hostRoot ? { root: hostRoot } : undefined,
+      ));
   if (!artifact) {
     return undefined;
   }
   try {
-    const aliases = preparePluginLoaderAliases({
-      modulePath: params.source,
-      moduleUrl: import.meta.url,
-      devSourceRoot: params.devSourceRoot,
-      pluginSdkResolution: params.pluginSdkResolution,
-    });
-    if (aliases.packageRoot) {
-      artifact.linkHost(aliases.packageRoot);
+    if (params.preparedArtifact && hostRoot) {
+      artifact.linkHost(hostRoot);
     }
   } catch (error) {
     artifact.dispose();
