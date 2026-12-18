@@ -26,6 +26,7 @@ export async function readSessionCommunicationLineage(
   const chain = [root];
   const visited = new Set([endpoint.sessionKey]);
   let child = root;
+  let policyChild = root;
   while (true) {
     const policy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
     let requiresParent = Boolean(child.entry?.spawnedBy || child.entry?.scheduledMemoryParent);
@@ -71,14 +72,13 @@ export async function readSessionCommunicationLineage(
         });
         chain.push(base);
       }
-      child.policyParent = base;
+      base.policyParent = policyChild;
     }
     if (!key) {
       if (base) {
         child = base;
         continue;
       }
-      child.policyParent = undefined;
       break;
     }
     if (visited.size >= 32 || visited.has(key)) {
@@ -98,14 +98,16 @@ export async function readSessionCommunicationLineage(
         entry: undefined,
       }));
     if (!parent.entry && !requiresParent) {
-      (base ?? child).policyParent = undefined;
       break;
     }
     if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
       throw new Error("The child's parent session lineage changed; re-spawn the child.");
     }
-    if (options.includeScheduled && (scope.runId || !child.entry?.spawnedBy)) {
-      (base ?? child).policyParent = parent;
+    if (
+      options.includeScheduled &&
+      (policyChild !== child || scope.runId || !child.entry?.spawnedBy)
+    ) {
+      policyChild.policyParent = parent;
     }
     if (
       !chain.some(
@@ -115,6 +117,7 @@ export async function readSessionCommunicationLineage(
       chain.push(parent);
     }
     child = parent;
+    policyChild = parent;
   }
   return chain;
 }

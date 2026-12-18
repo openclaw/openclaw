@@ -667,25 +667,32 @@ describe("sessions_send communication boundary", () => {
     ["both", true, true, false, []],
     ["inferred", false, false, false, ["send", "receive"]],
     ["tightened", true, true, true, ["send"]],
+    ["unlinked automations", true, true, false, [], true],
+    ["unlinked without consent", false, false, false, ["send", "receive"], true],
   ] as const)(
     "consumes only each endpoint's explicit session consent: %s",
-    async (_name, sourceConsent, targetConsent, tightened, expected) => {
-      const source = endpoint("source", {
-        ...askSend,
+    async (_name, sourceConsent, targetConsent, tightened, expected, automation = false) => {
+      if (automation) {
+        state.config = { session: { communication: { send: "ask", receive: "ask" } } };
+      }
+      const sourceId = automation ? "cron:source:run:active" : "source";
+      const targetId = automation ? "cron:target:run:active" : "target";
+      const source = endpoint(sourceId, {
+        ...(automation ? {} : askSend),
         permissionMode: "full",
-        ...(sourceConsent ? { fullAccessConsentSessionId: "source" } : {}),
+        ...(sourceConsent ? { fullAccessConsentSessionId: sourceId } : {}),
       });
-      const target = endpoint("target", {
-        ...askReceive,
+      const target = endpoint(targetId, {
+        ...(automation ? {} : askReceive),
         permissionMode: "full",
-        fullAccessConsentSessionId: targetConsent ? "target" : "retired-target",
+        fullAccessConsentSessionId: targetConsent ? targetId : "retired-target",
       });
       const input = {
         ...operation(source, target),
         sourcePermissionPolicy: {
           root: "/workspace",
           mode: "full" as const,
-          ...(sourceConsent ? { fullAccessConsentSessionId: "source" } : {}),
+          ...(sourceConsent ? { fullAccessConsentSessionId: sourceId } : {}),
         },
         ...(tightened ? { sourceExecOverrides: { ask: "always" as const } } : {}),
       };
@@ -693,6 +700,15 @@ describe("sessions_send communication boundary", () => {
       expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual(
         expected,
       );
+      if (automation && sourceConsent && targetConsent) {
+        state.approve.mockClear();
+        vi.mocked(callAgentToolGatewayRequest).mockClear();
+        endpoint("cron:source", askSend);
+        await delivered(input);
+        expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual([
+          "send",
+        ]);
+      }
     },
   );
 
