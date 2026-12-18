@@ -12,6 +12,7 @@ import {
   resolveConfigAwareEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "./model-auth-provider-config.js";
+import { resolveModelProviderAuthConfig } from "./model-auth-provider-route.js";
 import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
@@ -171,11 +172,18 @@ function prepareFallbackCandidateAuth(
   }
   const userProfileId = params.userLockedAuthProfileId;
   const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
-  const aliasParams = { config: cfg, workspaceDir: params.workspaceDir };
+  const authConfig = resolveModelProviderAuthConfig({
+    config: cfg,
+    provider: candidate.provider,
+    modelId: candidate.model,
+    modelBaseUrl: model?.baseUrl,
+    workspaceDir: params.workspaceDir,
+  });
+  const aliasParams = { config: authConfig, workspaceDir: params.workspaceDir };
   const userProfileApplies = userProfileId
     ? userProfile
       ? isStoredCredentialCompatibleWithAuthProvider({
-          cfg,
+          cfg: authConfig,
           authAliasLookupParams: aliasParams,
           provider: candidate.provider,
           credential: userProfile,
@@ -197,7 +205,7 @@ function prepareFallbackCandidateAuth(
     modelId: candidate.model,
     modelApi: model?.api,
     modelBaseUrl: model?.baseUrl,
-    config: cfg,
+    config: authConfig,
     agentId: params.agentId,
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,

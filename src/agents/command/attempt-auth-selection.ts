@@ -3,7 +3,11 @@ import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
-import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
+import {
+  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileOrder,
+} from "../auth-profiles/order.js";
+import { getPreparedRuntimeAuthProfileStoreSnapshotCore } from "../auth-profiles/runtime-snapshots.js";
 import { ensureAuthProfileStoreAsync } from "../auth-profiles/store-runtime.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { providersShareAuthScope } from "../provider-auth-aliases.js";
@@ -38,6 +42,7 @@ export function createCommandSuccessfulAuthProfileCallback(
 export function resolveCommandAuthProfileSelection(params: {
   sessionEntry?: SessionEntry;
   configuredAuthProfileId?: string;
+  agentDir?: string;
   providerOverride?: string;
   modelOverride?: string;
   authProfileProvider?: string;
@@ -45,21 +50,38 @@ export function resolveCommandAuthProfileSelection(params: {
   workspaceDir?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
 }): { id: string; source: "auto" | "user" | undefined } | undefined {
+  const sessionProfileId = params.sessionEntry?.authProfileOverride?.trim();
+  const credential =
+    sessionProfileId && params.agentDir
+      ? getPreparedRuntimeAuthProfileStoreSnapshotCore(params.agentDir)?.profiles[sessionProfileId]
+      : undefined;
+  const config =
+    params.providerOverride && sessionProfileId
+      ? resolveModelProviderAuthConfig({
+          config: params.cfg,
+          provider: params.providerOverride,
+          modelId: params.modelOverride,
+          workspaceDir: params.workspaceDir,
+          metadataSnapshot: params.metadataSnapshot,
+        })
+      : params.cfg;
+  const aliasParams = {
+    config,
+    workspaceDir: params.workspaceDir,
+    metadataSnapshot: params.metadataSnapshot,
+  };
   const sessionAuthProfileId =
     !params.providerOverride ||
-    !params.authProfileProvider ||
-    providersShareAuthScope(params.providerOverride, params.authProfileProvider, {
-      config: resolveModelProviderAuthConfig({
-        config: params.cfg,
-        provider: params.providerOverride,
-        modelId: params.modelOverride,
-        workspaceDir: params.workspaceDir,
-        metadataSnapshot: params.metadataSnapshot,
-      }),
-      workspaceDir: params.workspaceDir,
-      metadataSnapshot: params.metadataSnapshot,
-    })
-      ? params.sessionEntry?.authProfileOverride?.trim()
+    (credential
+      ? isStoredCredentialCompatibleWithAuthProvider({
+          cfg: config,
+          authAliasLookupParams: aliasParams,
+          provider: params.providerOverride,
+          credential,
+        })
+      : !params.authProfileProvider ||
+        providersShareAuthScope(params.providerOverride, params.authProfileProvider, aliasParams))
+      ? sessionProfileId
       : undefined;
   const sessionAuthProfileSource = resolveCollapsedSessionAuthPinSource(params.sessionEntry);
   return sessionAuthProfileId && sessionAuthProfileSource !== "auto"

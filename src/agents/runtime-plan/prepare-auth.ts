@@ -214,8 +214,9 @@ export function prepareAgentRuntimeAuth(
 }
 
 export function resolveAgentRuntimeAuthPreparation(
-  input: PrepareAgentRuntimeAuthPlanParams,
+  source: PrepareAgentRuntimeAuthPlanParams,
 ): AgentRuntimeAuthPreparation {
+  const input = { ...source, config: resolveModelProviderAuthConfig(source) };
   const unusable = (error: Error): AgentRuntimeAuthPreparation => ({ kind: "unusable", error });
   const harnessOwnsOpenAIAuth =
     input.harnessId?.trim().toLowerCase() === "codex" ||
@@ -224,8 +225,8 @@ export function resolveAgentRuntimeAuthPreparation(
   const sessionProfileId = input.sessionAuthProfileId?.trim();
   const profileProvider =
     sessionProfileId &&
-    (input.config?.auth?.profiles?.[sessionProfileId]?.provider ??
-      input.authProfileStore?.profiles[sessionProfileId]?.provider);
+    (input.authProfileStore?.profiles[sessionProfileId]?.provider ??
+      input.config?.auth?.profiles?.[sessionProfileId]?.provider);
   const sessionAuthProfileId =
     profileProvider &&
     normalizeProviderId(profileProvider) !== normalizeProviderId(input.provider) &&
@@ -282,7 +283,7 @@ export function resolveAgentRuntimeAuthPreparation(
       },
     };
   }
-  const params = { ...input, sessionAuthProfileId, config: resolveModelProviderAuthConfig(input) };
+  const params = { ...input, sessionAuthProfileId };
   const requestedProfileId = params.sessionAuthProfileId?.trim() || undefined;
   const lockedProfileId =
     params.requiredAuthProfileId ??

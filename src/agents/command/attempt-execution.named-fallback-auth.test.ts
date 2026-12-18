@@ -21,12 +21,20 @@ import { cleanupSessionStateForTest } from "../../test-utils/session-state-clean
 import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
 import { resolveSessionAuthSelection } from "../auth-profiles/session-override.js";
 import { closeAuthProfileReadPool } from "../auth-profiles/sqlite.js";
+import * as authStoreRuntime from "../auth-profiles/store-runtime.js";
+import {
+  createEmptyAgentDiscoveryStores,
+  resolveModelAsync,
+} from "../embedded-agent-runner/model.js";
 import * as candidateRoutes from "../embedded-agent-runner/run-entry-runtime.js";
+import { prepareEmbeddedRunAuthPlan } from "../embedded-agent-runner/run/auth-plan.js";
 import { createRetryController } from "../embedded-agent-runner/run/failover-retry-controller.test-support.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover/error.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
+import type { AgentHarnessImplementation } from "../harness/types.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
+import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import {
   makeRunAgentAttemptParams,
   makeSessionEntry,
@@ -122,70 +130,164 @@ it.each([
   },
 );
 
-it.each(["model-endpoint", "different-endpoint", "user-link", "manual"] as const)(
-  "preserves command entry account selection for %s",
-  async (scenario) => {
-    await withOpenClawTestState(
-      { layout: "state-only", prefix: "command-account-entry-" },
-      async (state) => {
-        const primary = "account-primary";
-        const alias = scenario === "model-endpoint" || scenario === "different-endpoint";
-        const backup = alias ? "account-routed" : primary;
-        const endpoint = "https://accounts.example.test/v1";
-        const modelEndpoint =
-          scenario === "different-endpoint" ? "https://unrelated.example.test/v1" : endpoint;
-        const selected = `${primary}:selected`;
-        const named = `${backup}:named`;
-        const definition = (id: string) => ({
-          id,
-          name: id,
-          reasoning: false,
-          input: ["text" as const],
-          contextWindow: 16000,
-          maxTokens: 1000,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        });
-        const cfg: OpenClawConfig = {
-          agents: {
-            entries: { main: { workspace: state.workspaceDir } },
-            defaults: {
-              model: { primary: `${primary}/primary`, fallbacks: [`${backup}/backup@${named}`] },
-              models: {
-                [`${primary}/primary`]: { agentRuntime: { id: "openclaw" } },
-                [`${backup}/backup`]: { agentRuntime: { id: "openclaw" } },
-              },
-              thinkingDefault: "off",
+it.each([
+  "model-endpoint",
+  "different-endpoint",
+  "user-link",
+  "manual",
+  "original-model-endpoint",
+  "same-provider-endpoints",
+  "embedded-auth-preparation",
+  "forecast-model-endpoint",
+] as const)("preserves command entry account selection for %s", async (scenario) => {
+  await withOpenClawTestState(
+    { layout: "state-only", prefix: "command-account-entry-" },
+    async (state) => {
+      const embeddedAuth =
+        scenario === "original-model-endpoint" ||
+        scenario === "same-provider-endpoints" ||
+        scenario === "embedded-auth-preparation" ||
+        scenario === "forecast-model-endpoint";
+      const originalAlias =
+        scenario === "original-model-endpoint" || scenario === "same-provider-endpoints";
+      const forecastEndpoint = scenario === "forecast-model-endpoint";
+      const primary = originalAlias ? "account-routed" : "account-primary";
+      const alias =
+        scenario === "model-endpoint" ||
+        scenario === "different-endpoint" ||
+        (embeddedAuth && !forecastEndpoint);
+      const backup =
+        scenario === "original-model-endpoint"
+          ? "account-primary"
+          : embeddedAuth
+            ? "account-routed"
+            : alias
+              ? "account-routed"
+              : primary;
+      const endpoint = "https://accounts.example.test/v1";
+      const modelEndpoint =
+        scenario === "different-endpoint" ? "https://unrelated.example.test/v1" : endpoint;
+      const selected = `${embeddedAuth ? "account-primary" : primary}:selected`;
+      const named = `${backup}:named`;
+      const definition = (id: string) => ({
+        id,
+        name: id,
+        reasoning: false,
+        input: ["text" as const],
+        contextWindow: 16000,
+        maxTokens: 1000,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      });
+      const cfg: OpenClawConfig = {
+        agents: {
+          entries: { main: { workspace: state.workspaceDir } },
+          defaults: {
+            model: { primary: `${primary}/primary`, fallbacks: [`${backup}/backup@${named}`] },
+            models: {
+              [`${primary}/primary`]: { agentRuntime: { id: "openclaw" } },
+              [`${backup}/backup`]: { agentRuntime: { id: "openclaw" } },
             },
+            thinkingDefault: "off",
           },
-          models: {
-            providers: {
-              [primary]: {
-                api: "openai-completions",
-                auth: "api-key",
-                baseUrl: endpoint,
-                models: [definition("primary"), definition("backup")],
-              },
-              ...(alias
-                ? {
-                    [backup]: {
-                      api: "openai-completions" as const,
-                      auth: "api-key" as const,
-                      baseUrl: "https://default.example.test/v1",
-                      models: [{ ...definition("backup"), baseUrl: modelEndpoint }],
-                    },
-                  }
-                : {}),
+        },
+        models: {
+          providers: {
+            [primary]: {
+              api: "openai-completions",
+              auth: "api-key",
+              baseUrl: endpoint,
+              models: [definition("primary"), definition("backup")],
+            },
+            ...(alias
+              ? {
+                  [backup]: {
+                    api: "openai-completions" as const,
+                    auth: "api-key" as const,
+                    baseUrl: "https://default.example.test/v1",
+                    models: [{ ...definition("backup"), baseUrl: modelEndpoint }],
+                  },
+                }
+              : {}),
+          },
+        },
+      };
+      if (embeddedAuth) {
+        cfg.models = {
+          providers: {
+            "account-primary": {
+              api: "openai-completions",
+              auth: "api-key",
+              baseUrl: endpoint,
+              models: [definition("primary"), definition("backup")],
+            },
+            "account-routed": {
+              api: "openai-completions",
+              auth: "api-key",
+              baseUrl: forecastEndpoint ? endpoint : "https://direct.example.test/v1",
+              models: [
+                { ...definition("primary"), baseUrl: endpoint },
+                {
+                  ...definition("backup"),
+                  baseUrl:
+                    scenario === "embedded-auth-preparation"
+                      ? endpoint
+                      : "https://direct.example.test/v1",
+                },
+              ],
             },
           },
         };
-        expect(OpenClawSchema.safeParse(cfg).success).toBe(true);
-        await state.writeConfig(cfg);
-        setRuntimeConfigSnapshot(cfg);
-        await state.writeAuthProfiles({
-          version: 1,
-          profiles: {
-            [selected]: { type: "api_key", provider: primary, key: "synthetic-selected" },
-            [named]: alias
+        cfg.auth = {
+          order: {
+            "account-primary": [
+              "account-primary:automatic",
+              selected,
+              ...(scenario === "original-model-endpoint" || scenario === "embedded-auth-preparation"
+                ? [named]
+                : []),
+            ],
+            "account-routed": [
+              "account-routed:automatic",
+              ...(scenario === "same-provider-endpoints" || forecastEndpoint ? [named] : []),
+            ],
+          },
+        };
+      }
+      expect(OpenClawSchema.safeParse(cfg).success).toBe(true);
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          [selected]: {
+            type: "api_key",
+            provider: embeddedAuth ? "account-primary" : primary,
+            key: "synthetic-selected",
+          },
+          ...(embeddedAuth
+            ? {
+                "account-primary:automatic": {
+                  type: "api_key",
+                  provider: "account-primary",
+                  key: "synthetic-automatic-q",
+                },
+                "account-routed:automatic": {
+                  type: "api_key",
+                  provider: "account-routed",
+                  key: "synthetic-automatic-p",
+                },
+              }
+            : {}),
+          [named]: embeddedAuth
+            ? {
+                type: "api_key",
+                provider:
+                  scenario === "original-model-endpoint" || scenario === "embedded-auth-preparation"
+                    ? "account-primary"
+                    : "account-routed",
+                key: "synthetic-named",
+              }
+            : alias
               ? {
                   type: "api_key",
                   provider: scenario === "different-endpoint" ? backup : primary,
@@ -197,229 +299,320 @@ it.each(["model-endpoint", "different-endpoint", "user-link", "manual"] as const
                   token: "synthetic-expired",
                   expires: Date.now() - 60_000,
                 },
-          },
-        });
-        const metadataSnapshot = createPluginMetadataSnapshotFixture({
-          plugins: [
-            {
-              id: "account-endpoint-fixture",
-              providers: [primary, backup],
-              providerAuthAliases: {
-                "account-routed": { provider: primary, baseUrls: [endpoint] },
-              },
+        },
+      });
+      const metadataSnapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "account-endpoint-fixture",
+            providers: [...new Set([primary, backup, "account-primary", "account-routed"])],
+            providerAuthAliases: {
+              "account-routed": { provider: "account-primary", baseUrls: [endpoint] },
             },
-          ],
-        });
-        vi.spyOn(harnessRuntime, "ensureSelectedAgentHarnessPlugin").mockResolvedValue(undefined);
-        const route = vi.spyOn(candidateRoutes, "resolveRunEntryCandidateRoute");
-        vi.stubEnv("OPENCLAW_TRAJECTORY", "0");
-        await withPluginRuntimeGenerationScope(
-          { metadataSnapshot, pluginRegistry: createEmptyPluginRegistry() },
-          async () => {
-            const entry = makeSessionEntry("command-account-entry", {
-              providerOverride: primary,
-              modelOverride: "primary",
-              modelOverrideSource: "auto",
-              modelOverrideFallbackOriginProvider: primary,
-              modelOverrideFallbackOriginModel: "primary",
-              ...(scenario === "user-link"
-                ? {}
-                : { authProfileOverride: selected, authProfileOverrideSource: "user" as const }),
+          },
+        ],
+      });
+      vi.spyOn(harnessRuntime, "ensureSelectedAgentHarnessPlugin").mockResolvedValue(undefined);
+      const route = vi.spyOn(candidateRoutes, "resolveRunEntryCandidateRoute");
+      vi.stubEnv("OPENCLAW_TRAJECTORY", "0");
+      await withPluginRuntimeGenerationScope(
+        { metadataSnapshot, pluginRegistry: createEmptyPluginRegistry() },
+        async () => {
+          const entry = makeSessionEntry("command-account-entry", {
+            providerOverride: primary,
+            modelOverride: "primary",
+            modelOverrideSource: "auto",
+            modelOverrideFallbackOriginProvider: primary,
+            modelOverrideFallbackOriginModel: "primary",
+            ...(scenario === "user-link" || forecastEndpoint
+              ? {}
+              : { authProfileOverride: selected, authProfileOverrideSource: "user" as const }),
+          });
+          const sessionKey = "agent:main:account-entry";
+          const sessionStore = { [sessionKey]: entry };
+          const storePath = path.join(state.sessionsDir(), "sessions.json");
+          if (scenario === "user-link" || forecastEndpoint) {
+            const owner = ensureProfileForEmail("account-owner@example.test");
+            setUserProfileAuthLink({
+              profileId: owner.id,
+              provider: primary,
+              authProfileId: selected,
             });
-            const sessionKey = "agent:main:account-entry";
-            const sessionStore = { [sessionKey]: entry };
-            const storePath = path.join(state.sessionsDir(), "sessions.json");
-            if (scenario === "user-link") {
-              const owner = ensureProfileForEmail("account-owner@example.test");
-              setUserProfileAuthLink({
-                profileId: owner.id,
-                provider: primary,
-                authProfileId: selected,
-              });
-              const linked = await resolveSessionAuthSelection({
-                cfg,
-                agentId: "main",
-                agentDir: state.agentDir(),
-                provider: primary,
-                modelId: "primary",
-                sessionEntry: entry,
-                sessionStore,
-                sessionKey,
-                storePath,
-                requesterProfileId: owner.id,
-                isNewSession: true,
-              });
-              expect(linked).toMatchObject({ profileId: selected, source: "user" });
-              expect(entry.authProfileOverrideSource).toBe("user-link");
-            }
-            const originalPin = {
-              id: entry.authProfileOverride,
-              source: entry.authProfileOverrideSource,
-            };
-            const opts = {
-              message: "Finish using my selected account",
-              suppressPromptPersistence: true,
-            };
-            const prepared: RunEmbeddedAgentAttemptParams["prepared"] = {
-              opts,
+            const linked = await resolveSessionAuthSelection({
               cfg,
-              body: opts.message,
-              transcriptBody: opts.message,
-              configuredThinkingCatalog: buildConfiguredModelCatalog({
-                cfg,
-                manifestPlugins: metadataSnapshot,
-              }),
-              normalizedSpawned: {},
-              agentCfg: undefined,
-              thinkOverride: undefined,
-              thinkOnce: undefined,
-              verboseOverride: undefined,
-              timeoutMs: 10_000,
-              runTimeoutOverrideMs: undefined,
-              sessionId: entry.sessionId,
-              sessionKey,
+              agentId: "main",
+              agentDir: state.agentDir(),
+              provider: primary,
+              modelId: "primary",
               sessionEntry: entry,
               sessionStore,
+              sessionKey,
               storePath,
-              isNewSession: false,
-              previousSessionId: undefined,
-              persistedThinking: undefined,
-              persistedVerbose: undefined,
-              sessionAgentId: "main",
-              outboundSession: undefined,
-              workspaceDir: state.workspaceDir,
-              cwd: undefined,
-              agentDir: state.agentDir(),
-              runId: entry.sessionId,
-              pluginsEnabled: true,
-              manifestMetadataSnapshot: metadataSnapshot,
-              modelManifestContext: { manifestPlugins: metadataSnapshot },
-              isSubagentLane: false,
-              acpManager: getAcpSessionManager(),
-              acpResolution: null,
-              runLease: undefined,
-              releaseParticipation: undefined,
-            };
-            const modelSelection = await resolveEmbeddedModelSelection({
-              ...prepared,
-              suppressVisibleSessionEffects: false,
-              runContext: {},
+              requesterProfileId: owner.id,
+              isNewSession: true,
             });
-            expect(modelSelection.sessionEntryForAttempt?.authProfileOverride).toBe(selected);
-            const lifecycleGeneration = getAgentEventLifecycleGeneration();
-            const admission = prepareAgentCommandExecutionIdentity({
-              opts,
-              prepared,
-              lifecycleGeneration,
-              ingress: { kind: "system", boundary: "command-account-entry-test", state: "present" },
-            });
-            const visits: string[] = [];
-            runEmbeddedAgent.mockImplementation(
-              async (
-                attempt: Parameters<(typeof import("../embedded-agent.js"))["runEmbeddedAgent"]>[0],
-              ) => {
-                assert(attempt.provider);
-                assert(attempt.model);
-                let text = "backup reply";
-                if (attempt.model === "primary") {
-                  if (alias) {
-                    visits.push("primary");
-                    throw new FailoverError("Primary model unavailable", {
-                      reason: "model_not_found",
-                      provider: primary,
-                      model: "primary",
-                      status: 404,
-                    });
-                  }
-                  let index = 0;
-                  const controller = createRetryController({
-                    fallbackConfigured: true,
-                    runParams: { isFinalFallbackAttempt: attempt.isFinalFallbackAttempt },
-                    runtime: { advanceAttemptAuthProfile: async () => ++index < 3 },
-                  });
-                  const context = {
-                    failoverProvider: primary,
-                    failoverModel: "primary",
-                    logFallbackDecision: () => {},
-                  };
-                  visits.push("primary A");
-                  await controller.advanceAuthProfile("rate_limit", context);
-                  visits.push("primary B");
-                  await controller.advanceAuthProfile("rate_limit", context);
-                  visits.push("primary C");
-                  text = "primary recovery reply";
-                } else {
-                  visits.push("backup");
-                }
-                return {
-                  payloads: [{ text }],
-                  meta: {
-                    durationMs: 1,
-                    finalAssistantVisibleText: text,
-                    agentMeta: {
-                      sessionId: entry.sessionId,
-                      provider: attempt.provider,
-                      model: attempt.model,
-                    },
+            expect(linked).toMatchObject({ profileId: selected, source: "user" });
+            expect(entry.authProfileOverrideSource).toBe("user-link");
+          }
+          const originalPin = {
+            id: entry.authProfileOverride,
+            source: entry.authProfileOverrideSource,
+          };
+          const opts = {
+            message: "Finish using my selected account",
+            suppressPromptPersistence: true,
+          };
+          const prepared: RunEmbeddedAgentAttemptParams["prepared"] = {
+            opts,
+            cfg,
+            body: opts.message,
+            transcriptBody: opts.message,
+            configuredThinkingCatalog: buildConfiguredModelCatalog({
+              cfg,
+              manifestPlugins: metadataSnapshot,
+            }),
+            normalizedSpawned: {},
+            agentCfg: undefined,
+            thinkOverride: undefined,
+            thinkOnce: undefined,
+            verboseOverride: undefined,
+            timeoutMs: 10_000,
+            runTimeoutOverrideMs: undefined,
+            sessionId: entry.sessionId,
+            sessionKey,
+            sessionEntry: entry,
+            sessionStore,
+            storePath,
+            isNewSession: false,
+            previousSessionId: undefined,
+            persistedThinking: undefined,
+            persistedVerbose: undefined,
+            sessionAgentId: "main",
+            outboundSession: undefined,
+            workspaceDir: state.workspaceDir,
+            cwd: undefined,
+            agentDir: state.agentDir(),
+            runId: entry.sessionId,
+            pluginsEnabled: true,
+            manifestMetadataSnapshot: metadataSnapshot,
+            modelManifestContext: { manifestPlugins: metadataSnapshot },
+            isSubagentLane: false,
+            acpManager: getAcpSessionManager(),
+            acpResolution: null,
+            runLease: undefined,
+            releaseParticipation: undefined,
+          };
+          const modelSelection = await resolveEmbeddedModelSelection({
+            ...prepared,
+            suppressVisibleSessionEffects: false,
+            runContext: {},
+          });
+          expect(modelSelection.sessionEntryForAttempt?.authProfileOverride).toBe(selected);
+          const lifecycleGeneration = getAgentEventLifecycleGeneration();
+          const admission = prepareAgentCommandExecutionIdentity({
+            opts,
+            prepared,
+            lifecycleGeneration,
+            ingress: { kind: "system", boundary: "command-account-entry-test", state: "present" },
+          });
+          const visits: string[] = [];
+          const preparations: Array<{
+            model: string;
+            dispatchProfile: string | undefined;
+            profiles: Array<string | undefined>;
+          }> = [];
+          runEmbeddedAgent.mockImplementation(
+            async (
+              attempt: Parameters<(typeof import("../embedded-agent.js"))["runEmbeddedAgent"]>[0],
+            ) => {
+              assert(attempt.provider);
+              assert(attempt.model);
+              if (embeddedAuth) {
+                const stores = createEmptyAgentDiscoveryStores();
+                const resolved = await resolveModelAsync(
+                  attempt.provider,
+                  attempt.model,
+                  state.agentDir(),
+                  attempt.config,
+                  {
+                    ...stores,
+                    modelIdSource: "selected",
+                    workspaceDir: state.workspaceDir,
                   },
-                } satisfies EmbeddedAgentRunResult;
-              },
-            );
-            try {
-              const result = await runEmbeddedAgentAttempt({
-                preparedRunAdmission: admission,
-                prepared,
-                opts,
-                sessionEntry: entry,
-                lifecycleGeneration,
-                onLifecycleGenerationChanged: () => {},
-                suppressVisibleSessionEffects: false,
-                preserveUserFacingSessionModelState: false,
-                trackInternalModelRunTarget: () => {},
-                embeddedSessionState: {
-                  sessionEntry: entry,
-                  requestedThinkLevel: "off",
-                  resolvedVerboseLevel: undefined,
-                  skillsSnapshot: { prompt: "", skills: [] },
-                  runContext: {},
+                );
+                const initialModel = resolved.model;
+                assert(initialModel, resolved.error);
+                let runtimeModel = initialModel;
+                let harness: AgentHarnessImplementation = {
+                  id: "openclaw",
+                  label: "Auth preparation fixture",
+                  supports: () => ({ supported: true }),
+                  runAttempt: async () => {
+                    throw new Error("No external model execution in auth preparation proof");
+                  },
+                };
+                const auth = await prepareEmbeddedRunAuthPlan({
+                  assertCurrent: () => attempt.abortSignal?.throwIfAborted(),
+                  runParams: attempt,
+                  provider: attempt.provider,
+                  modelId: attempt.model,
+                  model: initialModel,
+                  agentDir: state.agentDir(),
+                  workspaceDir: state.workspaceDir,
+                  nativeModelOwned: false,
+                  authStorage: resolved.authStorage,
+                  modelRegistry: resolved.modelRegistry,
+                  getAgentHarness: () => harness,
+                  setAgentHarness: (next) => {
+                    harness = next;
+                  },
+                  getRuntimeModel: () => runtimeModel,
+                  getEffectiveModel: () => runtimeModel,
+                  applyResolvedRuntimeModel: (next) => {
+                    runtimeModel = next;
+                  },
+                  selectHarnessForPreparedAttempts: () => harness,
+                });
+                preparations.push({
+                  model: attempt.model,
+                  dispatchProfile: attempt.authProfileId,
+                  profiles: auth.preparedAuthAttempts.map((item) => item.profileId),
+                });
+              }
+              let text = "backup reply";
+              if (attempt.model === "primary") {
+                if (alias) {
+                  visits.push("primary");
+                  throw new FailoverError("Primary model unavailable", {
+                    reason: "model_not_found",
+                    provider: primary,
+                    model: "primary",
+                    status: 404,
+                  });
+                }
+                let index = 0;
+                const controller = createRetryController({
+                  fallbackConfigured: true,
+                  runParams: { isFinalFallbackAttempt: attempt.isFinalFallbackAttempt },
+                  runtime: { advanceAttemptAuthProfile: async () => ++index < 3 },
+                });
+                const context = {
+                  failoverProvider: primary,
+                  failoverModel: "primary",
+                  logFallbackDecision: () => {},
+                };
+                visits.push("primary A");
+                await controller.advanceAuthProfile("rate_limit", context);
+                visits.push("primary B");
+                await controller.advanceAuthProfile("rate_limit", context);
+                visits.push("primary C");
+                text = "primary recovery reply";
+              } else {
+                visits.push("backup");
+              }
+              return {
+                payloads: [{ text }],
+                meta: {
+                  durationMs: 1,
+                  finalAssistantVisibleText: text,
+                  agentMeta: {
+                    sessionId: entry.sessionId,
+                    provider: attempt.provider,
+                    model: attempt.model,
+                  },
                 },
-                modelSelection,
-              });
-              await result.deferredLifecycle.complete();
-              expect(result.result.payloads).toEqual([{ text: "backup reply" }]);
-              expect(visits).toEqual(
-                alias ? ["primary", "backup"] : ["primary A", "primary B", "backup"],
-              );
-              const expected = scenario === "different-endpoint" ? named : selected;
-              const routed = route.mock.calls.some(
-                ([candidate]) =>
-                  candidate.provider === backup &&
-                  candidate.model === "backup" &&
-                  candidate.authProfileId === expected,
-              );
-              expect.soft(routed).toBe(true);
-              const dispatched = runEmbeddedAgent.mock.lastCall?.[0];
-              expect({
-                provider: dispatched?.provider,
-                model: dispatched?.model,
-                authProfileId: dispatched?.authProfileId,
-                authProfileIdSource: dispatched?.authProfileIdSource,
-              }).toEqual({
-                provider: backup,
-                model: "backup",
-                authProfileId: expected,
-                authProfileIdSource: "user",
-              });
-              expect({
-                id: entry.authProfileOverride,
-                source: entry.authProfileOverrideSource,
-              }).toEqual(originalPin);
-            } finally {
-              await admission.finish();
+              } satisfies EmbeddedAgentRunResult;
+            },
+          );
+          try {
+            const result = await runEmbeddedAgentAttempt({
+              preparedRunAdmission: admission,
+              prepared,
+              opts,
+              sessionEntry: entry,
+              lifecycleGeneration,
+              onLifecycleGenerationChanged: () => {},
+              suppressVisibleSessionEffects: false,
+              preserveUserFacingSessionModelState: false,
+              trackInternalModelRunTarget: () => {},
+              embeddedSessionState: {
+                sessionEntry: entry,
+                requestedThinkLevel: "off",
+                resolvedVerboseLevel: undefined,
+                skillsSnapshot: { prompt: "", skills: [] },
+                runContext: {},
+              },
+              modelSelection,
+            });
+            await result.deferredLifecycle.complete();
+            expect(result.result.payloads).toEqual([{ text: "backup reply" }]);
+            expect(visits).toEqual(
+              alias ? ["primary", "backup"] : ["primary A", "primary B", "backup"],
+            );
+            const expected =
+              scenario === "different-endpoint" ||
+              scenario === "same-provider-endpoints" ||
+              forecastEndpoint
+                ? named
+                : selected;
+            if (embeddedAuth) {
+              const prepared = preparations.find((item) => item.model === "backup");
+              expect.soft(prepared?.profiles[0]).toBe(expected);
+              expect
+                .soft(prepared?.profiles)
+                .toContain(
+                  `${scenario === "same-provider-endpoints" || forecastEndpoint ? "account-routed" : "account-primary"}:automatic`,
+                );
             }
-          },
-        );
-      },
-    );
-  },
-);
+            const routed = route.mock.calls.some(
+              ([candidate]) =>
+                candidate.provider === backup &&
+                candidate.model === "backup" &&
+                candidate.authProfileId === expected,
+            );
+            expect.soft(routed).toBe(true);
+            const dispatched = runEmbeddedAgent.mock.lastCall?.[0];
+            expect({
+              provider: dispatched?.provider,
+              model: dispatched?.model,
+              authProfileId: dispatched?.authProfileId,
+              authProfileIdSource: dispatched?.authProfileIdSource,
+            }).toEqual({
+              provider: backup,
+              model: "backup",
+              authProfileId: expected,
+              authProfileIdSource: "user",
+            });
+            expect({
+              id: entry.authProfileOverride,
+              source: entry.authProfileOverrideSource,
+            }).toEqual(originalPin);
+          } finally {
+            await admission.finish();
+          }
+        },
+      );
+    },
+  );
+});
+
+it("preserves an unloaded command account preference without loading credentials", () => {
+  const load = vi.spyOn(authStoreRuntime, "ensureAuthProfileStoreAsync");
+  const entry = makeSessionEntry("unloaded-account", {
+    authProfileOverride: "account-primary:missing",
+    authProfileOverrideSource: "user",
+  });
+  expect(
+    resolveCommandAuthProfileSelection({
+      agentDir: root,
+      sessionEntry: entry,
+      providerOverride: "account-primary",
+      modelOverride: "primary",
+      authProfileProvider: "account-primary",
+      configuredAuthProfileId: "account-primary:named",
+      cfg: { plugins: { enabled: false } },
+      metadataSnapshot: createPluginMetadataSnapshotFixture(),
+    }),
+  ).toEqual({ id: "account-primary:missing", source: "user" });
+  expect(load).not.toHaveBeenCalled();
+});

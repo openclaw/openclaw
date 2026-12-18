@@ -442,6 +442,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           resolveAuthProfileId: (candidateProvider, candidateModel, configuredFallbackProfileId) =>
             resolveCommandAuthProfileSelection({
               ...resolveAttemptAuthContext(candidateProvider, candidateModel),
+              agentDir,
               providerOverride: candidateProvider,
               modelOverride: candidateModel,
               cfg,
