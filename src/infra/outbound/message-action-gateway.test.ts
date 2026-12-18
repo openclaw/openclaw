@@ -106,7 +106,8 @@ describe("runMessageAction gateway dispatch", () => {
           "gatewaychat",
         );
         const received: Buffer[] = [];
-        mocks.callGatewayLeastPrivilege.mockImplementation(async (request: unknown) => {
+        mocks.callGatewayLeastPrivilege.mockImplementation(async () => {
+          const request = readMockCallArg(mocks.callGatewayLeastPrivilege, "gateway call");
           const envelope = readRecordField(request, "params", "Gateway envelope");
           const params = readRecordField(envelope, "params", "Gateway send params");
           expect(params.media).not.toBe(source);
