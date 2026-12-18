@@ -1,3 +1,4 @@
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { loadPublishedGatewayReplyDispatchRuntime } from "../agents/prepared-model-runtime.js";
 import { DEFAULT_RESET_TRIGGERS } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -5,6 +6,7 @@ import { matchPluginCommand } from "../plugins/commands.js";
 import type { prepareSkillCommandsForWorkspace } from "../skills/discovery/chat-commands.runtime.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 import { matchesNormalizedTextAlias, normalizeCommandBody } from "./commands-registry-normalize.js";
+import { listReservedChatSlashCommandNames } from "./commands-registry.data.js";
 import type { CommandNormalizeOptions } from "./commands-registry.types.js";
 import { isAbortRequestText } from "./reply/abort-primitives.js";
 import { isBangCommandInput } from "./reply/bash-command-input.js";
@@ -146,8 +148,14 @@ export async function hasExecutableCommand(
     const directiveText = options.groupContext
       ? normalizeCommandBody(raw, { ...options, preserveArguments: true })
       : body;
+    const modelAliases = aliases.listCommandModelAliases(cfg, options.agentId, directiveText);
+    const reservedCommands = modelAliases.length
+      ? listReservedChatSlashCommandNames()
+      : new Set<string>();
     const parsed = directives.parseInlineSessionDirectives(directiveText, {
-      modelAliases: aliases.listCommandModelAliases(cfg, options.agentId, directiveText),
+      modelAliases: modelAliases.filter(
+        (alias) => !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias)),
+      ),
     });
     if (
       directives.hasSessionDirectives(parsed) ||

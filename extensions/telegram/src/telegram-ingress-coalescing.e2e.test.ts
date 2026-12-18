@@ -427,7 +427,7 @@ describe("Telegram durable ingress coalescing", () => {
     { kind: "group", edited: "Monday" },
     { kind: "forward", edited: "/reset" },
     { kind: "fragment", edited: "Shorter fix" },
-    { kind: "path", edited: "/tmp is the working directory" },
+    { kind: "path", edited: "/tmp and /tools are directory names" },
     { kind: "skill reference", edited: "Use $buffer-skill" },
     { kind: "older runtime", edited: "/reset", keepOriginal: true },
     { kind: "custom reset", edited: "/fresh replacement task", keepOriginal: true },
@@ -531,6 +531,13 @@ describe("Telegram durable ingress coalescing", () => {
             : {}),
           ...(textCommandsDisabled ? { commands: { text: false } } : {}),
           agents: {
+            ...(testCase.kind === "path"
+              ? {
+                  defaults: {
+                    models: { "anthropic/claude-opus-4-6": { alias: "tools" } },
+                  },
+                }
+              : {}),
             entries: {
               main: {
                 groupChat: { mentionPatterns: ["RoboClaw"] },
