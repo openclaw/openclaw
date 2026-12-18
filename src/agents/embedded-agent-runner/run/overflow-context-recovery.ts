@@ -423,8 +423,7 @@ async function recoverRequestTooLarge(
     input.signalOwnedInterruption ||
     !errorText ||
     !matchesContextOverflowMessage(errorText, "request-body-too-large") ||
-    isLikelyContextOverflowError(errorText) ||
-    input.assistantOverflowCandidate?.classification?.kind === "context_overflow"
+    readProviderOverflowError(input) !== undefined
   ) {
     return undefined;
   }

@@ -477,6 +477,11 @@ describe("request body too large (#194854)", () => {
 
   it.each([
     ["context wording in the message", "413 Request too large: prompt is too long", null],
+    [
+      "assistant-only overflow wording",
+      "413 Request too large: input is too long for requested model",
+      null,
+    ],
     ["a context-overflow classification", "413 Request too large", { kind: "context_overflow" }],
   ] as const)(
     "leaves images alone for a 413 with %s",
