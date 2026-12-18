@@ -330,27 +330,37 @@ it.each([
 });
 
 const whisper = "https://whisper.example.invalid/v1";
+const audio = { provider: "openai", profile: "openai:audio" };
 type MediaSetup = NonNullable<OpenClawConfig["tools"]>["media"] & { apiKey?: string };
 it.each<[string, MediaSetup, string]>([
-  ["an audio profile pinned to its own server", { models: [{ baseUrl: whisper }] }, "sk-main"],
+  [
+    "an audio profile pinned to its own server",
+    { models: [{ ...audio, baseUrl: whisper }] },
+    "sk-main",
+  ],
   [
     "an audio profile whose media sections send it to its own server",
-    { models: [{}], image: { baseUrl: whisper }, audio: { baseUrl: whisper } },
+    { models: [audio], image: { baseUrl: whisper }, audio: { baseUrl: whisper } },
     "sk-main",
   ],
   [
     "an audio profile also sent to OpenAI",
-    { models: [{ baseUrl: whisper }, { capabilities: ["audio"] }] },
+    {
+      models: [
+        { ...audio, baseUrl: whisper },
+        { ...audio, capabilities: ["audio"] },
+      ],
+    },
     "sk-audio",
   ],
   [
     "an audio profile pinned to OpenAI",
-    { models: [{ baseUrl: "https://api.openai.com/v1/" }] },
+    { models: [{ ...audio, baseUrl: "https://api.openai.com/v1/" }] },
     "sk-audio",
   ],
   [
     "an audio profile bound as the OpenAI provider key",
-    { models: [{ baseUrl: whisper }], apiKey: "openai:audio" },
+    { models: [{ ...audio, baseUrl: whisper }], apiKey: "openai:audio" },
     "sk-audio",
   ],
 ])("sends discovery the OpenAI key for %s", async (_label, setup, key) => {
@@ -376,11 +386,7 @@ it.each<[string, MediaSetup, string]>([
       tools: {
         media: {
           ...sections,
-          models: models.map((entry) => ({
-            provider: "openai",
-            profile: "openai:audio",
-            ...entry,
-          })),
+          models,
         },
       },
     },
