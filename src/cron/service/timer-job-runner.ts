@@ -492,6 +492,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
             watchdog?.activeExecution() ?? untimedExecution,
           )),
           executionSettlement: runPromise,
+          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         };
       }
       const result =
