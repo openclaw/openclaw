@@ -14,6 +14,9 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.15" href="/releases/2026.12.15">
+    Recover failed replies, see what carries over when you switch models, and download local models from Settings.
+  </Card>
   <Card title="v2026.12.14" href="/releases/2026.12.14">
     Fixes for chats that stall, missing attachments, unexpected model switches, and Gateway restarts.
   </Card>
