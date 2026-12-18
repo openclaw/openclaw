@@ -98,7 +98,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
 
 export type ShellView = ReturnType<typeof readShellView>;
 
-export function shellContentStyle(state: {
+function shellContentStyle(state: {
   newSession: boolean;
   mobileNavLayout: boolean;
   floatingHeader: boolean;
