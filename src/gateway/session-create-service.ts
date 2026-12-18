@@ -111,7 +111,10 @@ import {
 } from "./session-lifecycle-preparation.js";
 import { loadSessionLifecycleRuntime } from "./session-lifecycle-runtime-loader.js";
 import { resolvePluginSessionOwnershipError } from "./session-plugin-ownership.js";
-import { prepareSessionPublicShareGrant } from "./session-publication-grant.js";
+import {
+  notifyPublicSessionPublished,
+  prepareSessionPublicShareGrant,
+} from "./session-publication-grant.js";
 import * as sessionAgent from "./session-request-agent.js";
 import {
   invalidSessionRequest,
@@ -408,6 +411,7 @@ async function createGatewaySessionInScope(
     return await reset;
   }
 
+  let initialPublicShareId: string | undefined;
   let createdContext: CreatedGatewaySession | undefined;
   let atomicTarget:
     | { session: CreatedGatewaySession; expectedEntry: InternalSessionEntry }
@@ -934,6 +938,7 @@ async function createGatewaySessionInScope(
             fork: params.fork,
           });
           entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
+          initialPublicShareId = entry.publicShare.id;
         }
         if (params.fork !== true) {
           const prepared = withInitialSessionTranscript(patched, entry, params, {
@@ -1135,13 +1140,17 @@ async function createGatewaySessionInScope(
       return result;
     }
     onPhase?.("initialTurn");
-    return await completeGatewaySessionCreation(
+    const completed = await completeGatewaySessionCreation(
       params,
       result,
       createdContext,
       commitGuard,
       atomicTarget?.expectedEntry,
     );
+    if (completed.ok && initialPublicShareId) {
+      await notifyPublicSessionPublished(target.agentId, initialPublicShareId, completed.entry);
+    }
+    return completed;
   } catch (error) {
     if (atomicTarget) {
       return rollbackAtomicGatewaySessionCreation(

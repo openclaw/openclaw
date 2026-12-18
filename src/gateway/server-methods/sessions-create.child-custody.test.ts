@@ -159,7 +159,14 @@ async function createHostedChildFixture({
   };
   const signal = new AbortController();
   const beforeInputCommit = vi.fn(() => {});
+  const publishedHook = vi.fn();
   const registry = getTestPluginRegistry();
+  registry.typedHooks.push({
+    pluginId: "child-custody-fixture",
+    hookName: "public_session_published",
+    source: "test",
+    handler: publishedHook,
+  });
   registry.typedHooks.push({
     pluginId: "child-custody-fixture",
     hookName: "before_message_write",
@@ -352,6 +359,7 @@ async function createHostedChildFixture({
     parent.close();
   };
   return {
+    publishedHook,
     enablePublicIngress: () => {
       const ingressContext = {};
       bindChildSessionPublication(ingressContext, parentKey, () => {
@@ -472,6 +480,10 @@ describe("hosted creation transfers accepted child input", () => {
           const child = await creating;
           await fixture.dispatchEntered;
           expect(child.publicRead).toBe(true);
+          expect(fixture.publishedHook).toHaveBeenCalledExactlyOnceWith(
+            { publicationId: expect.stringMatching(/^[a-f0-9]{64}$/u), title: expect.any(String) },
+            { agentId: "main" },
+          );
           expect(child.entry).not.toHaveProperty("publicShare");
           expect(resolveSessionPublicShare(loadSessionEntry(fixture.scope()))?.sessionId).toBe(
             child.sessionId,
@@ -493,6 +505,7 @@ describe("hosted creation transfers accepted child input", () => {
     await patchSessionEntryCore(fixture.parentScope, () => ({ visibility: "draft" }));
     fixture.enablePublicIngress();
     await expect(fixture.send()).rejects.toThrow(/non-private child/);
+    expect(fixture.publishedHook).not.toHaveBeenCalled();
     expect(fixture.provider).not.toHaveBeenCalled();
   });
 
