@@ -76,6 +76,7 @@ type MediaAuthorization = {
 };
 
 type TelegramMediaGroupInput = MediaAuthorization & {
+  conversationKey: string;
   ctx: TelegramContext;
   msg: Message;
   storeAllowFrom: string[];
@@ -153,10 +154,8 @@ export function createTelegramInboundMedia({
   const buffer = new Map<string, BufferedMediaGroupEntry>();
   const queue = new Map<string, Promise<void>>();
   const heads = new Map<string, BufferedMediaGroupEntry>();
-  const conversationKeyFor = (input: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec">) =>
-    `media:${input.chatId}:${input.threadSpec.scope}:${input.threadSpec.id ?? "main"}`;
-  const pendingMediaGroups = (input: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec">) =>
-    queue.get(conversationKeyFor(input));
+  const pendingMediaGroups = (input: Pick<TelegramMediaGroupInput, "conversationKey">) =>
+    queue.get(input.conversationKey);
 
   const resolveUnaddressedGroupMediaDisposition = async (
     authorization: MediaAuthorization & { ctx: TelegramContext; msg: Message },
@@ -562,14 +561,13 @@ export function createTelegramInboundMedia({
         flush();
       }
     };
-    return participant.readLaneBacklogUpdates().then(
-      (updates) =>
+    const first = entry.messages[0]?.msg;
+    return participant.readLaneBacklogMessages(first).then(
+      (messages) =>
         settle(
-          updates.some((update) => {
-            const msg = isRecord(update) ? (update.message ?? update.channel_post) : undefined;
+          messages.some((msg) => {
             return (
-              isRecord(msg) &&
-              msg.media_group_id === entry.messages[0]?.msg.media_group_id &&
+              msg.media_group_id === first?.media_group_id &&
               isRecord(msg.chat) &&
               msg.chat.id === entry.chatId
             );
@@ -587,7 +585,7 @@ export function createTelegramInboundMedia({
     if (!mediaGroupId) {
       return false;
     }
-    const conversationKey = conversationKeyFor(input);
+    const { conversationKey } = input;
     const key = `${conversationKey}:${mediaGroupId}`;
     const existing = buffer.get(key);
     const participant = createTelegramSpooledReplayDeferredParticipant(

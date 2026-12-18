@@ -30,6 +30,7 @@ import {
   resolveTelegramTargetSession,
 } from "./conversation-route.js";
 import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
+import { isTelegramDmTopicMessage } from "./dm-topic-adopt.js";
 import {
   buildTelegramSelfSenderName,
   isTelegramHistoryEntryAfterAmbientWatermark,
@@ -49,6 +50,7 @@ import {
   buildTelegramConversationContext,
   buildTelegramReplyChain,
   createTelegramMessageCache,
+  matchesTelegramHistoryThread,
 } from "./message-cache.js";
 import { resolveCompleteTelegramPromptContextProjectionIds } from "./prompt-context-projection.js";
 
@@ -406,6 +408,7 @@ export function createTelegramMessageContextRuntime({
       accountId,
       chatId: msg.chat.id,
       ...(Number.isFinite(threadId) ? { threadId } : {}),
+      ...(msg.chat.type === "private" ? { isDmTopic: isTelegramDmTopicMessage(msg) } : {}),
       botUserId: ctx.me?.id ?? opts.botInfo?.id,
     };
     const conversationContext = await buildTelegramConversationContext({
@@ -458,7 +461,9 @@ export function createTelegramMessageContextRuntime({
       });
       if (
         node?.messageId &&
-        (!isGroup || (await isTelegramHistoryNodeAllowed({ ...historyScope, node })))
+        (isGroup
+          ? await isTelegramHistoryNodeAllowed({ ...historyScope, node })
+          : matchesTelegramHistoryThread(node, historyScope))
       ) {
         conversationContextById.set(node.messageId, { node });
       }
