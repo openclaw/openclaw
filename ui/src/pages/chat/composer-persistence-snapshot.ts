@@ -4,7 +4,7 @@ import {
   resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
-import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
+import { chatAttachmentPayloadSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -56,8 +56,8 @@ export function captureChatComposerDraftSnapshot(
           (previous?.durable &&
           durableComposerScopeIdentity(previous.durable.scope) ===
             durableComposerScopeIdentity(durableScope) &&
-          chatAttachmentDraftSignature("", previous.attachments, previous.goalMode) ===
-            chatAttachmentDraftSignature("", attachments, input.goalMode)
+          chatAttachmentPayloadSignature(previous.attachments, previous.goalMode) ===
+            chatAttachmentPayloadSignature(attachments, input.goalMode)
             ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
             : writeId),
         text,

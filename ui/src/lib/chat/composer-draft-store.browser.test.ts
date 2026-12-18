@@ -178,134 +178,156 @@ it.each(["oversized", "missing payload"])(
   },
 );
 
-it("recovers saved attachments with a newer caption after an interrupted write, but not after removal", async () => {
-  type State = NonNullable<
-    ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
-  >;
-  const gatewayUrl = `${namespace}:caption-reload`;
-  const scope = {
-    gatewayOwner: gatewayUrl,
-    recoveryScope: "caption-reload-owner",
-    scopeKey: "chat:v3:agent:main:caption-reload\u0000agent:main",
-  };
-  const invalidContext = { blob: new Blob(["invalid context"]), mimeType: "text/plain" };
-  Object.defineProperty(invalidContext, "workContext", {
-    value: { invalid: true },
-    enumerable: true,
-  });
-  await draftApi.writeDurableComposerDraft(
-    scope,
-    {
-      revision: 1,
-      text: "Review this",
-      goalMode: {
+it.each(["existing", "entry"])(
+  "recovers attachments across interrupted goal %s writes, but not removal",
+  async (scenario) => {
+    type State = NonNullable<
+      ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
+    >;
+    const gatewayUrl = `${namespace}:caption-reload-${scenario}`;
+    const scope = {
+      gatewayOwner: gatewayUrl,
+      recoveryScope: "caption-reload-owner",
+      scopeKey: "chat:v3:agent:main:caption-reload\u0000agent:main",
+    };
+    const invalidContext = { blob: new Blob(["invalid context"]), mimeType: "text/plain" };
+    Object.defineProperty(invalidContext, "workContext", {
+      value: { invalid: true },
+      enumerable: true,
+    });
+    await draftApi.writeDurableComposerDraft(
+      scope,
+      {
+        revision: 1,
+        text: "Review this",
+        ...(scenario === "existing"
+          ? {
+              goalMode: {
+                action: "edit" as const,
+                goalId: "goal",
+                previousDraft: { chatMessage: "Ordinary draft" },
+              },
+              goalPreviousAttachments: [
+                1,
+                {
+                  blob: new Blob(["removed original"]),
+                  mimeType: "text/plain",
+                  fileName: "original.txt",
+                },
+              ],
+            }
+          : {}),
+        attachments: [
+          invalidContext,
+          { blob: new Blob(["saved bytes"]), mimeType: "text/plain", fileName: "saved.txt" },
+        ],
+      },
+      { expectedRevision: 0, writeId: "saved" },
+    );
+    const open = () => {
+      const state: State = {
+        settings: { gatewayUrl },
+        sessionKey: "agent:main:caption-reload",
+        chatMessage: "",
+        chatAttachments: [],
+        chatQueue: [],
+        client: { recoveryScope: scope.recoveryScope, recoveryScopeReady: true },
+        connected: true,
+        selectedChatSessionIncognito: false,
+      };
+      let owner: State | undefined = state;
+      const persistence = new composer.ChatComposerPersistence(() => owner);
+      const close = () => {
+        owner = undefined;
+        persistence.stop();
+        releaseChatAttachmentPayloads(state.chatAttachments);
+      };
+      onTestFinished(close);
+      persistence.restore();
+      persistence.start();
+      return { state, persistence, close };
+    };
+    const first = open();
+    await expect
+      .poll(() => first.state.chatAttachments?.map((file) => file.fileName))
+      .toEqual(["saved.txt"]);
+    const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
+      ?.value as IDBObjectStore["put"];
+    let interrupt = true;
+    let interrupted = 0;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (interrupt && this.name === "composerDrafts" && value.scopeKey === scope.scopeKey) {
+        interrupted += 1;
+        this.transaction.abort();
+        throw new DOMException("Interrupted draft write", "AbortError");
+      }
+      return key === undefined ? put.call(this, value) : put.call(this, value, key);
+    };
+    onTestFinished(() => {
+      IDBObjectStore.prototype.put = put;
+    });
+    if (scenario === "entry") {
+      first.state.chatGoalDraftMode = {
         action: "edit",
         goalId: "goal",
-        previousDraft: { chatMessage: "Ordinary draft" },
-      },
-      goalPreviousAttachments: [
-        1,
-        { blob: new Blob(["removed original"]), mimeType: "text/plain", fileName: "original.txt" },
-      ],
-      attachments: [
-        invalidContext,
-        { blob: new Blob(["saved bytes"]), mimeType: "text/plain", fileName: "saved.txt" },
-      ],
-    },
-    { expectedRevision: 0, writeId: "saved" },
-  );
-  const open = () => {
-    const state: State = {
-      settings: { gatewayUrl },
-      sessionKey: "agent:main:caption-reload",
-      chatMessage: "",
-      chatAttachments: [],
-      chatQueue: [],
-      client: { recoveryScope: scope.recoveryScope, recoveryScopeReady: true },
-      connected: true,
-      selectedChatSessionIncognito: false,
-    };
-    let owner: State | undefined = state;
-    const persistence = new composer.ChatComposerPersistence(() => owner);
-    const close = () => {
-      owner = undefined;
-      persistence.stop();
-      releaseChatAttachmentPayloads(state.chatAttachments);
-    };
-    onTestFinished(close);
-    persistence.restore();
-    persistence.start();
-    return { state, persistence, close };
-  };
-  const first = open();
-  await expect
-    .poll(() => first.state.chatAttachments?.map((file) => file.fileName))
-    .toEqual(["saved.txt"]);
-  const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
-    ?.value as IDBObjectStore["put"];
-  let interrupt = true;
-  let interrupted = 0;
-  IDBObjectStore.prototype.put = function (value, key) {
-    if (interrupt && this.name === "composerDrafts" && value.scopeKey === scope.scopeKey) {
-      interrupted += 1;
-      this.transaction.abort();
-      throw new DOMException("Interrupted draft write", "AbortError");
+        previousDraft: {
+          chatMessage: first.state.chatMessage,
+          chatAttachments: first.state.chatAttachments?.map((attachment) => ({ ...attachment })),
+        },
+      };
     }
-    return key === undefined ? put.call(this, value) : put.call(this, value, key);
-  };
-  onTestFinished(() => {
-    IDBObjectStore.prototype.put = put;
-  });
-  first.state.chatMessage = "Review this!";
-  first.persistence.schedule();
-  first.persistence.persistNow();
-  await expect.poll(() => interrupted).toBe(1);
-  expect(await draftApi.readDurableComposerDraft(scope)).toMatchObject({
-    status: "found",
-    draft: { text: "Review this" },
-  });
-  first.close();
-  interrupt = false;
+    first.state.chatMessage = "Review this!";
+    first.persistence.schedule();
+    first.persistence.persistNow();
+    await expect.poll(() => interrupted).toBe(1);
+    expect(await draftApi.readDurableComposerDraft(scope)).toMatchObject({
+      status: "found",
+      draft: { text: "Review this" },
+    });
+    first.close();
+    interrupt = false;
 
-  const reloaded = open();
-  await expect
-    .poll(() => reloaded.state.chatAttachments?.map((file) => file.fileName))
-    .toEqual(["saved.txt"]);
-  expect(reloaded.state.chatMessage).toBe("Review this!");
-  const mode = reloaded.state.chatGoalDraftMode;
-  if (mode?.action !== "edit") {
-    throw new Error("Expected a restored goal edit");
-  }
-  expect(mode.previousDraft.chatAttachments?.map((file) => file.fileName)).toEqual([
-    "saved.txt",
-    "original.txt",
-  ]);
-  expect(mode.previousDraft.chatAttachments?.[0]).toBe(reloaded.state.chatAttachments?.[0]);
-  expect(mode.previousDraft.chatAttachments?.[1]?.dataUrl).toBe(
-    "data:text/plain;base64," + btoa("removed original"),
-  );
-  expect(reloaded.state.chatAttachments?.[0]?.dataUrl).toBe(
-    "data:text/plain;base64,c2F2ZWQgYnl0ZXM=",
-  );
-  await expect
-    .poll(() => draftApi.readDurableComposerDraft(scope))
-    .toMatchObject({ status: "found", draft: { text: "Review this!" } });
+    const reloaded = open();
+    await expect
+      .poll(() => reloaded.state.chatAttachments?.map((file) => file.fileName))
+      .toEqual(["saved.txt"]);
+    expect(reloaded.state.chatMessage).toBe("Review this!");
+    const mode = reloaded.state.chatGoalDraftMode;
+    if (mode?.action !== "edit") {
+      throw new Error("Expected a restored goal edit");
+    }
+    expect(mode.previousDraft.chatAttachments?.map((file) => file.fileName)).toEqual(
+      scenario === "existing" ? ["saved.txt", "original.txt"] : ["saved.txt"],
+    );
+    expect(mode.previousDraft.chatAttachments?.[0]).toBe(reloaded.state.chatAttachments?.[0]);
+    if (scenario === "existing") {
+      expect(mode.previousDraft.chatAttachments?.[1]?.dataUrl).toBe(
+        "data:text/plain;base64," + btoa("removed original"),
+      );
+    }
+    expect(reloaded.state.chatAttachments?.[0]?.dataUrl).toBe(
+      "data:text/plain;base64,c2F2ZWQgYnl0ZXM=",
+    );
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({ status: "found", draft: { text: "Review this!" } });
 
-  interrupt = true;
-  releaseChatAttachmentPayloads(reloaded.state.chatAttachments);
-  reloaded.state.chatAttachments = [];
-  reloaded.persistence.schedule();
-  reloaded.persistence.persistNow();
-  await expect.poll(() => interrupted).toBe(2);
-  reloaded.close();
-  interrupt = false;
-  const removed = open();
-  await expect
-    .poll(() => draftApi.readDurableComposerDraft(scope))
-    .toMatchObject({ status: "found", draft: { text: "Review this!", attachments: [] } });
-  expect(removed.state.chatAttachments).toEqual([]);
-  expect(removed.state.chatMessage).toBe("Review this!");
-});
+    interrupt = true;
+    releaseChatAttachmentPayloads(reloaded.state.chatAttachments);
+    reloaded.state.chatAttachments = [];
+    reloaded.persistence.schedule();
+    reloaded.persistence.persistNow();
+    await expect.poll(() => interrupted).toBe(2);
+    reloaded.close();
+    interrupt = false;
+    const removed = open();
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({ status: "found", draft: { text: "Review this!", attachments: [] } });
+    expect(removed.state.chatAttachments).toEqual([]);
+    expect(removed.state.chatMessage).toBe("Review this!");
+  },
+);
 
 it("bounds rollback-only bytes without double-counting shared originals and retires both", async () => {
   const scope = {

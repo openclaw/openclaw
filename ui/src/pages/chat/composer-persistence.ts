@@ -702,15 +702,19 @@ export class ChatComposerPersistence {
           const mode = state.chatGoalDraftMode;
           if (
             mode?.action === "edit" &&
-            draft.goalMode?.action === "edit" &&
-            mode.goalId === draft.goalMode.goalId &&
-            mode.sessionId === draft.goalMode.sessionId
+            (!draft.goalMode ||
+              (draft.goalMode.action === "edit" &&
+                mode.goalId === draft.goalMode.goalId &&
+                mode.sessionId === draft.goalMode.sessionId))
           ) {
             state.chatGoalDraftMode = {
               ...mode,
               previousDraft: {
                 ...mode.previousDraft,
-                chatAttachments: draft.goalMode.previousDraft.chatAttachments,
+                chatAttachments:
+                  draft.goalMode?.action === "edit"
+                    ? draft.goalMode.previousDraft.chatAttachments
+                    : draft.attachments,
               },
             };
           }

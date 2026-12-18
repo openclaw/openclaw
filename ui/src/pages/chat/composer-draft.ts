@@ -34,6 +34,19 @@ export function chatAttachmentDraftSignature(
   ]);
 }
 
+export function chatAttachmentPayloadSignature(
+  attachments: readonly ChatAttachment[],
+  goalMode?: ChatGoalDraftMode | null,
+): string {
+  const originals =
+    goalMode?.action === "edit" ? goalMode.previousDraft.chatAttachments : undefined;
+  const activeIds = originals?.length ? new Set(attachments.map(({ id }) => id)) : undefined;
+  return JSON.stringify([
+    attachmentMetadata(attachments),
+    attachmentMetadata(originals?.filter(({ id }) => !activeIds?.has(id))),
+  ]);
+}
+
 function attachmentMetadata(attachments: readonly ChatAttachment[] = []) {
   return attachments.map((attachment) => [
     attachment.id,
