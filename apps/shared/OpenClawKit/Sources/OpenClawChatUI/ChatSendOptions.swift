@@ -11,10 +11,10 @@ struct ChatSendModeMenuItems: View {
             } label: {
                 switch mode {
                 case .steer:
-                    Label("Steer now", systemImage: "arrow.turn.up.right")
+                    Label("Steer Now", systemImage: "arrow.turn.up.right")
                         .font(OpenClawChatTypography.body)
                 case .followup:
-                    Label("Queue next", systemImage: "clock")
+                    Label("Queue Next", systemImage: "clock")
                         .font(OpenClawChatTypography.body)
                 }
             }
