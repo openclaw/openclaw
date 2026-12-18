@@ -25,6 +25,7 @@ import {
   classifyFailoverReasonFrom402Text,
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
+  hasTemporaryServerOutageEvidence,
   inferSignalStatus,
   isRefusedProviderRoute,
   isClaudeCliAuthError,
@@ -130,6 +131,7 @@ function classifyFailoverClassificationFromMessage(
   provider?: string,
   errorType?: string,
   status?: number,
+  temporaryServerOutage = false,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
@@ -167,6 +169,7 @@ function classifyFailoverClassificationFromMessage(
   }
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
+    temporaryServerOutage,
   );
   if (apiErrorReason) {
     return toReasonClassification(apiErrorReason);
@@ -183,6 +186,7 @@ function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
   status: number | undefined,
+  temporaryServerOutage: boolean,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
     const classification = classifyFailoverClassificationFromMessage(
@@ -190,6 +194,7 @@ function classifyFailoverDetailCandidates(
       provider,
       undefined,
       status,
+      temporaryServerOutage,
     );
     if (classification) {
       return classification;
@@ -255,24 +260,30 @@ export function classifyFailoverSignalCore(
   }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
+  const temporaryServerOutage = hasTemporaryServerOutageEvidence(signal, inferredStatus);
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(
         signal.message,
         signal.provider,
         signal.errorType,
         inferredStatus,
+        temporaryServerOutage,
       )
     : null;
   const detailClassification = classifyFailoverDetailCandidates(
     signal.details,
     signal.provider,
     inferredStatus,
+    temporaryServerOutage,
   );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
     detailClassification,
   );
-  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(signal.errorType);
+  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
+    signal.errorType,
+    temporaryServerOutage,
+  );
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
   const responseErrorCode =
     signal.provider &&
