@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { markChannelSourceEffectsCommitted } from "openclaw/plugin-sdk/host-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import {
   buildHistoryContext,
@@ -246,6 +247,7 @@ export async function handleBuzzInbound(params: {
     replyToId: account.config.replyToMode === "off" ? undefined : (message.threadId ?? message.id),
   };
 
+  let delivered = false;
   const result = await runtime.channel.inbound.dispatch({
     cfg,
     channel: "buzz",
@@ -274,7 +276,10 @@ export async function handleBuzzInbound(params: {
         if (!text.trim()) {
           return;
         }
+        signal.throwIfAborted();
         await bus.sendText({ ...replyTarget, text });
+        delivered = true;
+        markChannelSourceEffectsCommitted();
       },
       onError: (error) => {
         throw error instanceof Error ? error : new Error(String(error));
@@ -286,6 +291,7 @@ export async function handleBuzzInbound(params: {
     replyPipeline: {
       typing: {
         start: async () => {
+          signal.throwIfAborted();
           await bus.sendTyping(replyTarget);
         },
         keepaliveIntervalMs: 3_000,
@@ -303,6 +309,9 @@ export async function handleBuzzInbound(params: {
     },
   });
   if (result.dispatched) {
+    if (!delivered && !result.dispatchResult.observedReplyDelivery) {
+      signal.throwIfAborted();
+    }
     const remaining = historyMap
       .get(historyKey)
       ?.filter((entry) => !consumedIds.has(entry.messageId));

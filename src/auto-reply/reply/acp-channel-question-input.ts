@@ -45,7 +45,7 @@ export async function tryAnswerBoundAcpQuestion(
   if (!claim) {
     return undefined;
   }
-  state.markInboundDedupeReplayUnsafe();
+  state.markInboundDedupeEffectsStarted();
   const stale = {
     reason: "acp_question_answer_refused",
     error: "The question is no longer available for this answer.",

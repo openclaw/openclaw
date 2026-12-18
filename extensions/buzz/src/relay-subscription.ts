@@ -1,5 +1,6 @@
 import type { Event, Filter, Relay } from "nostr-tools";
-import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createDeferred, createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { BUZZ_RELAY_MAX_CONCURRENT_QUERY_SUBSCRIPTIONS } from "./subscription-budget.js";
 
 const snapshotQueries = new WeakMap<Relay, ReturnType<typeof createPermitPool>>();
@@ -18,6 +19,12 @@ export class BuzzRelayRateLimitError extends Error {
     const delay = Number(hint?.[1] ?? 2) * (unit === "ms" ? 1 : unit === "m" ? 60_000 : 1_000);
     this.retryAfterMs = Math.min(2_147_483_647, Math.max(1, delay));
   }
+}
+
+export function buzzRelayCloseError(message: string, reason: string): Error {
+  return /^rate-limited:/i.test(reason.trim())
+    ? new BuzzRelayRateLimitError(message, reason)
+    : new Error(message);
 }
 
 type BuzzRelaySnapshotParams<TResult> = {
@@ -67,77 +74,53 @@ export async function queryBuzzRelaySnapshot<TResult>(
     createPermitPool(BUZZ_RELAY_MAX_CONCURRENT_QUERY_SUBSCRIPTIONS);
   snapshotQueries.set(params.relay, queries);
   const release = queries.tryAcquire() ?? (await queries.acquire({ signal: params.signal }));
-  if (!release) {
+  const abortError = () => {
     const reason: unknown = params.signal?.reason ?? new Error(params.abortMessage);
-    throw reason instanceof Error ? reason : snapshotFailure(params.failureMessage, reason);
+    return reason instanceof Error ? reason : snapshotFailure(params.failureMessage, reason);
+  };
+  if (!release) {
+    throw abortError();
   }
-  try {
-    params.signal?.throwIfAborted();
-    return await queryBuzzRelaySnapshotNow(params);
-  } finally {
-    release();
-  }
+  const pending = queryBuzzRelaySnapshotNow(params).finally(release);
+  await racePromiseWithAbortSignal(pending, params.signal, abortError);
+  return params.result();
 }
 
 async function queryBuzzRelaySnapshotNow<TResult>(
   params: BuzzRelaySnapshotParams<TResult>,
-): Promise<TResult> {
-  return await new Promise<TResult>((resolve, reject) => {
-    let settled = false;
-    let receivedEose = false;
-    let subscriptionClosed = false;
-    const timeout = setTimeout(() => {
-      const error = new Error(params.timeoutMessage);
-      finish(error);
-      params.onTimeout?.(error);
-      if (params.closeRelayOnTimeout !== false) {
-        params.relay.close();
+): Promise<void> {
+  params.signal?.throwIfAborted();
+  const completed = createDeferred();
+  const subscription = openBuzzRelaySubscription(params.relay, params.filters, {
+    onevent: (event) => {
+      if (!params.signal?.aborted) {
+        params.onEvent(event);
       }
-    }, params.timeoutMs ?? 10_000);
-    const closeAfterRealEose = () => {
-      if (receivedEose && subscription && !subscriptionClosed) {
-        subscriptionClosed = true;
-        subscription.close(params.closeReason);
-      }
-    };
-    const finish = (error?: unknown) => {
-      if (settled) {
+    },
+    oneose: () => {
+      subscription.close(params.closeReason);
+      completed.resolve();
+    },
+    onclose: (reason) => {
+      if (reason === params.closeReason && subscription.eosed) {
         return;
       }
-      settled = true;
-      clearTimeout(timeout);
-      params.signal?.removeEventListener("abort", onAbort);
-      closeAfterRealEose();
-      if (error === undefined) {
-        resolve(params.result());
-      } else {
-        reject(error instanceof Error ? error : snapshotFailure(params.failureMessage, error));
-      }
-    };
-    const onAbort = () => finish(params.signal?.reason ?? new Error(params.abortMessage));
-    params.signal?.addEventListener("abort", onAbort, { once: true });
-    const subscription = openBuzzRelaySubscription(params.relay, params.filters, {
-      onevent: params.onEvent,
-      oneose: () => {
-        receivedEose = true;
-        if (settled) {
-          closeAfterRealEose();
-        } else {
-          finish();
-        }
-      },
-      onclose: (reason) => {
-        if (reason !== params.closeReason) {
-          const message = params.closeMessage(reason);
-          finish(
-            /^rate-limited:/i.test(reason.trim())
-              ? new BuzzRelayRateLimitError(message, reason)
-              : new Error(message),
-          );
-        }
-      },
-    });
+      completed.reject(buzzRelayCloseError(params.closeMessage(reason), reason));
+    },
   });
+  const timeout = setTimeout(() => {
+    const error = new Error(params.timeoutMessage);
+    completed.reject(error);
+    params.onTimeout?.(error);
+    if (params.closeRelayOnTimeout !== false) {
+      params.relay.close();
+    }
+  }, params.timeoutMs ?? 10_000);
+  try {
+    await completed.promise;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function snapshotFailure(message: string | undefined, error: unknown): Error {

@@ -197,7 +197,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
           );
         }
       } else {
-        state.markInboundDedupeReplayUnsafe();
+        state.markInboundDedupeEffectsStarted();
         if (modelSelection) {
           params.replyOptions?.onModelSelected?.(modelSelection);
         }
@@ -239,7 +239,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
   });
   if (fastAbort.handled) {
     if (fastAbort.aborted || (fastAbort.stoppedSubagents ?? 0) > 0) {
-      state.markInboundDedupeReplayUnsafe();
+      state.markInboundDedupeEffectsStarted();
     }
     return await finishFastCommand({
       payload: {

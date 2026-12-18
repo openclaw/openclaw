@@ -274,10 +274,17 @@ running. Live member profile reads are best-effort: new membership selections
 replace unfinished reads without waiting for EOSE. A failed or stalled profile
 read can leave fallback labels until the next selection change or reconnect.
 
-Archived rooms are omitted from directory results and live room subscriptions.
-If a configured room is archived or restored while OpenClaw is connected, the
-plugin recycles only its Buzz connection so the subscription set matches the
-relay's current metadata. The Gateway keeps running.
+When you archive a Buzz room, OpenClaw stops work in that room, removes it from
+the directory, and closes its subscription. Replies in other rooms continue on
+the same connection. When you restore the room, OpenClaw checks the relay's
+signed roster for the Bot role before subscribing again. If the previous
+subscription is still loading history, the new one waits for it to close.
+OpenClaw retries a missing or out-of-date roster.
+If the relay rate-limits the room lookup, a roster check, or the new
+subscription, OpenClaw waits for the requested delay before retrying.
+Each step gets up to four retries. If the retries run out, OpenClaw logs a
+warning and leaves that room offline.
+A missing end-of-history signal still triggers the 10-second connection timeout.
 
 Each configured room uses one room-scoped relay subscription. OpenClaw reserves
 four of Buzz's 1,024 connection subscriptions for membership notifications and
@@ -351,10 +358,15 @@ Membership does not require per-message relay queries or Gateway polling.
 Removing a sender does not cancel a room turn already admitted for that sender.
 Losing the bot's own Bot role or stopping its connection still fences output.
 
-Startup and reconnect recover eligible messages from the last 24 hours, but
-never from before that room's first activation by this Buzz account. That
-activation floor survives restarts. Sender-supplied timestamps do not advance it.
+At startup, on reconnect, and when you restore a room, OpenClaw recovers eligible
+messages from the last 24 hours. Recovery never goes back further than the room's
+first activation by this Buzz account. That activation floor survives restarts.
+Sender-supplied timestamps do not advance it.
 Replay deduplication prevents completed messages from running again.
+If archiving interrupts a regular question before a tool starts or a reply is
+delivered, OpenClaw can retry it when you restore the room. Recovery skips
+commands such as `/new` and turns that started a tool, even if the bot never
+sent a reply. Check the session or tool outcome before asking again.
 
 A relay rate limit during history recovery pauses only the affected room and
 honors the relay's retry delay. Other rooms and channels continue delivering.

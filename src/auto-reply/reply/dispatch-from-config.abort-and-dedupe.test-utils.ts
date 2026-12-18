@@ -4,6 +4,8 @@ import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-termi
 import type { OpenClawConfig } from "../../config/config.js";
 import { createApprovalNativeRouteReporter } from "../../infra/approval-native-route-coordinator.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
+import { createChannelReplayGuard } from "../../plugin-sdk/persistent-dedupe.js";
+import { runWithChannelSourceSettlement } from "../../shared/channel-source-settlement.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
 import type { MsgContext } from "../templating.js";
@@ -49,6 +51,8 @@ import {
 } from "./dispatch-from-config.test-support.js";
 import { withDispatchProcessedOutcomeSink } from "./dispatch-processed-outcome.js";
 import type { InternalGetReplyFromConfig } from "./get-reply.types.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
+import { readReplySourceInput } from "./reply-source-binding.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const FAST_ABORT_SESSION_MODEL = Object.freeze({
@@ -1166,6 +1170,153 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "none",
+    "queued",
+    "observed",
+    "operation",
+    "tool",
+    "silent-tool",
+    "silent",
+    "reset",
+    "error",
+    "tool-error",
+  ])("keeps channel replay aligned with canceled inbound dispatch (%s)", async (delivery) => {
+    setNoAbort();
+    const silent = delivery === "silent-tool" || delivery === "silent";
+    const cfg: OpenClawConfig = silent
+      ? { agents: { defaults: { silentReply: { group: "allow" } } } }
+      : emptyConfig;
+    const reset = delivery === "reset";
+    const queued = delivery === "queued";
+    const failed = delivery === "error" || delivery === "tool-error";
+    const toolStarted =
+      delivery === "tool" || delivery === "silent-tool" || delivery === "tool-error";
+    const body = reset ? "/new summarize this room" : "retry me";
+    const ctx = buildTestCtx({
+      SessionKey: silent ? "agent:main:whatsapp:group:1" : "agent:main:whatsapp:direct:1",
+      ChatType: silent ? "group" : "direct",
+      MessageSid: `source-retry-${delivery}`,
+      InboundEventKind: "user_request",
+      Body: body,
+      BodyForAgent: body,
+      CommandBody: body,
+      CommandAuthorized: reset,
+    });
+    const source = new AbortController();
+    const archived = new Error("archived");
+    const failure = new Error("participant failed");
+    const toolStarts = vi.fn();
+    // A queued reply waits in the dispatcher until the channel publishes it.
+    const publishStarted = createDeferred();
+    const publishing = createDeferred();
+    const waitingDispatcher = queued
+      ? createReplyDispatcher({
+          deliver: async () => {
+            publishStarted.resolve();
+            await publishing.promise;
+            source.signal.throwIfAborted();
+          },
+        })
+      : undefined;
+    if (waitingDispatcher) {
+      vi.spyOn(waitingDispatcher, "sendFinalReply");
+    }
+    const guard = createChannelReplayGuard<string>({
+      dedupe: { ttlMs: 86_400_000, memoryMaxSize: 10 },
+      buildReplayKey: (id) => id,
+    });
+    try {
+      const turn = runWithChannelSourceSettlement((settlement) =>
+        guard.processGuarded(
+          delivery,
+          async () => {
+            const dispatch = dispatchReplyFromConfig({
+              ctx,
+              cfg,
+              dispatcher: waitingDispatcher ?? createDispatcher(),
+              replyOptions: { abortSignal: source.signal },
+              replyResolver: async (_ctx, options) => {
+                if (toolStarted) {
+                  toolStarts();
+                  options?.onToolExecutionStarted?.();
+                }
+                if (delivery === "observed") {
+                  await options?.onObservedReplyDelivery?.();
+                } else if (delivery === "operation") {
+                  readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
+                }
+                if (failed) {
+                  throw failure;
+                }
+                if (!silent && !queued) {
+                  source.abort(archived);
+                }
+                return queued ? { text: "answer" } : undefined;
+              },
+            });
+            if (queued) {
+              // The room is archived while the queued reply still waits to be
+              // published, so the channel's abort check stops the publication.
+              await publishStarted.promise;
+              source.abort(archived);
+              publishing.resolve();
+            }
+            if (failed) {
+              // The room is archived while the resolver's own failure is still
+              // propagating, so the channel rethrows that failure, not the abort.
+              await expect(dispatch).rejects.toBe(failure);
+              source.abort(archived);
+              throw failure;
+            }
+            const result = await dispatch;
+            if (waitingDispatcher) {
+              await settleReplyDispatcher({ dispatcher: waitingDispatcher }).catch(() => undefined);
+              expect(vi.mocked(waitingDispatcher.sendFinalReply)).toHaveBeenCalledOnce();
+              expect(vi.mocked(waitingDispatcher.sendFinalReply)).toHaveBeenCalledWith({
+                text: "answer",
+              });
+            } else {
+              expect(result.queuedFinal).toBe(false);
+            }
+            expect(result.observedReplyDelivery === true).toBe(
+              delivery === "observed" || delivery === "operation",
+            );
+            // Nothing reached the channel, so the channel rethrows the room abort.
+            source.abort(archived);
+            source.signal.throwIfAborted();
+          },
+          {
+            onError: () => {
+              if (settlement.effectsCommitted) {
+                return "commit";
+              }
+              settlement.releaseUncommittedClaims();
+              return "release";
+            },
+          },
+        ),
+      );
+      await expect(turn).rejects.toBe(failed ? failure : archived);
+      // Both core and the channel release when nothing committed (including a
+      // queued final reply that aborted before publication) so immediate restore
+      // within the 20-minute core dedupe window retries cleanly.
+      const replayable =
+        delivery === "none" || delivery === "error" || delivery === "silent" || queued;
+      const restored = await guard.claim(delivery, { now: Date.now() + 21 * 60_000 });
+      expect(restored.kind).toBe(replayable ? "claimed" : "duplicate");
+      expect(toolStarts).toHaveBeenCalledTimes(toolStarted ? 1 : 0);
+      const replyResolver = vi.fn(async () => ({ text: "retried" }));
+      await dispatchTwiceWithFreshDispatchers({ ctx, cfg, replyResolver });
+      expect(replyResolver).toHaveBeenCalledTimes(replayable ? 1 : 0);
+    } finally {
+      publishing.resolve();
+      if (waitingDispatcher) {
+        await settleReplyDispatcher({ dispatcher: waitingDispatcher }).catch(() => undefined);
+      }
+    }
   });
 
   it("releases inbound dedupe when durable ingress aborts before adoption", async () => {

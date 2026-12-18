@@ -30,7 +30,6 @@ const {
   hasSubscription,
   findSubscription,
   inboundFixture,
-  expectError,
   roomMetadata,
 } = useBuzzBusLifecycleFixture();
 
@@ -159,7 +158,8 @@ describe("Buzz mention delivery", () => {
   });
 });
 
-it("rebuilds room subscriptions when an archived room becomes active", async () => {
+it("restores an archived room when its signed metadata follows the notification", async () => {
+  vi.useFakeTimers();
   relayMocks.roomMetadataEvents = [roomMetadata("archived-room", "Archived", { archived: true })];
   const onFatalError = vi.fn();
   const bus = await startTestBus({ onFatalError });
@@ -178,7 +178,15 @@ it("rebuilds room subscriptions when an archived room becomes active", async () 
     }),
   );
 
-  expectError(onFatalError, `Buzz room ${CHANNEL_ID} membership changed; rebuilding subscriptions`);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hasSubscription(9)).toBe(false);
+  relayMocks.roomMetadataEvents = [
+    roomMetadata("active-room", "Active", { created_at: 1_700_000_002 }),
+  ];
+  await vi.advanceTimersByTimeAsync(100);
+  expect(bus.directory.isBotMember(CHANNEL_ID, BOT_PUBLIC_KEY)).toBe(true);
+  expect(hasSubscription(9)).toBe(true);
+  expect(onFatalError).not.toHaveBeenCalled();
 });
 
 describe("Buzz profile lifecycle", () => {
