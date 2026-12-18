@@ -881,7 +881,6 @@ class WearRealtimeTalkControllerTest {
         }
         """.trimIndent(),
       )
-      // Let the watch receive the audio first; a clear drops whatever is still queued.
       runCurrent()
       controller.handleGatewayEvent(
         "talk.event",
@@ -992,8 +991,6 @@ class WearRealtimeTalkControllerTest {
         )
       assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
 
-      // Ten seconds of speech arrive at once as 20 ms relay frames while the watch still holds
-      // the first one.
       val frames = List(500) { index -> ByteArray(960) { (index % 127).toByte() } }
       frames.forEach { frame ->
         controller.handleGatewayEvent(
@@ -1009,7 +1006,7 @@ class WearRealtimeTalkControllerTest {
       watchReady.complete(Unit)
       runCurrent()
       assertEquals(frames.size, output.size)
-      assertArrayEquals(frames.last(), output.last())
+      frames.forEachIndexed { index, frame -> assertArrayEquals("frame $index", frame, output[index]) }
       assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
       assertTrue(controller.stop("watch-a"))
     }
@@ -1032,7 +1029,7 @@ class WearRealtimeTalkControllerTest {
         val audio = Base64.encodeToString(ByteArray(960) { marker }, Base64.NO_WRAP)
         return """{"relaySessionId":"relay-1","type":"audio","audioBase64":"$audio"}"""
       }
-      repeat(200) {
+      repeat(32) {
         controller.handleGatewayEvent("talk.event", audioEvent(1))
         runCurrent()
       }
@@ -1041,7 +1038,6 @@ class WearRealtimeTalkControllerTest {
       watchReady.complete(Unit)
       runCurrent()
 
-      // Only the frame already on its way reaches the watch before the clear.
       assertEquals(
         listOf(
           WearRealtimeAudioFrameType.OUTPUT_PCM,
@@ -1050,6 +1046,7 @@ class WearRealtimeTalkControllerTest {
         ),
         output.map { it.first },
       )
+      assertEquals(1.toByte(), output.first().second.first())
       assertEquals(2.toByte(), output.last().second.first())
       assertTrue(controller.snapshot.value.active)
       assertTrue(controller.stop("watch-a"))
@@ -1084,7 +1081,6 @@ class WearRealtimeTalkControllerTest {
 
       controller.handleGatewayEvent("talk.event", event)
       outputStarted.await()
-      // The frame in flight still counts, so twelve events fill the 12 MiB budget exactly.
       repeat(11) { controller.handleGatewayEvent("talk.event", event) }
       assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
       controller.handleGatewayEvent("talk.event", event)
