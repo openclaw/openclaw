@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -328,15 +329,31 @@ it.each([
   });
 });
 
-it.each([
-  ["an audio profile pinned to its own server", ["https://whisper.example.invalid/v1"], "sk-main"],
+const whisper = "https://whisper.example.invalid/v1";
+type MediaSetup = NonNullable<OpenClawConfig["tools"]>["media"] & { apiKey?: string };
+it.each<[string, MediaSetup, string]>([
+  ["an audio profile pinned to its own server", { models: [{ baseUrl: whisper }] }, "sk-main"],
+  [
+    "an audio profile whose media sections send it to its own server",
+    { models: [{}], image: { baseUrl: whisper }, audio: { baseUrl: whisper } },
+    "sk-main",
+  ],
   [
     "an audio profile also sent to OpenAI",
-    ["https://whisper.example.invalid/v1", undefined],
+    { models: [{ baseUrl: whisper }, { capabilities: ["audio"] }] },
     "sk-audio",
   ],
-  ["an audio profile pinned to OpenAI", ["https://api.openai.com/v1/"], "sk-audio"],
-] as const)("sends discovery the OpenAI key for %s", async (_label, baseUrls, key) => {
+  [
+    "an audio profile pinned to OpenAI",
+    { models: [{ baseUrl: "https://api.openai.com/v1/" }] },
+    "sk-audio",
+  ],
+  [
+    "an audio profile bound as the OpenAI provider key",
+    { models: [{ baseUrl: whisper }], apiKey: "openai:audio" },
+    "sk-audio",
+  ],
+])("sends discovery the OpenAI key for %s", async (_label, setup, key) => {
   using fetch = vi
     .spyOn(globalThis, "fetch")
     .mockResolvedValue(Response.json({ data: modelRows(["gpt-5.5"]) }));
@@ -344,14 +361,25 @@ it.each([
     ["openai:audio", "sk-audio"],
     ["openai:main", "sk-main"],
   ] as const;
+  const { models = [], apiKey: boundKey, ...sections } = setup;
   await discoveryProvider.catalog?.run({
     config: {
+      ...(boundKey
+        ? {
+            models: {
+              providers: {
+                openai: { baseUrl: "https://api.openai.com/v1", apiKey: boundKey, models: [] },
+              },
+            },
+          }
+        : {}),
       tools: {
         media: {
-          models: baseUrls.map((baseUrl) => ({
+          ...sections,
+          models: models.map((entry) => ({
             provider: "openai",
             profile: "openai:audio",
-            baseUrl,
+            ...entry,
           })),
         },
       },

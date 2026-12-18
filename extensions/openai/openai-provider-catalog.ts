@@ -31,6 +31,7 @@ import {
   resolveCodexModelInput,
   type OpenAILiveModelReaders,
 } from "./codex-model-rows.js";
+import { openaiMediaUnderstandingProvider } from "./media-understanding-provider.js";
 import {
   buildOpenAILiveProviderConfig,
   buildOpenAIStaticPlatformProviderConfig,
@@ -298,17 +299,30 @@ function isSameOpenAIEndpoint(left: string, right: string): boolean {
 
 // A media entry that pins an OpenAI profile to its own baseUrl sends that key to another server,
 // such as a self-hosted Whisper endpoint. Such a key is not an OpenAI account credential, so
-// catalog discovery skips it unless some route still sends it to the catalog endpoint.
+// catalog discovery skips it unless an explicit provider binding or some media route still sends
+// it to the catalog endpoint.
 function resolveOtherEndpointProfileIds(ctx: ProviderCatalogContext, catalogBaseUrl: string) {
   const media = ctx.config.tools?.media;
   const elsewhere = new Set<string>();
   const here = new Set<string>();
+  const providerConfig = Object.entries(ctx.config.models?.providers ?? {}).find(
+    ([providerId]) => normalizeProviderId(providerId) === PROVIDER_ID,
+  )?.[1];
+  const boundProfileId =
+    typeof providerConfig?.apiKey === "string"
+      ? normalizeOptionalString(providerConfig.apiKey)
+      : undefined;
+  if (boundProfileId) {
+    here.add(boundProfileId);
+  }
   for (const entry of media?.models ?? []) {
     const profileId = normalizeOptionalString(entry.profile ?? entry.preferredProfile);
     if (!profileId || normalizeProviderId(entry.provider ?? "") !== PROVIDER_ID) {
       continue;
     }
-    const capabilities = entry.capabilities ?? (["image", "audio", "video"] as const);
+    const capabilities = entry.capabilities?.length
+      ? entry.capabilities
+      : (openaiMediaUnderstandingProvider.capabilities ?? []);
     for (const capability of capabilities) {
       const baseUrl =
         normalizeOptionalString(entry.baseUrl) ??
