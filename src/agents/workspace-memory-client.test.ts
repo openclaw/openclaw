@@ -32,11 +32,8 @@ it("maps workspace paths while preserving configured external Memory roots", asy
   const listed = await f.files.listFiles("/gateway", extraPaths, undefined, skipped);
   expect(listed).toEqual([note, "/archive/note.md"]);
   expect(skipped).toHaveBeenCalledWith("/gateway/memory/skip.md");
-  f.reply(remoteNote);
-  expect(await f.files.maintenance!.resolveWritePath(note)).toBe(note);
   expect(f.request.mock.calls.map(([line]) => JSON.parse(line))).toMatchObject([
     { operation: "list", extraPaths: ["notes", "/harness/extra", "/archive"] },
-    { operation: "maintenance", method: "resolveWritePath", args: [remoteNote] },
   ]);
 });
 

@@ -544,4 +544,4 @@ On startup, OpenClaw removes recognized Dreaming files under `memory/.dreams/` a
 
 If cleanup stops, restart OpenClaw or run `openclaw doctor --fix`. Don't delete the shared database or workspace.
 
-Unattended cleanup preserves editable diaries and reports. See [Existing Dreaming data](/concepts/memory#existing-dreaming-data) for how to keep, export, or discard reports.
+Cleanup preserves editable diaries and reports. See [Existing Dreaming data](/concepts/memory#existing-dreaming-data).

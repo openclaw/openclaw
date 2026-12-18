@@ -77,7 +77,6 @@ export function createWorkspaceMemoryFileClient(options: {
       listDirectory: (directory) => maintain("listDirectory", host(directory)),
       mkdir: (directory) => maintain("mkdir", host(directory)),
       rename: (from, to) => maintain("rename", host(from), host(to)),
-      resolveWritePath: async (file) => gateway(await maintain("resolveWritePath", host(file))),
       commitContent: (params, assertCurrent) =>
         call(
           {
@@ -87,7 +86,6 @@ export function createWorkspaceMemoryFileClient(options: {
           },
           assertCurrent,
         ),
-      readDreams: (file) => maintain("readDreams", host(file)),
     },
     assertCurrent: () => options.signal.throwIfAborted(),
     async listFiles(_workspace, extraPaths, multimodal, skipped, excludePaths) {

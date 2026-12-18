@@ -304,11 +304,7 @@ export async function selectedMemoryFilePage(
       "List the dated notes in the authorized workspace and pass their paths in check.files.",
     );
   }
-  const paths = [
-    ...(scope.sources.includes("memory-md") ? ["MEMORY.md"] : []),
-    ...(scope.sources.includes("dreams") ? ["DREAMS.md"] : []),
-    ...notes,
-  ]
+  const paths = [...(scope.sources.includes("memory-md") ? ["MEMORY.md"] : []), ...notes]
     .filter((sourcePath) => cursor === undefined || sourcePath > cursor)
     .toSorted();
   const page = paths.slice(0, MEMORY_IMPORT_CHECK_LIMIT);

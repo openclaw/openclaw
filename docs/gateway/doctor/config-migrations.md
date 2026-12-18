@@ -42,8 +42,8 @@ Ordinary restarts of that build skip migration planning. If a migration throws,
 its artifact stays unchanged, startup reports its name and `openclaw doctor --fix`,
 and the next start retries without preventing a valid Gateway from serving.
 Owner-reported warnings are shown once per build; resolve them with Doctor.
-Repairs that need a choice name `openclaw doctor` instead. A valid config mounted
-as a single file is left unchanged with a warning rather than refusing startup.
+Run `openclaw doctor` for choices. For valid configs on single-file mounts or in
+read-only directories, startup skips config writes and continues independent repairs.
 If restoring a failed convergence slot also fails, startup refuses and keeps the
 recovery images. During a code trial, the launcher then restores the pre-code state.
 

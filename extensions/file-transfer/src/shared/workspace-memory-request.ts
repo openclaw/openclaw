@@ -79,11 +79,9 @@ export function readWorkspaceMemoryRequest(value: unknown) {
           case "readFile":
           case "stat":
           case "listDirectory":
-          case "readDreams":
             add(args[0]);
             break;
           case "mkdir":
-          case "resolveWritePath":
             add(args[0], "write");
             break;
           case "rename":

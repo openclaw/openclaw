@@ -108,9 +108,6 @@ export class MemoryScribeWork {
     if (sources?.includes("memory-md")) {
       this.missingWorkspace.add("MEMORY.md");
     }
-    if (sources?.includes("dreams")) {
-      this.missingWorkspace.add("DREAMS.md");
-    }
     if (sources?.includes("daily-notes")) {
       this.missingWorkspace.add("memory/");
     }
@@ -298,9 +295,6 @@ export class MemoryScribeWork {
         this.remainingRead({ path, sha256: file.sha256 }) ??
         "Finish this source with its supported facts.";
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
-      if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete", file ${fileArg}, and the readReceipt from the final page.`;
-      }
       return `${read} After the final read, call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"readReceipt":"<from the final page>","result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
@@ -377,7 +371,6 @@ export class MemoryScribeWork {
           : undefined;
     const missing = [
       this.missingWorkspace.has("MEMORY.md") ? "MEMORY.md" : undefined,
-      this.missingWorkspace.has("DREAMS.md") ? "DREAMS.md" : undefined,
       [...this.missingWorkspace].some((path) => path.startsWith("memory/"))
         ? "daily notes"
         : undefined,

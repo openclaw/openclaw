@@ -310,8 +310,6 @@ export default {
       what: "What to copy",
       daily: "Daily notes",
       datedHint: "Dated notes in memory/, including notes saved by /new or /reset.",
-      dreams: "Dreaming diary",
-      dreamsHint: "DREAMS.md. Mostly summaries of the above.",
     },
     effect: {
       once: "Knowledge sends the prompt to {session}, creating the session if needed. Nothing is scheduled.",

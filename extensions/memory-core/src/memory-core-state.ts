@@ -9,7 +9,6 @@ export {
   type MemoryCoreOpenKeyedStore,
 } from "./memory-core-state-store.js";
 
-const MEMORY_CORE_PLUGIN_ID = "memory-core";
 export const SESSION_EVIDENCE_NAMESPACE = "memory-session-lineage";
 export const SESSION_BACKFILL_FILES_NAMESPACE = "session-backfill-files";
 export const SESSION_BACKFILL_SEEN_NAMESPACE = "session-backfill-seen";
@@ -20,7 +19,7 @@ export const SHORT_TERM_PHASE_SIGNAL_NAMESPACE = "short-term-phase-signals";
 export const SHORT_TERM_META_NAMESPACE = "short-term-meta";
 export const SHORT_TERM_LOCK_NAMESPACE = "short-term-locks";
 
-const DREAMING_WORKSPACE_STATE_MAX_ENTRIES = 50_000;
+const MEMORY_WORKSPACE_STATE_MAX_ENTRIES = 50_000;
 const WORKSPACE_STATE_YIELD_EVERY = 10;
 export const SHORT_TERM_LOCK_MAX_ENTRIES = 4_096;
 export const SESSION_SEEN_HASHES_PER_CHUNK = 512;
@@ -62,14 +61,10 @@ export function memoryCoreWorkspaceEntryKey(workspaceDir: string, logicalKey: st
   return `${workspaceKey}:${itemKey}`;
 }
 
-export function memoryCoreStateReference(namespace: string, workspaceDir: string): string {
-  return `plugin-state:${MEMORY_CORE_PLUGIN_ID}/${namespace}/${memoryCoreWorkspaceStateKey(workspaceDir)}`;
-}
-
 function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<WorkspaceValue<T>> {
   return openMemoryCoreStateStore<WorkspaceValue<T>>({
     namespace,
-    maxEntries: DREAMING_WORKSPACE_STATE_MAX_ENTRIES,
+    maxEntries: MEMORY_WORKSPACE_STATE_MAX_ENTRIES,
     ...(namespace === SESSION_EVIDENCE_NAMESPACE ? { overflowPolicy: "reject-new" as const } : {}),
   });
 }

@@ -4,12 +4,7 @@ import type {
   listMemoryFiles,
 } from "./internal.js";
 import type { ResolvedMemorySearchConfig } from "./openclaw-runtime-agent.js";
-import type { OpenClawConfig } from "./openclaw-runtime-config.js";
 import type { readMemoryFile } from "./read-file.js";
-
-type WorkspaceFileMode = NonNullable<
-  NonNullable<OpenClawConfig["agents"]>["defaults"]
->["workspaceFileMode"];
 
 type MemoryFileMetadata = {
   isFile: boolean;
@@ -22,7 +17,6 @@ type MemoryFileMetadata = {
 
 type MemoryFileCommit = {
   filePath: string;
-  workspaceFileMode?: WorkspaceFileMode;
   tempPrefix: string;
   expectedHash?: string;
   allowInPlaceFallback?: boolean;
@@ -39,9 +33,7 @@ export type MemoryWorkspaceMaintenance = {
   >;
   mkdir: (directory: string) => Promise<void>;
   rename: (from: string, to: string) => Promise<void>;
-  resolveWritePath: (filePath: string) => Promise<string>;
   commitContent: (params: MemoryFileCommit, assertCurrent?: () => void) => Promise<void>;
-  readDreams: (filePath: string) => Promise<string>;
 };
 
 export type MemoryWorkspaceWatchRequest = {

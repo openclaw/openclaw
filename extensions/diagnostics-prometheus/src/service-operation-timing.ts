@@ -106,7 +106,7 @@ export function recordOperationTimingEvent(
     case "queue.lane.enqueue":
     case "queue.lane.dequeue": {
       const lane =
-        /^(main|system-agent|system-agent-inference|cron|cron-nested|hook-dispatch|background|restart-recovery|subagent|active-memory|nested|session|cli|context-engine-turn-maintenance|dreaming-narrative|voice|talk|workboard|facetime)(?=:|$)/.exec(
+        /^(main|system-agent|system-agent-inference|cron|cron-nested|hook-dispatch|background|restart-recovery|subagent|active-memory|nested|session|cli|context-engine-turn-maintenance|voice|talk|workboard|facetime)(?=:|$)/.exec(
           evt.lane.trim(),
         )?.[1] ?? "unknown";
       const labels = { lane };

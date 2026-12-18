@@ -812,7 +812,7 @@ const statusLine = (state: string, summary: string) => ({
   content: `Done.\nScribe status: ${state} — ${summary}`,
 });
 
-it.each(["dreams", "lancedb"] as const)(
+it.each(["daily-notes", "lancedb"] as const)(
   "restarts with MEMORY.md and %s despite edited text and a follow-up",
   async (second) => {
     const label = "Scribe · Learn from Memory";
@@ -825,7 +825,7 @@ it.each(["dreams", "lancedb"] as const)(
             ...userText(
               setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
             ),
-            __openclaw: { knowledgeMemorySources: [...sources] },
+            __openclaw: { knowledgeMemorySources: [...sources, "dreams"] },
           },
           statusLine("failed", "Store was not writable"),
           userText("What went wrong?"),

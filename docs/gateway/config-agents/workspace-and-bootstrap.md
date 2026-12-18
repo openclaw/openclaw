@@ -23,14 +23,9 @@ An explicit `agents.defaults.workspace` value takes precedence over `OPENCLAW_WO
 
 ## `agents.defaults.workspaceFileMode`
 
-Optional octal string: `"0600"`, `"0620"`, `"0640"`, or `"0660"`. Per-agent override:
-`agents.entries.<agentId>.workspaceFileMode`.
-
-This setting is retained for compatibility. The bundled writer that used it
-retired with Dreaming. It does not control `MEMORY.md` or make session imports
-shared. New files under `memory/session-backfill/` are private (`0600`), even if
-this setting is `"0660"`. Doctor reports the change without removing the setting
-or changing permissions on existing files.
+Plugins can still read this setting and the per-agent override
+`agents.entries.<agentId>.workspaceFileMode`. Bundled memory ignores both.
+New session imports are private (`0600`). Existing files keep their permissions.
 
 ## `agents.defaults.cwd`
 

@@ -2,12 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  commitMemoryContent,
-  hashMemoryContent,
-  readMemoryContent,
-  resolveMemoryWritePath,
-} from "./short-term-promotion-memory-write.js";
+import { commitMemoryContent, hashMemoryContent, readMemoryContent } from "./memory-file-write.js";
 
 const openState = vi.hoisted(() => ({
   failInPlaceWriteAfterBytes: null as number | null,
@@ -120,17 +115,16 @@ function commit(
 }
 
 it.runIf(process.platform !== "win32")(
-  "does not read a link substituted after resolving local MEMORY.md",
+  "does not read a link substituted for local MEMORY.md",
   async () => {
     const memoryPath = await setupMemoryFile(original);
     const workspaceDir = path.dirname(memoryPath);
     const outside = path.join(workspaceDir, "..", "outside.md");
     await fs.writeFile(outside, "outside contents");
-    const resolved = await resolveMemoryWritePath(memoryPath, workspaceDir);
     await fs.unlink(memoryPath);
     await fs.symlink(outside, memoryPath);
 
-    await expect(readMemoryContent(resolved, workspaceDir)).rejects.toThrow();
+    await expect(readMemoryContent(memoryPath, workspaceDir)).rejects.toThrow();
     expect(await fs.readFile(outside, "utf8")).toBe("outside contents");
   },
 );
@@ -173,36 +167,6 @@ it.runIf(process.platform !== "win32" && readOnlyParentRejectsWrites)(
     await expect(commit(memoryPath, `${original}- replacement entry\n`)).rejects.toThrow();
     expect(await fs.readFile(outside, "utf8")).toBe(original);
     expect(await fs.readlink(memoryPath)).toBe(outside);
-  },
-);
-
-it.each(["missing/MEMORY.md", ...(process.platform === "win32" ? [] : ["missing/../MEMORY.md"])])(
-  "rejects a memory target whose missing suffix is %s",
-  async (suffix) => {
-    const memoryPath = await setupMemoryFile("existing memory");
-    const filePath = `${path.dirname(memoryPath)}${path.sep}${suffix.replaceAll("/", path.sep)}`;
-
-    await expect(resolveMemoryWritePath(filePath)).rejects.toMatchObject({ code: "ENOENT" });
-  },
-);
-
-it.runIf(Boolean(process.versions.bun) && process.platform !== "win32")(
-  "rejects a non-directory symlink before a parent traversal",
-  async () => {
-    const tempRoot = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "memory-write-not-directory-")),
-    );
-    cleanups.push(async () => await fs.rm(tempRoot, { recursive: true, force: true }));
-    const regularFile = path.join(tempRoot, "regular-file");
-    const regularLink = path.join(tempRoot, "regular-link");
-    const collision = path.join(tempRoot, "collision.md");
-    await fs.writeFile(regularFile, "regular");
-    await fs.writeFile(collision, "collision");
-    await fs.symlink(regularFile, regularLink);
-
-    const invalidPath = `${regularLink}${path.sep}..${path.sep}${path.basename(collision)}`;
-    await expect(resolveMemoryWritePath(invalidPath)).rejects.toMatchObject({ code: "ENOTDIR" });
-    expect(await fs.readFile(collision, "utf8")).toBe("collision");
   },
 );
 
@@ -305,7 +269,7 @@ it.each(["append", "delete"] as const)(
 
     await commitMemoryContent({
       filePath: memoryPath,
-      tempPrefix: `${path.basename(memoryPath)}.promotion`,
+      tempPrefix: `${path.basename(memoryPath)}.write`,
       expectedHash: hashMemoryContent(unicode),
       expectedContent: unicode,
       content,
@@ -319,13 +283,13 @@ it.each(["append", "delete"] as const)(
   },
 );
 
-it("still creates a missing memory file (first promotion)", async () => {
+it("still creates a missing memory file", async () => {
   const memoryPath = await setupMemoryFile("placeholder");
   await fs.rm(memoryPath);
 
   await commitMemoryContent({
     filePath: memoryPath,
-    tempPrefix: `${path.basename(memoryPath)}.promotion`,
+    tempPrefix: `${path.basename(memoryPath)}.write`,
     content: "# Long-Term Memory\n\n- first entry\n",
   });
 

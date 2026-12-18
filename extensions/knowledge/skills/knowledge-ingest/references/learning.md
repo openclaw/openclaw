@@ -117,8 +117,8 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`), and any existing diary (`DREAMS.md`), all in the
+The prompt names the Memory files to read, including `MEMORY.md` and daily notes
+(`memory/YYYY-MM-DD.md`) in the
 agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
 saved by `/new` or `/reset`.
 
@@ -144,8 +144,7 @@ completed path with the same hash is already covered. Leave all originals intact
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
-4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   and cite the diary entry. A legacy file-only import that exposes `knowledge_remember`
+4. A legacy file-only import that exposes `knowledge_remember`
    can save a file excerpt in one call. Set
    `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
    `end_line`. For previously retained files, use `evidence.source` as `source`

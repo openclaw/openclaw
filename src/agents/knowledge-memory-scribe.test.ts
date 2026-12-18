@@ -26,7 +26,7 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
     await initial.observe({ completed: [file.path] }, file);
   }
   expect(initial.report()).toMatch(/done.*Processed 2 files/);
-  await initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
+  await initial.observe({ files: [{ path: "memory/2026-10-02.md" }], completed: [] });
   expect(initial.report()).toMatch(
     /^Scribe status: done.*Couldn’t confirm whether 1 file finished copying/,
   );
@@ -74,13 +74,13 @@ it("reports the saved-memory outcome independently of workspace progress", async
 it("requires each selected workspace source, including missing fixed files and every listed daily note", async () => {
   const work = createEmbeddedRunTerminalRetryState({
     kind: "memory",
-    sources: ["memory-md", "daily-notes", "dreams"],
+    sources: ["memory-md", "daily-notes"],
   }).completionCheck!.memoryScribe!;
   const daily = ["memory/2026-12-01.md", "memory/2026-12-02.md"];
   const checked = { files: [], completed: [] };
   await work.observe(checked, undefined, [daily[0]!], async () => daily);
-  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*DREAMS.md.*daily notes/);
-  await work.observe(checked, undefined, ["MEMORY.md", "DREAMS.md", daily[1]!]);
+  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*daily notes/);
+  await work.observe(checked, undefined, ["MEMORY.md", daily[1]!]);
   expect(work.report()).toMatch(/status: done/);
 });
 

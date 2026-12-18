@@ -103,6 +103,4 @@ export * from "./schema/session-processes.js";
 export type {
   DoctorMemoryStatusPayload,
   DoctorMemoryEmbeddingRuntimePayload,
-  DoctorMemoryDreamingConfig,
-  DoctorMemoryDreamingPayload,
 } from "./doctor-memory.js";
