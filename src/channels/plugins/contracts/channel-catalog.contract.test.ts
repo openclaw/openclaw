@@ -124,7 +124,7 @@ it.each([
   ["work", "oc_shared", ["read"]],
   ["personal", "oc_shared", ["read", "write"]],
   ["WORK", "oc_shared", ["read"]],
-  ["work", "oc_upper", ["read"]],
+  ["work", "oc_upper", ["write"]],
   ["work", "oc_missing", ["read"]],
   ["inherited", "oc_shared", ["read", "write"]],
   ["default", "oc_shared", ["read", "write"]],
@@ -143,7 +143,7 @@ it.each([
             Work: {
               groups: {
                 oc_shared: { tools: { allow: ["read"] } },
-                OC_UPPER: { tools: { allow: ["read"] } },
+                OC_UPPER: { tools: { allow: ["write"] } },
                 "*": { tools: { allow: ["read"] } },
               },
             },
