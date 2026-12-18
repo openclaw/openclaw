@@ -7,11 +7,14 @@ import { runInNewContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
+import * as backup from "../snapshot/database-backup.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
+import * as recovery from "../update/postgres-recovery.js";
 import { createTrialPending, resolvePrefix, writeTrial, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { ensureOpenClawAgentSchema } from "./openclaw-agent-db-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
 import {
   beginStateUpgradeRestore,
@@ -419,4 +422,171 @@ it("refreshes a narrowed prospective family on retry without re-imaging original
     live: added,
     preimage: null,
   });
+});
+
+it.each(["existing", "prospective"] as const)(
+  "requires target custody before extending a restore manifest for a %s PostgreSQL agent",
+  async (presence) => {
+    const f = await fixture();
+    const agent = path.join(f.root, "agent.sqlite");
+    const originalTargets = [...f.capture.targets];
+    if (presence === "existing") {
+      fs.copyFileSync(f.file, agent);
+      originalTargets.push({
+        ...f.capture.targets[0]!,
+        kind: "agent",
+        path: agent,
+        agentId: "main",
+      });
+    }
+    const restore = await beginStateUpgradeRestore(f.env);
+    await publishStateUpgradeRestore(restore, { targets: originalTargets, config: {} });
+    const original = fs.readFileSync(f.manifest);
+    const discard = vi.spyOn(recovery, "discardPreparedPostgresRecovery");
+    const scope = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertOwnerCurrent() {},
+      assertDatabaseAccess(file) {
+        if (file !== f.file) {
+          throw new Error("agent target not owned");
+        }
+      },
+    });
+    try {
+      await expect(
+        scope.run(() =>
+          publishStateUpgradeRestore(restore, {
+            targets: [
+              { path: f.file, engine: "postgres" },
+              { path: agent, engine: "postgres" },
+              { path: path.join(f.root, "future.json"), engine: "file" },
+            ],
+            config: {},
+            withPostgresTargetCustody: (_source, run) => run(),
+          }),
+        ),
+      ).rejects.toThrow("agent target not owned");
+    } finally {
+      await scope.close();
+    }
+    expect(discard).not.toHaveBeenCalled();
+    expect(fs.readFileSync(f.manifest)).toEqual(original);
+    expect(fs.existsSync(path.join(f.root, `.upgraded-${f.generation}.json`))).toBe(false);
+  },
+);
+
+it.each([
+  { branch: "fresh", owner: "agent" },
+  { branch: "retry", owner: "agent" },
+  { branch: "retry", owner: "Gateway" },
+] as const)(
+  "stops a $branch PostgreSQL retirement before its effect on $owner custody loss",
+  async ({ branch, owner }) => {
+    const f = await fixture();
+    const restore = await beginStateUpgradeRestore(f.env);
+    if (!restore) {
+      throw new Error("Expected an active trial");
+    }
+    const receipt = {
+      releaseRoot: path.join(path.dirname(f.manifest), "openclaw"),
+      runId: restore.runId,
+    };
+    const databaseIdentity = "a".repeat(64);
+    const publication = { sourcePath: f.file, databaseIdentity };
+    if (branch === "retry") {
+      await publishStateUpgradeRestore(restore, f.capture);
+      recovery.recordPreparedPostgresRecoveryPublication({
+        ...receipt,
+        ...publication,
+        preimage: f.image,
+        reused: false,
+      });
+    }
+    const stale = path.join(f.root, "old-anchor.sqlite");
+    fs.writeFileSync(stale, "superseded clone");
+    await recovery.retainPreparedPostgresRecoveryImage({
+      ...receipt,
+      anchorPath: stale,
+      publication,
+    });
+    const clone = vi
+      .spyOn(backup, "clonePostgresUpgrade")
+      .mockImplementation(async (source, target) => {
+        fs.copyFileSync(source, target);
+        return { namespace: "startup_fixture", databaseIdentity };
+      });
+    vi.spyOn(backup, "readPostgresBackupFamily").mockResolvedValue("agent");
+    const gateway = new AbortController();
+    const agent = new AbortController();
+    const loss = new Error(`${owner} lost during retirement`);
+    let retired = false;
+    const retire = vi
+      .spyOn(backup, "retirePostgresUpgrade")
+      .mockImplementation(async (_anchor, _config, _active, _identity, signal) => {
+        (owner === "agent" ? agent : gateway).abort(loss);
+        signal?.throwIfAborted();
+        retired = true;
+      });
+    const scope = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      signal: gateway.signal,
+      assertOwnerCurrent() {},
+      assertDatabaseAccess() {
+        throw new Error("Gateway does not own the agent");
+      },
+    });
+    try {
+      await scope.run(async () => {
+        const held = createOpenClawDatabaseMaintenanceScope({
+          schemaMaintenance: true,
+          signal: agent.signal,
+          assertOwnerCurrent() {},
+          assertDatabaseAccess(file) {
+            if (file !== f.file) {
+              throw new Error("Agent does not own this path");
+            }
+          },
+        });
+        try {
+          await expect(
+            publishStateUpgradeRestore(restore, {
+              targets: [{ path: f.file, engine: "postgres" }],
+              config: {},
+              withPostgresTargetCustody: (_source, run) => held.run(run),
+              assertManifestOwnerCurrent: () => held.assertOwnerCurrent(),
+            }),
+          ).rejects.toThrow(loss.message);
+        } finally {
+          await held.close();
+        }
+      });
+    } finally {
+      await scope.close();
+    }
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(retired).toBe(false);
+    expect(value(f.image)).toBe("original");
+    const privateRoot = path.join(path.dirname(f.manifest), ".postgres-recovery");
+    using db = new DatabaseSync(path.join(privateRoot, "receipts.sqlite"), { readOnly: true });
+    expect(db.prepare("SELECT retired FROM replaced_postgres_recovery").all()).toEqual([
+      { retired: 0 },
+    ]);
+    if (branch === "fresh") {
+      expect(clone.mock.calls[0]?.[6]).toEqual({ ...receipt, kind: "startup" });
+    } else {
+      expect(clone).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("keeps the immutable preimage when a covered live file is absent on retry", async () => {
+  const f = await fixture();
+  const restore = await beginStateUpgradeRestore(f.env);
+  await publishStateUpgradeRestore(restore, f.capture);
+  const original = fs.readFileSync(f.manifest);
+  fs.unlinkSync(f.file);
+  const complete = await publishStateUpgradeRestore(restore, f.capture);
+  complete?.();
+  expect(fs.readFileSync(f.manifest)).toEqual(original);
+  expect(value(f.image)).toBe("original");
 });

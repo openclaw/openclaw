@@ -156,9 +156,10 @@ export async function clonePostgresSchema(params: {
   descriptor: PortDescriptor;
   anchor: Anchor;
   assertCurrent: () => void;
-  afterDiscard?: () => Promise<void>;
+  namespace?: string;
+  deferFailureCleanup?: boolean;
 }) {
-  const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
+  const namespace = params.namespace ?? `restore_${randomUUID().replaceAll("-", "")}`;
   try {
     const verification = await materializeDatabasePort({
       source: { engine: "postgres", db: params.client, namespace: params.anchor.namespace },
@@ -169,8 +170,9 @@ export async function clonePostgresSchema(params: {
     });
     return { namespace, verification };
   } catch (error) {
-    await discardPostgresNamespace(params.client, namespace);
-    await params.afterDiscard?.();
+    if (!params.deferFailureCleanup && !(isRecord(error) && error.code === "42P06")) {
+      await discardPostgresNamespace(params.client, namespace);
+    }
     throw error;
   }
 }

@@ -165,7 +165,10 @@ export async function publishStateUpgradeRestore(
     (() => {
       getOpenClawDatabaseMaintenanceScope()?.assertOwnerCurrent();
     });
+  const manifestSignal = getOpenClawDatabaseMaintenanceScope()?.signal;
+  let retirementSignal = manifestSignal;
   const assertCurrent = (sourcePath?: string) => {
+    retirementSignal?.throwIfAborted();
     assertManifestOwnerCurrent();
     if (!plan.targets.some((target) => target.engine === "postgres")) {
       return;
@@ -188,6 +191,22 @@ export async function publishStateUpgradeRestore(
     }
   };
   assertCurrent();
+  const withTarget = (target: (typeof plan.targets)[number], run: () => void | Promise<void>) => {
+    if (target.engine !== "postgres") {
+      return run();
+    }
+    const admitted = async () => {
+      assertCurrent(target.path);
+      const signal = getOpenClawDatabaseMaintenanceScope()?.signal;
+      if (signal && signal !== manifestSignal) {
+        retirementSignal = signal;
+      }
+      await run();
+    };
+    return plan.withPostgresTargetCustody
+      ? plan.withPostgresTargetCustody(target.path, admitted)
+      : admitted();
+  };
   const retirePrepared = async () => {
     assertCurrent();
     try {
@@ -197,9 +216,10 @@ export async function publishStateUpgradeRestore(
         config: plan.config,
         requireRestoreManifest: true,
         assertCurrent,
-        signal: getOpenClawDatabaseMaintenanceScope()?.signal,
+        signal: retirementSignal,
       });
     } catch (error) {
+      assertCurrent();
       if (error instanceof PreparedPostgresRecoveryUnavailableError) {
         throw error;
       }
@@ -208,17 +228,19 @@ export async function publishStateUpgradeRestore(
     assertCurrent();
   };
   const prospective = new Map<string, readonly string[]>();
-  for (const target of plan.targets) {
-    if (!fs.existsSync(target.path)) {
-      const family = [target.path];
-      if (target.engine !== "file") {
-        for (const suffix of COMPANIONS) {
-          family.push(`${target.path}${suffix}`);
-        }
-      }
-      prospective.set(target.path, family);
+  const prospectiveFamily = (target: (typeof plan.targets)[number]) => {
+    if (fs.lstatSync(target.path, { throwIfNoEntry: false })) {
+      return undefined;
     }
-  }
+    const family = [target.path];
+    if (target.engine !== "file") {
+      for (const suffix of COMPANIONS) {
+        family.push(`${target.path}${suffix}`);
+      }
+    }
+    prospective.set(target.path, family);
+    return family;
+  };
   if (restore.existing) {
     const files = new Map(restore.existing.files.map((entry) => [entry.live, entry]));
     for (const { live, preimage } of restore.existing.files) {
@@ -231,21 +253,24 @@ export async function publishStateUpgradeRestore(
       }
     }
     for (const target of plan.targets) {
-      const family = prospective.get(target.path);
-      if (!files.has(target.path) && family) {
-        for (const live of family) {
-          files.set(live, { live, preimage: null });
+      await withTarget(target, () => {
+        const original = files.get(target.path);
+        const family = original?.preimage ? undefined : prospectiveFamily(target);
+        if (!original && family) {
+          for (const live of family) {
+            files.set(live, { live, preimage: null });
+          }
         }
-      }
-      if (
-        !files.has(target.path) ||
-        (target.engine !== "file" &&
-          COMPANIONS.some((suffix) => files.get(`${target.path}${suffix}`)?.preimage !== null))
-      ) {
-        throw new Error(
-          "The update's immutable restore manifest does not cover this migration plan. Run openclaw triage before retrying.",
-        );
-      }
+        if (
+          !files.has(target.path) ||
+          (target.engine !== "file" &&
+            COMPANIONS.some((suffix) => files.get(`${target.path}${suffix}`)?.preimage !== null))
+        ) {
+          throw new Error(
+            "The update's immutable restore manifest does not cover this migration plan. Run openclaw triage before retrying.",
+          );
+        }
+      });
     }
     if (files.size !== restore.existing.files.length) {
       const refreshed = { ...restore.existing, files: [...files.values()] };
@@ -265,8 +290,8 @@ export async function publishStateUpgradeRestore(
   const files: RestoreFile[] = [];
   for (const target of plan.targets) {
     const live = target.path;
-    const publishTarget = async () => {
-      const family = prospective.get(live);
+    await withTarget(target, async () => {
+      const family = prospectiveFamily(target);
       if (family) {
         for (const file of family) {
           files.push({ live: file, preimage: null });
@@ -281,7 +306,6 @@ export async function publishStateUpgradeRestore(
       let publishedAnchor = false;
       try {
         if (target.engine === "postgres") {
-          assertCurrent(live);
           if (fs.lstatSync(preimage, { throwIfNoEntry: false })) {
             await retainPreparedPostgresRecoveryImage({
               releaseRoot,
@@ -313,6 +337,7 @@ export async function publishStateUpgradeRestore(
               (result) => {
                 databaseIdentity = result.databaseIdentity;
               },
+              { releaseRoot, runId: restore.runId, kind: "startup" },
             );
             databaseIdentity = copied.databaseIdentity;
             assertCurrent(live);
@@ -377,12 +402,7 @@ export async function publishStateUpgradeRestore(
           files.push({ live: `${live}${suffix}`, preimage: null });
         }
       }
-    };
-    if (target.engine === "postgres" && plan.withPostgresTargetCustody) {
-      await plan.withPostgresTargetCustody(live, publishTarget);
-    } else {
-      await publishTarget();
-    }
+    });
   }
   const manifest: RestoreManifest = { v: 1, runId: restore.runId, files };
   assertCurrent();

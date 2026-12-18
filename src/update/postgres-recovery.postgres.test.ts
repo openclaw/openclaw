@@ -28,6 +28,7 @@ import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-
 import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
 import {
+  discardPreparedPostgresRecovery,
   discardUpdatePostgresRecovery,
   prepareUpdatePostgresRecovery,
 } from "./postgres-recovery.js";
@@ -252,6 +253,244 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       ownedPaths,
     };
   }
+
+  it.each(["prepared", "startup"] as const)(
+    "review-17 recovers the %s clone when the materializing worker stops after commit before returning",
+    async (kind) => {
+      const f = await fixture();
+      const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      const receipt = path.join(root, "receipts.sqlite");
+      if (kind === "startup") {
+        await f.prepare();
+      }
+      const clone = backupCore.clonePostgresSchema;
+      let namespace: string | undefined;
+      let privatePath: string | undefined;
+      const cloneAndStop = vi
+        .spyOn(backupCore, "clonePostgresSchema")
+        .mockImplementationOnce(async (params) => {
+          using db = openNodeSqliteDatabase(receipt, { readOnly: true });
+          const row = db
+            .prepare("SELECT * FROM creating_postgres_recovery WHERE kind = ?")
+            .get(kind);
+          expect(row).toMatchObject({
+            run_id: f.runId,
+            source_path: f.sourcePath,
+            kind,
+            namespace: expect.stringMatching(/^restore_[a-f0-9]{32}$/u),
+            store_id: params.anchor.storeId,
+            database_identity: expect.stringMatching(/^[a-f0-9]{64}$/u),
+          });
+          namespace = String(row!.namespace);
+          privatePath = path.join(root, String(row!.anchor_name));
+          expect(readBackupEngine(privatePath)).toMatchObject({
+            namespace,
+            storeId: params.anchor.storeId,
+          });
+          expect(sha256FileSync(privatePath)).toBe(row!.anchor_sha256);
+          expect(
+            (await f.client.query("SELECT to_regnamespace($1) AS ns", [namespace])).rows[0]?.ns,
+          ).toBeNull();
+          if (kind === "prepared") {
+            await expect(discardUpdatePostgresRecovery({ ...f, env: f.env })).rejects.toThrow(
+              /writer has not settled/u,
+            );
+            expect(fs.existsSync(privatePath)).toBe(true);
+          }
+          await clone(params);
+          expect(await f.value(privatePath)).toBe('"before-capture"');
+          throw new Error("worker stopped before clone reply");
+        });
+      const target = f.preimage + ".tmp-10001";
+      const operation =
+        kind === "prepared"
+          ? f.prepare()
+          : backup.clonePostgresUpgrade(
+              f.sourcePath,
+              target,
+              f.config,
+              undefined,
+              undefined,
+              undefined,
+              { releaseRoot: f.releaseRoot, runId: f.runId, kind },
+            );
+      await expect(operation).rejects.toThrow("worker stopped before clone reply");
+      expect(cloneAndStop).toHaveBeenCalledOnce();
+      expect(fs.existsSync(target)).toBe(false);
+      expect(fs.existsSync(privatePath!)).toBe(true);
+      const options = {
+        releaseRoot: f.releaseRoot,
+        runId: f.runId,
+        env: f.env,
+        preserveReceipt: true,
+      };
+      const identity = (() => {
+        using db = openNodeSqliteDatabase(receipt);
+        const savedIdentity = db
+          .prepare("SELECT database_identity FROM creating_postgres_recovery")
+          .get()!.database_identity;
+        db.prepare("UPDATE creating_postgres_recovery SET database_identity = ?").run(
+          "0".repeat(64),
+        );
+        return String(savedIdentity);
+      })();
+      await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow(/different database/u);
+      expect(await f.value(privatePath!)).toBe('"before-capture"');
+      {
+        using db = openNodeSqliteDatabase(receipt);
+        db.prepare("UPDATE creating_postgres_recovery SET database_identity = ?").run(identity);
+      }
+      await discardUpdatePostgresRecovery(options);
+      expect(
+        (await f.client.query("SELECT to_regnamespace($1) AS ns", [namespace])).rows[0]?.ns,
+      ).toBeNull();
+      expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+      using db = openNodeSqliteDatabase(receipt, { readOnly: true });
+      expect(db.prepare("SELECT retired FROM creating_postgres_recovery").all()).toEqual([
+        { retired: 1 },
+      ]);
+    },
+    90_000,
+  );
+
+  it("review-17 reconciles a real committed clone when its COMMIT result is lost", async () => {
+    const f = await fixture();
+    const clone = backupCore.clonePostgresSchema;
+    let committed = false;
+    vi.spyOn(backupCore, "clonePostgresSchema").mockImplementationOnce((params) => {
+      const client = new Proxy(params.client, {
+        get(target, key) {
+          if (key === "query") {
+            return (...args: unknown[]) => {
+              const result = Reflect.apply(target.query.bind(target), target, args);
+              if (args[0] !== "COMMIT") {
+                return result;
+              }
+              return Promise.resolve(result).then(() => {
+                committed = true;
+                throw new Error("Lost confirmed COMMIT result");
+              });
+            };
+          }
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      return clone({ ...params, client });
+    });
+    const target = f.preimage + ".tmp-10001";
+    await expect(
+      backup.clonePostgresUpgrade(f.sourcePath, target, f.config, undefined, undefined, undefined, {
+        releaseRoot: f.releaseRoot,
+        runId: f.runId,
+        kind: "startup",
+      }),
+    ).rejects.toThrow("Lost confirmed COMMIT result");
+    expect(committed).toBe(true);
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const { namespace, privateAnchor } = (() => {
+      using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"), { readOnly: true });
+      const row = db
+        .prepare("SELECT namespace, anchor_name, stage FROM creating_postgres_recovery")
+        .get();
+      expect(row?.stage).toBe("creating");
+      return {
+        namespace: String(row!.namespace),
+        privateAnchor: path.join(root, String(row!.anchor_name)),
+      };
+    })();
+    expect(fs.existsSync(target)).toBe(false);
+    expect(await f.value(privateAnchor)).toBe('"before-capture"');
+    await discardPreparedPostgresRecovery(f);
+    expect(
+      (await f.client.query("SELECT to_regnamespace($1) AS ns", [namespace])).rows[0]?.ns,
+    ).toBeNull();
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+    expect(fs.existsSync(root)).toBe(false);
+  }, 90_000);
+
+  it("review-17 settles a pre-create interruption as absent only on the creating database", async () => {
+    const f = await fixture();
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    vi.spyOn(backupCore, "clonePostgresSchema").mockRejectedValueOnce(
+      new Error("stopped before CREATE"),
+    );
+    await expect(f.prepare()).rejects.toThrow("stopped before CREATE");
+    {
+      using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"), { readOnly: true });
+      const row = db.prepare("SELECT namespace, retired FROM creating_postgres_recovery").get();
+      expect(row?.retired).toBe(0);
+      expect(
+        (await f.client.query("SELECT to_regnamespace($1) AS ns", [row!.namespace])).rows[0]?.ns,
+      ).toBeNull();
+    }
+    await discardPreparedPostgresRecovery({ ...f, preserveReceipt: true });
+    using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"), { readOnly: true });
+    expect(db.prepare("SELECT retired FROM creating_postgres_recovery").get()).toEqual({
+      retired: 1,
+    });
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it("review-17 never drops a colliding same-store namespace after CREATE fails", async () => {
+    const f = await fixture();
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const clone = backupCore.clonePostgresSchema;
+    let collision: string | undefined;
+    vi.spyOn(backupCore, "clonePostgresSchema").mockImplementationOnce(async (params) => {
+      using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"), { readOnly: true });
+      collision = String(
+        db.prepare("SELECT namespace FROM creating_postgres_recovery").get()!.namespace,
+      );
+      await f.client.query(`CREATE SCHEMA ${quote(collision)};
+        CREATE TABLE ${quote(collision)}.openclaw_schema_meta AS SELECT * FROM ${quote(f.namespace)}.openclaw_schema_meta;
+        CREATE TABLE ${quote(collision)}.witness AS SELECT 'keep'::text AS value`);
+      return clone(params);
+    });
+    await expect(f.prepare()).rejects.toThrow(/already exists/u);
+    const witness = () => f.client.query(`SELECT value FROM ${quote(collision!)}.witness`);
+    expect((await witness()).rows).toEqual([{ value: "keep" }]);
+    await expect(discardUpdatePostgresRecovery({ ...f, env: f.env })).rejects.toThrow(
+      /does not belong/u,
+    );
+    expect((await witness()).rows).toEqual([{ value: "keep" }]);
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+    expect(fs.existsSync(root)).toBe(true);
+  }, 90_000);
+
+  it("review-17 refuses a startup clone before CREATE if the durable intent cannot be written", async () => {
+    const f = await fixture();
+    await f.prepare();
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const receipt = path.join(root, "receipts.sqlite");
+    {
+      using db = openNodeSqliteDatabase(receipt);
+      db.exec(`CREATE TRIGGER refuse_intent BEFORE INSERT ON creating_postgres_recovery
+        BEGIN SELECT RAISE(ABORT, 'intent unavailable'); END`);
+    }
+    const namespaces = async () =>
+      (
+        await f.client.query(
+          "SELECT nspname FROM pg_namespace WHERE nspowner = current_user::regrole ORDER BY nspname",
+        )
+      ).rows;
+    const before = await namespaces();
+    const files = fs.readdirSync(root).toSorted();
+    const clone = vi.spyOn(backupCore, "clonePostgresSchema");
+    const target = f.preimage + ".tmp-10001";
+    await expect(
+      backup.clonePostgresUpgrade(f.sourcePath, target, f.config, undefined, undefined, undefined, {
+        releaseRoot: f.releaseRoot,
+        runId: f.runId,
+        kind: "startup",
+      }),
+    ).rejects.toThrow("intent unavailable");
+    expect(clone).not.toHaveBeenCalled();
+    expect(await namespaces()).toEqual(before);
+    expect(fs.readdirSync(root).toSorted()).toEqual(files);
+    expect(fs.existsSync(target)).toBe(false);
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
 
   it("review-13 records a committed clone anchor before reporting post-commit cancellation", async () => {
     const f = await fixture();

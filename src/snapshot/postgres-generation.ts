@@ -281,8 +281,33 @@ export async function readPostgresConnectionIdentity(client: Client): Promise<st
     .digest("hex");
 }
 
+function localRegclass(value: string, namespace: string): string | undefined {
+  const identifier = /"(?:[^"]|"")*"|[A-Za-z_\u0080-\u{10FFFF}][A-Za-z_0-9$\u0080-\u{10FFFF}]*/gu;
+  const names: string[] = [];
+  let offset = 0;
+  let token: RegExpExecArray | null;
+  while ((token = identifier.exec(value)) !== null) {
+    if (value.slice(offset, token.index).trim() !== (names.length ? "." : "")) {
+      return undefined;
+    }
+    names.push(
+      token[0].startsWith('"')
+        ? token[0].slice(1, -1).replaceAll('""', '"')
+        : token[0].replace(/[A-Z]/gu, (letter) => letter.toLowerCase()),
+    );
+    offset = identifier.lastIndex;
+  }
+  if (value.slice(offset).trim()) {
+    return undefined;
+  }
+  if (names.length === 1) {
+    return names[0];
+  }
+  return names.length === 2 && names[0] === namespace ? names[1] : undefined;
+}
+
 function normalizeUpdateSql(value: string, namespace: string): unknown {
-  const parts: Array<string | { namespace: true }> = [];
+  const parts: Array<string | { namespace: true } | { localRegclass: string }> = [];
   let offset = 0;
   const tokens =
     /[eE]'(?:''|\\[\s\S]|[^'\\])*'|'(?:''|[^'])*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z_0-9\u0080-\u{10FFFF}]*)?\$)[\s\S]*?\1|--[^\n]*|\/\*|[A-Za-z_\u0080-\u{10FFFF}][A-Za-z_0-9$\u0080-\u{10FFFF}]*/gu;
@@ -304,6 +329,19 @@ function normalizeUpdateSql(value: string, namespace: string): unknown {
       }
       tokens.lastIndex = end;
       continue;
+    }
+    if (
+      match[0].startsWith("'") &&
+      /^\s*::\s*(?:(?:pg_catalog|"pg_catalog")\s*\.\s*)?(?:regclass|"regclass")(?![A-Za-z_0-9$\u0080-\u{10FFFF}])/iu.test(
+        value.slice(tokens.lastIndex),
+      )
+    ) {
+      const relation = localRegclass(match[0].slice(1, -1).replaceAll("''", "'"), namespace);
+      if (relation !== undefined) {
+        parts.push(value.slice(offset, match.index), { localRegclass: relation });
+        offset = tokens.lastIndex;
+        continue;
+      }
     }
     if (
       (match[0] === namespace || match[0] === quote(namespace)) &&

@@ -15,6 +15,7 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -69,6 +70,24 @@ import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
 
 const exec = promisify(execFile);
+const cleanupStep = "recovery-artifact-cleanup:unpublished-release";
+
+async function recoveryBinding(target: string) {
+  const container = path.dirname(target);
+  const versions = await Promise.all(
+    [container, target].map(async (file) => {
+      const stat = await fs.lstat(file, { bigint: true });
+      return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    }),
+  );
+  return [path.basename(container), ...versions].join(":");
+}
+
+async function cleanupDetail(runId: string) {
+  return (await getUpdateRunAsync(runId))?.steps.find(
+    (step) => step.step === cleanupStep && step.status === "completed",
+  )?.detail;
+}
 
 describe("Git prepared release iroh binding", () => {
   it.each(["checkout", "running", "both"] as const)(
@@ -1006,7 +1025,20 @@ describe("package release conversion", () => {
     }
   });
 
-  it.each(["timeout", "retained", "ledger unavailable"] as const)(
+  it.each([
+    "timeout",
+    "retained",
+    "ledger unavailable",
+    "bare prior marker",
+    "root changed before supersession",
+    "replaced root",
+    "replaced container",
+    "retired ledger unavailable",
+    "dead driver",
+    "live driver",
+    "unknown driver",
+    "missing driver",
+  ] as const)(
     "keeps superseded recovery discoverable across replacement: %s",
     async (mode) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -1022,7 +1054,17 @@ describe("package release conversion", () => {
         });
       try {
         openOpenClawStateDatabase({ env: process.env });
-        const old = await createUpdateRunAsync({ trigger: "cli" });
+        const unsettled = mode.endsWith(" driver");
+        let driver: ReturnType<typeof deadDriverFixture>["driver"] | undefined;
+        if (mode === "dead driver") {
+          driver = deadDriverFixture().dead;
+        } else if (mode === "live driver" || mode === "unknown driver") {
+          driver = deadDriverFixture().driver;
+          if (mode === "unknown driver") {
+            driver = { ...driver, host: "other.example.test" };
+          }
+        }
+        const old = await createUpdateRunAsync({ trigger: "cli", origin: { driver } });
         expect(await prepare(old.runId)).toMatchObject({ status: "pending" });
         const original = (await readTrial())!;
         const oldRoot = path.resolve(resolvePrefix(), original.target);
@@ -1031,16 +1073,26 @@ describe("package release conversion", () => {
         await fs.mkdir(recovery);
         await fs.writeFile(path.join(recovery, "receipts.sqlite"), old.runId);
         const next = await createUpdateRunAsync({ trigger: "cli" });
-        const step = "recovery-artifact-cleanup:unpublished-release";
+        const binding = await recoveryBinding(oldRoot);
+        const changedBefore = mode === "root changed before supersession";
+        if (mode === "bare prior marker" || changedBefore) {
+          await updateRunWrites.recordUpdateRunStepAsync(old.runId, {
+            step: cleanupStep,
+            status: "completed",
+            detail: changedBefore ? `${binding}:pending` : path.basename(release),
+          });
+          if (changedBefore) {
+            await fs.rename(oldRoot, path.join(root, "original-root"));
+            await fs.mkdir(oldRoot);
+          }
+        }
         const publish = releaseStore.createTrialPending;
         let savedBeforePublish: string | undefined;
         let lockOwner: string | undefined;
         const publishing = vi
           .spyOn(releaseStore, "createTrialPending")
           .mockImplementationOnce(async (...args) => {
-            savedBeforePublish = (await getUpdateRunAsync(old.runId))?.steps.find(
-              (s) => s.step === step && s.status === "completed",
-            )?.detail;
+            savedBeforePublish = await cleanupDetail(old.runId);
             lockOwner = (await readUpdateLock())?.runId;
             const pending = await publish(...args);
             if (mode === "timeout") {
@@ -1057,47 +1109,119 @@ describe("package release conversion", () => {
           const write = updateRunWrites.recordUpdateRunStepAsync;
           vi.spyOn(updateRunWrites, "recordUpdateRunStepAsync").mockImplementation(
             (id, row, ...rest) =>
-              id === old.runId && row.step === step
+              id === old.runId && row.step === cleanupStep
                 ? Promise.resolve(undefined)
                 : write(id, row, ...rest),
           );
         }
+        const finish = updateRunWrites.finishUpdateRunAsync;
+        const interrupted = vi
+          .spyOn(updateRunWrites, "finishUpdateRunAsync")
+          .mockImplementation(async (id, ...args) => {
+            if (id === old.runId && unsettled) {
+              throw new Error("Previous run settlement interrupted");
+            }
+            return finish(id, ...args);
+          });
+        const write = updateRunWrites.recordUpdateRunStepAsync;
+        const retiredWrite =
+          mode === "retired ledger unavailable"
+            ? vi
+                .spyOn(updateRunWrites, "recordUpdateRunStepAsync")
+                .mockImplementation((id, row, options) =>
+                  id === old.runId && row.step === cleanupStep && row.detail === binding
+                    ? Promise.resolve(undefined)
+                    : write(id, row, options),
+                )
+            : undefined;
         const discard = vi
           .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
-          .mockImplementation(async () => {
+          .mockImplementation(async (request) => {
+            if (retiredWrite) {
+              if (!request.preserveReceipt) {
+                await fs.rm(recovery, { recursive: true });
+              }
+              return;
+            }
             throw new postgresRecovery.PreparedPostgresRecoveryRetainedError(
               "Retained for inspection",
             );
           });
-        if (mode === "ledger unavailable") {
+        if (mode === "ledger unavailable" || mode === "bare prior marker" || changedBefore) {
           expect(await prepare(next.runId)).toMatchObject({ status: "failed" });
           expect(publishing).not.toHaveBeenCalled();
           expect(await readTrial()).toEqual(original);
           expect((await getUpdateRunAsync(old.runId))?.status).toBe("running");
           expect(discard).not.toHaveBeenCalled();
+          if (mode === "bare prior marker") {
+            expect(await cleanupDetail(old.runId)).toBe(path.basename(release));
+          }
+          if (changedBefore) {
+            expect(await cleanupDetail(old.runId)).toBe(`${binding}:pending`);
+            expect(await fs.readFile(path.join(recovery, "receipts.sqlite"), "utf8")).toBe(
+              old.runId,
+            );
+          }
           return;
         }
         if (mode === "timeout") {
           await expect(prepare(next.runId)).rejects.toMatchObject({ name: "TimeoutError" });
           expect(discard).not.toHaveBeenCalled();
+        } else if (unsettled) {
+          await expect(prepare(next.runId)).rejects.toThrow("Previous run settlement interrupted");
+          expect(discard).not.toHaveBeenCalled();
+        } else if (retiredWrite) {
+          await expect(prepare(next.runId)).rejects.toThrow("Could not record unpublished");
+          expect(discard).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ preserveReceipt: true }),
+          );
         } else {
           expect(await prepare(next.runId)).toMatchObject({ status: "pending" });
           expect(discard).toHaveBeenCalledOnce();
         }
-        expect(savedBeforePublish).toBe(path.basename(release));
+        interrupted.mockRestore();
+        retiredWrite?.mockRestore();
         expect(lockOwner).toBe(next.runId);
         expect(await readTrial()).toMatchObject({ runId: next.runId, phase: "pending" });
-        expect((await getUpdateRunAsync(old.runId))?.status).toBe("failed");
+        expect((await getUpdateRunAsync(old.runId))?.status).toBe(unsettled ? "running" : "failed");
         expect(await fs.readFile(path.join(recovery, "receipts.sqlite"), "utf8")).toBe(old.runId);
-        discard.mockImplementationOnce(async (request) => {
+        if (mode === "replaced root") {
+          await fs.rename(oldRoot, path.join(root, "original-root"));
+          await fs.mkdir(oldRoot);
+        } else if (mode === "replaced container") {
+          const moved = path.join(root, "original-container");
+          await fs.rename(release, moved);
+          await fs.mkdir(release);
+          await fs.rename(path.join(moved, "openclaw"), oldRoot);
+          await fs.rename(path.join(moved, ".postgres-recovery"), recovery);
+        }
+        discard.mockClear().mockImplementation(async (request) => {
           expect(request.runId).toBe(old.runId);
           expect(request.releaseRoot).toBe(oldRoot);
-          await fs.rm(recovery, { recursive: true });
+          if (!request.preserveReceipt) {
+            await fs.rm(recovery, { recursive: true });
+          }
         });
         vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(new Error("Stop after cleanup"));
         const retry = await createUpdateRunAsync({ trigger: "cli" });
         expect(await prepare(retry.runId)).toMatchObject({ status: "failed", reason: "no-target" });
-        await expect(fs.lstat(release)).rejects.toMatchObject({ code: "ENOENT" });
+        if (mode.startsWith("replaced ") || (unsettled && mode !== "dead driver")) {
+          expect(discard).not.toHaveBeenCalled();
+          expect(await fs.readFile(path.join(recovery, "receipts.sqlite"), "utf8")).toBe(old.runId);
+          expect((await fs.stat(oldRoot)).isDirectory()).toBe(true);
+          expect(await cleanupDetail(old.runId)).toBe(`${binding}:pending`);
+          expect((await getUpdateRunAsync(old.runId))?.status).toBe(
+            unsettled ? "running" : "failed",
+          );
+        } else {
+          await expect(fs.lstat(release)).rejects.toMatchObject({ code: "ENOENT" });
+          expect((await getUpdateRunAsync(old.runId))?.status).toBe("failed");
+          expect(discard.mock.calls.map(([request]) => Boolean(request.preserveReceipt))).toEqual([
+            true,
+            false,
+          ]);
+        }
+        expect(savedBeforePublish).toBe(`${binding}:pending`);
         expect(await readTrial()).toMatchObject({ runId: next.runId });
       } finally {
         await closeOpenClawStateDatabaseAsync();
@@ -1748,6 +1872,18 @@ it.each([
     priorStatus: null,
     captureLoss,
   })),
+  {
+    name: "durable locator before capture",
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: null,
+  },
+  {
+    name: "immediate retired ledger unavailable",
+    captureFails: true,
+    cleanupFails: false,
+    priorStatus: null,
+  },
   { name: "capture failure", captureFails: true, cleanupFails: false, priorStatus: null },
   ...(["expired", "in-flight"] as const).map((failedDeadline) => ({
     name: "failed capture deadline: " + failedDeadline,
@@ -1760,6 +1896,8 @@ it.each([
     [
       "identified",
       "locked worktree",
+      "racing worktree lock",
+      "unlocked removal failure",
       "missing receipt",
       "published manifest",
       "different run",
@@ -1899,7 +2037,26 @@ it.each([
         expect(params.sourcePaths).toEqual([source]);
         expect(params.signal.aborted).toBe(false);
         preparedRoot = params.releaseRoot;
-        await fs.mkdir(path.join(path.dirname(params.releaseRoot), ".postgres-recovery"));
+        if (scenario.name === "durable locator before capture") {
+          expect(await cleanupDetail(params.runId)).toBe(
+            `${await recoveryBinding(params.releaseRoot)}:pending`,
+          );
+        }
+        const recovery = path.join(path.dirname(params.releaseRoot), ".postgres-recovery");
+        await fs.mkdir(recovery);
+        if (retryCapture !== "missing receipt") {
+          await fs.writeFile(path.join(recovery, "receipts.sqlite"), params.runId);
+        }
+        if (scenario.name === "immediate retired ledger unavailable") {
+          const binding = await recoveryBinding(params.releaseRoot);
+          const write = updateRunWrites.recordUpdateRunStepAsync;
+          vi.spyOn(updateRunWrites, "recordUpdateRunStepAsync").mockImplementation(
+            (id, row, options) =>
+              id === params.runId && row.step === cleanupStep && row.detail === binding
+                ? Promise.resolve(undefined)
+                : write(id, row, options),
+          );
+        }
         if (captureLoss === "cancelled in flight") {
           cancelled.abort(lost);
           captureObservedCancellation = params.signal.aborted && params.signal.reason === lost;
@@ -1920,7 +2077,7 @@ it.each([
               },
             );
           } else if (failedDeadline) {
-            now = failedDeadline === "expired" ? deadline : deadline - 1;
+            now = failedDeadline === "expired" ? deadline : deadline - 200;
           }
           throw new Error("Fixture recovery capture failed");
         }
@@ -1987,9 +2144,11 @@ it.each([
         if (cleanupFails) {
           throw new Error("Fixture recovery cleanup is uncertain");
         }
-        await fs.rm(path.join(path.dirname(params.releaseRoot), ".postgres-recovery"), {
-          recursive: true,
-        });
+        if (!params.preserveReceipt) {
+          await fs.rm(path.join(path.dirname(params.releaseRoot), ".postgres-recovery"), {
+            recursive: true,
+          });
+        }
       });
     try {
       openOpenClawStateDatabase({ env: process.env });
@@ -2171,10 +2330,25 @@ it.each([
             trigger: "cli",
             before: { version: "2026.11.6" },
           });
-          const locked = retryCapture === "locked worktree";
+          const racingLock = retryCapture === "racing worktree lock";
+          const locked = retryCapture === "locked worktree" || racingLock;
+          const removalFails = retryCapture === "unlocked removal failure";
           const git = (...args: string[]) =>
             exec("git", ["-C", target.checkout, "worktree", ...args]);
-          if (locked) {
+          if (racingLock || removalFails) {
+            const command = processExec.runCommandWithTimeout;
+            vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (...args) => {
+              const [argv] = args;
+              if (argv.includes("remove") && argv.includes(oldRoot)) {
+                if (racingLock) {
+                  await git("lock", oldRoot);
+                } else {
+                  throw new Error("Unrelated Git failure");
+                }
+              }
+              return command(...args);
+            });
+          } else if (locked) {
             await git("lock", oldRoot);
           }
           let retired = false;
@@ -2191,8 +2365,10 @@ it.each([
               refusedIdentity = true;
               throw new Error("Recovery receipt belongs to a different run");
             }
-            await fs.unlink(receipt);
-            await fs.rmdir(recovery);
+            if (!params.preserveReceipt) {
+              await fs.unlink(receipt);
+              await fs.rmdir(recovery);
+            }
             retired = true;
           });
           vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(
@@ -2208,12 +2384,17 @@ it.each([
           });
           expect(second).toMatchObject({
             status: "failed",
-            reason: retryCapture === "different run" || locked ? "update-failed" : "no-target",
+            reason:
+              retryCapture === "different run" || removalFails ? "update-failed" : "no-target",
           });
-          expect(retired).toBe(retryCapture === "identified" || locked);
+          expect(retired).toBe(retryCapture === "identified" || locked || removalFails);
           expect(refusedIdentity).toBe(retryCapture === "different run");
           expect(discard.mock.calls.filter(([p]) => p.releaseRoot === oldRoot)).toHaveLength(
-            retryCapture === "identified" || retryCapture === "different run" || locked ? 1 : 0,
+            retryCapture === "identified" || locked || removalFails
+              ? 2
+              : retryCapture === "different run"
+                ? 1
+                : 0,
           );
           if (retryCapture === "different run") {
             expect(capture).toHaveBeenCalledTimes(1);
@@ -2228,8 +2409,14 @@ it.each([
             expect(await fs.readFile(path.join(container, ".restore"), "utf8")).toBe("preserve");
           }
           if (locked) {
-            expect((await git("list", "--porcelain")).stdout).toContain(oldRoot);
+            const registrations = (await git("list", "--porcelain")).stdout;
+            expect(registrations).toContain(oldRoot);
+            expect(registrations).toContain("locked");
             await git("unlock", oldRoot);
+            if (racingLock) {
+              vi.mocked(processExec.runCommandWithTimeout).mockRestore();
+            }
+            vi.mocked(targets.resolveTarget).mockRejectedValueOnce(new Error("Stop after unlock"));
             const third = await createUpdateRunAsync({ trigger: "cli" });
             expect(
               await prepareUpdate({
@@ -2240,9 +2427,9 @@ it.each([
                 node,
               }),
             ).toMatchObject({ status: "failed", reason: "no-target" });
-            expect(discard.mock.calls.filter(([p]) => p.releaseRoot === oldRoot)).toHaveLength(1);
+            expect(discard.mock.calls.filter(([p]) => p.releaseRoot === oldRoot)).toHaveLength(2);
           }
-          if (retired) {
+          if (retired && !removalFails) {
             await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
             expect((await git("list", "--porcelain")).stdout).not.toContain(oldRoot);
           } else {
@@ -2292,7 +2479,29 @@ it.each([
             () => true,
             () => false,
           ),
-        ).toBe(cleanupFails);
+        ).toBe(cleanupFails || scenario.name === "immediate retired ledger unavailable");
+        if (scenario.name === "immediate retired ledger unavailable") {
+          const release = preparedRoot!;
+          expect(await cleanupDetail(run.runId)).toBe(`${await recoveryBinding(release)}:pending`);
+          const receipt = path.join(path.dirname(release), ".postgres-recovery", "receipts.sqlite");
+          expect(await fs.readFile(receipt, "utf8")).toBe(run.runId);
+          expect(discard).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ preserveReceipt: true }),
+          );
+          vi.mocked(updateRunWrites.recordUpdateRunStepAsync).mockRestore();
+          vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(new Error("Stop after cleanup"));
+          const retry = await createUpdateRunAsync({ trigger: "cli" });
+          expect(
+            await prepareUpdate({
+              runId: retry.runId,
+              runningRoot,
+              runningVersion: "2026.11.6",
+              channel: "dev",
+              node,
+            }),
+          ).toMatchObject({ status: "failed", reason: "no-target" });
+          await expect(fs.lstat(path.dirname(release))).rejects.toMatchObject({ code: "ENOENT" });
+        }
       } else {
         expect(outcome).toMatchObject({ status: "pending" });
         const trial = await readTrial();

@@ -197,3 +197,45 @@ it("reads copied contents and the full image on one client in one repeatable-rea
     }),
   );
 });
+
+it.each([
+  ["source", "recovery", "source.id_seq", "recovery.id_seq"],
+  ["Source", "Recovery", '"Source"."id.seq"', '"Recovery"."id.seq"'],
+])(
+  "review-17 compares local regclass references relative to %s",
+  (sourceNamespace, recoveryNamespace, sourceReference, recoveryReference) => {
+    expect(fingerprint(sourceNamespace, `nextval('${sourceReference}'::regclass)`)).toBe(
+      fingerprint(recoveryNamespace, `nextval('${recoveryReference}'::regclass)`),
+    );
+    expect(fingerprint(sourceNamespace, `nextval('${sourceReference}'::regclass)`)).not.toBe(
+      fingerprint(recoveryNamespace, `nextval('${sourceReference}'::regclass)`),
+    );
+    expect(fingerprint(sourceNamespace, `'${sourceReference}'::text`)).not.toBe(
+      fingerprint(recoveryNamespace, `'${recoveryReference}'::text`),
+    );
+  },
+);
+
+it("review-17 compares unqualified sequence references using the inspected search path", () => {
+  expect(fingerprint("source", "nextval('id_seq'::regclass)")).toBe(
+    fingerprint("recovery", "nextval('recovery.id_seq'::regclass)"),
+  );
+  expect(fingerprint("source", "nextval('id_seq'::pg_catalog.regclass)")).toBe(
+    fingerprint("recovery", "nextval('recovery.id_seq'::pg_catalog.regclass)"),
+  );
+  expect(fingerprint("source", "nextval('id_seq'::regclass)")).not.toBe(
+    fingerprint("recovery", "nextval('source.id_seq'::regclass)"),
+  );
+});
+
+it("review-17 preserves non-regclass strings and external references", () => {
+  expect(fingerprint("source", "nextval('external.id_seq'::regclass)")).toBe(
+    fingerprint("recovery", "nextval('external.id_seq'::regclass)"),
+  );
+  expect(fingerprint("source", "'source.id_seq'::regclass_name")).not.toBe(
+    fingerprint("recovery", "'recovery.id_seq'::regclass_name"),
+  );
+  expect(fingerprint("source", "'source.id_seq'::text")).not.toBe(
+    fingerprint("recovery", "'recovery.id_seq'::text"),
+  );
+});

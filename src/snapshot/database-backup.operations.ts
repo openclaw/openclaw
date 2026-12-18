@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
@@ -5,7 +6,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Client } from "pg";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getScopedDatabaseEngineSelection } from "../infra/database-engine/context.js";
-import { readBackupEngineImage } from "../infra/database-engine/physical-store-inspection.js";
+import {
+  readBackupEngineImage,
+  readEngineAnchorIdentity,
+} from "../infra/database-engine/physical-store-inspection.js";
 import { readBackupEngine, type BackupEngine } from "../infra/database-engine/physical-store.js";
 import type {
   DatabasePortPluginOwners,
@@ -31,7 +35,11 @@ import {
   readPostgresStoreMetadata,
 } from "../infra/database-engine/postgres-store-metadata.js";
 import { DEFERRED_PLUGIN_MIGRATION_RUN_PREFIX } from "../infra/deferred-plugin-migrations.contract.js";
-import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
+import {
+  publishFileNoClobber,
+  requireDirectorySync,
+  syncDirectory,
+} from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { copyFileHandle } from "../infra/file-descriptor.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -52,6 +60,16 @@ import { refreshPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-
 import { UPDATE_RECOVERY_KEY_PREFIX } from "../infra/update-run-recovery-keys.js";
 import { decodePluginCohortRecoveryPairRows } from "../infra/update-run-recovery-store.js";
 import { INSTALLED_PLUGIN_INDEX_STATE_KEY } from "../plugins/plugin-metadata-state.kernel.js";
+import {
+  anchorName,
+  creatingAnchorName,
+  cloneNamespaceComment,
+  directory as recoveryDirectory,
+  openCloneReceipt,
+  recordCreatingClone,
+  type CreatingClone,
+  type RecoveryReceipt,
+} from "../update/postgres-clone-receipt.js";
 import {
   captureDatabaseArtifact,
   capturePostgresSchema,
@@ -491,59 +509,167 @@ export async function preflightPostgresUpgradeInWorker(params: {
   }
 }
 
+async function lockCloneWriter(client: Client, namespace: string) {
+  const lock = await client.query<{ acquired: boolean }>(
+    "SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended($1, 0)) AS acquired",
+    [`openclaw:update-clone:${namespace}`],
+  );
+  if (!lock.rows[0]?.acquired) {
+    throw new Error("PostgreSQL clone writer has not settled; preserve its recovery receipt");
+  }
+}
+
 export async function clonePostgresUpgradeInWorker(params: {
   sourcePath: string;
   anchorPath: string;
   config: OpenClawConfig;
   databaseIdentity?: string;
+  recoveryReceipt?: RecoveryReceipt;
   assertCurrent: () => void;
 }) {
   params.assertCurrent();
   if (path.resolve(params.sourcePath) === path.resolve(params.anchorPath)) {
     throw new Error("A protected PostgreSQL copy requires a private anchor path.");
   }
-  await fs.unlink(params.anchorPath).catch(ignoreMissingPath);
-  await createVerifiedSqliteSnapshot({
-    sourcePath: params.sourcePath,
-    targetPath: params.anchorPath,
-    preserveRowIds: true,
-  });
-  const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
-  let materializing = false;
+  const anchor = requirePostgresUpgradeAnchor(params.sourcePath);
+  const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
+  const receipt = params.recoveryReceipt;
   return withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
     const databaseIdentity = await readPostgresConnectionIdentity(client);
-    if (params.databaseIdentity && databaseIdentity !== params.databaseIdentity) {
+    if (params.databaseIdentity !== undefined && databaseIdentity !== params.databaseIdentity) {
       throw new Error("Prepared PostgreSQL recovery belongs to a different database connection");
     }
     const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
+    if (receipt) {
+      if (await fs.lstat(params.anchorPath).catch(ignoreMissingPath)) {
+        throw new Error("PostgreSQL clone anchor already exists; refusing to overwrite it");
+      }
+    } else {
+      await fs.unlink(params.anchorPath).catch(ignoreMissingPath);
+    }
     const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
     const rebuildable = await descriptor.postgresRebuildableRelations?.(source);
-    materializing = true;
-    const { namespace } = await clonePostgresSchema({
-      ...params,
-      afterDiscard: () => fs.unlink(params.anchorPath).catch(ignoreMissingPath),
-      client,
-      anchor,
-      descriptor: {
-        ...descriptor,
-        postgresPostData: (destinationNamespace) =>
-          `${descriptor.postgresPostData?.(destinationNamespace) ?? ""}\n;\n` +
-          postgresCopyAclSql(client, anchor.namespace, destinationNamespace, rebuildable),
-      },
-    });
+    const marker =
+      receipt && cloneNamespaceComment(receipt.runId, anchor.storeId, namespace, databaseIdentity);
+    const snapshot = (targetPath: string) =>
+      createVerifiedSqliteSnapshot({
+        sourcePath: params.sourcePath,
+        targetPath,
+        preserveRowIds: true,
+        beforePublish: params.assertCurrent,
+        transform(db) {
+          const original = readEngineAnchorIdentity(db, params.sourcePath);
+          if (
+            original.engine !== "postgres" ||
+            original.storeId !== anchor.storeId ||
+            original.namespace !== anchor.namespace
+          ) {
+            throw new Error("PostgreSQL source anchor changed before clone creation");
+          }
+          db.prepare("UPDATE openclaw_engine_anchor SET schema = ?").run(namespace);
+          const bound = readEngineAnchorIdentity(db, targetPath);
+          if (
+            bound.engine !== "postgres" ||
+            bound.storeId !== anchor.storeId ||
+            bound.namespace !== namespace
+          ) {
+            throw new Error("PostgreSQL clone anchor does not match its destination");
+          }
+        },
+      });
+    let privateAnchor = params.anchorPath;
+    let privateDigest: string | undefined;
+    if (receipt) {
+      await lockCloneWriter(client, namespace);
+      using db = openCloneReceipt(receipt);
+      const root = recoveryDirectory(receipt.releaseRoot);
+      const publishIntent = async (stagedPath: string) => {
+        const image = await snapshot(stagedPath);
+        privateDigest = image.sha256;
+        const name = creatingAnchorName(receipt.kind, params.sourcePath, privateDigest);
+        privateAnchor = path.join(root, name);
+        if (receipt.kind === "startup") {
+          await publishFileNoClobber(stagedPath, privateAnchor, {
+            strategy: "link-or-copy",
+            durability: "fail-closed",
+          });
+        }
+        try {
+          params.assertCurrent();
+          recordCreatingClone(db, receipt.runId, {
+            kind: receipt.kind,
+            run_id: receipt.runId,
+            source_path: params.sourcePath,
+            store_id: anchor.storeId,
+            namespace,
+            database_identity: databaseIdentity,
+            anchor_name: name,
+            anchor_sha256: image.sha256,
+            stage: "creating",
+            retired: 0,
+          });
+        } catch (error) {
+          if (
+            !db.prepare("SELECT 1 FROM creating_postgres_recovery WHERE anchor_name = ?").get(name)
+          ) {
+            await fs.unlink(privateAnchor);
+            requireDirectorySync(await syncDirectory(root), "PostgreSQL recovery directory");
+          }
+          throw error;
+        }
+      };
+      if (receipt.kind === "startup") {
+        await withTempWorkspace(
+          { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-clone-" },
+          ({ dir }) => publishIntent(path.join(dir, "anchor.sqlite")),
+        );
+      } else {
+        if (params.anchorPath !== path.join(root, anchorName(params.sourcePath))) {
+          throw new Error("Prepared PostgreSQL recovery requires its private anchor path");
+        }
+        await publishIntent(params.anchorPath);
+      }
+    } else {
+      await snapshot(params.anchorPath);
+    }
     try {
-      using privateAnchor = openNodeSqliteDatabase(params.anchorPath);
-      privateAnchor.prepare("UPDATE openclaw_engine_anchor SET schema = ?").run(namespace);
-      return { namespace, databaseIdentity };
+      params.assertCurrent();
+      await clonePostgresSchema({
+        assertCurrent: params.assertCurrent,
+        client,
+        anchor,
+        namespace,
+        deferFailureCleanup: Boolean(receipt),
+        descriptor: {
+          ...descriptor,
+          postgresPostData: (destination) =>
+            `${descriptor.postgresPostData?.(destination) ?? ""}\n;\n` +
+            postgresCopyAclSql(client, anchor.namespace, destination, rebuildable) +
+            (marker && destination === namespace
+              ? `\n; COMMENT ON SCHEMA ${quote(destination)} IS ${client.escapeLiteral(marker)}`
+              : ""),
+        },
+      });
     } catch (error) {
-      await discardPostgresNamespace(client, namespace);
-      await fs.unlink(params.anchorPath).catch(ignoreMissingPath);
+      if (!receipt) {
+        await fs.unlink(params.anchorPath);
+      }
       throw error;
     }
-  }).catch(async (error: unknown) => {
-    if (!materializing) {
-      await fs.unlink(params.anchorPath).catch(ignoreMissingPath);
+    if (receipt?.kind === "startup") {
+      if (
+        !privateDigest ||
+        (await captureDatabaseArtifact(privateAnchor)).sha256 !== privateDigest
+      ) {
+        throw new Error("Startup PostgreSQL clone anchor changed before publication");
+      }
+      await fs.copyFile(privateAnchor, params.anchorPath, fs.constants.COPYFILE_EXCL);
+      if ((await captureDatabaseArtifact(params.anchorPath)).sha256 !== privateDigest) {
+        throw new Error("Startup PostgreSQL clone anchor changed during publication");
+      }
     }
+    return { namespace, databaseIdentity };
+  }).catch((error: unknown) => {
     if (isRecord(error) && error.code === "53100") {
       throw new Error(
         "The PostgreSQL server has insufficient disk space for the protected database copy. The original PostgreSQL data was not migrated. Free space on the PostgreSQL server, then run openclaw update.",
@@ -559,6 +685,7 @@ export async function retirePostgresUpgradeInWorker(params: {
   config: OpenClawConfig;
   activeAnchors: string[];
   databaseIdentity?: string;
+  creating?: CreatingClone;
   assertCurrent: () => void;
 }) {
   params.assertCurrent();
@@ -576,15 +703,44 @@ export async function retirePostgresUpgradeInWorker(params: {
     ) {
       throw new Error("Prepared PostgreSQL recovery belongs to a different database connection");
     }
-    const present = await client.query(
-      "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1) AS present",
+    const intent = params.creating;
+    if (intent) {
+      if (
+        !params.databaseIdentity ||
+        intent.database_identity !== params.databaseIdentity ||
+        intent.store_id !== anchor.storeId ||
+        intent.namespace !== anchor.namespace ||
+        !/^restore_[a-f0-9]{32}$/u.test(anchor.namespace) ||
+        intent.anchor_sha256 !== (await captureDatabaseArtifact(params.anchorPath)).sha256
+      ) {
+        throw new Error("Creating PostgreSQL clone does not match its private anchor");
+      }
+      await lockCloneWriter(client, anchor.namespace);
+    }
+    const present = await client.query<{ marker: string | null }>(
+      "SELECT pg_catalog.obj_description(oid, 'pg_namespace') AS marker FROM pg_catalog.pg_namespace WHERE nspname = $1",
       [anchor.namespace],
     );
-    if (!present.rows[0]?.present) {
-      if (params.databaseIdentity) {
+    if (!present.rows.length) {
+      if (params.databaseIdentity && intent?.stage !== "creating") {
         throw new Error("Prepared PostgreSQL namespace is absent without confirmed retirement");
       }
+      params.assertCurrent();
       return;
+    }
+    if (
+      intent &&
+      present.rows[0]?.marker !==
+        cloneNamespaceComment(
+          intent.run_id,
+          intent.store_id,
+          intent.namespace,
+          intent.database_identity,
+        )
+    ) {
+      throw new Error(
+        "PostgreSQL namespace does not belong to this clone intent; preserve it for inspection",
+      );
     }
     await assertDatabasePortNamespaceOwner(client, anchor.namespace);
     await readPostgresStoreMetadata(client, anchor);

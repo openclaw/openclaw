@@ -25,6 +25,11 @@ import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
+import {
+  recordStartupCloneCompleted,
+  type CreatingClone,
+  type RecoveryReceipt,
+} from "../update/postgres-clone-receipt.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
@@ -349,12 +354,24 @@ export function clonePostgresUpgrade(
   signal?: AbortSignal,
   databaseIdentity?: string,
   onCompleted?: (result: { namespace: string; databaseIdentity: string }) => void,
+  recoveryReceipt?: RecoveryReceipt,
 ) {
   return runBackupTask<{ namespace: string; databaseIdentity: string }>(
-    { operation: "clone-upgrade", params: { sourcePath, anchorPath, config, databaseIdentity } },
+    {
+      operation: "clone-upgrade",
+      params: { sourcePath, anchorPath, config, databaseIdentity, recoveryReceipt },
+    },
     () => signal?.throwIfAborted(),
     signal,
-    onCompleted,
+    recoveryReceipt?.kind === "startup"
+      ? (result) => {
+          try {
+            recordStartupCloneCompleted(recoveryReceipt, sourcePath, anchorPath, result);
+          } finally {
+            onCompleted?.(result);
+          }
+        }
+      : onCompleted,
   );
 }
 
@@ -364,12 +381,13 @@ export function retirePostgresUpgrade(
   activeAnchors: string[],
   databaseIdentity?: string,
   signal?: AbortSignal,
+  creating?: CreatingClone,
 ) {
   signal?.throwIfAborted();
   return runBackupTask<void>(
     {
       operation: "retire-upgrade",
-      params: { anchorPath, config, activeAnchors, databaseIdentity },
+      params: { anchorPath, config, activeAnchors, databaseIdentity, creating },
     },
     () => {},
     signal,

@@ -6,8 +6,13 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { readSqliteShmPosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
+import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { readBackupEngine, runOfflineDatabaseBackup } from "./database-backup.js";
+import {
+  clonePostgresUpgrade,
+  readBackupEngine,
+  runOfflineDatabaseBackup,
+} from "./database-backup.js";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
@@ -161,4 +166,37 @@ describe("offline database backup admission", () => {
       });
     },
   );
+});
+
+it("review-17 forwards clone intent to the materializing worker without an acknowledgement operation", async () => {
+  const root = directories.make("clone-intent-");
+  const sourcePath = path.join(root, "live.sqlite");
+  const receipt = { releaseRoot: root, runId: "run", kind: "prepared" as const };
+  const result = { namespace: "restore_" + "1".repeat(32), databaseIdentity: "a".repeat(64) };
+  const run = vi.spyOn(WorkerTaskPool.prototype, "run").mockResolvedValue(result);
+  try {
+    const completed = vi.fn();
+    await clonePostgresUpgrade(
+      sourcePath,
+      path.join(root, "image.sqlite"),
+      {
+        database: {
+          engine: "postgres",
+          postgres: { connection: "postgresql://localhost/cutover_test" },
+        },
+      },
+      undefined,
+      result.databaseIdentity,
+      completed,
+      receipt,
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]?.[0]).toMatchObject({
+      operation: "clone-upgrade",
+      params: { sourcePath, recoveryReceipt: receipt },
+    });
+    expect(completed).toHaveBeenCalledExactlyOnceWith(result);
+  } finally {
+    run.mockRestore();
+  }
 });
