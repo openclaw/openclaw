@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
@@ -41,7 +42,11 @@ import {
   readRegistryWorktree,
   readSessionWorktreeBinding,
 } from "../agents/worktrees/registry-read.js";
-import { resolveRepositoryPaths } from "../agents/worktrees/repository-paths.js";
+import {
+  resolveRepositoryFromRealPath,
+  resolveRepositoryPaths,
+  type ResolvedRepository,
+} from "../agents/worktrees/repository-paths.js";
 import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
 import { ManagedWorktreeService, WorktreeRepositoryError } from "../agents/worktrees/service.js";
 import type {
@@ -56,7 +61,12 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasInternalHookListeners } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { listWorkspaceProjects } from "../projects/project-registry.js";
+import { parseConfiguredProjectGitUrl } from "../projects/project-git-url.runtime.js";
+import {
+  findProjectsByCanonicalGitUrl,
+  listWorkspaceProjects,
+} from "../projects/project-registry.js";
+import type { ProjectRegistryRecord } from "../projects/project-registry.types.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { generateWorktreeSessionTitle } from "./dashboard-session-title.js";
@@ -160,17 +170,56 @@ type SessionSetupCaller = {
   client?: GatewayClient | null;
 };
 
-function isSessionSetupOperator(params: SessionSetupCaller) {
+function hasCurrentRepositoryPrincipal(
+  client: GatewayClient,
+  authority: AdmittedRunOperatorAuthority | undefined,
+) {
+  const principal = client.internal?.remoteIngressPrincipal;
+  const ingress = authority?.ingress;
+  if (
+    !principal ||
+    !authority ||
+    !ingress ||
+    !client.internal?.authenticatedOperator ||
+    !isDeepStrictEqual(principal.principal, ingress.principal) ||
+    principal.signal.aborted ||
+    principal.signal !== ingress.signal ||
+    principal.bindingId !== ingress.bindingId ||
+    principal.pluginId !== ingress.pluginId ||
+    principal.audienceId !== ingress.audienceId ||
+    principal.authenticatedUserProfile.profileId !== authority.profileId ||
+    client.authenticatedUserProfile?.profileId !== authority.profileId ||
+    !principal.scopes.includes(ADMIN_SCOPE) ||
+    !ingress.scopeCeiling.includes(ADMIN_SCOPE) ||
+    !authority.scopes.includes(ADMIN_SCOPE)
+  ) {
+    return false;
+  }
+  try {
+    principal.assertCurrent();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSessionSetupOperator(params: SessionSetupCaller, repositoryOnly = false) {
   const { client, authority, runId, getCurrentConfig } = params;
   if (
     !runId ||
     (client !== undefined &&
-      (!client?.connId ||
+      (!client ||
         client.connect.role !== "operator" ||
-        client.internal?.remoteIngressPrincipal ||
         client.internal?.sessionCreation?.requesterSessionKey ||
         isSyntheticGatewayCaller(client)))
   ) {
+    return false;
+  }
+  if (client?.internal?.remoteIngressPrincipal || authority?.ingress) {
+    if (!repositoryOnly || !client || !hasCurrentRepositoryPrincipal(client, authority)) {
+      return false;
+    }
+  } else if (client && !client.connId) {
     return false;
   }
   return (
@@ -182,7 +231,86 @@ function isSessionSetupOperator(params: SessionSetupCaller) {
 }
 
 export function canInitializeSessionRepository(params: SessionSetupCaller) {
-  return Boolean(params.client) && isSessionSetupOperator(params);
+  return Boolean(params.client) && isSessionSetupOperator(params, true);
+}
+
+export async function captureSessionSetupRepository(
+  workspace: string,
+  clone?: { gitUrl: string; project: ProjectRegistryRecord },
+  checkout?: ResolvedRepository,
+) {
+  try {
+    const directory = await fs.realpath(workspace);
+    const repository = await resolveRepositoryFromRealPath(directory, workspace);
+    const { sourceRoot, repoRoot, commonDir, originUrl } = repository;
+    if (
+      (checkout &&
+        (checkout.sourceRoot !== sourceRoot ||
+          checkout.repoRoot !== repoRoot ||
+          checkout.commonDir !== commonDir ||
+          checkout.originUrl !== originUrl)) ||
+      (clone &&
+        (clone.project.repoRoot !== directory ||
+          sourceRoot !== directory ||
+          parseConfiguredProjectGitUrl(originUrl)?.url !== clone.gitUrl ||
+          !clone.project.originUrl ||
+          parseConfiguredProjectGitUrl(clone.project.originUrl)?.url !== clone.gitUrl))
+    ) {
+      return undefined;
+    }
+    const roots = await Promise.all(
+      [...new Set([directory, sourceRoot, repoRoot, commonDir])].map(async (root) => {
+        const stat = await fs.stat(root, { bigint: true });
+        if (!stat.isDirectory() || !stat.ino) {
+          return undefined;
+        }
+        return [root, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)];
+      }),
+    );
+    return roots.every(Boolean)
+      ? sha256Hex(
+          JSON.stringify([
+            directory,
+            sourceRoot,
+            repoRoot,
+            commonDir,
+            originUrl,
+            roots,
+            clone?.project.id,
+          ]),
+        )
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function requestedSetupRepository(
+  cfg: OpenClawConfig,
+  workspace: string,
+  projectGitUrl?: string,
+  checkout?: ResolvedRepository,
+) {
+  if (!projectGitUrl) {
+    return captureSessionSetupRepository(workspace, undefined, checkout);
+  }
+  const gitUrl = parseConfiguredProjectGitUrl(projectGitUrl)?.url;
+  if (!gitUrl) {
+    return undefined;
+  }
+  const projects = await findProjectsByCanonicalGitUrl(cfg, gitUrl).catch(() => undefined);
+  if (!checkout && projects?.length === 0) {
+    return "fresh-clone";
+  }
+  const project = projects?.length === 1 ? projects[0] : undefined;
+  return (
+    project &&
+    captureSessionSetupRepository(
+      checkout ? workspace : project.repoRoot,
+      { gitUrl, project },
+      checkout,
+    )
+  );
 }
 
 export function sessionWorktreeSetupRequest(params: SessionSetupCaller) {
@@ -194,16 +322,23 @@ export function sessionWorktreeSetupRequest(params: SessionSetupCaller) {
   if (recovered?.kind === "gateway" && recovered.snapshot.sourceIngress !== "internal") {
     return false;
   }
-  const source = recovered?.kind === "gateway" ? recovered : client?.connId;
+  const connection = client?.connId;
+  const source = recovered?.kind === "gateway" ? recovered : connection;
   if (!source) {
     return false;
   }
   return {
-    sourceFor(target: { agentId: string; sessionKey: string }) {
-      return sha256Hex(JSON.stringify([runId, source, target.agentId, target.sessionKey]));
+    direct: Boolean(client),
+    sourceFor(target: { agentId: string; sessionKey: string }, repository: string | undefined) {
+      return (
+        repository &&
+        sha256Hex(JSON.stringify([runId, source, target.agentId, target.sessionKey, repository]))
+      );
     },
     allows: (target: WorktreeTarget) =>
-      isSessionSetupOperator(params) && !requiresSessionSandbox(getCurrentConfig(), target),
+      (!client || (client.connId === connection && isDirectSetupClient(client))) &&
+      isSessionSetupOperator(params) &&
+      !requiresSessionSandbox(getCurrentConfig(), target),
   };
 }
 
@@ -221,7 +356,13 @@ export async function prepareSessionWorktree(params: {
   baseRef?: string;
   checkoutCommit?: string;
   label?: string;
-  runSetupScript: false | (() => boolean);
+  runSetupScript:
+    | false
+    | {
+        repository: string;
+        projectGitUrl?: string;
+        allows: () => boolean;
+      };
   signal?: AbortSignal;
   commitGuard?: () => void;
   withSource?: WorktreeSourceStage;
@@ -238,10 +379,7 @@ export async function prepareSessionWorktree(params: {
   const env = { ...process.env, ...context.environment };
   const worktrees = new ManagedWorktreeService({ env, getConfig: () => params.cfg });
   const sandboxRequired = requiresSessionSandbox(params.cfg, target);
-  const canStartSetup =
-    !sandboxRequired && typeof params.runSetupScript === "function"
-      ? params.runSetupScript
-      : undefined;
+  const setup = !sandboxRequired && params.runSetupScript;
   let withSource = params.withSource;
   let withRollback = params.withRollback;
   const checkSource = async () => {
@@ -423,8 +561,20 @@ export async function prepareSessionWorktree(params: {
           baseRef: params.baseRef,
           checkoutCommit: params.checkoutCommit,
           prepareCheckout: params.prepareCheckout,
-          runSetupScript: canStartSetup?.() === true,
-          canStartSetup,
+          runSetupScript: setup && setup.allows(),
+          canStartSetup: setup
+            ? {
+                matchesRepository: async (checkout) =>
+                  setup.repository ===
+                  (await requestedSetupRepository(
+                    params.cfg,
+                    workspace,
+                    setup.projectGitUrl,
+                    checkout,
+                  )),
+                allows: setup.allows,
+              }
+            : undefined,
           provisionIgnoredFiles: !sandboxRequired,
         })
       : { ...(await worktrees.createEmptyWithOutcome(createParams)), sourceRoot: undefined };
@@ -697,6 +847,11 @@ export async function prepareSessionWorktreeCreation(params: {
   ) {
     return invalidSessionRequest(nonGitWorktreeSourceMessage(params.workspace));
   }
+  const repository =
+    setup && typeof workspace === "string"
+      ? await requestedSetupRepository(cfg, workspace, params.projectGitUrl)
+      : undefined;
+  commitGuard();
   const resolvedBase =
     typeof workspace === "string" &&
     baseRef &&
@@ -724,10 +879,13 @@ export async function prepareSessionWorktreeCreation(params: {
         withCommit,
         ...(setup
           ? {
-              worktreeSetupSource: setup.sourceFor({
-                agentId: lifecycleTarget.agentId,
-                sessionKey: lifecycleTarget.key,
-              }),
+              worktreeSetupSource: setup.sourceFor(
+                {
+                  agentId: lifecycleTarget.agentId,
+                  sessionKey: lifecycleTarget.key,
+                },
+                repository,
+              ),
             }
           : {}),
         pendingWorktree: {
@@ -771,7 +929,10 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef,
     checkoutCommit: baseCommit,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
-    runSetupScript: setup && (() => setup.allows(lifecycleTarget)),
+    runSetupScript:
+      setup && repository && !params.projectGitUrl
+        ? { repository, allows: () => setup.allows(lifecycleTarget) }
+        : false,
     signal,
     commitGuard,
     withSource,

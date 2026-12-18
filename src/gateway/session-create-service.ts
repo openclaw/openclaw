@@ -769,6 +769,27 @@ async function createGatewaySessionInScope(
         const catalogResolvedModel = params.catalogTarget
           ? resolveSessionModelRef(params.cfg, patched.entry, target.agentId)
           : undefined;
+        const projectWorkspace = (entry: InternalSessionEntry) =>
+          projectPreparedSessionWorkspace(existingEntry, {
+            entry,
+            setupDatabaseIdentity:
+              preparedLifecycle?.worktreeSetupSource && creationOperation
+                ? readSessionEntryCreationDatabaseIdentity(creationOperation, {
+                    agentId: target.agentId,
+                    sessionKey: target.canonicalKey,
+                  })
+                : undefined,
+            projectId,
+            pendingProjectGitUrl,
+            pendingWorktree,
+            spawnedCwd,
+            preparedLifecycle,
+          });
+        const pendingForkSetup =
+          params.fork &&
+          createdNewEntry &&
+          pendingWorktree &&
+          preparedLifecycle?.worktreeSetupSource;
         const initializedEntry: InternalSessionEntry = {
           ...patched.entry,
           ...inheritedWorkspace,
@@ -790,21 +811,7 @@ async function createGatewaySessionInScope(
             : {}),
           ...(createdNewEntry && inheritedSpawnOwner ? { owner: inheritedSpawnOwner } : {}),
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
-          ...projectPreparedSessionWorkspace(existingEntry, {
-            entry: patched.entry,
-            setupDatabaseIdentity:
-              preparedLifecycle?.worktreeSetupSource && creationOperation
-                ? readSessionEntryCreationDatabaseIdentity(creationOperation, {
-                    agentId: target.agentId,
-                    sessionKey: target.canonicalKey,
-                  })
-                : undefined,
-            projectId,
-            pendingProjectGitUrl,
-            pendingWorktree,
-            spawnedCwd,
-            preparedLifecycle,
-          }),
+          ...(pendingForkSetup ? {} : projectWorkspace(patched.entry)),
           ...(catalogResolvedModel && catalogAgentRuntime
             ? {
                 providerOverride: catalogResolvedModel.provider,
@@ -967,7 +974,13 @@ async function createGatewaySessionInScope(
           withCommit: preparedLifecycle?.withCommit,
           creationOperation,
         });
-        return forkResult.ok ? { ...patched, ...forkResult } : forkResult;
+        if (!forkResult.ok) {
+          return forkResult;
+        }
+        if (pendingForkSetup) {
+          Object.assign(forkResult.entry, projectWorkspace(forkResult.entry));
+        }
+        return { ...patched, ...forkResult };
       },
       {
         onPhase,

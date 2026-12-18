@@ -13,6 +13,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import * as processes from "../../process/exec.js";
+import * as cloneRuntime from "../../projects/project-clone-runtime.js";
 import { refreshProjectClone } from "../../projects/project-clone.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
@@ -33,6 +34,7 @@ import { sessionTitleRequests } from "../session-title-state.js";
 import { dispatchInboundMessageMock, testState } from "../test-helpers.js";
 import {
   directSessionReq,
+  seedSessionTranscript,
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
 import type { GatewayClient } from "./client-types.js";
@@ -417,6 +419,95 @@ test("sessions.create rejects an invalid worktree base before persisting the ses
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
 
+test("a redirected workspace preserves checkout without starting the replacement setup", async () => {
+  const { root, workspace, storePath } = await workspaceFixture("redirected");
+  const replacement = await initializeRepository(root, "replacement");
+  const link = path.join(root, "selected");
+  const kind = process.platform === "win32" ? "junction" : "dir";
+  await fs.symlink(workspace, link, kind);
+  const key = "agent:main:dashboard:redirected";
+  const context = runContext();
+  using setup = await observeSetup(replacement, true);
+  using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+  checkout.mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
+    await fs.unlink(link);
+    await fs.symlink(replacement, link, kind);
+    checkout.mockRestore();
+    return this.createWithOutcome(params);
+  });
+  try {
+    await createRun(
+      { key, cwd: link, worktreeName: "redirected", message: "start" },
+      { client: operatorClient(), context },
+    );
+    await settleWorkspaceRuns(context, storePath, key);
+    expect(readSession(storePath, key)?.worktree?.repoRoot).toBe(replacement);
+    expect(setup.start).not.toHaveBeenCalled();
+  } finally {
+    await cleanupRun(context, storePath, key);
+  }
+});
+
+test("a changed repository identity vetoes setup at the process boundary", async () => {
+  const { root, workspace, storePath } = await workspaceFixture("changed-origin");
+  const key = "agent:main:dashboard:changed-origin";
+  const context = runContext();
+  using setup = await observeSetup(workspace, true);
+  const complete = repositorySetup.completeRepositoryWorktreeSetup;
+  using preparation = vi
+    .spyOn(repositorySetup, "completeRepositoryWorktreeSetup")
+    .mockImplementationOnce(async (...args) => {
+      await git(workspace, "remote", "set-url", "origin", path.join(root, "another.git"));
+      return complete(...args);
+    });
+  try {
+    await createRun(
+      { key, worktreeName: "changed-origin", message: "start" },
+      { client: operatorClient(), context },
+    );
+    await settleWorkspaceRuns(context, storePath, key);
+    expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
+    expect(readSession(storePath, key)?.worktree).toBeDefined();
+    expect(setup.start).not.toHaveBeenCalled();
+  } finally {
+    await cleanupRun(context, storePath, key);
+  }
+});
+
+test("an explicit fork starts setup for the new child incarnation", async () => {
+  const { workspace, storePath } = await workspaceFixture("fork-setup");
+  const parentSessionKey = "agent:main:dashboard:fork-source";
+  const key = "agent:main:dashboard:fork-child";
+  const context = runContext();
+  const client = operatorClient();
+  const parent = await requestOk<{ sessionId: string }>(
+    "sessions.create",
+    { agentId: "main", key: parentSessionKey },
+    { client },
+  );
+  await seedSessionTranscript({
+    agentId: "main",
+    sessionId: parent.sessionId,
+    sessionKey: parentSessionKey,
+    storePath,
+    messages: [{ role: "user", content: "parent" }],
+  });
+  using setup = await observeSetup(workspace, true);
+  try {
+    await createRun(
+      { key, parentSessionKey, fork: true, worktreeName: "fork-child", message: "start" },
+      { client, context },
+    );
+    await settleWorkspaceRuns(context, storePath, key);
+    const child = readSession(storePath, key);
+    expect(child?.sessionId).not.toBe(parent.sessionId);
+    expect(child?.worktree).toBeDefined();
+    expect(setup.start).toHaveBeenCalledOnce();
+  } finally {
+    await cleanupRun(context, storePath, key);
+  }
+});
+
 test("a changed pending checkout vetoes deferred setup at the process boundary", async () => {
   const { workspace, storePath } = await workspaceFixture("changed-pending");
   const sessionKey = "agent:main:dashboard:changed-pending";
@@ -453,6 +544,73 @@ test("a changed pending checkout vetoes deferred setup at the process boundary",
   }
 });
 
+test.each(["fresh", "late reuse", "wrong origin"] as const)(
+  "deferred clone setup verifies the original project (%s)",
+  async (kind) => {
+    const { workspace, storePath } = await workspaceFixture("deferred-clone");
+    const key = "agent:main:dashboard:deferred-clone";
+    const context = runContext();
+    const options = { client: operatorClient(), context };
+    await git(workspace, "branch", "base");
+    await git(workspace, "config", "protocol.https.allow", "never");
+    if (kind !== "wrong origin") {
+      await git(workspace, "remote", "set-url", "origin", gitUrl);
+    }
+    const register = () =>
+      registerClonedProjectRegistry({
+        path: workspace,
+        name: "Project",
+        originUrl: gitUrl,
+      });
+    if (kind === "wrong origin") {
+      await register();
+    }
+    using setup = await observeSetup(workspace, kind !== "fresh");
+    using clone = vi
+      .spyOn(cloneRuntime, "cloneProjectCheckout")
+      .mockImplementation(async ({ target }) => {
+        await fs.cp(workspace, target, { recursive: true });
+      });
+    const { materializeProjectClone } = await vi.importActual<
+      typeof import("../../projects/project-clone.js")
+    >("../../projects/project-clone.js");
+    projectCloneMocks.materialize.mockImplementation(
+      async (...args: Parameters<typeof materializeProjectClone>) => {
+        if (kind === "late reuse") {
+          await register();
+        }
+        return materializeProjectClone(...args);
+      },
+    );
+    try {
+      await createRun(
+        {
+          key,
+          projectGitUrl: gitUrl,
+          worktreeBaseRef: "base",
+          worktreeName: "deferred",
+          message: "start",
+        },
+        options,
+      );
+      await settleWorkspaceRuns(context, storePath, key);
+      expect(clone).toHaveBeenCalledTimes(kind === "fresh" ? 1 : 0);
+      if (kind === "fresh") {
+        expect(readSession(storePath, key)).toMatchObject({
+          lastRunError: expect.stringContaining("worktree setup interrupted"),
+          pendingWorktree: { setupConsent: expect.any(String), baseCommit: expect.any(String) },
+        });
+        await sendRun(key, "retry", "retry-deferred-clone", options);
+        await settleWorkspaceRuns(context, storePath, key);
+      }
+      expect(readSession(storePath, key)?.worktree).toBeDefined();
+      expect(setup.start).toHaveBeenCalledTimes(kind === "fresh" ? 1 : 0);
+    } finally {
+      await cleanupRun(context, storePath, key);
+    }
+  },
+);
+
 test.each(["local", "remote", "incognito"] as const)(
   "chat.send keeps an accepted %s base pinned after setup fails and its branch moves",
   async (source) => {
@@ -465,6 +623,8 @@ test.each(["local", "remote", "incognito"] as const)(
     const acceptedCommit = (await git(workspace, "rev-parse", "base")).stdout.trim();
     using setup = await observeSetup(workspace);
     if (source === "remote") {
+      await git(workspace, "config", "protocol.https.allow", "never");
+      await git(workspace, "remote", "set-url", "origin", gitUrl);
       projectCloneMocks.materialize.mockResolvedValue(
         await registerClonedProjectRegistry({
           path: workspace,

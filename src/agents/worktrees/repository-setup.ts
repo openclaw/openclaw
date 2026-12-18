@@ -74,17 +74,18 @@ export async function completeRepositoryWorktreeSetup(
   if (runRepositorySetup) {
     await requireAllocationSpace(params, env, worktreePath, repository, setupBytes);
     await timeWorktreePreparationPhase("setup", () =>
-      runSetupScript(repository.sourceRoot, worktreePath, params),
+      runSetupScript(repository, worktreePath, params),
     );
   }
   return provisionedPaths;
 }
 
 async function runSetupScript(
-  repoRoot: string,
+  repository: ResolvedRepository,
   worktreePath: string,
   params: CreateManagedWorktreeParams & WorktreeAllocationGuard,
 ): Promise<void> {
+  const repoRoot = repository.sourceRoot;
   const setupScript = path.join(repoRoot, ".openclaw", "worktree-setup.sh");
   const stat = await fs.stat(setupScript).catch(() => undefined);
   if (!stat?.isFile() || (stat.mode & 0o111) === 0) {
@@ -102,10 +103,13 @@ async function runSetupScript(
   let pending: ReturnType<typeof runCommandWithTimeout> | undefined;
   let result: Awaited<ReturnType<typeof runCommandWithTimeout>>;
   try {
-    const operation = await withWorktreeSource(params, (current) => {
+    const operation = await withWorktreeSource(params, async (current) => {
+      if (params.canStartSetup && !(await params.canStartSetup.matchesRepository(repository))) {
+        return undefined;
+      }
       current.signal?.throwIfAborted();
       current.commitGuard?.();
-      if (params.canStartSetup && !params.canStartSetup()) {
+      if (params.canStartSetup && !params.canStartSetup.allows()) {
         return undefined;
       }
       pending = runInCallerContext(() =>

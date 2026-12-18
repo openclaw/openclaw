@@ -27,6 +27,7 @@ import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { resolveMediaReferenceLocalPath } from "../media/media-reference.js";
 import * as processes from "../process/exec.js";
 import { ProjectCloneError } from "../projects/project-clone-runtime.js";
+import * as cloneRuntime from "../projects/project-clone-runtime.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
@@ -37,8 +38,12 @@ import {
 } from "../state/openclaw-state-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
+import { createRemoteControlUiIngressTestContext } from "./remote-control-ui.test-support.js";
 import { createChatRunState } from "./server-chat-state.js";
+import type { GatewayClient } from "./server-methods/client-types.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   controlUiClient,
   expectChatEvent,
@@ -51,11 +56,17 @@ import {
   successfulSessionRequest as request,
 } from "./server.sessions.create.projects.test-support.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
+import { createRepositoryGatewayMovePreparation } from "./session-repository-materialization.js";
+import {
+  canInitializeSessionRepository,
+  sessionWorktreeSetupRequest,
+} from "./session-worktree-preparation.js";
 import { dispatchInboundMessageMock, testState } from "./test-helpers.js";
 import {
   directSessionReq,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
+import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import * as repositoryIdentity from "./worker-environments/repository-github-identity.js";
 import { syncSessionRepositoryWorkspace } from "./worker-environments/repository-workspace-startup.js";
 import * as repositoryCheckpoints from "./worker-environments/session-repository-checkpoints.js";
@@ -861,12 +872,14 @@ test("sessions.create reports an unavailable registered project with truthful re
 });
 
 test.each([
-  { sourceIngress: "control-ui", scope: "operator.admin", sandboxed: false },
-  { sourceIngress: "control-ui", scope: "operator.write", sandboxed: false },
-  { sourceIngress: "internal", scope: "operator.admin", sandboxed: true },
+  { sourceIngress: "control-ui", scope: "operator.admin", sandboxed: false, remote: false },
+  { sourceIngress: "control-ui", scope: "operator.write", sandboxed: false, remote: false },
+  { sourceIngress: "internal", scope: "operator.admin", sandboxed: true, remote: false },
+  { sourceIngress: "control-ui", scope: "operator.admin", sandboxed: false, remote: true },
+  { sourceIngress: "control-ui", scope: "operator.write", sandboxed: false, remote: true },
 ] as const)(
-  "repository setup requires creation and worker dispatch authority ($sourceIngress, $scope, sandboxed: $sandboxed)",
-  async ({ sourceIngress, scope, sandboxed }) => {
+  "repository setup requires creation and worker dispatch authority ($sourceIngress, $scope, sandboxed: $sandboxed, remote: $remote)",
+  async ({ sourceIngress, scope, sandboxed, remote }) => {
     await withSessionTestState(
       { layout: "state-only", prefix: "openclaw-repository-setup-" },
       async ({ stateDir, workspaceDir }) => {
@@ -875,18 +888,24 @@ test.each([
           sandbox: { mode: sandboxed ? "all" : "off" },
         };
         await createSessionStoreDir();
-        const operator = await recoveryFixture(
-          stateDir,
-          ensureProfileForEmail("worker@example.test").id,
-          {
-            config: getRuntimeConfig(),
-            device: pairedOperator(),
-            sourceIngress,
-            scopes: [scope],
-          },
-        );
+        const profileId = ensureProfileForEmail("worker@example.test").id;
+        const operator = await recoveryFixture(stateDir, profileId, {
+          config: getRuntimeConfig(),
+          device: pairedOperator(),
+          sourceIngress,
+          scopes: [scope],
+        });
         expect(operator.snapshot.sourceIngress).toBe(sourceIngress);
-        operator.client.internal = { ...operator.client.internal, operatorAccessAuthority: null };
+        operator.client.internal = {
+          ...operator.client.internal,
+          operatorAccessAuthority: null,
+          remoteIngressPrincipal: remote
+            ? createRemoteControlUiIngressTestContext({
+                principal: { kind: "person", profileId },
+                operatorScopeCeiling: [scope],
+              }).resolvePrincipal()
+            : undefined,
+        };
         using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
         const session = await createSession(
           { repository: { url: "https://github.com/example/worker-fixture.git", ref: "main" } },
@@ -946,6 +965,160 @@ test.each([
     );
   },
 );
+
+test("principal-bound requests keep worker setup separate from direct and fallback host checkout", async () => {
+  await withSessionTestState(
+    { layout: "state-only", prefix: "remote-repository-" },
+    async ({ workspaceDir }) => {
+      const workspace = await initializeRepository(workspaceDir, "remote");
+      testState.agentConfig = { workspace };
+      await createSessionStoreDir();
+      const profileId = ensureProfileForEmail("remote@example.test").id;
+      const controller = new AbortController();
+      const ingress = createRemoteControlUiIngressTestContext({
+        principal: { kind: "person", profileId },
+        operatorScopeCeiling: ["operator.admin"],
+        signal: controller.signal,
+      });
+      const principal = ingress.resolvePrincipal();
+      const client: GatewayClient = {
+        connectionSignal: principal.signal,
+        connect: gatewayConnect([...principal.scopes], { id: "gateway-client", mode: "backend" }),
+        authenticatedUserProfile: principal.authenticatedUserProfile,
+        preparedSessionProfile: principal.preparedSessionProfile,
+        internal: {
+          authenticatedOperator: true,
+          remoteIngressPrincipal: principal,
+          operatorDeviceTokenIdentity: null,
+          operatorRoleActor: principal.operatorRoleActor,
+          operatorAccessAuthority: null,
+          pluginRuntimeOwnerId: principal.pluginId,
+        },
+      };
+      const hasCurrentClientAuthority = () => !principal.signal.aborted;
+      const captured = expectDefined(
+        await prepareGatewayOperatorRunAuthority({
+          client,
+          context: createContext([], getRuntimeConfig),
+          hasCurrentClientAuthority,
+          invocationAuthority: { assertCurrent: principal.assertCurrent, signal: principal.signal },
+        }),
+        "remote operator",
+      );
+      try {
+        const { authority } = captured;
+        client.internal = { ...client.internal, operatorRunAuthority: authority };
+        const caller = { runId: "worker", authority, client, getCurrentConfig: getRuntimeConfig };
+        expect(canInitializeSessionRepository(caller)).toBe(true);
+        expect(sessionWorktreeSetupRequest(caller)).toBe(false);
+        expect(canInitializeSessionRepository({ ...caller, authority: undefined })).toBe(false);
+        expect(
+          canInitializeSessionRepository({
+            ...caller,
+            client: {
+              ...client,
+              connect: gatewayConnect(["operator.write"], {
+                id: "gateway-client",
+                mode: "backend",
+              }),
+            },
+          }),
+        ).toBe(false);
+        for (const internal of [
+          { syntheticClient: true as const },
+          { remoteIngressPrincipal: { ...principal, bindingId: "replaced" } },
+          { remoteIngressPrincipal: { ...principal, scopes: ["operator.write"] } },
+          {
+            remoteIngressPrincipal: {
+              ...principal,
+              assertCurrent: () => {
+                throw new Error("revoked");
+              },
+            },
+          },
+        ]) {
+          expect(
+            canInitializeSessionRepository({
+              ...caller,
+              client: { ...client, internal: { ...client.internal, ...internal } },
+            }),
+          ).toBe(false);
+        }
+        const options = { client, hasCurrentClientAuthority };
+        using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+        const direct = await createSession({ worktree: true, worktreeName: "remote" }, options);
+        try {
+          expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
+        } finally {
+          await removeOwnedSessionWorktree(direct.key);
+        }
+        const session = await createSession(
+          { repository: { url: "https://github.com/example/remote.git" } },
+          options,
+        );
+        const store = getSessionRepositoryWorkspaceStore();
+        const repository = expectDefined(
+          await store.get(session.entry.repositoryWorkspaceId!),
+          "remote workspace",
+        );
+        expect(repository.runSetupScript).toBe(true);
+        const baseCommit = await requireGit(workspace, ["rev-parse", "HEAD"]);
+        const baseManifestHash = `sha256:${"a".repeat(64)}`;
+        const bound = await store.bindBase({
+          workspaceId: repository.workspaceId,
+          expectedRevision: repository.revision,
+          baseCommit,
+          baseManifestHash,
+          assertCurrent() {},
+        });
+        expect(bound).toMatchObject({ baseCommit, baseManifestHash, runSetupScript: true });
+        using identity = vi.spyOn(repositoryIdentity, "prepareRepositoryGitHubIdentity");
+        identity.mockResolvedValue(
+          createGitHubReadIdentity({
+            token: undefined,
+            selection: { source: "anonymous" },
+            assertSelected() {},
+            readToken: async () => undefined,
+          }),
+        );
+        using head = vi.spyOn(cloneRuntime, "readProjectCheckoutRemoteHead");
+        head.mockResolvedValue(undefined);
+        projectCloneMocks.materialize.mockResolvedValue(
+          await registerProjectRegistry({ path: workspace }),
+        );
+        const fallback = createRepositoryGatewayMovePreparation({
+          placements: createWorkerSessionPlacementStore(),
+          getConfig: getRuntimeConfig,
+          environments: {
+            get: () => undefined,
+            ensureRetainedRunning: async () => {
+              throw new Error("unexpected wake");
+            },
+            startTunnel: async () => {
+              throw new Error("unexpected tunnel");
+            },
+          },
+        });
+        checkout.mockClear().mockRejectedValueOnce(new Error("intercepted fallback checkout"));
+        await expect(
+          fallback({
+            sessionId: session.sessionId,
+            sessionKey: session.key,
+            agentId: "main",
+            assertCurrent() {},
+          }),
+        ).rejects.toThrow("intercepted fallback checkout");
+        expect(checkout).toHaveBeenCalledWith(
+          expect.objectContaining({ checkoutCommit: baseCommit, runSetupScript: false }),
+        );
+        controller.abort();
+        expect(canInitializeSessionRepository(caller)).toBe(false);
+      } finally {
+        captured.release();
+      }
+    },
+  );
+});
 
 test.each([false, true])(
   "repository children inherit independent sources (initialized: %s)",

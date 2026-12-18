@@ -60,6 +60,7 @@ import { resolveSessionProjectRootForRecord } from "../session-project-source.js
 import { invalidSessionRequest } from "../session-request-error.js";
 import { resolveExplicitSessionName } from "../session-title-state.js";
 import {
+  captureSessionSetupRepository,
   prepareSessionWorktree,
   sessionWorktreeSetupRequest,
   type SessionWorktreeSetupRequest,
@@ -522,10 +523,39 @@ export async function prepareSessionWorkspaceForRun(params: {
         assertCurrent: assertProjectCurrent,
         startRun: projectIdentity?.start,
       };
+      const request =
+        params.setup && pending?.setupConsent && (metadata || fileSetup) ? params.setup : undefined;
+      const database = readSource?.databaseIdentity;
+      const expectsFreshClone =
+        gitUrl &&
+        request?.direct &&
+        pending &&
+        !pending.baseCommit &&
+        pending.setupConsent ===
+          sessionWorktreeSetupConsent(
+            request.sourceFor(target, "fresh-clone"),
+            database,
+            saved,
+            pending,
+          );
+      let freshRepository: string | undefined;
       const project = gitUrl
         ? await materializeProjectClone(
             { cfg, gitUrl },
-            { ...cloneOptions, leaseWaitMs: WORKTREE_CREATE_LEASE_WAIT_MS },
+            {
+              ...cloneOptions,
+              leaseWaitMs: WORKTREE_CREATE_LEASE_WAIT_MS,
+              observeFreshClone: expectsFreshClone
+                ? async (created, assertOwned) => {
+                    const identity = await captureSessionSetupRepository(created.repoRoot, {
+                      gitUrl,
+                      project: created,
+                    });
+                    await assertOwned();
+                    freshRepository = identity;
+                  }
+                : undefined,
+            },
           )
         : undefined;
       projectIdentity?.assertSelected();
@@ -542,16 +572,18 @@ export async function prepareSessionWorkspaceForRun(params: {
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
       pending ??= { titleSource: "" };
-      const setupSource =
-        params.setup && pending.setupConsent ? params.setup.sourceFor(target) : undefined;
+      const clone = project && gitUrl ? { gitUrl, project } : undefined;
+      const repository = request
+        ? await captureSessionSetupRepository(directory, clone)
+        : undefined;
+      const setupSource = request?.sourceFor(target, repository);
       assertProjectCurrent();
       const setup =
-        params.setup &&
-        (metadata || fileSetup) &&
         setupSource &&
-        pending.setupConsent ===
-          sessionWorktreeSetupConsent(setupSource, readSource?.databaseIdentity, saved, pending)
-          ? params.setup
+        (repository === freshRepository ||
+          pending.setupConsent ===
+            sessionWorktreeSetupConsent(setupSource, database, saved, pending))
+          ? request
           : undefined;
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
       if (!pending.baseCommit && project?.source === "cloned") {
@@ -590,10 +622,10 @@ export async function prepareSessionWorkspaceForRun(params: {
         }
         acceptedBase = { baseCommit: resolved.value };
       }
-      if (acceptedBase) {
+      if (acceptedBase || (setup && freshRepository)) {
         const next = { ...pending, ...acceptedBase };
         next.setupConsent = setup
-          ? sessionWorktreeSetupConsent(setupSource, readSource?.databaseIdentity, saved, next)
+          ? sessionWorktreeSetupConsent(setupSource, database, saved, next)
           : undefined;
         const updated = await patchSessionEntryCore(
           target,
@@ -623,7 +655,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         projectId: project?.id ?? saved.projectId,
         sandboxRequired: saved.sandbox === "required",
       };
-      const runSetupScript = setup?.allows(worktreeTarget) === true;
       const result = await prepareSessionWorktree({
         cfg,
         target: worktreeTarget,
@@ -633,15 +664,19 @@ export async function prepareSessionWorkspaceForRun(params: {
         checkoutCommit: pending.baseCommit,
         label: resolveExplicitSessionName(saved),
         runSetupScript:
-          runSetupScript && setup
-            ? () => {
-                assertRunOwnership();
-                projectIdentity?.assertSelected();
-                fileSetup?.assertCurrent();
-                if (metadata && !sameSetupIntent(worktreeTarget.entry, metadata.readCurrent())) {
-                  throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
-                }
-                return setup.allows(worktreeTarget);
+          setup && repository && setup.allows(worktreeTarget)
+            ? {
+                repository,
+                projectGitUrl: gitUrl,
+                allows: () => {
+                  assertRunOwnership();
+                  projectIdentity?.assertSelected();
+                  fileSetup?.assertCurrent();
+                  if (metadata && !sameSetupIntent(worktreeTarget.entry, metadata.readCurrent())) {
+                    throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
+                  }
+                  return setup.allows(worktreeTarget);
+                },
               }
             : false,
         signal,

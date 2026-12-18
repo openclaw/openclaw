@@ -10,6 +10,7 @@ import type { OpenClawStateAsyncLeaseContext } from "../../state/openclaw-state-
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { SandboxStateOwnerPath } from "../sandbox/state-owner-path.js";
 import type { WorkspaceFilesystemEvidence } from "../workspace-state-guard.js";
+import type { ResolvedRepository } from "./repository-paths.js";
 
 export type WorktreeWaitBudget = { remainingMs: number };
 
@@ -154,7 +155,10 @@ export type CreateManagedWorktreeParams = {
   ownerId?: string;
   admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
   runSetupScript?: boolean;
-  canStartSetup?: () => boolean;
+  canStartSetup?: {
+    matchesRepository: (repository: ResolvedRepository) => Promise<boolean>;
+    allows: () => boolean;
+  };
   provisionIgnoredFiles?: boolean;
   prepareCheckout?: (path: string, guard: WorktreeMutationGuard) => Promise<void>;
   signal?: AbortSignal;

@@ -36,7 +36,10 @@ import {
 } from "./server.chat-product.test-support.js";
 import { projectPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
 import * as restartResume from "./session-restart-resume.js";
-import { sessionWorktreeSetupRequest } from "./session-worktree-preparation.js";
+import {
+  captureSessionSetupRepository,
+  sessionWorktreeSetupRequest,
+} from "./session-worktree-preparation.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
@@ -141,7 +144,20 @@ it.for(["default", "shared"] as const)(
       if (!setup || operatorSource?.kind !== "gateway") {
         throw new Error("Expected an admitted Gateway administrator");
       }
-      const legacyIntent = { workspace: workspaceDir, name: "original", titleSource: "" };
+      const selected = path.join(workspaceDir, "selected");
+      await fs.mkdir(selected, { recursive: true });
+      await requireGit(selected, ["init", "-b", "main"]);
+      await requireGit(selected, [
+        "-c",
+        "user.name=OpenClaw Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Initial",
+      ]);
+      const legacyIntent = { workspace: selected, name: "original", titleSource: "" };
       const workspace = projectPreparedSessionWorkspace(undefined, {
         entry,
         pendingWorktree: legacyIntent,
@@ -155,7 +171,12 @@ it.for(["default", "shared"] as const)(
             return owner.source?.databaseIdentity;
           },
         ),
-        preparedLifecycle: { worktreeSetupSource: setup.sourceFor(target) },
+        preparedLifecycle: {
+          worktreeSetupSource: setup.sourceFor(
+            target,
+            await captureSessionSetupRepository(selected),
+          ),
+        },
       });
       using checkout = vi
         .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
@@ -182,14 +203,24 @@ it.for(["default", "shared"] as const)(
       await resume("opening");
       const withoutSetup = await resume("another-turn");
       const withSetup = await resume("opening");
+      const original = path.join(workspaceDir, "original");
+      await fs.rename(selected, original);
+      await fs.cp(original, selected, { recursive: true });
+      await resume("opening");
+      await fs.rm(selected, { recursive: true });
+      await fs.rename(original, selected);
       await resume("opening", true);
       expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([
         true,
         false,
         true,
         false,
+        false,
       ]);
       expect(withSetup).toBe(withoutSetup);
+      expect((await readSessionEntryReadOnlyInWorker(target))?.pendingWorktree).toEqual(
+        legacyIntent,
+      );
     }),
 );
 

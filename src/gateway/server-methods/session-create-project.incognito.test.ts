@@ -27,6 +27,7 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { projectPreparedSessionWorkspace } from "../session-lifecycle-preparation.js";
 import {
+  captureSessionSetupRepository,
   sessionWorktreeSetupRequest,
   type SessionWorktreeSetupRequest,
 } from "../session-worktree-preparation.js";
@@ -130,7 +131,9 @@ it("retries only the same pending preparation under the original operator", asyn
     entry,
     pendingWorktree: entry.pendingWorktree,
     setupDatabaseIdentity: captureMemoryExactSessionReader(target)?.source?.databaseIdentity,
-    preparedLifecycle: { worktreeSetupSource: setup.sourceFor(target) },
+    preparedLifecycle: {
+      worktreeSetupSource: setup.sourceFor(target, await captureSessionSetupRepository(workspace)),
+    },
   });
   assert(pendingWorktree?.setupConsent);
   await replaceSessionEntry(target, { ...entry, pendingWorktree });
