@@ -95,6 +95,7 @@ export async function measureSdkPhase([phase,,sample]) {
   const output=path.join('.artifacts/ci-sdk-benchmark',sample);fs.mkdirSync(output,{recursive:true});
   const warm=sample.endsWith('-warm');
   fs.writeFileSync(path.join(output,phase+'.json'),JSON.stringify({resourceCaptureComplete:process.env.SDK_GAP!=='1',sdkEmits:warm&&process.env.SDK_REBUILD!=='1'?[]:[100],sdkFreshChecks:warm?1:0}));
+  if(process.env.SDK_AFTER_SWAP==='1') fs.writeFileSync(path.join(process.env.SDK_RESOURCE,'memory.swap.current'),'1');
   return 0;
 }
 `,
@@ -105,37 +106,69 @@ export async function measureSdkPhase([phase,,sample]) {
             cwd: workload,
           }).status,
         ).toBe(0);
-        for (const failure of ["none", "gap", "rebuild", "cgroup-swap", "enabled-swap"]) {
+        for (const failure of [
+          "none",
+          "gap",
+          "rebuild",
+          "cgroup-swap",
+          "enabled-swap",
+          "after-swap",
+          "limited-job",
+          "late-job",
+        ]) {
           rmSync(path.join(workload, ".artifacts"), { recursive: true, force: true });
           writeFileSync(
             path.join(cgroup, "memory.swap.max"),
             failure === "enabled-swap" ? "max" : "0",
           );
           writeFileSync(path.join(cgroup, "memory.swap.current"), "0");
+          const jobDeadline = Date.now() + (failure === "late-job" ? -60_000 : 5 * 60_000);
+          writeFileSync(path.join(root, "sdk-root-deadline.txt"), String(jobDeadline));
           const trace = path.join(root, failure);
           const result = runWorkflowShellScript(step.run!, {
             cwd: workload,
             env: {
               GITHUB_WORKSPACE: root,
+              RUNNER_TEMP: root,
               SDK_VARIANT: "baseline",
               SDK_TRACE: trace,
               SDK_GAP: failure === "gap" ? "1" : "0",
+              SDK_AFTER_SWAP: failure === "after-swap" ? "1" : "0",
               SDK_REBUILD: failure === "rebuild" ? "1" : "0",
               SDK_HOST_SWAP: failure.endsWith("swap") ? "1" : "0",
               SDK_RESOURCE: cgroup,
               NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
             },
           });
-          const succeeds = failure === "none" || failure === "cgroup-swap";
+          const succeeds = ["none", "cgroup-swap", "limited-job"].includes(failure);
           expect(result.status, result.stderr).toBe(succeeds ? 0 : 1);
-          if (failure === "enabled-swap") {
+          if (failure === "enabled-swap" || failure === "late-job") {
             expect(() => readFileSync(trace)).toThrow();
+            if (failure === "enabled-swap") {
+              const preflight = JSON.parse(
+                readFileSync(path.join(workload, ".artifacts/ci-sdk-root/preflight.json"), "utf8"),
+              );
+              expect(preflight.initialSwap.hostTotal).toBe(1024);
+              expect(preflight.initialSwap.groups[0].max).toBe("max");
+            }
             continue;
+          }
+          for (const endpoint of ["before", "after"]) {
+            expect(
+              JSON.parse(
+                readFileSync(
+                  path.join(workload, `.artifacts/ci-sdk-root/cold-prepare-swap-${endpoint}.json`),
+                  "utf8",
+                ),
+              ),
+            ).toHaveProperty("hostTotal");
           }
           if (succeeds) {
             const selected = JSON.parse(
               readFileSync(path.join(workload, ".artifacts/ci-sdk-root/selection.json"), "utf8"),
             );
+            expect(selected.workDeadline).toBe(jobDeadline);
+            expect(selected.jobDeadline).toBe(jobDeadline);
             for (const cohort of ["cold", "warm"]) {
               expect(
                 Number(
@@ -152,7 +185,7 @@ export async function measureSdkPhase([phase,,sample]) {
           }
           const calls = readFileSync(trace, "utf8").trim().split("\n");
           expect(calls).toEqual(
-            failure === "gap"
+            ["gap", "after-swap"].includes(failure)
               ? ["prepare:root-baseline-cold"]
               : [
                   "prepare:root-baseline-cold",

@@ -1050,6 +1050,10 @@ jobs:
     env:
       SDK_VARIANT: ${{ inputs.sdk_variant }}
     steps:
+      - name: Record root job deadline
+        working-directory: ${{ runner.temp }}
+        run: printf '%s\n' "$(( $(date +%s) * 1000 + 27 * 60 * 1000 ))" > "$RUNNER_TEMP/sdk-root-deadline.txt"
+
       - name: Select pinned SDK root workload
         id: workload
         working-directory: ${{ runner.temp }}
@@ -1132,7 +1136,10 @@ jobs:
           import os from 'node:os';
           import { pathToFileURL } from 'node:url';
           const root = process.cwd();
-          const workDeadline = Date.now() + 12 * 60_000;
+          const jobDeadline = Number(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'sdk-root-deadline.txt'), 'utf8').trim());
+          if (!Number.isSafeInteger(jobDeadline)) throw new Error('Invalid job deadline');
+          const workDeadline = Math.min(Date.now() + 12 * 60_000, jobDeadline);
+          if (workDeadline <= Date.now()) throw new Error('Job work budget expired');
           const harness = path.join(process.env.GITHUB_WORKSPACE, 'harness');
           const { measureSdkPhase } = await import(pathToFileURL(path.join(harness, 'scripts/perf/ci-sdk-phase-measure.mjs')));
           const { readSdkOutputIdentity } = await import(pathToFileURL(path.join(harness, 'scripts/perf/ci-sdk-run-report.mjs')));
@@ -1153,13 +1160,14 @@ jobs:
             if (swap.hostTotal !== 0 && !swap.groups.some((group) => group.max === '0' && group.current === '0')) throw new Error('Workload swap is enabled or unknown');
           };
           const initialSwap = readSwap();
+          const output = '.artifacts/ci-sdk-root';
+          fs.mkdirSync(output, { recursive: true });
+          const persist = (name, value) => fs.writeFileSync(path.join(output, name + '.json'), JSON.stringify(value) + String.fromCharCode(10), { flag: 'wx' });
+          const selection = { workloadSha: process.env.WORKLOAD_SHA, harnessSha: process.env.HARNESS_SHA, runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, variant: process.env.SDK_VARIANT, memory, groups, workDeadline, jobDeadline, initialSwap, swap: {}, identities: {} };
+          persist('preflight', selection);
           requireNoSwap(initialSwap);
           if (fs.existsSync('packages/plugin-sdk/dist') || fs.existsSync('.artifacts/extension-package-boundary/plugin-sdk.json')) throw new Error('Unexpected warm SDK input');
           await ensureKyselyTypes(root);
-          const output = '.artifacts/ci-sdk-root';
-          fs.mkdirSync(output, { recursive: true });
-          const selection = { workloadSha: process.env.WORKLOAD_SHA, harnessSha: process.env.HARNESS_SHA, runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, variant: process.env.SDK_VARIANT, memory, groups, workDeadline, initialSwap, swap: {}, identities: {} };
-          fs.writeFileSync(path.join(output, 'preflight.json'), JSON.stringify(selection) + String.fromCharCode(10));
           for (const cohort of ['cold', 'warm']) {
             const sample = 'root-' + process.env.SDK_VARIANT + '-' + cohort;
             const sampleDir = path.join('.artifacts/ci-sdk-benchmark', sample);
@@ -1167,9 +1175,11 @@ jobs:
             fs.writeFileSync(path.join(sampleDir, 'deadline.txt'), String(workDeadline), { flag: 'wx' });
             for (const phase of ['prepare', 'validate']) {
               const before = readSwap();
+              persist(cohort + '-' + phase + '-swap-before', before);
               requireNoSwap(before);
               const status = await measureSdkPhase([phase, '1', sample]);
               const after = readSwap();
+              persist(cohort + '-' + phase + '-swap-after', after);
               selection.swap[cohort + '-' + phase] = { before, after };
               requireNoSwap(after);
               if (status !== 0) throw new Error(phase + ' failed: ' + status);
@@ -1181,7 +1191,7 @@ jobs:
             selection.identities[cohort] = await readSdkOutputIdentity(root);
           }
           if (JSON.stringify(selection.identities.cold) !== JSON.stringify(selection.identities.warm)) throw new Error('SDK output changed on warm preparation');
-          fs.writeFileSync(path.join(output, 'selection.json'), JSON.stringify(selection) + String.fromCharCode(10));
+          persist('selection', selection);
           NODE
           git diff --exit-code
 
