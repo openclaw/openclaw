@@ -92,10 +92,12 @@ function getSentMessageBucket(scopeKey: string): Promise<SentMessageBucket> {
     bucketsByScope: new Map(),
   }));
   const hydrate = async (bucket: SentMessageBucket) => {
-    bucket.hydration ??= readPersistedSentMessages(scopeKey, bucket.store).catch((error: unknown) => {
-      bucket.hydration = undefined;
-      logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
-    });
+    bucket.hydration ??= readPersistedSentMessages(scopeKey, bucket.store).catch(
+      (error: unknown) => {
+        bucket.hydration = undefined;
+        logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
+      },
+    );
     await bucket.hydration;
     return bucket;
   };
