@@ -73,23 +73,6 @@ it.each(["canonical", "symlink"] as const)(
   },
 );
 
-it("rejects a captured source replaced before preparation", async () => {
-  const source = settledSource();
-  const identity = readDatabasePathIdentitySync(source);
-  await withArtifactPreservingStateReads(
-    async () => {
-      fs.renameSync(source, `${source}.original`);
-      fs.writeFileSync(source, "replacement");
-      await expect(
-        prepareArtifactPreservingSqliteRead(source, undefined, identity),
-      ).rejects.toThrow(/identity changed/);
-      expect(() => getArtifactPreservingSqliteRead(source, identity)).toThrow(/identity changed/);
-    },
-    { agentDatabases: true },
-  );
-  expect(worker.copies).toBe(0);
-});
-
 function settledSource() {
   const source = path.join(directories.make("sqlite-source-reuse-"), "source.sqlite");
   fs.writeFileSync(source, "main");

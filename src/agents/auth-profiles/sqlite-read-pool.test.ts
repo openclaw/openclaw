@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
+import { cleanupSnapshotOperations } from "../../infra/sqlite-readonly-location-cleanup.js";
 import { openSqliteReadOnlyDatabase as openReader } from "../../infra/sqlite-snapshot-source.js";
 import { readDatabasePathIdentitySync as pathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { readAuthProfileRowsReadOnly as readRows } from "./sqlite-json.js";
 import {
   acquireAuthProfileReadDatabase as acquireReader,
@@ -73,3 +77,84 @@ it.skipIf(process.platform === "win32")("does not reuse credentials from a repla
     closeAuthProfileReadPool({ kind: "database", databasePath });
   }
 });
+
+it.each(["ordinary", "aggregate", "cleanup"] as const)(
+  "keeps opener cleanup failure distinct from unavailable auth (%s)",
+  (kind) => {
+    const file = path.join(tempDirs.make("auth-opener-failure-"), "agent.sqlite");
+    withDatabase(file, credentials("preserved"), () => {
+      const failure =
+        kind === "ordinary"
+          ? new Error("source unavailable")
+          : new AggregateError(
+              [
+                new Error("read failed"),
+                ...(kind === "cleanup" ? [new SqliteSnapshotCleanupError("cleanup denied")] : []),
+              ],
+              "read failed",
+            );
+      const opening = () =>
+        readRows(file, () => {
+          throw failure;
+        });
+      if (kind === "cleanup") {
+        expect(opening).toThrow(failure);
+      } else {
+        expect(opening()).toMatchObject({
+          store: { status: "unreadable" },
+          state: { status: "unreadable" },
+        });
+      }
+    });
+  },
+);
+
+it.each([false, true])(
+  "preserves real artifact cleanup denial after auth extraction (%s)",
+  async (operationFails) => {
+    const root = tempDirs.make("auth-owner-cleanup-");
+    const file = path.join(root, "agent.sqlite");
+    withDatabase(file, credentials("preserved"));
+    const original = fs.readFileSync(file);
+    vi.stubEnv("XDG_CACHE_HOME", root);
+    const rm = fs.rmSync;
+    const cleanup = Object.assign(new Error("synthetic owner removal denied"), { code: "EACCES" });
+    const operation = new Error("synthetic consumer failed after extraction");
+    let denied = 0;
+    const removal = vi.spyOn(fs, "rmSync").mockImplementation((...args) => {
+      if (String(args[0]).startsWith(path.join(root, "openclaw") + path.sep)) {
+        denied++;
+        throw cleanup;
+      }
+      return Reflect.apply(rm, fs, args);
+    });
+    try {
+      let failure: unknown;
+      try {
+        withArtifactPreservingStateReads(
+          () => {
+            expect(read(file).store).toMatchObject(readable(credentials("preserved")));
+            if (operationFails) {
+              throw operation;
+            }
+          },
+          { agentDatabases: true },
+        );
+      } catch (error) {
+        failure = error;
+      }
+      const graph = collectNestedErrorCandidates(failure);
+      expect(denied).toBeGreaterThan(0);
+      expect(graph.some((error) => error instanceof SqliteSnapshotCleanupError)).toBe(true);
+      if (operationFails) {
+        expect(graph).toContain(operation);
+      }
+      expect(fs.readFileSync(file)).toEqual(original);
+    } finally {
+      removal.mockRestore();
+      await cleanupSnapshotOperations();
+      closeAuthProfileReadPool({ kind: "database", databasePath: file });
+      vi.unstubAllEnvs();
+    }
+  },
+);

@@ -5,6 +5,7 @@ import { upsertAuthProfileAsync } from "../../../agents/auth-profiles/profiles.j
 import * as authStoreRuntime from "../../../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { LEGACY_IMPLICIT_PRIMARY_MODEL_REF } from "../../../config/utility-model-separation-migration.js";
+import { SqliteSnapshotCleanupError } from "../../../infra/sqlite-lifecycle-errors.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 
 type ProviderRow = NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string];
@@ -98,6 +99,26 @@ describe("preserveImplicitOpenAIPrimary", () => {
       );
     },
   );
+
+  it.each([false, true])("keeps cleanup failures visible (cleanup: %s)", async (cleanup) => {
+    const failure = cleanup
+      ? new AggregateError(
+          [new SqliteSnapshotCleanupError("snapshot cleanup refused")],
+          "inspection failed",
+        )
+      : new Error("auth unavailable");
+    using reads = vi
+      .spyOn(authStoreRuntime, "loadAuthProfileStoreForSecretsRuntimeAsync")
+      .mockRejectedValue(failure);
+    const cfg: OpenClawConfig = { meta: LEGACY_META };
+    const result = run(cfg);
+    if (cleanup) {
+      await expect(result).rejects.toBe(failure);
+    } else {
+      expect(await result).toEqual({ config: cfg, changes: [] });
+    }
+    expect(reads).toHaveBeenCalledOnce();
+  });
 
   it("preserves every qualifying agent when legacy defaults differ", async () => {
     const result = await run(

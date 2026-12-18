@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Result } from "@openclaw/normalization-core/result";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
@@ -379,6 +380,7 @@ export function createAuthProfileStoreRuntimeReader({
       return store;
     };
     const assertCurrent = () => {
+      resolveSqliteInspectionSignal()?.throwIfAborted();
       if (!active) {
         throw new Error("Auth profile read scope is no longer active");
       }

@@ -4,23 +4,23 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import {
+  getDatabaseEngineInput,
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../../infra/database-engine/context.js";
-import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
-import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import { captureSqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
 import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { runSqliteReadOnlyWorker } from "../../infra/sqlite-readonly-worker.js";
+import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
 import {
-  getArtifactPreservingSqliteRead,
-  prepareArtifactPreservingSqliteRead,
-} from "../../infra/sqlite-snapshot-source.js";
-import {
+  assertDatabasePathIdentityAsync,
   inspectDatabasePathIdentity,
   type DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { isUpdateRehearsalPrivateDatabase } from "../../infra/update-rehearsal-paths.js";
+import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { artifactPreservingReads } from "../../state/artifact-preserving-state-reads.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import {
   registerOpenClawAgentDatabaseAsyncResource,
@@ -33,6 +33,7 @@ import {
   hasActiveOpenClawStateDatabaseReadSnapshot,
   isArtifactPreservingStateRead,
 } from "../../state/openclaw-state-db-readonly.js";
+import { readCustodiedDrainedSqliteSource } from "../../state/openclaw-state-maintenance-context.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
@@ -92,6 +93,14 @@ function isInspection(value: unknown): value is PersistedAuthProfileStoreInspect
         (value.reason === "database" || value.reason === "table" || value.reason === "row")))
   );
 }
+
+const inspectionRowFacts = new WeakMap<
+  Exclude<ReturnType<typeof artifactPreservingReads.getStore>, false | undefined>,
+  {
+    closed: boolean;
+    fact?: { sourceKey: string; identity: DatabasePathIdentity; rows: AuthProfileRowRead };
+  }
+>();
 
 export async function prepareAgentAuthProfileRowsRead(options: {
   databasePath: string;
@@ -218,7 +227,7 @@ export async function prepareAgentAuthProfileRowsRead(options: {
       registerOwners();
     }
   };
-  const readRows = async (reuseInspection = false): Promise<AuthProfileRowRead> => {
+  const readRows = async (): Promise<AuthProfileRowRead> => {
     assertCurrent();
     if (!identity) {
       return unreadable;
@@ -226,28 +235,11 @@ export async function prepareAgentAuthProfileRowsRead(options: {
     if (!identity.key.startsWith("file:")) {
       return missing;
     }
-    if (reuseInspection) {
-      const signal = resolveSqliteInspectionSignal(controller.signal) ?? controller.signal;
-      try {
-        await prepareArtifactPreservingSqliteRead(databasePath, signal, identity);
-      } catch (error) {
-        if (
-          collectNestedErrorCandidates(error).some(
-            (failure) =>
-              failure instanceof AggregateError || failure instanceof SqliteSnapshotCleanupError,
-          )
-        ) {
-          throw error;
-        }
-        signal.throwIfAborted();
-        assertCurrent();
-        getArtifactPreservingSqliteRead(databasePath, identity);
-        return unreadable;
-      }
-      signal.throwIfAborted();
+    const inspection = getArtifactPreservingSqliteRead(databasePath);
+    if (inspection) {
+      await assertDatabasePathIdentityAsync(databasePath, identity);
       assertCurrent();
     }
-    const inspection = getArtifactPreservingSqliteRead(databasePath, identity);
     const rows = postgres
       ? await readAgentAuthProfileRows(
           { path: databasePath, agentId, env },
@@ -263,15 +255,75 @@ export async function prepareAgentAuthProfileRowsRead(options: {
           env,
           signal: controller.signal,
         });
-    controller.signal.throwIfAborted();
-    assertCurrent();
     if (inspection) {
-      getArtifactPreservingSqliteRead(databasePath, identity);
+      await assertDatabasePathIdentityAsync(databasePath, identity);
     }
+    resolveSqliteInspectionSignal(controller.signal)?.throwIfAborted();
+    assertCurrent();
     if (!isInspection(rows.store) || !isInspection(rows.state)) {
       throw new Error("Auth profile reader returned invalid inspection rows");
     }
     return { store: rows.store, state: rows.state, cacheable: inspection ? false : rows.cacheable };
+  };
+  const readInspectionRows = async (): Promise<AuthProfileRowRead> => {
+    const signal = resolveSqliteInspectionSignal(controller.signal) ?? controller.signal;
+    signal.throwIfAborted();
+    assertCurrent();
+    const scope = artifactPreservingReads.getStore();
+    if (
+      !scope ||
+      !identity?.key.startsWith("file:") ||
+      getDatabaseEngineInput("agent") ||
+      !isArtifactPreservingStateRead("agent", databasePath) ||
+      isUpdateRehearsalPrivateDatabase(databasePath, process.env) ||
+      readCustodiedDrainedSqliteSource(databasePath)
+    ) {
+      return readRows();
+    }
+    let cell = inspectionRowFacts.get(scope);
+    if (!cell) {
+      cell = { closed: false };
+      inspectionRowFacts.set(scope, cell);
+      const registeredCell = cell;
+      scope.readers.add(() => {
+        registeredCell.closed = true;
+        registeredCell.fact = undefined;
+      });
+    }
+    const assertInspectionCurrent = () => {
+      signal.throwIfAborted();
+      assertCurrent();
+      if (cell.closed) {
+        throw new Error("Auth profile inspection scope closed");
+      }
+    };
+    assertInspectionCurrent();
+    const sourceKey = JSON.stringify([
+      databasePath,
+      agentId,
+      captured.ok && captured.value.admission.identity,
+    ]);
+    const fact = cell.fact;
+    if (fact?.sourceKey === sourceKey) {
+      if (
+        identity.key !== fact.identity.key ||
+        (fact.identity.birthtime !== undefined && identity.birthtime !== fact.identity.birthtime)
+      ) {
+        throw new Error("SQLite database file identity changed during inspection");
+      }
+      await assertDatabasePathIdentityAsync(databasePath, fact.identity);
+      assertInspectionCurrent();
+      return fact.rows;
+    }
+    await assertDatabasePathIdentityAsync(databasePath, identity);
+    assertInspectionCurrent();
+    const rows = await readRows();
+    await assertDatabasePathIdentityAsync(databasePath, identity);
+    assertInspectionCurrent();
+    if (!cell.fact && rows.store.status !== "unreadable" && rows.state.status !== "unreadable") {
+      cell.fact = { sourceKey, identity, rows: freezeJsonSnapshot(rows) };
+    }
+    return rows;
   };
   if (options.agentId === undefined) {
     try {
@@ -364,7 +416,7 @@ export async function prepareAgentAuthProfileRowsRead(options: {
         ? Promise.reject(new Error("Auth profile read owner closed"))
         : track(
             readOptions?.reuseInspection && !postgres && isArtifactPreservingStateRead("agent")
-              ? readRows(true)
+              ? readInspectionRows()
               : cachedReader.read(),
           ),
     track,

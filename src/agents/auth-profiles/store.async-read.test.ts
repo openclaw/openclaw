@@ -1,11 +1,13 @@
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import * as sqliteWorker from "../../infra/sqlite-readonly-worker.js";
-import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
 import { inspectDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -22,6 +24,7 @@ import * as migration from "./legacy-source-diagnostic.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import * as persistedStore from "./persisted.js";
+import { runtimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
 import { authProfileRuntimeMode } from "./runtime-scope.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
@@ -121,26 +124,29 @@ function writeInspectionStore(agentDir: string, store: AuthProfileStore) {
   return databasePath;
 }
 
-it("copies only the resolved inherited source once per inspection and reads fresh rows next time", async () => {
+it("reuses inherited rows without retaining their image or reader and reads fresh next scope", async () => {
   const { root, agentDir, env, load } = setup("inspection-reuse");
   vi.stubEnv("XDG_CACHE_HOME", root);
   vi.mocked(sqliteRead.prepareAgentAuthProfileRowsRead).mockRestore();
+  using preparation = vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead");
   const inheritedDir = path.join(root, "agents/main/agent");
   const otherDir = path.join(root, "agents/other/agent");
   const inheritedPath = writeInspectionStore(inheritedDir, customStore("custom:shared", "first"));
+  const alternateDir = path.join(root, "agents/alternate/agent");
+  const alternatePath = writeInspectionStore(alternateDir, customStore("custom:alternate"));
   const locals = [
-    writeInspectionStore(agentDir, customStore("custom:local")),
-    writeInspectionStore(otherDir, customStore("custom:local")),
+    writeInspectionStore(agentDir, customStore("custom:local", "worker")),
+    writeInspectionStore(otherDir, customStore("custom:other", "other")),
   ];
   noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" }, env);
   const captureSources = () =>
-    [inheritedPath, ...locals].flatMap((file) =>
+    [inheritedPath, alternatePath, ...locals].flatMap((file) =>
       ["", "-wal", "-shm", "-journal"].map((suffix) =>
         fs.existsSync(file + suffix) ? fs.readFileSync(file + suffix) : undefined,
       ),
     );
   using worker = vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorker");
-  const images: string[] = [];
+  using spawns = vi.spyOn(childProcess, "spawn");
   try {
     for (const value of ["first", "second"]) {
       if (value === "second") {
@@ -150,32 +156,124 @@ it("copies only the resolved inherited source once per inspection and reads fres
       worker.mockClear();
       await withArtifactPreservingStateReads(
         async () => {
-          for (const directory of [agentDir, otherDir]) {
-            expect((await load({ inheritedAuthDir: undefined }, directory)).profiles).toEqual({
+          for (const directory of [inheritedDir, agentDir, otherDir]) {
+            preparation.mockClear();
+            const loaded = await load({ inheritedAuthDir: undefined }, directory);
+            expect(loaded.profiles).toEqual({
               ...customStore("custom:shared", value).profiles,
-              ...customStore("custom:local").profiles,
+              ...(directory === agentDir ? customStore("custom:local", "worker").profiles : {}),
+              ...(directory === otherDir ? customStore("custom:other", "other").profiles : {}),
             });
+            loaded.profiles["custom:shared"] = customStore(
+              "custom:shared",
+              "caller-overlay",
+            ).profiles["custom:shared"]!;
+            if (process.platform === "linux") {
+              const deletedImages = spawns.mock.results.flatMap((result) => {
+                const pid = result.type === "return" ? result.value.pid : undefined;
+                if (pid === undefined) {
+                  return [];
+                }
+                try {
+                  return fs.readdirSync(`/proc/${pid}/fd`).flatMap((fd) => {
+                    try {
+                      const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+                      return target.startsWith(`${root}${path.sep}openclaw${path.sep}`) &&
+                        target.endsWith("/database.sqlite (deleted)")
+                        ? [target]
+                        : [];
+                    } catch (error) {
+                      if (hasErrnoCode(error, "ENOENT")) {
+                        return [];
+                      }
+                      throw error;
+                    }
+                  });
+                } catch (error) {
+                  if (hasErrnoCode(error, "ENOENT")) {
+                    return [];
+                  }
+                  throw error;
+                }
+              });
+              expect(deletedImages).toEqual([]);
+            }
+            for (const result of preparation.mock.results) {
+              await expect((await result.value).read()).rejects.toThrow("closed");
+            }
           }
+          const authCalls = worker.mock.calls.filter(([, options]) =>
+            ["auth-profile-rows"].includes(options.mode),
+          );
+          expect(authCalls[0]).toEqual([
+            inheritedPath,
+            expect.objectContaining({ mode: "auth-profile-rows" }),
+          ]);
+          expect(authCalls).toHaveLength(4);
+          expect((await load({ inheritedAuthDir: alternateDir }, agentDir)).profiles).toEqual({
+            ...customStore("custom:alternate").profiles,
+            ...customStore("custom:local", "worker").profiles,
+          });
+          expect((await load({ inheritedAuthDir: undefined }, agentDir)).profiles).toEqual({
+            ...customStore("custom:shared", value).profiles,
+            ...customStore("custom:local", "worker").profiles,
+          });
           expect(
             worker.mock.calls.filter(
               ([pathname, options]) =>
-                pathname === inheritedPath && ["sync", "auth-profile-rows"].includes(options.mode),
+                pathname === inheritedPath && ["auth-profile-rows"].includes(options.mode),
             ),
-          ).toHaveLength(1);
-          const image = getArtifactPreservingSqliteRead(inheritedPath);
-          expect(image).toBeDefined();
-          images.push(image!.canonicalPath);
-          for (const file of locals) {
-            expect(getArtifactPreservingSqliteRead(file)).toBeUndefined();
+          ).toHaveLength(2);
+          for (const file of [inheritedPath, alternatePath, ...locals]) {
+            expect(runtimeAuthProfileRowsCache.hasSource(file)).toBe(false);
           }
         },
         { agentDatabases: true },
       );
       expect(captureSources()).toEqual(originals);
-      expect(images.every((image) => !fs.existsSync(image))).toBe(true);
     }
-    expect(new Set(images).size).toBe(2);
   } finally {
+    await Promise.all(revokeAgentDatabaseResources({ rootPath: root }));
+  }
+});
+
+it("does not treat a canonical inherited cleanup failure as a recorded auth refusal", async () => {
+  const { root, agentDir, env, load } = setup("inspection-cleanup");
+  vi.stubEnv("XDG_CACHE_HOME", root);
+  vi.mocked(sqliteRead.prepareAgentAuthProfileRowsRead).mockRestore();
+  writeInspectionStore(agentDir, customStore("custom:local"));
+  const inheritedDir = path.join(root, "agents/main/agent");
+  const inheritedPath = writeInspectionStore(inheritedDir, customStore("custom:shared"));
+  const original = fs.readFileSync(inheritedPath);
+  recordAgentDatabaseAdmissions(
+    [
+      createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [inheritedPath],
+        reason: "Synthetic refused source.",
+      }),
+    ],
+    { env, source: "startup" },
+  );
+  const failure = new SqliteSnapshotCleanupError("synthetic worker cleanup failed");
+  const read = sqliteWorker.runSqliteReadOnlyWorker;
+  vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorker").mockImplementation(async (...args) => {
+    const value = await read(...args);
+    if (args[0] === inheritedPath && ["auth-profile-rows"].includes(args[1].mode)) {
+      throw failure;
+    }
+    return value;
+  });
+  try {
+    await expect(
+      withArtifactPreservingStateReads(() => load({ inheritedAuthDir: inheritedDir }), {
+        agentDatabases: true,
+      }),
+    ).rejects.toBe(failure);
+    expect(fs.readFileSync(inheritedPath)).toEqual(original);
+    expect(runtimeAuthProfileRowsCache.hasSource(inheritedPath)).toBe(false);
+  } finally {
+    recordAgentDatabaseAdmissions([], { env, source: "startup" });
     await Promise.all(revokeAgentDatabaseResources({ rootPath: root }));
   }
 });
