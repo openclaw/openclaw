@@ -267,7 +267,7 @@ export async function importMemoryHistorySource(params: {
           messages: [
             { role: "user", content: JSON.stringify({ source: source.reference, fragments }) },
           ],
-          outputSchema: HistoryLessons,
+          outputSchema: { ...HistoryLessons },
         });
         if (result.stopReason !== undefined && result.stopReason !== "stop") {
           throw new Error("History learning did not complete; no checkpoint was advanced.");

@@ -573,8 +573,8 @@ it("settles copied accepted history through the unchanged journal reader and kee
   )!;
   const detail = await f.runtime.client.call("record", f.access, { id: checkpoint.id });
   expect(
-    detail
-      .record!.body.trim()
+    detail.record?.body
+      ?.trim()
       .split("\n")
       .map((line) => line.split("\t").length),
   ).toEqual([4, 4]);
