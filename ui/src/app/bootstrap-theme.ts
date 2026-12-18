@@ -6,7 +6,12 @@ import { isThemeId, type ThemeId } from "../../../packages/gateway-protocol/src/
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import type { BootRecord } from "./boot-record.ts";
+import {
+  bootRecordOwner,
+  sameBootRecordOwner,
+  subscribeBootRecordChanges,
+  type BootThemeRecord,
+} from "./boot-record.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
 import { syncCustomThemeStyleTag } from "./custom-theme.ts";
@@ -94,8 +99,8 @@ function appearanceKey(settings: UiPreferences): string {
 export function createApplicationTheme(
   initialSettings: UiSettings,
   gateway: ApplicationGateway,
-  bootRecord?: BootRecord | null,
-): ApplicationTheme & { rejectBootRecord: () => void; dispose: () => void } {
+  bootRecord?: BootThemeRecord | null,
+): ApplicationTheme & { dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
   const nativeIOS = typeof window !== "undefined" && nativeEmbedHost()?.platform === "ios";
@@ -281,7 +286,39 @@ export function createApplicationTheme(
     typeof globalThis.addEventListener === "function"
       ? listen(globalThis, "storage", onStorage)
       : undefined;
-  const stopGateway = gateway.subscribe(() => {
+  const rejectBootTheme = () => {
+    if (bootTheme) {
+      bootTheme = undefined;
+      publish();
+    }
+  };
+  const bootConnectionRevision = gateway.connectionRevision;
+  const bootOwner = bootRecord ? bootRecordOwner(bootRecord) : undefined;
+  const stopBootRecord = bootRecord
+    ? subscribeBootRecordChanges(({ scope, replacement, retiredOwner }) => {
+        if (
+          (scope === undefined || scope === bootRecord.scope) &&
+          !sameBootRecordOwner(replacement, bootOwner) &&
+          (!retiredOwner || sameBootRecordOwner(retiredOwner, bootOwner))
+        ) {
+          rejectBootTheme();
+        }
+      })
+    : undefined;
+  const stopGateway = gateway.subscribe((snapshot) => {
+    if (
+      bootTheme &&
+      (gateway.connectionRevision !== bootConnectionRevision ||
+        snapshot.lastErrorAuthReason ||
+        (snapshot.lastErrorCode && snapshot.lastErrorCode !== "GATEWAY_BUSY") ||
+        (snapshot.phase === "connected" &&
+          (bootRecord?.recoveryScope
+            ? bootRecord.recoveryScope !== snapshot.hello?.auth?.recoveryScope
+            : snapshot.selfUser !== undefined &&
+              bootRecord?.profileId !== (snapshot.selfUser?.id ?? null))))
+    ) {
+      rejectBootTheme();
+    }
     void loadCatalog();
     if (settings.gatewayUrl !== gateway.connection.gatewayUrl) {
       refresh();
@@ -317,12 +354,6 @@ export function createApplicationTheme(
     get appliedPalette() {
       return appliedPalette;
     },
-    rejectBootRecord() {
-      if (bootTheme) {
-        bootTheme = undefined;
-        publish();
-      }
-    },
     recordServerSelection: listeners.publish,
     setMode(mode: ThemeMode) {
       patchSettings({ themeMode: mode });
@@ -335,6 +366,7 @@ export function createApplicationTheme(
     dispose() {
       disposed = true;
       catalog?.dispose();
+      stopBootRecord?.();
       stopPreferences();
       stopStorage?.();
       stopGateway();

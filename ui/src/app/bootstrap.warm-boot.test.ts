@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
 import { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult } from "../api/types.ts";
+import * as nodes from "../lib/nodes/index.ts";
 import { createPageState } from "../pages/chat/chat-state-page.ts";
 import { applyChatAgentOwnerTransition } from "../pages/chat/chat-state-refresh.ts";
 import { loadChatRoute } from "../pages/chat/route-loader.ts";
@@ -92,6 +93,54 @@ describe("warm boot profile validation", () => {
       expect(runtime.context.theme.appliedPalette?.catalogTheme?.id).toBe(
         admitted ? "user/saved" : undefined,
       );
+    },
+  );
+
+  it.each(["account mismatch", "record retirement"])(
+    "restores only the palette in a paired fresh tab and discards it on %s",
+    (reason) => {
+      window.history.replaceState({}, "", "/settings/appearance");
+      persistSessionToken(loadSettings().gatewayUrl, "");
+      vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue("test-token");
+      patchSettings({ theme: "user/saved", themeMode: "light" });
+      const palette = normalizeThemePalette("light", createThemePaletteFixture());
+      const record = seedBootRecord({
+        recoveryScope: "account-a",
+        themeDeviceCredential: "9d17676d",
+        theme: { id: "user/saved", palette: { light: palette, dark: palette } },
+      });
+      const fixture = createGatewayStoreTestStore();
+      vi.spyOn(gatewayStore, "createApplicationGateway").mockReturnValue(fixture.gateway);
+      const runtime = bootstrapApplication();
+      expect(runtime.warmBoot).toBe(false);
+      expect(runtime.context.offlineSessionDefaults).toBeNull();
+      expect(runtime.context.theme.appliedPalette?.catalogTheme?.id).toBe("user/saved");
+      fixture.gateway.connect();
+      const stop = vi.spyOn(fixture.gateway, "stop");
+      if (reason === "account mismatch") {
+        fixture.current().testOptions.onHello?.({
+          type: "hello-ok",
+          protocol: 1,
+          auth: {
+            role: "operator",
+            scopes: [],
+            method: "device-token",
+            recoveryScope: "account-b",
+          },
+        });
+        expect(localStorage.getItem(BOOT_RECORD_PREFIX + record.scope)).not.toBeNull();
+      } else {
+        localStorage.removeItem(BOOT_RECORD_PREFIX + record.scope);
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: BOOT_RECORD_PREFIX + record.scope,
+            oldValue: JSON.stringify(record),
+            newValue: null,
+          }),
+        );
+      }
+      expect(runtime.context.theme.appliedPalette?.catalogTheme).toBeUndefined();
+      expect(stop).not.toHaveBeenCalled();
     },
   );
 

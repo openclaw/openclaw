@@ -7,6 +7,7 @@ import {
   createThemePaletteFixture,
 } from "../../../test/helpers/theme-fixture.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
+import * as nodes from "../lib/nodes/index.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -16,6 +17,8 @@ import {
   clearBootRecords,
   persistBootRecord,
   readBootRecord,
+  readCredentialBootRecord,
+  readCredentialBootTheme,
   resolveBootRecordAuth,
   subscribeBootRecordChanges,
   type BootRecord,
@@ -129,103 +132,129 @@ describe("Control UI boot record", () => {
     },
   );
 
-  it("preserves boot write deadlines across row and Gateway updates and catalog changes", async () => {
-    patchSettings({ theme: "user/violet", themeMode: "light" });
-    const { gateway, current, scope } = createConnection();
-    let themeAvailable = true;
-    gateway.connect();
-    const client = current();
-    let groups: readonly BootRecord["groups"][number][] = [{ name: "Work", position: 0 }];
-    let sectionOrder: readonly string[] = ["category:Work", "ungrouped"];
-    client.request.mockImplementation(async (method) => {
-      switch (method) {
-        case "themes.list":
-          return {
-            themes: themeAvailable ? [{ id: "user/violet" }] : BUILTIN_THEMES,
-            theme: themeAvailable ? { id: "user/violet", source: "user" } : BUILTIN_THEMES[0],
-            current: {
-              id: themeAvailable ? "user/violet" : "claw",
-              mode: "light",
-              scope: "profile",
-              overrides: {},
-            },
-            definition: themeAvailable
-              ? createThemeDefinitionFixture({
-                  light: createThemePaletteFixture({ background: "#ffeecc" }),
-                })
-              : undefined,
-          };
-        case "agents.list":
-          return makeBootRoster();
-        case "sessions.groups.list":
-          return { groups, sectionOrder };
-        case "sessions.groups.update":
-          return { defaults: [{ name: "Work", cwd: "/work", worktree: true }] };
-        case "sessions.list":
-          return sessionsResult([{ key: "agent:main:main", kind: "direct", updatedAt: 1 }]);
-        default:
-          throw new Error(`Unexpected request: ${method}`);
+  it.each(["trusted-proxy", "token"])(
+    "preserves boot write deadlines and applied palettes with %s auth",
+    async (authMethod) => {
+      patchSettings({ theme: "user/violet", themeMode: "light" });
+      const { gateway, current, scope } = createConnection();
+      let themeAvailable = true;
+      const selectedCredential = () => (authMethod === "token" ? "test-token" : "");
+      gateway.connect({ token: selectedCredential() });
+      const client = current();
+      let groups: readonly BootRecord["groups"][number][] = [{ name: "Work", position: 0 }];
+      let sectionOrder: readonly string[] = ["category:Work", "ungrouped"];
+      client.request.mockImplementation(async (method) => {
+        switch (method) {
+          case "themes.list":
+            return {
+              themes: themeAvailable ? [{ id: "user/violet" }] : BUILTIN_THEMES,
+              theme: themeAvailable ? { id: "user/violet", source: "user" } : BUILTIN_THEMES[0],
+              current: {
+                id: themeAvailable ? "user/violet" : "claw",
+                mode: "light",
+                scope: "profile",
+                overrides: {},
+              },
+              definition: themeAvailable
+                ? createThemeDefinitionFixture({
+                    light: createThemePaletteFixture({ background: "#ffeecc" }),
+                  })
+                : undefined,
+            };
+          case "agents.list":
+            return makeBootRoster();
+          case "sessions.groups.list":
+            return { groups, sectionOrder };
+          case "sessions.groups.update":
+            return { defaults: [{ name: "Work", cwd: "/work", worktree: true }] };
+          case "sessions.list":
+            return sessionsResult([{ key: "agent:main:main", kind: "direct", updatedAt: 1 }]);
+          default:
+            throw new Error(`Unexpected request: ${method}`);
+        }
+      });
+      client.testOptions.onHello?.({
+        type: "hello-ok",
+        protocol: 1,
+        auth: {
+          role: "operator",
+          scopes: ["operator.read", "operator.write"],
+          method: authMethod,
+          deviceToken: "paired-token",
+          recoveryScope: "account-a",
+        },
+        features: {
+          methods: [
+            "agents.list",
+            "sessions.list",
+            "sessions.groups.list",
+            "sessions.groups.update",
+          ],
+        },
+        snapshot: {
+          presence: [{ ts: 0, instanceId: client.instanceId, user: { id: "profile-a" } }],
+        },
+      });
+      const agents = createAgentCapability(gateway);
+      const sessions = createTestSessionCapability(gateway);
+      await agents.ensureList();
+      await sessions.groupsLoad();
+      const theme = createApplicationTheme(loadSettings(), gateway);
+      const persistence = subscribeBootRecordPersistence(
+        { gateway, agents, sessions, theme },
+        null,
+      );
+      disposers.push(persistence.dispose, theme.dispose, sessions.dispose, () => agents.dispose());
+      await vi.dynamicImportSettled();
+
+      await sessions.refresh({ agentId: "main", force: true });
+      await vi.advanceTimersByTimeAsync(400);
+      gateway.setSessionKey("agent:main:other");
+      await sessions.refresh({ agentId: "main", force: true });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(readBootRecord(scope, selectedCredential)?.groups).toEqual(groups);
+
+      await sessions.groupsUpdate("Work", { cwd: "/work", worktree: true });
+      await settleWrite();
+      expect(readBootRecord(scope, selectedCredential)?.groups).toEqual([
+        { name: "Work", position: 0, cwd: "/work", worktree: true },
+      ]);
+
+      groups = sessions.state.groupSettings;
+      sectionOrder = sessions.state.sectionOrder;
+      const savedAt = readBootRecord(scope, selectedCredential)?.savedAt;
+      sessions.groupsInvalidate();
+      await sessions.groupsLoad();
+      await settleWrite();
+      expect(readBootRecord(scope, selectedCredential)?.savedAt).toBeGreaterThan(savedAt!);
+
+      sectionOrder = ["ungrouped", "category:Work"];
+      sessions.groupsInvalidate();
+      await sessions.groupsLoad();
+      await settleWrite();
+      expect(readBootRecord(scope, selectedCredential)?.sectionOrder).toEqual(sectionOrder);
+      expect(readBootRecord(scope, selectedCredential)?.theme).toMatchObject({
+        id: "user/violet",
+        palette: { light: { bg: "#ffeecc" } },
+      });
+      if (authMethod === "token") {
+        const pairedConnection = { ...gateway.connection, token: "" };
+        const device = vi
+          .spyOn(nodes, "loadCurrentDeviceAuthToken")
+          .mockReturnValue("paired-token");
+        expect(readCredentialBootRecord(pairedConnection)).toBeNull();
+        expect(readCredentialBootTheme(pairedConnection)?.theme?.id).toBe("user/violet");
+        expect(readCredentialBootTheme({ ...pairedConnection, token: "other-token" })).toBeNull();
+        device.mockReturnValue("other-device-token");
+        expect(readCredentialBootTheme(pairedConnection)).toBeNull();
       }
-    });
-    client.testOptions.onHello?.({
-      type: "hello-ok",
-      protocol: 1,
-      auth: {
-        role: "operator",
-        scopes: ["operator.read", "operator.write"],
-        method: "trusted-proxy",
-        recoveryScope: "account-a",
-      },
-      features: {
-        methods: ["agents.list", "sessions.list", "sessions.groups.list", "sessions.groups.update"],
-      },
-      snapshot: { presence: [{ ts: 0, instanceId: client.instanceId, user: { id: "profile-a" } }] },
-    });
-    const agents = createAgentCapability(gateway);
-    const sessions = createTestSessionCapability(gateway);
-    await agents.ensureList();
-    await sessions.groupsLoad();
-    const theme = createApplicationTheme(loadSettings(), gateway);
-    const persistence = subscribeBootRecordPersistence({ gateway, agents, sessions, theme }, null);
-    disposers.push(persistence.dispose, theme.dispose, sessions.dispose, () => agents.dispose());
-    await vi.dynamicImportSettled();
-
-    await sessions.refresh({ agentId: "main", force: true });
-    await vi.advanceTimersByTimeAsync(400);
-    gateway.setSessionKey("agent:main:other");
-    await sessions.refresh({ agentId: "main", force: true });
-    await vi.advanceTimersByTimeAsync(100);
-    expect(readBootRecord(scope, () => "")?.groups).toEqual(groups);
-
-    await sessions.groupsUpdate("Work", { cwd: "/work", worktree: true });
-    await settleWrite();
-    expect(readBootRecord(scope, () => "")?.groups).toEqual([
-      { name: "Work", position: 0, cwd: "/work", worktree: true },
-    ]);
-
-    groups = sessions.state.groupSettings;
-    sectionOrder = sessions.state.sectionOrder;
-    const savedAt = readBootRecord(scope, () => "")?.savedAt;
-    sessions.groupsInvalidate();
-    await sessions.groupsLoad();
-    await settleWrite();
-    expect(readBootRecord(scope, () => "")?.savedAt).toBeGreaterThan(savedAt!);
-
-    sectionOrder = ["ungrouped", "category:Work"];
-    sessions.groupsInvalidate();
-    await sessions.groupsLoad();
-    await settleWrite();
-    expect(readBootRecord(scope, () => "")?.sectionOrder).toEqual(sectionOrder);
-    expect(readBootRecord(scope, () => "")?.theme).toMatchObject({
-      id: "user/violet",
-      palette: { light: { bg: "#ffeecc" } },
-    });
-    themeAvailable = false;
-    client.testOptions.onEvent?.(createGatewayEvent("plugins.changed"));
-    await settleWrite();
-    expect(readBootRecord(scope, () => "")?.theme).toBeUndefined();
-    expect(theme.settings.theme).toBe("user/violet");
-  });
+      themeAvailable = false;
+      client.testOptions.onEvent?.(createGatewayEvent("plugins.changed"));
+      await settleWrite();
+      expect(readBootRecord(scope, selectedCredential)?.theme).toBeUndefined();
+      expect(theme.settings.theme).toBe("user/violet");
+    },
+  );
 
   it.each([
     ["invalid JSON", "{"],

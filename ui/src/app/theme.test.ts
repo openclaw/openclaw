@@ -135,6 +135,8 @@ const localCustom = {
 
 it.each([
   "paired",
+  "token-to-device",
+  "wrong-token-to-device",
   "wrong-credential",
   "wrong-selection",
   "unsafe-palette",
@@ -191,7 +193,10 @@ it.each([
           deviceId: "00",
           tokens: {
             operator: {
-              token: kind === "wrong-credential" ? "changed-token" : "test-token",
+              token:
+                kind === "wrong-credential" || kind === "wrong-token-to-device"
+                  ? "changed-token"
+                  : "test-token",
               role: "operator",
               scopes: ["operator.read"],
               updatedAtMs: 1,
@@ -203,7 +208,10 @@ it.each([
         `openclaw.control.bootRecord.v1:${scope}`,
         JSON.stringify(
           makeBootRecord(scope, {
-            authMethod: kind === "empty-token" ? "token" : "device-token",
+            authMethod:
+              kind === "empty-token" || kind.endsWith("token-to-device") ? "token" : "device-token",
+            recoveryScope: "account-a",
+            themeDeviceCredential: kind.endsWith("token-to-device") ? "9d17676d" : undefined,
             profileId: "viewer",
             theme: {
               id: "user/violet",
@@ -224,6 +232,7 @@ it.each([
   try {
     const eligible = [
       "paired",
+      "token-to-device",
       "single-mode",
       "empty-token",
       "empty-gateway",

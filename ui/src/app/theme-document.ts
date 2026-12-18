@@ -6,7 +6,7 @@ import {
 } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
-import { readCredentialBootRecord } from "./boot-record.ts";
+import { readCredentialBootTheme } from "./boot-record.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import {
   parseImportedCustomTheme,
@@ -109,7 +109,7 @@ export function restore(
       const saved =
         theme === "custom"
           ? undefined
-          : readCredentialBootRecord({
+          : readCredentialBootTheme({
               gatewayUrl,
               token,
               bootstrapToken: startup.bootstrapToken ?? "",

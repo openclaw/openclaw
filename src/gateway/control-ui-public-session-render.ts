@@ -368,7 +368,8 @@ ${openClawMascotStyles({
   phone: "@media(max-width:900px)",
 })}`;
 
-const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mix(in srgb,var(--accent) 11%,var(--bg));--reader-soft:color-mix(in srgb,var(--text) 4%,transparent);font-family:"Space Grotesk",-apple-system,system-ui,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.6;letter-spacing:-.01em}
+const PUBLIC_SESSION_READER_STYLES = `:root:not([data-theme-id]) .reader{--accent:#cd3535}
+.reader{--bubble:color-mix(in srgb,var(--accent) 11%,var(--bg));--reader-soft:color-mix(in srgb,var(--text) 4%,transparent);font-family:"Space Grotesk",-apple-system,system-ui,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.6;letter-spacing:-.01em}
 .reader .brand{display:inline-flex;color:var(--text-strong)}.reader .wordmark{display:block;width:auto;height:21px}
 .reader .button{gap:0;display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 12px;border:0;border-radius:calc(10px * var(--reader-radius));background:var(--reader-ghost);color:var(--text-strong);font-size:13px;font-weight:500;text-decoration:none;white-space:nowrap;transition:background .1s ease-out}.reader .button:hover{background:color-mix(in srgb,var(--text) 11%,transparent)}.reader .button.primary{background:var(--accent);color:#fff}.reader .button.primary:hover{background:color-mix(in srgb,var(--accent) 90%,#000)}
 .reader-link{color:var(--muted);font-size:13px;font-weight:500;text-decoration:none;border-radius:6px}.reader-link:hover{color:var(--text-strong)}

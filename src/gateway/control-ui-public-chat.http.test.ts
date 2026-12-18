@@ -201,6 +201,16 @@ describe("canonical anonymous HTTP entry", () => {
             expect(link?.getAttribute("href")).toBe("/control/themes/rose.css");
             expect(link?.getAttribute("blocking")).toBe("render");
           }
+          const readerElement = page.window.document.querySelector(".reader");
+          if (readerElement && condition !== "builtin") {
+            const accent =
+              page.window.getComputedStyle(readerElement).getPropertyValue("--accent").trim() ||
+              page.window
+                .getComputedStyle(page.window.document.documentElement)
+                .getPropertyValue("--accent")
+                .trim();
+            expect(accent).toBe(condition === "valid" ? palette.accent : "#cd3535");
+          }
           const style = page.window.document.getElementById("openclaw-custom-theme");
           if (condition === "valid") {
             expect(style?.textContent).toContain("--bg: #ffeecc;");

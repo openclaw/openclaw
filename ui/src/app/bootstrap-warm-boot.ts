@@ -156,9 +156,17 @@ export function subscribeBootRecordPersistence(
       sessions.groupsStatus() === "ready" &&
       gateway.snapshot.selfUser !== undefined
     ) {
+      const palette = theme.appliedPalette?.catalogTheme;
       const inputs: RecordInputs = {
         version: 2,
-        theme: theme.appliedPalette?.catalogTheme,
+        theme: palette,
+        themeDeviceCredential:
+          palette && auth.authMethod === "token"
+            ? resolveBootRecordAuth({
+                method: "device-token",
+                deviceToken: gateway.snapshot.hello?.auth?.deviceToken,
+              })?.credential
+            : undefined,
         recoveryScope: gateway.snapshot.client?.recoveryScopeReady
           ? gateway.snapshot.client.recoveryScope
           : gateway.snapshot.hello?.auth?.recoveryScope,
@@ -178,7 +186,8 @@ export function subscribeBootRecordPersistence(
         lastInputs.agents === inputs.agents &&
         lastInputs.groups === inputs.groups &&
         lastInputs.sectionOrder === inputs.sectionOrder &&
-        lastInputs.theme === inputs.theme
+        lastInputs.theme === inputs.theme &&
+        lastInputs.themeDeviceCredential === inputs.themeDeviceCredential
       ) {
         return;
       }

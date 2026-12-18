@@ -33,6 +33,7 @@ import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
 import { finishBootFrame } from "./boot-composer.ts";
+import { readCredentialBootTheme } from "./boot-record.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -152,6 +153,12 @@ export function bootstrapApplication(
   if (startsApplicationRouter && !firstRunDefaultLanding) {
     warmApplicationRouteModule(router, applicationLocation, basePath);
   }
+  const stopWarmBootConnection = ownsWarmBoot
+    ? subscribeWarmBootConnection(gateway, bootRecord, () => {
+        warmBoot = false;
+        finishBootFrame();
+      })
+    : undefined;
   const agents = createAgentCapability(gateway);
   const startupLifecycle = createStartupLifecycle();
   const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
@@ -224,14 +231,12 @@ export function bootstrapApplication(
       seedUserPreferences(snapshot.client, profileId, PROFILE_UI_PREFERENCE_KEYS, entries);
     }
   });
-  const theme = createApplicationTheme(settings, gateway, bootRecord);
-  const stopWarmBootConnection = ownsWarmBoot
-    ? subscribeWarmBootConnection(gateway, bootRecord, () => {
-        warmBoot = false;
-        theme.rejectBootRecord();
-        finishBootFrame();
-      })
-    : undefined;
+  const theme = createApplicationTheme(
+    settings,
+    gateway,
+    bootRecord ??
+      (ownsWarmBoot && !hasPendingGateway ? readCredentialBootTheme(gateway.connection) : null),
+  );
   const agentSelection = createAgentSelectionCapability(
     gateway,
     agents,

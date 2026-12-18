@@ -65,6 +65,34 @@ export function readCredentialBootRecord(
     : null;
 }
 
+export type BootThemeRecord = Pick<
+  BootRecord,
+  "scope" | "recoveryScope" | "profileId" | "authMethod" | "credential" | "theme"
+>;
+
+export function readCredentialBootTheme(
+  connection: Parameters<typeof readCredentialBootRecord>[0],
+): BootThemeRecord | null {
+  let record = readCredentialBootRecord(connection);
+  if (!record && !connection.token.trim() && !connection.bootstrapToken && !connection.password) {
+    const stored = readStoredBootRecord(gatewayCredentialScope(connection.gatewayUrl));
+    const credential = credentialFingerprint(loadCurrentDeviceAuthToken(connection.gatewayUrl));
+    if (
+      stored?.authMethod === "token" &&
+      stored.recoveryScope &&
+      credential &&
+      stored.themeDeviceCredential === credential
+    ) {
+      record = stored;
+    }
+  }
+  if (!record?.theme) {
+    return null;
+  }
+  const { scope, recoveryScope, profileId, authMethod, credential, theme } = record;
+  return { scope, recoveryScope, profileId, authMethod, credential, theme };
+}
+
 export type BootRecord = {
   version: 2;
   recoveryScope?: string;
@@ -77,6 +105,7 @@ export type BootRecord = {
   groups: SessionGroupSettings[];
   sectionOrder: string[];
   theme?: ThemePaletteSnapshot;
+  themeDeviceCredential?: string;
 };
 
 function notifyBootRecordChange(change: BootRecordChange): void {
@@ -177,7 +206,14 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
   try {
     const record: unknown = JSON.parse(raw);
     return isBootRecord(record) && record.scope === scope
-      ? { ...record, theme: parseThemePaletteSnapshot(record.theme) }
+      ? {
+          ...record,
+          theme: parseThemePaletteSnapshot(record.theme),
+          themeDeviceCredential:
+            typeof record.themeDeviceCredential === "string"
+              ? record.themeDeviceCredential
+              : undefined,
+        }
       : null;
   } catch {
     return null;
@@ -188,6 +224,22 @@ export function readBootRecord(
   scope: string,
   credentialForMethod: (method: string) => string | null | undefined,
 ): BootRecord | null {
+  const record = readStoredBootRecord(scope);
+  if (record) {
+    try {
+      const credential = credentialForMethod(record.authMethod);
+      const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
+        record.authMethod,
+      )
+        ? credential === ""
+        : record.credential === credentialFingerprint(credential);
+      return matchesCredentialSelection ? record : null;
+    } catch {}
+  }
+  return null;
+}
+
+function readStoredBootRecord(scope: string): BootRecord | null {
   const storage = getSafeLocalStorage();
   const key = BOOT_RECORD_PREFIX + scope;
   try {
@@ -197,17 +249,7 @@ export function readBootRecord(
     }
     const record = parseBootRecord(json, scope);
     if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE) {
-      try {
-        const credential = credentialForMethod(record.authMethod);
-        const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
-          record.authMethod,
-        )
-          ? credential === ""
-          : record.credential === credentialFingerprint(credential);
-        return matchesCredentialSelection ? record : null;
-      } catch {
-        return null;
-      }
+      return record;
     }
   } catch {}
   try {
@@ -339,7 +381,12 @@ function flushBootRecord(): void {
     };
     let json = JSON.stringify({ ...record, agents });
     if (record.theme && new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
-      json = JSON.stringify({ ...record, agents, theme: undefined });
+      json = JSON.stringify({
+        ...record,
+        agents,
+        theme: undefined,
+        themeDeviceCredential: undefined,
+      });
     }
     if (new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
