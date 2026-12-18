@@ -238,57 +238,58 @@ describe("direct provider context handoff", () => {
     ).rejects.toThrow(/Record audio/);
   });
 
-  it("reserves audio for the current recording before reading older clips", async () => {
-    const wav = Buffer.from(
-      "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
-      "hex",
-    );
-    const readFile = vi.fn(async () => wav);
-    const clip = (name: string, sizeBytes?: number) => ({
-      role: "user" as const,
-      timestamp: 1,
-      content: "",
-      __openclaw: {
-        media: [
-          {
-            nativeAudio: true as const,
-            contentType: "audio/wav",
-            path: `/workspace/${name}.wav`,
-            sizeBytes,
-            audioCaption: "display-only",
-          },
-        ],
-      },
-    });
-    const context = {
-      messages: [clip("old", MAX_AUDIO_BYTES), clip("recent"), clip("current", wav.length)],
-    };
-    const { messages } = await materializeProviderContext({
-      context,
-      workspaceDir: "/workspace",
-      supportsNativeAudio: true,
-      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
-    });
-    const audio = { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" };
-    expect(messages.map((m) => m.content)).toEqual([
-      [text("(audio omitted: recording history limit reached)")],
-      [audio],
-      [audio],
-    ]);
-    expect(readFile).toHaveBeenCalledTimes(2);
-    expect(readFile).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ filePath: "/workspace/current.wav" }),
-    );
-    expect(readFile).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        filePath: "/workspace/recent.wav",
-        maxBytes: MAX_AUDIO_BYTES - wav.length,
-      }),
-    );
-    expect(JSON.stringify(messages)).not.toContain("display-only");
-  });
+  it.each([false, true])(
+    "reserves audio for the current recording before reading older clips (shared message: %s)",
+    async (shared) => {
+      const wav = Buffer.from(
+        "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+        "hex",
+      );
+      const readFile = vi.fn(async () => wav);
+      const fact = (name: string, sizeBytes?: number): MediaFact => ({
+        nativeAudio: true,
+        contentType: "audio/wav",
+        path: `/workspace/${name}.wav`,
+        sizeBytes,
+        audioCaption: "display-only",
+      });
+      const clip = (...media: MediaFact[]) => ({
+        role: "user" as const,
+        timestamp: 1,
+        content: "",
+        __openclaw: { media },
+      });
+      const remaining = MAX_AUDIO_BYTES - wav.length;
+      const history = shared
+        ? [clip(fact("old", remaining), fact("recent", remaining))]
+        : [clip(fact("old", MAX_AUDIO_BYTES)), clip(fact("recent"))];
+      const context = { messages: [...history, clip(fact("current", wav.length))] };
+      const { messages } = await materializeProviderContext({
+        context,
+        workspaceDir: "/workspace",
+        supportsNativeAudio: true,
+        sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      });
+      const audio = { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" };
+      const omitted = text("(audio omitted: recording history limit reached)");
+      expect(messages.map((m) => m.content)).toEqual(
+        shared ? [[omitted, audio], [audio]] : [[omitted], [audio], [audio]],
+      );
+      expect(readFile).toHaveBeenCalledTimes(2);
+      expect(readFile).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ filePath: "/workspace/current.wav" }),
+      );
+      expect(readFile).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          filePath: "/workspace/recent.wav",
+          maxBytes: MAX_AUDIO_BYTES - wav.length,
+        }),
+      );
+      expect(JSON.stringify(messages)).not.toContain("display-only");
+    },
+  );
 
   it("applies one aggregate byte budget to persisted videos before reading", async () => {
     const readFile = vi.fn(async () => MP4);

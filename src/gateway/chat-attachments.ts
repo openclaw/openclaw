@@ -1,6 +1,11 @@
 import { MIMEType } from "node:util";
 import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
-import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, type MediaKind } from "@openclaw/media-core/constants";
+import {
+  isNativeAudioMime,
+  MAX_AUDIO_BYTES,
+  MAX_IMAGE_BYTES,
+  type MediaKind,
+} from "@openclaw/media-core/constants";
 import {
   extensionForMime,
   getFileExtension,
@@ -409,6 +414,9 @@ export async function parseMessageWithAttachments(
       );
       const { sizeBytes, mime: finalMime } = prepared;
       if (att.type === "native-audio") {
+        if (!isNativeAudioMime(prepared.byteMime)) {
+          throw new Error("Recordings must be WAV or MP3 audio.");
+        }
         remainingRecordingBytes -= sizeBytes;
       }
       if (

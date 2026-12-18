@@ -745,13 +745,22 @@ async function materializePromptMediaMessages(
           imagesByFact.set(factIndex, [...(imagesByFact.get(factIndex) ?? []), image]);
         }
       });
+      const recordings: ModelInputContent[] = [];
+      if (options.provider && nativeAudio) {
+        for (let i = resolvedMedia.length - 1; i >= 0; i--) {
+          const fact = resolvedMedia[i];
+          if (fact?.nativeAudio) {
+            recordings.push(
+              await materializeAudioFact(fact, options, audioBudget, index === activeUserIndex),
+            );
+          }
+        }
+      }
       for (const [factIndex, fact] of resolvedMedia.entries()) {
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
         } else if (options.provider && fact.nativeAudio) {
-          projected.push(
-            await materializeAudioFact(fact, options, audioBudget, index === activeUserIndex),
-          );
+          projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
           projected.push(
             options.provider

@@ -159,6 +159,37 @@ it.each([
   },
 );
 
+it("rejects a recording identified only by its filename and MIME hint", async () => {
+  await withOpenClawTestState({ label: "invalid-recording" }, async (state) => {
+    const params = attachmentParams("invalid-recording", "clip.wav", Buffer.from("a"));
+    assert(params.attachments[0]);
+    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+    const { result, respond } = await prepareAttachmentFixture({
+      params,
+      session: { cfg: attachmentConfig(state) },
+      abortCleanup: () => {},
+      context: {
+        logGateway: createSubsystemLogger("test/native-audio"),
+        loadGatewayModelCatalog: async () => [
+          {
+            id: "fixture",
+            provider: "fixture",
+            name: "fixture",
+            api: "openai-responses",
+            input: ["text", "audio"],
+          },
+        ],
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringMatching(/WAV or MP3/) }),
+    );
+  });
+});
+
 it.each([[17], [9, 8]])(
   "rejects 17 MiB of recordings at admission (%s MiB first)",
   async (first, second = 0) => {
