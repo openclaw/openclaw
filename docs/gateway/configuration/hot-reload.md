@@ -318,8 +318,9 @@ no-action prefix.
 
 Changes to `channels.defaults`, `channels.modelByChannel`, `commands`,
 `accessGroups`, `tts`, `surfaces`, `acp.stream`, and `diagnostics.flags` refresh
-loaded channel runtimes that capture those policies. Manually stopped accounts
-stay stopped, and the Gateway keeps running.
+loaded channel runtimes that capture those policies. Discord reads `channels.modelByChannel`
+for each new turn, so changing only those mappings does not reconnect Discord.
+Manually stopped accounts stay stopped, and the Gateway keeps running.
 
 [Inbound debounce settings](/concepts/messages#inbound-debouncing) apply at the
 next inbound admission without reconnecting supported channels.
