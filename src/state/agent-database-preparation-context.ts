@@ -94,6 +94,7 @@ export function waitForAgentInputAdmission(
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     owner?: AgentDatabasePreparation;
+    allowRecoveryReentry?: boolean;
   },
 ): Promise<void> | undefined {
   const owner = options.owner ?? preparation.getStore()?.();
@@ -105,6 +106,9 @@ export function waitForAgentInputAdmission(
   );
   const signal = signals.length ? AbortSignal.any(signals) : undefined;
   const recovering = (selected: string) => {
+    if (options.allowRecoveryReentry === false) {
+      return false;
+    }
     const recovery = inputRecovery.getStore();
     return (
       recovery?.active &&

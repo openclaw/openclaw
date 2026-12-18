@@ -9,6 +9,7 @@ import {
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { waitForAgentInputAdmission } from "../../../state/agent-database-preparation-context.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
@@ -400,10 +401,14 @@ export class SubagentLifecycleController {
     const requesterAgentId = resolveRecordedRequester(entry);
     const resolve =
       getGatewayContextResolver(entry) ?? getGatewayContextResolver(this.options.runs);
-    return requesterAgentId
-      ? resolve?.()?.agentDatabaseStartup?.waitForAgentPreparation(requesterAgentId, {
-          forInput: true,
+    const owner = resolve?.()?.agentDatabaseStartup;
+    return requesterAgentId && owner
+      ? waitForAgentInputAdmission(requesterAgentId, {
+          cfg: this.options.getRuntimeConfig(),
+          storePath: entry.requesterStorePath,
           sessionKey: entry.requesterSessionKey,
+          owner,
+          allowRecoveryReentry: false,
         })
       : undefined;
   }

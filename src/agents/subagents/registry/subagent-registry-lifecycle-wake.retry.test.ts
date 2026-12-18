@@ -13,6 +13,9 @@ import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-req
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { withSessionControllerOwner } from "../../../sessions/session-controller.context.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
+import { withAgentInputRecovery } from "../../../state/agent-database-preparation-context.js";
+import { createAgentDatabaseStartupObservation } from "../../../state/agent-database-startup-observation.js";
+import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
 import type { OpenClawStateWorkerOperations } from "../../../state/openclaw-state-worker-contract.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import type { DomainScope } from "../../../state/openclaw-state-worker-store.types.js";
@@ -138,6 +141,60 @@ describe("requester settle retry lifetime", () => {
         expect(storedWake(input)).toBeUndefined();
       } finally {
         release.resolve();
+        await running;
+        driver.controller.clearRuntimeState();
+      }
+    });
+  });
+
+  it("keeps a shared-store requester completion pending until physical-owner recovery", async () => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const input = armRequesterWake(records());
+      const storePath = path.join(path.dirname(database.path), "shared-requesters.sqlite");
+      const sessionKey = "agent:ops:main";
+      const cfg = { agents: { entries: { main: {}, ops: {} } }, session: { store: storePath } };
+      openOpenClawAgentDatabase({ agentId: "main", path: storePath });
+      await upsertSessionEntryCore(
+        { agentId: "ops", defaultAgentId: "main", sessionKey, storePath },
+        { sessionId: "shared-requester", updatedAt: Date.now() },
+      );
+      Object.assign(input.subagent, {
+        requesterAgentId: "ops",
+        requesterSessionKey: sessionKey,
+        requesterStorePath: storePath,
+      });
+      const driver = seedDriver(database, input);
+      driver.controller.options.getRuntimeConfig = () => cfg;
+      const recovered = createDeferred();
+      const waiting = createDeferred();
+      const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
+      owner.registerInputRecovery("main", {
+        sessions: new Map([[sessionKey, recovered.promise]]),
+        completion: recovered.promise,
+        prioritize: () => waiting.resolve(),
+      });
+      const context = createContext([], () => cfg);
+      context.agentDatabaseStartup = owner;
+      bindGatewayContextResolver(currentCompletionRun(input), () => context);
+      driver.wake.mockImplementation(async (params) => {
+        await params.completeBatch([params.settledEntry], 1, { delivered: true, path: "direct" });
+        return true;
+      });
+      const running = withAgentInputRecovery(owner, "main", () => driver.run());
+      try {
+        await awaitGateBeforeSettlement(
+          waiting.promise,
+          running,
+          "Shared-store completion settled before requester recovery",
+        );
+        expect(storedWake(input)).toBeDefined();
+        expect(driver.wake).not.toHaveBeenCalled();
+        recovered.resolve();
+        await running;
+        expect(storedWake(input)).toBeUndefined();
+        expect(driver.wake).toHaveBeenCalledOnce();
+      } finally {
+        recovered.resolve();
         await running;
         driver.controller.clearRuntimeState();
       }
