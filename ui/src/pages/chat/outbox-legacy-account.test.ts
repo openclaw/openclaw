@@ -263,7 +263,7 @@ it("keeps legacy run IDs and admitted inline facts readable after the queue sett
       captured.scope.agentId,
       true,
     ),
-  ).toBe(true);
+  ).toBe("committed");
   const reopened = fixture().host;
   expect(loadChatComposerState(reopened, reopened.sessionKey).snapshot?.queue ?? []).toEqual([]);
   expect(readStoredFacts()).toEqual({ [scopeKey]: expected, [otherKey]: ["other-rich"] });

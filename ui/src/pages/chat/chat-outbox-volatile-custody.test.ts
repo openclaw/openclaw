@@ -424,7 +424,7 @@ it.each([
           [{ expected: saved.queue[0]!, next: null }],
           saved.agentId,
         ),
-      ).toBe(true);
+      ).toBe("committed");
     } else {
       expect(removeQueuedMessage(peer, original.id, { discard: true })).toBe("removed");
     }

@@ -523,15 +523,11 @@ class ChatOutboxGatewayOwner {
     const changed =
       durable.attachmentPayload?.key !== next.attachmentPayload?.key ||
       durable.attachmentStorageError !== next.attachmentStorageError;
-    let written = false;
-    let committed = false;
     if (changed) {
       const committedItem = { ...durable, ...update };
       const key = storedChatOutboxScopeKey(scope);
       const live = this.live.get(key)?.get(source.id);
       const rebase = () => {
-        // Notifications may replace the input; record the payload handoff before they run.
-        committed = true;
         // Storage notification reads live receipts synchronously; rebase only the still-owned one.
         if (live && this.live.get(key)?.get(source.id) === live) {
           live.item = { ...live.item, ...update };
@@ -540,38 +536,22 @@ class ChatOutboxGatewayOwner {
           }
         }
       };
-      if (
-        !updateStoredChatComposerQueueItems(
-          host,
-          scope.sessionKey,
-          [{ expected: durable, next: committedItem }],
-          scope.agentId,
-          undefined,
-          {
-            beforeNotify: rebase,
-            afterCommit: () => {
-              written = true;
-            },
-          },
-        )
-      ) {
-        if (committed) return "superseded";
-        if (written) return "unverified";
-        const retained = this.durable(host, source.id)?.queue.find((item) => item.id === source.id);
-        // A concurrent edit rejects the old copy; unchanged custody means the write itself failed.
-        return retained &&
-          sameQueuedDeliveryVersion(retained, durable) &&
-          samePayloadInput(source, retained, update)
-          ? "storage-failed"
-          : null;
+      const outcome = updateStoredChatComposerQueueItems(
+        host,
+        scope.sessionKey,
+        [{ expected: durable, next: committedItem }],
+        scope.agentId,
+        undefined,
+        rebase,
+      );
+      if (outcome !== "committed") {
+        return outcome === "failed" ? "storage-failed" : outcome === "stale" ? null : outcome;
       }
     }
     const latest = this.locate(host, source.id);
     return latest && samePayloadInput(source, latest.item, update)
       ? this.keep(host, latest.scope, { ...latest.item, ...update })
-      : committed
-        ? "superseded"
-        : null;
+      : "superseded";
   }
 
   update(
@@ -600,7 +580,7 @@ class ChatOutboxGatewayOwner {
         outboxScope.sessionKey,
         durableRows.map(({ item, next }) => ({ expected: item, next })),
         outboxScope.agentId,
-      );
+      ) === "committed";
     for (const { item, scope, next } of durableRows) {
       const live = next.sendState === "sending" || next.sendState === "executing-command";
       if (applied) {
@@ -669,13 +649,13 @@ class ChatOutboxGatewayOwner {
         live.owner !== host &&
         !(local && durable && LIVE_VERSION_KEYS.every((key) => local[key] === durable[key]))) ||
       (located?.durable &&
-        !updateStoredChatComposerQueueItems(
+        updateStoredChatComposerQueueItems(
           host,
           located.scope.sessionKey,
           [{ expected: located.item, next: null }],
           located.scope.agentId,
           options?.discard ? true : undefined,
-        ))
+        ) !== "committed")
     ) {
       this.syncHost(host);
       return null;

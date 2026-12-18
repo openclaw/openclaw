@@ -1372,7 +1372,7 @@ describe("sidebar attention source publication", () => {
       updateStoredChatComposerQueueItems(host, host.sessionKey, [
         { expected: storedRow!, next: null },
       ]),
-    ).toBe(true);
+    ).toBe("committed");
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
   });
 });

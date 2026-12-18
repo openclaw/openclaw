@@ -234,7 +234,7 @@ it.each(["reference", "metadata", "destination", "input"] as const)(
           [{ expected: item, next: captured }],
           item.agentId,
         ),
-      ).toBe(true);
+      ).toBe("committed");
     }
     const ready = await prepareOutboxPayload(host, captured);
     if (ready.status !== "ready") {
@@ -268,7 +268,7 @@ it.each(["reference", "metadata", "destination", "input"] as const)(
         [{ expected: captured, next: replaced }],
         item.agentId,
       ),
-    ).toBe(true);
+    ).toBe("committed");
     expect(owner.adoptPayload(host, captured, ready.update)).toBeNull();
   },
 );
@@ -329,9 +329,9 @@ it("does not invoke the payload commit hook after a failed version check", async
         [{ expected: { ...item, text: "Stale" }, next: item }],
         scope.agentId,
         undefined,
-        { beforeNotify: committed },
+        committed,
       ),
-    ).toBe(false);
+    ).toBe("stale");
     expect(committed).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
   } finally {
@@ -351,13 +351,11 @@ it("still publishes a committed payload write if its pre-notify hook fails", asy
         [{ expected: item, next: { ...item, sendAttempts: 1 } }],
         scope.agentId,
         undefined,
-        {
-          beforeNotify: () => {
-            throw new Error("Synthetic hook failure");
-          },
+        () => {
+          throw new Error("Synthetic hook failure");
         },
       ),
-    ).toBe(false);
+    ).toBe("unverified");
     expect(notify).toHaveBeenCalledOnce();
   } finally {
     stop();
@@ -384,9 +382,9 @@ it("does not rebase receipts when the payload write cannot be read back", async 
         [{ expected: item, next: { ...item, sendAttempts: 1 } }],
         scope.agentId,
         undefined,
-        { beforeNotify: committed },
+        committed,
       ),
-    ).toBe(false);
+    ).toBe("superseded");
     expect(committed).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledOnce();
   } finally {
@@ -408,7 +406,7 @@ it("retains post-notification verification when a listener replaces the committe
           [{ expected: next, next: { ...next, text: "Listener replacement" } }],
           scope.agentId,
         ),
-      ).toBe(true);
+      ).toBe("committed");
     }
   });
   try {
@@ -419,9 +417,9 @@ it("retains post-notification verification when a listener replaces the committe
         [{ expected: item, next }],
         scope.agentId,
         undefined,
-        { beforeNotify: () => {} },
+        () => {},
       ),
-    ).toBe(false);
+    ).toBe("superseded");
     expect(changed).toBe(true);
   } finally {
     stop();
@@ -469,7 +467,7 @@ it("keeps a replacement made during payload adoption distinct from a storage fai
         [{ expected: current, next: { ...current, text: "Replacement input" } }],
         scope.agentId,
       ),
-    ).toBe(true);
+    ).toBe("committed");
   });
   try {
     expect(owner.adoptPayload(host, item, ready.update)).toBe("superseded");
@@ -479,7 +477,7 @@ it("keeps a replacement made during payload adoption distinct from a storage fai
   }
 });
 
-it.each(["notification", "verification", "unavailable"])(
+it.each(["notification", "verification", "unavailable", "final-verification"])(
   "keeps newly adopted payload bytes after a %s interruption",
   async (interruption) => {
     const host = makeChatHost({
@@ -500,9 +498,15 @@ it.each(["notification", "verification", "unavailable"])(
     const stored = expectDefined(owner.locate(host, item.id)?.item, "admitted input");
     const source = owner.keep(host, admission.scope, { ...stored, attachments: item.attachments });
     let changed = false;
+    let breakFinalRead = () => {};
     const stop = subscribeStoredChatOutboxChanges(() => {
+      if (interruption === "final-verification") {
+        breakFinalRead();
+        return;
+      }
+      if (interruption !== "notification") return;
       const current = owner.locate(host, item.id)?.item;
-      if (interruption !== "notification" || changed || !current?.attachmentPayload) return;
+      if (changed || !current?.attachmentPayload) return;
       changed = true;
       expect(
         updateStoredChatComposerQueueItems(
@@ -511,7 +515,7 @@ it.each(["notification", "verification", "unavailable"])(
           [{ expected: current, next: { ...current, text: "Replacement input" } }],
           admission.scope.agentId,
         ),
-      ).toBe(true);
+      ).toBe("committed");
     });
     let releaseReads = () => {};
     if (interruption !== "notification") {
@@ -519,16 +523,19 @@ it.each(["notification", "verification", "unavailable"])(
       const set = sessionStorage.setItem.bind(sessionStorage);
       const get = sessionStorage.getItem.bind(sessionStorage);
       let failRead = false;
+      breakFinalRead = () => {
+        failRead = true;
+      };
       releaseReads = () => {
         failRead = false;
       };
       vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
         set(target, value);
-        if (target === key) failRead = true;
+        if (target === key && interruption !== "final-verification") failRead = true;
       });
       vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
         if (target === key && failRead) {
-          if (interruption === "verification") failRead = false;
+          if (interruption !== "unavailable") failRead = false;
           throw new Error("Synthetic verification read failure");
         }
         return get(target);

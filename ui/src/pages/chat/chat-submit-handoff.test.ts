@@ -394,7 +394,7 @@ describe("chat submission handoff", () => {
           [{ expected: queued, next: replacement }],
           queued.agentId,
         ),
-      ).toBe(true);
+      ).toBe("committed");
     });
 
     expect(accepted).toBe(true);

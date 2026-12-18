@@ -371,7 +371,7 @@ describe("chat attachment terminal retirement", () => {
             ],
             item.agentId,
           ),
-        ).toBe(true);
+        ).toBe("committed");
       }
       if (handoff === "new-run") {
         adoptStartedChatRun(visible, "newer-run", Date.now());

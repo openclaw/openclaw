@@ -1647,6 +1647,6 @@ it("rejects stale removal of a conflicting-agent row", () => {
       outbox.agentId,
       true,
     ),
-  ).toBe(false);
+  ).toBe("stale");
   expect(sessionStorage.getItem(target.key)).toBe(before);
 });

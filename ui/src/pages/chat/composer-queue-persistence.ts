@@ -199,10 +199,10 @@ export function updateStoredChatComposerQueueItems(
   updates: readonly { expected: ChatQueueItem; next: ChatQueueItem | null }[],
   agentId?: string,
   discardRejected?: true,
-  lifecycle?: { beforeNotify?: () => void; afterCommit?: () => void },
-): boolean {
+  beforeNotify?: () => void,
+): "committed" | "superseded" | "stale" | "failed" | "unverified" {
   if (updates.length === 0) {
-    return true;
+    return "committed";
   }
   const storage = getSafeSessionStorage();
   if (
@@ -210,8 +210,9 @@ export function updateStoredChatComposerQueueItems(
     !sessionKey.trim() ||
     updates.some(({ expected, next }) => (next ? expected.id !== next.id : !expected.id.trim()))
   ) {
-    return false;
+    return "failed";
   }
+  let written = false;
   try {
     const target = storageTargetForComposer(state);
     const store = readStore(storage, target);
@@ -232,7 +233,7 @@ export function updateStoredChatComposerQueueItems(
         index < 0 ||
         !queueItemVersionMatches(nextQueue[index]!, expected, scope, next === null)
       ) {
-        return false;
+        return "stale";
       }
       if (next === null) {
         const row = nextQueue[index]!;
@@ -245,14 +246,14 @@ export function updateStoredChatComposerQueueItems(
       } else {
         const serializedNext = serializeQueueItemForScope(next, scope);
         if (!serializedNext) {
-          return false;
+          return "failed";
         }
         nextQueue[index] = serializedNext;
       }
       changed = true;
     }
     if (!changed) {
-      return true;
+      return "committed";
     }
     const isPersisted = () => {
       const persistedQueue = readStore(storage, target).sessions[storeSessionKey]?.queue ?? [];
@@ -268,22 +269,27 @@ export function updateStoredChatComposerQueueItems(
       });
     };
     writeStoredComposerSession(store, storeSessionKey, session, nextQueue);
-    writeStore(storage, target, store, { afterCommit: lifecycle?.afterCommit });
+    writeStore(storage, target, store, {
+      afterCommit: () => {
+        written = true;
+      },
+    });
     // Payload custody must rebase live receipts after a verified commit, before synchronous readers.
-    if (lifecycle?.beforeNotify) {
+    if (beforeNotify) {
       try {
         if (!isPersisted()) {
-          return false;
+          return "superseded";
         }
-        lifecycle.beforeNotify();
+        beforeNotify();
       } finally {
         notifyStoredChatOutboxChanges();
       }
     } else {
       notifyStoredChatOutboxChanges();
     }
-    return isPersisted();
+    return isPersisted() ? "committed" : "superseded";
   } catch {
-    return false;
+    // Accepted Storage writes keep their payload custody even when a later read fails.
+    return written ? "unverified" : "failed";
   }
 }
