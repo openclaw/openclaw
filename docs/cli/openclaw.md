@@ -257,8 +257,10 @@ the history write fails after the role committed, the role change still
 succeeds and the Gateway logs a warning, so a missing entry does not prove the
 role is unchanged. Check `users.list` for the current role.
 
-Set `logging.audit.profileChanges` to `true` to include committed Gateway
-display-name changes, including clears. This is off by default and requires
+To include committed Gateway display-name changes, including clears, set
+[`logging.audit.profileChanges`](/gateway/config-observability#audit) to `true`.
+On `2026.12.15`, leave this key out so `openclaw config validate` passes.
+This option is off by default and requires
 `logging.audit.enabled`. Entries identify the affected profile and, when
 known, the authenticated requester profile. Neither the old nor new name is
 stored. Unchanged and refused edits are not recorded. Recording is best

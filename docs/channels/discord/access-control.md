@@ -28,6 +28,8 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
 
     **Allow DMs from linked Gateway roles**
 
+    `dmAllowRoles` requires a build newer than stable `2026.12.15` and beta `2026.12.18-beta.1`. If `openclaw config validate` rejects the key, remove it and keep using pairing or an explicit `allowFrom` list.
+
     To let maintainers connect without individual pairing approvals, configure Discord browser sign-in and set the roles on the **specific bot account**. Use Gateway role names, not Discord server roles.
 
     | Account key | Type | Default | Effect |

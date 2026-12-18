@@ -20,7 +20,6 @@ For the full key index and the other top-level config domains, see [Configuratio
       enabled: true,
       executionIdentity: false,
       messages: "off", // off | direct | all
-      profileChanges: false,
     },
   },
 }
@@ -59,6 +58,8 @@ and coverage limits.
   [admin-only change history](/cli/openclaw#change-history) (default: `false`).
   Requires `enabled: true`. Records contain the affected profile ID and the
   authenticated requester profile ID when known, never the old or new name.
+  Available in `2026.12.18-beta.1`. On `2026.12.15`, omit `profileChanges`
+  even when set to `false`. Check your configuration with `openclaw config validate`.
 
 A root-level `audit` block is retired; the current path is `logging.audit`.
 The root config object is strict, so an old top-level `audit` block is rejected.
