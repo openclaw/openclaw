@@ -2288,6 +2288,7 @@
                           "tools/browser/profiles",
                           "tools/browser/existing-session",
                           "tools/browser/configuration",
+                          "tools/browser/chromium-browsers",
                           "tools/browser/remote",
                           "tools/browser/lightweight",
                           "tools/browser/agent-tools",
@@ -3109,6 +3110,7 @@
                     "pages": [
                       "cli/approvals",
                       "cli/browser",
+                      "cli/browser-files-state-debugging",
                       "cli/cron",
                       "cli/connect",
                       "cli/devices",
