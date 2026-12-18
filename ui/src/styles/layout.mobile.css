@@ -43,6 +43,7 @@
 
 @media (max-width: 768px),
   (max-width: 900px) and (orientation: portrait),
+  (max-width: 900px) and (not (pointer: coarse)),
   (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) {
     &,
