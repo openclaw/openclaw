@@ -152,6 +152,29 @@ summary path.
 
 The selector is the safest value to pass back to `show` or `path`.
 
+## Tool parameters
+
+The `transcripts` tool schema is a closed object (`additionalProperties: false`):
+an unknown field name is rejected rather than ignored. Besides `action`, the
+parameters below are all optional.
+
+- `title`: a human label for the capture, used by `start` and `import`.
+- `providerId`, `accountId`, `guildId`, `channelId`, `meetingUrl`: the source
+  locator for `start` and `import`. `providerId` defaults to `manual-transcript`
+  when omitted; `meetingUrl` is kept only as its origin and path (query strings
+  and fragments are stripped). These identify which provider account, guild,
+  channel, or meeting the transcript belongs to and gate source ownership and
+  authorization. `status` echoes the resolved locator back.
+- `transcript`, `speakerLabel`: for `import` only — the transcript text to store
+  (required by `import`) and an optional speaker label passed to the importing
+  provider.
+- `offset`: for `list` only — continue from `details.nextOffset`.
+- `sessionId`: the raw ID, accepted by `start`/`import` and as the legacy address
+  for `stop`/`summarize`/`show`. `selector` is the exact dated capture address
+  for `stop`/`summarize`/`show` only; other actions reject it. Supply one of
+  `selector` or `sessionId`, never both.
+- `limit`: for `list`, 1–50, default 20.
+
 ## Tool selectors
 
 ### Reading notes from any session
