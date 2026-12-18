@@ -579,19 +579,35 @@ describe("searchSessionTranscripts", () => {
           expect(firstContent).toBeUndefined();
         }
       }
-      statements.length = 0;
-      await searchSessionTranscriptsFiltered(
-        { agentId: "main", env: env(), query: "needle", sessionKeys, limit: 3 },
-        { agentId: "main", env: env() },
-        {
-          consumeInput() {},
-          notify() {},
-          async request(keys) {
-            return { input: Array.isArray(keys) ? keys.map(() => true) : [], consumed() {} };
+      const batches: number[] = [];
+      const filtered = (allow: boolean, order?: SessionTranscriptSearchParams["order"]) =>
+        searchSessionTranscriptsFiltered(
+          { agentId: "main", env: env(), query: "needle", sessionKeys, limit: 3, order },
+          { agentId: "main", env: env() },
+          {
+            consumeInput() {},
+            notify() {},
+            async request(keys) {
+              if (!Array.isArray(keys)) {
+                throw new Error("Expected a batch of session keys");
+              }
+              batches.push(keys.length);
+              return { input: keys.map(() => allow), consumed() {} };
+            },
           },
-        },
-        () => {},
-      );
+          () => {},
+        );
+
+      statements.length = 0;
+      expect(await filtered(false)).toMatchObject({ hits: [], truncated: false });
+      expect(statements).toHaveLength(0);
+      expect(batches[0]).toBe(4);
+      expect(batches.length).toBeLessThan(10);
+      expect(batches.reduce((sum, size) => sum + size, 0)).toBe(160);
+
+      const allowed = await filtered(true);
+      expect(allowed.hits).toHaveLength(3);
+      expect(allowed.truncated).toBe(true);
       const { db, query, bindings } = statements[0]!;
       let snippets = 0;
       db.function("count_filtered_snippet", (value) => {
@@ -608,9 +624,49 @@ describe("searchSessionTranscripts", () => {
         cursor.return?.();
       }
       expect(snippets).toBe(4);
+
+      const recent = await filtered(true, "recent");
+      expect(recent).toEqual(
+        searchSessionTranscriptsReadOnlySync({
+          agentId: "main",
+          env: env(),
+          query: "needle",
+          sessionKeys,
+          limit: 3,
+          order: "recent",
+        }),
+      );
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("reads the last authorized snippet from the same snapshot as its match", async () => {
+    await appendUserMessage("snapshot", "agent:main:snapshot", "original needle");
+    const options = { agentId: "main", env: env() };
+    const params = { ...options, query: "needle" };
+    const before = searchSessionTranscriptsReadOnlySync(params);
+    expect(before.hits[0]?.snippet).toBe("original needle");
+    using writer = new DatabaseSync(openOpenClawAgentDatabase(options).path);
+    const result = await searchSessionTranscriptsFiltered(
+      params,
+      options,
+      {
+        consumeInput() {},
+        notify() {},
+        async request(keys) {
+          expect(keys).toEqual(["agent:main:snapshot"]);
+          writer.exec(
+            "UPDATE session_transcript_fts SET text = 'new needle' WHERE session_id = 'snapshot'",
+          );
+          return { input: [true], consumed() {} };
+        },
+      },
+      () => {},
+    );
+
+    expect(result).toEqual(before);
+    expect(searchSessionTranscriptsReadOnlySync(params).hits[0]?.snippet).toBe("new needle");
   });
 
   it("hides dirty search rows after their transcript is gone while preserving other sessions", async () => {
