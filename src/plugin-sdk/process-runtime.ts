@@ -8,7 +8,7 @@ export {
 } from "../infra/node-runtime-executable.js";
 export { resolveLaunchableNodePath } from "../infra/stable-node-path.js";
 export { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
-export { splitCommandArgs } from "../utils/shell-argv.js";
+export { splitCommandArgs, splitShellArgs } from "../utils/shell-argv.js";
 export {
   type CommandOptions,
   resolveCommandEnv,

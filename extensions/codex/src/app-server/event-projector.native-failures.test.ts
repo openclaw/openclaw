@@ -260,6 +260,11 @@ it.each([
     null,
   ],
   ["the non-login POSIX wrapper and an empty aggregate", `/bin/sh -c '${searchScript}'`, ""],
+  [
+    "the POSIX wrapper with a shlex-joined apostrophe pattern",
+    `/bin/bash -lc 'rg -n "don'"'"'t" JOBS.md'`,
+    null,
+  ],
 ])(
   "settles a single plain no-match search through %s as a completed search",
   async (_label, script, out) => {

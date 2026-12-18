@@ -1627,6 +1627,72 @@ describe("runCodexAppServerSideQuestion", () => {
     expect(JSON.stringify(toolEvents)).not.toContain("sensitive side-thread query");
   });
 
+  it("keeps streamed output on a failed side-thread search diagnostic", async () => {
+    const client = createPendingClient();
+    const { events: diagnosticEvents, stop: unsubscribeDiagnostics } = captureDiagnostics();
+    const baseRequest = client.request.getMockImplementation()!;
+    client.request.mockImplementation(async (method: string, requestParams?: unknown) => {
+      if (method === "turn/start") {
+        setTimeout(() => {
+          const item = {
+            type: "commandExecution",
+            id: "native-stream-1",
+            command: `/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`,
+            cwd: "/tmp/workspace",
+            processId: null,
+            source: "agent",
+            status: "inProgress",
+            commandActions: [],
+            aggregatedOutput: null,
+            exitCode: null,
+            durationMs: null,
+          };
+          emitItem(client, "started", item);
+          client.emit({
+            method: "item/commandExecution/outputDelta",
+            params: {
+              ...codexTestTurnIds("side-thread"),
+              itemId: item.id,
+              delta: "JOBS.md:4:silent\n",
+            },
+          });
+          emitItem(client, "completed", {
+            ...item,
+            status: "failed",
+            exitCode: 1,
+            durationMs: 7,
+          });
+          client.emit(turnCompleted("side-thread", "turn-1", "Native tool answer."));
+        }, 0);
+        return turnStartResult("turn-1");
+      }
+      return baseRequest(method, requestParams);
+    });
+    acquireClient.mockResolvedValue(client);
+
+    try {
+      await runSide({
+        agentId: "side-agent",
+        sessionKey: "agent:side-agent:main",
+        opts: { runId: "run-side-streamed-tool" },
+      });
+      await flushDiagnosticEvents();
+    } finally {
+      unsubscribeDiagnostics();
+    }
+
+    const toolEvents = diagnosticEvents.filter(
+      (event) =>
+        event.type.startsWith("tool.execution.") &&
+        "toolCallId" in event &&
+        event.toolCallId === "native-stream-1",
+    );
+    expect(toolEvents.map((event) => event.type)).toEqual([
+      "tool.execution.started",
+      "tool.execution.error",
+    ]);
+  });
+
   it.each(["wiki_status", "autoreview"])(
     "classifies active %s as timed out when side completion expires",
     async (toolName) => {

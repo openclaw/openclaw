@@ -1,3 +1,4 @@
+import { splitShellArgs } from "openclaw/plugin-sdk/process-runtime";
 import { readStringField as readItemString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexThreadItem } from "./protocol.js";
 
@@ -80,15 +81,34 @@ export function unknownItemStatus(item: CodexThreadItem): string | undefined {
   return status === undefined || itemStatuses.has(status) ? undefined : status;
 }
 
-const CODEX_SHELL_SCRIPT =
-  /^[\t ]*(?:[^\s'"]*\/)?(?:bash|sh|zsh)[\t ]+(?:-lc|-c)[\t ]+(?:'([^'\r\n]*)'|"([^"\r\n]*)")[\t ]*$/u;
-const PLAIN_SEARCH_SCRIPT =
-  /^[\t ]*(?:[^\s'"|&;<>()`$\\]*\/)?(?:rg|grep)(?:[\t ]+(?:'[^'\r\n]*'|"[^"$`\\\r\n]*"|[^\s'"|&;<>()`$\\]+))*[\t ]*$/u;
+function executableName(token: string): string {
+  return token.slice(token.lastIndexOf("/") + 1);
+}
+
+function isPlainSearchArgv(argv: string[] | null): boolean {
+  if (!argv || argv.length < 2) {
+    return false;
+  }
+  const executable = executableName(argv[0] ?? "");
+  return executable === "rg" || executable === "grep";
+}
 
 function isPlainSearchCommand(command: string): boolean {
-  const wrapped = CODEX_SHELL_SCRIPT.exec(command);
-  const script = wrapped ? (wrapped[1] ?? wrapped[2] ?? "") : command;
-  return PLAIN_SEARCH_SCRIPT.test(script);
+  const outer = splitShellArgs(command);
+  if (!outer || outer.length === 0) {
+    return false;
+  }
+  const executable = executableName(outer[0] ?? "");
+  if (
+    (executable === "bash" || executable === "sh" || executable === "zsh") &&
+    (outer[1] === "-lc" || outer[1] === "-c")
+  ) {
+    if (outer.length !== 3) {
+      return false;
+    }
+    return isPlainSearchArgv(splitShellArgs(outer[2] ?? "", { rejectShellSyntax: true }));
+  }
+  return isPlainSearchArgv(splitShellArgs(command, { rejectShellSyntax: true }));
 }
 
 function hasReportedOutput(output: unknown): boolean {

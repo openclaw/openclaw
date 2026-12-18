@@ -663,6 +663,9 @@ resolving their own inherited Git configuration and environment filtering.
 
 `process-runtime` exports `createBoundedLineFramer` for bounded LF-delimited byte
 streams. It preserves incomplete lines and leaves CR handling to the consumer.
+`splitShellArgs` decodes one shell-syntax argument list and can reject unquoted shell
+control operators and globs, for adapters that must classify a quoted command without
+executing it.
 `stripGatewayAllocatorEnv` removes `MALLOC_CONF` and jemalloc `LD_PRELOAD`
 entries in place from a caller-owned child environment. Copy inherited values
 first; never pass `process.env`. Other preload libraries remain available.
