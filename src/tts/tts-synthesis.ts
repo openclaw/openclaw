@@ -5,6 +5,7 @@ import { transcodeAudioBuffer } from "../media/audio-transcode.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { truncateUtf16Safe } from "../utils.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
@@ -204,7 +205,17 @@ async function synthesizeSpeechInternal(
         });
       const signal = params.signal;
       return await (signal
-        ? withCommandProcessScope(() => runWithTrackedCancellation(signal, run), signal)
+        ? withCommandProcessScope(async () => {
+            const work = new AsyncWorkScope();
+            try {
+              return await work.track(() => runWithTrackedCancellation(signal, run));
+            } finally {
+              await AsyncWorkScope.runWhenAllIdle(
+                () => [work],
+                () => work.drain(),
+              );
+            }
+          }, signal)
         : run());
     },
   );
