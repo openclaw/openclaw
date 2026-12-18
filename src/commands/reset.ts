@@ -82,22 +82,37 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   const dryRun = Boolean(opts.dryRun);
   const previewPlan =
     dryRun && scope !== "config" ? await resolveCleanupPlanForDryRun(runtime) : undefined;
+  const retainedAgentPaths = new Set<string>();
   let skipped: IncompatibleOpenClawDatabase[] = [];
   if (scope === "config+creds+sessions") {
     const { preflightOpenClawDatabaseSchemas } =
       await import("../state/openclaw-database-preflight.js");
     const env = previewPlan?.env ?? process.env;
+    const configuredAgentDatabaseCandidatePaths = resolveConfiguredAgentDatabaseCandidatePaths(
+      previewPlan?.cfg ?? (await readSourceConfigBestEffort()),
+      { env },
+    );
+    for (const candidate of configuredAgentDatabaseCandidatePaths) {
+      retainedAgentPaths.add(candidate);
+    }
     const schemas = await preflightOpenClawDatabaseSchemas(
       {
         env,
         preserveSourceArtifacts: true,
-        configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
-          previewPlan?.cfg ?? (await readSourceConfigBestEffort()),
-          { env },
-        ),
+        configuredAgentDatabaseCandidatePaths,
+        onRegisteredAgentDatabases(targets) {
+          for (const target of targets) {
+            retainedAgentPaths.add(target.path);
+          }
+        },
       },
       "runtime",
     );
+    for (const refusal of schemas.agentRefusals ?? []) {
+      for (const candidate of refusal.paths) {
+        retainedAgentPaths.add(candidate);
+      }
+    }
     skipped = schemas.incompatible;
   }
   const confirmPartial = skipped.length > 0 && !dryRun && !opts.allowPartial;
@@ -160,6 +175,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
       failed = !(await removeConfigCredentialsAndSessions(cleanupPlan, runtime, {
         dryRun,
         skipped,
+        retainedAgentPaths,
       }));
     } catch (error) {
       runtime.error(error instanceof Error ? error.message : String(error));

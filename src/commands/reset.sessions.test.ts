@@ -452,6 +452,52 @@ describe("reset canonical sessions", () => {
       }),
   );
 
+  it.each(["workspace", "active", "retired", "-wal", "-shm", "-journal"])(
+    "refuses overlapping credentials before clearing any history: %s",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const root = state.path("project");
+        const workspace = path.join(root, "work");
+        await fs.mkdir(workspace, { recursive: true });
+        await state.writeConfig({
+          agents: {
+            entries: { main: { workspace: kind === "workspace" ? workspace : state.workspaceDir } },
+          },
+        });
+        const main = sessionScope(state);
+        const retired = sessionScope(state, "retired");
+        for (const scope of [main, retired]) {
+          await seedTranscript(scope, scope.agentId);
+          await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+        }
+        const oauth =
+          kind === "active"
+            ? path.dirname(main.storePath)
+            : kind === "retired"
+              ? path.dirname(retired.storePath)
+              : root;
+        const marker = path.join(workspace, kind.startsWith("-") ? `old.sqlite${kind}` : "notes");
+        await fs.writeFile(marker, "keep");
+        const config = await fs.readFile(state.configPath, "utf8");
+        await withEnvAsync({ OPENCLAW_OAUTH_DIR: oauth }, async () => {
+          for (const dryRun of [true, false]) {
+            const { runtime, error, log } = silentRuntime();
+            await expect(reset(runtime, dryRun)).rejects.toMatchObject({
+              name: "ExitError",
+              code: 1,
+            });
+            expect(error).toHaveBeenCalledWith(expect.stringContaining("OPENCLAW_OAUTH_DIR"));
+            expect(log.mock.calls.flat().join("\n")).not.toContain("remove session history");
+            await expectFileText(marker, "keep");
+            await expectFileText(state.configPath, config);
+            for (const scope of [main, retired]) {
+              expect(loadSessionEntry(scope)?.sessionId).toBe(scope.agentId);
+            }
+          }
+        });
+      }),
+  );
+
   it("refuses to remove an OAuth directory that contains the active state lock", () =>
     withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
       const marker = await state.writeText("fixture", "keep state");
@@ -461,7 +507,7 @@ describe("reset canonical sessions", () => {
       });
       expect(error).toHaveBeenCalledWith(expect.stringContaining("contains an active state lock"));
       await expectFileText(marker, "keep state");
-      await expectMissing(state.configPath);
+      await fs.access(state.configPath);
     }));
 
   it("preserves a colliding archive's history while resetting other agents and independent paths", () =>
