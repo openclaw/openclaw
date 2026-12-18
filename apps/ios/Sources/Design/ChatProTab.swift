@@ -59,7 +59,8 @@ struct ChatProTab: View {
             let id = UUID()
             self.sideChatRequest = id
             let request = ChatSideChat.request(
-                target: target, running: row.hasActiveRun == true || model.isSending,
+                target: target,
+                running: row.hasActiveRun == true || model.isSending,
                 incognito: row.isIncognitoSession)
             Task { @MainActor in
                 defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
