@@ -191,6 +191,7 @@ try {
     expect(restored.stderr).toContain("reused local compiler outputs");
     expect(restored.value).toEqual(first.value);
     expect(restored.sourceDependencies).toEqual(first.sourceDependencies);
+    let baseline = restored;
     for (const [changed, bytes, expected] of [
       [
         locale,
@@ -237,9 +238,9 @@ try {
         context,
         {
           version: 1,
-          projects: { fixture: { modules: [first.output], files: { [owner.file]: [0] } } },
+          projects: { fixture: { modules: [baseline.output], files: { [owner.file]: [0] } } },
         },
-        first.sourceDependencies,
+        baseline.sourceDependencies,
       );
       expect(observations.invocations[0]?.files[0]?.dependencies).toEqual(
         expect.arrayContaining([sql, catalog, locale]),
@@ -262,6 +263,7 @@ try {
       expect(updated.inputs[path.join(root, changed)]).toBe(
         createHash("sha256").update(bytes).digest("hex"),
       );
+      baseline = updated;
     }
   });
 }, 60_000);
