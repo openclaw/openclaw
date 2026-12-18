@@ -20,6 +20,7 @@ import {
   activityRowIdentity,
   reconcileSessionActivityRead,
   withActiveSessions,
+  withMissingActiveSessions,
   sessionActivityLocation,
   timeFilterDays,
   type SessionActivityFilters,
@@ -171,12 +172,18 @@ export function createSessionActivity(notify: () => void) {
   }
 
   function needsSummary(row: GatewaySessionRow): boolean {
+    if (row.activitySummary?.canEnsure !== true) {
+      return false;
+    }
+    const stale = row.activitySummary.state === "stale";
+    if (!stale && !summaryRetries.size) {
+      return false;
+    }
+    if (stale && !summaryAttempts.size) {
+      return true;
+    }
     const key = summaryRowKey(row);
-    return (
-      row.activitySummary?.canEnsure === true &&
-      (summaryRetries.has(key) || row.activitySummary.state === "stale") &&
-      summaryAttempts.get(key) !== summaryRevision(row)
-    );
+    return (stale || summaryRetries.has(key)) && summaryAttempts.get(key) !== summaryRevision(row);
   }
 
   async function ensureSummaries(): Promise<void> {
@@ -189,18 +196,20 @@ export function createSessionActivity(notify: () => void) {
       eventRefresh.schedule();
       return;
     }
-    const visible = new Set(
-      currentResult.sessions
-        .filter((row) => row.activitySummary?.canEnsure === true)
-        .map(summaryRowKey),
-    );
-    for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
-      if (!visible.has(key)) {
-        summaryAttempts.delete(key);
-        summaryRetries.delete(key);
+    if (summaryAttempts.size || summaryRetries.size) {
+      const visible = new Set(
+        currentResult.sessions
+          .filter((row) => row.activitySummary?.canEnsure === true)
+          .map(summaryRowKey),
+      );
+      for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
+        if (!visible.has(key)) {
+          summaryAttempts.delete(key);
+          summaryRetries.delete(key);
+        }
       }
     }
-    const candidates = currentResult.sessions.filter((row) => needsSummary(row));
+    const candidates = currentResult.sessions.filter(needsSummary);
     if (candidates.length === 0) {
       return;
     }
@@ -392,12 +401,19 @@ export function createSessionActivity(notify: () => void) {
     runningLimit = active.hasMore
       ? { total: active.totalCount ?? active.sessions.length }
       : undefined;
-    const kept = currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)));
+    const kept = unconfirmed.size
+      ? currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)))
+      : currentResult.sessions;
     const merged = withActiveSessions({ ...currentResult, sessions: kept }, active);
-    const held = new Set(kept.map(activityRowIdentity));
-    runningExtras = new Set(
-      merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
-    );
+    if (merged.sessions === kept) {
+      runningExtras = new Set();
+    } else {
+      // withActiveSessions preserves row references until reconciliation.
+      const held = new Set(kept);
+      runningExtras = new Set(
+        merged.sessions.filter((row) => !held.has(row)).map(activityRowIdentity),
+      );
+    }
     currentResult = reconcileSessionActivityRead(merged, currentResult, historyRows, revision);
   }
 
@@ -590,21 +606,25 @@ export function createSessionActivity(notify: () => void) {
         resolvedPersonId = result.involvingProfileId;
         historySettled = true;
         runningOnly = false;
-        const listed = new Set(result.sessions.map(activityRowIdentity));
+        let listed: Set<string> | undefined;
         // Accepted running rows outside the period stay until Running confirms they ended,
         // through a reconnect too; a sharing or identity change starts over.
         const carried =
           sameQuery && reason !== "authority"
-            ? (currentResult?.sessions ?? []).filter(
-                (row) => isSessionWorking(row) && !listed.has(activityRowIdentity(row)),
-              )
+            ? (currentResult?.sessions ?? []).filter((row) => {
+                if (!isSessionWorking(row)) {
+                  return false;
+                }
+                listed ??= new Set(result.sessions.map(activityRowIdentity));
+                return !listed.has(activityRowIdentity(row));
+              })
             : [];
         if (reason !== "refresh") {
           runningLimit = undefined;
         }
         runningExtras = new Set(carried.map(activityRowIdentity));
         currentResult = reconcileSessionActivityRead(
-          withActiveSessions(result, { ...result, sessions: carried }),
+          withMissingActiveSessions(result, carried),
           currentResult,
           historyRows,
           readRevision,

@@ -51,6 +51,7 @@ function selectionRefs(value: SessionEntrySelection | SessionListFilteredEntries
 }
 
 export type SessionListPartitionStore = {
+  readonly sharedPageWindows?: boolean;
   get(key: object): SessionListFilteredEntries | undefined;
   set(key: object, value: SessionListFilteredEntries): unknown;
   delete(key: object): boolean;
@@ -69,6 +70,12 @@ class SelectionPartitions implements SessionListPartitionStore {
   private readonly tracked = new Set<TrackedSelectionPartition>();
   refs = 0;
   entryRefs = 0;
+
+  readonly sharedPageWindows: boolean;
+
+  constructor(sharedPageWindows = false) {
+    this.sharedPageWindows = sharedPageWindows;
+  }
 
   get size() {
     return this.tracked.size;
@@ -197,6 +204,7 @@ export type SessionListView = {
   bytes: number;
   historyRefs: number;
   encodedBytes?: number;
+  sharedEncodingBytes?: number;
   rows?: GatewaySessionRow[];
   rowHistory?: SessionRowGeneration[];
   conditional?: boolean;
@@ -208,6 +216,8 @@ export type SessionListView = {
   activityExpiresAt?: number;
   invited?: boolean;
   partitions?: SelectionPartitions;
+  partitionKey?: string;
+  partitionsAt?: number;
 };
 
 function hasRowBaseline(view: SessionListView): boolean {
@@ -217,6 +227,7 @@ function hasRowBaseline(view: SessionListView): boolean {
 export class SessionListViewCache {
   private readonly lists = new Map<string, SessionListView>();
   private readonly selections = new Set<SessionListView>();
+  private readonly partitionOwners = new Map<string, SessionListView>();
   private readonly rowViews = new Map<string, Set<SessionListView>>();
   private rowEncodings = new WeakMap<
     GatewaySessionRow,
@@ -273,7 +284,20 @@ export class SessionListViewCache {
   }
 
   partitions(view: SessionListView) {
-    return (view.partitions ??= new SelectionPartitions());
+    return (view.partitions ??= new SelectionPartitions(view.partitionKey !== undefined));
+  }
+
+  partitionOwner(view: SessionListView, key: string) {
+    const owner = this.partitionOwners.get(key);
+    if (owner) {
+      return this.get(owner.key);
+    }
+    if (this.lists.get(view.key) === view) {
+      view.partitions = undefined;
+      view.partitionKey = key;
+      this.partitionOwners.set(key, view);
+    }
+    return view;
   }
 
   retireRows(view: SessionListView) {
@@ -286,6 +310,7 @@ export class SessionListViewCache {
     }
     view.rows = undefined;
     view.encodedBytes = 0;
+    view.sharedEncodingBytes = undefined;
     this.update(view);
   }
 
@@ -306,6 +331,7 @@ export class SessionListViewCache {
       this.retainRows(view, view.rows);
     }
     view.rows = rows;
+    view.sharedEncodingBytes = sharedBytes;
     view.rowKeys = retained ? new Set() : undefined;
     view.encodedBytes =
       (retained ? this.retainRowEncodings(rows, view.rowKeys!, extraRowEncodingBytes) : 0) +
@@ -318,6 +344,26 @@ export class SessionListViewCache {
       }
       views.add(view);
     }
+    this.update(view);
+  }
+
+  accountSharedRows(
+    view: SessionListView,
+    rows: readonly GatewaySessionRow[],
+    extraBytes: (row: GatewaySessionRow) => number,
+    sharedBytes: number,
+  ) {
+    if (this.lists.get(view.key) !== view) {
+      return;
+    }
+    for (const row of rows) {
+      const encoding = this.rowEncodings.get(row);
+      if (encoding) {
+        this.updateRowEncoding(row, encoding, extraBytes);
+      }
+    }
+    view.encodedBytes = (view.encodedBytes ?? 0) + sharedBytes - (view.sharedEncodingBytes ?? 0);
+    view.sharedEncodingBytes = sharedBytes;
     this.update(view);
   }
 
@@ -349,15 +395,23 @@ export class SessionListViewCache {
         encoding = { refs: 1, bytes: sessionRowEncodingBytes(row), extraBytes: 0, factBytes: 0 };
         this.rowEncodings.set(row, encoding);
       }
-      encoding.factBytes = extraBytes?.(row) ?? encoding.factBytes;
-      const extra = encoding.factBytes + sessionRowEncodingBytes(row) - encoding.bytes;
-      const added = extra - encoding.extraBytes;
-      this.bytes += added;
-      retainedBytes += added;
-      encoding.extraBytes = extra;
+      this.updateRowEncoding(row, encoding, extraBytes);
       bytes += encoding.bytes;
     }
     return bytes;
+  }
+
+  private updateRowEncoding(
+    row: GatewaySessionRow,
+    encoding: { bytes: number; factBytes: number; extraBytes: number },
+    extraBytes?: (row: GatewaySessionRow) => number,
+  ) {
+    encoding.factBytes = extraBytes?.(row) ?? encoding.factBytes;
+    const extra = encoding.factBytes + sessionRowEncodingBytes(row) - encoding.bytes;
+    const added = extra - encoding.extraBytes;
+    this.bytes += added;
+    retainedBytes += added;
+    encoding.extraBytes = extra;
   }
 
   private releaseRowEncodings(rows: GatewaySessionRow[]) {
@@ -414,7 +468,7 @@ export class SessionListViewCache {
     const refs = rowRefs + entryRefs;
     const bytes =
       1024 +
-      view.key.length * 2 +
+      (view.key.length + (view.partitionKey?.length ?? 0)) * 2 +
       rowRefs * 8 +
       (view.rowKeys?.size ?? 0) * 96 +
       pairRefs * 8 +
@@ -485,6 +539,9 @@ export class SessionListViewCache {
     }
     this.lists.delete(view.key);
     this.selections.delete(view);
+    if (view.partitionKey !== undefined) {
+      this.partitionOwners.delete(view.partitionKey);
+    }
     this.bytes -= view.bytes;
     retainedBytes -= view.bytes;
     retainedRefs -= view.refs;
@@ -501,6 +558,7 @@ export class SessionListViewCache {
     this.refs = 0;
     this.lists.clear();
     this.selections.clear();
+    this.partitionOwners.clear();
     this.rowViews.clear();
     this.rowEncodings = new WeakMap();
     scheduleRetentionReport();

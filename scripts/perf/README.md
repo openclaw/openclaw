@@ -1,5 +1,23 @@
 # Team-shaped synthetic state
 
+## Revisit a retired measurement
+
+For an old investigation, use the revision that ran the experiment. Some
+drivers extract source text or load internal modules that have since changed.
+With the full repository history, set `driver` to the repo-relative path from
+the original write-up. These commands show the last archived copy and find
+the commit that added it.
+
+```sh
+snapshot=2a02ff261d67d23225137c6e732fd62fa61c63cb
+git show "$snapshot:$driver"
+git log -1 --diff-filter=A --format=%H "$snapshot" -- "$driver"
+```
+
+For a replay, use an isolated checkout of the recorded experiment revision
+with its matching dependencies, inputs and flags. The introduction commit is
+a starting point when the write-up omits the revision.
+
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit
@@ -3224,7 +3242,8 @@ not establish btrfs I/O behavior.
 
 For either account mode, add `--entry src/entry.ts --github-options-observe` to
 record handler, admission, shared identity, native token lookup, credential
-verification, target discovery, receipt-read, and response-serialization durations in
+verification, target discovery, receipt-read, receipt child-session listing
+(`receipt-children`), and response-serialization durations in
 `dashboardRpc.githubObservation.stages`. A benchmark-only loader wraps the source
 owners and refuses missing source shapes; production imports remain unchanged.
 The nested `session-preparation` stage covers options admission's session reader,
@@ -4372,7 +4391,7 @@ rerun without this flag for timing and allocation measurements.
 
 The driver preserves explicit synthetic agent and plugin entries in the fixture's
 `openclaw.json`, including plugin config payloads, while selecting the loopback
-model and disabling memory dreaming. Use the same generated fleet on both sides
+model. Use the same generated fleet on both sides
 and retain its plugin paths under the owned fixture. `configShape` records the
 effective agent count, plugin-entry count, and serialized config bytes. Never
 populate this fixture from operator config or credentials.

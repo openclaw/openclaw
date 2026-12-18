@@ -12,7 +12,7 @@ import {
   type QaEvidenceSummaryJson,
 } from "../../../../extensions/qa-lab/test-api.js";
 import { gatewayStatusCommand } from "../../../../src/commands/gateway-status.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { startGatewayServer } from "../../../../src/gateway/server.js";
 import { snapshotGatewayStartupEnv } from "../../../../src/gateway/test-helpers.env.js";
 import { formatErrorMessage } from "../../../../src/infra/errors.js";
@@ -602,7 +602,6 @@ export async function runGatewaySshTunnels(
       },
       async () => {
         clearRuntimeConfigSnapshot();
-        clearConfigCache();
         gateway = await startGatewayServer(gatewayPort, {
           auth: { mode: "token", token: TEST_TOKEN },
           bind: "loopback",
@@ -705,7 +704,6 @@ export async function runGatewaySshTunnels(
     await gateway?.close({ reason: "Gateway SSH tunnel QA complete" }).catch(() => {});
     await sshd?.stop().catch(() => {});
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     await fs.rm(root, { force: true, recursive: true });
   }
 }

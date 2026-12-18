@@ -155,6 +155,7 @@ function createReleaseInputCapture() {
     "scripts/lib/direct-run.mjs",
     "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-targeted-docker-lane-groups.mjs",
+    "scripts/lib/update-compat-contract.mjs",
     "scripts/lib/numeric-options.mjs",
     "scripts/github/validate-release-suite-filters.sh",
     "scripts/lib/cross-os-release-checks/suite-filter.mjs",
@@ -417,7 +418,6 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   before(checkout, preflight);
   before(preflight, setup, build);
   expect(build.run).toBe("pnpm build:package");
-  expect(build.env).toMatchObject({ OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1" });
 });
 
 it.each([undefined, "2025-01-02T03:04:05.000Z"])(

@@ -3,7 +3,6 @@ import { DatabaseSync } from "node:sqlite";
 import { isMainThread, threadId } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  DEFAULT_SLOW_DATABASE_STATEMENT_MS,
   observeConnection,
   observeDatabaseOperation,
   observeDatabaseRequest,
@@ -144,25 +143,23 @@ describe("database engine observation", () => {
     db.exec("CREATE TABLE slow_entries (value TEXT)");
     const slowEvents = capture(slowStatementChannel);
 
-    const now = 1_000;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1_000);
 
-    // Fast statement (< 100ms) must not emit a slow statement event.
+    // A 99ms statement must not emit a slow statement event.
+    nowSpy.mockReturnValueOnce(1_000).mockReturnValueOnce(1_099);
     db.prepare("INSERT INTO slow_entries VALUES (?)").run("fast-secret");
     expect(slowEvents).toEqual([]);
 
-    // Slow SQLite statement (>= 100ms) emits sanitized event with changes/rows.
+    // A 100ms SQLite statement emits a sanitized event with changes.
     const insert = db.prepare("INSERT INTO slow_entries VALUES ('literal-secret')");
-    nowSpy
-      .mockReturnValueOnce(2_000)
-      .mockReturnValueOnce(2_000 + DEFAULT_SLOW_DATABASE_STATEMENT_MS + 25);
+    nowSpy.mockReturnValueOnce(2_000).mockReturnValueOnce(2_100);
     insert.run();
     expect(slowEvents).toHaveLength(1);
     expect(slowEvents[0]).toMatchObject({
       engine: "sqlite",
       operation: "INSERT",
       sql: "INSERT INTO slow_entries VALUES (?)",
-      durationMs: DEFAULT_SLOW_DATABASE_STATEMENT_MS + 25,
+      durationMs: 100,
       changes: 1,
       outcome: "ok",
       threadId,
@@ -173,7 +170,7 @@ describe("database engine observation", () => {
     // Slow SQLite iterate() also reports once finished.
     nowSpy
       .mockReturnValueOnce(3_000)
-      .mockReturnValueOnce(3_000 + DEFAULT_SLOW_DATABASE_STATEMENT_MS + 10)
+      .mockReturnValueOnce(3_110)
       .mockReturnValueOnce(3_200)
       .mockReturnValueOnce(3_205);
     const rows = [
@@ -191,16 +188,14 @@ describe("database engine observation", () => {
     expect(JSON.stringify(slowEvents[1])).not.toContain("secret");
 
     // Slow PostgreSQL statement (>= 100ms) emits sanitized event.
-    nowSpy
-      .mockReturnValueOnce(4_000)
-      .mockReturnValueOnce(4_000 + DEFAULT_SLOW_DATABASE_STATEMENT_MS + 50);
+    nowSpy.mockReturnValueOnce(4_000).mockReturnValueOnce(4_150);
     observeDatabaseOperation("postgres", "statement", "SELECT $1, 'pg-secret'", () => 1);
     expect(slowEvents).toHaveLength(3);
     expect(slowEvents[2]).toMatchObject({
       engine: "postgres",
       operation: "SELECT",
       sql: "SELECT $1, ?",
-      durationMs: DEFAULT_SLOW_DATABASE_STATEMENT_MS + 50,
+      durationMs: 150,
       outcome: "ok",
       threadId,
       isMainThread,

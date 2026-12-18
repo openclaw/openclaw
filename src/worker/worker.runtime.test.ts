@@ -173,32 +173,30 @@ const TOOL_PLANS = {
   // Runs and fails: the workspace has no such file.
   "failing-read": toolCall("read", "worker-failing-read", { path: "missing-input.txt" }),
 };
+const TEXT_PLANS = {
+  text: "worker reply",
+  length: "worker reply",
+  "media-text": "MEDIA:./reply.txt",
+  "voice-media-text": "[[audio_as_voice]]\nMEDIA:./reply.txt",
+  "voice-tag-text": "[[audio_as_voice]]",
+  "silent-text": "NO_REPLY",
+};
+type TextPlan = keyof typeof TEXT_PLANS | "burst-text" | "oversized-text" | "oversized-error";
 type InferencePlan =
-  | "text"
-  | "read-image"
-  | "invalid-exec"
-  | "failing-read"
+  | TextPlan
+  | keyof typeof TOOL_PLANS
   | "tool"
   | "safe-tool"
   | "background-tool"
   | "process-poll"
   | "process-kill"
-  | "computer"
   | "hold"
   | "fence"
   | "error"
   | "cancelled"
-  | "length"
-  | "burst-text"
-  | "oversized-text"
-  | "oversized-error"
   | "empty-terminal"
   | "empty-length"
   | "overflow-length"
-  | "media-text"
-  | "voice-media-text"
-  | "voice-tag-text"
-  | "silent-text"
   | ToolCallPlan;
 type WorkerDoneMessage = Extract<WorkerInferenceTerminalOutcome, { type: "done" }>["message"];
 type InferenceOutput = {
@@ -217,9 +215,7 @@ type FakeGatewayOptions = WorkerExecFixtureOptions & {
   outageOnInferenceCancel?: boolean;
   ignoreFirstAdmission?: boolean;
   ignoreHeartbeat?: boolean;
-  silenceFirstTranscript?: boolean;
-  silenceFirstLiveEvent?: boolean;
-  silenceFirstInference?: boolean;
+  silenceFirstRpcResponses?: boolean;
   dropSessionToolResponses?: number;
   liveFailure?: "capacity-exceeded";
   heartbeatFailure?: "credential-expired";
@@ -253,9 +249,6 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   private readonly clients = new Set<WebSocket>();
   private rootDir: string | undefined;
   private inferencePlanIndex = 0;
-  private droppedTranscript = false;
-  private droppedLiveEvent = false;
-  private droppedInference = false;
   private unavailable = false;
   private ignoredAdmission = false;
   private readonly inferenceStarted = createDeferred();
@@ -398,7 +391,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       }
       if (parsed.method === "worker.gatewayTool.cancel") {
         this.methods.push(parsed.method);
-        this.send(socket, { type: "res", id: parsed.id, ok: true, payload: { cancelled: false } });
+        this.reply(socket, parsed.id, { cancelled: false });
         return;
       }
       if (parsed.method === "worker.computer" && validateWorkerComputerParams(parsed.params)) {
@@ -539,8 +532,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   private handleTranscript(socket: WebSocket, frame: WorkerTranscriptCommitRequestFrame): void {
     this.methods.push(frame.method);
     this.transcriptRequests.push(structuredClone(frame.params));
-    if (this.options.silenceFirstTranscript && !this.droppedTranscript) {
-      this.droppedTranscript = true;
+    if (this.options.silenceFirstRpcResponses && this.transcriptRequests.length === 1) {
       return;
     }
     let settled = false;
@@ -589,8 +581,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
         ? `live:lifecycle:${frame.params.event.payload.phase}`
         : `live:${frame.params.event.kind}`,
     );
-    if (this.options.silenceFirstLiveEvent && !this.droppedLiveEvent) {
-      this.droppedLiveEvent = true;
+    if (this.options.silenceFirstRpcResponses && this.liveEventRequests.length === 1) {
       return;
     }
     if (this.options.liveFailure) {
@@ -610,8 +601,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       saveExecApprovals(this.options.execApprovals);
     }
     this.inferenceStarted.resolve();
-    if (this.options.silenceFirstInference && !this.droppedInference) {
-      this.droppedInference = true;
+    if (this.options.silenceFirstRpcResponses && this.inferenceRequests.length === 1) {
       return;
     }
     this.reply(socket, frame.id, { status: "accepted" });
@@ -646,11 +636,13 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       return;
     }
     if (plan === "tool" || plan === "safe-tool" || plan === "background-tool") {
-      this.sendToolTurn(output, {
-        background: plan === "background-tool",
-        safe: plan === "safe-tool",
-      });
-      return;
+      return this.sendToolCallTurn(
+        output,
+        buildWorkerExecToolCall(this.options, {
+          background: plan === "background-tool",
+          safe: plan === "safe-tool",
+        }),
+      );
     }
     if (plan === "process-poll" || plan === "process-kill") {
       const processResult = this.messages.find(
@@ -667,35 +659,23 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       });
       return;
     }
-    if (plan === "burst-text" || plan === "oversized-text" || plan === "oversized-error") {
-      this.sendBurstTextTurn(
-        output,
-        plan === "burst-text" ? 1_100 : 1_700,
-        plan === "oversized-error" ? "error" : "done",
-      );
-      return;
-    }
     if (plan === "empty-terminal" || plan === "empty-length" || plan === "overflow-length") {
-      this.sendEmptyTerminalTurn(
+      const message = assistantMessage([], plan === "empty-terminal" ? "stop" : "length");
+      if (plan === "overflow-length") {
+        // A provider that truncates at the context window reports no output.
+        message.usage = createUsageFixture(10_000_000, 0, 10_000_000);
+      }
+      this.sendTurn(
         output,
-        plan === "empty-terminal" ? "stop" : "length",
-        plan === "overflow-length",
+        [
+          { type: "text_start", contentIndex: 0 },
+          { type: "text_delta", contentIndex: 0, delta: "discarded draft" },
+        ],
+        () => ({ type: "done", message }),
       );
       return;
     }
-    this.sendTextTurn(
-      output,
-      plan === "length" ? "length" : "stop",
-      plan === "media-text"
-        ? "MEDIA:./reply.txt"
-        : plan === "voice-media-text"
-          ? "[[audio_as_voice]]\nMEDIA:./reply.txt"
-          : plan === "voice-tag-text"
-            ? "[[audio_as_voice]]"
-            : plan === "silent-text"
-              ? "NO_REPLY"
-              : "worker reply",
-    );
+    this.sendTextTurn(output, plan);
   }
 
   private sendTurn(
@@ -712,80 +692,38 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     output.finish(outcome());
   }
 
-  private sendBurstTextTurn(
-    output: InferenceOutput,
-    chunkCount = 1_100,
-    terminal: "done" | "error" = "done",
-  ): void {
-    const chunks = Array.from({ length: chunkCount }, (_, i) => sha256(String(i)).slice(0, 40));
-    this.sendTurn(
-      output,
-      [
-        { type: "text_start", contentIndex: 0 },
-        ...chunks.map((chunk) => ({
-          type: "text_delta" as const,
-          contentIndex: 0,
-          delta: chunk,
-        })),
-      ],
-      () =>
-        terminal === "error"
-          ? {
-              type: "error",
-              reason: "provider-error",
-              message: "fixture provider failed after streaming",
-            }
-          : {
-              type: "done",
-              message: assistantMessage([{ type: "text", text: chunks.join("") }], "stop"),
-            },
-    );
-  }
-
-  private sendEmptyTerminalTurn(
-    output: InferenceOutput,
-    stopReason: "stop" | "length" = "stop",
-    contextFull = false,
-  ): void {
-    const message = assistantMessage([], stopReason);
-    if (contextFull) {
-      // A provider that truncates at the context window reports no output.
-      message.usage = createUsageFixture(10_000_000, 0, 10_000_000);
+  private sendTextTurn(output: InferenceOutput, plan: TextPlan): void {
+    const burst = plan === "burst-text" || plan === "oversized-text" || plan === "oversized-error";
+    const chunks = burst
+      ? Array.from({ length: plan === "burst-text" ? 1_100 : 1_700 }, (_, i) =>
+          sha256(String(i)).slice(0, 40),
+        )
+      : [TEXT_PLANS[plan]];
+    const events: WorkerInferenceEventFrame["payload"]["event"][] = [
+      { type: "text_start", contentIndex: 0 },
+    ];
+    for (const delta of chunks) {
+      events.push({ type: "text_delta", contentIndex: 0, delta });
     }
-    this.sendTurn(
-      output,
-      [
-        { type: "text_start", contentIndex: 0 },
-        { type: "text_delta", contentIndex: 0, delta: "discarded draft" },
-      ],
-      () => ({ type: "done", message }),
-    );
-  }
-
-  private sendTextTurn(
-    output: InferenceOutput,
-    stopReason: "stop" | "length" = "stop",
-    text = "worker reply",
-  ): void {
-    this.sendTurn(
-      output,
-      [
-        { type: "text_start", contentIndex: 0 },
-        { type: "text_delta", contentIndex: 0, delta: text },
-        { type: "text_end", contentIndex: 0 },
-      ],
-      () => ({
+    if (!burst) {
+      events.push({ type: "text_end", contentIndex: 0 });
+    }
+    this.sendTurn(output, events, () => {
+      if (plan === "oversized-error") {
+        return {
+          type: "error",
+          reason: "provider-error",
+          message: "fixture provider failed after streaming",
+        };
+      }
+      return {
         type: "done",
-        message: assistantMessage([{ type: "text", text }], stopReason),
-      }),
-    );
-  }
-
-  private sendToolTurn(
-    output: InferenceOutput,
-    options: { background: boolean; safe: boolean },
-  ): void {
-    this.sendToolCallTurn(output, buildWorkerExecToolCall(this.options, options));
+        message: assistantMessage(
+          [{ type: "text", text: chunks.join("") }],
+          plan === "length" ? "length" : "stop",
+        ),
+      };
+    });
   }
 
   private sendToolCallTurn(output: InferenceOutput, tool: ToolCallPlan): void {
@@ -1002,6 +940,41 @@ it("settles a real image above 64 KiB through input and a tool result", async ()
 });
 
 registerWorkerPromptTests({ setup, modelRef: MODEL_REF });
+
+it.each(["placement", "gateway"] as const)(
+  "includes local shell facts only for tools executed at the worker (%s)",
+  async (execution) => {
+    const { gateway, launch } = await setup({ inferencePlans: ["text"] });
+    const surface = gateway.toolSurface();
+    const shellNames = new Set(["exec", "process"]);
+    for (const entry of surface.tools) {
+      if (shellNames.has(entry.definition.name)) {
+        entry.execution = execution;
+      }
+    }
+    if (execution === "gateway") {
+      launch.assignment.toolAuthority.allowedToolNames =
+        launch.assignment.toolAuthority.allowedToolNames.filter((name) => !shellNames.has(name));
+    }
+    gateway.toolSurface = () => surface;
+    launch.assignment.runtimeContext = [{ kind: "conversation-data", text: "worker context" }];
+
+    await expect(runWorkerDescriptor(parseWorkerLaunchDescriptor(launch))).resolves.toMatchObject({
+      status: "completed",
+    });
+    const { context } = gateway.inferenceRequests[0]!;
+    expect(context.tools?.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["exec", "process"]),
+    );
+    const messages = JSON.stringify(context.messages);
+    expect(messages.includes("Active exec sessions at turn start (snapshot):")).toBe(
+      execution === "placement",
+    );
+    if (process.platform === "win32") {
+      expect(messages.includes("## Approved executables")).toBe(execution === "placement");
+    }
+  },
+);
 
 it.for(["allow", "block"] as const)(
   "overlaps tool preparation with admission but waits for %s before inference",
@@ -1872,11 +1845,7 @@ describe("worker reconnect clients", () => {
   });
 
   it("replays exact RPC payloads after silent response timeouts", async () => {
-    const { gateway, launch } = await setup({
-      silenceFirstTranscript: true,
-      silenceFirstLiveEvent: true,
-      silenceFirstInference: true,
-    });
+    const { gateway, launch } = await setup({ silenceFirstRpcResponses: true });
     const connection = createWorkerConnectionForTest(launch, {
       requestTimeoutMs: 40,
       reconnectBackoff: RECONNECT_BACKOFF,

@@ -419,12 +419,15 @@ it.for([
         return started;
       });
       if (agentId === "main" && outcome === "physical-corrupt") {
-        await expect(startup).rejects.toMatchObject({
-          name: "AgentDatabaseAdmissionError",
-          refusal: { agentId, code: "agent-database-inspection-failed", paths: [agentPath] },
+        server = await startup;
+        await server.startupSettled;
+        expect(readAgentDatabaseAdmissionRefusal(agentId, { env })).toMatchObject({
+          agentId,
+          code: "agent-database-inspection-failed",
+          paths: [agentPath],
         });
         expect(fs.readFileSync(agentPath)).toEqual(agentBytes);
-        await expect(probeGateway(port, "/readyz")).rejects.toThrow();
+        expect((await probeGateway(port, "/readyz")).status).not.toBe(200);
         return;
       }
       server = await startup;

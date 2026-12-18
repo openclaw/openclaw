@@ -247,6 +247,7 @@ async function archiveSessionColdBatch(
         ...included,
         ...batch.cleanupSessionIds,
       ]);
+      const cleanupBudget = { deferredMs: 0 };
       let remainingSweepUnits = MAX_SWEEP_UNITS_PER_BATCH;
       for (const sessionId of sweepIds) {
         let afterSeq = pendingSweep?.sessionId === sessionId ? pendingSweep.afterSeq : -1;
@@ -265,18 +266,19 @@ async function archiveSessionColdBatch(
             source,
             assertCurrent,
             options.signal,
+            { cleanupBudget },
           );
           const unit = swept.sweep!;
-          if (unit.rows === 0) {
+          if (unit.rows === 0 || unit.phaseComplete) {
             if (afterSeq === undefined) {
               complete = true;
               break;
             }
             afterSeq = undefined;
-          } else {
-            if (afterSeq !== undefined) {
-              afterSeq = unit.afterSeq;
-            }
+          } else if (afterSeq !== undefined) {
+            afterSeq = unit.afterSeq;
+          }
+          if (unit.rows > 0) {
             maxRows = Math.max(
               1,
               Math.min(256, Math.floor((unit.rows * 20) / Math.max(1, unit.elapsedMs))),
@@ -293,10 +295,11 @@ async function archiveSessionColdBatch(
         batch.installCleanupMarks || batch.cleanupMarkVerdicts.length > 0
           ? { install: batch.installCleanupMarks, verdicts: batch.cleanupMarkVerdicts }
           : undefined;
+      const deferIdlePages = options.deferIdlePageReclamation && !pendingSweep;
       if (
         included.length > 0 ||
         batch.cleanupSessionIds.length > 0 ||
-        batch.freePages > 0 ||
+        (batch.freePages > 0 && !deferIdlePages) ||
         cleanupMarks
       ) {
         await runColdMutation(
@@ -308,6 +311,7 @@ async function archiveSessionColdBatch(
           source,
           assertCurrent,
           options.signal,
+          { cleanupBudget },
         );
       }
       assertCurrent();
@@ -512,7 +516,7 @@ export async function restoreSessionColdTranscript(
         initial.source,
         assertCurrent,
         signal,
-        preparation.acceptSourceValidation,
+        { acceptSourceValidation: preparation.acceptSourceValidation },
       );
       if (result.turnRebound) {
         throw new SessionColdTurnReboundError(result.turnRebound);
@@ -542,6 +546,7 @@ export async function restoreSessionColdTranscript(
 
 export async function runSessionColdStorageMaintenance(params: {
   config: OpenClawConfig;
+  deferIdlePageReclamation?: boolean;
   assertCurrent?: () => void;
   signal?: AbortSignal;
   onProgress?: (progress: SessionColdMaintenanceResult) => void;
@@ -593,6 +598,7 @@ export async function runSessionColdStorageMaintenance(params: {
     assertCurrent();
     const batch = await archiveSessionColdBatch({
       databaseOptions,
+      deferIdlePageReclamation: params.deferIdlePageReclamation,
       readIdentity,
       readCustody,
       ownerStorePath,

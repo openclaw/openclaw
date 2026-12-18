@@ -12,6 +12,8 @@ import {
   readSerializedModelRequestProperty,
 } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
+import { createOpenAIResponsesTransportStreamFn } from "../../../packages/ai/src/transports/openai-responses-client.js";
+import * as fx from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   onInternalDiagnosticEvent,
@@ -22,11 +24,15 @@ import { createDiagnosticTraceContext } from "../../infra/diagnostic-trace-conte
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
+  clearProviderPromptState,
+  getProviderPromptState,
+  readSessionForkContext,
   markLastProviderPromptContextRejected,
   wrapStreamFnWithProviderPromptState,
   type ProviderPromptState,
 } from "./provider-prompt-state.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./run/attempt.model-diagnostic-events.js";
+import { applySessionForkRequest } from "./session-fork-request.js";
 
 const originalHost = getAiTransportHost();
 afterEach(() => {
@@ -179,6 +185,72 @@ it.each([undefined, null, false, 0])(
     expect(onBytes).not.toHaveBeenCalled();
   },
 );
+
+it("preserves the pre-policy tier retry for live forks", async () => {
+  const model = fx.createModel();
+  const runId = crypto.randomUUID();
+  const wire: Record<string, unknown>[] = [];
+  const send = vi.fn<typeof fetch>(async (_, init) => {
+    wire.push(await fx.requestBody(init));
+    const error = {
+      type: "invalid_request_error",
+      code: null,
+      param: "service_tier",
+      message: "Invalid service_tier argument",
+    };
+    if (wire.length === 1) {
+      return Response.json({ error }, { status: 400 });
+    }
+    if (wire.length === 2) {
+      return fx.sseResponse([{ type: "response.failed", response: { error, output: [] } }]);
+    }
+    return fx.sseResponse([fx.completedResponse("resp_ok")]);
+  });
+  configureAiTransportHost({ ...originalHost, buildModelFetch: () => send });
+  const parent = {
+    model: model.id,
+    stream: true,
+    input: [fx.inputMessage("parent")],
+    instructions: "prepared",
+    service_tier: "ultrafast",
+  };
+  const intermediate = { ...parent, service_tier: "priority" };
+  const retry = { ...parent, service_tier: "default" };
+  const onPayload = vi.fn(() => structuredClone(parent));
+  const before: unknown[] = [];
+  try {
+    const wrapped = wrapStreamFnWithProviderPromptState({
+      state: getProviderPromptState(runId),
+      effectiveContextTokenBudget: 128000,
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      transformPayload: async (body) => {
+        before.push(structuredClone(body));
+        return Object.assign({}, body, { instructions: "wire" });
+      },
+    });
+    const options = { apiKey: "synthetic", transport: "sse" as const, onPayload };
+    const stream = await wrapped(model, fx.createContext("raw"), options);
+    expect((await stream.result()).stopReason).toBe("stop");
+    expect(onPayload).toHaveBeenCalledTimes(1);
+    expect(before).toEqual([parent, intermediate, retry]);
+    expect(wire).toEqual(
+      [parent, intermediate, retry].map((body) =>
+        Object.assign({}, body, { instructions: "wire" }),
+      ),
+    );
+    const saved = readSessionForkContext({ model, runId }).preparedRequest?.body;
+    const child = { input: [...parent.input, fx.inputMessage("follow up")] };
+    applySessionForkRequest(
+      child,
+      { preparedRequest: saved, ownOutputLimit: false },
+      { api: model.api, allowedTools: [] },
+    );
+    expect(child).toEqual({ ...retry, input: [...retry.input, fx.inputMessage("follow up")] });
+    expect(saved).toEqual(retry);
+  } finally {
+    clearProviderPromptState(runId);
+  }
+});
 
 it("encodes the final large provider body off-thread and shares its exact bytes with diagnostics and retry admission", async () => {
   const model = makeProviderModelFixture<"openai-completions">({
