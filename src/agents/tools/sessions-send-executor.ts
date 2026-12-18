@@ -417,10 +417,12 @@ export async function executeSessionsSend(
       unresolvedDisplayKey,
     );
   }
-  const expectedSessionId = opts?.expectedTargetSessionId ?? access.expectedSessionId;
+  const targetScope = {
+    expectedSessionId: opts?.expectedTargetSessionId ?? access.expectedSessionId,
+  };
   const persistentChildAccess =
     access.basis === "parent-lineage" && opts?.expectedTargetSessionId === undefined;
-  if (mode === "notify" && expectedSessionId && !persistentChildAccess) {
+  if (mode === "notify" && targetScope.expectedSessionId && !persistentChildAccess) {
     return sendFailure(
       "forbidden",
       "Notifications cannot outlive an exact-session access grant. Use steer or followup.",
@@ -433,7 +435,7 @@ export async function executeSessionsSend(
     cfg,
     storePath: opts?.expectedTargetStorePath,
     agentId: targetAgentId,
-    expectedSessionId,
+    ...targetScope,
     ...(opts?.signal ? { signal: opts.signal } : {}),
     targetSessionKey: resolvedKey,
     run: async () => {
@@ -450,7 +452,9 @@ export async function executeSessionsSend(
         /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
       let targetSession = await readSession(resolvedKey, targetAgentId);
       const activeRun =
-        !sameSession && (mode === "followup" || mode === undefined)
+        !sameSession &&
+        !targetScope.expectedSessionId &&
+        (mode === "followup" || mode === undefined)
           ? resolveActiveCronRun(targetSession, requesterSessionKey)
           : undefined;
       const deliveryKey = activeRun?.key ?? resolvedKey;
@@ -555,7 +559,7 @@ export async function executeSessionsSend(
             requesterOwned: !activeRun && visibleSession.requesterOwned,
             authorizationTargetSessionKey: activeRun ? deliveryKey : authorizationTargetKey,
             controllerOnly: access.basis === "live-controller",
-            expectedSessionId,
+            ...targetScope,
           },
           assertSourceCurrent: opts?.assertSourceCurrent,
           assertAccessCurrent: access.assertCurrent,
@@ -683,9 +687,10 @@ export async function executeSessionsSend(
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: deliveryKey,
           sessionStoreTarget: targetSession,
+          requestedSessionKey: resolvedKey,
           allowActiveRunQueueDelivery:
             !senderCeiling && !sameSession && (timeoutSeconds === 0 || ownChild),
-          expectedSessionId,
+          ...targetScope,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
           prepareFallback: async (fallbackSessionKey) => {

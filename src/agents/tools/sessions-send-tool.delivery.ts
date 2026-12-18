@@ -170,6 +170,7 @@ type SessionsSendDeliveryParams = {
   };
   sessionKey: string;
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
+  requestedSessionKey?: string;
   allowActiveRunQueueDelivery?: boolean;
   expectedSessionId?: string;
   preparedTargetSessionId?: string;
@@ -333,7 +334,7 @@ export async function trySessionsSendActiveRunDelivery(
       }
       if (
         params.allowActiveRunQueueDelivery &&
-        !isCronRunSessionKey(params.sessionKey) &&
+        !isCronRunSessionKey(params.requestedSessionKey ?? params.sessionKey) &&
         FALLBACK_STEER_REJECTIONS.has(steer.reason)
       ) {
         return {};

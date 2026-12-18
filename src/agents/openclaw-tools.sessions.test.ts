@@ -207,40 +207,49 @@ describe("sessions tools", () => {
     expect(gatewayCalls("agent")).toHaveLength(1);
   });
 
-  it("queues a followup to a busy automation on its active run without steering", async () => {
-    const jobKey = "agent:main:cron:weekly";
-    const sessionId = "weekly-run";
-    const runKey = `${jobKey}:run:${sessionId}`;
-    await seedSession(jobKey, sessionId);
-    const steer = await activeSession(runKey, {
-      config: TEST_CONFIG,
-      requesterSessionKey: mainKey,
-      sessionId,
-    });
-    mockGatewayResponses({ agent: { runId: "followup-run", status: "accepted" } });
-    const result = await withGatewayToolCallerIdentity(createSessionsSendTestCaller(mainKey), () =>
-      createSessionsSendTool({
-        agentSessionKey: mainKey,
+  it.each(["followup", "steering unavailable", "exact destination"] as const)(
+    "keeps the request identity when sending to a busy automation: %s",
+    async (scenario) => {
+      const exact = scenario === "exact destination";
+      const followup = scenario !== "steering unavailable";
+      const jobKey = "agent:main:cron:weekly";
+      const sessionId = "weekly-run";
+      const runKey = `${jobKey}:run:${sessionId}`;
+      await seedSession(jobKey, sessionId);
+      const steer = await activeSession(runKey, {
         config: TEST_CONFIG,
-        callGateway: callGatewayMock,
+        requesterSessionKey: mainKey,
+        sessionId,
+        streaming: followup,
+      });
+      mockGatewayResponses({ agent: { runId: "followup-run", status: "accepted" } });
+      const result = await withGatewayToolCallerIdentity(
+        createSessionsSendTestCaller(mainKey),
+        () =>
+          createSessionsSendTool({
+            agentSessionKey: mainKey,
+            config: TEST_CONFIG,
+            callGateway: callGatewayMock,
+            idempotencyKey: "weekly-request",
+            expectedTargetSessionId: exact ? sessionId : undefined,
+          }).execute("weekly-followup", {
+            sessionKey: jobKey,
+            message: "Check the second report next.",
+            ...(followup ? { mode: "followup" } : {}),
+            timeoutSeconds: 0,
+          }),
+      );
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+      expect(steer).not.toHaveBeenCalled();
+      const calls = gatewayCalls("agent");
+      expect(calls).toHaveLength(1);
+      expect(agentParams(calls[0] ?? {})).toMatchObject({
+        sessionKey: exact ? jobKey : runKey,
+        expectedExistingSessionId: sessionId,
         idempotencyKey: "weekly-request",
-      }).execute("weekly-followup", {
-        sessionKey: jobKey,
-        message: "Check the second report next.",
-        mode: "followup",
-        timeoutSeconds: 0,
-      }),
-    );
-    expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
-    expect(steer).not.toHaveBeenCalled();
-    const calls = gatewayCalls("agent");
-    expect(calls).toHaveLength(1);
-    expect(agentParams(calls[0] ?? {})).toMatchObject({
-      sessionKey: runKey,
-      expectedExistingSessionId: sessionId,
-      idempotencyKey: "weekly-request",
-    });
-  });
+      });
+    },
+  );
 
   it("sessions_send requires canonical message instead of hidden alias text", async () => {
     await expect(
