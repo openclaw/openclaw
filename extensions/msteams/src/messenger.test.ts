@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -377,6 +378,26 @@ describe("msteams messenger", () => {
       conversation: { id: "conv123", conversationType: "personal" },
     });
 
+    it.each([
+      "https://127.0.0.1/file",
+      "https://[::1]/file",
+      "https://media.example/file",
+      "https://user:pass@8.8.8.8/file",
+      "ftp://8.8.8.8/file",
+      "https://",
+    ])("rejects unsafe attachment %s before dispatch", async (mediaUrl) => {
+      using lookup = vi.spyOn(dns, "lookup").mockResolvedValue({
+        address: mediaUrl.includes("media.example") ? "10.0.0.1" : "8.8.8.8",
+        family: 4,
+      });
+      const sendActivity = vi.fn(async () => ({ id: "unexpected" }));
+      await expect(
+        send({ context: { sendActivity }, messages: [{ mediaUrl }] }),
+      ).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+      expect(sendActivity).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(mediaUrl.includes("media.example") ? 1 : 0);
+    });
+
     it("sends decoded attachment filenames over the Bot Framework HTTP transport", async () => {
       const receivedAttachments: Array<{ name: string; contentUrl: string }> = [];
 
@@ -413,14 +434,14 @@ describe("msteams messenger", () => {
             app,
             conversationRef: personalRef,
             messages: encodedNames.map((name) => ({
-              mediaUrl: `${baseUrl}/files/${name}`,
+              mediaUrl: `https://8.8.8.8/files/${name}`,
             })),
           });
 
           expect(receivedAttachments).toEqual([
-            { name: "My report.pdf", contentUrl: `${baseUrl}/files/My%20report.pdf` },
-            { name: "résumé.pdf", contentUrl: `${baseUrl}/files/r%C3%A9sum%C3%A9.pdf` },
-            { name: "100%.png", contentUrl: `${baseUrl}/files/100%25.png` },
+            { name: "My report.pdf", contentUrl: `https://8.8.8.8/files/My%20report.pdf` },
+            { name: "résumé.pdf", contentUrl: `https://8.8.8.8/files/r%C3%A9sum%C3%A9.pdf` },
+            { name: "100%.png", contentUrl: `https://8.8.8.8/files/100%25.png` },
           ]);
         },
       );
