@@ -184,7 +184,7 @@ async function seedLegacyRuntime(sessionKey?: string) {
   });
 }
 
-async function holdReservationInChild() {
+async function holdReservationInChild(signal: AbortSignal) {
   const cfg = resolveSandboxConfigForAgent(config, "test");
   const { scopeKey } = resolveSandboxWorkspaceLayoutPaths({
     cfg,
@@ -213,7 +213,7 @@ async function holdReservationInChild() {
   const exited = once(child, "close");
   const nextMessage = () =>
     Promise.race([
-      once(child, "message", { signal: AbortSignal.timeout(20_000) }).then(([message]) => message),
+      once(child, "message", { signal }).then(([message]) => message),
       exited.then(([code, signal]) => {
         throw new Error(`Reservation process exited before reporting (${code ?? signal})`);
       }),
@@ -237,9 +237,11 @@ async function holdReservationInChild() {
 }
 
 describe("durable sandbox runtime generations", () => {
-  it("keeps prune and explicit removal behind another process's reservation without synchronous sidecar I/O", async () => {
+  it("keeps prune and explicit removal behind another process's reservation without synchronous sidecar I/O", async ({
+    signal,
+  }) => {
     const remove = install();
-    await using holder = await holdReservationInChild();
+    await using holder = await holdReservationInChild(signal);
     const blocked = createDeferred();
     const otherRemoval = createDeferred();
     let removals = 0;
@@ -287,9 +289,9 @@ describe("durable sandbox runtime generations", () => {
     }
   }, 40_000);
 
-  it("reuses the pending generation after its reserving process dies", async () => {
+  it("reuses the pending generation after its reserving process dies", async ({ signal }) => {
     install();
-    await using holder = await holdReservationInChild();
+    await using holder = await holdReservationInChild(signal);
     holder.child.kill("SIGKILL");
     await holder.exited;
     using recovered = disposeContext(await resolve());
