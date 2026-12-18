@@ -214,11 +214,7 @@ export async function runSdkBudget(args) {
     const properties = Object.fromEntries(
       execFileSync(
         "systemctl",
-        [
-          "show",
-          SDK_RUNNER_UNIT,
-          "--property=ActiveState,ControlGroup,MemoryMax,EffectiveMemoryMax,MemorySwapMax",
-        ],
+        ["show", SDK_RUNNER_UNIT, "--property=ActiveState,ControlGroup,MemoryMax,MemorySwapMax"],
         { encoding: "utf8", timeout: 10_000 },
       )
         .trim()
@@ -346,23 +342,32 @@ export async function runSdkBudget(args) {
     after.properties.MemoryMax !== values.MemoryMax ||
     after.properties.MemorySwapMax !== values.MemorySwapMax ||
     after.kernel["memory.max"] !== kernelLimit(values.MemoryMax) ||
-    after.kernel["memory.swap.max"] !== kernelLimit(values.MemorySwapMax) ||
-    (command === "prepare" && after.properties.EffectiveMemoryMax !== String(SDK_MEMORY_BYTES))
+    after.kernel["memory.swap.max"] !== kernelLimit(values.MemorySwapMax)
   ) {
+    fs.writeFileSync(
+      path.join(directory, `budget-${command}-failed.txt`),
+      JSON.stringify(after) + "\n",
+      {
+        flag: "wx",
+        mode: 0o600,
+      },
+    );
     throw new Error("SDK budget enforcement or restoration failed");
   }
+  let capacityBytes;
   if (command === "prepare") {
     const { readProcessMemoryCapacity } = await import(
       pathToFileURL(path.join(rootPath, "scripts/lib/process-memory.mts")).href
     );
-    if (readProcessMemoryCapacity({}).capacityBytes !== SDK_MEMORY_BYTES) {
-      throw new Error("SDK effective memory budget differs");
+    capacityBytes = readProcessMemoryCapacity({}).capacityBytes;
+    if (capacityBytes !== SDK_MEMORY_BYTES) {
+      throw new Error(`SDK effective memory budget differs: ${capacityBytes ?? "unknown"}`);
     }
   }
   // The original receipt is immutable: even failed readback must leave undo data intact.
   fs.writeFileSync(
     path.join(directory, `budget-${command === "prepare" ? "applied" : "restored"}.txt`),
-    JSON.stringify(after) + "\n",
+    JSON.stringify({ ...after, ...(command === "prepare" ? { capacityBytes } : {}) }) + "\n",
     { flag: "wx", mode: 0o600 },
   );
   console.log(

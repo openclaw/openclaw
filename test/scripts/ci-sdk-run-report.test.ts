@@ -217,7 +217,6 @@ function fixture(variant = "baseline") {
           ActiveState: "active",
           ControlGroup: SDK_RUNNER_GROUP,
           MemoryMax: "infinity",
-          EffectiveMemoryMax: "infinity",
           MemorySwapMax: "infinity",
         },
         kernel: { "memory.max": "max", "memory.swap.max": "max", "cpu.max": "max 100000" },
@@ -232,10 +231,10 @@ function fixture(variant = "baseline") {
         },
         applied: {
           ...initial,
+          capacityBytes: SDK_MEMORY_BYTES,
           properties: {
             ...initial.properties,
             MemoryMax: String(SDK_MEMORY_BYTES),
-            EffectiveMemoryMax: String(SDK_MEMORY_BYTES),
             MemorySwapMax: "0",
           },
           kernel: {

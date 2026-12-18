@@ -157,7 +157,7 @@ function validateBudget(entry, id) {
     );
   }
   requireFact(
-    applied.properties.EffectiveMemoryMax === cap &&
+    applied.capacityBytes === SDK_MEMORY_BYTES &&
       [applied, restored].every((value) => value.kernel["cpu.max"] === initial.kernel["cpu.max"]),
     `SDK CPU or effective memory budget changed in ${id}`,
   );
