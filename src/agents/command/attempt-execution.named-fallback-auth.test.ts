@@ -242,6 +242,7 @@ it.each([
             "account-primary": [
               "account-primary:automatic",
               selected,
+              ...(forecastEndpoint ? ["account-primary:third"] : []),
               ...(scenario === "original-model-endpoint" || scenario === "embedded-auth-preparation"
                 ? [named]
                 : []),
@@ -275,6 +276,15 @@ it.each([
                   type: "api_key",
                   provider: "account-routed",
                   key: "synthetic-automatic-p",
+                },
+              }
+            : {}),
+          ...(forecastEndpoint
+            ? {
+                "account-primary:third": {
+                  type: "api_key",
+                  provider: "account-primary",
+                  key: "synthetic-third-primary",
                 },
               }
             : {}),
@@ -427,6 +437,7 @@ it.each([
             ) => {
               assert(attempt.provider);
               assert(attempt.model);
+              let preparedProfileIds: Array<string | undefined> = [];
               if (embeddedAuth) {
                 const stores = createEmptyAgentDiscoveryStores();
                 const resolved = await resolveModelAsync(
@@ -473,10 +484,11 @@ it.each([
                   },
                   selectHarnessForPreparedAttempts: () => harness,
                 });
+                preparedProfileIds = auth.preparedAuthAttempts.map((item) => item.profileId);
                 preparations.push({
                   model: attempt.model,
                   dispatchProfile: attempt.authProfileId,
-                  profiles: auth.preparedAuthAttempts.map((item) => item.profileId),
+                  profiles: preparedProfileIds,
                 });
               }
               let text = "backup reply";
@@ -490,11 +502,21 @@ it.each([
                     status: 404,
                   });
                 }
+                if (forecastEndpoint) {
+                  expect(preparedProfileIds).toEqual([
+                    selected,
+                    "account-primary:automatic",
+                    "account-primary:third",
+                  ]);
+                }
                 let index = 0;
                 const controller = createRetryController({
                   fallbackConfigured: true,
                   runParams: { isFinalFallbackAttempt: attempt.isFinalFallbackAttempt },
-                  runtime: { advanceAttemptAuthProfile: async () => ++index < 3 },
+                  runtime: {
+                    advanceAttemptAuthProfile: async () =>
+                      ++index < (forecastEndpoint ? preparedProfileIds.length : 3),
+                  },
                 });
                 const context = {
                   failoverProvider: primary,
