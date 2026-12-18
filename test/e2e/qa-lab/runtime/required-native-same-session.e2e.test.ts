@@ -383,7 +383,7 @@ it.skipIf(process.platform === "win32")(
                       : [],
                   ),
                 ),
-                pending: (await history(key)).pendingInputs.items,
+                pendingInputs: (await history(key)).pendingInputs.items.length,
                 logs: gateway
                   .logs()
                   .split("\n")
@@ -416,18 +416,23 @@ it.skipIf(process.platform === "win32")(
                 const failure = { phase: event.phase, reason: event.reason };
                 void Promise.all([
                   operator!
-                    .request("agent.wait", { runId: markers.A, timeoutMs: 1000 })
-                    .catch((error: unknown) => String(error)),
+                    .request<{ status?: string }>("agent.wait", {
+                      runId: markers.A,
+                      timeoutMs: 1000,
+                    })
+                    .then(({ status }) => status)
+                    .catch(() => "unavailable"),
+                  // Roles only: message bodies stay out of test output.
                   history(key)
-                    .then(({ messages }) => messages.slice(-3))
-                    .catch((error: unknown) => String(error)),
+                    .then(({ messages }) => messages.slice(-3).map(({ role }) => role))
+                    .catch(() => "unavailable"),
                 ]).then(([snapshot, recent]) =>
                   observationFailure.reject(
                     new Error(
                       `${creation} ${timing} run failed before settlement: ${JSON.stringify({
                         ...failure,
-                        snapshot,
-                        recent,
+                        status: snapshot,
+                        recentRoles: recent,
                       })}\n${gateway.logs().slice(-12_000)}`,
                     ),
                   ),

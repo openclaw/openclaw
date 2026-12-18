@@ -255,6 +255,10 @@ that workspace produce a remote-file attachment error; allowed managed media
 references and HTTP URLs retain their existing delivery policy. Final chat
 completion still waits for reconciliation and includes any conflict summary.
 
+Worker slots and idle workers apply only to runtimes that launch a worker process
+on the node. OpenClaw and Codex sessions don't: OpenClaw turns run on the Gateway
+with commands in the device's managed workspace.
+
 By default, each node has one worker slot per available CPU core. Configure the slot count with
 `nodeHost.workerRuns.capacity`. Launches beyond capacity wait up to 10 seconds
 for a durable slot. A slot occupied only by an idle worker can be reclaimed for
@@ -269,7 +273,7 @@ Capacity, host-stat, and skill-bin updates do not interrupt active node work or
 change its pairing authority. This behavior requires an updated Gateway; node
 configuration and stored pairings remain unchanged.
 
-After a turn settles, OpenClaw can retain its worker process for up to two
+After such a turn settles, the node can retain its worker process for up to two
 minutes so an immediate follow-up avoids loading the runtime again. The timer
 starts after the worker confirms that turn cleanup is complete. Each node keeps
 at most two idle workers, bounded by its configured capacity; it retires the

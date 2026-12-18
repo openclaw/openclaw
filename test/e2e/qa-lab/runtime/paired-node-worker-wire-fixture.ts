@@ -467,7 +467,7 @@ export type PairedNodeWorkerHost = {
 };
 
 export async function createPairedNodeWorkerHost(
-  options: WireWorkerHostOptions,
+  requested: WireWorkerHostOptions,
 ): Promise<PairedNodeWorkerHost> {
   const [
     { loadOrCreateDeviceIdentity },
@@ -484,6 +484,25 @@ export async function createPairedNodeWorkerHost(
     import("../../../../src/node-host/node-worker-native-inference.js"),
     import("../../../../src/node-host/node-worker-workspace.js"),
   ]);
+  // Like a current node host, it answers command review for its placed sessions.
+  const options: WireWorkerHostOptions = requested.pluginRuntime
+    ? requested
+    : {
+        ...requested,
+        pluginRuntime: await (
+          await import("../../../../src/node-host/runtime.js")
+        ).prepareNodeHostRuntime({
+          config: requested.nodeConfig ?? {},
+          env: {
+            ...process.env,
+            OPENCLAW_STATE_DIR: path.join(
+              requested.root,
+              `${requested.label ?? "node"}-review-state`,
+            ),
+          },
+          commands: ["system.run", "system.run.prepare"],
+        }),
+      };
   const label = options.label ?? "node";
   const nodeStateDir = path.join(options.root, `${label}-state`);
   const nodeHostRoot = path.join(nodeStateDir, "node-host");

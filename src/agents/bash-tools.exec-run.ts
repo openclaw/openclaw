@@ -286,14 +286,17 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             : "Warning: continuation options are unavailable; running synchronously."
           : undefined;
 
+      const placed = host === "sandbox" && defaults?.sandbox?.placement === true;
       const explicitSecurity = defaults?.security;
-      const configuredSecurity = explicitSecurity ?? (host === "sandbox" ? "deny" : "full");
+      // A placed command is reviewed like host=node on its device, so it takes
+      // host=node's default rather than the local sandbox's.
+      const configuredSecurity =
+        explicitSecurity ?? (host === "sandbox" && !placed ? "deny" : "full");
       const modePolicy = resolveExecModePolicy({
         mode: defaults?.mode,
         security: configuredSecurity,
         ask: defaults?.ask ?? "off",
       });
-      const placed = host === "sandbox" && defaults?.sandbox?.placement === true;
       const approvalPolicy =
         (host === "sandbox" && !placed) || defaults?.bypassHostApprovalFloors === true
           ? undefined

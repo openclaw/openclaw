@@ -743,6 +743,16 @@ describe("placed device sessions", () => {
     },
   );
 
+  it("runs a placed command with no session exec policy like host=node", async () => {
+    const node = nodeFixture();
+    const calls = mockApproval("deny", { "node.invoke": (params: unknown) => node.handle(params) });
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: undefined });
+    expectCompleted(await tool.execute("placed-default", { command: "echo ok" }), "ok");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(calls).not.toContain(requestApproval);
+    expect(node.runs).toEqual([]);
+  });
+
   it("refuses a Full-access placed command the device can't review", async () => {
     vi.mocked(listNodes).mockResolvedValueOnce([
       { nodeId: "node-1", commands: ["system.run"], connected: true, platform: "darwin" },
