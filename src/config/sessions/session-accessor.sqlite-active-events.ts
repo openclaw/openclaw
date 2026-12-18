@@ -355,7 +355,7 @@ function readVisibleDeltaPayload(
 
 export function readRecentSessionTranscriptMessageEvents(
   scope: SessionTranscriptReadScope,
-  options: { maxBytes: number; maxLines: number; maxMessages: number },
+  options: Parameters<typeof readRecentSessionTranscriptMessageEventsFromProjection>[1],
 ): SessionTranscriptMessageEventPage {
   return withCurrentProjectionSnapshot(scope, (projection) =>
     readRecentSessionTranscriptMessageEventsFromProjection(projection, options),

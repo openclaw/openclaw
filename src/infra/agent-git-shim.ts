@@ -127,7 +127,7 @@ is_probe() {
         shift
         for arg do case $arg in --is-ancestor) return 0 ;; esac; done
         return 1 ;;
-      show|diff|log|grep|rev-list|restore|checkout|switch|reset|merge|rebase|cherry-pick|revert|blame|show-branch|archive|ls-tree|format-patch|diff-tree|diff-index|read-tree)
+      show|diff|log|grep|merge-tree|rev-list|restore|checkout|switch|reset|merge|rebase|cherry-pick|revert|blame|show-branch|archive|ls-tree|format-patch|diff-tree|diff-index|read-tree)
         command=$1; prepare_history=1; return 1 ;;
       *) return 1 ;;
     esac
@@ -370,6 +370,7 @@ EOF
       case $blob_verb in
         grep) set -- "$@" rev-list --objects --no-walk --missing=print ;;
         diff) set -- "$@" diff ;;
+        merge-tree) set -- "$@" diff -c ;;
         log) set -- "$@" log ;;
         blame) set -- "$@" -c log.follow=false log -m --root --remove-empty ;;
         *) set -- "$@" log -m ;;
@@ -445,6 +446,16 @@ blob_arguments() {
   shift "$global_count"
   blob_verb=$1; shift
   case $blob_verb in
+    merge-tree)
+      [ "$1" != --trivial-merge ] || shift
+      [ "$#" = 3 ] || return 1
+      for tree do
+        case $tree in ''|-*|^*|*..*|*:*|*^@*|*^!*|*^-*) return 1 ;; esac
+      done
+      blob_args="$3
+$1
+$2"
+      return 0 ;;
     show)
       # A path-history batch also serves repeated show rev:path reads from loops.
       [ "$#" = 1 ] || return 1
@@ -566,9 +577,7 @@ log.follow'*)
       [ "$(query_repository log_follow "$@")" != true ] || return 0 ;;
     esac
   fi
-  # Show prepares history speculatively; other content searches must stay offline
-  # after this bounded prefetch, even when discovery or the fetch cannot finish.
-  [ "$blob_verb" = show ] || prepared_blobs=1
+  case $blob_verb in show|merge-tree) ;; *) prepared_blobs=1 ;; esac
   (
     if [ "$blob_verb" = blame ]; then
       if [ -r /proc/uptime ]; then
@@ -755,6 +764,7 @@ revision_roots() {
   revision_separator=
   shift "$global_count"
   verb=$1; shift
+  [ "$verb" != merge-tree ] || return 0
   if [ "$verb" = grep ]; then
     # Its first positional argument is a pattern, not a revision.
     return
@@ -916,7 +926,7 @@ core.packedgitlimit '*) ;;
     fi
     prepare_commits "$@" || exit 2
     case $verb in
-      log|blame|show|diff|grep)
+      log|blame|show|diff|merge-tree|grep)
         prepare_blobs "$@"
         [ "$?" != 42 ] || run_history_with_miss_handler "$@" ;;
     esac

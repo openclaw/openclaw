@@ -359,7 +359,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         return;
       }
 
-      const shouldSyncMemory = this.sources.has("memory") && (this.dirty || isSearchBootstrap);
+      const shouldSyncMemory =
+        this.sources.has("memory") && (this.dirty || isSearchBootstrap || params?.reason === "cli");
       const shouldSyncSessions = this.shouldSyncSessions(params, needsFullSessionReindex);
       recoveringSessionFullRetry = this.sessionsFullRetryDirty && shouldSyncSessions;
 

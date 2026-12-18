@@ -310,6 +310,27 @@ it("removes owned read-only directories such as a Go module cache", async () => 
   await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+async function readWorkerFailure(...args: string[]) {
+  const argv = process.argv;
+  const exitCode = process.exitCode;
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  process.argv = [argv[0]!, argv[1]!, ...args];
+  try {
+    await import("./retired-worktree-cleanup.worker.js");
+    expect(process.exitCode).toBe(1);
+    return stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+  } finally {
+    stderr.mockRestore();
+    process.argv = argv;
+    process.exitCode = exitCode;
+  }
+}
+
+it("reports the cleanup failure on stderr without a source excerpt", async () => {
+  vi.resetModules();
+  expect(await readWorkerFailure()).toBe("Retired checkout path is required");
+});
+
 it("refuses permission repair after an ancestor is replaced by an outside symlink", async () => {
   vi.resetModules();
   const root = directories.make("retired-worktree-replacement-");
@@ -350,15 +371,12 @@ it("refuses permission repair after an ancestor is replaced by an outside symlin
     }
   });
   syncBuiltinESMExports();
-  const argv = process.argv;
-  process.argv = [argv[0]!, argv[1]!, retired];
   try {
-    await expect(import("./retired-worktree-cleanup.worker.js")).rejects.toThrow();
+    expect(await readWorkerFailure(retired)).toMatch(/\S/);
     expect(swapped).toBe(true);
     expect(fsSync.statSync(path.join(outside, last)).mode & 0o777).toBe(0o555);
     expect(fsSync.readFileSync(path.join(outside, last, "keep"), "utf8")).toBe("outside data");
   } finally {
-    process.argv = argv;
     for (const directory of [path.join(retired, "held", last), path.join(outside, last)]) {
       if (fsSync.existsSync(directory)) {
         fsSync.chmodSync(directory, 0o755);

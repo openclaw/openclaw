@@ -922,10 +922,12 @@ that already qualify as informational remain informational.
 Maintain authors need no additional dependency approval when every dependency-sensitive
 edit qualifies:
 
-- Version updates or removals of existing entries in `dependencies`,
+- Version updates, removals, or reuse of existing direct entries in `dependencies`,
   `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
-  manifests. Updated values must remain npm semver versions or ranges; npm aliases
-  must retain their target package.
+  manifests. Reuse may cross manifests and sections, including development to runtime,
+  when the same declared package and source exist at the PR merge base.
+  Transitive entries alone do not qualify. Changed values must remain npm semver
+  versions or ranges; npm aliases must retain their target package.
 - Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
   must remain unchanged, values must remain npm semver versions or ranges, and npm
   aliases must retain their target package. Override additions/removals and package
@@ -947,16 +949,16 @@ Old and new release versions must satisfy the OpenClaw release-version parser,
 including alpha, beta, and correction forms; decreases and divergence are allowed.
 Unrelated source and unprotected metadata edits may coexist.
 
-Approval remains required for new declarations (including moves between sections
-or workspaces), source changes, tags, manifest additions/removals/renames,
-renamed or standalone lockfiles, patch additions/edits/renames, and other workspace
+Approval remains required for new packages, unverified reuse, source changes, tags,
+manifest additions/removals/renames, renamed or standalone lockfiles,
+patch additions/edits/renames, and other workspace
 policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
 also requires approval. Existing removal-only behavior and broader Admin/SecOps
 author exemptions remain. Workflow and native merge admission share this classification
 against the PR merge base.
 
 All versions of controlled `@openclaw/*` packages bypass the release-age cooldown,
-regardless of PR author. New declarations still require approval. Third-party
+regardless of PR author. New packages still require approval. Third-party
 dependencies, including transitive dependencies, retain their cooldown.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
