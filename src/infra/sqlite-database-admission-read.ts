@@ -40,7 +40,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   };
   admission: (database: DatabaseSync, create?: boolean) => Admission | undefined;
   pathAdmission: (location: string) => Admission | undefined;
-  prepareFileIdentity: (location: string) => string | undefined;
   integrityVerificationKey: SqliteDatabaseFactKey<number>;
   exchange: (record: Admission) => void;
   retain: (record: Admission) => void;
@@ -94,17 +93,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
       : (revision - (state.localWriteRevisions.get(database) ?? 0)) | 0;
   }
 
-  function readSqliteDatabaseCleanClose(location: string): boolean {
-    const currentIdentity = owner.prepareFileIdentity(location);
-    const record = pathAdmission(location);
-    return (
-      record !== undefined &&
-      record.identity === currentIdentity &&
-      Atomics.load(new Int32Array(record.generation), SqliteDatabaseGenerationSlot.sealPresent) ===
-        1
-    );
-  }
-
   function readSqliteDatabaseIntegrityVerification(
     source: string | DatabaseSync,
   ): { verifiedAt: number } | undefined {
@@ -117,10 +105,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
           )
         : getSqliteDatabaseAdmission(source, owner.integrityVerificationKey);
     return verifiedAt === undefined ? undefined : { verifiedAt };
-  }
-
-  function readSqliteDatabaseCleanCloseRefusal(database: EngineConnection) {
-    return admission(sqlPublicationAnchor(database))?.cleanCloseRefusal;
   }
 
   function retainSqliteDatabaseAdmissionForPath(location: string) {
@@ -360,9 +344,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   return {
     readSqliteDatabaseWriteRevision,
     readSqliteDatabaseSiblingWriteRevision,
-    readSqliteDatabaseCleanClose,
     readSqliteDatabaseIntegrityVerification,
-    readSqliteDatabaseCleanCloseRefusal,
     getSqliteDatabaseAdmission,
     getSqliteDatabaseSchemaRevision,
     getOrLoadSqliteDatabaseAdmissionForPath,

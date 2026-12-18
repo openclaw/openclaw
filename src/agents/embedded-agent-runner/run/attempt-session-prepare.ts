@@ -415,6 +415,9 @@ export async function prepareEmbeddedAttemptSessionManager(
   input: EmbeddedAttemptSessionPreparationInput,
 ) {
   const { attempt, recordPrepWait, transcriptPolicy } = input;
+  const needsMessagePresence =
+    typeof input.activeContextEngine?.bootstrap === "function" ||
+    typeof input.activeContextEngine?.maintain === "function";
   const transcriptStateParams = {
     sessionManager: attempt.sessionManager,
     agentId: input.sessionAgentId,
@@ -428,9 +431,10 @@ export async function prepareEmbeddedAttemptSessionManager(
     const startedAt = Date.now();
     const state = await resolveExistingAttemptTranscriptState(transcriptStateParams);
     recordPrepWait?.("history.message-presence", startedAt);
-    return state;
+    return state.hasBootstrapTranscriptState;
   };
-  let transcriptState = attempt.sessionManager ? await readTranscriptState() : undefined;
+  let hadSessionFile =
+    needsMessagePresence && attempt.sessionManager ? await readTranscriptState() : undefined;
   const responsesApi = isOpenAIResponsesApi(attempt.model.api);
 
   let preparedUserTurnMessage: PersistedUserTurnMessage | undefined;
@@ -462,6 +466,7 @@ export async function prepareEmbeddedAttemptSessionManager(
         message: preparedUserTurnMessage,
         recorder: attempt.userTurnTranscriptRecorder,
         runId: attempt.runId,
+        includeMessagePresence: needsMessagePresence,
       });
       if (initial || getOwnedSessionTranscriptReader(target)) {
         const manager = await SessionManager[sessionManagerOpenTranscriptCohort](
@@ -470,7 +475,7 @@ export async function prepareEmbeddedAttemptSessionManager(
           initial?.selection ?? {
             sessionKey: target.sessionKey,
             entryIds: [],
-            includeMessagePresence: true,
+            includeMessagePresence: needsMessagePresence,
           },
           (opened, prepared, assertView) => {
             try {
@@ -508,10 +513,7 @@ export async function prepareEmbeddedAttemptSessionManager(
   if (publishedSessionManager !== unguardedSessionManager) {
     input.onSessionManagerCreated(unguardedSessionManager);
   }
-  transcriptState ??=
-    messagePresence === undefined
-      ? await readTranscriptState()
-      : { hasBootstrapTranscriptState: messagePresence };
+  hadSessionFile ??= needsMessagePresence && (messagePresence ?? (await readTranscriptState()));
   const replayStartedAt = Date.now();
   const preparedReplay = await input.withOwnedTranscriptWrite(() =>
     preparePersistedCurrentUserTurn({
@@ -601,7 +603,7 @@ export async function prepareEmbeddedAttemptSessionManager(
   await input.withOwnedTranscriptWrite(async () => {
     await bootstrapHarnessContextEngine({
       admittedRunContext: attempt.admittedRunContext,
-      hadSessionFile: transcriptState.hasBootstrapTranscriptState,
+      hadSessionFile,
       contextEngine: input.activeContextEngine,
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey,
