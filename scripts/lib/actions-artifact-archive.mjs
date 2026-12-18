@@ -702,10 +702,18 @@ function requireExpectedBinding(params) {
   if (
     runStatePolicy !== "completed-success" &&
     runStatePolicy !== "completed-success-or-failure" &&
+    runStatePolicy !== "published-before-cutoff" &&
     runStatePolicy !== "same-run-producer-success" &&
     runStatePolicy !== "completed-producer-success"
   ) {
     throw new Error(`Unsupported workflow run-state policy: ${runStatePolicy}`);
+  }
+  const publishedBefore =
+    runStatePolicy === "published-before-cutoff"
+      ? assertTrimmedString(expected.publishedBefore, "artifact publication cutoff")
+      : undefined;
+  if (publishedBefore !== undefined && !Number.isFinite(Date.parse(publishedBefore))) {
+    throw new Error("Invalid artifact publication cutoff.");
   }
   const consumerRunAttempt =
     runStatePolicy === "same-run-producer-success"
@@ -732,6 +740,7 @@ function requireExpectedBinding(params) {
     producerJobName,
     ...(producerStepName ? { producerStepName } : {}),
     runStatePolicy,
+    ...(publishedBefore ? { publishedBefore } : {}),
     runAttempt,
     workflowEvent,
     workflowHeadBranch,
@@ -784,6 +793,22 @@ export function validateActionsArtifactBinding(params) {
   } else if (expected.runStatePolicy === "completed-success-or-failure") {
     if (run.status !== "completed" || !["success", "failure"].includes(run.conclusion)) {
       throw new Error("Observation workflow attempt must be completed successfully or failed.");
+    }
+  } else if (expected.runStatePolicy === "published-before-cutoff") {
+    const active = run.status === "in_progress" && run.conclusion === null;
+    const completed = run.status === "completed" && ["success", "failure"].includes(run.conclusion);
+    const startedAt = Date.parse(run.created_at);
+    const publishedAt = Date.parse(params.artifactMetadata.created_at);
+    if (
+      (!active && !completed) ||
+      typeof run.created_at !== "string" ||
+      typeof params.artifactMetadata.created_at !== "string" ||
+      !Number.isFinite(startedAt) ||
+      !Number.isFinite(publishedAt) ||
+      startedAt > publishedAt ||
+      publishedAt >= Date.parse(expected.publishedBefore)
+    ) {
+      throw new Error("Observation artifact must be published before the consumer starts.");
     }
   } else if (expected.runStatePolicy === "completed-producer-success") {
     if (

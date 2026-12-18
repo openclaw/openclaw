@@ -240,7 +240,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
     const cutoff = Date.parse(current.created_at);
     stage = "prior-run-list";
     const listing = await read(
-      "actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=5",
+      "actions/workflows/ci.yml/runs?event=schedule&branch=main&per_page=5",
     );
     requirePrior(Array.isArray(listing.workflow_runs), "run-list-unavailable");
     let downloads = 0;
@@ -254,13 +254,15 @@ export async function restoreCiAdaptivePriors(options = {}) {
         run.id === Number(bundle.consumer.runId) ||
         run.event !== "schedule" ||
         run.head_branch !== "main" ||
-        run.status !== "completed" ||
-        !["success", "failure"].includes(run.conclusion) ||
+        !(
+          (run.status === "in_progress" && run.conclusion === null) ||
+          (run.status === "completed" && ["success", "failure"].includes(run.conclusion))
+        ) ||
         !SHA.test(run.head_sha) ||
         run.repository?.full_name !== repository ||
         run.head_repository?.full_name !== repository ||
-        !time(run.updated_at) ||
-        Date.parse(run.updated_at) >= cutoff
+        !time(run.created_at) ||
+        Date.parse(run.created_at) >= cutoff
       ) {
         continue;
       }
@@ -294,33 +296,31 @@ export async function restoreCiAdaptivePriors(options = {}) {
         }
         downloads++;
         try {
-          const { archiveBytes, artifactMetadata, workflowRun } =
-            await downloadActionsArtifactArchive({
-              token,
-              fetchImpl,
-              deadlineMs: deadline,
-              timeoutMs: 10_000,
-              retryAttempts: 1,
-              maxArchiveBytes: MAX_ARCHIVE_BYTES,
-              expected: {
-                repository,
-                artifactId: artifact.id,
-                artifactName: artifact.name,
-                artifactDigest: artifact.digest,
-                artifactSizeBytes: artifact.size_in_bytes,
-                runId: run.id,
-                runAttempt: run.run_attempt,
-                workflowSha: run.head_sha,
-                workflowPath: ".github/workflows/ci.yml",
-                workflowEvent: "schedule",
-                workflowHeadBranch: "main",
-                runStatePolicy: "completed-success-or-failure",
-              },
-            });
+          const { archiveBytes, artifactMetadata } = await downloadActionsArtifactArchive({
+            token,
+            fetchImpl,
+            deadlineMs: deadline,
+            timeoutMs: 10_000,
+            retryAttempts: 1,
+            maxArchiveBytes: MAX_ARCHIVE_BYTES,
+            expected: {
+              repository,
+              artifactId: artifact.id,
+              artifactName: artifact.name,
+              artifactDigest: artifact.digest,
+              artifactSizeBytes: artifact.size_in_bytes,
+              runId: run.id,
+              runAttempt: run.run_attempt,
+              workflowSha: run.head_sha,
+              workflowPath: ".github/workflows/ci.yml",
+              workflowEvent: "schedule",
+              workflowHeadBranch: "main",
+              runStatePolicy: "published-before-cutoff",
+              publishedBefore: current.created_at,
+            },
+          });
           requirePrior(
-            artifactMetadata.created_at === artifact.created_at &&
-              time(workflowRun.updated_at) &&
-              Date.parse(workflowRun.updated_at) < cutoff,
+            artifactMetadata.created_at === artifact.created_at,
             "prior-created-after-cutoff",
           );
           const files = inspectActionsArtifactZipWithPolicy(archiveBytes, {
