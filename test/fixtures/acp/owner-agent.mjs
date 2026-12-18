@@ -31,6 +31,9 @@ const backendError = process.argv
   ?.slice("--backend-error=".length)
   .split(":");
 let backendFailures = Number(backendError?.[0] ?? 0);
+const backendErrorOncePerSession = process.argv
+  .slice(3)
+  .includes("--backend-error-once-per-session");
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -223,7 +226,8 @@ agent()
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
     }
-    if (backendFailures > 0) {
+    // Persisted history keeps this opt-in failure spent across a process restart and session/load.
+    if (backendFailures > 0 && (!backendErrorOncePerSession || state.history.length === 1)) {
       backendFailures -= 1;
       for (const text of [
         "Checking.",
