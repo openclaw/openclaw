@@ -73,8 +73,8 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       this.catalogLoadGeneration === sourceCatalogGeneration &&
       state.sessionKey === sourceSessionKey &&
       resolveChatAgentId(state) === sourceAgentId;
-    const finishSending = beginChatSending(state, () =>
-      visibleSessionMatches(state, sourceSessionKey, sourceAgentId),
+    const finishSending = beginChatSending(state, (selection) =>
+      visibleSessionMatches(selection, sourceSessionKey, sourceAgentId),
     );
     try {
       const { continueCapturedCatalogSession } = await retryControlUiImport(

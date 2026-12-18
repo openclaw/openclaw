@@ -26,6 +26,7 @@ import {
   type captureChatOutboxAdmission,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
+import type { SessionScopeHostWithKey } from "../../lib/sessions/navigation.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { retireChatFailureInMemory } from "./chat-failure-evidence.ts";
@@ -65,6 +66,12 @@ import {
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
 type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
+type PendingSend = {
+  host: Host;
+  client: Host["client"];
+  matchesSelection: (selection: SessionScopeHostWithKey) => boolean;
+  scopeKey: string | null;
+};
 const LIVE_VERSION_KEYS = ["sendRunId", "sendAttempts", "sendState", "sendError"] as const;
 
 type PayloadUpdate = Pick<ChatQueueItem, "attachments" | "attachmentPayload"> & {
@@ -118,6 +125,7 @@ class ChatOutboxGatewayOwner {
   attentionRevision = 0;
   private readonly hosts = new Map<Host, HostProjection>();
   private readonly panes = new Set<Host>();
+  private readonly pendingSends = new Set<PendingSend>();
   private readonly live = new Map<string, Map<string, LiveProjection>>();
   private readonly volatile = new Map<string, VolatileInput>();
   private readonly staged = new WeakMap<ChatQueueItem, { active: boolean }>();
@@ -171,6 +179,7 @@ class ChatOutboxGatewayOwner {
   }
   private retireHost(host: Host): void {
     this.admissions.cancelRequests(host);
+    this.resetSending(host);
     this.hosts.delete(host);
     for (const entry of this.volatile.values()) {
       if (entry.owner === host && !["failed", "held"].includes(entry.item.sendState ?? "")) {
@@ -305,6 +314,7 @@ class ChatOutboxGatewayOwner {
       return;
     }
     readOfflineStorageScope(host);
+    this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
     const queue = this.snapshot(host, scope).filter((item) =>
@@ -406,6 +416,7 @@ class ChatOutboxGatewayOwner {
   }
   private detach(host: Host): void {
     this.admissions.cancelRequests(host);
+    this.resetSending(host);
     this.panes.delete(host);
     if (!this.panes.size) {
       this.unsubscribe?.();
@@ -806,6 +817,74 @@ class ChatOutboxGatewayOwner {
   anyPane(matches: (host: Host) => boolean): boolean {
     return [...this.panes].some(matches);
   }
+  syncSending(host: Host): void {
+    if (typeof host.chatSending !== "boolean" || outboxOwnerKey(host) !== this.ownerGatewayKey) {
+      return;
+    }
+    this.state(host);
+    const selection = {
+      sessionKey: host.sessionKey,
+      hello: host.hello ?? null,
+      assistantAgentId: host.assistantAgentId,
+      agentsList: host.agentsList,
+    };
+    let sending = false;
+    let scopeKey: string | null = null;
+    for (const pending of this.pendingSends) {
+      if (
+        pending.host.client !== pending.client ||
+        outboxOwnerKey(pending.host) !== this.ownerGatewayKey
+      ) {
+        this.pendingSends.delete(pending);
+      } else if (pending.matchesSelection(selection)) {
+        sending = true;
+        scopeKey = pending.scopeKey ?? scopeKey;
+      }
+    }
+    host.chatSendingScopeKey = scopeKey;
+    host.chatSending = sending;
+    this.prune(host);
+  }
+  private publishSending(origin: Host): void {
+    this.syncSending(origin);
+    for (const pane of this.panes) {
+      if (pane !== origin) {
+        this.syncSending(pane);
+      }
+    }
+  }
+  resetSending(host: Host): void {
+    for (const pending of this.pendingSends) {
+      if (pending.host === host) {
+        this.pendingSends.delete(pending);
+      }
+    }
+    this.publishSending(host);
+    this.prune(host);
+  }
+  beginSending(
+    host: Host,
+    matchesSelection: PendingSend["matchesSelection"],
+    scope?: Scope,
+  ): () => void {
+    this.state(host);
+    const pending = {
+      host,
+      client: host.client,
+      matchesSelection,
+      scopeKey: scope ? storedChatOutboxScopeKey(scope) : null,
+    };
+    // Retained panes share delivery activity, including a legacy Retry's captured
+    // presentation target. A pane-local receipt hides active sends after navigation.
+    this.pendingSends.add(pending);
+    this.publishSending(host);
+    return () => {
+      if (this.pendingSends.delete(pending)) {
+        this.publishSending(host);
+        this.prune(host);
+      }
+    };
+  }
   hasPendingSubmission(scope: Scope, item: ChatQueueItem): boolean {
     const live = this.readLive(storedChatOutboxScopeKey(scope), item.id, item);
     return Boolean(live?.submissionIsCurrent);
@@ -915,6 +994,7 @@ class ChatOutboxGatewayOwner {
     }
     const empty = () =>
       !this.unsubscribe &&
+      !this.pendingSends.size &&
       !this.live.size &&
       !this.hosts.size &&
       !this.volatile.size &&

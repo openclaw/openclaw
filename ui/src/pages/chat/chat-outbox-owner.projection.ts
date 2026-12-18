@@ -16,6 +16,8 @@ import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
 export type ChatOutboxHost = ChatComposerScope & {
   chatQueue: ChatQueueItem[];
   sessionKey: string;
+  chatSending?: boolean;
+  chatSendingScopeKey?: string | null;
   chatQueuedEdit?: { id: string } | null;
   outboxRecovery?: ChatOutboxReloadBinding;
 };

@@ -169,8 +169,9 @@ export async function sendPreparedChatQueueItem(
       }
       const sessionKey = prepared.sessionKey ?? host.sessionKey;
       const scope = { sessionKey, ...(prepared.agentId ? { agentId: prepared.agentId } : {}) };
-      const isVisible = () =>
-        visibleDeliverySessionMatches(host, scope, routingSessionKey, presentationSessionKey);
+      const matchesSelection = (selection: Parameters<typeof visibleDeliverySessionMatches>[0]) =>
+        visibleDeliverySessionMatches(selection, scope, routingSessionKey, presentationSessionKey);
+      const isVisible = () => matchesSelection(host);
       const restoreComposer = () =>
         isVisible() && restoreRejectedChatDelivery(host, prepared, options);
       const reportFailure = (error: string, display?: { inline?: boolean }) =>
@@ -254,7 +255,7 @@ export async function sendPreparedChatQueueItem(
           },
           "complete",
         );
-      const finishSending = beginChatSending(host, isVisible, scope);
+      const finishSending = beginChatSending(host, matchesSelection, scope);
       if (isVisible()) {
         if (!host.chatRunId) {
           resetToolStream(host);

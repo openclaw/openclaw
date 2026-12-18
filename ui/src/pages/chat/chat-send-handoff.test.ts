@@ -472,6 +472,60 @@ it.each(["ok", "error", "rejection"] as const)(
   },
 );
 
+it.each([false, true])(
+  "projects legacy delivery into retained panes (explicit Retry: %s)",
+  async (retry) => {
+    const selected = "agent:main:main:thread:$Ab";
+    const stored = "agent:main:main:thread:$ab";
+    const ack = createDeferred<{ status: string; runId: string; messageSeq: number }>();
+    const host = chat.makeChatHost({
+      sessionKey: selected,
+      requestHandlers: { "chat.send": () => ack.promise },
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const item = queued("retained-legacy", "Retained legacy input", 1, "waiting-reconnect", {
+      sessionKey: stored,
+      agentId: "main",
+      sendAttempts: 1,
+      sendRunId: "retained-legacy-run",
+      sessionId: "legacy-session",
+    });
+    expect(
+      admitStoredChatComposerQueueItemResult(
+        host,
+        captureChatOutboxAdmission(host, stored, "main"),
+        item,
+      ),
+    ).toBe("admitted");
+    const sending = sendQueuedChatMessage(
+      host,
+      item.id,
+      retry ? { routingSessionKey: selected, allowActiveRunSend: true } : undefined,
+    );
+    onTestFinished(async () => {
+      ack.resolve({ status: "ok", runId: "retained-legacy-run", messageSeq: 1 });
+      await sending;
+    });
+    await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1));
+    const destination = chat.makeChatHost({ sessionKey: stored, client: host.client });
+    const sameRoute = chat.makeChatHost({ sessionKey: selected, client: host.client });
+    onTestFinished(chatOutboxOwner(destination).subscribe(destination));
+    onTestFinished(chatOutboxOwner(sameRoute).subscribe(sameRoute));
+    expect(host.chatSending).toBe(retry);
+    expect(sameRoute.chatSending).toBe(retry);
+    expect(destination.chatSending).toBe(!retry);
+    expect(chat.findChatSendPayload(host).sessionKey).toBe(stored);
+    ack.resolve({ status: "ok", runId: "retained-legacy-run", messageSeq: 1 });
+    await sending;
+    expect([host.chatSending, sameRoute.chatSending, destination.chatSending]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1);
+  },
+);
+
 async function overlappingSends(second: string) {
   const first = "agent:main:main:thread:$Ab";
   const firstAck = createDeferred<{ status: string; runId: string }>();
