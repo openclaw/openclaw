@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   readWorkflow,
@@ -100,12 +101,19 @@ describe("SDK companion consumers", () => {
         const sample = "sdk-consumer-central-exact";
         const output = path.join(root, ".artifacts/ci-sdk-benchmark", sample);
         mkdirSync(output, { recursive: true });
+        const clock = path.join(root, "clock.mjs");
+        const now = 1_000_000;
+        writeFileSync(clock, `Date.now = () => ${now};\n`);
         for (const remaining of [30_000, 125_000]) {
           const resultFile = path.join(root, String(remaining));
-          writeFileSync(path.join(output, "deadline.txt"), String(Date.now() + remaining));
+          writeFileSync(path.join(output, "deadline.txt"), String(now + remaining));
           const result = runWorkflowShellScript(step.run!, {
             cwd: root,
-            env: { SDK_SAMPLE: sample, GITHUB_OUTPUT: resultFile },
+            env: {
+              SDK_SAMPLE: sample,
+              GITHUB_OUTPUT: resultFile,
+              NODE_OPTIONS: `--import=${pathToFileURL(clock).href}`,
+            },
           });
           expect(result.status).toBe(remaining < 60_000 ? 1 : 0);
           const minutes = readWorkflowOutputs(resultFile).minutes;

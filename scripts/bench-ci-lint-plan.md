@@ -25,10 +25,10 @@ phase ceiling. Both phases share a 40-minute work deadline, clipped to 50 minute
 after the first job step. The 60-minute outer job leaves nominal teardown time;
 runner preparation before the first step is outside that local clock. Ordinary
 diagnostics preserve the sibling measurement; recorder failures and timeouts stop
-it. Cache transfers use the same remaining budget, rounded down to whole minutes,
-and cannot start with less than one minute left. Actions starts its relative
-timeout when the transfer starts; the collector still rejects a resource window
-that exceeds 40 minutes. The owning CI environment must still select the full scope;
+it. Cache transfer admission requires at least one remaining whole minute, rounded
+down from the shared budget. Actions starts its relative timeout when the transfer
+starts; the collector explicitly rejects boundary-consumer resource windows that
+exceed 40 minutes. The owning CI environment must still select the full scope;
 these commands do not supply changed-path selectors or qualify those consumers.
 The sample name contains lowercase
 letters, digits, underscores, or hyphens. Each phase can run once per sample.
