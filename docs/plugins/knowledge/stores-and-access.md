@@ -331,14 +331,15 @@ confirm the original filesystem, subvolume and directory. Matching inode numbers
 alone cannot establish continuity. Never use this procedure to move a write to a
 copy or restore.
 
-From a matching source checkout, run the following as the store owner. Use the
-store directory containing `state.sqlite` and `vault/`, the original request and
-scope, and the saved and current `device:inode` pairs. The first run only checks
+From a matching source checkout, select the Gateway's state directory and run
+the command as the store owner. It takes the Gateway's offline lock and opens
+only the named vault under that state directory. Use the original request,
+scope and saved and current `device:inode` pairs. The first run only checks
 the journal, checkpoint and files and prints the plan's SHA-256 digest.
 
 ```sh
-node --import tsx extensions/knowledge/scripts/recover-device.ts \
-  --store "$store" --vault "$vault_id" --scope "$scope" --request "$request_id" \
+OPENCLAW_STATE_DIR="$state_dir" node --import tsx scripts/knowledge-recover-device.ts \
+  --vault "$vault_id" --scope "$scope" --request "$request_id" \
   --from "$saved_identity" --to "$current_identity"
 ```
 

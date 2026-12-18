@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { isDeepStrictEqual, parseArgs } from "node:util";
+import { isDeepStrictEqual } from "node:util";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -11,17 +11,16 @@ import {
   runSqliteImmediateTransactionSync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
-import { stateSchema } from "../src/identity-store.js";
-import { Receipt } from "../src/mutation-contract.js";
-import { PublicationFiles } from "../src/publication-files.js";
-import { digest } from "../src/scan-primitives.js";
-import { isKnowledgeSchemaCurrent } from "../src/storage-schema.js";
-import type { StorageTables } from "../src/storage-tables.js";
-import type { Plan } from "../src/storage-types.js";
-import { checkpointKey, Manifest } from "../src/store-manifest.js";
+import { stateSchema } from "./src/identity-store.js";
+import { Receipt } from "./src/mutation-contract.js";
+import { PublicationFiles } from "./src/publication-files.js";
+import { digest } from "./src/scan-primitives.js";
+import { isKnowledgeSchemaCurrent } from "./src/storage-schema.js";
+import type { StorageTables } from "./src/storage-tables.js";
+import type { Plan } from "./src/storage-types.js";
+import { checkpointKey, Manifest } from "./src/store-manifest.js";
 
 type Review = {
-  store: string;
   vault: string;
   scope: string;
   request: string;
@@ -150,8 +149,16 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
   return JSON.stringify({ ...plan, rootIdentity: review.to });
 }
 
-export function recoverDevice(review: Review) {
-  const directory = path.resolve(review.store);
+export function recoverDevice(
+  review: Review,
+  owner: { stateDir: string; assertCurrent: () => void },
+) {
+  owner.assertCurrent();
+  requireMatch(
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(review.vault),
+    "invalid vault ID",
+  );
+  const directory = path.join(owner.stateDir, "knowledge", "stores", review.vault);
   const filename = path.join(directory, "state.sqlite");
   const root = path.join(directory, "vault");
   const original = lstatSync(filename);
@@ -180,6 +187,7 @@ export function recoverDevice(review: Review) {
         now.nlink === 1,
       "reviewed plan or store changed",
     );
+    owner.assertCurrent();
     runSqliteImmediateTransactionSync(
       db,
       () => {
@@ -188,6 +196,7 @@ export function recoverDevice(review: Review) {
           "write changed after review",
         );
         const sql = getNodeSqliteKysely<StorageTables>(db);
+        owner.assertCurrent();
         const result = executeSqliteQuerySync(
           db,
           sql
@@ -206,26 +215,4 @@ export function recoverDevice(review: Review) {
   } finally {
     db.close();
   }
-}
-
-if (import.meta.main) {
-  const text = { type: "string" } as const;
-  const {
-    values: { store, vault, scope, request, from, to, apply },
-  } = parseArgs({
-    options: {
-      store: text,
-      vault: text,
-      scope: text,
-      request: text,
-      from: text,
-      to: text,
-      apply: text,
-    },
-  });
-  requireMatch(
-    store && vault && scope && request && from && to,
-    "supply --store, --vault, --scope, --request, --from and --to",
-  );
-  console.log(JSON.stringify(recoverDevice({ store, vault, scope, request, from, to, apply })));
 }
