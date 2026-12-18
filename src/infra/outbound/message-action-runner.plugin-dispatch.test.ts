@@ -149,7 +149,7 @@ describe("runMessageAction plugin dispatch", () => {
   });
 
   it.each(["local", "directory only", "send only"])(
-    "requests a scoped Gateway page with %s actions",
+    "requests a scoped Gateway page and imports with %s actions",
     async (mode) => {
       const channel = "localchat";
       const handleAction = vi.fn(async () => jsonResult({ ok: true }));
@@ -193,15 +193,31 @@ describe("runMessageAction plugin dispatch", () => {
         ).rejects.toThrow(/thread-list not supported/);
         expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
       }
+      for (const apply of [false, true]) {
+        const batch = { entries: [{ id: "23" }], apply };
+        const summary = { targets: ["23"], duplicates: 0, alreadyKnown: 0, applied: apply };
+        mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({
+          conversations: [],
+          threads: { parent: "chat", partial: true, hasMore: false, import: summary },
+        });
+        await expect(runMessageAction({ ...input, threadImport: batch })).resolves.toMatchObject({
+          payload: { import: summary },
+        });
+        expect(mocks.callGatewayLeastPrivilege).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            method: "conversations.list",
+            params: expect.objectContaining({
+              threads: { parent: "chat", accountId: "default", import: batch },
+            }),
+          }),
+        );
+      }
       expectUncalled(prepareThreadListing, handleAction);
     },
   );
 
   it.each([
-    ["local", /Import requires a Gateway/],
-    ["directory only", /Import requires a Gateway/],
     ["native only", /Import requires a Gateway/],
-    ["unsupported", /thread-list not supported/],
     ["delegated", /Import requires a Gateway/],
     ["no gateway", /Connect to the Gateway/],
     ["dry run", /--dry-run/],
@@ -209,14 +225,11 @@ describe("runMessageAction plugin dispatch", () => {
     const channel = "gatewaychat";
     const handleAction = vi.fn(async () => jsonResult({ ok: true }));
     const plugin = createActionPlugin(channel, {
-      actions: mode === "unsupported" ? ["send"] : ["thread-list"],
-      gatewayActions: mode === "local" ? [] : ["thread-list"],
+      actions: ["thread-list"],
+      gatewayActions: ["thread-list"],
       messaging: { targetResolver: { looksLikeId: (value) => value === "chat" } },
       handleAction,
     });
-    if (mode === "directory only") {
-      delete plugin.actions.handleAction;
-    }
     const prepareThreadListing = vi.fn(async () => {
       throw new Error("Only the Gateway prepares the directory");
     });

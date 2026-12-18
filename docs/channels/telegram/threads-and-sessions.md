@@ -47,9 +47,10 @@ from Telegram. Preview the resolved addresses first. Repeat the command with
 openclaw message thread import --channel telegram --account work --target=-1012345678901 --topic 23 --topic https://t.me/c/12345678901/28
 ```
 
-Replace the example chat and topic IDs with your own. For a private chat with
-your bot, use numeric topic IDs. For a group, a public link must match the
-forum's current username. A message link with an explicit thread also works.
+Replace the example chat and topic IDs with your own. For a private chat,
+enable topic mode for the selected bot and use numeric topic IDs. For a
+group, a public link must match the forum's current username. A message
+link with an explicit thread also works.
 Check single-number links carefully. Telegram uses the same format for
 ordinary messages and topic creation messages. The bot can confirm the
 parent chat but cannot verify individual inactive topics.

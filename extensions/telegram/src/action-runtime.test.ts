@@ -2330,8 +2330,12 @@ describe("Telegram registered action authority and input contracts", () => {
           true,
         );
       }
-      fixture.responseFor = (method) =>
-        method === "getChat" ? { id: 456, type: "private" } : undefined;
+      fixture.responseFor = (method) => {
+        if (method === "getMe") {
+          return { id: 654321, has_topics_enabled: true };
+        }
+        return method === "getChat" ? { id: 456, type: "private" } : undefined;
+      };
       cfg.channels!.telegram!.allowFrom = ["456"];
       const current = async () => {
         expect(await listCurrentTopic("456:topic:77")).toEqual(
@@ -2376,10 +2380,39 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(await owner("654321:replacement")).toBe("654321");
   });
 
+  it.each([
+    ["disabled", { id: 123456, has_topics_enabled: false }],
+    ["unknown", { id: 123456 }],
+    ["another bot", { id: 654321, has_topics_enabled: true }],
+  ] as const)("rejects private import for %s topic capability", async (_mode, me) => {
+    cfg.channels!.telegram!.botToken = "123456:fixture";
+    fixture.responseFor = (method) => {
+      if (method === "getMe") {
+        return me;
+      }
+      return method === "getChat" ? { id: 456, type: "private" } : undefined;
+    };
+    const listing = await prepareTelegramThreadListing({
+      cfg,
+      agentId: "main",
+      accountId: "default",
+      parent: "456",
+      ...directoryContext,
+      inputError: RangeError,
+    });
+    expect(requests).toEqual([]);
+    await expect(listing.resolveImport?.([{ id: "77" }])).rejects.toBeInstanceOf(RangeError);
+    expect(requests.map(({ method }) => method)).toEqual(["getChat", "getMe"]);
+  });
+
   it.each(["-1001", "-1002", "456"])(
     "rejects invalid import entries as input for %s",
     async (parent) => {
+      cfg.channels!.telegram!.botToken = "123456:fixture";
       fixture.responseFor = (method) => {
+        if (method === "getMe") {
+          return { id: 123456, has_topics_enabled: true };
+        }
         if (method !== "getChat") {
           return undefined;
         }
@@ -2403,7 +2436,9 @@ describe("Telegram registered action authority and input contracts", () => {
       await expect(
         listing.resolveImport?.([{ id: parent === "-1002" ? "7" : "invalid" }]),
       ).rejects.toBeInstanceOf(RangeError);
-      expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
+      expect(requests.map(({ method }) => method)).toEqual(
+        parent === "456" ? ["getChat", "getMe"] : ["getChat"],
+      );
     },
   );
 

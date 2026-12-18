@@ -174,10 +174,17 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
         inbox ||
         (direct &&
           (!scope.botUserId ||
-            (await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId))?.scope !==
-              "dm"))
+            (
+              await resolveTelegramThreadParent(
+                { cfg, accountId, expectedBotUserId: scope.botUserId },
+                chatId,
+                ownerAgentId,
+              )
+            )?.scope !== "dm"))
       ) {
-        throw inputError("Select a Telegram forum or a private bot chat before importing topics.");
+        throw inputError(
+          "Select a Telegram forum or a private chat with topics enabled for this bot.",
+        );
       }
       return entries.map(({ id: value, name }) => {
         const id = parseTelegramTopicImport(value, chatId, group?.username);

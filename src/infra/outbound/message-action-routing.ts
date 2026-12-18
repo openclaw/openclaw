@@ -305,13 +305,8 @@ export async function prepareMessageRoute(params: {
     if (!input.gateway) {
       throw new Error("Connect to the Gateway to import threads.");
     }
-    // Import may write addresses. A listing-only directory cannot opt into that
-    // operation without the channel's native Gateway action support.
-    if (
-      !threadDirectoryGateway ||
-      !channelPlugin.actions?.handleAction ||
-      channelPlugin.actions.resolveExecutionMode?.({ action, args: actionParams }) !== "gateway"
-    ) {
+    // The Gateway calls the directory's resolveImport for both preview and apply.
+    if (!threadDirectoryGateway) {
       throw new Error(
         "Import requires a Gateway, a supported thread directory and a direct operator request.",
       );
@@ -319,7 +314,7 @@ export async function prepareMessageRoute(params: {
   }
   const pluginOwnedAction = action !== "send" && action !== "poll";
   if (
-    (!threadDirectoryGateway || input.threadImport) &&
+    !threadDirectoryGateway &&
     pluginOwnedAction &&
     channelPlugin.actions?.supportsAction &&
     !channelPlugin.actions.supportsAction({ action })
