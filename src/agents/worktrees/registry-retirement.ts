@@ -1,7 +1,9 @@
+import path from "node:path";
 import { GitCommandTimeoutError } from "../../infra/git-exec.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import type { WorktreeWorkerOperations } from "./dispatch.worker.js";
 import type { WorktreePreservationReason } from "./errors.js";
+import { worktreePathExists } from "./git.js";
 import { readRegistryWorktreeForMutation } from "./registry-read.js";
 import { runWorktreeRegistryCommand } from "./registry-run-end.js";
 import { createWorktreeRemovalClaimsGuard } from "./registry.js";
@@ -117,6 +119,19 @@ export async function retireMissingRegistryWorktree(
   removedAt: number,
   assertCurrent?: () => void,
 ) {
+  if (
+    !(await worktreePathExists(observed.repoRoot)) ||
+    !(await worktreePathExists(path.dirname(observed.path)))
+  ) {
+    return {
+      record: await readRegistryWorktreeForMutation({
+        env,
+        id: observed.id,
+        commitGuard: assertCurrent,
+      }),
+      protection: "storage-unavailable" as const,
+    };
+  }
   return await mutateCleanupRecord(
     env,
     {
