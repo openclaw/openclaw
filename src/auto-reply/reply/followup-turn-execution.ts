@@ -2,6 +2,7 @@ import {
   isFreshChannelCronAuthorityTurn,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
@@ -14,6 +15,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { resolveTurnPersonalProfiles } from "../../sessions/session-participant-input.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { isFastModeAutoProgressPayload } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
@@ -242,7 +244,7 @@ export async function executeFollowupTurn(params: {
     userTurnTranscriptRecorder: turn.queued.userTurnTranscriptRecorder,
     operatorAuthority: turn.queued.operatorAuthority,
     abortSignal: turn.operation.abortSignal,
-    toolsAllow: turn.queued.toolsAllow,
+    ...projectToolGrant(turn.queued.toolsAllow),
     disableTools: turn.queued.disableTools,
     awaitSessionDiffBaseline: turn.queued.runObservers?.awaitSessionDiffBaseline,
     onAgentRunStart: turn.queued.runObservers?.onAgentRunStart,
@@ -368,6 +370,7 @@ export async function executeFollowupTurn(params: {
     setEntry: (entry) => turn.session.publish(entry),
     storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
   });
+  const goalUsage: RunEntryGoalUsage = {};
   let accepted = false;
   let execution: AgentTurnExecutionResult;
   const runStartedAt = Date.now();
@@ -428,9 +431,10 @@ export async function executeFollowupTurn(params: {
       if (gatewayOwnsCompletion) {
         turn.queued.run.mediaNormalizationOwner = "gateway";
       }
-      consumePendingGroupHistory(turn.queued);
+      turn.queued.currentInboundContext = consumePendingGroupHistory(turn.queued);
       const execute = () =>
         executeAgentTurn({
+          goalUsage,
           implicitChildSettlement: "turn-end",
           completionSource: gatewayOwnsCompletion ? "reply-dispatch" : undefined,
           commandBody: turn.queued.prompt,
@@ -536,6 +540,7 @@ export async function executeFollowupTurn(params: {
       runId: turn.runId,
       outcome: {
         kind: "rejected",
+        ...goalUsage,
         payload: buildTerminalAgentRunFailureReplyPayload({
           replyExpectation: terminalReplyExpectation,
           visibleReplyDelivered,

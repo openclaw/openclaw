@@ -65,9 +65,9 @@ describe("list command deprecation warnings", () => {
         }),
       );
       vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-      const warnings: { code?: string; message: string }[] = [];
+      const warnings: { code?: string }[] = [];
       const onWarning = (warning: Error & { code?: string }) =>
-        warnings.push({ code: warning.code, message: warning.message });
+        warnings.push({ code: warning.code });
       const emitWarning = vi.spyOn(process, "emitWarning");
       process.on("warning", onWarning);
       const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };

@@ -22,6 +22,13 @@ Calling with `{}` preserves the acknowledgment-only response
 List parameters select the snapshot; they do not filter the connection's session
 event subscription.
 
+When `hello-ok.features.capabilities` includes `session-list-exclude-subagent-keys`,
+send `excludeSubagentKeys: true` on `sessions.list` to skip worker keys before
+pagination while keeping ordinary spawned chats. Use `excludeCronKeys: true` to
+skip scheduled session keys while keeping named chats created by scheduled jobs.
+`excludeCron: true` also excludes those chats. Omit both key filters when the
+capability is absent. Keep the same filters for every page in a window.
+
 `sessions.subscribe` also accepts `includeMessageBodies: true` to retain complete
 roster `session.message` bodies on that connection, or `false` to release that
 preference. Omitting the option preserves the current preference. This option
@@ -307,12 +314,14 @@ or protocol-version change.
   message-omission semantics. Pending appends are concatenated in order; tool and
   terminal boundaries flush pending text before settlement.
   Failed runs (`state: "error"`) may include `errorDetail` alongside the coarse
-  `errorKind` and human-readable `errorMessage`. This closed object has seven
-  optional fields: `provider`, `model`, `failoverReason`,
-  `providerRuntimeFailureKind`, `providerErrorType`, `httpStatus`, and
-  `providerErrorMessagePreview`. Strings are capped at 300 characters; `httpStatus`
-  is an integer from 100 through 599. Details come from the failed attempt's
-  sanitized provider observation, not from reparsing the user-facing message.
+  `errorKind` and human-readable `errorMessage`. The fields in this closed object are
+  optional: `provider`, `model`, `failoverReason`, `rateLimitResetAt`,
+  `providerRuntimeFailureKind`, `providerErrorCode`, `providerErrorType`,
+  `httpStatus`, and `providerErrorMessagePreview`. Strings are capped at 300 characters;
+  `httpStatus` is an integer from 100 through 599. When known for the failed rate-limited
+  route, `rateLimitResetAt` is a positive Unix timestamp in milliseconds, not a relative delay.
+  Details come from the failed attempt's sanitized provider observation, not
+  from reparsing the user-facing message.
   The preview is credential-redacted and may be shorter than the protocol cap.
   Raw bodies, raw previews, and diagnostic hashes are never included in
   `errorDetail`. Runs without provider observations omit it; successful and
@@ -358,7 +367,8 @@ or protocol-version change.
   persisted ancestor audience; events never mutate transcripts or wake agents.
 - `session.observer`: safe live session headline and status digest. A model-authored
   preamble can update the headline immediately; utility-model assessments replace
-  it later when available. Web, iOS, and Android use the same run-scoped digest.
+  it later when available. Session lists save the completed preamble, not its
+  streaming fragments. Web, iOS, and Android use the same run-scoped digest.
   Utility-model replies may wrap the JSON digest in one plain or `json` Markdown
   fence; surrounding prose and invalid digest fields are rejected. If repeated
   invalid replies disable the observer for a run, the warning includes a redacted,

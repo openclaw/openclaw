@@ -25,6 +25,7 @@ import {
   androidReleaseCommandFacts,
   androidReleaseErrorFacts,
   androidReleaseNativeFacts,
+  androidReleasePhoneReaderFacts,
 } from "./lib/android-release-e2e-diagnostics.js";
 import {
   ANDROID_RELEASE_APPLICATION_ID,
@@ -140,7 +141,8 @@ export async function main(argv = process.argv.slice(2)) {
   const candidateRoot = path.resolve(values["candidate-root"] ?? repo);
   const harnessSha = values["harness-sha"] ?? values["target-sha"]!;
   const releaseTag = values["client-release-tag"];
-  const overlayPhoneReviewFixture = compatibility && releaseTag === "v2026.12.9";
+  const overlayPhoneReviewFixture =
+    compatibility && (releaseTag === "v2026.12.9" || releaseTag === "v2026.12.10");
   const release = releaseTag?.startsWith("v") ? parseReleaseVersion(releaseTag.slice(1)) : null;
   if (
     compatibility &&
@@ -235,7 +237,13 @@ export async function main(argv = process.argv.slice(2)) {
     bin: string,
     args: string[],
     timeoutMs = 60_000,
-    extra: { input?: string; cleanup?: boolean; binaryFile?: string; cwd?: string } = {},
+    extra: {
+      input?: string;
+      cleanup?: boolean;
+      binaryFile?: string;
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+    } = {},
   ) {
     let stdout = "";
     let stderr = "";
@@ -248,7 +256,7 @@ export async function main(argv = process.argv.slice(2)) {
         bin,
         args,
         cwd: extra.cwd ?? repo,
-        env,
+        env: extra.env ?? env,
         timeoutMs,
         shell: false,
         signal: extra.cleanup ? undefined : abort.signal,
@@ -416,6 +424,15 @@ export async function main(argv = process.argv.slice(2)) {
         throw new Error("dirty-client-source");
       }
     }
+    const gradleLauncher = ["--import", "./scripts/tsx.mjs", "scripts/run-android-gradle.mts"];
+    const gradleOptions = {
+      cwd: clientRoot,
+      env: compatibility ? { ...env, GRADLE_USER_HOME: path.join(root, "gradle") } : env,
+    };
+    if (compatibility) {
+      phase("gradle-bootstrap");
+      await command(process.execPath, [...gradleLauncher, "--version"], 120_000, gradleOptions);
+    }
     phase("build");
     const fixturePaths = compatibility
       ? [
@@ -442,9 +459,7 @@ export async function main(argv = process.argv.slice(2)) {
       await command(
         process.execPath,
         [
-          "--import",
-          "./scripts/tsx.mjs",
-          "scripts/run-android-gradle.mts",
+          ...gradleLauncher,
           ":app:assemblePlayDebug",
           ":app:assemblePlayDebugAndroidTest",
           ":wear:assembleDebug",
@@ -453,7 +468,7 @@ export async function main(argv = process.argv.slice(2)) {
           "--max-workers=2",
         ],
         1_200_000,
-        { cwd: clientRoot },
+        gradleOptions,
       );
     } finally {
       await Promise.all(overlays.map(({ target, frozen }) => writeFile(target, frozen)));
@@ -1063,7 +1078,13 @@ export async function main(argv = process.argv.slice(2)) {
               10_000,
               { cleanup: true },
             );
-            JSON.parse(facts);
+            const capture: unknown = JSON.parse(facts);
+            if (device.role === "phone" && stage === "phone-reader") {
+              const summary = androidReleasePhoneReaderFacts(capture);
+              if (summary) {
+                diagnostic(captureName, summary);
+              }
+            }
             await writeFile(path.join(root, `${captureName}.private.json`), facts);
             await command(
               adb,

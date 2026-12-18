@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { renameSync, writeFileSync } from "node:fs";
-import { writeFile, readFile, rm, rename } from "node:fs/promises";
+import { writeFile, readFile, rm, rename, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Check } from "typebox/value";
@@ -302,6 +302,7 @@ async function childWrite(f: any, input: any, crashAt?: string): Promise<ChildRe
 
 for (const stage of [
   "after-accept",
+  "before-displace:vault.json",
   "after-link:vault.json",
   "before-settlement",
   "after-settlement",
@@ -312,6 +313,9 @@ for (const stage of [
     await f.service.status({}, f.owner);
     const killed = await childWrite(f, input, stage);
     expect(killed.code).toBe(77);
+    if (stage === "before-displace:vault.json") {
+      await rmdir(path.join(f.root, "private", ".knowledge-history", input.requestId));
+    }
     const receipt = await f.service.save_page(input, f.owner);
     expect(receipt.state).toBe("published");
     expect((await f.service.records_detail({}, f.owner)).total).toBe(1);

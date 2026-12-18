@@ -137,7 +137,7 @@ export async function prepareCanonicalCodexFork(params: {
           assertCurrent();
           if (
             ![
-              "plugin/list",
+              "plugin/search",
               "plugin/read",
               "plugin/installed",
               "app/list",

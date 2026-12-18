@@ -25,10 +25,10 @@ import type { ChatComposerPlusMenuProps as Menu } from "./chat-composer-plus-men
 import { createSlashMenu, type SlashMenuHost } from "./chat-composer-slash-menu-state.ts";
 import { SlashMenu } from "./chat-composer-slash-menu.tsx";
 
-function mountSlashMenu(paneId: string) {
+function mountSlashMenu(paneId: string, draft = "/") {
   const host: SlashMenuHost = {
     paneId,
-    getDraft: () => "/",
+    getDraft: () => draft,
     commitDraft: vi.fn(),
     getTextarea: () => null,
     resolveArgOptions: () => [],
@@ -38,15 +38,15 @@ function mountSlashMenu(paneId: string) {
   let menu!: ReturnType<typeof createSlashMenu>;
   const view = mountSolid(() => {
     menu = createSlashMenu();
-    return <SlashMenu menu={menu} host={host} draft="/" />;
+    return <SlashMenu menu={menu} host={host} draft={draft} />;
   });
-  menu.update("/", host);
-  flush();
+  menu.update(draft, host);
   return { menu, host, view };
 }
 
 it("navigates the full slash menu in visual order and runs the highlighted command", async () => {
   const { menu, host, view } = mountSlashMenu("menu-keyboard-order");
+  flush();
   await import("./chat-composer-slash-menu-options.tsx");
   await waitForSolid(() => expect(view.container.querySelector('[aria-busy="true"]')).toBeNull());
   const options = view.getAllByRole("option");
@@ -180,6 +180,7 @@ it("keeps loading suggestions named, selected and actionable", () => {
 
 it("keeps current editing state when suggestion rows load after dismissal", async () => {
   const { menu, host, view } = mountSlashMenu("lazy-menu-dismissal");
+  flush();
   menu.reset();
   await import("./chat-composer-slash-menu-options.tsx");
   flush();
@@ -220,6 +221,7 @@ it("uses the current focus policy on a retained suggestion option", () => {
 it("retains the slash viewport through row loading and selection changes, and resets it for a new mode", async () => {
   const command = { key: "status", name: "status", description: "Show status" };
   const { menu, host, view } = mountSlashMenu("menu-retention");
+  flush();
   const viewport = view.container.querySelector<HTMLElement>(".slash-menu__scroll")!;
   viewport.scrollTop = 120;
   await waitForSolid(() => expect(view.getByRole("option", { selected: true })).toBeTruthy());
@@ -573,30 +575,28 @@ it("keeps skill navigation live through failure, retry and a retired connection 
   expect(request).not.toHaveBeenCalled();
   trigger.click();
   await import("./chat-composer-plus-menu-content.tsx");
-  await waitForSolid(() =>
-    expect(view.getByRole("menuitem", { name: "Skills", hidden: true })).toBeTruthy(),
-  );
-  view.getByRole("menuitem", { name: "Skills", hidden: true }).click();
-  await waitForSolid(() =>
-    expect(view.getByRole("status").getAttribute("aria-label")).toContain("Loading skills"),
-  );
-  view.getByRole("menuitem", { name: "release-notes Alice", hidden: true }).click();
-  await waitForSolid(() =>
-    expect(view.getByRole("menuitem", { name: "Read skill", hidden: true })).toBeTruthy(),
-  );
-  view.getByRole("menuitem", { name: "Read skill", hidden: true }).click();
+  const item = (name: string) => view.getByRole("menuitem", { name, hidden: true });
+  const waitForItem = (name: string) => waitForSolid(() => expect(item(name)).toBeTruthy());
+  const waitForLoading = () =>
+    waitForSolid(() =>
+      expect(view.getByRole("status").getAttribute("aria-label")).toContain("Loading skills"),
+    );
+  await waitForItem("Skills");
+  item("Skills").click();
+  await waitForLoading();
+  item("release-notes Alice").click();
+  await waitForItem("Read skill");
+  item("Read skill").click();
   expect(library.onRead).toHaveBeenCalledExactlyOnceWith(
     selectedSkill.entry.skillId,
     selectedSkill.entry.revision,
   );
-  view.getByRole("menuitem", { name: "release-notes", hidden: true }).click();
-  await waitForSolid(() =>
-    expect(view.getByRole("status").getAttribute("aria-label")).toContain("Loading skills"),
-  );
-  const back = view.getByRole("menuitem", { name: "Skills", hidden: true });
-  let manage = view.getByRole("menuitem", { name: "Manage skills", hidden: true });
-  const libraryRow = view.getByRole("menuitem", { name: "release-notes Alice", hidden: true });
-  const libraryAdd = view.getByRole("menuitem", { name: "Add from libraries", hidden: true });
+  item("release-notes").click();
+  await waitForLoading();
+  const back = item("Skills");
+  let manage = item("Manage skills");
+  const libraryRow = item("release-notes Alice");
+  const libraryAdd = item("Add from libraries");
   back.focus();
   back.dispatchEvent(
     new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
@@ -609,12 +609,10 @@ it("keeps skill navigation live through failure, retry and a retired connection 
     ),
   );
   expect(panel.matches(":popover-open")).toBe(true);
-  expect(view.getByRole("menuitem", { name: "Skills", hidden: true })).toBe(back);
-  expect(view.getByRole("menuitem", { name: "Manage skills", hidden: true })).toBe(manage);
-  expect(view.getByRole("menuitem", { name: "release-notes Alice", hidden: true })).toBe(
-    libraryRow,
-  );
-  expect(view.getByRole("menuitem", { name: "Add from libraries", hidden: true })).toBe(libraryAdd);
+  expect(item("Skills")).toBe(back);
+  expect(item("Manage skills")).toBe(manage);
+  expect(item("release-notes Alice")).toBe(libraryRow);
+  expect(item("Add from libraries")).toBe(libraryAdd);
   expect(document.activeElement).toBe(libraryRow);
   libraryAdd.click();
   await waitForSolid(() =>
@@ -632,11 +630,11 @@ it("keeps skill navigation live through failure, retry and a retired connection 
     availableSkill.entry.skillId,
     availableSkill.entry.revision,
   );
-  view.getByRole("menuitem", { name: "Add from libraries", hidden: true }).click();
+  item("Add from libraries").click();
   await waitForSolid(() =>
     expect(view.getByRole("alert").textContent).toContain("Couldn’t load skills"),
   );
-  manage = view.getByRole("menuitem", { name: "Manage skills", hidden: true });
+  manage = item("Manage skills");
   trigger.click();
   await waitForSolid(() => expect(panel.matches(":popover-open")).toBe(false));
   trigger.click();
@@ -675,17 +673,10 @@ it("keeps skill navigation live through failure, retry and a retired connection 
     ).toBe("false"),
   );
   expect(view.container.querySelector(".agent-chat__input-btn--attach")).toBe(trigger);
-  expect(view.getByRole("menuitem", { name: "Skills", hidden: true })).toBe(back);
-  expect(view.getByRole("menuitem", { name: "Manage skills", hidden: true })).toBe(manage);
-  expect(
-    view
-      .getByRole("menuitem", { name: "release-notes Alice", hidden: true })
-      .hasAttribute("disabled"),
-  ).toBe(false);
-  const recoveredLibraryAdd = view.getByRole("menuitem", {
-    name: "Add from libraries",
-    hidden: true,
-  });
+  expect(item("Skills")).toBe(back);
+  expect(item("Manage skills")).toBe(manage);
+  expect(item("release-notes Alice").hasAttribute("disabled")).toBe(false);
+  const recoveredLibraryAdd = item("Add from libraries");
   expect(recoveredLibraryAdd.hasAttribute("disabled")).toBe(false);
   recoveredLibraryAdd.focus();
   recoveredLibraryAdd.dispatchEvent(
@@ -701,6 +692,12 @@ it("keeps skill navigation live through failure, retry and a retired connection 
   expect(panel.matches(":popover-open")).toBe(true);
 });
 
+function waitForMenuControl(view: ReturnType<typeof mountSolid>, role: string, name: string) {
+  return waitForSolid(() =>
+    expect(view.queryByRole(role, { name, hidden: true }), `${role}: ${name}`).not.toBeNull(),
+  );
+}
+
 it("filters skills across groups and restores the catalog when header search closes", async () => {
   const base = makeMenu({
     open: true,
@@ -714,13 +711,9 @@ it("filters skills across groups and restores the catalog when header search clo
   });
   const [menu, setMenu] = createSignal(base);
   const view = mountSolid(() => <ChatComposerPlusMenu menu={menu()} />);
-  await waitForSolid(() =>
-    expect(view.queryByRole("button", { name: "Search skills", hidden: true })).not.toBeNull(),
-  );
+  await waitForMenuControl(view, "button", "Search skills");
   view.getByRole("button", { name: "Search skills", hidden: true }).click();
-  await waitForSolid(() =>
-    expect(view.queryByRole("searchbox", { name: "Search skills", hidden: true })).not.toBeNull(),
-  );
+  await waitForMenuControl(view, "searchbox", "Search skills");
   const input = view.getByRole("searchbox", {
     name: "Search skills",
     hidden: true,
@@ -870,18 +863,12 @@ it("expands one server at a time and keeps switch and bulk tool actions separate
       }}
     />
   ));
-  await waitForSolid(() =>
-    expect(view.queryByRole("switch", { name: "docs", hidden: true })).not.toBeNull(),
-  );
+  await waitForMenuControl(view, "switch", "docs");
   view.getByRole("switch", { name: "docs", hidden: true }).click();
   await waitForSolid(() => expect(patch).toHaveBeenLastCalledWith({ mcpServers: { docs: false } }));
   expect(open).not.toHaveBeenCalled();
   view.getByRole("menuitem", { name: "docs", hidden: true }).click();
-  await waitForSolid(() =>
-    expect(
-      view.queryByRole("menuitemcheckbox", { name: "Search documents", hidden: true }),
-    ).not.toBeNull(),
-  );
+  await waitForMenuControl(view, "menuitemcheckbox", "Search documents");
   view.getByRole("menuitem", { name: "Turn all off", hidden: true }).click();
   await waitForSolid(() =>
     expect(patch).toHaveBeenLastCalledWith({
@@ -928,9 +915,7 @@ async function openDocsTools(overrides: Parameters<typeof makeCapabilities>[0]) 
     capabilityMenu: makeCapabilities({ mcpServers: [docsServer(true)], ...overrides }),
   });
   const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
-  await waitForSolid(() =>
-    expect(view.queryByRole("menuitem", { name: "docs", hidden: true })).not.toBeNull(),
-  );
+  await waitForMenuControl(view, "menuitem", "docs");
   view.getByRole("menuitem", { name: "docs", hidden: true }).click();
   return view;
 }
@@ -957,11 +942,7 @@ it("keeps colliding tool labels distinct without replacing unique friendly label
     onOpenToolAccess: vi.fn(),
     onPatchToolOverrides: patch,
   });
-  await waitForSolid(() =>
-    expect(
-      view.queryByRole("menuitemcheckbox", { name: "search-items", hidden: true }),
-    ).not.toBeNull(),
-  );
+  await waitForMenuControl(view, "menuitemcheckbox", "search-items");
   expect(view.getByRole("menuitemcheckbox", { name: "search_items", hidden: true })).not.toBeNull();
   expect(view.getByRole("menuitemcheckbox", { name: "find", hidden: true })).not.toBeNull();
   expect(view.getByRole("menuitemcheckbox", { name: "lookup", hidden: true })).not.toBeNull();
@@ -1017,21 +998,7 @@ it.each([
     await i18n.setLocale(locale);
     onTestFinished(() => i18n.setLocale("en"));
     const draft = "/" + title.toLowerCase();
-    const host: SlashMenuHost = {
-      paneId: "display-title",
-      getDraft: () => draft,
-      commitDraft: vi.fn(),
-      getTextarea: () => null,
-      resolveArgOptions: () => [],
-      runCommand: vi.fn(),
-      canRun: () => true,
-    };
-    let menu!: ReturnType<typeof createSlashMenu>;
-    const view = mountSolid(() => {
-      menu = createSlashMenu();
-      return <SlashMenu menu={menu} host={host} draft={draft} />;
-    });
-    menu.update(draft, host);
+    const { menu, host, view } = mountSlashMenu("display-title", draft);
     await import("./chat-composer-slash-menu-options.tsx");
     await waitForSolid(() => expect(view.getByText(title, { exact: true })).not.toBeNull());
     expect(menu.state.slashMenuItems[menu.state.slashMenuIndex]?.key).toBe(key);

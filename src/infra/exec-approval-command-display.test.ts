@@ -4,6 +4,7 @@ import {
   boundExecApprovalVisibleText,
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalWarningText,
+  truncateExecApprovalCommand,
 } from "./exec-approval-text-sanitize.js";
 
 function runPlan(commandText: string, commandPreview: string, argv = ["echo", "hi"]) {
@@ -89,4 +90,106 @@ it("ignores plan fallback for non-node hosts", () => {
       systemRunPlan: runPlan("echo hi", "echo hi"),
     }),
   ).toEqual({ commandText: "", commandPreview: null });
+});
+
+it.each([1000, 2600])(
+  "keeps both ends of a command within the %i-character card budget",
+  (limit) => {
+    const command = `git status${" ".repeat(3000)}; touch /tmp/openclaw-repro-marker`;
+    const preview = truncateExecApprovalCommand(command, limit);
+    const match = /^(.*)…\[(\d+) chars hidden\]…(.*)$/.exec(preview);
+    expect(match).not.toBeNull();
+    const [, head, hidden, tail] = match!;
+    expect(head).toMatch(/^git status +$/);
+    expect(tail).toMatch(/^ +; touch \/tmp\/openclaw-repro-marker$/);
+    expect(Number(hidden) + head!.length + tail!.length).toBe(command.length);
+    expect(preview.length).toBeLessThanOrEqual(limit);
+    expect(truncateExecApprovalCommand("echo hi", limit)).toBe("echo hi");
+    const exact = "x".repeat(limit);
+    expect(truncateExecApprovalCommand(exact, limit)).toBe(exact);
+  },
+);
+
+it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
+  "omits whole graphemes when either cut falls inside %s",
+  (grapheme) => {
+    const command = `aaaaaaaaaa${grapheme}${"x".repeat(200)}${grapheme}zzzzzzzzzz`;
+    // A 20-character marker and two 10-character ends leave both cuts inside the graphemes.
+    for (let offset = 1; offset < grapheme.length; offset++) {
+      expect(truncateExecApprovalCommand(command, 40 + 2 * offset)).toBe(
+        `aaaaaaaaaa…[${200 + 2 * grapheme.length} chars hidden]…zzzzzzzzzz`,
+      );
+    }
+  },
+);
+
+it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
+  "retains complete graphemes when both cuts fall exactly around %s",
+  (grapheme) => {
+    const command = `aaaaaaaaaa${grapheme}${"x".repeat(200)}${grapheme}zzzzzzzzzz`;
+    expect(truncateExecApprovalCommand(command, 40 + 2 * grapheme.length)).toBe(
+      `aaaaaaaaaa${grapheme}…[200 chars hidden]…${grapheme}zzzzzzzzzz`,
+    );
+  },
+);
+
+it("masks credentials before display truncation without changing the execution plan", () => {
+  const command = "PGPASSWORD=hunter2 psql -h db.internal";
+  const preview = "x".repeat(16 * 1024 - 14) + " ghp_" + "a".repeat(36);
+  const systemRunPlan = runPlan(command, preview, ["sh", "-c", command]);
+  const request = { command: "", host: "node" as const, systemRunPlan };
+  const original = structuredClone(request);
+  const display = resolveExecApprovalCommandDisplay(request);
+  expect(display.commandText).toBe("PGPASSWORD=*** psql -h db.internal");
+  expect(display.commandPreview).toContain("ghp_");
+  expect(display.commandPreview).not.toContain("ghp_aaaaaaaa");
+  expect(request).toEqual(original);
+});
+
+it.each([
+  ...["", " "].map((space) => {
+    const command = `python3 -c 'import math; TOKEN=math.sqrt${space}(16)'`;
+    return [command, command];
+  }),
+  [
+    `node -e '({jwt:globalThis.fetch("https://example.test")})'`,
+    `node -e '({jwt:globalThis.fetch("https://example.test")})'`,
+  ],
+  ["PGPASSWORD=x;id", "PGPASSWORD=***;id"],
+  ["PGPASSWORD=x&&echo ok", "PGPASSWORD=***&&echo ok"],
+  ["PGPASSWORD=$(id) psql", "PGPASSWORD=$(id) psql"],
+  ['PGPASSWORD="$(id)" psql', 'PGPASSWORD="$(id)" psql'],
+  ["PGPASSWORD=`id` psql", "PGPASSWORD=`id` psql"],
+  ["PGPASSWORD='hunter2' psql", "PGPASSWORD='***' psql"],
+  ["PGPASSWORD=$PASSWORD psql", "PGPASSWORD=$PASSWORD psql"],
+])("keeps shell syntax visible in command and preview: %s", (command, expected) => {
+  const request = { command, commandPreview: "env " + command };
+  expect(resolveExecApprovalCommandDisplay(request)).toEqual({
+    commandText: expected,
+    commandPreview: "env " + expected,
+  });
+});
+
+it("masks a complete dotted bearer token in commands and previews while retaining operators", () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlMTIzNDU2";
+  const command = "curl -H 'Authorization: Bearer " + jwt + "' https://example.test; echo done";
+  const display = resolveExecApprovalCommandDisplay({ command, commandPreview: "env " + command });
+  expect(display.commandText).not.toContain("eyJzdWIiOiJkZW1vIn0");
+  expect(display.commandText).toContain("' https://example.test; echo done");
+  expect(display.commandPreview).toBe("env " + display.commandText);
+});
+
+it.each([
+  [
+    "https://hooks.slack.com/services/T1234567890/B1234567890/abcdefghijklmnopqrstuvwxy",
+    "https:…vwxy",
+  ],
+  [`123456:${"A".repeat(28)}WXYZ`, "123456…WXYZ"],
+])("keeps structured credentials whole without swallowing shell operators: %#", (token, mask) => {
+  const command = `send '${token}';echo done`;
+  const commandPreview = `send ${token}&&echo done`;
+  expect(resolveExecApprovalCommandDisplay({ command, commandPreview })).toEqual({
+    commandText: `send '${mask}';echo done`,
+    commandPreview: `send ${mask}&&echo done`,
+  });
 });

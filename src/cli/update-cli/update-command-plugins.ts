@@ -24,6 +24,7 @@ import type { ConfigWriteOptions } from "../../config/io.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
+import { readPackageVersion } from "../../infra/package-json.js";
 import { comparePackageUpdateVersions } from "../../infra/package-update-utils.js";
 import { resolveRegistryUpdateChannel, type UpdateChannel } from "../../infra/update-channels.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery-types.js";
@@ -62,7 +63,6 @@ import { isClawHubTrustSkippedOutcome, type PluginUpdateOutcome } from "../../pl
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
 import { resolvePluginCapabilityConsentCliOptions } from "../plugin-capability-consent.js";
-import { readPackageVersion } from "./shared.js";
 import { withUpdateConfigWriteAuthority } from "./update-command-config.js";
 import {
   collectPluginReloadTargets,

@@ -14,9 +14,13 @@ export type SandboxRegistryInsert = Insertable<DB["sandbox_registry_entries"]>;
 export type SandboxRegistryPrune = { now: number; idleHours: number; maxAgeDays: number };
 export type SandboxRegistryCleanupOperations = {
   "sandboxRegistry.finishRemoval": { input: SandboxRegistryEntry; output: void };
+  "sandboxRegistry.releaseLock": { input: SandboxRegistryLock; output: void };
 };
+export type SandboxRegistryLock = { containerName: string; owner: string };
 type SandboxStatePathGuard = { stateOwnerPath?: SandboxStateOwnerPath };
 export type SandboxRegistryOperations = {
+  "sandboxRegistry.acquireLock": { input: SandboxRegistryLock; output: boolean };
+  "sandboxRegistry.releaseLock": SandboxRegistryCleanupOperations["sandboxRegistry.releaseLock"];
   "sandboxRegistry.write": { input: SandboxRegistryWrite & SandboxStatePathGuard; output: void };
   "sandboxRegistry.reserve": {
     input: SandboxRegistryEntry & SandboxStatePathGuard;

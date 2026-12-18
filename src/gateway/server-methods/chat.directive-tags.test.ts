@@ -93,6 +93,10 @@ import {
 import { handleChatSend } from "./chat-send-handler.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import { createChatSendLateReplyFinalizer } from "./chat-send-source-finalization.js";
+import {
+  settleCommittedAssistantMedia,
+  type BoundCommittedMediaSettlement,
+} from "./chat-transcript-media-enrichment.js";
 import { registerChatSourceMediaTests } from "./chat.directive-tags.source-media.suite.js";
 import {
   ChatDirectiveDedupe,
@@ -915,7 +919,10 @@ async function expectFailedChatReplay(request: { idempotencyKey: string; message
   expect(respond).toHaveBeenCalledExactlyOnceWith(
     false,
     expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
-    expect.objectContaining({ code: "UNAVAILABLE" }),
+    expect.objectContaining({
+      code: "UNAVAILABLE",
+      details: { reason: "chat-input-failed" },
+    }),
     expect.objectContaining({ cached: true }),
   );
   expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
@@ -2069,6 +2076,23 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
             summary: errorMessage,
           });
         });
+        const replayRespond = vi.fn<RespondFn>();
+        await runNonStreamingChatSend({
+          context,
+          respond: replayRespond,
+          idempotencyKey: "idem-steer-unconfirmed",
+          requestParams: { queueMode: "steer" },
+          waitFor: "none",
+        });
+        expect(replayRespond).toHaveBeenCalledExactlyOnceWith(
+          false,
+          expect.objectContaining({ status: "error" }),
+          expect.objectContaining({ code: "UNAVAILABLE" }),
+          expect.objectContaining({ cached: true }),
+        );
+        expect(asOptionalRecord(replayRespond.mock.calls[0]?.[2]?.details)?.reason).not.toBe(
+          "chat-input-failed",
+        );
         expect(successor.result).toBeNull();
         expect(successorCancel).not.toHaveBeenCalled();
         expect(mockState.lastDispatchCtx).toBeUndefined();
@@ -3112,6 +3136,227 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     writeSavedPng,
   });
 
+  async function finalizeQueuedCommittedMedia(params: {
+    fixtureDir: string;
+    messageRunId: string;
+    boundRevision: string;
+    current: boolean;
+    paired: boolean;
+    usageLine?: string;
+    internalBlocks?: true;
+  }) {
+    const first = writeSavedPng(params.fixtureDir, "first.png");
+    const second = writeSavedPng(params.fixtureDir, "second.png");
+    const runId = "queued-followup-run";
+    mockState.sessionEntry = { lifecycleRevision: "revision-a" };
+    await seedSqliteSessionEntry(mockState.sessionEntry);
+    const committed = await appendTranscriptMessage(transcriptScope(), {
+      idempotencyLookup: "scan",
+      now: 1,
+      message: {
+        role: "assistant",
+        content: [
+          ...(params.internalBlocks
+            ? [
+                { type: "thinking", thinking: "private plan" },
+                { type: "toolCall", id: "call-1", name: "render", arguments: { width: 390 } },
+              ]
+            : []),
+          { type: "text", text: `First render\nMEDIA:${first}\nSecond render\nMEDIA:${second}` },
+        ],
+        api: "openai-responses",
+        provider: "openclaw",
+        model: "worker",
+        usage: createZeroUsageFixture(),
+        stopReason: "stop",
+        timestamp: 1,
+        __openclaw: { runId: params.messageRunId },
+      },
+    });
+    const payload = setReplyPayloadMetadata(
+      {
+        text: `First render\nSecond render${params.usageLine ? `\n${params.usageLine}` : ""}`,
+        mediaUrl: first,
+        mediaUrls: [first, second],
+        trustedLocalMedia: true,
+      },
+      {
+        ...(params.paired
+          ? { assistantTranscriptSource: { committedMessageId: committed.messageId } }
+          : {}),
+        ...(params.usageLine ? { responseUsageLine: params.usageLine } : {}),
+      },
+    );
+    const settle = vi.fn<BoundCommittedMediaSettlement>((settlement) =>
+      settleCommittedAssistantMedia({
+        ...settlement,
+        runId,
+        expectedLifecycleRevision: params.boundRevision,
+      }),
+    );
+    const context = createChatContext();
+    const finalize = createChatSendLateReplyFinalizer({
+      context,
+      accountId: undefined,
+      terminalEntry: undefined,
+      settleCommittedMedia: settle,
+      session: {
+        cfg: readChatDirectiveConfig(mockState),
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        backingSessionId: mockState.sessionId,
+        clientRunId: "queued-source",
+        sessionLoadOptions: { agentId: "main" },
+      },
+    });
+    await finalize({
+      runId,
+      clientRunId: "queued-source",
+      payloads: [payload],
+      completion: { kind: "completed" },
+      isCurrent: () => params.current,
+    });
+    return {
+      context,
+      settle,
+      localPaths: [first, second],
+      messages: await readActiveAssistantTranscriptMessages(),
+    };
+  }
+
+  it("leaves text a stopped queued follow-up already saved out of its display", async () => {
+    const context = createChatContext();
+    const runs = context.chatRunState;
+    runs.retireBuffer("queued-source", ["saved"]);
+    runs.updateBuffer("queued-source", { itemId: "saved", text: "Saved." });
+    runs.updateBuffer("queued-source", { itemId: "tail", text: "Tail." });
+    const finalize = createChatSendLateReplyFinalizer({
+      context,
+      accountId: undefined,
+      terminalEntry: undefined,
+      session: {
+        cfg: readChatDirectiveConfig(mockState),
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        backingSessionId: mockState.sessionId,
+        clientRunId: "queued-source",
+        sessionLoadOptions: { agentId: "main" },
+      },
+    });
+    await finalize({
+      runId: "queued-followup-run",
+      clientRunId: "queued-source",
+      payloads: [],
+      completion: { kind: "aborted", stopReason: "aborted" },
+      isCurrent: () => true,
+    });
+    expect(lastBroadcastPayload(context)).toMatchObject({
+      state: "aborted",
+      message: {
+        content: [{ type: "text", text: "Tail." }],
+        openclawDisplayContent: [{ type: "text", text: "Tail." }],
+      },
+    });
+  });
+
+  it.each(["current", "stale-revision", "other-run", "cancelled"] as const)(
+    "settles queued committed reply media through the bound settlement only while current (%s)",
+    async (variant) => {
+      await withTranscriptFixtureState(
+        "openclaw-chat-send-queued-committed-",
+        async (fixtureDir) => {
+          const { context, messages } = await finalizeQueuedCommittedMedia({
+            fixtureDir,
+            messageRunId: variant === "other-run" ? "replaced-run" : "queued-followup-run",
+            boundRevision: variant === "stale-revision" ? "revision-old" : "revision-a",
+            current: variant !== "cancelled",
+            paired: true,
+          });
+          expect(messages).toHaveLength(1);
+          const content = messages[0]?.content as Array<{ type: string; text?: string }>;
+          if (variant === "current") {
+            expect(content.map((block) => block.type)).toEqual(["text", "image", "text", "image"]);
+            expect(content[0]?.text).toContain("First render");
+            expect(content[2]?.text).toContain("Second render");
+            expect(JSON.stringify(content)).not.toContain("MEDIA:");
+            const broadcast = lastBroadcastPayload(context);
+            expect(broadcast?.state).toBe("final");
+            const live = (
+              broadcast?.message as { content?: Array<{ type: string; text?: string }> }
+            )?.content;
+            expect(live?.map((block) => block.type)).toEqual(["text", "image", "text", "image"]);
+            expect(live?.[0]?.text).toContain("First render");
+            expect(live?.[2]?.text).toContain("Second render");
+            expect(JSON.stringify(broadcast?.message)).not.toContain("MEDIA:");
+          } else {
+            expect(content.some((block) => block.type === "image")).toBe(false);
+          }
+        },
+      );
+    },
+  );
+
+  it("keeps the queued caption and usage footer once after settling committed media", async () => {
+    await withTranscriptFixtureState("openclaw-chat-send-queued-usage-", async (fixtureDir) => {
+      const usageLine = "Usage: 12 in / 3 out";
+      const { context, messages } = await finalizeQueuedCommittedMedia({
+        fixtureDir,
+        messageRunId: "queued-followup-run",
+        boundRevision: "revision-a",
+        current: true,
+        paired: true,
+        usageLine,
+      });
+      const count = (value: unknown, needle: string) =>
+        JSON.stringify(value).split(needle).length - 1;
+      expect(messages).toHaveLength(1);
+      const saved = messages[0]?.content as Array<{ type: string }>;
+      expect(saved.map((block) => block.type)).toEqual(["text", "image", "text", "image"]);
+      const live = lastBroadcastPayload(context)?.message as { content?: unknown[] };
+      for (const view of [saved, live?.content]) {
+        expect(count(view, "First render")).toBe(1);
+        expect(count(view, "Second render")).toBe(1);
+        expect(count(view, usageLine)).toBe(1);
+      }
+    });
+  });
+
+  it("broadcasts settled queued media without internal blocks or local paths", async () => {
+    await withTranscriptFixtureState("openclaw-chat-send-queued-visible-", async (fixtureDir) => {
+      const { context, localPaths } = await finalizeQueuedCommittedMedia({
+        fixtureDir,
+        messageRunId: "queued-followup-run",
+        boundRevision: "revision-a",
+        current: true,
+        paired: true,
+        internalBlocks: true,
+      });
+      const live = (lastBroadcastPayload(context)?.message as { content?: Array<{ type: string }> })
+        ?.content;
+      expect(live?.map((block) => block.type)).toEqual(["text", "image", "text", "image"]);
+      const serialized = JSON.stringify(live);
+      expect(serialized).not.toContain("private plan");
+      expect(serialized).not.toContain("call-1");
+      for (const localPath of localPaths) {
+        expect(serialized).not.toContain(localPath);
+      }
+    });
+  });
+
+  it("leaves a queued reply without a committed message to the existing mirror path", async () => {
+    await withTranscriptFixtureState("openclaw-chat-send-queued-unpaired-", async (fixtureDir) => {
+      const { settle, messages } = await finalizeQueuedCommittedMedia({
+        fixtureDir,
+        messageRunId: "queued-followup-run",
+        boundRevision: "revision-a",
+        current: true,
+        paired: false,
+      });
+      expect(settle).not.toHaveBeenCalled();
+      expect(messages).toHaveLength(1);
+    });
+  });
+
   it("does not broadcast an error terminal after an internal-ui source reply final", async () => {
     await createTranscriptFixture("openclaw-chat-send-agent-source-reply-error-");
     const sourceReply = createMainSourceReply({
@@ -3210,6 +3455,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
 
   it.each([
     ["error payload before launch", false, "error", undefined],
+    ["recorded interruption with partial output", true, "partial", "aborted"],
     ["recorded failure with source reply", true, "source", "failed"],
     ["recorded success with a recoverable warning", true, "warning", "completed"],
     ["recorded success with only a tool warning", true, "warning-only", "completed"],
@@ -3220,6 +3466,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const fixtureDir = await createSqliteTranscriptFixture("openclaw-chat-send-agent-terminal-");
       const runId = `idem-agent-terminal-${name.replaceAll(" ", "-")}`;
       const failed = outcome === "failed" || presentation === "error";
+      const aborted = outcome === "aborted";
       const sourceReply = presentation === "source" || presentation === "source-warning";
       const replyText = presentation === "warning-only" ? "⚠️ Exec failed" : "Partial agent reply";
       const errorMessage =
@@ -3282,17 +3529,17 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const request = { idempotencyKey: runId, message: "please keep working" };
       await send({ ...request, waitFor: "none" });
       await waitForAssertion(() => {
-        expect(["ok", "error"]).toContain(
-          asOptionalRecord(context.dedupe.get(`chat:${runId}`)?.payload)?.status,
-        );
+        expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+          runId,
+          status: aborted ? "timeout" : failed ? "error" : "ok",
+          ...(failed ? { summary: errorMessage } : {}),
+        });
       });
       const dedupe = context.dedupe.get(`chat:${runId}`);
       expect(dedupe?.ok).toBe(!failed);
-      expect(dedupe?.payload).toMatchObject({
-        runId,
-        status: failed ? "error" : "ok",
-        ...(failed ? { summary: errorMessage } : {}),
-      });
+      if (aborted) {
+        expect(dedupe?.payload).toMatchObject({ stopReason: "aborted" });
+      }
       const waitRespond = vi.fn<RespondFn>();
       await agentWaitHandler({
         params: { runId, timeoutMs: 0 },
@@ -3304,7 +3551,11 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       });
       expect(waitRespond).toHaveBeenCalledWith(
         true,
-        expect.objectContaining({ runId, status: failed ? "error" : "ok" }),
+        expect.objectContaining({
+          runId,
+          status: failed || aborted ? "error" : "ok",
+          ...(aborted ? { stopReason: "aborted" } : {}),
+        }),
       );
       const broadcasts = context.broadcast.mock.calls
         .filter(([event]) => event === "chat")
@@ -3341,6 +3592,24 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
       if (outcome === "failed") {
         await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+        const replayRespond = vi.fn<RespondFn>();
+        const dispatches = dispatchInboundMessageMock.mock.calls.length;
+        await runNonStreamingChatSend({
+          ...request,
+          context,
+          respond: replayRespond,
+          waitFor: "none",
+        });
+        expect(replayRespond).toHaveBeenCalledExactlyOnceWith(
+          false,
+          dedupe?.payload,
+          {
+            ...dedupe?.error,
+            details: { ...asOptionalRecord(dedupe?.error?.details), reason: "chat-input-failed" },
+          },
+          { cached: true },
+        );
+        expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
         await expectFailedChatReplay(request);
       }
       if (presentation === "error") {

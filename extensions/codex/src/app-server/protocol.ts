@@ -174,6 +174,7 @@ export type CodexThreadResumeParams = CodexThreadConfigurationParams & {
 };
 
 export type CodexThreadStartResponse = {
+  instructionSources?: string[];
   thread: CodexThread;
   model: string;
   modelProvider?: string | null;
@@ -226,6 +227,7 @@ export type CodexThreadTurnsListResponse = CodexThreadPage<CodexTurn>;
 
 export type CodexThreadItemsListParams = JsonObject & {
   threadId: string;
+  turnId?: string;
   cursor?: string;
   limit: number;
   sortDirection: "desc";
@@ -486,6 +488,8 @@ export declare namespace v2 {
   export type PluginMarketplaceEntry = Control.CodexPluginMarketplaceEntry;
   export type PluginReadParams = Control.CodexPluginReadParams;
   export type PluginReadResponse = Control.CodexPluginReadResponse;
+  export type PluginSearchParams = Control.CodexPluginSearchParams;
+  export type PluginSearchResponse = Control.CodexPluginSearchResponse;
   export type PluginSummary = Control.CodexPluginSummary;
 }
 
@@ -579,6 +583,10 @@ type CodexAppServerRequests = {
   "plugin/read": CodexRequestContract<
     Control.CodexPluginReadParams,
     Control.CodexPluginReadResponse
+  >;
+  "plugin/search": CodexRequestContract<
+    Control.CodexPluginSearchParams,
+    Control.CodexPluginSearchResponse
   >;
   "review/start": CodexRequestContract<unknown, JsonValue>;
   "skills/list": CodexRequestContract<unknown, Control.CodexSkillsListResponse>;

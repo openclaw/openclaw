@@ -1,4 +1,5 @@
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
+import type { TransportStream } from "@openclaw/ai/transports";
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
@@ -10,6 +11,7 @@ import {
   prepareModelProfilePrompt,
   resolveModelProfilePrompt,
 } from "../agents/model-profile-prompt.js";
+import { resolveModelProfileSelection } from "../agents/model-profile-selection.js";
 import type { PreparedModelProfile } from "../agents/model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import {
@@ -17,7 +19,6 @@ import {
   mergePluginTextTransforms,
 } from "../agents/plugin-text-transforms.js";
 import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
-import type { StreamFn } from "../agents/runtime/index.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
 import type { ModelProviderConfig } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -168,12 +169,19 @@ export function resolveProviderSystemPromptContribution(
   const plugin = ensureProviderRuntimePluginHandle(params).plugin;
   const profile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : resolveBuiltInModelProfile({
-        providerId: params.context.provider ?? params.provider,
-        canonicalModelId: params.context.modelId,
-        runtime: "embedded",
-        task: "chat",
-      });
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.context.provider ?? params.provider,
+          canonicalModelId: params.context.modelId,
+          runtime: "embedded",
+          task: "chat",
+        },
+        resolveModelProfileSelection(
+          params.context.config ?? params.config,
+          params.context.agentId,
+        ),
+      );
+  // Resolved values are the input contract; callers need no duplicate prompt metadata.
   const prompt = profile ? prepareModelProfilePrompt(profile.resolved) : undefined;
   const baseOverlay = resolveModelProfilePrompt(
     prompt,
@@ -186,30 +194,22 @@ export function resolveProviderSystemPromptContribution(
       ...context,
       baseOverlay,
     }) ?? undefined;
-  return mergeProviderSystemPromptContributions(
-    mergeProviderSystemPromptContributions(baseOverlay, providerOverlay),
-    plugin?.resolveSystemPromptContribution?.(context) ?? undefined,
+  const contribution = plugin?.resolveSystemPromptContribution?.(context) ?? undefined;
+  const sections = [baseOverlay, providerOverlay, contribution].filter(
+    (part) => part !== undefined,
   );
-}
-
-function mergeProviderSystemPromptContributions(
-  base?: ProviderSystemPromptContribution,
-  override?: ProviderSystemPromptContribution,
-): ProviderSystemPromptContribution | undefined {
-  if (!base) {
-    return override;
+  if (sections.length < 2) {
+    return sections[0];
   }
-  if (!override) {
-    return base;
-  }
-  const stablePrefix = mergeUniquePromptSections(base.stablePrefix, override.stablePrefix);
-  const dynamicSuffix = mergeUniquePromptSections(base.dynamicSuffix, override.dynamicSuffix);
+  const stablePrefix = mergeUniquePromptSections(...sections.map((part) => part.stablePrefix));
+  const dynamicSuffix = mergeUniquePromptSections(...sections.map((part) => part.dynamicSuffix));
   return {
     ...(stablePrefix ? { stablePrefix } : {}),
     ...(dynamicSuffix ? { dynamicSuffix } : {}),
     sectionOverrides: {
-      ...base.sectionOverrides,
-      ...override.sectionOverrides,
+      ...baseOverlay?.sectionOverrides,
+      ...providerOverlay?.sectionOverrides,
+      ...contribution?.sectionOverrides,
     },
   };
 }
@@ -416,7 +416,7 @@ export function resolveProviderStreamFn(
     allowRuntimePluginLoad?: boolean;
     context: ProviderCreateStreamFnContext;
   },
-): StreamFn | undefined {
+): TransportStream | undefined {
   const plugin =
     params.runtimeHandle?.provider === params.provider
       ? ensureProviderRuntimePluginHandle(params).plugin
@@ -424,11 +424,19 @@ export function resolveProviderStreamFn(
         ? resolveLoadedProviderRuntimePlugin(params)
         : resolveProviderRuntimePlugin(params);
   const streamFn = plugin?.createStreamFn?.(params.context);
-  if (!streamFn || plugin?.supportsSystemPromptCacheBoundary) {
-    return streamFn ?? undefined;
+  if (!streamFn) {
+    return undefined;
   }
-  const stripCacheBoundary = createSystemPromptCacheBoundaryStripper();
-  return (model, context, options) => streamFn(model, stripCacheBoundary(context), options);
+  const strip = plugin?.supportsSystemPromptCacheBoundary
+    ? undefined
+    : createSystemPromptCacheBoundaryStripper();
+  if (!strip && !plugin?.resolveRequestOutputTokens && !("resolveOutputTokens" in streamFn)) {
+    return streamFn;
+  }
+  const wrapped: TransportStream = (model, context, options) =>
+    streamFn(model, strip ? strip(context) : context, options);
+  wrapped.resolveOutputTokens = plugin?.resolveRequestOutputTokens;
+  return wrapped;
 }
 
 export function resolveProviderTransportTurnStateWithPlugin(
@@ -542,6 +550,7 @@ export function listProviderUsagePluginDescriptors(params: {
 }
 
 export const resolveProviderCacheTtlEligibility = runtimeHook("isCacheTtlEligible");
+export const resolveProviderPromptCacheLifetimeMs = runtimeHook("resolvePromptCacheLifetimeMs");
 
 export function resolveProviderDeprecatedAuthProfileIds(
   params: ProviderRuntimeLookup,

@@ -11,6 +11,10 @@ import { resolveMaterializedSandboxSkillsWorkspaceDir } from "./workspace-mounts
 const WORKSPACE_SCOPE_SUFFIX_RE = /:workspace:[a-f0-9]{32}$/i;
 const WORKSPACE_RUNTIME_SLUG_RE = /^workspace-[a-f0-9]{32}$/i;
 
+export function isSandboxRuntimeWorkspaceSlug(name: string): boolean {
+  return WORKSPACE_RUNTIME_SLUG_RE.test(name);
+}
+
 export function slugifySessionKey(value: string) {
   const trimmed = value.trim() || "session";
   if (WORKSPACE_SCOPE_SUFFIX_RE.test(trimmed)) {

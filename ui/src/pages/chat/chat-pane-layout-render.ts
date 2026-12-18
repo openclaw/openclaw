@@ -10,7 +10,7 @@ import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
@@ -170,7 +170,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
               state.connected && state.client?.recoveryScopeReady
                 ? state.client.recoveryScope
                 : null,
-              storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)),
+              storedChatOutboxScopeKey(
+                resolveStoredUiConversationIdentity(state, state.sessionKey),
+              ),
               state.currentSessionId,
             ]),
             onRestored: () => {
@@ -230,9 +232,13 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       get showNewMessages() {
         return canShowNewMessages && chatProps.showNewMessages;
       },
-      mobileActivities: mobileHost
-        ? this.mobileChatActivities(state, selectedSession, chatProps)
-        : undefined,
+      mobileActivities:
+        mobileHost ||
+        (this.inputRegion === "dock" &&
+          !this.subagentReader &&
+          this.context.assistantDock?.homeOpen)
+          ? this.mobileChatActivities(state, selectedSession, chatProps)
+          : undefined,
       mobileKeyboardVisible: mobileHost?.keyboardVisible,
       onComposerEditingChange: mobileHost?.onComposerEditingChange,
       error: conversationVisible ? chatProps.error : null,
@@ -545,7 +551,8 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       openSlot: openPanelSlot,
       reorderPanel: (panelId, targetPanelId, placement) =>
         state.updateSidebarLayout(reorderPanel(savedLayout, panelId, targetPanelId, placement)),
-      resizePanel: (columnId, size) => this.commitSidebarPanelResize(savedLayout, columnId, size),
+      resizePanel: (columnId, size, options) =>
+        this.commitSidebarPanelResize(savedLayout, columnId, size, options),
       setOpen: (open) => this.setChatSidePanelOpen(open, savedLayout),
     };
     const updateMobileCatalogLayout = (next: SidebarLayout) => {
@@ -626,7 +633,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         nativeHeader: header.header.header,
         headerDetails,
         state,
-        currentAgentId,
         sidebarLayout,
         panelDefinitions,
         catalog,

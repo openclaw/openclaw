@@ -24,6 +24,7 @@ import { GatewayClientRegistry } from "./server/client-registry.js";
 import { createPreauthConnectionBudget } from "./server/preauth-connection-budget.js";
 import {
   classifyGatewayStaleInstall,
+  getGatewayInstallationReplacement,
   registerGatewayInstallationReplacementHandler,
 } from "./stale-install.js";
 import { testState } from "./test-helpers.runtime-state.js";
@@ -204,6 +205,7 @@ describe("gateway pre-auth hardening", () => {
               url: new URL("./missing-runtime.mjs", import.meta.url).href,
             }),
           );
+          await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
         }
         markGatewayRestartDraining();
         try {

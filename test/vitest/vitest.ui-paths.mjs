@@ -87,11 +87,27 @@ export function uiTypeScriptPathGlob(file) {
   return file.replace(/\.tsx?$/u, ".{ts,tsx}");
 }
 
-export const uiTimingTestFiles = ["ui/src/components/markdown.progress.node.test.ts"].map((file) =>
-  resolveUiTypeScriptPath(file),
-);
+const uiTimingTestFiles = ["ui/src/components/markdown.progress.node.test.ts"];
 
-export const uiNodeDrivenBrowserTestFiles = [
+export function getUiTimingTestFiles(cwd) {
+  return uiTimingTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
+
+export function matchesUiTypeScriptPath(value, files, cwd) {
+  const file = value.replaceAll("\\", "/");
+  const normalized = file.replace(/\.tsx$/u, ".ts");
+  return files.some(
+    (candidate) =>
+      candidate.replace(/\.tsx$/u, ".ts") === normalized &&
+      resolveUiTypeScriptPath(candidate, cwd) === file,
+  );
+}
+
+export function isUiTimingTestFile(file, cwd) {
+  return matchesUiTypeScriptPath(file, uiTimingTestFiles, cwd);
+}
+
+const uiNodeDrivenBrowserTestFiles = [
   "ui/src/pages/chat/chat-responsive.browser.test.ts",
   "ui/src/pages/chat/chat-run-spacing.browser.test.ts",
   "ui/src/pages/chat/chat-rhythm-alignment.browser.test.ts",
@@ -112,7 +128,11 @@ export const uiNodeDrivenBrowserTestFiles = [
   "ui/src/styles/incognito-shade.browser.test.ts",
   "ui/src/styles/forced-colors-indicators.browser.test.ts",
   "ui/src/styles/sr-only.browser.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];
+
+export function getUiNodeDrivenBrowserTestFiles(cwd) {
+  return uiNodeDrivenBrowserTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
 
 export function isUiBrowserTestFile(relative) {
   return (
@@ -155,7 +175,7 @@ export function isUiTestTarget(relative) {
   );
 }
 
-export const uiE2eRealGatewayTestFiles = [
+const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/theme-startup.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-owner-filter.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-dictation-recovery.real-gateway.e2e.test.ts",
@@ -166,6 +186,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/gateway-fresh-visit.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-widget-runtime-error-wake.real-gateway.e2e.test.ts",
   "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
   "ui/src/e2e/plugin-inline-view.real-gateway.e2e.test.ts",
@@ -217,6 +238,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/chat-steer-send-now.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-send-leaf-ancestor.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-incognito-send.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-file-citations.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
@@ -228,6 +250,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/command-palette-search.real-gateway.e2e.test.ts",
   "ui/src/e2e/control-ui-auth-transports.e2e.test.ts",
   "ui/src/e2e/control-ui-plugin-cookie.real-gateway.e2e.test.ts",
+  "ui/src/e2e/control-ui-tracing.real-gateway.e2e.test.ts",
   "ui/src/e2e/config-form.real-gateway.e2e.test.ts",
   "ui/src/e2e/labs-graduation.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
@@ -255,9 +278,13 @@ export const uiE2eRealGatewayTestFiles = [
   "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];
 
-export const uiE2ePrebuiltParallelTestFiles = [
+export function getUiE2eRealGatewayTestFiles(cwd) {
+  return uiE2eRealGatewayTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
+
+const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
   "ui/src/e2e/agent-file-lifecycle.real-gateway.e2e.test.ts",
   "ui/src/e2e/background-work.real-gateway.e2e.test.ts",
@@ -281,6 +308,7 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/chat-stop-long-turn.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-compaction.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-incognito-send.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-file-citations.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-thinking-metadata.real-gateway.e2e.test.ts",
@@ -324,4 +352,12 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];
+
+export function getUiE2ePrebuiltParallelTestFiles(cwd) {
+  return uiE2ePrebuiltParallelTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
+
+export function isUiE2eRealGatewayTestFile(file, cwd) {
+  return matchesUiTypeScriptPath(file, uiE2eRealGatewayTestFiles, cwd);
+}

@@ -714,18 +714,14 @@ describe("widget-card", () => {
     const first = boardProvider({ pinWidget: vi.fn(() => pending.promise) });
     const nextPin = vi.fn(async () => undefined);
     const next = boardProvider({ pinWidget: nextPin });
-    const host = mountWidget(documentPreview("cv_first", { viewId: "cv_first" }), {
-      boardProvider: first.provider,
-    });
+    const mountTarget = (viewId: string, provider: BoardProvider, container?: HTMLElement) =>
+      mountWidget(documentPreview(viewId, { viewId }), { boardProvider: provider }, container);
+    const host = mountTarget("cv_first", first.provider);
     const previousButton = pinButton(host)!;
     previousButton.click();
     try {
       await waitForSolid(() => expect(previousButton.ariaLabel).toBe("Pinning…"));
-      mountWidget(
-        documentPreview("cv_next", { viewId: "cv_next" }),
-        { boardProvider: next.provider },
-        host,
-      );
+      mountTarget("cv_next", next.provider, host);
       await waitForSolid(() => {
         expect(pinButton(host)).not.toBe(previousButton);
         pinState(pinButton(host), "Pin to dashboard", false);

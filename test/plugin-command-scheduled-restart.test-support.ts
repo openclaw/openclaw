@@ -21,7 +21,6 @@ export function createScheduledRestartConnector(
   });
   return async () => {
     const events: EventFrame[] = [];
-    // Reconnect as the same paired chat requester whose authority each occurrence restores.
     const client = await connectRestartClient(instance, {
       deviceIdentity,
       clientName: GATEWAY_CLIENT_IDS.TUI,

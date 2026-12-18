@@ -164,6 +164,7 @@ export async function runEmbeddedFallbackCandidate(
             storePath: turn.storePath,
             replyOperation: turn.replyOperation,
             abortSignal: params.runAbortSignal,
+            attemptSignal: recovery.signal,
             opts: { runId: params.runId },
           });
           return flushed.outcome;

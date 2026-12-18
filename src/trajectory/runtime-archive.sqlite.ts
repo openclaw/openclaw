@@ -3,13 +3,14 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import { hasTrajectoryLog } from "./runtime-log.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
 
-const SETTLE_MS = 2 * 60 * 60 * 1000;
+export const TRAJECTORY_SETTLE_MS = 2 * 60 * 60 * 1000;
 const BACKFILL_BATCH = 32;
-const REGISTER_BATCH = 128;
+export const ARCHIVE_REGISTER_BATCH = 128;
 
 function archiveDb(database: EngineConnection) {
   return getNodeSqliteKysely<
@@ -41,7 +42,7 @@ export function recordTrajectoryArchiveActivity(
   const changes = {
     tail_seq: row.seq,
     archive_cursor: null,
-    ready_at: observedAt + SETTLE_MS,
+    ready_at: observedAt + TRAJECTORY_SETTLE_MS,
   };
   const completedAt = type === "session.ended" ? row.created_at : null;
   executeSqliteQuerySync(
@@ -81,7 +82,7 @@ export function recordTrajectoryArchiveActivity(
   );
 }
 
-export function advanceTrajectoryArchive(database: EngineConnection, now: number) {
+export function advanceTrajectoryArchive(database: EngineConnection, now: number, logRuns = 0) {
   const db = archiveDb(database);
   const state = archiveState(database);
   if (!state) {
@@ -165,9 +166,9 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
       .orderBy("completed_at")
       .orderBy("session_id")
       .orderBy("run_id")
-      .limit(REGISTER_BATCH),
+      .limit(ARCHIVE_REGISTER_BATCH),
   ).rows;
-  let through = state?.registered_through ?? 0;
+  let through = (state?.registered_through ?? 0) + logRuns;
   for (const run of ready) {
     executeSqliteQuerySync(
       database,
@@ -178,7 +179,7 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
         .where("run_id", "=", run.run_id),
     );
   }
-  if (ready.length > 0) {
+  if (ready.length > 0 || logRuns > 0) {
     executeSqliteQuerySync(
       database,
       db
@@ -187,7 +188,7 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
         .where("singleton", "=", 1),
     );
   }
-  return { backfillComplete: true, more: ready.length === REGISTER_BATCH };
+  return { backfillComplete: true, more: ready.length === ARCHIVE_REGISTER_BATCH };
 }
 
 export function readTrajectoryArchiveStatusInDatabase(database: EngineConnection, now: number) {
@@ -215,6 +216,7 @@ export function acknowledgeTrajectoryArchive(
   database: EngineConnection,
   cursor: number,
   now: number,
+  logged = false,
 ) {
   const status = readTrajectoryArchiveStatusInDatabase(database, now);
   if (cursor <= status.acknowledgedThrough) {
@@ -225,10 +227,16 @@ export function acknowledgeTrajectoryArchive(
     database,
     db
       .selectFrom("trajectory_archive_runs")
-      .select("archive_cursor")
+      .select("session_id")
       .where("archive_cursor", "=", cursor),
   );
-  if (!status.backfillComplete || !current) {
+  const location = !logged && current && !isPostgresSqlConnection(database) && database.location();
+  if (
+    !status.backfillComplete ||
+    cursor > status.registeredThrough ||
+    (!logged && !current) ||
+    (location && current && hasTrajectoryLog(location, current.session_id))
+  ) {
     throw new Error(
       "Trajectory archive cursor is not current; relist and archive the current completed runs before acknowledging.",
     );
@@ -241,8 +249,4 @@ export function acknowledgeTrajectoryArchive(
       .where("singleton", "=", 1),
   );
   return readTrajectoryArchiveStatusInDatabase(database, now);
-}
-
-export function readTrajectoryArchiveAcknowledgedThrough(database: EngineConnection) {
-  return archiveState(database)?.acknowledged_through ?? 0;
 }

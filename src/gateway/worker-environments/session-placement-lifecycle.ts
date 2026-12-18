@@ -34,6 +34,7 @@ export type SessionWorkerPlacementContext = {
         | "listForReconcile"
         | "listAsync"
         | "prepareMaintenancePlacements"
+        | "usesMaintenanceDatabase"
         | "prepareSessionPlacement"
         | "retireSessionPlacementAsync"
         | "prepareRuntimeRefresh"
@@ -241,12 +242,13 @@ function samePlacementOwner(
 function createSessionWorkerPlacementMutationCheck(
   params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
   expected: Placement | undefined,
-  operation: "mutation" | "retirement" = "mutation",
+  operation: "mutation" | "retirement" | "local-workspace-recovery" = "mutation",
 ) {
   const assertPlacement = (current: Placement | undefined) => {
     if (
       !samePlacementOwner(expected, current) ||
-      current?.turnClaim ||
+      (current?.turnClaim &&
+        (operation !== "local-workspace-recovery" || current.state !== "local")) ||
       (current && !isWorkerPlacementSafeForMutation(params.context, current))
     ) {
       throw new Error(`Worker session placement ${params.sessionId} changed before ${operation}`);
@@ -269,10 +271,12 @@ export function prepareSessionWorkerPlacementMutationCheck(
 
 export async function prepareSessionWorkerPlacementMutationCheckAsync(
   params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
+  operation: "mutation" | "local-workspace-recovery" = "mutation",
 ) {
   return createSessionWorkerPlacementMutationCheck(
     params,
     await readSessionWorkerPlacementAsync(params),
+    operation,
   );
 }
 

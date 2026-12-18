@@ -6,6 +6,7 @@ import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
 import { digest, MAX_ENTRIES, stampedScanEntry, type ScanDirectories } from "./scan-primitives.js";
 import { SOURCE_DESCRIPTOR_MAX_BYTES } from "./source-descriptors.js";
 
+const realpath = process.platform === "win32" ? fs.realpathSync : fs.realpathSync.native;
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
 export type PublicationRole = "record" | "auxiliary" | "source-descriptor" | "artifact";
@@ -32,7 +33,7 @@ export class PublicationFiles {
   readonly root: string;
   private readonly stamp: string;
   constructor(root: string) {
-    this.root = fs.realpathSync(root);
+    this.root = realpath(root);
     if (fs.lstatSync(root).isSymbolicLink()) {
       throw new Error("Unsafe vault root");
     }
@@ -43,7 +44,7 @@ export class PublicationFiles {
     return `${s.dev}:${s.ino}`;
   }
   guard(relative: string, mkdir = false): string {
-    if (this.identity() !== this.stamp || fs.realpathSync(this.root) !== this.root) {
+    if (this.identity() !== this.stamp || realpath(this.root) !== this.root) {
       throw new Error("Vault root changed");
     }
     const parts = relative.split("/");
@@ -69,7 +70,7 @@ export class PublicationFiles {
         }
       }
       const s = fs.lstatSync(current);
-      if (!s.isDirectory() || s.isSymbolicLink() || fs.realpathSync(current) !== current) {
+      if (!s.isDirectory() || s.isSymbolicLink() || realpath(current) !== current) {
         throw new Error("Unsafe publication directory");
       }
     }
@@ -80,6 +81,12 @@ export class PublicationFiles {
     allowRetainedLink = false,
     role = publicationRole(relative),
   ): string | null {
+    const bytes = this.readBytes(relative, allowRetainedLink, role);
+    return bytes === null
+      ? null
+      : new TextDecoder("utf-8", { fatal: true, ignoreBOM: role === "artifact" }).decode(bytes);
+  }
+  readBytes(relative: string, allowRetainedLink = false, role = publicationRole(relative)) {
     const maxBytes = byteLimit(role);
     let filename: string;
     try {
@@ -143,9 +150,7 @@ export class PublicationFiles {
       ) {
         throw new Error("Publication file changed");
       }
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: role === "artifact" }).decode(
-        bytes.subarray(0, used),
-      );
+      return bytes.subarray(0, used);
     } finally {
       fs.closeSync(fd);
     }
@@ -229,11 +234,13 @@ export class PublicationFiles {
   }
 
   checkBulkInstall(scope: string, changes: FileChange[]) {
-    const parents = new Set(changes.map((change) => path.dirname(this.guard(change.path, true))));
+    const parents = new Set(changes.map((change) => path.posix.dirname(change.path)));
     const staging = fs.mkdtempSync(this.guard(`${scope}/.knowledge-history/probe-`, true));
     try {
       const source = path.join(staging, "stage");
-      for (const parent of parents) {
+      for (const relative of parents) {
+        const parent =
+          relative === "." ? this.root : path.dirname(this.guard(relative + "/.probe", true));
         const target = fs.mkdtempSync(path.join(parent, ".knowledge-probe-"));
         try {
           fs.writeFileSync(source, "", { flag: "wx", mode: 0o600 });
@@ -247,11 +254,73 @@ export class PublicationFiles {
     }
   }
 
-  private syncInstall(change: FileChange) {
-    this.sync(path.dirname(this.guard(change.path)));
-    this.sync(path.dirname(this.guard(change.stage)));
+  publishGroup(
+    changes: FileChange[],
+    grouped: boolean,
+    current: () => void,
+    checkpoint: (stage: string, change: FileChange) => void,
+  ) {
+    const pending: FileChange[] = [];
+    const markers = new Set<FileChange>();
+    const stages = new Set<string>();
+    const destinations = new Set<string>();
+    for (const change of changes) {
+      current();
+      const state = this.stage(change, (stage) => checkpoint(stage, change), grouped);
+      if (state !== "installed") {
+        pending.push(change);
+        if (state === "staged") {
+          markers.add(change);
+        }
+      }
+      if (grouped) {
+        stages.add(path.dirname(this.guard(change.stage)));
+      }
+    }
+    if (markers.size) {
+      for (const dir of stages) {
+        this.sync(dir);
+      }
+    }
+    for (const change of pending) {
+      current();
+      checkpoint("before-install", change);
+      if (markers.has(change)) {
+        this.exclusive(change.stage + ".ready", "");
+      }
+    }
+    if (pending.length) {
+      for (const dir of stages) {
+        this.sync(dir);
+      }
+    }
+    for (const change of pending) {
+      current();
+      this.install(change, (stage) => checkpoint(stage, change), grouped);
+    }
+    for (const change of changes) {
+      destinations.add(path.dirname(this.guard(change.path)));
+      stages.add(path.dirname(this.guard(change.stage, !grouped && pending.length === 0)));
+    }
+    for (const dir of destinations) {
+      this.sync(dir);
+    }
+    for (const dir of stages) {
+      this.sync(dir);
+    }
+    for (const change of pending) {
+      checkpoint("after-install", change);
+      if (
+        this.read(change.path) !== change.after ||
+        (change.before !== null &&
+          this.read(change.backup, false, publicationRole(change.path)) !== change.before)
+      ) {
+        throw new Error("conflict");
+      }
+    }
   }
-  publish(change: FileChange, checkpoint: (stage: string) => void, grouped = false) {
+
+  private stage(change: FileChange, checkpoint: (stage: string) => void, grouped: boolean) {
     if (!grouped) {
       this.repairStageLink(change);
     }
@@ -263,9 +332,8 @@ export class PublicationFiles {
         if (ready !== "" || this.read(change.stage, false, publicationRole(change.path)) !== null) {
           throw new Error("conflict");
         }
-        this.syncInstall(change);
       }
-      return;
+      return "installed";
     }
     if (retained !== null && retained !== change.before) {
       throw new Error("conflict");
@@ -300,20 +368,18 @@ export class PublicationFiles {
     if (grouped && ready === null) {
       fs.rmSync(this.guard(change.stage, true), { force: true });
       this.exclusive(change.stage, change.after, publicationRole(change.path));
-      this.sync(path.dirname(this.guard(change.stage)));
-      checkpoint("before-install");
-      this.exclusive(`${change.stage}.ready`, "");
-    } else {
-      const staged = this.read(change.stage, !grouped, publicationRole(change.path));
-      if (staged === null && !grouped) {
-        this.exclusive(change.stage, change.after, publicationRole(change.path));
-      } else if (staged !== change.after || (grouped && ready !== "")) {
-        throw new Error("conflict");
-      }
-      checkpoint("before-install");
+      return "staged";
     }
+    const staged = this.read(change.stage, !grouped, publicationRole(change.path));
+    if (staged === null && !grouped) {
+      this.exclusive(change.stage, change.after, publicationRole(change.path));
+    } else if (staged !== change.after || (grouped && ready !== "")) {
+      throw new Error("conflict");
+    }
+    return "ready";
+  }
+  private install(change: FileChange, checkpoint: (stage: string) => void, grouped: boolean) {
     if (grouped) {
-      this.sync(path.dirname(this.guard(change.stage)));
       this.installStage(this.guard(change.stage), this.guard(change.path, true));
     } else {
       try {
@@ -327,15 +393,6 @@ export class PublicationFiles {
       }
       checkpoint("after-link");
       fs.unlinkSync(this.guard(change.stage));
-    }
-    this.syncInstall(change);
-    checkpoint("after-install");
-    if (
-      this.read(change.path) !== change.after ||
-      (change.before !== null &&
-        this.read(change.backup, false, publicationRole(change.path)) !== change.before)
-    ) {
-      throw new Error("conflict");
     }
   }
   snapshot(scope: string, tolerateUnsafe = false, captured?: ScanDirectories): string {

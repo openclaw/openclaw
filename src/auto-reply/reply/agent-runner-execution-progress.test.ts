@@ -6,6 +6,7 @@ import {
   resetDiagnosticRunActivityForTest,
 } from "../../logging/diagnostic-run-activity.js";
 import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-activity.test-support.js";
+import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
 import type { PartialReplyPayload } from "../get-reply-options.types.js";
 import type { GetReplyOptions } from "../types.js";
 import {
@@ -478,6 +479,46 @@ describe("executeAgentTurn: lifecycle progress", () => {
       replayInvalid: false,
     });
     expect(typeof lifecycleData.endedAt).toBe("number");
+  });
+
+  it.each([false, true])("keeps the settled refusal warning (deferred=%s)", async (deferred) => {
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    const settled = `${refusal} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [
+        lifecycle({ phase: "start" }),
+        ...(deferred ? [lifecycle({ phase: "finishing", error: refusal })] : []),
+      ]);
+      return {
+        payloads: [{ text: refusal, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: settled, fallbackSafe: false },
+          stopReason: "error",
+        },
+      };
+    });
+    await executeTestTurn({ opts: { runId: "run-settled-refusal" } });
+    expectRecordFields(terminalData("run-settled-refusal"), { phase: "error", error: settled });
+  });
+
+  it("preserves the selected fallback without a lifecycle callback", async () => {
+    const text = "No tool ran for that call. Check the request and try again.";
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [lifecycle({ phase: "start" })]);
+      return {
+        payloads: [{ text, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: refusal, fallbackSafe: false },
+          stopReason: "error",
+        },
+      };
+    });
+    const result = await executeTestTurn({ opts: { runId: "run-selected-payload" } });
+    expect(result).toMatchObject({ runResult: { payloads: [{ text, isError: true }] } });
+    expectRecordFields(terminalData("run-selected-payload"), { phase: "error", error: text });
   });
 
   it("preserves explicit deferred guidance over distinct timeout metadata and payload errors", async () => {

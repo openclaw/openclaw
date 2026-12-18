@@ -218,7 +218,7 @@ it("reads added and removed entrypoints from each revision's own inventory", asy
   expect(await readEntrypoints(headRoot)).toEqual(["fixture", "added"]);
 
   const before = await renderSourceFixture("export type Fixture = string;\n");
-  const renderAdded = (valueType: "number" | "string") =>
+  const renderAdded = (valueType: string) =>
     renderSourceFixture(
       {
         "added.ts": [
@@ -230,7 +230,7 @@ it("reads added and removed entrypoints from each revision's own inventory", asy
       ["fixture", "added"],
     );
   const after = await renderAdded("number");
-  const sameNamesDifferentContents = await renderAdded("string");
+  const oversized = await renderAdded(`"${"x".repeat(70_000)}"`);
   const addedDiff = diffApi(before, after);
   const removedDiff = diffApi(after, before);
   expect(addedDiff.entrypointsAdded).toEqual([
@@ -250,8 +250,12 @@ it("reads added and removed entrypoints from each revision's own inventory", asy
     change: "removed",
     declarationChanges: containingItems({ before: expect.stringContaining("value: number") }),
   });
-  expect(addedDiff.digest).not.toBe(diffApi(before, sameNamesDifferentContents).digest);
   expect(report(addedDiff)).toContain("value: number");
+  const oversizedDiff = diffApi(before, oversized);
+  expect(addedDiff.digest).not.toBe(oversizedDiff.digest);
+  const text = report(oversizedDiff);
+  expect(text).toContain("summary truncated");
+  expect(text).toContain("createAdded(input: AddedShape)");
 });
 
 it("classifies exported signature changes separately from reachable-only changes", async () => {
@@ -338,7 +342,12 @@ it("reports public types resolved from each revision's dependency declarations",
   expect(text).toContain(`Acknowledgement digest: \`${acknowledgement(diff)}\``);
 });
 
-it("bounds reports by UTF-8 bytes without splitting multibyte text", () => {
+it("keeps adapter changes visible before truncating additions at the UTF-8 byte limit", () => {
+  const socket = {
+    name: "Socket",
+    before: 'on(event: "pong"): void',
+    after: 'on(event: "pong" | "ping"): void',
+  };
   const diff: PluginSdkApiDiff = {
     digest: "a".repeat(64),
     entrypointsAdded: [],
@@ -352,7 +361,14 @@ it("bounds reports by UTF-8 bytes without splitting multibyte text", () => {
         },
         before: null,
         change: "added",
-        declarationChanges: [],
+        declarationChanges: [
+          ...Array.from({ length: 41 }, (_, i) => ({
+            name: `Added${i}`,
+            before: null,
+            after: "string",
+          })),
+          socket,
+        ],
         entrypoint: "fixture",
         exportName: "Wide",
         importSpecifier: "openclaw/plugin-sdk/fixture",
@@ -361,6 +377,8 @@ it("bounds reports by UTF-8 bytes without splitting multibyte text", () => {
   };
 
   const text = report(diff);
+  expect(text).toContain(socket.before);
+  expect(text).toContain(socket.after);
   expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024);
   expect(text).toContain("summary truncated");
   expect(text).not.toContain("�");

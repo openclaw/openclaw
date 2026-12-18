@@ -173,6 +173,14 @@ export function listRpcSourceEntries(): Array<[runId: string, ref: RpcSourceRef]
   return entries;
 }
 
+export function forEachRpcSource(visit: (ref: RpcSourceRef, runId: string) => void): void {
+  rpcSourcesByRunId.forEach((sources, runId) => {
+    for (const ref of sources) {
+      visit(ref, runId);
+    }
+  });
+}
+
 export function listRpcSourceEntriesForTarget(
   target: SessionTarget,
 ): Array<[runId: string, ref: RpcSourceRef]> {

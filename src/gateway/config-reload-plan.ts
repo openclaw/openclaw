@@ -34,6 +34,7 @@ export type GatewayReloadPlan = {
     waitForDrain?: boolean;
     drainSignal?: AbortSignal;
     expectedSourceDigests?: Readonly<Record<string, string>>;
+    reloadGroups?: readonly (readonly string[])[];
   };
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;
@@ -518,7 +519,7 @@ export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kin
   return { kind: matchRule(path)?.kind ?? "restart" };
 }
 
-function isPluginInstallTimestampPath(path: string): boolean {
+export function isPluginInstallTimestampPath(path: string): boolean {
   return PLUGIN_INSTALL_TIMESTAMP_PATH.test(path);
 }
 

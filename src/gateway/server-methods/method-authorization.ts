@@ -143,6 +143,7 @@ export function authorizeGatewayMethod(
     params,
     client,
     manager: context.execApprovalManager,
+    pluginManager: context.pluginApprovalManager,
   });
   if (participationApproval !== undefined) {
     return {

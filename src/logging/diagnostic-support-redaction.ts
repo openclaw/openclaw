@@ -9,6 +9,7 @@ import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi
 import { isSensitiveArgvFlag } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
 import { isSecretRefShape } from "../config/redact-snapshot.secret-ref.js";
+import { isConfigTokenCountField } from "../config/sensitive-paths.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { UPDATE_CANDIDATE_STARTUP_FAILURES } from "../infra/update-preflight-details.js";
 import { tokenizeConcreteConfigPath } from "../shared/dot-path.js";
@@ -688,7 +689,8 @@ function sanitizeSupportValue(
   }
   const privateField = isPrivateSupportField(key) || (config && CONFIG_PRIVATE_FIELD_RE.test(key));
   if (typeof value === "number") {
-    return privateField ? "<redacted>" : value;
+    const isModelLimit = config && (key === "contextWindow" || isConfigTokenCountField(key));
+    return privateField && !isModelLimit ? "<redacted>" : value;
   }
   if (typeof value === "string") {
     return privateField || (config && value === REDACTED_SENTINEL)

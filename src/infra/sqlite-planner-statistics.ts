@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { captureSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { compareValidSemver } from "./semver.js";
+import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
 
 const OPTIMIZE_ALL_TABLES_SQLITE_VERSION = "3.46.0";
 const ROW_ESTIMATE_COUNTS_CHILDREN_SQLITE_VERSION = "3.51.0";
@@ -22,6 +23,32 @@ export function refreshSqlitePlannerStatistics(database: DatabaseSync): void {
     return;
   }
   database.exec("PRAGMA analysis_limit=1000; PRAGMA optimize=0x10002;"); // sqlite-allow-raw -- SQLite-owned planner statistics.
+}
+
+export function refreshSqliteTableStatistics(
+  database: DatabaseSync,
+  tables: readonly string[],
+): void {
+  if (tables.length === 0) {
+    return;
+  }
+  const limit = Number(database.prepare("PRAGMA analysis_limit").get()?.analysis_limit); // sqlite-allow-raw: connection-local planner budget
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    return;
+  }
+  const bound = limit === 0 || limit > 1000;
+  try {
+    if (bound) {
+      database.exec("PRAGMA analysis_limit=1000"); // sqlite-allow-raw: bound SQLite analysis
+    }
+    for (const table of tables) {
+      database.exec(`ANALYZE main.${quoteSqliteIdentifier(table)}`); // sqlite-allow-raw: SQLite planner statistics
+    }
+  } finally {
+    if (bound) {
+      database.exec(`PRAGMA analysis_limit=${limit}`); // sqlite-allow-raw: restore the prior planner budget
+    }
+  }
 }
 
 function sqliteLogEst(value: number): number {

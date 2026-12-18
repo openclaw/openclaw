@@ -139,16 +139,22 @@ export type PluginRuntimeCore = {
     ) => PluginRuntimeThinkingPolicy;
     runCommandFromIngress: (
       opts: import("../../agents/command/types.js").AgentCommandIngressOpts &
-        Pick<import("../../agents/command/types.js").AgentCommandOpts, "toolBindings">,
+        Pick<import("../../agents/command/types.js").AgentCommandOpts, "toolBindings"> & {
+          /** Session whose group conversation tool policy also caps this run; it never adds tools. */
+          toolPolicyCeilingSessionKey?: string;
+        },
       runtime: import("../../runtime.js").RuntimeEnv,
     ) => ReturnType<typeof import("../../agents/agent-command.js").agentCommandFromIngress>;
     runEmbeddedAgent: (
       params: Omit<
         import("../../agents/embedded-agent-runner/run/params.js").RunEmbeddedAgentParams,
-        "admittedRunContext" | "preparedRunAdmission"
+        "admittedRunContext" | "preparedRunAdmission" | "toolsAllow" | "toolPolicyCeilingOrigin"
       > & {
+        toolsAllow?: string[];
         /** @deprecated Ignored; the host derives availability. Retained until the next Plugin SDK major. */
         githubPublicationAvailable?: boolean;
+        /** Session whose group conversation tool policy also caps this run; it never adds tools. */
+        toolPolicyCeilingSessionKey?: string;
       },
     ) => Promise<import("../../agents/embedded-agent-runner/types.js").EmbeddedAgentRunResult>;
     resolveAgentTimeoutMs: typeof import("../../agents/timeout.js").resolveAgentTimeoutMs;

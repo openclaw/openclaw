@@ -1,5 +1,13 @@
 import { expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
+  controlUiSessionUrl,
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { captureUiProofEnabled } from "./chat-flow.test-support.ts";
+import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   expectRequestCount,
@@ -260,4 +268,88 @@ suite.define(() => {
       },
     );
   });
+
+  it.skipIf(!expectUploadSurface)(
+    "stages a pasted clipboard image and keeps text pastes native",
+    async () => {
+      const viewport = { width: 1440, height: 900 };
+      await suite.withPage(
+        {
+          serviceWorkers: "block",
+          viewport,
+          permissions: ["clipboard-read", "clipboard-write"],
+          ...(captureUiProofEnabled
+            ? { recordVideo: { dir: suite.artifactDir, size: viewport } }
+            : {}),
+        },
+        async ({ page }) => {
+          const pasteShortcut = process.platform === "darwin" ? "Meta+V" : "Control+V";
+          const sessionKey = "agent:main:terminal-paste-e2e";
+          const stagedPath = "/tmp/openclaw-terminal-upload/pasted.png";
+          const gateway = await installMockGateway(page, {
+            sessionKey,
+            sessions: [createControlUiSessionRow(sessionKey, "Paste surface", 1_790_000_000_000)],
+            featureMethods: [...defaultControlUiFeatureMethods, "terminal.open", "terminal.upload"],
+            terminalEnabled: true,
+          });
+
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          await waitForControlUiGatewayReady(page);
+          const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+          const embedded = page.locator('[data-panel-slot="terminal"] openclaw-terminal-panel');
+          await openChatSidePanelType(pane, "Terminal");
+          await gateway.waitForRequest("terminal.open");
+
+          const composer = embedded.locator(".tp-composer input");
+          await composer.waitFor({ state: "visible" });
+
+          await page.evaluate(() => navigator.clipboard.writeText("plain text paste"));
+          await composer.press(pasteShortcut);
+          await expect.poll(() => composer.inputValue()).toBe("plain text paste");
+          expect(await gateway.getRequests("terminal.upload")).toHaveLength(0);
+
+          await gateway.deferNext("terminal.upload");
+          await page.evaluate(async () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = 2;
+            canvas.height = 2;
+            const context2d = canvas.getContext("2d");
+            if (!context2d) {
+              throw new Error("no 2d context for clipboard image");
+            }
+            context2d.fillStyle = "#ff0000";
+            context2d.fillRect(0, 0, 2, 2);
+            const blob = await new Promise<Blob | null>((resolve) => {
+              canvas.toBlob(resolve);
+            });
+            if (!blob) {
+              throw new Error("canvas produced no PNG blob");
+            }
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          });
+          await composer.press(pasteShortcut);
+
+          const upload = await gateway.waitForRequest("terminal.upload");
+          expect(upload.params).toEqual({
+            sessionId: expect.stringMatching(/^control-ui-mock-terminal-/u),
+            name: expect.stringMatching(/\.png$/u),
+            contentBase64: expect.stringMatching(/^iVBORw0KGgo/u),
+          });
+          await gateway.resolveDeferred("terminal.upload", { path: stagedPath, size: 4 });
+
+          await expect
+            .poll(async () => (await embedded.locator(".tp-attachment").textContent()) ?? "")
+            .toMatch(/\.png/u);
+          if (captureUiProofEnabled) {
+            await page.screenshot({
+              path: `${suite.artifactDir}/terminal-composer-pasted-image.png`,
+            });
+          }
+          expect(await composer.inputValue()).toBe("plain text paste");
+          expect(await gateway.getRequests("terminal.upload")).toHaveLength(1);
+          expect(await gateway.getRequests("terminal.input")).toHaveLength(0);
+        },
+      );
+    },
+  );
 });

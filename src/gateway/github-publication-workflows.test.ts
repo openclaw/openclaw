@@ -283,7 +283,7 @@ it.each(["first", "existing"] as const)(
     expect(await f.publish("source-owned-workflow")).toMatchObject({
       status: "failed",
       code: "github_rejected",
-      nextAction: expect.stringContaining("I did not publish these GitHub workflow changes"),
+      nextAction: expect.stringContaining("OpenClaw did not publish these GitHub workflow changes"),
     });
     expect(f.externalWrites).toHaveLength(writesBefore);
   },

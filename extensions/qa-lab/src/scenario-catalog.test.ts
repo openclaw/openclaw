@@ -106,6 +106,18 @@ it("declares every release agentic scenario in the core lane", () => {
   );
 });
 
+it("runs inherited subagent context in the mock release runtime pair", () => {
+  const { scenarioIds } = resolveQaRuntimePairLaneScenarioIds({
+    runtimePair: true,
+    runtimePairLanes: ["core"],
+    scenarioIds: [],
+    providerMode: "mock-openai",
+    primaryModel: "openai/gpt-5.4",
+  });
+
+  expect(scenarioIds).toContain("subagent-forked-context");
+});
+
 it("keeps the pinned gateway restart scenario owned by the OpenClaw runtime", () => {
   const scenarioId = "gateway-restart-multi-live";
   const scenario = readQaScenarioById(scenarioId);

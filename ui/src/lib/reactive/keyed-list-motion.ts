@@ -83,13 +83,16 @@ export function createKeyedListMotion(input: {
       if (visible.some((element) => !element)) {
         return undefined;
       }
-      if (
-        [...elements].some(
-          ([id, candidates]) =>
-            !next.ids.includes(id) && [...candidates].some((element) => content!.contains(element)),
-        )
-      ) {
-        return undefined;
+      const expectedIds = new Set(next.ids);
+      for (const [id, candidates] of elements) {
+        if (expectedIds.has(id)) {
+          continue;
+        }
+        for (const element of candidates) {
+          if (content.contains(element)) {
+            return undefined;
+          }
+        }
       }
       if (
         visible.some(

@@ -10,7 +10,6 @@ import { resolveStateDir } from "../../config/paths.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
-  createTranscriptsStore,
   exportTranscriptSummary,
   stopTranscriptCapture,
 } from "../../transcripts/capture-operations.js";
@@ -41,7 +40,11 @@ import {
   sourceFromParams,
 } from "../../transcripts/source-locator.js";
 import { TranscriptsSummaryChangedError } from "../../transcripts/store-errors.js";
-import { transcriptSessionSelector, type TranscriptsStore } from "../../transcripts/store.js";
+import {
+  createTranscriptsStore,
+  transcriptSessionSelector,
+  type TranscriptsStore,
+} from "../../transcripts/store.js";
 import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { readNonNegativeIntegerParam, type AnyAgentTool } from "./common.js";
@@ -493,7 +496,7 @@ export function createTranscriptsTool(options: {
       ) {
         throw new Error("selector is only supported for stop, summarize, or show.");
       }
-      const store = createTranscriptsStore(ctx);
+      const store = createTranscriptsStore(ctx.stateDir);
       switch (action) {
         case "list":
           return await listPastTranscripts({ ctx, store, rawParams: params });

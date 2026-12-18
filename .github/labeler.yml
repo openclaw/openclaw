@@ -14,7 +14,6 @@
       - any-glob-to-any-file:
           - "extensions/geolocation/**"
           - "docs/plugins/geolocation.md"
-          - "docs/plugins/reference/geolocation.md"
 "plugin: file-transfer":
   - changed-files:
       - any-glob-to-any-file:
@@ -66,19 +65,16 @@
       - any-glob-to-any-file:
           - "extensions/typesafe/**"
           - "docs/plugins/typesafe.md"
-          - "docs/plugins/reference/typesafe.md"
 "plugin: subq":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/subq/**"
           - "docs/plugins/subq.md"
-          - "docs/plugins/reference/subq.md"
 "plugin: onnx":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/onnx/**"
           - "docs/plugins/onnx.md"
-          - "docs/plugins/reference/onnx.md"
 "plugin: levanto":
   - changed-files:
       - any-glob-to-any-file:
@@ -122,14 +118,12 @@
       - any-glob-to-any-file:
           - "extensions/logbook/**"
           - "docs/plugins/logbook.md"
-          - "docs/plugins/reference/logbook.md"
 "plugin: knowledge":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/knowledge/**"
           - "docs/plugins/knowledge.md"
           - "docs/plugins/knowledge/**"
-          - "docs/plugins/reference/knowledge.md"
 "plugin: skill-workshop":
   - changed-files:
       - any-glob-to-any-file:
@@ -147,56 +141,47 @@
           - "extensions/facetime/**"
           - "docs/plugins/facetime.md"
           - "docs/plugins/facetime-recovery.md"
-          - "docs/plugins/reference/facetime.md"
 "plugin: google-meet":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/google-meet/**"
           - "docs/plugins/google-meet.md"
           - "docs/plugins/google-meet/**"
-          - "docs/plugins/reference/google-meet.md"
 "plugin: teams-meetings":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/teams-meetings/**"
           - "docs/plugins/teams-meetings.md"
-          - "docs/plugins/reference/teams-meetings.md"
 "plugin: slack-huddles":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/slack-huddles/**"
           - "docs/plugins/slack-huddles.md"
-          - "docs/plugins/reference/slack-huddles.md"
 "plugin: zoom":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/zoom-meetings/**"
           - "docs/plugins/zoom-meetings.md"
-          - "docs/plugins/reference/zoom-meetings.md"
 "plugin: workboard":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/workboard/**"
           - "docs/plugins/workboard.md"
-          - "docs/plugins/reference/workboard.md"
 "plugin: team-reports":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/team-reports/**"
           - "docs/plugins/team-reports.md"
-          - "docs/plugins/reference/team-reports.md"
 "plugin: beam":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/beam/**"
           - "docs/plugins/beam.md"
-          - "docs/plugins/reference/beam.md"
 "plugin: session-share":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/session-share/**"
           - "docs/plugins/session-share.md"
-          - "docs/plugins/reference/session-share.md"
 "plugin: migrate-hermes":
   - changed-files:
       - any-glob-to-any-file:
@@ -218,13 +203,11 @@
       - any-glob-to-any-file:
           - "extensions/mcp-relay/**"
           - "docs/plugins/mcp-relay.md"
-          - "docs/plugins/reference/mcp-relay.md"
 "plugin: muse":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/muse/**"
           - "docs/plugins/muse.md"
-          - "docs/plugins/reference/muse.md"
 "plugin: mxc":
   - changed-files:
       - any-glob-to-any-file:
@@ -294,7 +277,7 @@
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/qa-channel/**"
-          - "docs/channels/qa-channel.md"
+          - "contributing/channels/qa-channel.md"
 "extensions: qa-lab":
   - changed-files:
       - any-glob-to-any-file:
@@ -304,7 +287,7 @@
           - "docs/concepts/qa-e2e-automation.md"
           - "docs/concepts/qa-e2e-automation/**"
           - "docs/concepts/personal-agent-benchmark-pack.md"
-          - "docs/channels/qa-channel.md"
+          - "contributing/channels/qa-channel.md"
 "channel: signal":
   - changed-files:
       - any-glob-to-any-file:
@@ -377,16 +360,22 @@
       - any-glob-to-any-file:
           - "apps/android/**"
           - "docs/platforms/android.md"
+          - "docs/platforms/mobile-privacy-disclosures.md"
+          - "contributing/platforms/mobile-store-release-readiness.md"
 "app: wearos":
   - changed-files:
       - any-glob-to-any-file:
           - "apps/android/wear/**"
           - "apps/android/wear-shared/**"
+          - "docs/platforms/mobile-privacy-disclosures.md"
+          - "contributing/platforms/mobile-store-release-readiness.md"
 "app: ios":
   - changed-files:
       - any-glob-to-any-file:
           - "apps/ios/**"
           - "docs/platforms/ios.md"
+          - "docs/platforms/mobile-privacy-disclosures.md"
+          - "contributing/platforms/mobile-store-release-readiness.md"
 "app: macos":
   - changed-files:
       - any-glob-to-any-file:
@@ -457,7 +446,7 @@
           - "src/agents/sandbox*.ts"
           - "src/commands/sandbox*.ts"
           - "src/cli/sandbox-cli.ts"
-          - "src/docker-setup.e2e.test.ts"
+          - "test/scripts/docker-setup.test.ts"
           - "src/config/**/*sandbox*"
           - "docs/cli/sandbox.md"
           - "docs/gateway/sandbox*.md"
@@ -560,13 +549,11 @@
       - any-glob-to-any-file:
           - "extensions/vault/**"
           - "docs/plugins/vault.md"
-          - "docs/plugins/reference/vault.md"
 "extensions: onepassword":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/onepassword/**"
           - "docs/plugins/onepassword.md"
-          - "docs/plugins/reference/onepassword.md"
 "extensions: web-readability":
   - changed-files:
       - any-glob-to-any-file:
@@ -759,17 +746,13 @@
           - "extensions/codex/**"
           - "docs/plugins/codex-harness.md"
           - "docs/plugins/codex-harness/**"
-          - "docs/plugins/codex-harness-reference.md"
-          - "docs/plugins/codex-harness-runtime.md"
-          - "docs/plugins/codex-harness-runtime/**"
           - "docs/plugins/codex-supervision.md"
-          - "docs/specs/codex-supervision.md"
+          - "contributing/specs/codex-supervision.md"
 "extensions: copilot":
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/copilot/**"
           - "docs/plugins/copilot.md"
-          - "docs/plugins/reference/copilot.md"
 "extensions: kie":
   - changed-files:
       - any-glob-to-any-file:
@@ -932,7 +915,6 @@
       - any-glob-to-any-file:
           - "extensions/apple-fm/**"
           - "docs/plugins/apple-fm.md"
-          - "docs/plugins/reference/apple-fm.md"
 "extensions: brave":
   - changed-files:
       - any-glob-to-any-file:

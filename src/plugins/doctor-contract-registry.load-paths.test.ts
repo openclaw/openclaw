@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { findLegacyConfigIssues } from "../config/legacy.js";
@@ -10,6 +11,29 @@ import { clearPluginDoctorContractRegistryCache } from "./doctor-contract-regist
 import { writeArtifacts as writeDoctorFiles } from "./public-surface.test-support.js";
 
 const tempDirs = createTempDirTracker();
+
+it("discovers the bundled Synology Chat config repair through its manifest", async () => {
+  const pluginId = "synology-chat";
+  const { env } = fixture(pluginId);
+  const cfg = { channels: { [pluginId]: { dmPolicy: "pairing", allowedUserIds: ["42"] } } };
+  const contracts = await readPluginDoctorContracts({
+    config: cfg,
+    env: {
+      ...env,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
+      OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(new URL("../../extensions", import.meta.url)),
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+    },
+    pluginIds: [pluginId],
+    surface: "configRepair",
+  });
+  const result = contracts.applyCompatibilityMigrations(cfg);
+  expect(result.changes).toEqual([expect.stringContaining("changed pairing to allowlist")]);
+  expect(result.config.channels?.[pluginId]).toEqual({
+    dmPolicy: "allowlist",
+    allowedUserIds: ["42"],
+  });
+});
 
 function writeDoctorFixture(
   pluginRoot: string,

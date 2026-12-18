@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
+import { performance } from "node:perf_hooks";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { hasErrnoCode } from "../../infra/errno.js";
 import type {
   SqliteWalCheckpointSnapshot,
@@ -22,14 +23,20 @@ import {
 import type { SessionArchivePruningOperations } from "./session-history-archive-pruning.types.js";
 import type { SessionHistoryCheckpointGate } from "./session-history-budget-state.js";
 
+const CHECKPOINT_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
+
 type PageReclamation = {
   reclaimPages?: (maxPages?: number) => Promise<SqliteWalReclamationResult>;
   onCheckpointIncomplete?: (checkpoint: SqliteWalCheckpointSnapshot | undefined) => void;
   assertCurrent?: () => void;
   checkpointGate?: SessionHistoryCheckpointGate;
+  checkpointRetry?: { remainingMs: number };
 };
 
-type ArchivePruningParams = Pick<PageReclamation, "onCheckpointIncomplete" | "checkpointGate"> & {
+type ArchivePruningParams = Pick<
+  PageReclamation,
+  "onCheckpointIncomplete" | "checkpointGate" | "checkpointRetry"
+> & {
   archiveDirectory: string;
   databaseOptions: OpenClawAgentDatabaseOptions;
   diagnostics?: SqliteSessionArchivePruningDiagnostics;
@@ -53,7 +60,7 @@ export type SessionArchivePruningResult = {
 export async function reclaimSqliteFreePages(
   databaseOptions: OpenClawAgentDatabaseOptions,
   diagnostics?: SqliteSessionArchivePruningDiagnostics,
-  limits?: PageReclamation & { maxPages?: number },
+  limits?: PageReclamation & { maxPages?: number; maxElapsedMs?: number },
 ): Promise<boolean> {
   const reclaimPages = limits?.reclaimPages;
   if (!reclaimPages) {
@@ -71,12 +78,18 @@ export async function reclaimSqliteFreePages(
     );
   }
   let remaining = limits?.maxPages;
+  let retries = 0;
+  const deadline =
+    limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
   const gate = limits?.checkpointGate ?? { afterNs: process.hrtime.bigint(), completedAtNs: 0n };
   for (let pass = 0; remaining === undefined || remaining > 0; pass++) {
     if (pass > 0) {
       await setImmediate();
     }
     limits?.assertCurrent?.();
+    if (pass > 0 && deadline !== undefined && performance.now() >= deadline) {
+      break;
+    }
     const result = await reclaimPages(remaining);
     if (result.vacuumPasses > 0) {
       gate.afterNs = result.checkpoint?.observedAtNs ?? process.hrtime.bigint();
@@ -102,13 +115,30 @@ export async function reclaimSqliteFreePages(
         result.checkpointMaxMs,
       );
       diagnostics.checkpoint = result.checkpoint?.health;
-      diagnostics.checkpointIncomplete =
-        (diagnostics.checkpointIncomplete ?? 0) + Number(!checkpointCompleted);
+      diagnostics.checkpointIncomplete ??= 0;
     }
     if (!checkpointCompleted) {
+      const budget = limits?.checkpointRetry;
+      const waitMs = CHECKPOINT_RETRY_DELAYS_MS[retries];
+      if (
+        budget &&
+        result.checkpoint?.health.state === "blocked" &&
+        waitMs !== undefined &&
+        waitMs <= budget.remainingMs
+      ) {
+        // The writer has been released. Reacquire it and recheck custody on the next attempt.
+        budget.remainingMs -= waitMs;
+        retries++;
+        await delay(waitMs);
+        continue;
+      }
+      if (diagnostics) {
+        diagnostics.checkpointIncomplete = (diagnostics.checkpointIncomplete ?? 0) + 1;
+      }
       limits?.onCheckpointIncomplete?.(result.checkpoint);
       return false;
     }
+    retries = 0;
     const before = result.freePagesBefore;
     const after = result.remainingFreePages;
     if (before === null || after === null || before <= 0 || after >= before) {

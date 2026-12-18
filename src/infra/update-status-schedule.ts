@@ -3,12 +3,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
 import { isGatewayExternallySupervised } from "./gateway-supervision.js";
+import { compareSemverStrings } from "./npm-registry-spec.js";
 import {
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
   type UpdateChannel,
 } from "./update-channels.js";
 import { currentUpdateCheckLifecycle } from "./update-check-lifecycle.js";
+import { resolveNpmChannelTag } from "./update-check.js";
 import {
   resolveGitScheduleStatus,
   resolveStartupInstallStatus,
@@ -69,8 +71,54 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           currentVersion: VERSION,
           ...(await lifecycle.initialize()).status,
         }).channel;
-      if (channel !== "dev" && (await lifecycle.initialize()).status.installKind !== "immutable") {
-        return;
+      if (channel !== "dev") {
+        const { root, status, installReceipt } = await lifecycle.initialize();
+        if ((channel === "stable" || channel === "beta") && status.installKind === "package") {
+          const { version, tag, error } = await resolveNpmChannelTag({ channel, signal });
+          signal.throwIfAborted();
+          if (
+            !lifecycle.isCurrent() ||
+            normalizeUpdateChannel(getConfig().update?.channel) !== configured
+          ) {
+            throw new Error("Update check was superseded by another update operation. Try again.");
+          }
+          const comparison = compareSemverStrings(VERSION, version);
+          if (error || !version || comparison === null) {
+            throw new Error("The latest npm update could not be checked. Try again.");
+          }
+          const available =
+            comparison < 0
+              ? { currentVersion: VERSION, latestVersion: version, channel: tag }
+              : null;
+          lifecycle.packageRefreshRevision++;
+          lifecycle.manualPackageChannel = channel;
+          if (!lifecycle.campaign?.getState()) {
+            const { target: _target, ...schedule } = getGatewayUpdateSchedule(getConfig(), channel);
+            setUpdateScheduleCache({
+              next: withUpdateInstallStatus(
+                {
+                  ...schedule,
+                  ...(available
+                    ? { target: { kind: "package", version: available.latestVersion } }
+                    : {}),
+                },
+                status,
+                false,
+                installReceipt,
+                root,
+              ),
+              onUpdateScheduleChange: lifecycle.onUpdateScheduleChange,
+            });
+          }
+          setUpdateAvailableCache({
+            next: available,
+            onUpdateAvailableChange: lifecycle.onUpdateAvailableChange,
+          });
+          return;
+        }
+        if (status.installKind !== "immutable") {
+          return;
+        }
       }
       const assertCurrent = () => {
         const schedule = getUpdateSchedule();

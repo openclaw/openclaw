@@ -14,7 +14,7 @@ export interface TooltipRuntime {
 
 const SKIP_DELAY = 300;
 
-export class TooltipProvider extends HTMLElement {
+class TooltipProvider extends HTMLElement {
   delayed = true;
   #focusInput: "keyboard" | "pointer" = "keyboard";
   #skipDelayTimer: number | null = null;

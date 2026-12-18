@@ -10,6 +10,16 @@ import type {
 const population = 1_000;
 const pageSize = 100;
 
+async function openActivity(page: Page) {
+  await page.locator(".sidebar-rail").getByRole("button", { name: "People", exact: true }).click();
+  if (page.viewportSize()!.width < 768) {
+    await page
+      .locator(`.shell-nav a[href="${pathForRoute("activity")}"]`)
+      .first()
+      .click();
+  }
+}
+
 function createDataActivityFixture(): InteractionFixtureOverrides {
   const now = Date.now();
   return {
@@ -63,7 +73,7 @@ function activityEntryScenario(roundTripMs: 0 | 100): InteractionScenario {
       }
     },
     run: async (page, gateway) => {
-      await page.locator(`.sidebar-pages a[href="${pathForRoute("activity")}"]`).click();
+      await openActivity(page);
       await gateway.waitForRequest("sessions.list", { match: { source: "activity" } });
       await page.waitForFunction(() => {
         const rows = Array.from(document.querySelectorAll(".activity-feed__session-row"));
@@ -86,12 +96,13 @@ function activityEntryScenario(roundTripMs: 0 | 100): InteractionScenario {
         );
       });
       const requests = await gateway.getRequests("sessions.list", { source: "activity" });
-      const params = requests[0]?.params;
-      if (requests.length !== 1 || !isRecord(params)) {
-        throw new Error("Activity entry did not issue exactly one list request");
+      const reads = requests.map(({ params }) => params).filter(isRecord);
+      const history = reads.filter((params) => params.activeOnly !== true);
+      const active = reads.filter((params) => params.activeOnly === true);
+      if (requests.length !== 2 || history.length !== 1 || active.length !== 1) {
+        throw new Error("Activity entry did not issue exactly one history and one running read");
       }
-      const { activityPulseBoundaries, ...actual } = params;
-      const expected = {
+      const shared = {
         source: "activity",
         excludeDock: true,
         rowMode: "compact",
@@ -100,25 +111,28 @@ function activityEntryScenario(roundTripMs: 0 | 100): InteractionScenario {
         includeUnknown: true,
         includeDerivedTitles: true,
         limit: pageSize,
-        includePeople: true,
         excludeSubagents: true,
+        excludeSystem: true,
         includeActivitySummary: true,
         sortBy: "activity",
-        activeMinutes: 10080,
-        ifRowsRevision: "",
       };
+      const matches = (actual: Record<string, unknown>, expected: Record<string, unknown>) =>
+        Object.keys(actual).length === Object.keys(expected).length &&
+        Object.entries(expected).every(([key, value]) => actual[key] === value);
+      const { ifRowsRevision: historyRevision, ...historyRead } = history[0]!;
+      const { ifRowsRevision: activeRevision, ...activeRead } = active[0]!;
       if (
-        Object.keys(actual).length !== Object.keys(expected).length ||
-        !Object.entries(expected).every(([key, value]) => actual[key] === value) ||
-        !Array.isArray(activityPulseBoundaries) ||
-        activityPulseBoundaries.length !== 9
+        !["", undefined].includes(historyRevision as string | undefined) ||
+        !["", undefined].includes(activeRevision as string | undefined) ||
+        !matches(historyRead, { ...shared, includePeople: true, activeMinutes: 10080 }) ||
+        !matches(activeRead, { ...shared, activeOnly: true })
       ) {
         throw new Error("Activity entry changed the default seven-day list contract");
       }
       return {
         populationSessions: population,
         windowRows: pageSize,
-        listRequests: requests.length,
+        listRequests: history.length,
         listRoundTripMs: roundTripMs,
       };
     },
@@ -150,9 +164,11 @@ function activitySearchScenario(roundTripMs: 0 | 100): InteractionScenario {
     }),
     prepare: ready,
     run: async (page, gateway) => {
-      const match = { source: "activity", search: query };
+      const match = { source: "activity", search: query, includePeople: true };
       const before = (await gateway.getRequests("sessions.list", match)).length;
-      await page.getByRole("searchbox", { name: "Search session titles…" }).fill(query);
+      const running = { source: "activity", search: query, activeOnly: true };
+      const runningBefore = (await gateway.getRequests("sessions.list", running)).length;
+      await page.getByRole("searchbox", { name: "Search sessions…" }).fill(query);
       const request = await gateway.waitForRequest("sessions.list", { after: before, match });
       await page
         .locator(".activity-feed__session-title")
@@ -168,8 +184,11 @@ function activitySearchScenario(roundTripMs: 0 | 100): InteractionScenario {
         );
       });
       const requests = (await gateway.getRequests("sessions.list", match)).length - before;
+      const runningReads =
+        (await gateway.getRequests("sessions.list", running)).length - runningBefore;
       if (
         requests !== 1 ||
+        runningReads !== 1 ||
         !isRecord(request.params) ||
         request.params.limit !== pageSize ||
         request.params.rowMode !== "compact" ||
@@ -249,7 +268,7 @@ function activityRecapScenario(roundTripMs: 0 | 100): InteractionScenario {
     prepare: prepareInteractionNavigation,
     run: async (page, gateway) => {
       const before = (await gateway.getRequests("sessions.activitySummary.ensure")).length;
-      await page.locator(`.sidebar-pages a[href="${pathForRoute("activity")}"]`).click();
+      await openActivity(page);
       await gateway.waitForRequest("sessions.list", { match: { source: "activity" } });
       await ready(page);
       await page.waitForFunction(() => {

@@ -1,4 +1,3 @@
-// QA Lab product proof for the legacy Codex auth doctor migration matrix.
 import fs from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { closeOpenClawAgentDatabasesForTest } from "../../../../src/state/openclaw-agent-db.js";

@@ -136,8 +136,8 @@ async function inspectUpdateStatus(
   const migrationWarningErrors: string[] = [];
   const databaseInspectionPromise = inspect(
     "state database",
-    () =>
-      withUpdateDatabaseEngine(process.env, async () => ({
+    () => {
+      return withUpdateDatabaseEngine(process.env, async () => ({
         status: Promise.all([
           inspect<RunStatus>("update history", readRunStatus, {
             runStatusError: "Update history inspection unavailable",
@@ -194,7 +194,8 @@ async function inspectUpdateStatus(
           ]),
           warnings: Promise.resolve([[], undefined] as const),
         };
-      }),
+      });
+    },
     undefined,
     (message) => {
       migrationWarningErrors[0] = message;
@@ -592,6 +593,15 @@ async function inspectUpdateStatus(
               "refused restart recovery",
               () => resolveRefusedRestartRecovery({ run, activeRoot: update.root }),
               undefined,
+              (message) => {
+                if (
+                  !inspectionErrors.some(
+                    (error) => error.section === "service command" && error.message === message,
+                  )
+                ) {
+                  printWarning(`OpenClaw couldn’t check how to restart the Gateway: ${message}`);
+                }
+              },
             )
           : undefined;
       const summary = renderUpdateRunSummary(

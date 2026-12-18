@@ -165,8 +165,7 @@ describe("AppSidebar agent roster pins", () => {
       );
       expect(avatar!.querySelector(face)).not.toBeNull();
     }
-    expect(sessionKeys(sidebar)).toEqual(pinned);
-    expect(dom.query("[data-agent-collapse]")).toBeNull();
+    expect(sessionKeys(sidebar)).toEqual([...pinned, "agent:main:recent", "agent:working:recent"]);
     await mode(sidebar, "chip");
     const chipPins = pinnedKeys(sidebar);
     expect(chipPins).toContain("agent:main:pinned");
@@ -186,7 +185,7 @@ describe("AppSidebar agent roster pins", () => {
     expect(sidebar.sidebarEntries).toEqual(entries);
   });
 
-  it("toggles personal shortcuts from a session row while keeping the agent-only roster", async () => {
+  it("toggles personal shortcuts without removing the unpinned session from Show all", async () => {
     const key = "agent:main:task";
     const { sidebar, context, sessions, result } = await mountRoster(roster, [
       thread("main", "task", 2),
@@ -216,6 +215,6 @@ describe("AppSidebar agent roster pins", () => {
     expect(onUpdate).toHaveBeenLastCalledWith(["route:usage", "route:plugins"]);
     expect(sidebar.sidebarEntries).toEqual(["route:usage", "route:plugins"]);
     await mode(sidebar, "roster");
-    expect(sessionKeys(sidebar)).toEqual([]);
+    expect(sessionKeys(sidebar)).toEqual([key]);
   });
 });
