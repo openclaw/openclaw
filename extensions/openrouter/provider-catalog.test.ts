@@ -169,35 +169,38 @@ describe("OpenRouter provider catalog", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("preserves OpenRouter's wire format and advertised limits on NemoChonk routes", async () => {
-    const nano = "mistralai/nemochonk-nano-95b-a7b-preview";
-    const flash = "mistralai/nemochonk-flash-422b-a24b-preview";
-    catalogFetch([
-      { id: nano, supported_parameters: ["reasoning", "tools"] },
-      textRow(flash, "text->text", {
-        reasoning: { mandatory: true, supported_efforts: ["low", "high"] },
-        supported_parameters: ["reasoning"],
-      }),
-    ]);
-    const catalog = await buildOpenrouterLiveProvider({});
-    expect(catalogModel(catalog, nano)).toMatchObject({
-      input: ["text", "image"],
-      compat: { thinkingLevels: ["low", "high", "max"], supportsTools: true },
-    });
-    const request = buildOpenAICompletionsParams(
-      requestModel(catalog, nano),
-      { messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
-      { reasoning: "high" },
-    );
-    expect(request).toMatchObject({ model: nano, reasoning: { effort: "high" } });
-    expect(request).not.toHaveProperty("reasoning_effort");
-    const restricted = catalogModel(catalog, flash);
-    expect(restricted).toMatchObject({
-      input: ["text"],
-      compat: { supportedReasoningEfforts: ["low", "high"], supportsTools: false },
-    });
-    expect(restricted.compat?.thinkingLevels).toBeUndefined();
-  });
+  it.each(["reasoning", "reasoning_effort"])(
+    "preserves OpenRouter's wire format and advertised limits with %s",
+    async (parameter) => {
+      const nano = "mistralai/nemochonk-nano-95b-a7b-preview";
+      const flash = "mistralai/nemochonk-flash-422b-a24b-preview";
+      catalogFetch([
+        { id: nano, supported_parameters: [parameter, "tools"] },
+        textRow(flash, "text->text", {
+          reasoning: { mandatory: true, supported_efforts: ["low", "high"] },
+          supported_parameters: ["reasoning"],
+        }),
+      ]);
+      const catalog = await buildOpenrouterLiveProvider({});
+      expect(catalogModel(catalog, nano)).toMatchObject({
+        input: ["text", "image"],
+        compat: { thinkingLevels: ["low", "high", "max"], supportsTools: true },
+      });
+      const request = buildOpenAICompletionsParams(
+        requestModel(catalog, nano),
+        { messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
+        { reasoning: "high" },
+      );
+      expect(request).toMatchObject({ model: nano, reasoning: { effort: "high" } });
+      expect(request).not.toHaveProperty("reasoning_effort");
+      const restricted = catalogModel(catalog, flash);
+      expect(restricted).toMatchObject({
+        input: ["text"],
+        compat: { supportedReasoningEfforts: ["low", "high"], supportsTools: false },
+      });
+      expect(restricted.compat?.thinkingLevels).toBeUndefined();
+    },
+  );
 
   it.each(["mistralai/mistral-5-nano", "mistralai/mistral-5-flash"])(
     "uses the advertised efforts and routed ID for %s",

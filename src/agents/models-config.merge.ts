@@ -54,6 +54,7 @@ export type SourceModelFields = ReadonlyMap<
   string,
   {
     inputOmitted: boolean;
+    contextWindowOmitted: boolean;
     reasoningOmitted: boolean;
     maxTokensOmitted: boolean;
     cost: ProviderConfig["models"][number]["cost"] | undefined;
@@ -95,6 +96,7 @@ export function buildSourceModelFields(
             JSON.stringify([providerId, model.id.trim()]),
             {
               inputOmitted: !Object.hasOwn(model, "input"),
+              contextWindowOmitted: !Object.hasOwn(model, "contextWindow"),
               reasoningOmitted: !Object.hasOwn(model, "reasoning"),
               maxTokensOmitted:
                 !Object.hasOwn(model, "maxTokens") && provider.maxTokens === undefined,
@@ -162,14 +164,6 @@ export function mergeProviderModels(
       sourceFields ? sourceFields.cost : explicitModel.cost,
     );
 
-    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
-    const contextWindow = configuredWindow ?? asPositiveFiniteNumber(implicitModel.contextWindow);
-    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
-    const contextTokens =
-      asPositiveFiniteNumber(explicitModel.contextTokens) ??
-      (inheritedTokens && configuredWindow
-        ? Math.min(inheritedTokens, configuredWindow)
-        : inheritedTokens);
     const explicitMaxTokens = asPositiveFiniteNumber(explicitModel.maxTokens);
     const catalogRoute = {
       api: implicitModel.api ?? implicit?.api,
@@ -198,6 +192,18 @@ export function mergeProviderModels(
       sourceFields?.inputOmitted && catalogRouteMatches && implicitModel.input !== undefined
         ? implicitModel.input
         : (explicitModel.input ?? implicitModel.input);
+    const listedWindow = asPositiveFiniteNumber(implicitModel.contextWindow);
+    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
+    const contextWindow =
+      sourceFields?.contextWindowOmitted && catalogRouteMatches && listedWindow
+        ? listedWindow
+        : (configuredWindow ?? listedWindow);
+    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
+    const contextTokens =
+      asPositiveFiniteNumber(explicitModel.contextTokens) ??
+      (inheritedTokens && contextWindow
+        ? Math.min(inheritedTokens, contextWindow)
+        : inheritedTokens);
     const listedLimit = asPositiveFiniteNumber(implicitModel.maxTokens);
     const useListedLimit =
       explicitMaxTokens === undefined ||

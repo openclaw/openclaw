@@ -50,6 +50,7 @@ type HFModelEntry = {
     context_length?: number;
     max_completion_tokens?: number;
     supports_tools?: boolean;
+    supported_parameters?: string[];
   }>;
 };
 
@@ -188,7 +189,13 @@ export async function discoverHuggingfaceModels(
         const defaults =
           evidence.inference?.chat === false ? undefined : resolveOpenAICompatibleModelDefaults(id);
         const reasoning = defaults
-          ? evidence.reasoning && entry.reasoning !== null
+          ? evidence.reasoning &&
+            entry.reasoning !== null &&
+            !providers.some(
+              (provider) =>
+                Array.isArray(provider?.supported_parameters) &&
+                !provider.supported_parameters.includes("reasoning_effort"),
+            )
           : entry.reasoning !== undefined && entry.reasoning !== null;
         const model: ModelDefinitionConfig = catalogById.get(id) ?? {
           id,

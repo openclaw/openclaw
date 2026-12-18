@@ -126,6 +126,8 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
     }
     expect(onboarded.models[0]).toMatchObject({
       id: nano.id,
+      contextWindow: 128000,
+      maxTokens: 32768,
       reasoning: true,
       input: ["text", "image"],
       compat: {
@@ -169,7 +171,13 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
 
     const refreshedConfig = { ...config, models: { providers: { [id]: onboarded } } };
     listModels([
-      { id: nano.id, input_modalities: ["text"], reasoning: false, max_completion_tokens: 2048 },
+      {
+        id: nano.id,
+        input_modalities: ["text"],
+        reasoning: false,
+        max_model_len: 32768,
+        max_completion_tokens: 2048,
+      },
     ]);
     const refreshed = await discover(id, refreshedConfig);
     if (!refreshed || !("provider" in refreshed)) {
@@ -179,7 +187,12 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
       providerId: id,
       sourceModelFields,
     }).models;
-    expect(limited).toMatchObject({ input: ["text"], reasoning: false, maxTokens: 2048 });
+    expect(limited).toMatchObject({
+      input: ["text"],
+      reasoning: false,
+      contextWindow: 32768,
+      maxTokens: 2048,
+    });
     expect(limited?.compat?.thinkingLevels).toBeUndefined();
     expect(limited?.thinkingLevelMap).toBeUndefined();
     const other = mergeProviderModels(

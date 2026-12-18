@@ -46,6 +46,22 @@ it("recognizes listed NemoChonk previews without overriding route restrictions",
   expect(models[1]?.compat?.thinkingRequired).toBeUndefined();
 });
 
+it("does not offer an effort selector when no live route accepts it", async () => {
+  const id = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
+  stubModels([
+    {
+      id,
+      providers: [
+        { supported_parameters: ["tools"] },
+        { status: "error", supported_parameters: ["reasoning_effort"] },
+      ],
+    },
+  ]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model?.reasoning).toBe(false);
+  expect(model?.compat?.thinkingLevels).toBeUndefined();
+});
+
 it("respects nested capability denials on a sparse Hugging Face route", async () => {
   const id = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
   stubModels([

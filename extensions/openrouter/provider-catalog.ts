@@ -176,6 +176,7 @@ function buildOpenRouterLiveModel(
   const hasParameters = Array.isArray(record?.supported_parameters);
   const supportsReasoning =
     supportedParameters.includes("reasoning") ||
+    supportedParameters.includes("reasoning_effort") ||
     supportedParameters.includes("include_reasoning") ||
     (!hasParameters && defaults?.reasoning === true && record?.reasoning !== false);
   const profile = reasoning ?? (supportsReasoning ? defaults : undefined);

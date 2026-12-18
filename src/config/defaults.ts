@@ -15,6 +15,7 @@ import {
   mergeConfiguredThinkingLevelMap,
 } from "../agents/model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import { SELF_HOSTED_DEFAULT_CONTEXT_WINDOW } from "../agents/self-hosted-provider-defaults.js";
 import {
   projectOpenAICompatibleDefaults,
   resolveVendorAlias,
@@ -308,7 +309,10 @@ export function applyModelDefaults(
           raw.cost.tieredPricing !== cost.tieredPricing;
         const contextWindow =
           asPositiveFiniteNumber(raw.contextWindow) ??
-          asPositiveFiniteNumber(catalogModel?.contextWindow);
+          asPositiveFiniteNumber(catalogModel?.contextWindow) ??
+          (vendor && ["sglang", "vllm"].includes(normalizeProviderId(providerId))
+            ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW
+            : undefined);
         const contextTokens =
           asPositiveFiniteNumber(raw.contextTokens) ??
           asPositiveFiniteNumber(catalogModel?.contextTokens);
