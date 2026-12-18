@@ -13,6 +13,7 @@ import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.j
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { SessionEntry as SessionMetadata } from "../../config/sessions/types.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import {
   buildSessionTree,
   isIndexedSessionEntry,
@@ -641,9 +642,9 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.boundedParentIds.clear();
     this.boundedFirstKeptById.clear();
     this.cacheTtlProjectionPrefixes = undefined;
-    this.invalidateTranscriptView(
-      new Error("Session transcript view was released when its turn ended"),
-    );
+    const error = new Error("Session transcript view was released when its turn ended");
+    this.invalidateTranscriptView(error);
+    materializeErrorStack(error);
   }
 
   override getBranch(fromId?: string): SessionEntry[] {
