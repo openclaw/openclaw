@@ -147,6 +147,8 @@ suite.define(() => {
         expect(await native.inputValue()).toBe("/transcript");
         expect(await send.isDisabled()).toBe(true);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await native.press("Enter");
+        expect(await native.inputValue()).toBe("/transcript");
 
         if (settlement === "cancel") {
           await native.press("Escape");
