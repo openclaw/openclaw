@@ -19,7 +19,7 @@ function hasSandboxFileIdentity(bridge: SandboxFsBridge): bridge is SandboxFileI
   return SANDBOX_FILE_IDENTITY in bridge;
 }
 
-export async function resolveSandboxFileIdentity(params: {
+async function resolveSandboxFileIdentity(params: {
   bridge: SandboxFsBridge;
   filePath: string;
   cwd?: string;

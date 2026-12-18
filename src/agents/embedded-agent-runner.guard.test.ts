@@ -21,6 +21,7 @@ import { attachRuntimeUserTurnTranscriptContext } from "../sessions/user-turn-tr
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { expectCollected } from "../test-utils/retention.js";
 import {
   attachSteeringRuntimeContext,
   getSteeringRuntimeContext,
@@ -28,6 +29,7 @@ import {
 import { flushPendingToolResultsAfterIdle } from "./embedded-agent-runner/wait-for-idle-before-flush.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
 
@@ -125,6 +127,34 @@ describe("guardSessionManager integration", () => {
       [nestedRuntime, nestedRuntime],
       [outerRuntime, outerRuntime],
     ]);
+  });
+
+  it("releases history guard entries, turn callbacks and cleanup frames while the session manager stays live", async () => {
+    async function finishTurn() {
+      const onUserMessagePersisted = () => {};
+      const { sm } = createGuard({ contextWindowTokens: 16_000, onUserMessagePersisted });
+      await sm.appendMessageAsync(makeUserMessage("Synthetic retained history", 1));
+      const history = sm.getBranch().map((entry) => new WeakRef(entry));
+      expect(sm.getHistoryGuardPressure({ maxBytes: 1_000_000, maxEvents: 100 })).toEqual({
+        shouldCompact: false,
+        historyDropped: false,
+      });
+      sm.clearTranscriptRunCallbacks?.();
+      const release = () => sm[sessionManagerReleaseTranscript]();
+      release();
+      return {
+        sm,
+        history,
+        callback: new WeakRef(onUserMessagePersisted),
+        caller: new WeakRef(release),
+      };
+    }
+
+    const { sm, history, callback, caller } = await finishTurn();
+    await expectCollected(...history, callback, caller);
+    expect(() => sm.getBranch()).toThrow(
+      "Session transcript view was released when its turn ended",
+    );
   });
 
   it("rebinds and retires user persistence callbacks without clearing a newer attempt", async () => {

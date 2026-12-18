@@ -311,7 +311,7 @@ migration while the old updater is still running, and a failed stage leaves the
 original package and Gateway in place.
 
 Wait for the updater to exit and review its result. Then create a
-[verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup)
+[verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
 and follow the [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)
 from an independent shell. Keep the original service account, package prefix,
 profile, and state/config overrides. Stop the Gateway through its owner before

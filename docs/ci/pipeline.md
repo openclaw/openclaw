@@ -1,5 +1,5 @@
 ---
-summary: "Job graph, failure reporting, and the Control UI size budgets"
+summary: "Job graph, failure reporting, and Control UI assets"
 title: "CI pipeline jobs"
 read_when:
   - You need to know which CI job owns a check
@@ -96,9 +96,9 @@ the job's uploaded artifacts.
 | `preflight`                      | Detect changed scopes and build the CI manifest; all-Blacksmith upstream Node-relevant runs also restore the exact dependency cache before fanout                                                                                                                                                        | Always on non-draft pushes and PRs                   |
 | `security-fast`                  | Private key detection and changed-workflow audit via `zizmor`; warn-only production lockfile audit for release dispatches                                                                                                                                                                                | Always on non-draft pushes and PRs                   |
 | `build-artifacts`                | Build `dist/`, Control UI, built-CLI smoke checks, startup memory, and embedded built-artifact checks                                                                                                                                                                                                    | Node-relevant changes                                |
-| `control-ui-performance`         | Compare Control UI CSS with the exact base revision and enforce asset budgets independently of artifact generation                                                                                                                                                                                       | UI/build/dependency/import owners and manual CI      |
+| `control-ui-performance`         | Check startup assets and report transfer sizes.                                                                                                                                                                                                                                                          | UI/build/dependency/import owners and manual CI      |
 | `control-ui-i18n`                | Verify generated Control UI locale bundles, metadata, and translation memory; advisory on automatic runs, blocking on manual release CI                                                                                                                                                                  | Control UI i18n-relevant changes and manual CI       |
-| `checks-baseline-ratchets`       | Baseline ratchets, including environment-variable counts, assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                                                           | Node-relevant, non-frozen targets                    |
+| `checks-baseline-ratchets`       | Baseline ratchets, including assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                                                                                        | Node-relevant, non-frozen targets                    |
 | `checks-fast-core`               | Parallel fast Linux correctness lanes: startup corpus, coercion helpers, bundled + protocol, Bun launcher, and the CI-routing fast task                                                                                                                                                                  | Node-relevant changes                                |
 | `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one admitted shared private runtime, with a local-build fallback per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                       | QA-owned main changes and ordinary manual CI         |
 | `checks-fast-contracts-plugins`  | One setup shared by two sequential weighted plugin contract processes; frozen targets keep separate rows                                                                                                                                                                                                 | Node-relevant changes                                |
@@ -120,7 +120,7 @@ the job's uploaded artifacts.
 | `android`                        | Phone and Wear unit tests, debug builds, Android lint, and Kotlin lint                                                                                                                                                                                                                                   | Android-relevant changes                             |
 | `android-screenshots`            | Phone and Wear emulator captures using the same script as Play Store releases, with scene readiness and JPEG validation; retains images and synthetic fixture diagnostics                                                                                                                                | Screenshot-input PRs and full manual CI              |
 | `openclaw/ci-gate`               | Final aggregate: requires preflight and security; rejects selected skips and every downstream failure or cancellation                                                                                                                                                                                    | Every non-draft CI run                               |
-| `openclaw-performance`           | Separate workflow: daily/on-demand Kova runtime performance reports with mock-provider, deep-profile, and GPT 5.6 live lanes                                                                                                                                                                             | Scheduled and manual dispatch                        |
+| `openclaw-performance`           | Separate workflow: daily/on-demand QA Lab runtime performance reports with mock-provider, deep-profile, and GPT 5.6 live lanes                                                                                                                                                                           | Scheduled and manual dispatch                        |
 | `docs-external-links`            | Separate workflow: Docs External Link Audit checks external documentation links with lychee and uploads a report; it reports findings without failing, so it never blocks a pull request                                                                                                                 | Scheduled and manual dispatch                        |
 
 A reducer-only rerun can reuse the successful combined screenshot capture from an earlier attempt of the same run. The reducer still requires matching source and workflow SHAs, run ID, pinned tooling, artifact digests, and successful captures. All three families must come from one capture attempt. The final manifest preserves that producer attempt and records the reducer attempt separately; future-attempt artifacts remain invalid.
@@ -483,14 +483,14 @@ newest patch. Compare exact versions when measuring a toolchain change, and
 measure setup separately from the test body.
 
 Preflight's manifest bootstrap uses the exact `NODE_VERSION` pin in `ci.yml`
-(24.22.1). Unlike the repository helper, `actions/setup-node` can satisfy a
+(24.24.0). Unlike the repository helper, `actions/setup-node` can satisfy a
 `24.x` request from an older cached patch below OpenClaw's support floor.
 
 CI's execution version does not define the supported user runtime matrix.
 `package.json` accepts Node 24.16.0+ on 24.x and Node 26.1.0+; CI exercises the recommended
-security patches instead. The full manual CI graph checks Node 24.22.1; `node-runtime-compat.yml` checks Node 26.12.1 weekly and on
+security patches instead. The full manual CI graph checks Node 24.24.0; `node-runtime-compat.yml` checks Node 26.15.1 weekly and on
 dispatch. Current packaged fresh-install and upgrade checks run on both
-Node 24.22.1 and Node 26.12.1, with Windows Node 24 fresh-install proof on 24.22.1.
+Node 24.24.0 and Node 26.15.1, with Windows Node 24 fresh-install proof on 24.24.0.
 Both runtime variants use the same candidate package. These support cells stay
 independent of changes to the ordinary execution pin; source/build smoke alone
 does not prove an installed upgrade. See the
@@ -661,6 +661,15 @@ of changed paths. Docs-only pushes remain excluded at the trigger. The lane runs
 the published driver must update and replace the running managed Gateway.
 Schema refusal or rollback fails the gate. Operator state, plugin convergence,
 cron ownership, agent turns, no-op updates, and backup rollback assertions remain.
+
+When a same-repository PR's first attempt selects both Docker and the
+published-driver package at the workflow revision, the artifact producer uses
+the clean `package` build profile. A separate Docker consumer waits for that
+producer and reuses its checked package only when the producing attempt and
+SHA-256 match. Missing or rejected packages use the existing local preparation.
+Other Docker runs keep their independent job and existing preparation; the
+selected Docker scenarios, runner, and timeout do not change. The same final CI
+gate remains required for both paths.
 
 Main, including hourly `validation_tier=main` dispatches, prepares its smoke tarball with `pnpm build:ci-artifacts` followed by
 `scripts/package-openclaw-for-docker.mjs --skip-build`. This retains all runtime
@@ -911,34 +920,46 @@ The **Dependency Guard** publishes `openclaw/dependency-review` and retains its
 dependency classification and lockfile autoscrub behavior. Dependency removals
 that already qualify as informational remain informational.
 Maintain authors need no additional dependency approval when every dependency-sensitive
-edit qualifies as one of:
+edit qualifies:
 
-- Version updates or removals of existing entries in `dependencies`,
+- Version updates, removals, or reuse of existing direct entries in `dependencies`,
   `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
-  package manifests. Updated values must remain npm semver versions or ranges.
-  Existing npm aliases may change versions while keeping the same target package.
-- Companion lockfile changes when a dependency declaration is updated or removed.
-  Version updates may introduce new transitive packages. The exemption checks
-  direct declarations; it does not verify each lockfile edit against a regenerated
-  dependency graph.
+  manifests. Reuse may cross manifests and sections, including development to runtime,
+  when the same declared package and source exist at the PR merge base.
+  Transitive entries alone do not qualify. Changed values must remain npm semver
+  versions or ranges; npm aliases must retain their target package.
+- Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
+  must remain unchanged, values must remain npm semver versions or ranges, and npm
+  aliases must retain their target package. Override additions/removals and package
+  source changes still require approval.
+- Removing `patchedDependencies` registrations from `pnpm-workspace.yaml`, with
+  retained registrations unchanged. Other workspace settings may change only through
+  qualifying override version updates. Corresponding patch
+  files may be deleted only when no retained registration references them.
+  The informational notice lists removed patches; maintainers judge their necessity.
+- Companion lockfile changes with declaration updates/removals, override version
+  updates, or patch removals.
+  New transitive packages are permitted; individual lockfile edits are not verified
+  against a regenerated graph.
 - Top-level release `version` changes in existing `package.json`,
   `packages/{ai,gateway-client,gateway-protocol}/package.json`, or
-  `extensions/*/package.json` files. The extension glob matches exactly one directory.
+  `extensions/*/package.json` files (exactly one extension directory).
 
-Old and new top-level release versions must satisfy the shared OpenClaw release-version parser,
-including its alpha, beta, and correction forms. Versions may decrease or differ
-from the root version. Unrelated source and unprotected metadata edits may coexist.
-New direct declarations require approval, including an existing package added to
-another workspace or dependency section. Changing a registry dependency to a Git
-URL, local path, or different npm alias target also requires approval. Tags and
-other unclassified specifiers do not qualify as version updates.
-Added, removed, or renamed manifests, renamed or standalone lockfile changes,
-patches, workspace policy (including overrides, build permissions, and release-age
-exceptions), and other dependency edits do not qualify for this exemption.
-A PR containing any such edit needs approval even if it also makes routine updates.
-Existing removal-only behavior remains unchanged. Admin and active SecOps authors
-retain their broader exemptions. The workflow and native merge admission share
-this classification against the PR merge base.
+Old and new release versions must satisfy the OpenClaw release-version parser,
+including alpha, beta, and correction forms; decreases and divergence are allowed.
+Unrelated source and unprotected metadata edits may coexist.
+
+Approval remains required for new packages, unverified reuse, source changes, tags,
+manifest additions/removals/renames, renamed or standalone lockfiles,
+patch additions/edits/renames, and other workspace
+policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
+also requires approval. Existing removal-only behavior and broader Admin/SecOps
+author exemptions remain. Workflow and native merge admission share this classification
+against the PR merge base.
+
+All versions of controlled `@openclaw/*` packages bypass the release-age cooldown,
+regardless of PR author. New packages still require approval. Third-party
+dependencies, including transitive dependencies, retain their cooldown.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
 write token, or GitHub explicitly denies the cleanup mutation's permissions, the
@@ -1265,20 +1286,14 @@ and reserves native-memory headroom. If the default budget cannot fit the build,
 it stops before build steps or cache restoration; `OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB`
 remains the explicit operator override for attempting a different budget.
 
-## Control UI size budgets
+<a id="control-ui-size-budgets" />
 
-`pnpm ui:build` produces and verifies the bundle without measuring its budgets,
-so budget violations do not prevent artifact generation. The separate
-`control-ui-performance` job enforces the budgets without blocking other jobs
-from building or testing the same source.
+## Control UI assets
 
-Both the absolute check and `ui:check-performance:base` normalize generated
-asset hashes before measuring gzip and Brotli budgets. Asset stems, extensions,
-and code stay intact, so a rename alone cannot consume the budget. The report's
-compressed budget numbers are normalized; its separate **served** gzip, Brotli,
-and raw sizes describe the bytes on the wire, including identity fallback when
-a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
-budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
+The `control-ui-performance` job builds the selected revision once. Run
+`pnpm ui:check-performance` on a built UI to check startup assets and report
+transfer sizes. The report separates normalized gzip and Brotli measurements
+from served sizes, which account for indexed gzip, sidecars and identity fallback.
 
 Source installation and production builds prepare protocol validators before
 consuming them. The Control UI build also prepares them before looking up its
@@ -1287,51 +1302,6 @@ generated JavaScript and declarations. `pnpm protocol:validators:prepare` refres
 them explicitly, and `pnpm ui:validators:check` verifies that the generated files
 are current. The browser still receives standalone validators, not the compiler
 or schema builders.
-
-Startup CSS has a 45 KiB advisory target and a 50 KiB hard ceiling. Growth below
-1 KiB passes; an increase of 1 KiB or more in either startup CSS or the largest
-CSS file fails the comparison. The existing largest-file, JavaScript, request-count,
-and isolated-renderer ceilings still apply independently. Reports include exact
-bytes, base deltas, and remaining headroom, with an early warning when the largest
-CSS file has less than 1 KiB of headroom.
-
-JavaScript accounting separates ordinary chunks, deferred special-purpose
-chunks, startup assets, and the full bundle total. The 215 KiB ordinary-chunk
-ceiling excludes the isolated Mermaid renderer and configured locale catalogs.
-A locale catalog must match `assets/<locale>-<nonempty-suffix>.js`; each
-configured locale may produce one deferred chunk, with at most 20 locale chunks
-overall and a 300 KiB ceiling per chunk. Locale chunks remain forbidden in the
-startup asset set. Total JavaScript accounting includes ordinary, deferred, and
-startup assets for reporting while enforcement stays on the category-specific
-limits.
-
-Hourly main CI builds the scheduled revision and enforces its absolute budgets.
-For differential checks, CI builds the selected checkout and the exact preflight
-base with the same Node and build identity. Each revision uses its own locked
-dependencies, including Vite. The base install is frozen with lifecycle scripts
-disabled; an install failure stops the check. The temporary base's CSS sidecars
-are normalized through the candidate's pinned compressor before comparison.
-There is no manually updated CSS baseline, and the cumulative ceilings still
-bound a series of small changes. If historical source preparation or its UI
-build exits unsuccessfully, CI reports the unavailable comparison and enforces
-the candidate's absolute budgets. Candidate build failures, interrupted
-processes, and process-launch failures remain fatal.
-If a base already exceeds a size ceiling, the head may hold or reduce that
-surface, but growth beyond 64 bytes of gzip build variance fails the check.
-Request counts have no variance allowance. Locale comparisons track each locale
-separately, so shrinking one catalog cannot hide growth in another. Absolute
-checks and newly introduced violations fail locally and in GitHub Actions.
-
-Run the same comparison locally after installing dependencies:
-
-```bash
-pnpm ui:check-performance:base <base-commit-sha>
-```
-
-To enforce absolute budgets on an existing build, run `pnpm ui:check-performance`.
-Use `--base-dist <directory>` to compare with an already-built base, or
-`--report-only` to report violations without failing. Missing or malformed build
-artifacts remain errors in report-only mode.
 
 ## Related
 

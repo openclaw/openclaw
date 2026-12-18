@@ -165,7 +165,9 @@ export function createCliDispatchTranscriptRecorder(params: {
         );
         return;
       }
-      turnTainted ||= hostResultTainted || event.resultContentSource !== undefined;
+      const resultContentSource =
+        event.resultContentSource ?? (hostResultTainted ? "untrusted-memory" : undefined);
+      turnTainted ||= resultContentSource !== undefined;
       enqueue(async () =>
         withToolResultContentSource(
           await boundToolResult(
@@ -183,7 +185,7 @@ export function createCliDispatchTranscriptRecorder(params: {
               ? { owner: { agentId: params.agentId, sessionId: params.sessionId } }
               : undefined,
           ),
-          event.resultContentSource,
+          resultContentSource,
         ),
       );
     },

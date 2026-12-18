@@ -29,6 +29,7 @@ export async function resolveGatewayRequesterToolPolicies(
     McpLoopbackRequestContext,
     | "conversationToolPolicy"
     | "requesterOrigin"
+    | "toolPolicyCeilingOrigin"
     | "operatorProfileId"
     | "conversationId"
     | "chatType"
@@ -64,6 +65,7 @@ export async function resolveGatewayRequesterToolPolicies(
     resolveRequesterToolPolicies({
       config: params.cfg,
       requesterOrigin: params.requesterOrigin,
+      toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
       conversationId: params.conversationId,
       chatType: params.chatType,
       conversationPolicy: pickSandboxToolPolicy(params.conversationToolPolicy),

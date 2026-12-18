@@ -52,7 +52,7 @@ requests and rehydrates persisted prompt state; it does not restart a Gateway
 process or cover retained HTTP continuation requests.
 This is included in default stable/full validation; beta without soak retains
 its deferred repo/live coverage. See
-[Prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage)
+[Prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage)
 for commands, estimated cost, and the distinction from offline admitted-agent
 and authenticated Gateway chat/subagent-completion coverage with an in-process server
 stop/start.

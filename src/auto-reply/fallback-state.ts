@@ -1,6 +1,10 @@
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
+import {
+  isProviderRefusalFallbackAttempt,
+  PROVIDER_REFUSAL_FAILOVER_LABEL,
+} from "../agents/model-fallback.types.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatRawAssistantErrorForUi } from "../shared/assistant-error-format.js";
@@ -45,14 +49,28 @@ function formatFallbackAttemptErrorPreview(attempt: RuntimeFallbackAttempt): str
   return formatted;
 }
 
-function formatFallbackAttemptReason(attempt: RuntimeFallbackAttempt): string {
-  const errorPreview = formatFallbackAttemptErrorPreview(attempt);
+function formatFallbackAttemptReason(
+  attempt: RuntimeFallbackAttempt,
+  includeErrorDetails = true,
+): string {
+  if (isProviderRefusalFallbackAttempt(attempt)) {
+    return PROVIDER_REFUSAL_FAILOVER_LABEL;
+  }
+  if (attempt.reason === "auth") {
+    return attempt.authProfileReason === "expired"
+      ? `${attempt.provider} sign-in expired`
+      : "sign-in failed";
+  }
+  const errorPreview = includeErrorDetails ? formatFallbackAttemptErrorPreview(attempt) : undefined;
   if (errorPreview) {
     return errorPreview;
   }
   const reason = attempt.reason?.trim();
   if (reason) {
     return reason.replace(/_/g, " ");
+  }
+  if (!includeErrorDetails) {
+    return "error";
   }
   const code = attempt.code?.trim();
   return (
@@ -63,10 +81,13 @@ function formatFallbackAttemptReason(attempt: RuntimeFallbackAttempt): string {
   );
 }
 
-function buildFallbackReasonSummary(attempts: RuntimeFallbackAttempt[]): string {
+function buildFallbackReasonSummary(
+  attempts: RuntimeFallbackAttempt[],
+  includeErrorDetails = true,
+): string {
   const firstAttempt = attempts[0];
   const firstReason = firstAttempt
-    ? formatFallbackAttemptReason(firstAttempt)
+    ? formatFallbackAttemptReason(firstAttempt, includeErrorDetails)
     : "selected model unavailable";
   const moreAttempts = attempts.length > 1 ? ` (+${attempts.length - 1} more attempts)` : "";
   return `${truncateFallbackReasonPart(firstReason)}${moreAttempts}`;
@@ -79,13 +100,14 @@ export function buildFallbackNotice(params: {
   activeModel: string;
   attempts: RuntimeFallbackAttempt[];
   cfg?: OpenClawConfig;
+  includeErrorDetails?: boolean;
 }): string | null {
   const selected = buildModelCatalogRef(params.selectedProvider, params.selectedModel);
   const active = buildModelCatalogRef(params.activeProvider, params.activeModel);
   if (areRuntimeModelRefsEquivalent(selected, active, { config: params.cfg })) {
     return null;
   }
-  const reasonSummary = buildFallbackReasonSummary(params.attempts);
+  const reasonSummary = buildFallbackReasonSummary(params.attempts, params.includeErrorDetails);
   return `↪️ Model Fallback: ${active} (selected ${selected}; ${reasonSummary})`;
 }
 
@@ -155,7 +177,7 @@ export function resolveFallbackTransition(
     ? {
         selectedModel: selectedModelRef,
         activeModel: activeModelRef,
-        reason: reasonSummary,
+        reason: buildFallbackReasonSummary(params.attempts, params.includeErrorDetails),
       }
     : {
         selectedModel: undefined,

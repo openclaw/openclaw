@@ -68,10 +68,6 @@
   min-width: 0;
 }
 
-.channels-detail__body {
-  align-content: start;
-}
-
 .channels-detail__body > .callout {
   overflow-wrap: anywhere;
 }
