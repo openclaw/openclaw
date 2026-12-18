@@ -143,7 +143,13 @@ it.each([
         model: "audio-fixture",
         request: headerName ? { headers: { [headerName]: "healthy-header" } } : undefined,
       },
-      config: { request: { headers: {} } },
+      config: {
+        request: {
+          headers: {
+            [sharedHeader]: { source: "env", provider: "default", id: "MISSING_MEDIA_VALUE" },
+          },
+        },
+      },
       cache,
       providerRegistry: audioProvider({ transcribeAudioWithContext }),
     });
@@ -152,10 +158,10 @@ it.each([
       expect(transcribeAudioWithContext).toHaveBeenCalledOnce();
       const request = transcribeAudioWithContext.mock.calls[0]![0].request;
       const headers = { [headerName]: "healthy-header" };
-      expect(request?.headers).toEqual(headers);
-      expect(resolveProviderRequestHeaders({ provider: "fixture", request })).toEqual(
-        sharedHeader === "constructor" ? undefined : headers,
-      );
+      expect(request?.headers).toEqual(sharedHeader === "constructor" ? undefined : headers);
+      expect(
+        resolveProviderRequestHeaders({ provider: "fixture", request: { ...request, headers } }),
+      ).toEqual(sharedHeader === "constructor" ? undefined : headers);
     } else {
       await expect(result).rejects.toMatchObject({
         code: "SECRET_SURFACE_UNAVAILABLE",
@@ -201,3 +207,39 @@ it.each([false, true])(
     }
   },
 );
+
+it("applies only effective media request headers before validating inherited secrets", async () => {
+  await withAudioFixture("openclaw-media-auth-header", async ({ cache }) => {
+    const transcribeAudioWithContext = vi.fn<
+      NonNullable<MediaUnderstandingProvider["transcribeAudioWithContext"]>
+    >(async () => ok({ text: "transcribed" }));
+    const missing = { source: "env", provider: "default", id: "MISSING_MEDIA_VALUE" } as const;
+    const auth = { mode: "header", headerName: "X-Auth", value: "fixture" } as const;
+    await runAudio({
+      entry: {
+        provider: "fixture",
+        model: "audio-fixture",
+        request: { auth, headers: { "X-Route": "model" } },
+      },
+      config: {
+        request: {
+          auth: { mode: "authorization-bearer", token: missing },
+          headers: {
+            authorization: missing,
+            "x-auth": missing,
+            "x-route": missing,
+            "X-Inherited": "section",
+          },
+          tls: { ca: "fixture-ca" },
+        },
+      },
+      cache,
+      providerRegistry: audioProvider({ transcribeAudioWithContext }),
+    });
+    expect(transcribeAudioWithContext.mock.calls[0]?.[0].request).toEqual({
+      auth,
+      headers: { "X-Route": "model", "X-Inherited": "section" },
+      tls: { ca: "fixture-ca" },
+    });
+  });
+});

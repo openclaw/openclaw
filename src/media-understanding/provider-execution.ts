@@ -8,10 +8,12 @@ import {
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import {
   mergeModelProviderRequestOverrides,
+  mergeProviderRequestHeaders,
   sanitizeConfiguredModelProviderRequest,
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { ConfiguredProviderRequest } from "../config/types.provider-request.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -31,6 +33,23 @@ import { resolveCliModelEntry } from "./resolve.js";
 import type { AudioTranscriptionRequest, MediaUnderstandingCapability } from "./types.js";
 
 type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
+
+function resolveMediaRequestHeaders(
+  auth: ConfiguredProviderRequest["auth"],
+  ...headerSets: Array<ConfiguredProviderRequest["headers"]>
+) {
+  const headers = mergeProviderRequestHeaders(...headerSets);
+  if (!auth || auth.mode === "provider-default") {
+    return headers;
+  }
+  const authHeaders = new Set(["authorization"]);
+  if (auth.mode === "header") {
+    authHeaders.add(auth.headerName.trim().toLowerCase());
+  }
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).filter(([name]) => !authHeaders.has(name.toLowerCase())),
+  );
+}
 
 export function resolveProviderRequestContext(params: {
   cfg: OpenClawConfig;
@@ -53,10 +72,23 @@ export function resolveProviderRequestContext(params: {
     }
   }
   const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
+  const effectiveAuth = params.entry.request?.auth ?? params.config?.request?.auth;
+  const modelRequest = sanitizeConfiguredProviderRequest({
+    ...params.entry.request,
+    headers: undefined,
+  });
   const request = mergeModelProviderRequestOverrides(
     sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-    sanitizeConfiguredProviderRequest(params.config?.request),
-    sanitizeConfiguredProviderRequest(params.entry.request),
+    sanitizeConfiguredProviderRequest({
+      ...params.config?.request,
+      headers: resolveMediaRequestHeaders(
+        effectiveAuth,
+        params.config?.request?.headers,
+        params.entry.request?.headers,
+      ),
+      auth: modelRequest?.auth ?? params.config?.request?.auth,
+    }),
+    modelRequest,
   );
   return { baseUrl, headers, request };
 }
