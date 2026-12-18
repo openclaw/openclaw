@@ -752,6 +752,29 @@ is_lazy_blob_fetch() {
     *) return 1 ;;
   esac
 }
+filter_local_prefetch() {
+  [ "\${#chunk}" -le 131072 ] || return 1
+  ids=$(printf '%s' "$chunk" | LC_ALL=C command -p awk '
+    NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
+    { print }
+  ') || return 1
+  # A hook can restage a local blob in the same request as a genuinely missing one.
+  loose=
+  for oid in $ids; do
+    if [ -f "$objects/\${oid%"\${oid#??}"}/\${oid#??}" ]; then loose=1; break; fi
+  done
+  [ -n "$loose" ] || return 1
+  checked=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
+  printf '%s\\n\\n%s\\n' "$ids" "$checked" | LC_ALL=C command -p awk '
+    !checking && !NF { checking = 1; next }
+    !checking { ids[++n] = $0; next }
+    { oid = ids[++i] }
+    $0 == oid " blob" { next }
+    $0 != oid " missing" { exit 1 }
+    { print oid }
+    END { if (n != i) exit 1 }
+  '
+}
 handle_prefetch_git() {
   objects=$GIT_EXEC_PATH/.objects-$PPID
   PATH=\${PATH#"$GIT_EXEC_PATH":}
@@ -766,17 +789,10 @@ handle_prefetch_git() {
       printf .
     ) || exit 1
     chunk=\${chunk%.}
-    first=\${chunk%%'
-'*}
-    if [ "\${#chunk}" -le 131072 ] &&
-      [ -f "$objects/\${first%"\${first#??}"}/\${first#??}" ] &&
-      expected=$(printf '%s' "$chunk" | LC_ALL=C command -p awk '
-        NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
-        { print $0, "blob" }
-      ') && [ -n "$expected" ] &&
-      local_objects=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) &&
-      [ "$expected" = "$local_objects" ]; then
-      exit 0
+    if missing=$(filter_local_prefetch); then
+      [ -n "$missing" ] || exit 0
+      printf '%s\\n' "$missing" | "$git" "$@"
+      exit $?
     fi
     { printf '%s' "$chunk"; command -p cat; } | "$git" "$@"
     exit $?

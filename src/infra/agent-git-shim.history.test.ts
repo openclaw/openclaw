@@ -339,6 +339,36 @@ printf %s ${quoteCliArg(after)} > other.txt && git add -- other.txt\n`,
     }),
 );
 
+it.skipIf(process.platform === "win32")(
+  "fetches only the missing blob when a hook also restages a local one",
+  () =>
+    withHistoryFixture(async ({ origin, git, reader }) => {
+      const { base, linked, invoke, requests } = await reader();
+      const missing = git(origin, ["rev-parse", "HEAD~2:other.txt"]).trim();
+      // The two revisions share a loose object directory cached before the hook runs.
+      await fs.writeFile(path.join(linked, "other.txt"), "revision 160\n");
+      git(linked, ["add", "--", "other.txt"]);
+      const hook = path.join(base, ".git/hooks/pre-commit");
+      await fs.mkdir(path.dirname(hook), { recursive: true });
+      await fs.writeFile(
+        hook,
+        `#!/bin/sh
+set -e
+echo 'revision 351' > other.txt
+git add -- other.txt
+git update-index --add --cacheinfo 100644,${missing},cold.txt
+`,
+        { mode: 0o700 },
+      );
+
+      const result = await invoke([...fixtureAuthor, "commit", "-m", "mixed"]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(git(linked, ["show", "HEAD:other.txt"])).toBe("revision 351\n");
+      expect(git(linked, ["rev-parse", "HEAD:cold.txt"]).trim()).toBe(missing);
+      expect(await requests()).toEqual([missing]);
+    }),
+);
+
 it.skipIf(process.platform === "win32").each([
   { verb: "switch", order: "legacy origin last" },
   { verb: "checkout", order: "legacy origin last" },
