@@ -19,6 +19,7 @@ import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
+import { generateUUID } from "../uuid.ts";
 import type { AgentCreationAttempt, AgentCreationResult } from "./creation-recovery.ts";
 import type { AgentsPanel } from "./panels.ts";
 import type { ToolsEffectiveModelState } from "./tools-effective.ts";
@@ -350,7 +351,7 @@ export function createAgentCapability(gateway: AgentGateway) {
       }
       const previous = creationAttempts.get(client.gatewayUrl);
       const attempt = previous ?? {
-        agentId: `bot-${crypto.randomUUID()}`,
+        agentId: `bot-${generateUUID()}`,
         name,
         ...(identity?.avatar ? { avatar: identity.avatar } : {}),
       };
