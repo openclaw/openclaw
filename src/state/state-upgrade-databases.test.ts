@@ -22,7 +22,11 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
-import { discoverDatabases, preflightStateUpgrade } from "./state-upgrade-databases.js";
+import {
+  discoverDatabases,
+  hasLegacyStateSources,
+  preflightStateUpgrade,
+} from "./state-upgrade-databases.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -251,6 +255,27 @@ it("skips a corrupt legacy main auth source at Gateway start beside a fresh agen
   expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
     expect.objectContaining({ agentId: "main" }),
   ]);
+});
+
+it("keeps a moved main agent available when its old default auth store is corrupt", async () => {
+  const root = dirs.make("state-boundary-legacy-main-moved-");
+  const { state, main, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  state.db
+    .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
+    .run(JSON.stringify({ location: "legacy-main" }));
+  stores.forEach((db) => db.close());
+  const movedDir = path.join(root, "moved-main");
+  seedAgentStore(path.join(movedDir, "openclaw-agent.sqlite"));
+  seedAgentStore(main.file, true);
+  const leftover = fs.readFileSync(main.file);
+  const env = { OPENCLAW_STATE_DIR: root };
+  const config = { agents: { entries: { main: { agentDir: movedDir }, pending: {} } } };
+
+  const inventory = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
+  await hasLegacyStateSources(root, config, env, inventory);
+
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
+  expect(fs.readFileSync(main.file)).toEqual(leftover);
 });
 
 it("inventories live stores in place during the update check while a writer commits", async () => {
