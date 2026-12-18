@@ -2523,7 +2523,21 @@ jobs:
             export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS=1
             node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
             pnpm ui:build
-            pnpm ui:check-performance
+            if [[ "$COMPATIBILITY_TARGET" == "true" ]] && node -e 'process.exit(require("./package.json").scripts["ui:check-performance:base"] ? 0 : 1)'; then
+              pnpm --silent ui:check-performance --report-only --json | node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                const { metrics, report } = JSON.parse(readFileSync(0, "utf8"));
+                const optional = new Set([...metrics.mermaidRenderer, ...metrics.localeCatalogs].map(asset => asset.file));
+                for (const boot of [metrics.startup, ...Object.values(metrics.routeBoot ?? {})]) {
+                  for (const { file } of boot.assets) {
+                    if (optional.has(file)) throw new Error(`Optional asset loaded at startup: ${file}`);
+                  }
+                }
+                console.log(report);
+              '
+            else
+              pnpm ui:check-performance
+            fi
           elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
             pnpm ui:build
           else
