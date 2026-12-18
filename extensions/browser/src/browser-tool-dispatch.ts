@@ -16,6 +16,7 @@ import {
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { requestBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
+import { browserLoginForTab } from "./browser-runtime-state.js";
 import type { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
 import { judgeBrowserPage } from "./browser-tool.judge.js";
 import type { BrowserToolCapabilities } from "./browser-tool.schema.js";
@@ -226,7 +227,9 @@ export async function executeBrowserTabAction(context: {
       signal,
     });
     const tabs = result.tabs.filter(
-      (tab) => !context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId,
+      (tab) =>
+        ((target && !proxyRequest?.isHostFallbackActive()) || !browserLoginForTab(tab.targetId)) &&
+        (!context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId),
     );
     const running = result.running;
     const formattedTabs = tabs.map(formatAgentTab);

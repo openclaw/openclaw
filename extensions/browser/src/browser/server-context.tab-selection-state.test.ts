@@ -866,6 +866,7 @@ async function signInRequest(
       tab.targetId,
       {
         id: "request",
+        origin: "https://example.test",
         agentId: "main",
         sessionKey,
         tab,

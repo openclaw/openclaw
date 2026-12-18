@@ -1237,6 +1237,20 @@ openclaw-chat-tool-output {
   background: var(--bg-elevated);
 }
 
+.chat-sign-in {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.chat-sign-in .filters {
+  justify-content: flex-end;
+}
+
+.chat-sign-in > .btn {
+  justify-self: center;
+}
+
 .chat-permission-card__heading svg {
   width: 20px;
   height: 20px;

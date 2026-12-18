@@ -18,7 +18,8 @@ import {
   flushBrowserResponses as flush,
   type BrowserRequestEnvelope,
 } from "./browser-panel-controller-test-support.ts";
-import { browserRequestActions } from "./browser-panel-stream.test-support.ts";
+import { browserRequestActions, minted } from "./browser-panel-stream.test-support.ts";
+import { screencastFrame, TestScreencastSocket } from "./browser-screencast-test-support.ts";
 import {
   bareNameAddress,
   normalizeBrowserUrlDraft,
@@ -171,33 +172,49 @@ describe("Browser panel", () => {
     const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
     const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
     const tab = { target: "host" as const, profile: "openclaw", targetId: account.targetId };
+    vi.stubGlobal("WebSocket", function (url: string) {
+      const socket = new TestScreencastSocket(url);
+      queueMicrotask(() => {
+        socket.receive(JSON.stringify({ type: "ready", ...account }));
+        socket.receive(screencastFrame(account.url));
+      });
+      return socket;
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:private-frame");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     let held = true;
     let pending = true;
     let tabs = [account, other];
-    const { client } = createBrowserClient(async ({ method, path, query }) => {
-      if (path === "/tabs") {
-        return { running: true, tabs };
-      }
-      if (path === "/control") {
-        if (method === "DELETE") {
-          held = false;
+    const { client } = createBrowserClient(
+      async ({ method, path, query }) => {
+        if (path === "/tabs") {
+          return { running: true, tabs };
         }
-        return {
-          available: true,
-          controlled: held,
-          byYou: held,
-          login: pending ? { id: "request", tab } : undefined,
-        };
-      }
-      if (path === "/login" && method === "DELETE") {
-        pending = false;
-        return { ok: true };
-      }
-      const selected = query?.targetId === "other" ? other : account;
-      return path === "/screenshot"
-        ? { path: "/fresh.png", targetId: selected.targetId, url: selected.url }
-        : createBrowserPanelTestMetrics(selected.url);
-    });
+        if (path === "/screencast") {
+          return { ...minted, targetId: account.targetId, url: account.url };
+        }
+        if (path === "/control") {
+          if (method === "DELETE") {
+            held = false;
+          }
+          return {
+            available: true,
+            controlled: held,
+            byYou: held,
+            login: pending ? { id: "request", tab } : undefined,
+          };
+        }
+        if (path === "/login" && method === "DELETE") {
+          pending = false;
+          return { ok: true };
+        }
+        const selected = query?.targetId === "other" ? other : account;
+        return path === "/screenshot"
+          ? { path: "/fresh.png", targetId: selected.targetId, url: selected.url }
+          : createBrowserPanelTestMetrics(selected.url);
+      },
+      { screencast: true },
+    );
     const { panel, mounted } = mountPanel({
       client,
       sessionKey: "agent:main:chat",

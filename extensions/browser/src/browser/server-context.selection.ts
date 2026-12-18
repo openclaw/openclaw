@@ -11,7 +11,7 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
-import { noteBrowserPageAccess } from "./request-scope.js";
+import { getBrowserRequestScope, noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -180,6 +180,7 @@ export function createProfileSelectionOps({
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
+    getBrowserRequestScope()?.toolTab?.select(chosen.targetId);
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
@@ -191,7 +192,9 @@ export function createProfileSelectionOps({
 
   const resolveTabOrThrow = async (targetId: string, options?: BrowserTabTargetOptions) => {
     const tabs = await listTabs(options);
-    return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
+    const tab = resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
+    getBrowserRequestScope()?.toolTab?.select(tab.targetId);
+    return tab;
   };
 
   const assertTabClosed = async (

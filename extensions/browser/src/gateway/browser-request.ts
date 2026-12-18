@@ -20,6 +20,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
+import { browserLoginForm } from "../browser-login-form.js";
 import { finishBrowserLogin, resolveBrowserPanelSessionKey } from "../browser-login.js";
 import {
   BROWSER_PROXY_COMMAND,
@@ -42,6 +43,8 @@ import {
 } from "../browser-proxy-upload.js";
 import {
   browserLoginForSession,
+  createBrowserTabObservation,
+  stopBrowserTabObservations,
   getOptionalBrowserStateRuntime,
 } from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
@@ -54,6 +57,7 @@ import {
   normalizeBrowserRequestPath,
   resolveRequestedBrowserProfile,
 } from "../browser/request-policy.js";
+import { withBrowserRequestScope } from "../browser/request-scope.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import type { BrowserRequest } from "../browser/routes/types.js";
 import * as registry from "../browser/session-tab-registry.js";
@@ -294,7 +298,13 @@ export async function handleBrowserGatewayRequest({
               referenced.has(tab.targetId) ||
               Boolean(tab.tabId && referenced.has(tab.tabId)),
           )
-          .map((tab) => tab.value),
+          .map((tab) => {
+            const held =
+              !nodeRoute && getOptionalBrowserStateRuntime()?.loginRequests?.get(tab.targetId);
+            return held && (!operatorUi || !connectionSignal || held.viewer !== connectionSignal)
+              ? { targetId: tab.targetId, tabId: tab.tabId, urlUnavailableReason: "private" }
+              : tab.value;
+          }),
       };
     }
 
@@ -352,6 +362,42 @@ export async function handleBrowserGatewayRequest({
     reject(ErrorCodes.INVALID_REQUEST, "method must be GET, POST, or DELETE");
     return;
   }
+  if (path === "/login/form") {
+    const login = panelSessionKey && browserLoginForSession(panelSessionKey);
+    if (
+      !login ||
+      explicitNode ||
+      requestedNode ||
+      methodRaw !== "POST" ||
+      !body ||
+      login.id !== asNullableRecord(body)?.id
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
+      return;
+    }
+    try {
+      assertRequesterCurrent();
+      const result = await browserLoginForm(
+        login.sessionKey,
+        "submit",
+        body,
+        assertRequesterCurrent,
+        requestSignal,
+      );
+      if (
+        result?.submitted &&
+        (await finishBrowserLogin(login.sessionKey, login.id, false, assertRequesterCurrent))
+      ) {
+        respond(true, { ok: true });
+        return;
+      }
+    } catch {
+      reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
+      return;
+    }
+    reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
+    return;
+  }
   if (path === "/login/view") {
     const runtime = getOptionalBrowserStateRuntime();
     const login = panelSessionKey && browserLoginForSession(panelSessionKey, runtime);
@@ -368,8 +414,31 @@ export async function handleBrowserGatewayRequest({
       reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
       return;
     }
-    assertRequesterCurrent();
+    try {
+      await browserLoginForm(
+        login.sessionKey,
+        "view",
+        undefined,
+        assertRequesterCurrent,
+        requestSignal,
+      );
+      assertRequesterCurrent();
+    } catch {
+      reject(ErrorCodes.UNAVAILABLE, "Couldn’t open the sign-in tab. Try again.");
+      return;
+    }
+    if (
+      login.submitting ||
+      login.closed ||
+      login.sending ||
+      browserLoginForSession(login.sessionKey) !== login
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
+      return;
+    }
+    login.manual = true;
     if (login.viewer !== connectionSignal) {
+      stopBrowserTabObservations(runtime, login.tab.targetId);
       login.viewer = connectionSignal;
       runtime.gatewayEvents?.emit("login_view_changed", login.sessionKey, {
         scope: "operator.admin",
@@ -381,6 +450,25 @@ export async function handleBrowserGatewayRequest({
   if (path === "/login") {
     if (panelSessionKey && methodRaw === "GET") {
       assertRequesterCurrent();
+      const login = browserLoginForSession(panelSessionKey);
+      if (login && !login.closed && !login.sending && query?.card === true) {
+        const form = await browserLoginForm(
+          panelSessionKey,
+          "prepare",
+          undefined,
+          assertRequesterCurrent,
+          requestSignal,
+        ).catch(() => null);
+        assertRequesterCurrent();
+        if (login === browserLoginForSession(panelSessionKey) && !login.closed && !login.sending) {
+          respond(true, {
+            ...signInStatus(panelSessionKey),
+            site: new URL(login.origin).host,
+            ...(!login.manual && form?.publicKey && { publicKey: form.publicKey }),
+          });
+          return;
+        }
+      }
       respond(true, signInStatus(panelSessionKey));
       return;
     }
@@ -756,14 +844,21 @@ export async function handleBrowserGatewayRequest({
       assertCurrent,
     });
   let result;
+  const toolTab = createBrowserTabObservation(operatorUi ? connectionSignal : undefined);
   try {
     await assertCurrent();
-    result = timeoutMs
-      ? await withTimeout(dispatch, timeoutMs, "browser request")
-      : await dispatch();
+    result = await withBrowserRequestScope({ toolTab }, async () =>
+      timeoutMs ? await withTimeout(dispatch, timeoutMs, "browser request") : await dispatch(),
+    );
+    toolTab.signal.throwIfAborted();
   } catch (err) {
-    reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(err));
+    reject(
+      ErrorCodes.UNAVAILABLE,
+      toolTab.signal.aborted ? "Wait for sign-in to finish." : formatErrorMessage(err),
+    );
     return;
+  } finally {
+    toolTab.release();
   }
 
   if (result.status >= 400) {

@@ -2245,7 +2245,7 @@ it("does not reserve or notify if stopped before the sign-in request opens", asy
   expect(browserState.gatewayEvents.emit).not.toHaveBeenCalled();
 });
 
-it("keeps the sign-in tab accessible and wakes only the requesting conversation", async () => {
+it("hides only the sign-in tab and wakes only the requesting conversation", async () => {
   const sessionKey = "agent:main:chat";
   setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
   const tool = registeredTool({ agentId: "main", sessionKey });
@@ -2264,7 +2264,7 @@ it("keeps the sign-in tab accessible and wakes only the requesting conversation"
   const login = await request();
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
   const listed = await call("tabs");
-  expect(listed.details).toMatchObject({ tabs });
+  expect(listed.details).toMatchObject({ tabs: [tabs[1]] });
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
   await expect(call("requestLogin", "other")).rejects.toThrow("already");
   await expect(finishBrowserLogin("agent:main:other", login.id, false)).rejects.toThrow("ended");

@@ -2,7 +2,6 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createSignal, onSettled, Show, untrack } from "solid-js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/context-types.ts";
-import { showConfirmDialog } from "../../../components/confirm-dialog.ts";
 import { BROWSER_PANEL_TOGGLE_EVENT } from "../../../components/panel-toggle-contract.ts";
 import { registerBrowserEnglish } from "../../../i18n/locales/en-browser.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../../lib/gateway-availability.ts";
@@ -12,6 +11,32 @@ import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts
 import { ChatActionCard } from "./chat-action-card.tsx";
 
 registerEnglishCatalog(registerBrowserEnglish);
+
+type SignIn = { id: string; closed: boolean; site?: string; publicKey?: string };
+
+async function encryptFields(form: HTMLFormElement, id: string, modulus: string) {
+  const key = await crypto.subtle.importKey(
+    "jwk",
+    { kty: "RSA", e: "AQAB", n: modulus },
+    { name: "RSA-OAEP", hash: "SHA-256" },
+    false,
+    ["encrypt"],
+  );
+  const encoder = new TextEncoder();
+  const fields = Array.from(form.elements).filter(
+    (el): el is HTMLInputElement => el instanceof HTMLInputElement,
+  );
+  return Promise.all(
+    fields.map(async (input, i) => {
+      const ciphertext = await crypto.subtle.encrypt(
+        { name: "RSA-OAEP", label: encoder.encode(id + ":" + i) },
+        key,
+        encoder.encode(input.value),
+      );
+      return btoa(String.fromCharCode(...new Uint8Array(ciphertext)));
+    }),
+  );
+}
 
 export function BrowserSignIn(props: {
   client: GatewayBrowserClient;
@@ -23,19 +48,23 @@ export function BrowserSignIn(props: {
     source: props.source,
     sessionKey: props.sessionKey,
   }));
-  const [pending, setPending] = createSignal<{ id: string; closed: boolean } | null>(null);
+  const [pending, setPending] = createSignal<SignIn | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [sending, setSending] = createSignal(false);
   let revision = 0;
   const request = (method: "GET" | "POST" | "DELETE", id?: string) =>
     client.request<{
       login?: { id: string } | null;
+      site?: string;
+      publicKey?: string;
       pendingLoginId?: string;
       pendingCancellationId?: string;
     }>("browser.request", {
       method,
       path: method === "POST" ? "/login/view" : "/login",
       tabScope: { sessionKey },
+      ...(method === "GET" && { query: { card: true } }),
       ...(id && { body: { id } }),
     });
 
@@ -44,11 +73,16 @@ export function BrowserSignIn(props: {
     source.snapshot.client === client &&
     source.snapshot.phase === "connected";
 
-  function display(id: string | null, closed = false) {
+  function display(id: string | null, closed = false, site?: string, publicKey?: string) {
     revision++;
     setBusy(false);
     setError("");
-    setPending(id ? { id, closed } : null);
+    setSending(false);
+    setPending(
+      id
+        ? { id, closed, site, publicKey: globalThis.crypto?.subtle ? publicKey : undefined }
+        : null,
+    );
   }
 
   onSettled(() => {
@@ -81,7 +115,7 @@ export function BrowserSignIn(props: {
           }
         }
         if (current(version)) {
-          display(id && !ignored.has(id) ? id : null);
+          display(id && !ignored.has(id) ? id : null, false, response.site, response.publicKey);
         }
       } catch {
         if (version === revision) {
@@ -98,10 +132,18 @@ export function BrowserSignIn(props: {
         return;
       }
       if (
-        event === "plugin.browser.login_requested" &&
+        (event === "plugin.browser.login_requested" ||
+          event === "plugin.browser.login_view_changed") &&
         areUiSessionKeysEquivalent(payload, sessionKey)
       ) {
-        void read();
+        if (event === "plugin.browser.login_view_changed") {
+          const login = untrack(pending);
+          if (login) {
+            setPending({ ...login, publicKey: undefined });
+          }
+        } else {
+          void read();
+        }
       } else if (event === "plugin.browser.login_ended") {
         ended?.add(payload);
         if (untrack(pending)?.id === payload) {
@@ -124,19 +166,6 @@ export function BrowserSignIn(props: {
     const version = revision;
     setBusy(true);
     try {
-      if (
-        cancel &&
-        !login.closed &&
-        !(await showConfirmDialog({
-          title: t("browser.cancelSignInTitle"),
-          message: t("browser.cancelSignInMessage"),
-          confirmLabel: t("browser.cancelSignIn"),
-          cancelLabel: t("browser.keepSigningIn"),
-          canConfirm: () => current(version),
-        }))
-      ) {
-        return;
-      }
       if (!current(version)) {
         return;
       }
@@ -162,33 +191,110 @@ export function BrowserSignIn(props: {
     }
   }
 
+  async function submit(form: HTMLFormElement, login: SignIn) {
+    const version = revision;
+    if (!current(version) || busy() || !login.publicKey || login !== pending()) {
+      return;
+    }
+    setBusy(true);
+    setSending(true);
+    setError("");
+    try {
+      const answers = await encryptFields(form, login.id, login.publicKey);
+      form.reset();
+      if (!current(version) || login !== pending()) {
+        return;
+      }
+      await client.request("browser.request", {
+        method: "POST",
+        path: "/login/form",
+        tabScope: { sessionKey },
+        body: { id: login.id, answers },
+      });
+      if (current(version)) {
+        display(null);
+      }
+    } catch {
+      if (current(version)) {
+        setPending({ ...login, publicKey: undefined });
+        setError(t("browser.signInCheck"));
+      }
+    } finally {
+      form.reset();
+      if (current(version)) {
+        setBusy(false);
+        setSending(false);
+      }
+    }
+  }
+
   return (
-    <Show when={pending()}>
-      <ChatActionCard
-        icon="lock"
-        title={t(pending()?.closed ? "browser.signInNotifyFailed" : "browser.signInInTab")}
-        subtitle={pending()?.closed ? undefined : error()}
-        inline
-      >
-        <Show when={!pending()?.closed}>
-          <button
-            type="button"
-            class="btn btn--sm"
-            disabled={busy()}
-            onClick={() => void act(true)}
-          >
-            {t("common.cancel")}
-          </button>
-        </Show>
-        <button
-          type="button"
-          class="btn primary btn--sm"
-          disabled={busy()}
-          onClick={() => void act(pending()?.closed === true)}
+    <Show when={pending()} keyed>
+      {(login) => (
+        <ChatActionCard
+          icon="lock"
+          title={
+            login.closed
+              ? t("browser.signInNotifyFailed")
+              : login.site
+                ? t("browser.signInTo", { site: login.site })
+                : t("browser.signIn")
+          }
+          subtitle={error()}
         >
-          {t(pending()?.closed ? "common.retry" : "browser.signInOpen")}
-        </button>
-      </ChatActionCard>
+          <form
+            class="chat-sign-in"
+            autocomplete="off"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submit(event.currentTarget, login);
+            }}
+          >
+            <Show when={login.publicKey}>
+              <label class="field">
+                <span>{t("browser.signInUsername")}</span>
+                <input
+                  type="text"
+                  required
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  disabled={busy()}
+                />
+              </label>
+              <label class="field">
+                <span>{t("browser.signInPassword")}</span>
+                <input type="password" required autocomplete="off" disabled={busy()} />
+              </label>
+            </Show>
+            <div class="filters">
+              <button
+                type="button"
+                class="btn btn--sm"
+                disabled={busy()}
+                onClick={() => void act(true)}
+              >
+                {t(login.closed ? "common.retry" : "browser.signInSkip")}
+              </button>
+              <Show when={login.publicKey}>
+                <button type="submit" class="btn primary btn--sm" disabled={busy()}>
+                  {t(sending() ? "browser.signingIn" : "browser.signIn")}
+                </button>
+              </Show>
+            </div>
+            <Show when={!login.closed}>
+              <button
+                type="button"
+                class="btn btn--sm"
+                disabled={busy()}
+                onClick={() => void act(false)}
+              >
+                {t(login.publicKey ? "browser.signInInstead" : "browser.signInOpen")}
+              </button>
+            </Show>
+          </form>
+        </ChatActionCard>
+      )}
     </Show>
   );
 }

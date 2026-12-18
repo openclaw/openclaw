@@ -14,9 +14,8 @@ The agent gets **one tool** for browser automation:
 How it maps:
 
 - If a site requires sign-in, call `requestLogin` on the host browser with the
-  existing tab's `targetId`. The user can [open the tab from chat](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in).
-  Leave the tab alone until the browser returns it. You can work on other tabs
-  or end your turn. Never ask for passwords or codes in chat.
+  existing tab's `targetId`. The user can [sign in from chat](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in).
+  End your turn and wait for the browser to return the tab. Never ask for passwords or codes in chat.
 
 - On Playwright-backed profiles, `browser open` honors `timeoutMs` for opening
   navigation, capped at 120 seconds, with a 30-second default. If the load event times

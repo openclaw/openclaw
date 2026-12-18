@@ -107,7 +107,7 @@ export type BrowserPanelTab = {
   favicon?: string;
   muted?: boolean;
   audible?: boolean;
-  urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed";
+  urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed" | "private";
 };
 
 export type BrowserPageMetrics = NonNullable<Awaited<ReturnType<typeof readBrowserPageMetrics>>>;
@@ -224,13 +224,17 @@ function normalizeTab(value: unknown): BrowserPanelTab | null {
     kind: "remote",
     id: tabId || targetId,
     targetId,
-    title: stringOrEmpty(record?.title),
+    title:
+      record?.urlUnavailableReason === "private"
+        ? t("browser.privateTab")
+        : stringOrEmpty(record?.title),
     ...(typeof record?.muted === "boolean" && {
       muted: record.muted,
       audible: record.audible === true,
     }),
     url: stringOrEmpty(record?.url),
-    ...(record?.urlUnavailableReason === "navigation_blocked" ||
+    ...(record?.urlUnavailableReason === "private" ||
+    record?.urlUnavailableReason === "navigation_blocked" ||
     record?.urlUnavailableReason === "navigation_check_failed"
       ? { urlUnavailableReason: record.urlUnavailableReason }
       : {}),

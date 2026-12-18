@@ -1,0 +1,328 @@
+import { z } from "zod";
+import { getBrowserControlState } from "./browser-control-state.js";
+import { closeBrowserLogin } from "./browser-login.js";
+import { type BrowserLoginRequest, browserLoginForSession } from "./browser-runtime-state.js";
+import { isBrowserInputPaused } from "./browser-tool.operator-control.js";
+import { resolveCdpControlPolicy } from "./browser/cdp-reachability-policy.js";
+import { isLocalManagedProfile, resolveProfile } from "./browser/config.js";
+import { assertBrowserNavigationAllowed } from "./browser/navigation-guard.js";
+import { resolveBrowserNavigationPolicy } from "./browser/navigation-policy.js";
+import { getPageForTargetId, withPageNavigationRequestGuard } from "./browser/pw-session.js";
+import { withPageScopedCdpClient } from "./browser/pw-session.page-cdp.js";
+import { stopTraceForPrivateEntry } from "./browser/pw-tools-core.trace.js";
+
+const encrypted = z.string().regex(/^[A-Za-z0-9+/]{512}$/);
+const submission = z.strictObject({
+  id: z.string(),
+  answers: z.tuple([encrypted, encrypted]),
+});
+
+async function siteForm(id: string, origin: string, answers?: string[]) {
+  const world: typeof globalThis & {
+    promptKey?: {
+      id: string;
+      form: HTMLFormElement;
+      action: string;
+      layout: string;
+      inputs: HTMLInputElement[];
+      key: CryptoKeyPair;
+    };
+  } = globalThis;
+  const visible = (el: Element) =>
+    el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+    el.getClientRects().length > 0;
+  const forms = Array.from(document.forms).filter((form) =>
+    Array.from(form.elements).some(
+      (el) => el instanceof HTMLInputElement && el.type === "password" && visible(el),
+    ),
+  );
+  const form = forms[0];
+  if (!form || forms.length !== 1) {
+    return null;
+  }
+  const inputs = Array.from(form.elements).filter(
+    (el): el is HTMLInputElement =>
+      el instanceof HTMLInputElement &&
+      !["hidden", "submit", "button", "checkbox", "reset"].includes(el.type) &&
+      visible(el),
+  );
+  const signInAction = () => {
+    const buttons = Array.from(form.elements).filter(
+      (el): el is HTMLInputElement | HTMLButtonElement =>
+        (el instanceof HTMLInputElement || el instanceof HTMLButtonElement) &&
+        el.type === "submit" &&
+        visible(el) &&
+        !el.disabled,
+    );
+    const button = buttons[0];
+    if (!button || buttons.length !== 1) {
+      return false;
+    }
+    const label = (button instanceof HTMLButtonElement ? button.textContent : button.value).trim();
+    return (
+      /^(?:sign|log)[ -]?in$/i.test(label) ||
+      (inputs[1]?.autocomplete === "current-password" &&
+        !/register|create|sign[ -]?up|reset|change/i.test(label))
+    );
+  };
+  const action = form.action;
+  const allowed = () =>
+    isSecureContext &&
+    location.origin === origin &&
+    form.isConnected &&
+    signInAction() &&
+    form.method === "post" &&
+    form.action === action &&
+    (!form.target || form.target === "_self") &&
+    new URL(action).origin === origin &&
+    !document.querySelector("base[target]") &&
+    !Array.from(form.elements).some((el) =>
+      el.matches(
+        '[formaction],[formmethod],[formtarget],[autocomplete~="new-password"],[autocomplete~="one-time-code"]',
+      ),
+    ) &&
+    inputs.length === 2 &&
+    ["text", "email"].includes(inputs[0]?.type ?? "") &&
+    inputs[1]?.type === "password" &&
+    inputs.every(
+      (input) =>
+        input.name &&
+        input.form === form &&
+        form.contains(input) &&
+        visible(input) &&
+        !input.matches(":disabled") &&
+        !input.readOnly,
+    );
+  if (!allowed()) {
+    return null;
+  }
+  const layout = JSON.stringify(
+    inputs.map((input) => [input.name, input.type, input.autocomplete]),
+  );
+  const saved = world.promptKey;
+  const same =
+    saved?.id === id &&
+    saved.form === form &&
+    saved.action === action &&
+    saved.layout === layout &&
+    saved.inputs.length === inputs.length &&
+    inputs.every((input, i) => input === saved.inputs[i]);
+  const algorithm = { name: "RSA-OAEP", hash: "SHA-256" };
+  if (!answers) {
+    const key = same
+      ? saved.key
+      : await crypto.subtle.generateKey(
+          { ...algorithm, modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]) },
+          false,
+          ["encrypt", "decrypt"],
+        );
+    world.promptKey = { id, form, action, layout, inputs, key };
+    return (await crypto.subtle.exportKey("jwk", key.publicKey)).n;
+  }
+  if (!same || answers.length !== inputs.length) {
+    return null;
+  }
+  delete world.promptKey;
+  const values = await Promise.all(
+    answers.map(async (text, i) =>
+      new TextDecoder().decode(
+        await crypto.subtle.decrypt(
+          { name: algorithm.name, label: new TextEncoder().encode(id + ":" + i) },
+          saved.key.privateKey,
+          Uint8Array.from(atob(text), (c) => c.charCodeAt(0)),
+        ),
+      ),
+    ),
+  );
+  if (
+    !allowed() ||
+    layout !== JSON.stringify(inputs.map((input) => [input.name, input.type, input.autocomplete]))
+  ) {
+    return null;
+  }
+  try {
+    inputs.forEach((input, i) => {
+      input.value = values[i] ?? "";
+    });
+    if (!form.checkValidity()) {
+      return null;
+    }
+    form.requestSubmit();
+    return true;
+  } finally {
+    for (const input of inputs) {
+      input.value = "";
+    }
+  }
+}
+
+async function loginPage(tab: BrowserLoginRequest["tab"]) {
+  const state = getBrowserControlState();
+  const profile = state && resolveProfile(state.resolved, tab.profile);
+  if (!state || !profile) {
+    throw new Error("Tab unavailable");
+  }
+  const page = await getPageForTargetId({
+    cdpUrl: profile.cdpUrl,
+    cdpPolicy: resolveCdpControlPolicy(profile, state.resolved.ssrfPolicy),
+    targetId: tab.targetId,
+  });
+  return { page, state, profile };
+}
+
+export async function clearBrowserLoginInputs(login: BrowserLoginRequest) {
+  const { page } = await loginPage(login.tab);
+  if (login.closed || browserLoginForSession(login.sessionKey) !== login) {
+    return;
+  }
+  await Promise.all(
+    page.frames().map(async (frame) => {
+      await frame
+        .locator(
+          'input[type="password"],input[autocomplete~="username"],input[autocomplete~="one-time-code"],form:has(input[type="password"]) input:is([type="email"],[type="text"],:not([type]))',
+        )
+        .evaluateAll((inputs) => {
+          for (const input of inputs) {
+            if (input instanceof HTMLInputElement) {
+              input.value = "";
+              input.removeAttribute("value");
+            }
+          }
+        });
+    }),
+  );
+}
+
+export async function browserLoginForm(
+  sessionKey: string,
+  operation: "view" | "prepare" | "submit",
+  body: unknown,
+  assertCurrent: () => void,
+  signal?: AbortSignal,
+) {
+  const login = browserLoginForSession(sessionKey);
+  const submit = operation === "submit" ? submission.parse(body) : undefined;
+  if (
+    !login ||
+    login.closed ||
+    login.sending ||
+    login.submitting ||
+    (operation !== "view" && login.manual) ||
+    (submit && submit.id !== login.id)
+  ) {
+    throw new Error("Request ended");
+  }
+  const { id, tab, origin } = login;
+  if (submit) {
+    login.submitting = true;
+    login.entered = true;
+  }
+  try {
+    const { page, profile, state } = await loginPage(tab);
+    const policy = resolveBrowserNavigationPolicy(state, profile);
+    const check = () => {
+      assertCurrent();
+      if (
+        login.closed ||
+        login.sending ||
+        (operation !== "view" && login.manual) ||
+        (operation === "view" && login.submitting) ||
+        browserLoginForSession(sessionKey) !== login ||
+        state !== getBrowserControlState()
+      ) {
+        throw new Error("Request ended");
+      }
+    };
+    check();
+    await stopTraceForPrivateEntry(page.context());
+    check();
+    if (operation === "view" || !isLocalManagedProfile(profile)) {
+      return null;
+    }
+    const url = page.url();
+    await assertBrowserNavigationAllowed({ url, signal, ...policy });
+    if (new URL(url).origin !== origin) {
+      return null;
+    }
+    const interact = async (answers?: string[]) =>
+      withPageScopedCdpClient({
+        page,
+        signal,
+        fn: async (send) => {
+          const {
+            frameTree: { frame },
+          } = await send("Page.getFrameTree");
+          if (
+            frame.url !== page.url().split("#")[0] ||
+            new URL(frame.url).origin !== origin ||
+            frame.unreachableUrl
+          ) {
+            return null;
+          }
+          const { executionContextId } = await send("Page.createIsolatedWorld", {
+            frameId: frame.id,
+            worldName: "OpenClaw sign-in",
+          });
+          if (
+            (await send("Page.getFrameTree")).frameTree.frame.loaderId !== frame.loaderId ||
+            (await isBrowserInputPaused(tab.profile))
+          ) {
+            return null;
+          }
+          check();
+          const { result } = await send("Runtime.callFunctionOn", {
+            functionDeclaration: siteForm.toString(),
+            executionContextId,
+            awaitPromise: true,
+            returnByValue: true,
+            arguments: [{ value: id }, { value: origin }, { value: answers }],
+          });
+          return result.value;
+        },
+      });
+    if (!submit) {
+      const key = await interact();
+      check();
+      return typeof key === "string" ? { publicKey: key } : null;
+    }
+    const accepted = await withPageNavigationRequestGuard({
+      page,
+      signal,
+      ...policy,
+      action: async () => {
+        const navigation = page
+          .waitForNavigation({ waitUntil: "load", timeout: 12000 })
+          .catch(() => null);
+        return (await interact(submit.answers)) === true && (await navigation)?.ok() === true;
+      },
+    });
+    check();
+    if (
+      !accepted ||
+      new URL(page.url()).origin !== origin ||
+      (await page
+        .locator(
+          'input[type=password]:visible, input[autocomplete~="one-time-code"]:visible, [role=alert]:visible',
+        )
+        .count())
+    ) {
+      return null;
+    }
+    const signedIn = await page
+      .locator(
+        'a[href*="logout" i]:visible, a[href*="signout" i]:visible, form[action*="logout" i]:visible',
+      )
+      .or(page.getByRole("button", { name: /^(log out|sign out)$/i }))
+      .first()
+      .isVisible();
+    check();
+    return signedIn && new URL(page.url()).origin === origin ? { submitted: true } : null;
+  } finally {
+    if (submit) {
+      login.submitting = false;
+      if (login.closed) {
+        await closeBrowserLogin(tab.targetId);
+      }
+    }
+  }
+}

@@ -11,7 +11,7 @@ import { initializeBrowserSessionTabStore } from "./browser/session-tab-store.js
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
 it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
-  "excludes sign-in activity from logs while keeping the page readable",
+  "excludes private activity from logs without hiding other tabs",
   async () => {
     const server = createServer((_req, res) =>
       res.setHeader("Content-Type", "text/html").end("<p>Sample</p>"),
@@ -48,6 +48,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
               targetId,
               {
                 id: "request",
+                origin: "https://example.test",
                 sessionKey: "agent:main:chat",
                 agentId: "main",
                 tab: { target: "host", profile, targetId },

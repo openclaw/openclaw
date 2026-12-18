@@ -83,23 +83,22 @@ Use a regular Chromium tab on the browser host. Dashboard tabs and connections
 that can change a tab's identity on reconnect, such as Chrome MCP, don't
 support sign-in requests.
 
-Choose **Open in browser** in chat. Check the address, sign in on the
-website, then choose **I’m done**. If you took control, choose **Release
-control** first. Your agent can then check the page and continue on the same tab.
-Never put passwords or codes in chat.
+Check the domain on the sign-in card in chat. If the site has a supported
+username and password form, enter your details on the card and choose **Sign in**.
+The card encrypts both fields for the browser. Never send passwords or codes as
+chat messages.
 
-Choose **Cancel** to stop the request. Closing the tab also cancels sign-in.
-If you close it outside OpenClaw, the panel detects that change when it next
-refreshes the tab list.
+Choose **Sign in on the page instead** or **Open in browser** for other sign-in
+methods or extra verification. Check the address, sign in, then choose **I’m done**.
+If you took control, choose **Release control** first.
 
-**Your agent can see the tab.** OpenClaw asks the agent to work elsewhere
-while you sign in. The tab, live views and screenshots remain available.
-Anyone watching can see what the site displays, including anything you type
-directly on the site. **Take control** pauses clicks and typing across the
-profile, but the page stays visible.
+Choose **Skip** to continue without signing in. Closing the tab also cancels
+the request. If you close it outside OpenClaw, the panel detects that change
+when it next refreshes the tab list.
 
-Sign-in does not stop a recording. The browser tool leaves network requests,
-console messages and page errors from this step out of its history.
+While the request is open, the browser tool hides that tab from the agent and
+stops existing live views and recordings. Once the tab returns, the agent can
+see what the site displays, including any account information on the page.
 
 ### When to use it
 

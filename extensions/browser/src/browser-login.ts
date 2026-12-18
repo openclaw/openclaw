@@ -5,6 +5,7 @@ import {
   browserLoginForTab,
   browserLoginForSession,
   settleBrowserLogin,
+  stopBrowserTabObservations,
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
   getPendingBrowserDashboardRegistrations,
@@ -56,7 +57,8 @@ export async function requestBrowserLogin(params: {
     const matches = tabs.filter((entry) => URL.parse(entry.url)?.href === url);
     tab = matches.length === 1 ? matches[0] : undefined;
   }
-  if (!tab || !/^https?:/.test(tab.url) || tab.urlUnavailableReason) {
+  const origin = tab && URL.parse(tab.url)?.origin;
+  if (!tab || !origin || !/^https?:/.test(origin) || tab.urlUnavailableReason) {
     throw new Error("Use action=tabs and select one website tab by targetId for sign-in.");
   }
   if (params.targetUrl && url !== URL.parse(tab.url)?.href) {
@@ -110,10 +112,12 @@ export async function requestBrowserLogin(params: {
     sessionKey,
     agentId,
     expectedTarget,
+    origin,
     tab: { target: "host" as const, profile, targetId: tab.targetId },
   };
   if (!pending) {
     requests.set(tab.targetId, login);
+    stopBrowserTabObservations(runtime, tab.targetId);
     try {
       runtime.gatewayEvents?.emit("login_requested", sessionKey, { scope: "operator.admin" });
     } catch {
@@ -127,7 +131,7 @@ export async function requestBrowserLogin(params: {
     label: tab.label,
     profile,
     message:
-      "Sign-in requested. Leave this tab alone until the user chooses I’m done or cancels. Work elsewhere or end your turn. The browser will notify you automatically. Never ask for passwords or codes in chat.",
+      "Sign-in requested. Pause this task and end your turn. The browser will notify you when the user finishes or skips sign-in. Never ask for sign-in details in chat.",
   };
 }
 
@@ -142,11 +146,19 @@ export async function finishBrowserLogin(
   if (!login || login.id !== id || (login.closed && !cancelled) || !runtime.system) {
     throw new Error("This sign-in request has ended.");
   }
+  if (login.submitting) {
+    throw new Error("Sign-in is in progress.");
+  }
   if (login.sending) {
     throw new Error("The agent is already being notified.");
   }
   login.sending = true;
   try {
+    if (!login.closed && (login.manual || (cancelled && login.entered))) {
+      const { clearBrowserLoginInputs } = await import("./browser-login-form.js");
+      assertCurrent?.();
+      await clearBrowserLoginInputs(login);
+    }
     if (!cancelled) {
       await touchSessionBrowserTab({
         sessionKey,
@@ -201,7 +213,7 @@ export async function closeBrowserLogin(targetId: string) {
   const login = browserLoginForTab(targetId);
   if (login) {
     login.closed = true;
-    if (login.sending) {
+    if (login.sending || login.submitting) {
       return;
     }
     try {

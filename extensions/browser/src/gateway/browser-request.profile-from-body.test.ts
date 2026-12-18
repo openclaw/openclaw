@@ -471,6 +471,7 @@ describe("session tab scope", () => {
     const capture = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
     const login = {
       id: "request",
+      origin: "https://example.test",
       sessionKey,
       agentId: "main",
       viewer: client.connectionSignal,

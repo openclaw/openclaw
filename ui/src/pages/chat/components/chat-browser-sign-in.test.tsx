@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { webcrypto } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import {
   createApplicationGateway,
@@ -55,4 +56,26 @@ it("keeps a failed cancellation available to retry when chat reopens", async () 
   retry.click();
   await waitForSolid(() => expect(view.queryByRole("button", { name: "Retry" })).toBeNull());
   expect(request.mock.calls[2]).toEqual(request.mock.calls[1]);
+});
+
+it("skips the request without sending anything typed into the card", async ({ onTestFinished }) => {
+  vi.stubGlobal("crypto", webcrypto);
+  onTestFinished(() => vi.unstubAllGlobals());
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ pendingLoginId: "pending", site: "example.test", publicKey: "unused" })
+    .mockResolvedValue({ ok: true });
+  const { view, sessionKey } = mount(request);
+  await waitForSolid(() => expect(view.getByText("Sign in to example.test")).toBeTruthy());
+  const password = view.getByLabelText("Password");
+  expect(password.getAttribute("type")).toBe("password");
+  if (password instanceof HTMLInputElement) {
+    password.value = "test-only";
+  }
+  view.getByRole("button", { name: "Skip" }).click();
+  await waitForSolid(() => expect(view.queryByLabelText("Password")).toBeNull());
+  expect(request.mock.calls[1]).toEqual([
+    "browser.request",
+    { method: "DELETE", path: "/login", tabScope: { sessionKey }, body: { id: "pending" } },
+  ]);
 });
