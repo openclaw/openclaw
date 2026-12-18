@@ -116,17 +116,11 @@ export const auditOperations = {
                     request.work.receipt.occurredAt,
                   );
                 }
-              } else {
-                if (
-                  recordExecutionDecisionFactInDatabase(request.receipt, batchDatabase) ===
-                  "inserted"
-                ) {
-                  decisionInsertedCount += 1;
-                  decisionMinOccurredAt = Math.min(
-                    decisionMinOccurredAt,
-                    request.receipt.occurredAt,
-                  );
-                }
+              } else if (
+                recordExecutionDecisionFactInDatabase(request.receipt, batchDatabase) === "inserted"
+              ) {
+                decisionInsertedCount += 1;
+                decisionMinOccurredAt = Math.min(decisionMinOccurredAt, request.receipt.occurredAt);
               }
               return { status: "settled" };
             },
