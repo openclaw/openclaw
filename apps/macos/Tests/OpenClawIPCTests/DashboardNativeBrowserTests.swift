@@ -662,7 +662,7 @@ struct DashboardNativeBrowserHostTests {
 }
 
 @MainActor
-private enum DashboardArticleFixture {
+enum DashboardArticleFixture {
     static func controller(_ server: DashboardHTTPFixture) -> DashboardWindowController {
         DashboardWindowController(
             url: server.url("/control/"),
